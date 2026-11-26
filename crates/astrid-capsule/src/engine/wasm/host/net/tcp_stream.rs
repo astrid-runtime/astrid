@@ -92,10 +92,15 @@ impl HostTcpStream for HostState {
             // Closed terminates the read loop cleanly.
             None => Ok(NetReadStatus::Closed),
         };
-        let binding = self
-            .connection_principals
-            .get(&self_.rep())
-            .map(|entry| entry.clone());
+        let binding = if authority.is_some() {
+            authority
+                .as_ref()
+                .map(|item| item.identity.as_ref().clone())
+        } else {
+            self.connection_principals
+                .get(&self_.rep())
+                .map(|entry| entry.clone())
+        };
         if let Some(identity) = super::ingress_frame::select(
             self.has_uplink_capability,
             matches!(&result, Ok(NetReadStatus::Data(_))),
@@ -122,6 +127,8 @@ impl HostTcpStream for HostState {
             }
             // Signed retirement tracks the socket that produced this frame.
             // `clear_ingress_frame` already dropped any previous authority.
+            // A signed socket carries the identity that authenticated it.
+            // Unsigned streams keep the registry binding selected above.
             self.ingress_socket = authority;
             self.ingress_principal = Some(identity.principal);
             self.ingress_device_key_id = identity.device_key_id;
@@ -130,11 +137,9 @@ impl HostTcpStream for HostState {
             // connection is the positive local-operator signal: stamp
             // the transport origin so a `publish-as` forward carries it
             // to the egress site. An UNBOUND connection never reaches
-            // this arm (it has no ConnectionIdentity → `bound` is None),
-            // so it stays `System` (fail-closed, non-local) — parallel
-            // to the `anonymous` principal an unbound forward earns.
+            // this arm (it has no ConnectionIdentity), so it stays
+            // `System` (fail-closed, non-local).
             self.ingress_origin = Some(astrid_events::ipc::MessageOrigin::LocalSocket);
-        }
         }
         let bytes = match &result {
             Ok(NetReadStatus::Data(d)) => d.len() as u64,
