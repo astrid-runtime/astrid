@@ -92,6 +92,11 @@ impl PrincipalProfileCache {
         }
     }
 
+    /// Profile root captured by this kernel, including for uncached authentication.
+    pub(crate) fn home(&self) -> &AstridHome {
+        &self.astrid_home
+    }
+
     fn load_profile(&self, principal: &PrincipalId) -> ProfileResult<PrincipalProfile> {
         if principal == &PrincipalId::default() {
             PrincipalProfile::load(&self.astrid_home, principal)
