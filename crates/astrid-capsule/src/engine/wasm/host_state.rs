@@ -713,6 +713,9 @@ pub struct HostState {
     /// verified principal and the key of the device that
     /// authenticated it ([`ConnectionIdentity`]) so the cap-gate can apply the
     /// device's scope as an attenuation floor on the principal's authority.
+    /// Signed local streams are not auxiliary map entries: they carry their
+    /// identity and retirement lease in the stream resource, and framed reads
+    /// use that identity directly.
     pub connection_principals: dashmap::DashMap<u32, ConnectionIdentity>,
     /// One publishable operation captured from the authenticated frame.
     pub(crate) ingress_publication: Option<IngressPublication>,
@@ -722,19 +725,20 @@ pub struct HostState {
     ///
     /// Set by the framed [`net::tcp-stream.read`](super::host::net) host fn when
     /// a read returns a data frame on a connection that carries a kernel-bound
-    /// principal; cleared to `None` on a closed/pending read. When the uplink
-    /// (capsule-cli) forwards that frame via `publish-as`, the host stamps THIS
-    /// principal in place of the capsule-supplied name, so a socket client can
-    /// no longer name a principal it has not proven (the self-stamp fix). It
-    /// holds from one framed read until the next, so a forwarded message AND its
-    /// one-shot `client.v1.connect` both attribute to the same verified
-    /// principal.
+    /// principal; cleared to `None` on a closed/pending read. A data read from
+    /// a signed stream captures its peer identity for forwarding through
+    /// `publish-as`. When the uplink (capsule-cli) forwards that frame, the
+    /// host stamps THIS principal in place of the capsule-supplied name, so a
+    /// socket client can no longer name a principal it has not proven (the
+    /// self-stamp fix). It holds from one framed read until the next, so a
+    /// forwarded message AND its one-shot `client.v1.connect` both attribute
+    /// to the same verified principal.
     ///
     /// `None` for an unbound connection (a legacy peer-cred-trusted local
     /// operator), in which case `publish-as` falls back to the supplied name.
-    /// Per-instance state, NOT the shared `Arc`: the single pooled run-loop
-    /// instance of the uplink both reads the frame and forwards it, so the
-    /// binding lives exactly as long as the in-flight frame.
+    /// Per-instance state: the single pooled run-loop instance of the uplink
+    /// both reads the frame and forwards it, so the binding lives exactly as
+    /// long as the in-flight frame.
     pub ingress_principal: Option<astrid_core::principal::PrincipalId>,
     /// The device `key_id` of the source connection whose inbound frame is
     /// currently in flight — the per-device companion to
@@ -783,13 +787,15 @@ pub struct HostState {
     /// emissions stamp the principal stored here, so the pair always balances
     /// on the identical identity (the connection-tracker leak fix).
     ///
-    /// Populated for EVERY inbound connection — the handshake-verified
+    /// Populated for EVERY unsigned inbound connection — the handshake-verified
     /// principal, or the reserved `anonymous` for a legacy/unauthenticated peer
     /// — so connect/disconnect balance even when unauthenticated. OUTBOUND TCP
     /// (`connect-tcp`) is never inserted, so a capsule-dialed socket never
-    /// moves the client counter. The emitted principal is ALWAYS the
-    /// host-verified one (never a guest-supplied name), preserving the
-    /// anti-forge boundary (issues #45/#852).
+    /// moves the client counter. Signed connections pair their connect and
+    /// disconnect events through a guard held by the live transport until
+    /// close or retirement, rather than through this map. The emitted principal
+    /// is ALWAYS the host-verified one (never a guest-supplied name),
+    /// preserving the anti-forge boundary (issues #45/#852).
     ///
     /// Distinct from [`connection_principals`](Self::connection_principals),
     /// which stores only authenticated principals (absence ⇒ `publish-as`
