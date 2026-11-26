@@ -227,29 +227,70 @@ pub(crate) async fn issue_lease(
     provider: String,
     mountpoint: PathBuf,
 ) -> Result<StorageMountLeaseV1, String> {
+    issue_bound_lease(
+        kernel,
+        caller,
+        LeaseAuthority::Management { allow_cross_owner },
+        view,
+        target,
+        access,
+        provider,
+        mountpoint,
+    )
+    .await
+}
+
+#[derive(Clone, Copy)]
+enum LeaseAuthority {
+    Management { allow_cross_owner: bool },
+    Process(astrid_core::PrincipalUid),
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn issue_bound_lease(
+    kernel: &Arc<Kernel>,
+    caller: PrincipalId,
+    authority: LeaseAuthority,
+    view: StorageProviderViewV1,
+    target: StorageFilesystemTargetV1,
+    access: StorageProviderAccessV1,
+    provider: String,
+    mountpoint: PathBuf,
+) -> Result<StorageMountLeaseV1, String> {
     if provider.is_empty() || provider.len() > 128 || provider.chars().any(char::is_control) {
         return Err("native storage provider identity is invalid".to_owned());
     }
     if !mountpoint.is_absolute() {
         return Err("native storage mountpoint must be absolute".to_owned());
     }
-    let requester_uid = match kernel.principal_directory.uid_for(&caller) {
-        Ok(uid) => Some(uid),
-        Err(_) if allow_cross_owner => None,
-        Err(error) => return Err(format!("resolve storage lease requester: {error}")),
+    let allow_cross_owner = matches!(
+        authority,
+        LeaseAuthority::Management {
+            allow_cross_owner: true,
+        },
+    );
+    let requester_uid = match authority {
+        LeaseAuthority::Process(expected) => {
+            let observed = kernel
+                .principal_directory
+                .uid_for(&caller)
+                .map_err(|error| format!("resolve storage lease requester: {error}"))?;
+            if expected != observed {
+                return Err("process projection owner changed".to_owned());
+            }
+            Some(observed)
+        }
+        LeaseAuthority::Management { .. } => match kernel.principal_directory.uid_for(&caller) {
+            Ok(uid) => Some(uid),
+            Err(_) if allow_cross_owner => None,
+            Err(error) => return Err(format!("resolve storage lease requester: {error}")),
+        },
     };
     let mount_id = StorageMountId::new();
     let requester = Requester::new(&caller, requester_uid);
     let issue = Issue::admit(kernel, mount_id, &caller, &requester).await?;
-    let (owner, target) = resolve_owner(
-        kernel,
-        &caller,
-        requester_uid,
-        allow_cross_owner,
-        &view,
-        target,
-    )
-    .await?;
+    let (owner, target) =
+        resolve_owner(kernel, &caller, authority, requester_uid, &view, target).await?;
     #[cfg(unix)]
     let resource_path = private_mount_resource_path(mount_id)?;
     #[cfg(not(unix))]
@@ -537,14 +578,31 @@ async fn expire_idle_lease(kernel: Option<&Kernel>, state: &Arc<StorageMountLeas
 async fn resolve_owner(
     kernel: &Kernel,
     caller: &PrincipalId,
+    authority: LeaseAuthority,
     requester_uid: Option<astrid_core::PrincipalUid>,
-    allow_cross_owner: bool,
     view: &StorageProviderViewV1,
     target: StorageFilesystemTargetV1,
 ) -> Result<(StateOwner, StorageFilesystemTargetV1), String> {
-    let caller_uid = || {
-        requester_uid
-            .ok_or_else(|| format!("principal `{caller}` has no immutable storage identity"))
+    let allow_cross_owner = matches!(
+        authority,
+        LeaseAuthority::Management {
+            allow_cross_owner: true,
+        },
+    );
+    let caller_uid = || match authority {
+        LeaseAuthority::Process(expected) => {
+            let observed = kernel
+                .principal_directory
+                .uid_for(caller)
+                .map_err(|error| error.to_string())?;
+            if expected != observed {
+                return Err("process projection owner changed".to_owned());
+            }
+            Ok(observed)
+        }
+        LeaseAuthority::Management { .. } => requester_uid.ok_or_else(|| {
+            format!("principal `{caller}` has no immutable storage identity")
+        }),
     };
     let owner = match view {
         StorageProviderViewV1::Principal(principal) => {
