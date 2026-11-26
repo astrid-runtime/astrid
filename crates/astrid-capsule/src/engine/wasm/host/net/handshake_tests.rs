@@ -251,7 +251,11 @@ async fn socket_accept_and_poll_authenticate_against_the_configured_home() {
             } else {
                 state.accept(slot).unwrap()
             };
-            let identity = state.connection_principal(stream.rep());
+            let identity = crate::engine::wasm::bindings::astrid::request_context::host::Host::connection_principal(
+                &mut state,
+                stream,
+            )
+            .unwrap();
             (state, identity)
         });
         let guard = cancel.drop_guard();
@@ -264,7 +268,7 @@ async fn socket_accept_and_poll_authenticate_against_the_configured_home() {
         let identity;
         (state, identity) = server.await.unwrap();
         let _ = guard.disarm();
-        assert_eq!(identity.as_ref(), Some(&principal));
+        assert_eq!(identity.as_deref(), Some(principal.as_str()));
     }
 }
 
@@ -277,8 +281,9 @@ async fn handshake_signed_returns_verified_principal() {
     let (mut server, mut client) = tokio::io::duplex(16 * 1024);
     let tok = token();
     let tok_hex = tok.to_hex();
-    let server_task =
-        tokio::spawn(async move { validate_handshake(&mut server, &tok, &home, &DeviceSessions::default()).await });
+    let server_task = tokio::spawn(async move {
+        validate_handshake(&mut server, &tok, &home, &DeviceSessions::default()).await
+    });
 
     sign_challenge(&mut client, tok_hex, &principal, &keypair).await;
 
@@ -335,3 +340,7 @@ async fn handshake_bad_signature_fails_closed() {
         "a bad signature must fail the handshake, never fall back to unauthenticated"
     );
 }
+
+#[cfg(unix)]
+#[path = "handshake_tests/listener_retirement.rs"]
+mod listener_retirement;

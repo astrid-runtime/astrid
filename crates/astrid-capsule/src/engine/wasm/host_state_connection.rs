@@ -43,7 +43,12 @@ impl HostState {
         dashmap::DashMap::new()
     }
 
-    /// Track inbound client lifecycle events for this Store's resource table.
+    /// Build a fresh, empty per-connection client-lifecycle registry.
+    ///
+    /// Unsigned inbound streams use this map to balance connect and disconnect.
+    /// A signed stream keeps its lifecycle identity on its live transport.
+    /// Out-of-pool constructors (lifecycle hooks, the hook handler, tests) use
+    /// this so they do not have to name the `dashmap` type.
     #[must_use]
     pub fn new_client_connections() -> dashmap::DashMap<u32, astrid_core::principal::PrincipalId> {
         dashmap::DashMap::new()
