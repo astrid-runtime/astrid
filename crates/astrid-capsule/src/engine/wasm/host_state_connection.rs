@@ -44,6 +44,7 @@ impl HostState {
         self.ingress_device_key_id = None;
         self.ingress_request_owner = None;
         self.ingress_origin = None;
+        self.ingress_socket = None;
     }
 
     /// Build a fresh, empty shared-listener registry.
