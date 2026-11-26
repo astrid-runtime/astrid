@@ -590,7 +590,7 @@ async fn revoke_with_publication_barrier(
     key_id: &str,
     confirm: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
 ) -> AdminResponseBody {
-    let key_id = match DeviceKeyId::new(key_id) {
+    let key_id = match DeviceKeyId::new(key_id.to_owned()) {
         Ok(key_id) => key_id,
         Err(e) => return err_bad_input(e),
     };
@@ -613,9 +613,21 @@ async fn revoke_with_publication_barrier(
         Err(error) => return err_internal(format!("profile update failed: {error}")),
     }
     let profile_path = kernel.astrid_home.profile_path(principal);
-    if let Err(error) = confirm(&profile_path) {
+    let persisted = confirm(&profile_path);
+    // The live profile no longer contains the key. Drain signed sessions even
+    // when the directory sync is unconfirmed, then report persistence first.
+    let retired = kernel.device_sessions.retire(principal, &key_id).await;
+    if let Err(error) = persisted {
+        let mut message =
+            format!("device removed from live profile but persistence is unconfirmed: {error}");
+        if let Err(retire_error) = retired {
+            message.push_str(&format!("; session retirement failed: {retire_error}"));
+        }
+        return err_internal(message);
+    }
+    if let Err(error) = retired {
         return err_internal(format!(
-            "device removed from live profile but persistence is unconfirmed: {error}"
+            "device removed but session retirement failed: {error}"
         ));
     }
 
