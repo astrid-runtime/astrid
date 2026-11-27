@@ -204,10 +204,12 @@ async fn modern_tool_call_drives_mrtr_through_astrid_elicitation() {
         .expect("server task should not panic");
 }
 
+/// Environment variable that selects the reluctant MCP subprocess fixture.
 #[cfg(unix)]
-const RELUCTANT_FIXTURE_ENV: &str = "ASTRID_MCP_RELUCTANT_FIXTURE";
+pub(super) const RELUCTANT_FIXTURE_ENV: &str = "ASTRID_MCP_RELUCTANT_FIXTURE";
+/// Environment variable whose value is the descendant pid file path.
 #[cfg(unix)]
-const RELUCTANT_DESCENDANT_PID_ENV: &str = "ASTRID_MCP_DESCENDANT_PID_FILE";
+pub(super) const RELUCTANT_DESCENDANT_PID_ENV: &str = "ASTRID_MCP_DESCENDANT_PID_FILE";
 
 #[cfg(unix)]
 struct ReluctantMcpServer;
@@ -244,8 +246,9 @@ async fn reluctant_mcp_server_fixture() {
     std::future::pending::<()>().await;
 }
 
+/// Asserts that `pid` has exited, or remains only as a non-executable zombie.
 #[cfg(unix)]
-fn assert_process_terminated(pid: nix::unistd::Pid) {
+pub(super) fn assert_process_terminated(pid: nix::unistd::Pid) {
     use nix::errno::Errno;
     use nix::sys::signal::kill;
 

@@ -3,6 +3,15 @@ use std::time::Duration;
 
 use super::*;
 
+#[cfg(unix)]
+use super::tests::{
+    RELUCTANT_DESCENDANT_PID_ENV, RELUCTANT_FIXTURE_ENV, assert_process_terminated,
+};
+#[cfg(unix)]
+use nix::sys::signal::{Signal, kill, killpg};
+#[cfg(unix)]
+use nix::unistd::{Pid, getpgid, getpgrp};
+
 fn handler() -> Arc<CapabilitiesHandler> {
     Arc::new(CapabilitiesHandler::new())
 }
@@ -232,4 +241,257 @@ async fn restart_does_not_delete_a_replacement() {
 #[tokio::test]
 async fn policy_restart_does_not_delete_a_replacement() {
     restart_against_replacement(RestartPath::Policy).await;
+}
+
+#[cfg(unix)]
+fn tracked_group(group: Pid) -> Option<Pid> {
+    (group != getpgrp() && group.as_raw() > 1).then_some(group)
+}
+
+#[cfg(unix)]
+fn foreign_fixture_group(descendant: Pid) -> Option<Pid> {
+    getpgid(Some(descendant)).ok().and_then(tracked_group)
+}
+
+#[cfg(unix)]
+fn line_is_live_fixture(line: &str, group: i32) -> bool {
+    let mut fields = line.split_whitespace();
+    let Some(pgid) = fields.next().and_then(|field| field.parse::<i32>().ok()) else {
+        return false;
+    };
+    let Some(state) = fields.next() else {
+        return false;
+    };
+    pgid == group
+        && !state.starts_with('Z')
+        && (line.contains("reluctant_mcp_server_fixture") || line.contains("astrid-mcp-descendant"))
+}
+
+#[cfg(unix)]
+fn group_still_runs_fixture(group: Pid) -> bool {
+    let Ok(output) = std::process::Command::new("/bin/ps")
+        .args(["-axww", "-o", "pgid=,state=,command="])
+        .output()
+    else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|line| line_is_live_fixture(line, group.as_raw()))
+}
+
+/// Aborts a detached connect task and kills only this fixture's foreign group.
+///
+/// The fixture traps `SIGTERM`. Dropping `OwnedProcessTransport` only
+/// schedules a kill that a panic or runtime shutdown can lose, and dropping
+/// the connect task detaches it. On drop, signal the recorded group only when
+/// it is still executable and its command is this fixture.
+#[cfg(unix)]
+#[must_use = "drop aborts the connect task and kills the fixture group"]
+struct LiveFixtureGuard {
+    group: Option<Pid>,
+    task: Option<tokio::task::JoinHandle<McpResult<()>>>,
+}
+
+#[cfg(unix)]
+impl LiveFixtureGuard {
+    fn new(task: tokio::task::JoinHandle<McpResult<()>>) -> Self {
+        Self {
+            group: None,
+            task: Some(task),
+        }
+    }
+
+    fn watch(&mut self, descendant: Pid) {
+        self.group = foreign_fixture_group(descendant);
+    }
+
+    fn watches_foreign_group(&self) -> bool {
+        self.group.is_some()
+    }
+
+    fn take_task(&mut self) -> tokio::task::JoinHandle<McpResult<()>> {
+        self.task
+            .take()
+            .expect("connect task is still owned by the cleanup guard")
+    }
+}
+
+#[cfg(unix)]
+impl Drop for LiveFixtureGuard {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        if let Some(group) = self.group.take() {
+            terminate_live_fixture_group(group);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn terminate_live_fixture_group(group: Pid) {
+    if tracked_group(group).is_none() || !group_still_runs_fixture(group) {
+        return;
+    }
+    // Recheck immediately before the signal. `ps` is only a snapshot, and
+    // `killpg` must not target the test process group or a reserved id.
+    if let Some(group) = tracked_group(group) {
+        let _ = killpg(group, Signal::SIGKILL);
+    }
+}
+
+#[cfg(unix)]
+fn reluctant_fixture_config(
+    executable: &std::path::Path,
+    pid_file: &std::path::Path,
+) -> ServerConfig {
+    let mut config = ServerConfig::stdio("alias", executable.to_string_lossy()).trusted();
+    config.args = vec![
+        "--ignored".to_string(),
+        "--exact".to_string(),
+        "server::tests::reluctant_mcp_server_fixture".to_string(),
+        "--quiet".to_string(),
+        "--nocapture".to_string(),
+        "--test-threads=1".to_string(),
+    ];
+    config
+        .env
+        .insert(RELUCTANT_FIXTURE_ENV.to_string(), "1".to_string());
+    config.env.insert(
+        RELUCTANT_DESCENDANT_PID_ENV.to_string(),
+        pid_file.to_string_lossy().into_owned(),
+    );
+    config
+}
+
+#[cfg(unix)]
+async fn wait_for_descendant_pid(pid_file: &std::path::Path) -> Pid {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !pid_file.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("fixture descendant should report its pid");
+    let recorded = std::fs::read_to_string(pid_file).expect("read descendant pid");
+    let descendant_pid = recorded
+        .trim()
+        .parse::<i32>()
+        .expect("parse descendant pid");
+    Pid::from_raw(descendant_pid)
+}
+
+#[cfg(unix)]
+#[test]
+fn fixture_cleanup_tracks_only_a_foreign_process_group() {
+    assert!(tracked_group(Pid::from_raw(0)).is_none());
+    assert!(tracked_group(Pid::from_raw(1)).is_none());
+    assert!(tracked_group(Pid::from_raw(-1)).is_none());
+    assert!(tracked_group(getpgrp()).is_none());
+
+    let raw = getpgrp().as_raw();
+    let foreign_raw = if raw == i32::MAX {
+        2
+    } else {
+        raw.saturating_add(1).max(2)
+    };
+    let foreign = Pid::from_raw(foreign_raw);
+    if foreign != getpgrp() {
+        assert_eq!(tracked_group(foreign), Some(foreign));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fixture_cleanup_identifies_only_a_live_fixture_command() {
+    let group = 4_242;
+    assert!(line_is_live_fixture(
+        "4242 Ss /tmp/astrid server::tests::reluctant_mcp_server_fixture --quiet",
+        group
+    ));
+    assert!(line_is_live_fixture(
+        "4242 S /bin/sh -c trap astrid-mcp-descendant /tmp/descendant.pid",
+        group
+    ));
+    assert!(!line_is_live_fixture(
+        "4242 Z /bin/sh astrid-mcp-descendant",
+        group
+    ));
+    assert!(!line_is_live_fixture(
+        "4242 Z+ /bin/sh astrid-mcp-descendant",
+        group
+    ));
+    assert!(!line_is_live_fixture(
+        "4243 S /bin/sh astrid-mcp-descendant",
+        group
+    ));
+    assert!(!line_is_live_fixture("4242 R /usr/bin/sleep 30", group));
+    assert!(!line_is_live_fixture("not a process row", group));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn lost_race_closes_a_real_orphaned_process_tree() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let pid_file = temp.path().join("descendant.pid");
+    let executable = std::env::current_exe().expect("current test executable");
+    let config = reluctant_fixture_config(&executable, &pid_file);
+    let manager = Arc::new(ServerManager::new(manual_configs()));
+    let registration = manager
+        .register("alias", config)
+        .await
+        .expect("register the real fixture");
+    let mut pause = registration.arm_publish_pause();
+    let mut cleanup = LiveFixtureGuard::new({
+        let manager = Arc::clone(&manager);
+        let registration = Arc::clone(&registration);
+        tokio::spawn(async move { manager.connect_server(&registration, handler(), None).await })
+    });
+
+    tokio::time::timeout(Duration::from_secs(30), pause.wait_until_reached())
+        .await
+        .expect("the real handshake finishes and waits before publishing");
+    let descendant = wait_for_descendant_pid(&pid_file).await;
+    cleanup.watch(descendant);
+    assert!(
+        cleanup.watches_foreign_group(),
+        "fixture process group must differ from the test process"
+    );
+    assert!(kill(descendant, None).is_ok());
+    {
+        let running = manager.running.read().await;
+        let original = running.get("alias").expect("original slot");
+        assert!(Arc::ptr_eq(&original.registration, &registration));
+        assert!(!original.ready, "the dialed session is not published yet");
+    }
+
+    let replacement = replace_alias(&manager).await;
+    pause.resume();
+    let error = cleanup
+        .take_task()
+        .await
+        .expect("connect task")
+        .expect_err("the real handshake lost the name");
+    assert!(matches!(error, McpError::ServerNotRunning { .. }));
+    assert_process_terminated(descendant);
+    assert_static_config_preserved(&manager);
+
+    let current = manager
+        .registration("alias")
+        .await
+        .expect("replacement remains registered");
+    assert!(Arc::ptr_eq(&current, &replacement));
+    assert!(
+        !manager
+            .running
+            .read()
+            .await
+            .get("alias")
+            .expect("replacement")
+            .ready
+    );
 }
