@@ -322,7 +322,11 @@ async fn stop_awaits_rmcp_process_tree_termination() {
         .await
         .expect("register fixture server");
     manager
-        .connect_server("reluctant", Arc::new(CapabilitiesHandler::new()), None)
+        .connect_server(
+            &manager.registration("reluctant").await.unwrap(),
+            Arc::new(CapabilitiesHandler::new()),
+            None,
+        )
         .await
         .expect("connect real fixture MCP server");
 
