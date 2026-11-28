@@ -24,6 +24,8 @@ mod writer;
 
 #[allow(unused_imports)]
 pub(super) use overlay::{PendingWalOverlay, read_snapshot};
+#[cfg(test)]
+pub(super) use replay::committed_roots_for_test;
 pub(super) use replay::recover_wal;
 #[allow(unused_imports)]
 pub(super) use scan::{ScannedWal, WalScanner};
@@ -37,12 +39,13 @@ pub(super) use types::{
 #[allow(unused_imports)]
 pub(super) use writer::{WalSink, WalWriter};
 
+#[cfg(verus_keep_ghost)]
+use super::ObjectId;
+use super::arena_frame;
 use super::{
     DurableError, RootState, WAL_FILE, io_error, journal_history, journal_transition,
     root_transition, root_wire,
 };
-#[cfg(verus_keep_ghost)]
-use super::{ObjectId, arena_frame};
 
 /// Convert the private WAL grammar error into the durable engine's stable
 /// public error surface without discarding underlying I/O failures.

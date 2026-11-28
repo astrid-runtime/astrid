@@ -81,6 +81,26 @@ where
     }
 }
 
+#[cfg(test)]
+pub(in crate::engine::durable) fn committed_roots_for_test(
+    wal: File,
+) -> Vec<(String, Option<RootState>, RootState)> {
+    use crate::engine::durable::tests::{TestIdentity, Utf8Codec, limits};
+    let mut scanner = WalScanner::new(wal, TestIdentity, Utf8Codec, limits()).unwrap();
+    let mut roots = Vec::new();
+    while let Some(batch) = next_transaction(&mut scanner).unwrap() {
+        for descriptor in batch.roots {
+            let transition = descriptor.transition();
+            roots.push((
+                String::from_utf8(transition.principal().to_vec()).unwrap(),
+                transition.expected(),
+                transition.replacement(),
+            ));
+        }
+    }
+    roots
+}
+
 /// Return object identities from complete WAL transactions whose object
 /// payloads are canonical. Root-CAS conflicts do not invalidate this
 /// content-addressed repair evidence: replay appends the objects before it

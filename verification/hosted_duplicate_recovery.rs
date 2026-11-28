@@ -4,6 +4,9 @@ use crate::hosted_checkpoint_scan::{CacheImage,decoded_cache,persisted,recover_c
 use std::collections::BTreeMap;
 use vstd::{prelude::*,laws_cmp::{obeys_cmp,obeys_cmp_concrete_eq},std_specs::btree::btree_map_inv};
 
+#[path = "hosted_folded_writer.rs"]
+mod folded_writer;
+
 verus! {
 
 /// Each occupied offset supplies the payload and checksum from a bounded,
@@ -388,11 +391,9 @@ impl<M:crate::positional_read::Media,H:FrameDigest> crate::folded_scan::Reader f
     closed spec fn frames(&self) -> crate::folded_scan::Frames { Media::frames(self) }
 
     fn read(&mut self,at:u64,end:u64) -> (out:Result<Option<(u64,Vec<u8>)>,()>) {
-        if at==end {return Ok(None);}
-        let payload=self.bounded(at,end).ok_or(())?;
-        let next=at.checked_add(crate::arena_frame::WIDTH as u64).ok_or(())?
-            .checked_add(payload.len() as u64).ok_or(())?;
-        Ok(Some((next,payload)))
+        let frame=if at==end {Ok(None)} else {match self.bounded(at,end) { Some(payload) => Ok(Some(payload)), None => Err(()) }};
+        crate::folded_scan::advance(at,end,frame).map_err(|_| ())
+
     }
 }
 

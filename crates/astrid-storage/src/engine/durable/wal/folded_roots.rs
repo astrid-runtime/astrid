@@ -91,10 +91,16 @@ impl super::folded_scan::Reader for RootFrames<'_> {
             self.limits,
             range,
             DurablePrefixEnd::exclusive(at),
-        )?;
-        frame
-            .map(|(location, bytes)| Ok((location.end()?.get(), bytes)))
-            .transpose()
+        )
+        .map(|record| record.map(|(_, bytes)| bytes));
+        super::folded_scan::advance(at, end, frame).map_err(|error| match error {
+            super::folded_scan::ReadError::Media(e) => e,
+            super::folded_scan::ReadError::Extent => DurableError::Corrupt {
+                file: ROOT_FILE,
+                offset: at,
+                detail: "folded root frame does not fit the captured journal",
+            },
+        })
     }
 }
 
@@ -133,6 +139,14 @@ mod tests {
             encode_root_record(TEST_IDENTITY_SCHEME, b"alice", prior, next).unwrap()
         });
         append_frames(&mut file, ROOT_MAGIC, &rows).unwrap();
+        let ahead = BTreeMap::from([("alice", (r2, 0))]);
+        let mut historical = FoldedRoots::capture(&file).unwrap();
+        assert!(
+            historical
+                .is_superseded(&mut file, &older, &ahead, TEST_IDENTITY_SCHEME, limits())
+                .unwrap()
+        );
+        assert!(historical.caught_up.is_empty());
         let mut folded = FoldedRoots::<&str>::capture(&file).unwrap();
         let mut check = |transition, current| {
             folded.is_superseded(

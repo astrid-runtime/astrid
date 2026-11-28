@@ -17,6 +17,16 @@ fn open(directory: &Path, volume: bool) -> TestEngine {
     }
 }
 
+fn wal_file(directory: &Path, volume: bool) -> super::super::File {
+    use super::super::{File, WAL_FILE};
+    if volume {
+        let media = HostedFileVolume::open(directory.join("store.volume")).unwrap();
+        File::volume(media, WAL_FILE, false).unwrap()
+    } else {
+        File::native(std::fs::File::open(directory.join(WAL_FILE)).unwrap())
+    }
+}
+
 #[test]
 fn restart_after_folding_interleaved_owner_generations() {
     const STORE: &str = "ASTRID_TEST_INTERRUPTED_FOLD_DIRECTORY";
@@ -60,6 +70,42 @@ fn restart_after_folding_interleaved_owner_generations() {
             child.env(VOLUME, "1");
         }
         assert_eq!(child.status().unwrap().code(), Some(AFTER_FOLD));
+        // Check the durable prefix after the child has exited and before a fresh
+        // engine can retire it. Compare each committed WAL predecessor as well
+        // as the generation and immutable commit named by that transition.
+        let first_alice = transaction("alice", None, b"alice first").0;
+        let first_bob = transaction("bob", None, b"bob first").0;
+        let second_alice = transaction("alice", None, b"alice second").0;
+        let second_bob = transaction("bob", None, b"bob second").0;
+        let third_alice = transaction("alice", None, b"alice third").0;
+        let state = |generation, commit| crate::storage_model::RootState {
+            generation: crate::storage_model::RootGeneration::new(generation),
+            commit,
+        };
+        let logged =
+            super::super::wal::committed_roots_for_test(wal_file(directory.path(), volume));
+        assert_eq!(
+            logged,
+            [
+                ("alice".to_owned(), None, state(0, first_alice)),
+                ("bob".to_owned(), None, state(0, first_bob)),
+                (
+                    "alice".to_owned(),
+                    Some(state(0, first_alice)),
+                    state(1, second_alice)
+                ),
+                (
+                    "bob".to_owned(),
+                    Some(state(0, first_bob)),
+                    state(1, second_bob)
+                ),
+                (
+                    "alice".to_owned(),
+                    Some(state(1, second_alice)),
+                    state(2, third_alice)
+                ),
+            ]
+        );
         let reopened = open(directory.path(), volume);
         for (owner, generation, data) in [
             ("alice", 2, b"alice third".as_slice()),

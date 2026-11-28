@@ -180,6 +180,18 @@ def consumer_defects():
         )
     duplicate_recovery = Path("verification/hosted_duplicate_recovery.rs")
     scan = Path("crates/astrid-storage/src/engine/durable/wal/folded_scan.rs")
+    writer = Path("verification/hosted_folded_writer.rs")
+    for label, source, before, after, consumer in [
+        ("reader cursor", scan, "Ok(Some((next,bytes)))\n", "Ok(Some((payload,bytes)))\n", scan),
+        ("premature EOF", scan, "if at==end {Ok(None)} else {Err(ReadError::Extent)}", "Ok(None)", scan),
+        ("selected cursor", writer, "cursor==rows[selected].offset as int+frame::WIDTH+rows[selected].payload_len,", "cursor<=end,", writer),
+        ("predecessor", writer, "first,end,limit,name,scheme,prior,replacement,Ghost(rows@)", "first,end,limit,name,scheme,None,replacement,Ghost(rows@)", writer),
+        ("selected row", writer, "Ghost(rows.len() as int-1),compute)", "Ghost(0int),compute)", writer),
+    ]:
+        yield (
+            f"checkpoint batch readback loses {label}", source,
+            lambda s, a=before, b=after: replace_once(s, a, b), consumer,
+        )
     transition = Path("crates/astrid-storage/src/engine/durable/root_transition.rs")
     for label, source, old, new in [
         ("known first matching location", scan, "ensures found && stop==wanted,", "ensures found,"),

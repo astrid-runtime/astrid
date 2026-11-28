@@ -22,6 +22,36 @@ pub(super) trait Reader {
         };
 }
 
+pub(super) enum ReadError<E> { Media(E), Extent }
+
+/// Convert a validated payload into the next cursor. Both hosted backends
+/// and the physical proof adapter use this check, including at EOF.
+pub(super) fn advance<E>(at:u64,end:u64,frame:Result<Option<Vec<u8>>,E>)
+    -> (out:Result<Option<(u64,Vec<u8>)>,ReadError<E>>)
+    ensures match out {
+        Ok(Some((next,bytes))) => frame==Ok(Some(bytes)) &&
+            next==at as int+super::arena_frame::WIDTH+bytes.len() && next<=end,
+        Ok(None) => at==end && frame==Ok(None),
+        Err(ReadError::Media(e)) => frame==Err(e),
+        Err(ReadError::Extent) => match frame {
+            Ok(None) => at!=end,
+            Ok(Some(bytes)) => at as int+super::arena_frame::WIDTH+bytes.len()>end,
+            Err(_) => false,
+        },
+    },
+{
+    match frame {
+        Err(e) => Err(ReadError::Media(e)),
+        Ok(None) => if at==end {Ok(None)} else {Err(ReadError::Extent)},
+        Ok(Some(bytes)) => {
+            let Some(payload)=at.checked_add(super::arena_frame::WIDTH as u64) else {return Err(ReadError::Extent);};
+            let Some(next)=payload.checked_add(bytes.len() as u64) else {return Err(ReadError::Extent);};
+            if next>end {return Err(ReadError::Extent);}
+            Ok(Some((next,bytes)))
+        },
+    }
+}
+
 /// Positions visited up to the current cursor, with no prior matching frame.
 pub(super) closed spec fn skipped(frames:Frames,path:Seq<u64>,start:u64,at:u64,needle:Seq<u8>) -> bool {
     &&& path.len()>0 && path.first()==start && path.last()==at
@@ -39,6 +69,19 @@ pub(super) closed spec fn known(frames:Frames,path:Seq<u64>,start:u64,at:u64,end
     &&& at as int+super::arena_frame::WIDTH+needle.len()<=end
     &&& forall|i:int| 0<=i<path.len() ==> #[trigger] path[i]<end
 }
+
+/// Establish a search witness from the offsets and lengths of an emitted batch.
+pub(super) proof fn certify_path(frames:Frames,path:Seq<u64>,start:u64,at:u64,end:u64,needle:Seq<u8>)
+    requires path.len()>0,path.first()==start,path.last()==at,frames.contains_key(at),frames[at]==needle,
+        at as int+super::arena_frame::WIDTH+needle.len()<=end,
+        forall|i:int| 0<=i<path.len() ==> #[trigger] path[i]<end,
+        forall|i:int| 0<=i<path.len()-1 ==> {
+            let pos=#[trigger] path[i];
+            frames.contains_key(pos) && frames[pos]!=needle &&
+                path[i+1]==pos as int+super::arena_frame::WIDTH+frames[pos].len()
+        },
+    ensures known(frames,path,start,at,end,needle),
+{}
 
 proof fn shared_position(frames:Frames,left:Seq<u64>,right:Seq<u64>,start:u64,needle:Seq<u8>,i:int)
     requires skipped(frames,left,start,left.last(),needle), skipped(frames,right,start,right.last(),needle),
@@ -63,11 +106,13 @@ pub(super) proof fn first_match(frames:Frames,witness:Seq<u64>,observed:Seq<u64>
     if witness.len()<observed.len() {
         shared_position(frames,witness,observed,start,needle,witness.len()-1);
         assert(frames[observed[witness.len()-1]]!=needle);
+        assert(false);
     } else {
         shared_position(frames,witness,observed,start,needle,observed.len()-1);
         assert(witness[observed.len()-1]<end);
         if observed.len()<witness.len() {
             assert(frames[witness[observed.len()-1]]!=needle);
+            assert(false);
         }
     }
 }
@@ -104,6 +149,7 @@ pub(super) fn find<R:Reader>(reader:&mut R,cursor:&mut u64,end:u64,needle:&[u8])
             return Ok(true);
         }
         proof {
+            assert(frames[at]!=needle@);
             let extended=path.push(next);
             assert forall|i:int| 0<=i<extended.len()-1 implies {
                 let pos=#[trigger] extended[i];

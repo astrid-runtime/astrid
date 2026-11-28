@@ -16,7 +16,7 @@ fn journal_bytes<'a>(row:&'a &[u8]) -> (bytes:&'a [u8])
 
 /// Fold an accepted root after an arbitrary pending prefix. The last physical frame
 /// contains that transition's journal; the receipt names its replacement at the same owner.
-fn retained_root_frame<S:crate::arena_frame::BatchFile,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(
+pub(crate) fn retained_root_frame<S:crate::arena_frame::BatchFile,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(
     root:PreparedRoot<u64,crate::RootState>,initial_pending:Vec<PreparedRoot<u64,crate::RootState>>,
     initial_writer:WriterRoots,file:&mut S,hash:H,magic:[u8;8],version:u16)
     -> (out:Result<(WriterRoots,crate::RootState,Vec<crate::arena_frame::ArenaLocation>),crate::arena_frame::BatchError<S::Error>>)

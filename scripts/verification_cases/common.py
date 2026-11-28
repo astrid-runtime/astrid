@@ -151,6 +151,7 @@ INPUTS = [
     Path("verification/hosted_live_checkpoint.rs"),
     Path("verification/hosted_checkpoint_recovery.rs"),
     Path("verification/hosted_duplicate_recovery.rs"),
+    Path("verification/hosted_folded_writer.rs"),
     Path("verification/hosted_checkpoint_scan.rs"),
     Path("verification/hosted_record_roundtrip.rs"),
     Path("crates/astrid-storage/src/engine/durable/arena_index.rs"),
