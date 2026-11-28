@@ -268,8 +268,13 @@ fn checkpoint_retained_roots<File,Hash,S,Bind,A,R,J,V,Seek,Read,Open,Name,Key>(s
     }
     assert(folded_journal(image,old(file).image().len() as int,rows@,0,
         crate::journal_transition::wire(names(transitions[0].0),scheme,transitions[0].1,transitions[0].2),hash,ROOT_MAGIC,FRAME_VERSION));
-    proof {
-        if forall|i:int| 0<=i<rows.len() ==> (#[trigger] rows@[i]).payload_len<=limit {
+    let physical=Ghost(prior_rows@+cold::checkpoint_rows(transitions,names,rows@));
+    let ghost within_limit=forall|i:int| 0<=i<rows.len() ==> (#[trigger] rows@[i]).payload_len<=limit;
+    assert(within_limit ==> cold::certified(first,physical@,image,names,scheme,limit,hash)) by {
+        if within_limit {
+            assert forall|i:int| 0<=i<transitions.len() implies (#[trigger] names(transitions[i].0)).len()<u64::MAX by {
+                match (owners@)(transitions[i].0) {Owner::System=>{},Owner::Principal(_)=>{},Owner::Fleet(_)=>{}}
+            }
             cold::certify_append(first,prior_rows@,old(file).image(),transitions,names,rows@,image,
                 old(file).image().len() as u64,scheme,limit,hash);
         }
@@ -278,6 +283,7 @@ fn checkpoint_retained_roots<File,Hash,S,Bind,A,R,J,V,Seek,Read,Open,Name,Key>(s
     let media=match crate::hosted_recovery_barrier::retire_live_fold(initial,arena,representations,roots,volume,rewind) {
         Ok(Ok(media))=>media,
         Ok(Err(error))=>{
+            assert(within_limit ==> cold::certified(first,physical@,file.image(),names,scheme,limit,hash));
             return Err(LiveFoldError::Retirement(error,Ghost(rows@)));
         },
         Err(error)=>return Err(LiveFoldError::Barrier(error)),
@@ -311,9 +317,10 @@ fn checkpoint_retained_roots<File,Hash,S,Bind,A,R,J,V,Seek,Read,Open,Name,Key>(s
         result
     };
     let recode=|p:&u64| -> (bytes:Vec<u8>) ensures bytes@==names(*p), {name_of(p).encode()};
+    assert(within_limit);
+    assert(cold::certified(first,physical@,reader.image(),names,scheme,limit,hash));
     let replayed=cold::scan_checkpoint(&mut reader,end,scheme,limit,hash,decode,recode,
         first,prior_rows,Ghost(transitions),Ghost(names),Ghost(rows@));
-    let physical=Ghost(prior_rows@+cold::checkpoint_rows(transitions,names,rows@));
     let (mut native_reader,native_end)=open(&media,0u64);
     let native=cold::native_checkpoint::recover_checkpoint(&mut native_reader,native_end,limit,scheme,decode,recode,hash,first,physical,Ghost(names));
     proof {

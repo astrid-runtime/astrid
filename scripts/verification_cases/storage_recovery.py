@@ -596,6 +596,8 @@ def consumer_defects():
     for label, source, clause, weaker, consumer in [
         ("retirement evidence", barrier, "out matches Ok(Err(e)) ==> retirement_refused(initial,rewind,e)", "true", live),
         ("canonical sync refusal", barrier, "out matches Err(e) ==> fold_refused(initial,arena,representations,roots,volume,e)", "true", live),
+        ("stable image at final file sync", frontier, "drained.canonical_stable()==old(sink).canonical_stable() && drained.file_image()",
+         "drained.file_image()", barrier),
         ("truncate length", barrier, "resize_buffered(&mut s,0)?", "resize_buffered(&mut s,1)?", barrier),
         ("resize error source", frontier, "out matches Err(e) ==> old(self).resize_error(length,e)", "true", frontier),
     ]:

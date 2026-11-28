@@ -233,8 +233,9 @@ pub(super) fn publish_buffer<S:BufferedWal>(sink:&mut S) -> (out:Result<(),S::Er
         out.is_ok() ==> final(sink).canonical_stable()==(if old(sink).volume_wal() {old(sink).canonical_pending()} else {old(sink).canonical_stable()}),
         final(sink).roots_target()==old(sink).roots_target() && final(sink).arena_target()==old(sink).arena_target(),
         out matches Err(e) ==> old(sink).drain_error(e) ||
-            exists|drained:S| drained.wal_target()==old(sink).wal_target() &&
-                drained.file_image()==old(sink).buffered_image() && #[trigger] drained.sync_error(e),
+            exists|drained:S| !drained.volume_wal() && drained.wal_target()==old(sink).wal_target() &&
+                drained.roots_target()==old(sink).roots_target() && drained.arena_target()==old(sink).arena_target() &&
+                drained.canonical_stable()==old(sink).canonical_stable() && drained.file_image()==old(sink).buffered_image() && #[trigger] drained.sync_error(e),
 {
     match sink.drain()? {
         WalDrain::File=>sink.sync_file(),

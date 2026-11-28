@@ -79,7 +79,7 @@ fn checkpoint_resize<M:Files,W:Copy,S:crate::group_frontier::ResizeWal,F:FnOnce(
     Ok((sink,result))
 }
 
-/// Observe the actual resize log, including a drain failure before a resize was attempted.
+/// A completed resize call records its requested length and the canonical images stable at that call.
 spec fn resize_observed<S:crate::group_frontier::ResizeWal>(before:S,after:S) -> bool {
     let stable=if before.volume_wal() {before.canonical_pending()} else {before.canonical_stable()};
     &&& before.wal_target()==after.wal_target()
@@ -98,7 +98,9 @@ pub(super) closed spec fn stopped_retirement<S:crate::group_frontier::ResizeWal,
         crate::group_frontier::CheckpointError::Sync(e)=>exists|t:S,r:S| resize_observed(initial,t) &&
             t.canonical_stable()==stable && t.buffered_image()==Seq::<u8>::empty() && #[trigger] rewind.ensures((t,),Ok(r)) &&
             r.canonical_stable()==stable && r.buffered_image()==Seq::<u8>::empty() &&
-            (r.drain_error(e) || exists|d:S| d.wal_target()==r.wal_target() && d.file_image()==r.buffered_image() && #[trigger] d.sync_error(e)),
+            (r.drain_error(e) || exists|d:S| !d.volume_wal() && d.wal_target()==initial.wal_target() &&
+                d.roots_target()==initial.roots_target() && d.arena_target()==initial.arena_target() &&
+                d.canonical_stable()==stable && d.file_image()==Seq::<u8>::empty() && #[trigger] d.sync_error(e)),
     }
 }
 
@@ -129,7 +131,8 @@ fn retire_wal<S:crate::group_frontier::ResizeWal,R:FnOnce(S)->Result<S,S::Error>
 {
     use crate::group_frontier::{checkpoint_io,publish_buffer};
     checkpoint_io(sink,truncate_wal::<S>,rewind,|mut s:S| -> (out:Result<S,S::Error>)
-        ensures out matches Err(e) ==> s.drain_error(e) || exists|d:S| d.wal_target()==s.wal_target() &&
+        ensures out matches Err(e) ==> s.drain_error(e) || exists|d:S| !d.volume_wal() && d.wal_target()==s.wal_target() &&
+                d.roots_target()==s.roots_target() && d.arena_target()==s.arena_target() && d.canonical_stable()==s.canonical_stable() &&
                 d.file_image()==s.buffered_image() && #[trigger] d.sync_error(e),
             out matches Ok(t) ==> t.roots_target()==s.roots_target() && t.arena_target()==s.arena_target() && t.wal_target()==s.wal_target() && t.stable_image()==s.buffered_image() &&
             t.canonical_stable()==(if s.volume_wal() {s.canonical_pending()} else {s.canonical_stable()}),
