@@ -269,6 +269,20 @@ proof fn last_applied<P>(base:Map<P,(RootState,u64)>,rows:Seq<Row<P>>)
     ensures applied(base,rows,rows.len()).get(rows.last().key)==Some((rows.last().root,rows.last().loc.offset)),
 {reveal_with_fuel(applied,2);}
 
+pub(crate) proof fn checkpoint_ack<P>(first:InitialSnapshot<P>,prior:Seq<Row<P>>,batch:Seq<Transition<P>>,locs:Seq<ArenaLocation>,
+    names:spec_fn(P)->Seq<u8>,table:Map<P,(RootState,u64)>)
+    requires batch.len()==locs.len()>0,({
+        let rows=prior+checkpoint_rows(batch,names,locs);
+        match first {None=>table==prefix(rows,rows.len()),Some(img)=>snapshot::matches_history(img@,rows,table)}
+    }),
+    ensures table.get(batch.last().0)==Some((batch.last().2,locs.last().offset)),
+{
+    let suffix=checkpoint_rows(batch,names,locs);let rows=prior+suffix;
+    let base=match first {None=>Map::empty(),Some(img)=>snapshot::applied_base(img@,rows,table)};
+    assert(rows.last()==suffix[batch.len()-1]);
+    last_applied(base,rows);
+}
+
 pub(crate) closed spec fn failed_suffix<R:scan::FrameReader,P>(base:Map<P,(RootState,u64)>,rows:Seq<Row<P>>,image:Seq<u8>,target:(int,Seq<u8>),at:u64,f:Failure<R::Error>) -> bool {
     exists|i:int| 0<=i<rows.len() && (#[trigger] rows[i]).loc.offset==at && accepted(base,rows,i as nat) &&
                 refused_at::<R,P>(image,target,rows[i],applied(base,rows,i as nat),f)

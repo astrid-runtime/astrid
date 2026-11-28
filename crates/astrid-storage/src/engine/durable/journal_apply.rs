@@ -125,12 +125,20 @@ pub(super) fn apply<P:Ord,D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy>(ta
 
 pub(super) enum VisitError { Decode(usize,super::journal_payload::Error), Apply(Error) }
 
+/// Retain the decoder's row correspondence when the visitor accepts a snapshot.
+pub(super) open spec fn dispatched(r:Record,data:Seq<u8>,scheme:root_wire::Scheme) -> bool {
+    match r {
+        Record::Transition(t)=>data.len()>=8 && super::journal_payload::tag(data)==t.principal.len() && t.principal.len()<snapshot::SENTINEL,
+        Record::Snapshot(rows)=>super::journal_payload::snapshot_header(data,rows.len()) &&
+            forall|wire:snapshot::WireRows,ends:Seq<usize>,count:usize|
+                super::journal_payload::snapshot_header(data,count) && #[trigger] snapshot::layout(data,17,count,scheme,wire,ends)
+                    ==> rows.len()==count && snapshot::matches_rows(rows@,wire),
+    }
+}
+
 pub(super) open spec fn step<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>>(data:Seq<u8>,at:u64,
     scheme:root_wire::Scheme,before:Map<P,(RootState,u64)>,after:Map<P,(RootState,u64)>,decode:D,recode:C) -> bool {
-    exists|r:Record| #[trigger] accepted(r,data,at,scheme,before,after,decode,recode) && match r {
-        Record::Transition(t)=>data.len()>=8 && super::journal_payload::tag(data)==t.principal.len() && t.principal.len()<snapshot::SENTINEL,
-        Record::Snapshot(rows)=>super::journal_payload::snapshot_header(data,rows.len()),
-    }
+    exists|r:Record| #[trigger] accepted(r,data,at,scheme,before,after,decode,recode) && dispatched(r,data,scheme)
 }
 
 /// Refusals carry the decoder's wire evidence or a byte-bound decoded record

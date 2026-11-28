@@ -70,10 +70,7 @@ proof fn transition_step<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>>(row:Row<P>,
     let data=row.payload(scheme);
     transition_fields(row.name,row.prior,row.root,scheme);
     let r=choose|r:journal_payload::Record| #[trigger] journal_apply::accepted(r,data,row.loc.offset,scheme,before,after,decode,recode) &&
-        match r {
-            journal_payload::Record::Transition(t)=>data.len()>=8 && journal_payload::tag(data)==t.principal.len() && t.principal.len()<crate::journal_snapshot::SENTINEL,
-            journal_payload::Record::Snapshot(rows)=>journal_payload::snapshot_header(data,rows.len()),
-        };
+        journal_apply::dispatched(r,data,scheme);
     match r {
         journal_payload::Record::Snapshot(rows)=>{
             vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
@@ -105,14 +102,14 @@ proof fn transition_step<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>>(row:Row<P>,
 }
 
 
-proof fn extend_prefix<P>(rows:Seq<Row<P>>,i:nat,before:Map<P,(RootState,u64)>,after:Map<P,(RootState,u64)>)
-    requires i<rows.len(),before==prefix(rows,i),consecutive(rows,i),rows[i as int].admitted(before),
+proof fn extend_prefix<P>(base:Map<P,(RootState,u64)>,rows:Seq<Row<P>>,i:nat,before:Map<P,(RootState,u64)>,after:Map<P,(RootState,u64)>)
+    requires i<rows.len(),before==applied(base,rows,i),accepted(base,rows,i),rows[i as int].admitted(before),
         after==before.insert(rows[i as int].key,(rows[i as int].root,rows[i as int].loc.offset)),
-    ensures after==prefix(rows,i+1),consecutive(rows,i+1),
+    ensures after==applied(base,rows,i+1),accepted(base,rows,i+1),
 {
     reveal_with_fuel(applied,1);
-    assert forall|j:int| 0<=j<i+1 implies (#[trigger] rows[j]).admitted(applied(Map::empty(),rows,j as nat)) by {
-        if j<i {assert(rows[j].admitted(applied(Map::empty(),rows,j as nat)));}
+    assert forall|j:int| 0<=j<i+1 implies (#[trigger] rows[j]).admitted(applied(base,rows,j as nat)) by {
+        if j<i {assert(rows[j].admitted(applied(base,rows,j as nat)));}
     }
 }
 
@@ -120,72 +117,95 @@ proof fn extend_prefix<P>(rows:Seq<Row<P>>,i:nat,before:Map<P,(RootState,u64)>,a
 #[verifier::rlimit(15)]
 proof fn align_prefix<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
     calls:Seq<frame_scan::Call>,states:Seq<Map<P,(RootState,u64)>>,table:Map<P,(RootState,u64)>,rows:Seq<Row<P>>,
-    image:Seq<u8>,end:u64,scheme:root_wire::Scheme,limit:u64,decode:D,recode:C,hash:H,n:nat)
+    image:Seq<u8>,end:u64,scheme:root_wire::Scheme,limit:u64,decode:D,recode:C,hash:H,skip:nat,origin:u64,n:nat)
     requires crate::hosted_journal_scan::reconstructs(calls,states,table,image,end,limit,scheme,decode,recode,hash),
-        describes(rows,image,scheme,limit,hash),n<=calls.len(),n<=rows.len(),
+        describes_suffix(origin,rows,image,scheme,limit,hash),skip+n<=calls.len(),n<=rows.len(),
+        frame_scan::boundary(calls,skip,0)==origin,
         forall|i:int,b:&[u8],p:Option<P>| 0<=i<rows.len() && b@==(#[trigger] rows[i]).name &&
             #[trigger] decode.ensures((b,),p) ==> p==Some(rows[i].key),
-    ensures states[n as int]==prefix(rows,n),consecutive(rows,n),
-        frame_scan::boundary(calls,n,0)==boundary(0,rows,n),
+    ensures states[skip+n as int]==applied(states[skip as int],rows,n),accepted(states[skip as int],rows,n),
+        frame_scan::boundary(calls,skip+n,0)==boundary(origin,rows,n),
     decreases n,
 {
     if n==0 {reveal_with_fuel(applied,1);}
     else {
         let i=(n-1) as nat;
-        align_prefix(calls,states,table,rows,image,end,scheme,limit,decode,recode,hash,i);
-        let row=rows[i as int];let call=calls[i as int];
-        assert(call.0==frame_scan::boundary(calls,i,0));
-        assert(row.loc.offset==boundary(0,rows,i));
+        align_prefix(calls,states,table,rows,image,end,scheme,limit,decode,recode,hash,skip,origin,i);
+        let row=rows[i as int];let call=calls[skip+i as int];
+        assert(call.0==frame_scan::boundary(calls,skip+i,0));
+        assert(row.loc.offset==boundary(origin,rows,i));
         assert(row.frames(image,scheme,limit,hash) && call.0==row.loc.offset);
         assert(frame_scan::authentic(image,call.0,call.1,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash));
         frame_matches(row,image,call.1,scheme,limit,hash);
-        assert(journal_apply::step(calls[i as int].1,calls[i as int].0,scheme,states[i as int],states[i as int+1],decode,recode));
+        assert(journal_apply::step(calls[skip+i as int].1,calls[skip+i as int].0,scheme,states[skip+i as int],states[skip+i as int+1],decode,recode));
         assert forall|b:&[u8],p:Option<P>| b@==row.name && #[trigger] decode.ensures((b,),p)
             implies p==Some(row.key) by { assert(rows[i as int].name==b@); }
-        transition_step(row,states[i as int],states[n as int],scheme,decode,recode);
+        transition_step(row,states[skip+i as int],states[skip+n as int],scheme,decode,recode);
         assert(call.1.len()==row.loc.payload_len);
-        assert(frame_scan::boundary(calls,n,0)==boundary(0,rows,n));
-        extend_prefix(rows,i,states[i as int],states[n as int]);
+        assert(frame_scan::boundary(calls,skip+n,0)==boundary(origin,rows,n));
+        extend_prefix(states[skip as int],rows,i,states[skip+i as int],states[skip+n as int]);
     }
 }
 
-/// Every success of the actual frame scanner and RootHistory visitor on this
-/// certified transition journal must reconstruct the same table.
-pub(super) proof fn success<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
-    table:Map<P,(RootState,u64)>,rows:Seq<Row<P>>,image:Seq<u8>,end:u64,scheme:root_wire::Scheme,
-    limit:u64,decode:D,recode:C,hash:H)
+/// Align the shared visitor with the optional snapshot and every subsequent transition through EOF.
+proof fn success<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    table:Map<P,(RootState,u64)>,first:InitialSnapshot<P>,rows:Seq<Row<P>>,image:Seq<u8>,end:u64,scheme:root_wire::Scheme,
+    limit:u64,decode:D,recode:C,hash:H,names:spec_fn(P)->Seq<u8>)
     requires crate::hosted_journal_scan::recovered(table,image,end,limit,scheme,decode,recode,hash),
-        describes(rows,image,scheme,limit,hash),end==image.len(),
-        forall|i:int,b:&[u8],p:Option<P>| 0<=i<rows.len() && b@==(#[trigger] rows[i]).name &&
-            #[trigger] decode.ensures((b,),p) ==> p==Some(rows[i].key),
-    ensures table==prefix(rows,rows.len()),consecutive(rows,rows.len()),
+        certified(first,rows,image,names,scheme,limit,hash),end==image.len(),
+        forall|p:P,b:&[u8],v:Option<P>| b@==#[trigger] names(p) && #[trigger] decode.ensures((b,),v) ==> v==Some(p),
+    ensures match first {None=>table==prefix(rows,rows.len()) && consecutive(rows,rows.len()),
+        Some(img)=>snapshot::matches_history(img@,rows,table)},
 {
     let (calls,states)=crate::hosted_journal_scan::successful_trace(table,image,end,limit,scheme,decode,recode,hash);
-    let n=if calls.len()<rows.len() {calls.len()} else {rows.len()};
-    align_prefix(calls,states,table,rows,image,end,scheme,limit,decode,recode,hash,n);
+    let skip=if first.is_some() {1nat} else {0nat};
+    let origin=first_transition(first);
+    if let Some(img)=first {
+        snapshot::snapshot_tag(img@,image,scheme,limit,hash,names);
+        if calls.len()==0 {assert(frame_scan::boundary(calls,0,0)==end);}
+        let call=calls[0];
+        assert(call.0==0 && frame_scan::authentic(image,0,call.1,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash));
+        let (b,sum)=choose|b:&[u8],sum:[u8;32]| b@==call.1 && #[trigger] hash.ensures((frame::ROOT_MAGIC,call.1.len() as u64,b),sum) &&
+            image.subrange(0,52+call.1.len() as int)==frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,call.1.len() as u64,sum)+call.1;
+        frame_fields(image,0,call.1,sum);
+        assert(image.subrange(0,52+img@.bytes.len() as int) =~= image.take(52+img@.bytes.len() as int));
+        frame_fields(image,0,img@.bytes,img@.loc.checksum);
+        assert(journal_apply::step(call.1,call.0,scheme,states[0],states[1],decode,recode));
+        snapshot::native_step(img@,image,scheme,limit,hash,names,states[1],decode,recode);
+    }
+    assert forall|i:int,b:&[u8],v:Option<P>| 0<=i<rows.len() && b@==(#[trigger] rows[i]).name &&
+        #[trigger] decode.ensures((b,),v) implies v==Some(rows[i].key) by {assert(names(rows[i].key)==b@);}
+    let remaining=(calls.len()-skip) as nat;
+    let n=if remaining<rows.len() {remaining} else {rows.len()};
+    align_prefix(calls,states,table,rows,image,end,scheme,limit,decode,recode,hash,skip,origin,n);
     if n<rows.len() {
         let row=rows[n as int];assert(row.frames(image,scheme,limit,hash));
         assert(row.loc.offset==end);
     }
-    if n<calls.len() {
-        let call=calls[n as int];assert(call.0==end);
+    if n<remaining {
+        let call=calls[skip+n as int];assert(call.0==end);
         assert(frame_scan::authentic(image,call.0,call.1,frame::ROOT_MAGIC,frame::FRAME_VERSION,limit,hash));
     }
-    assert(n==calls.len()==rows.len());
+    assert(n==remaining==rows.len());
+    if let Some(img)=first {
+        assert(img@.restored(states[1]));
+        snapshot::from_restored(img@,states[1],rows,table);
+    }
 }
-/// Run the shared scanner with the byte certificate produced by a transition-only checkpoint.
-pub(crate) fn recover_transitions<R:scan::FrameReader,P:Ord,D,C,H>(reader:&mut R,end:u64,limit:u64,
-    scheme:root_wire::Scheme,decode:D,recode:C,hash:H,Ghost(rows):Ghost<Seq<Row<P>>>,Ghost(names):Ghost<spec_fn(P)->Seq<u8>>)
+/// Run the shared scanner with the byte certificate produced by a completed checkpoint.
+pub(crate) fn recover_checkpoint<R:scan::FrameReader,P:Ord,D,C,H>(reader:&mut R,end:u64,limit:u64,
+    scheme:root_wire::Scheme,decode:D,recode:C,hash:H,first:InitialSnapshot<P>,Ghost(rows):Ghost<Seq<Row<P>>>,Ghost(names):Ghost<spec_fn(P)->Seq<u8>>)
     -> (out:Result<BTreeMap<P,(RootState,u64)>,crate::hosted_journal_scan::ScanError<P,R::Error>>)
     where D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
     requires old(reader).position()==0,end==old(reader).image().len(),
-        certified(None,rows,old(reader).image(),names,scheme,limit,hash),obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
+        certified(first,rows,old(reader).image(),names,scheme,limit,hash),obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
         forall|b:&[u8]| #[trigger] decode.requires((b,)),forall|p:&P| #[trigger] recode.requires((p,)),
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((frame::ROOT_MAGIC,n,b)),
         forall|p:P,b:&[u8],v:Option<P>| b@==#[trigger] names(p) && #[trigger] decode.ensures((b,),v) ==> v==Some(p),
     ensures final(reader).image()==old(reader).image(),final(reader).target()==old(reader).target(),
         out matches Ok(t) ==> final(reader).position()==end && btree_map_inv(&t) &&
-            t@==prefix(rows,rows.len()) && consecutive(rows,rows.len()),
+            match first {None=>t@==prefix(rows,rows.len()) && consecutive(rows,rows.len()),
+                Some(img)=>snapshot::matches_history(img@,rows,t@)},
         out matches Err(crate::hosted_journal_scan::ScanError::Frame(at,e,t)) ==> btree_map_inv(&t) &&
             crate::hosted_journal_scan::stopped(final(reader),at,end,e,limit,scheme,decode,recode,hash) &&
             crate::hosted_journal_scan::recovered(t@,old(reader).image(),at,limit,scheme,decode,recode,hash),
@@ -195,9 +215,7 @@ pub(crate) fn recover_transitions<R:scan::FrameReader,P:Ord,D,C,H>(reader:&mut R
     let result=crate::hosted_journal_scan::recover(reader,end,limit,scheme,decode,recode,hash);
     proof {
         if let Ok(t)=&result {
-            assert forall|i:int,b:&[u8],v:Option<P>| 0<=i<rows.len() && b@==(#[trigger] rows[i]).name &&
-                #[trigger] decode.ensures((b,),v) implies v==Some(rows[i].key) by {assert(names(rows[i].key)==b@);}
-            success(t@,rows,reader.image(),end,scheme,limit,decode,recode,hash);
+            success(t@,first,rows,reader.image(),end,scheme,limit,decode,recode,hash,names);
         }
     }
     result

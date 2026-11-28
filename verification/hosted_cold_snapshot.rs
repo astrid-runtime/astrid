@@ -56,6 +56,45 @@ pub(crate) closed spec fn certified<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(img:Image
     &&& forall|i:int| 0<=i<img.keys.len() ==> (#[trigger] img.wire[i]).0==names(img.keys[i])
 }
 
+/// The production visitor installs the owners and roots certified by the compaction writer.
+pub(crate) proof fn native_step<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    img:Image<P>,image:Seq<u8>,scheme:root_wire::Scheme,limit:u64,hash:H,names:spec_fn(P)->Seq<u8>,
+    table:Map<P,(RootState,u64)>,decode:D,recode:C)
+    requires certified(img,image,scheme,limit,hash,names),
+        crate::journal_apply::step(img.bytes,0,scheme,Map::empty(),table,decode,recode),
+        forall|p:P,b:&[u8],v:Option<P>| b@==#[trigger] names(p) && #[trigger] decode.ensures((b,),v) ==> v==Some(p),
+    ensures img.restored(table),
+{
+    let record=choose|r:payload::Record| #[trigger] crate::journal_apply::accepted(r,img.bytes,0,scheme,Map::empty(),table,decode,recode)
+        && crate::journal_apply::dispatched(r,img.bytes,scheme);
+    match record {
+        payload::Record::Transition(_)=>{
+            vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+            assert(img.bytes.take(8) =~= vstd::bytes::spec_u64_to_le_bytes(snapshot::SENTINEL));
+        },
+        payload::Record::Snapshot(rows)=>{
+            assert(snapshot::layout(img.bytes,17,img.wire.len() as usize,scheme,img.wire,img.ends));
+            assert(snapshot::matches_rows(rows@,img.wire));
+            let ids=choose|ids:Seq<P>| ids.len()==rows.len() && #[trigger] snapshot::image(rows@,ids,table) &&
+                forall|i:int| 0<=i<ids.len() ==> #[trigger] crate::journal_apply::bound_name(rows@[i].0@,ids[i],decode,recode);
+            assert(ids =~= img.keys) by {
+                assert forall|i:int| 0<=i<ids.len() implies #[trigger] ids[i]==img.keys[i] by {
+                    assert(snapshot::row_matches(rows@[i],img.wire[i]));
+                    assert(crate::journal_apply::bound_name(rows@[i].0@,ids[i],decode,recode));
+                    let b=choose|b:&[u8]| b@==rows@[i].0@ && #[trigger] crate::journal_transition::named(b,ids[i],decode,recode);
+                    assert(b@==names(img.keys[i]));
+                    assert(decode.ensures((b,),Some(ids[i])));
+                }
+            }
+            assert forall|i:int| 0<=i<img.keys.len() implies (#[trigger] table[img.keys[i]]).1==0 &&
+                history::represents(img.wire[i].1,table[img.keys[i]].0) by {
+                assert(snapshot::row_matches(rows@[i],img.wire[i]));
+                assert(table.get(ids[i])==Some((rows@[i].1,0u64)));
+            }
+        },
+    }
+}
+
 pub(crate) proof fn first_body_tag(image:Seq<u8>,hdr:Seq<u8>,body:Seq<u8>)
     requires hdr.len()==52,body.len()>=8,image.take(52+body.len() as int)==hdr+body,52+body.len()<=image.len(),
     ensures image.subrange(52,60)==body.take(8),body.len()>8 ==> image[60]==body[8],
@@ -74,6 +113,8 @@ pub(crate) proof fn snapshot_tag<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(img:Image<P>
     requires certified(img,image,scheme,limit,hash,names),
     ensures image.len()>=69, image.subrange(52,60)==vstd::bytes::spec_u64_to_le_bytes(snapshot::SENTINEL),
         image[60]==snapshot::RECORD,
+        img.loc.payload_len==img.bytes.len() && 52+img.bytes.len()<=image.len() &&
+        image.take(52+img.bytes.len() as int)==frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,img.loc.payload_len,img.loc.checksum)+img.bytes,
 {
     vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
     let hdr=frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,img.loc.payload_len,img.loc.checksum);
@@ -224,10 +265,30 @@ pub(crate) closed spec fn matches_history<P>(img:Image<P>,rows:Seq<transitions::
         #[trigger] transitions::accepted(base,rows,rows.len()) && table==transitions::applied(base,rows,rows.len())
 }
 
+pub(crate) proof fn from_restored<P>(img:Image<P>,base:Map<P,(RootState,u64)>,rows:Seq<transitions::Row<P>>,table:Map<P,(RootState,u64)>)
+    requires img.restored(base),transitions::accepted(base,rows,rows.len()),table==transitions::applied(base,rows,rows.len()),
+    ensures matches_history(img,rows,table),
+{}
+
 pub(crate) proof fn applied_base<P>(img:Image<P>,rows:Seq<transitions::Row<P>>,table:Map<P,(RootState,u64)>) -> (base:Map<P,(RootState,u64)>)
     requires matches_history(img,rows,table),
     ensures img.restored(base) && table==transitions::applied(base,rows,rows.len()),
 {choose|b:Map<P,(RootState,u64)>| img.restored(b) && #[trigger] transitions::accepted(b,rows,rows.len()) && table==transitions::applied(b,rows,rows.len())}
+
+pub(crate) proof fn unique_history<P>(img:Image<P>,rows:Seq<transitions::Row<P>>,a:Map<P,(RootState,u64)>,b:Map<P,(RootState,u64)>)
+    requires matches_history(img,rows,a),matches_history(img,rows,b),
+    ensures a==b,
+{
+    let left=applied_base(img,rows,a);let right=applied_base(img,rows,b);
+    assert(left =~= right) by {
+        assert forall|k:P| left.contains_key(k) implies #[trigger] left[k]==right[k] by {
+            assert(img.keys.contains(k));
+            let i=choose|i:int| 0<=i<img.keys.len() && img.keys[i]==k;
+            assert(left[img.keys[i]].1==0 && right[img.keys[i]].1==0);
+            history::unique(img.wire[i].1,left[k].0,right[k].0);
+        }
+    }
+}
 
 pub(crate) open spec fn read_failure<R:scan::FrameReader,P>(img:Image<P>,image:Seq<u8>,target:(int,Seq<u8>),e:Failure<R::Error>) -> bool {
     match e {

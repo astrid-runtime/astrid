@@ -581,6 +581,16 @@ def consumer_defects():
             f"native checkpoint loses {label}", native,
             lambda s, a=clause, b=defect: replace_once(s, a, b), native,
         )
+    for label, source, clause, weaker, consumer in [
+        ("decoder row correspondence", Path("crates/astrid-storage/src/engine/durable/journal_apply.rs"),
+         "rows.len()==count && snapshot::matches_rows(rows@,wire)", "rows.len()==count", Path("verification/hosted_cold_snapshot.rs")),
+        ("restored owner table", native, "Some(img)=>snapshot::matches_history(img@,rows,t@)", "Some(_)=>true", live),
+        ("physical start", live, "open(&media,0u64)", "open(&media,end)", live),
+    ]:
+        yield (
+            f"native compacted checkpoint loses {label}", source,
+            lambda s, a=clause, b=weaker: replace_once(s, a, b), consumer,
+        )
     cold_snapshot = Path("verification/hosted_cold_snapshot.rs")
     for label, clause, consumer in [
         ("writer rows", "snapshot::matches_rows(roots@,img@.wire)", cold_snapshot),
