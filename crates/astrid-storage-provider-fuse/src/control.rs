@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::net::{UnixListener as StdUnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
@@ -135,11 +135,10 @@ pub(crate) fn bind_control_listener(path: &Path) -> Result<tokio::net::UnixListe
     if let Some(parent) = path.parent() {
         astrid_core::platform_fs::ensure_private_directory(parent)?;
     }
-    let listener = StdUnixListener::bind(path)
+    let listener = tokio::net::UnixListener::bind(path)
         .with_context(|| format!("bind FUSE service control socket {}", path.display()))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    tokio::net::UnixListener::from_std(listener)
-        .context("convert FUSE control listener to the async runtime")
+    Ok(listener)
 }
 
 /// Send one newline-delimited control request and read one response.
@@ -184,4 +183,22 @@ pub(crate) fn cleanup_service_artifacts(
         let _ = std::fs::remove_dir(mountpoint);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod listener_tests {
+    use super::bind_control_listener;
+    use nix::fcntl::{FcntlArg, OFlag, fcntl};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    #[tokio::test]
+    async fn control_listener_is_nonblocking_and_private() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("control.sock");
+        let listener = bind_control_listener(&path)?.into_std()?;
+        let flags = OFlag::from_bits_retain(fcntl(&listener, FcntlArg::F_GETFL)?);
+        assert!(flags.contains(OFlag::O_NONBLOCK));
+        assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
+        Ok(())
+    }
 }
