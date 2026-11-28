@@ -6,6 +6,18 @@ from .common import replace_once
 
 
 def consumer_defects():
+    marker = Path("verification/hosted_delta_mutation.rs")
+    for label, clause, weaker in [
+        ("address", "row.key@==key@ && (row.value matches", "true && (row.value matches"),
+        ("payload", "row.value matches Some(ValueSlot::Inline(v)) && v@==seq![1u8])",
+         "row.value matches Some(ValueSlot::Inline(_)))"),
+        ("unchanged read", "#[trigger] read.ensures((header,key),Ok(Some(v))) && v@==seq![1u8]",
+         "#[trigger] crate::kv_replacement::bytes(Some(v))==Some(seq![1u8])"),
+    ]:
+        yield (
+            f"marker assignment loses {label}", marker,
+            lambda s, a=clause, b=weaker: replace_once(s, a, b), marker,
+        )
     declaration = Path("crates/astrid-storage/src/engine/root_declaration.rs")
     for label, clause in [
         ("sealed checkpoint origin", "make.ensures((&self.payload().principal,self.payload().commit),hint)"),

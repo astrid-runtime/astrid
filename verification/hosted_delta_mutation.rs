@@ -376,6 +376,67 @@ pub(crate) proof fn decoded_marker<E,F:Fn(&[u8])->Option<E>>(record:&ObjectRecor
     } else {assert(false);}
 }
 
+fn stage_marker(row:crate::kv_replacement::Replacement,overlay:&mut Option<std::sync::Arc<crate::traversal::Node>>) -> (out:Mutation)
+    requires row.fields().1==Some(seq![1u8]),crate::traversal::ordered(*old(overlay)),
+    ensures out.key@==row.fields().0,
+        out.value matches Some(ValueSlot::Inline(v)) && v@==seq![1u8],
+        crate::traversal::ordered(*final(overlay)),
+        forall|q:Seq<u8>| #[trigger] crate::traversal::lookup_spec(*final(overlay),q)==
+            crate::traversal::lookup_spec(*old(overlay),q) || q==row.fields().0,
+        crate::traversal::lookup_spec(*final(overlay),row.fields().0) matches Some(Some(v)) && v@==seq![1u8],
+{
+    let (key,_,value)=row.into_parts();
+    let encoded=crate::overlay_update::stage(overlay,key,value,
+        |data:&Vec<u8>| -> (r:Result<ValueSlot,()>)
+            requires data@==seq![1u8],
+            ensures r matches Ok(ValueSlot::Inline(v)) && v@==data@,
+        {
+            delta::encode(data,|_:&[u8],_:u64| -> Result<ObjectId,()> requires false, {Err(())})
+        });
+    match encoded {Ok(m)=>m,Err(())=>unreached()}
+}
+
+/// Stage a revocation marker from the actual header read. An unchanged value
+/// or a failed read leaves every existing overlay entry intact.
+fn stage_assignment<H,E,R:FnOnce(&H,&[u8])->Result<Option<Vec<u8>>,E>>(
+    header:&H,key:&[u8],overlay:&mut Option<std::sync::Arc<crate::traversal::Node>>,read:R,
+) -> (out:Result<Option<Mutation>,E>)
+    requires crate::traversal::ordered(*old(overlay)),read.requires((header,key)),
+    ensures crate::traversal::ordered(*final(overlay)),
+        match out {
+            Err(e)=>read.ensures((header,key),Err(e)) && *final(overlay)==*old(overlay),
+            Ok(None)=>*final(overlay)==*old(overlay) && exists|v:Vec<u8>|
+                #[trigger] read.ensures((header,key),Ok(Some(v))) && v@==seq![1u8],
+            Ok(Some(row))=>{
+                &&& row.key@==key@ && (row.value matches Some(ValueSlot::Inline(v)) && v@==seq![1u8])
+                &&& exists|old_value:Option<Vec<u8>>| #[trigger] read.ensures((header,key),Ok(old_value)) &&
+                    crate::kv_replacement::bytes(old_value)!=Some(seq![1u8])
+                &&& crate::traversal::lookup_spec(*final(overlay),key@) matches Some(Some(v)) && v@==seq![1u8]
+                &&& forall|q:Seq<u8>| q!=key@ ==> #[trigger] crate::traversal::lookup_spec(*final(overlay),q)==
+                    crate::traversal::lookup_spec(*old(overlay),q)
+            },
+        },
+{
+    use crate::kv_replacement::{Replacement,bytes};
+    let marker=crate::token_authority::PRESENCE_MARKER.as_slice();
+    assert(marker@ =~= seq![1u8]);
+    let ((),mut rows,changed)=Replacement::set_at(header,key,marker,read)?;
+    let ghost prior=choose|v:Option<Vec<u8>>| #[trigger] read.ensures((header,key),Ok(v)) &&
+        Replacement::assignment(rows@,changed,key@,bytes(v),marker@);
+    if !changed {return Ok(None);}
+    let Some(replacement)=rows.pop() else {unreached()};
+    Ok(Some(stage_marker(replacement,overlay)))
+}
+
+fn fresh_marker(key:&[u8]) -> (row:Mutation)
+    ensures row.key@==key@,row.value matches Some(ValueSlot::Inline(v)) && v@==seq![1u8],
+{
+    let read=|_:&(),_:&[u8]| -> (r:Result<Option<Vec<u8>>,()>) ensures r==Ok(None), {Ok(None)};
+    let mut overlay=None;
+    let Ok(Some(mutation))=stage_assignment(&(),key,&mut overlay,read) else {unreached()};
+    mutation
+}
+
 // Reopen the physical record produced for a single presence marker, including
 // the prior component edge. Its address and one-byte value survive the round trip.
 #[verifier::spinoff_prover]
@@ -392,7 +453,7 @@ pub(super) fn written_marker(key:Vec<u8>,previous:Option<ObjectId>,prior_depth:u
     let width=key.len();
     let charge=(width as u64).saturating_add(1);
 
-    let rows=vec![Mutation{key,value:Some(ValueSlot::Inline(vec![crate::token_authority::PRESENCE_MARKER[0]]))}];
+    let rows=vec![fresh_marker(&key)];
     let version=crate::ObjectFormatVersion::new(crate::header_graph::CURRENT_VERSION).unwrap();
     proof {
         reveal_with_fuel(batch::usage,2);
