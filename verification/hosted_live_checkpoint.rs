@@ -139,8 +139,8 @@ fn checkpoint_retained_roots<File,Hash,S,Bind,A,R,J,V,Seek,Read,Open,Name,Key>(s
     earlier:Vec<crate::root_transition::SelectedRoot<u64>>,writer:WriterRoots,file:&mut File,hash:Hash,
     bind:Bind,arena:A,representations:R,roots:J,volume:V,rewind:Seek,
     owner:Owner,scheme:root_wire::Scheme,owners:Ghost<spec_fn(u64)->Owner>,name_of:Name,key_of:Key,
-    open:Open,limit:u64,prior_rows:Ghost<Seq<cold::Row<u64>>>)
-    -> (out:Result<(S,WriterRoots,crate::RootState,Vec<crate::arena_frame::ArenaLocation>,Result<BTreeMap<u64,(crate::RootState,u64)>,(u64,cold::Failure<Read::Error>)>),LiveFoldError<File::Error,S::Error>>)
+    open:Open,limit:u64,first:cold::InitialSnapshot<u64>,prior_rows:Ghost<Seq<cold::Row<u64>>>)
+    -> (out:Result<(S,WriterRoots,crate::RootState,Vec<crate::arena_frame::ArenaLocation>,Result<BTreeMap<u64,(crate::RootState,u64)>,crate::hosted_cold_snapshot::JournalFailure<Read::Error>>),LiveFoldError<File::Error,S::Error>>)
     where File:crate::arena_frame::BatchFile, Hash:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
         S:crate::group_frontier::ResizeWal,Bind:FnOnce(&File)->S,
         A:FnOnce(S)->Result<S,S::Error>,R:FnOnce(S)->Result<S,S::Error>,J:FnOnce(S)->Result<S,S::Error>,
@@ -149,8 +149,8 @@ fn checkpoint_retained_roots<File,Hash,S,Bind,A,R,J,V,Seek,Read,Open,Name,Key>(s
         Name:Fn(&u64)->Owner+Copy,Key:Fn(Owner)->u64+Copy,
     requires btree_map_inv(&writer),obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),obeys_clone_eq::<u64>(),
         old(file).image().len()<=u64::MAX,
-        (old(file).image().len()==0 && prior_rows@.len()==0) ||
-            cold::certified(prior_rows@,old(file).image(),|p:u64| (owners@)(p).bytes(),scheme,limit,hash),
+        (first.is_none() && old(file).image().len()==0 && prior_rows@.len()==0) ||
+            cold::certified(first,prior_rows@,old(file).image(),|p:u64| (owners@)(p).bytes(),scheme,limit,hash),
         forall|p:&u64| #[trigger] name_of.requires((p,)),
         forall|p:&u64,o:Owner| #[trigger] name_of.ensures((p,),o) ==> o.bytes()==(owners@)(*p).bytes(),
         forall|o:Owner| #[trigger] name_of.ensures((&selected.binding().0,),o) ==> o.bytes()==owner.bytes(),
@@ -188,18 +188,26 @@ fn checkpoint_retained_roots<File,Hash,S,Bind,A,R,J,V,Seek,Read,Open,Name,Key>(s
             rows@,i,selected_wire(earlier@[i],names,scheme),hash,crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION)
         &&& folded_journal(image,old(file).image().len() as int,rows@,earlier.len() as int,
             crate::journal_transition::wire(owner.bytes(),scheme,prior,next),hash,crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION)
-        &&& cold::certified(physical,image,names,scheme,limit,hash)
+        &&& cold::certified(first,physical,image,names,scheme,limit,hash)
+        &&& first.is_some()==(vstd::bytes::spec_u64_from_le_bytes(image.subrange(52,60))==crate::journal_snapshot::SENTINEL)
+        &&& first.is_some() ==> image.len()>=69 && image[60]==crate::journal_snapshot::RECORD
         &&& match replayed {
-            Ok(table)=>btree_map_inv(&table) && table@==cold::prefix(physical,physical.len()) &&
-                cold::consecutive(physical,physical.len()) && table@.get(key)==Some((ack,loc.offset)),
-            Err((at,failure))=>cold::failed::<Read,u64>(physical,image,media.roots_target(),at,failure),
+            Ok(table)=>btree_map_inv(&table) && table@.get(key)==Some((ack,loc.offset)) &&
+                match first {None=>table@==cold::prefix(physical,physical.len()) && cold::consecutive(physical,physical.len()),
+                    Some(img)=>crate::hosted_cold_snapshot::matches_history(img@,physical,table@)},
+            Err(crate::hosted_cold_snapshot::JournalFailure::Transition(at,e))=>match first {
+                None=>cold::failed::<Read,u64>(physical,image,media.roots_target(),at,e),
+                Some(img)=>crate::hosted_cold_snapshot::transition_failure::<u64,Read>(img@,physical,image,media.roots_target(),at,e)},
+            Err(crate::hosted_cold_snapshot::JournalFailure::Snapshot(e))=>first matches Some(img) &&
+                crate::hosted_cold_snapshot::read_failure::<Read,u64>(img@,image,media.roots_target(),e),
+
         }
     },
 {
     use crate::arena_frame::{ROOT_MAGIC,FRAME_VERSION};
     let ghost names=|p:u64| (owners@)(p).bytes();
     proof {
-        if old(file).image().len()==0 && prior_rows@.len()==0 {
+        if first.is_none() && old(file).image().len()==0 && prior_rows@.len()==0 {
             assert(old(file).image() =~= Seq::empty());
             assert(prior_rows@ =~= Seq::empty());
             cold::empty_checkpoint(names,scheme,limit,hash);
@@ -278,7 +286,7 @@ fn checkpoint_retained_roots<File,Hash,S,Bind,A,R,J,V,Seek,Read,Open,Name,Key>(s
     };
     let recode=|p:&u64| -> (bytes:Vec<u8>) ensures bytes@==names(*p), {name_of(p).encode()};
     let replayed=cold::scan_checkpoint(&mut reader,start,end,scheme,limit,hash,decode,recode,
-        prior_rows,Ghost(old(file).image()),Ghost(transitions),Ghost(names),Ghost(rows@));
+        first,prior_rows,Ghost(old(file).image()),Ghost(transitions),Ghost(names),Ghost(rows@));
     Ok((media,installed,ack,rows,replayed))
 }
 

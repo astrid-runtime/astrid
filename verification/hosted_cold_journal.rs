@@ -1,4 +1,5 @@
 //! Reconstruct root-journal transitions using only the physical reader and codec.
+use crate::hosted_cold_snapshot as snapshot;
 use crate::{ArenaLocation,RootState,arena_frame as frame,frame_repair as scan,journal_history as history,
     journal_transition as journal,root_wire};
 use std::collections::BTreeMap;
@@ -263,6 +264,11 @@ pub(crate) proof fn extend_readable<P:Ord,H,D,C>(rows:Seq<Row<P>>,old_image:Seq<
     assert(prefix(extended,extended.len())==prefix(rows,rows.len()).insert(key,(next,old_image.len() as u64)));
 }
 
+proof fn last_applied<P>(base:Map<P,(RootState,u64)>,rows:Seq<Row<P>>)
+    requires rows.len()>0,
+    ensures applied(base,rows,rows.len()).get(rows.last().key)==Some((rows.last().root,rows.last().loc.offset)),
+{reveal_with_fuel(applied,2);}
+
 pub(crate) closed spec fn failed_suffix<R:scan::FrameReader,P>(base:Map<P,(RootState,u64)>,rows:Seq<Row<P>>,image:Seq<u8>,target:(int,Seq<u8>),at:u64,f:Failure<R::Error>) -> bool {
     exists|i:int| 0<=i<rows.len() && (#[trigger] rows[i]).loc.offset==at && accepted(base,rows,i as nat) &&
                 refused_at::<R,P>(image,target,rows[i],applied(base,rows,i as nat),f)
@@ -335,26 +341,74 @@ pub(crate) fn scan_suffix<R:scan::FrameReader,P:Ord,H,D,C>(reader:&mut R,start:u
 }
 
 /// The certificate indexes physical transition frames and their canonical key names.
+pub(crate) type InitialSnapshot<P> = Option<Ghost<snapshot::Image<P>>>;
+
+spec fn first_transition<P>(first:InitialSnapshot<P>) -> u64 {
+    match first {Some(img)=>(52+img@.bytes.len()) as u64,None=>0}
+}
+
 pub(crate) closed spec fn certified<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
-    rows:Seq<Row<P>>,image:Seq<u8>,names:spec_fn(P)->Seq<u8>,scheme:root_wire::Scheme,limit:u64,hash:H) -> bool {
-    &&& describes(rows,image,scheme,limit,hash)
+    first:InitialSnapshot<P>,rows:Seq<Row<P>>,image:Seq<u8>,names:spec_fn(P)->Seq<u8>,scheme:root_wire::Scheme,limit:u64,hash:H) -> bool {
+    &&& first matches Some(img) ==> snapshot::certified(img@,image,scheme,limit,hash,names) && 52+img@.bytes.len()<=u64::MAX
+    &&& describes_suffix(first_transition(first),rows,image,scheme,limit,hash)
     &&& forall|i:int| 0<=i<rows.len() ==> (#[trigger] rows[i]).name==names(rows[i].key)
 }
 
+proof fn transition_tag<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(row:Row<P>,image:Seq<u8>,scheme:root_wire::Scheme,
+    limit:u64,hash:H)
+    requires row.frames(image,scheme,limit,hash),row.loc.offset==0,
+    ensures image.len()>=60,vstd::bytes::spec_u64_from_le_bytes(image.subrange(52,60))==row.name.len()<u64::MAX,
+{
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    let body=row.payload(scheme);
+    let hdr=frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,row.loc.payload_len,row.loc.checksum);
+    assert(hdr.len()==52);
+    assert(body.take(8) =~= vstd::bytes::spec_u64_to_le_bytes(row.name.len() as u64));
+    assert(image.take(52+body.len() as int) =~= image.subrange(0,52+row.loc.payload_len));
+    snapshot::first_body_tag(image,hdr,body);
+    assert(vstd::bytes::spec_u64_from_le_bytes(body.take(8))==row.name.len() as u64);
+}
+
+/// The layout witness agrees with the discriminator observed by journal dispatch.
+pub(crate) proof fn physical_start<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(first:InitialSnapshot<P>,rows:Seq<Row<P>>,
+    image:Seq<u8>,names:spec_fn(P)->Seq<u8>,scheme:root_wire::Scheme,limit:u64,hash:H)
+    requires certified(first,rows,image,names,scheme,limit,hash),rows.len()>0,
+    ensures image.len()>=60,first.is_some()==(vstd::bytes::spec_u64_from_le_bytes(image.subrange(52,60))==crate::journal_snapshot::SENTINEL),
+        first.is_some() ==> image.len()>=69 && image[60]==crate::journal_snapshot::RECORD,
+{
+    match first {
+        Some(img)=>{
+            snapshot::snapshot_tag(img@,image,scheme,limit,hash,names);
+            vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+        },
+        None=>{
+            assert(rows[0].frames(image,scheme,limit,hash) && rows[0].loc.offset==0);
+            transition_tag(rows[0],image,scheme,limit,hash);
+        },
+    }
+}
+
+/// A compaction snapshot forms a complete starting journal with no later transitions.
+pub(crate) proof fn compacted_checkpoint<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(img:snapshot::Image<P>,image:Seq<u8>,
+    names:spec_fn(P)->Seq<u8>,scheme:root_wire::Scheme,limit:u64,hash:H)
+    requires snapshot::certified(img,image,scheme,limit,hash,names),52+img.bytes.len()==image.len()<=u64::MAX,
+    ensures certified(Some(Ghost(img)),Seq::<Row<P>>::empty(),image,names,scheme,limit,hash),
+{}
+
 pub(crate) proof fn empty_checkpoint<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
     names:spec_fn(P)->Seq<u8>,scheme:root_wire::Scheme,limit:u64,hash:H)
-    ensures certified(Seq::<Row<P>>::empty(),Seq::empty(),names,scheme,limit,hash),
+    ensures certified(None,Seq::<Row<P>>::empty(),Seq::empty(),names,scheme,limit,hash),
 {}
 
 /// Scan the old prefix and the new group from physical zero. The initial table is empty.
 #[verifier::spinoff_prover]
 pub(crate) fn scan_checkpoint<R:scan::FrameReader,P:Ord,H,D,C>(reader:&mut R,start:u64,end:u64,
     scheme:root_wire::Scheme,limit:u64,hash:H,decode:D,recode:C,
-    Ghost(earlier):Ghost<Seq<Row<P>>>,Ghost(before):Ghost<Seq<u8>>,Ghost(transitions):Ghost<Seq<Transition<P>>>,Ghost(names):Ghost<spec_fn(P)->Seq<u8>>,Ghost(locs):Ghost<Seq<ArenaLocation>>)
-    -> (out:Result<BTreeMap<P,(RootState,u64)>,(u64,Failure<R::Error>)>)
+    first:InitialSnapshot<P>,Ghost(earlier):Ghost<Seq<Row<P>>>,Ghost(before):Ghost<Seq<u8>>,Ghost(transitions):Ghost<Seq<Transition<P>>>,Ghost(names):Ghost<spec_fn(P)->Seq<u8>>,Ghost(locs):Ghost<Seq<ArenaLocation>>)
+    -> (out:Result<BTreeMap<P,(RootState,u64)>,snapshot::JournalFailure<R::Error>>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,
     requires start<=end,old(reader).position()==0,old(reader).image().len()==end,
-        certified(earlier,before,names,scheme,limit,hash),before.len()==start,old(reader).image().take(start as int)==before,
+        certified(first,earlier,before,names,scheme,limit,hash),before.len()==start,old(reader).image().take(start as int)==before,
         locs.len()==transitions.len(),locs.len()>0,locs.last().offset as int+52+locs.last().payload_len==end,
         obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
         forall|i:int| 0<=i<transitions.len() ==> {
@@ -371,18 +425,28 @@ pub(crate) fn scan_checkpoint<R:scan::FrameReader,P:Ord,H,D,C>(reader:&mut R,sta
         forall|p:&P,v:Vec<u8>| #[trigger] recode.ensures((p,),v) ==> v@==names(*p),
     ensures final(reader).image()==old(reader).image(),final(reader).target()==old(reader).target(),({
         let rows=earlier+checkpoint_rows(transitions,names,locs);
-        &&& certified(rows,old(reader).image(),names,scheme,limit,hash)
+        &&& certified(first,rows,old(reader).image(),names,scheme,limit,hash)
+        &&& first.is_some()==(vstd::bytes::spec_u64_from_le_bytes(old(reader).image().subrange(52,60))==crate::journal_snapshot::SENTINEL)
+        &&& first.is_some() ==> old(reader).image().len()>=69 && old(reader).image()[60]==crate::journal_snapshot::RECORD
         &&& match out {
-            Ok(table)=>btree_map_inv(&table) && table@==prefix(rows,rows.len()) &&
-                consecutive(rows,rows.len()) && final(reader).position()==end &&
-                table@.get(transitions.last().0)==Some((transitions.last().2,locs.last().offset)),
-            Err((at,e))=>failed::<R,P>(rows,old(reader).image(),old(reader).target(),at,e),
+            Ok(table)=>btree_map_inv(&table) && final(reader).position()==end &&
+                table@.get(transitions.last().0)==Some((transitions.last().2,locs.last().offset)) &&
+                match first {None=>table@==prefix(rows,rows.len()) && consecutive(rows,rows.len()),
+                    Some(img)=>snapshot::matches_history(img@,rows,table@)},
+            Err(snapshot::JournalFailure::Transition(at,e))=>match first {
+                None=>failed::<R,P>(rows,old(reader).image(),old(reader).target(),at,e),
+                Some(img)=>snapshot::transition_failure::<P,R>(img@,rows,old(reader).image(),old(reader).target(),at,e)},
+            Err(snapshot::JournalFailure::Snapshot(e))=>first matches Some(img) &&
+                snapshot::read_failure::<R,P>(img@,old(reader).image(),old(reader).target(),e),
+
         }
     }),
 {
     let ghost rows=checkpoint_rows(transitions,names,locs);
     let ghost combined=earlier+rows;
+    let ghost origin=first_transition(first);
     proof {
+        if let Some(img)=first {snapshot::preserve_prefix(img@,before,reader.image(),scheme,limit,hash,names);}
         assert forall|i:int| 0<=i<rows.len() implies (#[trigger] rows[i]).frames(reader.image(),scheme,limit,hash) &&
             rows[i].loc.offset==boundary(start,rows,i as nat) by {
             let (key,prior,next)=transitions[i];
@@ -394,7 +458,7 @@ pub(crate) fn scan_checkpoint<R:scan::FrameReader,P:Ord,H,D,C>(reader:&mut R,sta
         assert(rows.last().loc==locs.last());
         assert(describes_suffix(start,rows,reader.image(),scheme,limit,hash));
         assert forall|i:int| 0<=i<combined.len() implies (#[trigger] combined[i]).frames(reader.image(),scheme,limit,hash) &&
-            combined[i].loc.offset==boundary(0,combined,i as nat) && combined[i].name==names(combined[i].key) by {
+            combined[i].loc.offset==boundary(origin,combined,i as nat) && combined[i].name==names(combined[i].key) by {
             if i<earlier.len() {
                 let row=earlier[i];
                 assert(row.frames(before,scheme,limit,hash));
@@ -407,25 +471,43 @@ pub(crate) fn scan_checkpoint<R:scan::FrameReader,P:Ord,H,D,C>(reader:&mut R,sta
                 assert(combined[i]==rows[j]);
                 assert(rows[j].frames(reader.image(),scheme,limit,hash));
                 if j>0 {assert(combined[i-1]==rows[j-1]);}
-                else if i>0 {assert(combined[i-1]==earlier.last());assert(boundary(0,earlier,earlier.len())==start);}
-                else {assert(start==0);}
+                else if i>0 {assert(combined[i-1]==earlier.last());assert(boundary(origin,earlier,earlier.len())==start);}
+                else {assert(start==origin);}
             }
         }
         assert(combined.last()==rows.last());
-        assert(certified(combined,reader.image(),names,scheme,limit,hash));
+        assert(certified(first,combined,reader.image(),names,scheme,limit,hash));
+        physical_start(first,combined,reader.image(),names,scheme,limit,hash);
         assert forall|i:int,n:&[u8],p:Option<P>| 0<=i<combined.len() && n@==(#[trigger] combined[i]).name &&
             #[trigger] decode.ensures((n,),p) implies p==Some(combined[i].key) by {
             assert(names(combined[i].key)==n@);
         }
-        assert(readable(combined,reader.image(),end,scheme,limit,hash,decode,recode));
+        assert(readable_suffix(origin,combined,reader.image(),end,scheme,limit,hash,decode,recode));
     }
-    let result=recover(reader,end,scheme,limit,hash,decode,recode,Ghost(combined));
-    proof {
-        reveal_with_fuel(applied,2);
-        assert(combined.last()==rows.last());
-        assert(rows.last().key==transitions.last().0 && rows.last().root==transitions.last().2);
+    match first {
+        None=>{
+            let result=recover(reader,end,scheme,limit,hash,decode,recode,Ghost(combined));
+            proof {
+                reveal_with_fuel(applied,2);
+                assert(combined.last()==rows.last());
+                assert(rows.last().key==transitions.last().0 && rows.last().root==transitions.last().2);
+            }
+            match result {Ok(table)=>Ok(table),Err((at,e))=>Err(snapshot::JournalFailure::Transition(at,e))}
+        },
+        Some(img)=>{
+            proof {snapshot::certified_readable(img@,reader.image(),end,scheme,limit,hash,decode,recode,names);}
+            let result=snapshot::recover_compacted(reader,end,scheme,limit,hash,decode,recode,img,Ghost(combined));
+            proof {
+                if let Ok(table)=&result {
+                    let base=snapshot::applied_base(img@,combined,table@);
+                    last_applied(base,combined);
+                    assert(combined.last()==rows.last());
+                    assert(rows.last().key==transitions.last().0 && rows.last().root==transitions.last().2);
+                }
+            }
+            result
+        },
     }
-    result
 }
 
 pub(crate) fn recover<R:scan::FrameReader,P:Ord,H,D,C>(reader:&mut R,end:u64,scheme:root_wire::Scheme,limit:u64,

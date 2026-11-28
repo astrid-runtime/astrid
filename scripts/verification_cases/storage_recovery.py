@@ -557,16 +557,29 @@ def consumer_defects():
             lambda s, a=clause: replace_once(s, a, "true"), live,
         )
     cold_scan = Path("verification/hosted_cold_journal.rs")
-    for label, clause in [
-        ("next checkpoint certificate", "certified(rows,old(reader).image(),names,scheme,limit,hash)"),
-        ("complete recovered table", "table@==prefix(rows,rows.len()) &&"),
-        ("every predecessor admission", "consecutive(rows,rows.len()) && final(reader).position()==end &&"),
-        ("located failure", "failed::<R,P>(rows,old(reader).image(),old(reader).target(),at,e)"),
+    for label, clause, weaker in [
+        ("next checkpoint certificate", "certified(first,rows,old(reader).image(),names,scheme,limit,hash)", "true"),
+        ("complete recovered table", "table@==prefix(rows,rows.len()) &&", "true &&"),
+        ("every predecessor admission", "prefix(rows,rows.len()) && consecutive(rows,rows.len()),", "prefix(rows,rows.len()),"),
+        ("located failure", "failed::<R,P>(rows,old(reader).image(),old(reader).target(),at,e)", "true"),
+        ("snapshot-rooted history", "snapshot::matches_history(img@,rows,table@)", "true"),
+        ("snapshot transition refusal", "snapshot::transition_failure::<P,R>(img@,rows,old(reader).image(),old(reader).target(),at,e)", "true"),
+        ("snapshot read refusal", "snapshot::read_failure::<R,P>(img@,old(reader).image(),old(reader).target(),e)", "true"),
     ]:
-        weaker = "true &&" if clause.endswith("&&") else "true"
         yield (
             f"whole journal scan loses {label}", cold_scan,
             lambda s, a=clause, b=weaker: replace_once(s, a, b), live,
+        )
+    cold_snapshot = Path("verification/hosted_cold_snapshot.rs")
+    for label, clause, consumer in [
+        ("writer rows", "snapshot::matches_rows(roots@,img@.wire)", cold_snapshot),
+        ("writer owners", "img@.keys==keys", cold_snapshot),
+        ("physical record tag", "image[60]==snapshot::RECORD,", cold_scan),
+    ]:
+        weaker = "true," if clause.endswith(",") else "true"
+        yield (
+            f"checkpoint snapshot loses {label}", cold_snapshot,
+            lambda s, a=clause, b=weaker: replace_once(s, a, b), consumer,
         )
     yield (
         "whole journal scan skips earlier checkpoints", live,

@@ -46,6 +46,56 @@ impl<P> Image<P> {
     }
 }
 
+/// The first physical frame and the canonical names restored from its payload.
+pub(crate) closed spec fn certified<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(img:Image<P>,
+    image:Seq<u8>,scheme:root_wire::Scheme,limit:u64,hash:H,names:spec_fn(P)->Seq<u8>) -> bool {
+    &&& img.canonical(scheme) && img.loc.offset==0
+    &&& img.loc.payload_len==img.bytes.len() && img.bytes.len()<=limit && 52+img.bytes.len()<=image.len()
+    &&& image.take(52+img.bytes.len() as int)==frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,img.loc.payload_len,img.loc.checksum)+img.bytes
+    &&& frame::hashed(hash,frame::ROOT_MAGIC,img.bytes,img.loc.checksum)
+    &&& forall|i:int| 0<=i<img.keys.len() ==> (#[trigger] img.wire[i]).0==names(img.keys[i])
+}
+
+pub(crate) proof fn first_body_tag(image:Seq<u8>,hdr:Seq<u8>,body:Seq<u8>)
+    requires hdr.len()==52,body.len()>=8,image.take(52+body.len() as int)==hdr+body,52+body.len()<=image.len(),
+    ensures image.subrange(52,60)==body.take(8),body.len()>8 ==> image[60]==body[8],
+{
+    let prefix=image.take(52+body.len() as int);
+    assert forall|i:int| 0<=i<8 implies image.subrange(52,60)[i]==body.take(8)[i] by {
+        assert(prefix[52+i]==image[52+i]);
+        assert((hdr+body)[52+i]==body[i]);
+    }
+    assert(image.subrange(52,60) =~= body.take(8));
+    if body.len()>8 {assert(prefix[60]==image[60]);assert((hdr+body)[60]==body[8]);}
+}
+
+pub(crate) proof fn snapshot_tag<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(img:Image<P>,image:Seq<u8>,
+    scheme:root_wire::Scheme,limit:u64,hash:H,names:spec_fn(P)->Seq<u8>)
+    requires certified(img,image,scheme,limit,hash,names),
+    ensures image.len()>=69, image.subrange(52,60)==vstd::bytes::spec_u64_to_le_bytes(snapshot::SENTINEL),
+        image[60]==snapshot::RECORD,
+{
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    let hdr=frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,img.loc.payload_len,img.loc.checksum);
+    assert(hdr.len()==52);
+    assert(img.bytes.take(8) =~= vstd::bytes::spec_u64_to_le_bytes(snapshot::SENTINEL));
+    let payload_header=img.bytes.take(17);
+    let tag_and_kind=vstd::bytes::spec_u64_to_le_bytes(snapshot::SENTINEL)+seq![snapshot::RECORD];
+    assert(payload_header==tag_and_kind+vstd::bytes::spec_u64_to_le_bytes(img.wire.len() as u64));
+    assert(payload_header[8]==tag_and_kind[8]);
+    assert(img.bytes[8]==payload_header[8] && tag_and_kind[8]==snapshot::RECORD);
+    first_body_tag(image,hdr,img.bytes);
+    assert(image[60]==img.bytes[8]);
+}
+
+pub(crate) proof fn preserve_prefix<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(img:Image<P>,before:Seq<u8>,
+    after:Seq<u8>,scheme:root_wire::Scheme,limit:u64,hash:H,names:spec_fn(P)->Seq<u8>)
+    requires certified(img,before,scheme,limit,hash,names),before.len()<=after.len(),after.take(before.len() as int)==before,
+    ensures certified(img,after,scheme,limit,hash,names),
+{
+    assert(after.take(52+img.bytes.len() as int) =~= before.take(52+img.bytes.len() as int));
+}
+
 pub(crate) enum Failure<E> { Frame(scan::FrameError<E>), Capacity }
 
 pub(crate) closed spec fn readable<P:Ord,H,D,C>(img:Image<P>,image:Seq<u8>,end:u64,scheme:root_wire::Scheme,limit:u64,hash:H,decode:D,recode:C) -> bool
@@ -64,6 +114,24 @@ pub(crate) closed spec fn readable<P:Ord,H,D,C>(img:Image<P>,image:Seq<u8>,end:u
         &&& forall|i:int,n:&[u8],p:Option<P>| 0<=i<img.keys.len() && n@==(#[trigger] img.wire[i]).0 &&
             #[trigger] decode.ensures((n,),p) ==> p==Some(img.keys[i])
         &&& forall|i:int,v:Vec<u8>| 0<=i<img.keys.len() && #[trigger] recode.ensures((&img.keys[i],),v) ==> v@==img.wire[i].0
+}
+
+pub(crate) proof fn certified_readable<P:Ord,H,D,C>(img:Image<P>,image:Seq<u8>,end:u64,
+    scheme:root_wire::Scheme,limit:u64,hash:H,decode:D,recode:C,names:spec_fn(P)->Seq<u8>)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32],D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,
+    requires certified(img,image,scheme,limit,hash,names),image.len()==end,
+        obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((frame::ROOT_MAGIC,n,b)),
+        forall|n:u64,a:&[u8],b:&[u8],d:[u8;32],e:[u8;32]| a@==b@ && #[trigger] hash.ensures((frame::ROOT_MAGIC,n,a),d) &&
+            #[trigger] hash.ensures((frame::ROOT_MAGIC,n,b),e) ==> d==e,
+        forall|n:&[u8]| #[trigger] decode.requires((n,)),
+        forall|p:P,n:&[u8],v:Option<P>| n@==#[trigger] names(p) && #[trigger] decode.ensures((n,),v) ==> v==Some(p),
+        forall|p:&P| #[trigger] recode.requires((p,)),
+        forall|p:&P,v:Vec<u8>| #[trigger] recode.ensures((p,),v) ==> v@==names(*p),
+    ensures readable(img,image,end,scheme,limit,hash,decode,recode),52+img.bytes.len()<=end,
+{
+    assert forall|i:int,n:&[u8],p:Option<P>| 0<=i<img.keys.len() && n@==(#[trigger] img.wire[i]).0 &&
+        #[trigger] decode.ensures((n,),p) implies p==Some(img.keys[i]) by {assert(n@==names(img.keys[i]));}
 }
 
 /// Start with empty history. A snapshot is legal only as the first frame.
@@ -156,6 +224,21 @@ pub(crate) closed spec fn matches_history<P>(img:Image<P>,rows:Seq<transitions::
         #[trigger] transitions::accepted(base,rows,rows.len()) && table==transitions::applied(base,rows,rows.len())
 }
 
+pub(crate) proof fn applied_base<P>(img:Image<P>,rows:Seq<transitions::Row<P>>,table:Map<P,(RootState,u64)>) -> (base:Map<P,(RootState,u64)>)
+    requires matches_history(img,rows,table),
+    ensures img.restored(base) && table==transitions::applied(base,rows,rows.len()),
+{choose|b:Map<P,(RootState,u64)>| img.restored(b) && #[trigger] transitions::accepted(b,rows,rows.len()) && table==transitions::applied(b,rows,rows.len())}
+
+pub(crate) open spec fn read_failure<R:scan::FrameReader,P>(img:Image<P>,image:Seq<u8>,target:(int,Seq<u8>),e:Failure<R::Error>) -> bool {
+    match e {
+        Failure::Capacity=>img.keys.len()>0,
+        Failure::Frame(scan::FrameError::Io(error))=>
+            (exists|r:R| r.target()==target && r.image()==image && r.position()==0 && #[trigger] r.failed(0,52,error)) ||
+            (exists|r:R| r.target()==target && r.image()==image && r.position()==52 && #[trigger] r.failed(52,img.loc.payload_len,error)),
+        _=>false,
+    }
+}
+
 pub(crate) closed spec fn transition_failure<P,R:scan::FrameReader>(img:Image<P>,rows:Seq<transitions::Row<P>>,image:Seq<u8>,target:(int,Seq<u8>),at:u64,e:transitions::Failure<R::Error>) -> bool {
     exists|base:Map<P,(RootState,u64)>| img.restored(base) && #[trigger] transitions::failed_suffix::<R,P>(base,rows,image,target,at,e)
 }
@@ -191,6 +274,50 @@ pub(crate) fn recover_compacted<R:scan::FrameReader,P:Ord,H,D,C>(reader:&mut R,e
     }
 }
 
+/// Extract the initial journal certificate directly from the production snapshot writer.
+fn append_checkpoint_snapshot<S:frame::BatchFile,P,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(
+    file:&mut S,roots:&[Row],scheme:root_wire::Scheme,limit:u64,hash:H,
+    Ghost(keys):Ghost<Seq<P>>,Ghost(names):Ghost<spec_fn(P)->Seq<u8>>)
+    -> (out:Result<Ghost<Image<P>>,payload::WriteError<S::Error>>)
+    requires old(file).image().len()==0,keys.len()==roots.len(),keys.no_duplicates(),
+        forall|i:int| 0<=i<keys.len() ==> (#[trigger] roots@[i]).0@==names(keys[i]),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((frame::ROOT_MAGIC,n,b)),
+    ensures final(file).target()==old(file).target(),({
+        let raw=snapshot::prefix(roots@,roots.len() as nat,scheme);
+        match out {
+            Ok(img)=>certified(img@,final(file).image(),scheme,limit,hash,names) && img@.keys==keys && img@.bytes==raw &&
+                52+raw.len()==final(file).image().len() && snapshot::matches_rows(roots@,img@.wire) &&
+                (final(file).image().len()<=u64::MAX ==> transitions::certified(Some(img),Seq::empty(),final(file).image(),names,scheme,limit,hash)),
+            Err(payload::WriteError::Order)=>!snapshot::ordered(roots@) && final(file).image()==old(file).image(),
+            Err(payload::WriteError::Size(n))=>n==raw.len() && n>limit && final(file).image()==old(file).image(),
+            Err(payload::WriteError::Frame(frame::SingleError::Length))=>raw.len()>u64::MAX,
+            Err(payload::WriteError::Frame(frame::SingleError::Seek(e)))=>old(file).seek_failed(e),
+            Err(payload::WriteError::Frame(frame::SingleError::Header(e)))|
+                Err(payload::WriteError::Frame(frame::SingleError::Payload(e)))=>S::write_failed(old(file).target(),e),
+        }
+    }),
+{
+    let loc=payload::append_snapshot(file,roots,scheme,limit,hash)?;
+    let ghost raw=snapshot::prefix(roots@,roots.len() as nat,scheme);
+    let ghost (wire,ends)=choose|wire:snapshot::WireRows,ends:Seq<usize>| #[trigger] snapshot::layout(raw,17,roots.len(),scheme,wire,ends) &&
+        snapshot::matches_rows(roots@,wire) && ends.last()==raw.len();
+    let ghost img=Image {bytes:raw,wire,ends,keys,loc};
+    proof {
+        vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+        assert(frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,loc.payload_len,loc.checksum).len()==52);
+        assert(file.image().take(52+raw.len() as int) =~= file.image());
+        assert forall|i:int| 1<=i<wire.len() implies #[trigger] crate::byte_order::below(wire[i-1].0,wire[i].0) by {
+            assert(snapshot::row_matches(roots@[i-1],wire[i-1]));assert(snapshot::row_matches(roots@[i],wire[i]));
+        }
+        assert forall|i:int| 0<=i<keys.len() implies (#[trigger] wire[i]).0==names(keys[i]) by {
+            assert(snapshot::row_matches(roots@[i],wire[i]));
+        }
+        assert(certified(img,file.image(),scheme,limit,hash,names));
+        if file.image().len()<=u64::MAX {transitions::compacted_checkpoint(img,file.image(),names,scheme,limit,hash);}
+    }
+    Ok(Ghost(img))
+}
+
 enum RoundTrip<P,WE,RE> {
     Write(payload::WriteError<WE>), Sync(WE), AwaitingContainer,
     Read(Failure<RE>), Loaded(BTreeMap<P,(RootState,u64)>),
@@ -200,9 +327,10 @@ enum RoundTrip<P,WE,RE> {
 /// stable file can be reopened as this independent source of root authority.
 #[verifier::spinoff_prover]
 fn round_trip<S:frame::ReplayArena,R:scan::FrameReader,P:Ord,H,D,C,O>(file:&mut S,roots:&[Row],scheme:root_wire::Scheme,
-    limit:u64,hash:H,decode:D,recode:C,open:O,Ghost(keys):Ghost<Seq<P>>) -> (out:RoundTrip<P,S::Error,R::Error>)
+    limit:u64,hash:H,decode:D,recode:C,open:O,Ghost(keys):Ghost<Seq<P>>,Ghost(names):Ghost<spec_fn(P)->Seq<u8>>) -> (out:RoundTrip<P,S::Error,R::Error>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,O:FnOnce(&S)->(R,u64),
     requires old(file).image()==Seq::<u8>::empty(),keys.len()==roots.len(),keys.no_duplicates(),
+        forall|i:int| 0<=i<keys.len() ==> (#[trigger] roots@[i]).0@==names(keys[i]),
         obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
         forall|f:&S| f.target()==old(file).target() && f.stable()==f.image() ==> #[trigger] open.requires((f,)),
         forall|f:&S,p:(R,u64)| #[trigger] open.ensures((f,),p) ==> p.0.image()==f.stable() && p.0.target()==f.target() &&
@@ -223,18 +351,24 @@ fn round_trip<S:frame::ReplayArena,R:scan::FrameReader,P:Ord,H,D,C,O>(file:&mut 
             RoundTrip::Write(payload::WriteError::Frame(frame::SingleError::Header(e)))|
                 RoundTrip::Write(payload::WriteError::Frame(frame::SingleError::Payload(e)))=>S::write_failed(old(file).target(),e),
             RoundTrip::Sync(e)=>S::sync_failed(old(file).target(),e),
-            RoundTrip::AwaitingContainer=>true,
+            RoundTrip::AwaitingContainer=>exists|img:Image<P>| #[trigger] certified(img,final(file).image(),scheme,limit,hash,names) &&
+                img.keys==keys && snapshot::matches_rows(roots@,img.wire) && 52+img.bytes.len()==final(file).image().len() &&
+                (final(file).image().len()<=u64::MAX ==> transitions::certified(Some(Ghost(img)),Seq::empty(),final(file).image(),names,scheme,limit,hash)),
             RoundTrip::Read(Failure::Capacity)=>keys.len()>0 && final(file).stable()==final(file).image(),
             RoundTrip::Read(Failure::Frame(scan::FrameError::Io(e)))=> final(file).stable()==final(file).image() && (
                 (exists|r:R| r.target()==old(file).target() && r.image()==final(file).stable() && r.position()==0 && #[trigger] r.failed(0,52,e)) ||
                 (exists|r:R| r.target()==old(file).target() && r.image()==final(file).stable() && r.position()==52 && #[trigger] r.failed(52,raw.len() as u64,e))),
             RoundTrip::Loaded(t)=>btree_map_inv(&t) && final(file).image()==final(file).stable() && t@.dom()==keys.to_set() &&
+                (exists|img:Image<P>| #[trigger] certified(img,final(file).stable(),scheme,limit,hash,names) && img.keys==keys && img.restored(t@) && 52+img.bytes.len()==final(file).stable().len() &&
+                    (final(file).stable().len()<=u64::MAX ==> transitions::certified(Some(Ghost(img)),Seq::empty(),final(file).stable(),names,scheme,limit,hash))) &&
                 forall|i:int| 0<=i<keys.len() ==> (#[trigger] t@[keys[i]])==(roots@[i].1,0u64),
             _=>false,
         }
     },
 {
-    let loc=match payload::append_snapshot(file,roots,scheme,limit,hash) {Ok(loc)=>loc,Err(e)=>return RoundTrip::Write(e)};
+    let Ghost(img)=match append_checkpoint_snapshot::<S,P,H>(file,roots,scheme,limit,hash,Ghost(keys),Ghost(names)) {
+        Ok(img)=>img,Err(e)=>return RoundTrip::Write(e),
+    };
     match file.sync_replayed() {
         Err(e)=>return RoundTrip::Sync(e),Ok(crate::frontier::JournalFlush::AwaitingContainer(()))=>return RoundTrip::AwaitingContainer,
         Ok(crate::frontier::JournalFlush::StableFile)=>{},
@@ -242,16 +376,8 @@ fn round_trip<S:frame::ReplayArena,R:scan::FrameReader,P:Ord,H,D,C,O>(file:&mut 
     let (mut reader,end)=open(file);
     let ghost initial=reader;
     let ghost raw=snapshot::prefix(roots@,roots.len() as nat,scheme);
-    let ghost (wire,ends)=choose|wire:snapshot::WireRows,ends:Seq<usize>| #[trigger] snapshot::layout(raw,17,roots.len(),scheme,wire,ends) &&
-        snapshot::matches_rows(roots@,wire) && ends.last()==raw.len();
-    let ghost img=Image {bytes:raw,wire,ends,keys,loc};
+    let ghost wire=img.wire;
     proof {
-        vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
-        assert(frame::header_bytes(frame::ROOT_MAGIC,frame::FRAME_VERSION,loc.payload_len,loc.checksum).len()==52);
-        assert(reader.image().take(52+raw.len() as int) =~= reader.image());
-        assert forall|i:int| 1<=i<wire.len() implies #[trigger] crate::byte_order::below(wire[i-1].0,wire[i].0) by {
-            assert(snapshot::row_matches(roots@[i-1],wire[i-1]));assert(snapshot::row_matches(roots@[i],wire[i]));
-        }
         assert forall|i:int,b:&[u8],p:Option<P>| 0<=i<keys.len() && b@==(#[trigger] wire[i]).0 && #[trigger] decode.ensures((b,),p) implies p==Some(keys[i]) by {
             assert(snapshot::row_matches(roots@[i],wire[i]));
         }
@@ -266,6 +392,10 @@ fn round_trip<S:frame::ReplayArena,R:scan::FrameReader,P:Ord,H,D,C,O>(file:&mut 
                 assert(snapshot::row_matches(roots@[i],wire[i]));
                 history::unique(wire[i].1,table@[keys[i]].0,roots@[i].1);
             }
+            assert forall|i:int| 0<=i<keys.len() implies (#[trigger] img.wire[i]).0==names(img.keys[i]) by {
+                assert(snapshot::row_matches(roots@[i],wire[i]));
+            }
+            assert(certified(img,file.stable(),scheme,limit,hash,names));
             RoundTrip::Loaded(table)
         },
         Err(e)=>{proof {if let Failure::Frame(scan::FrameError::Io(io))=&e {
