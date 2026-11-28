@@ -285,29 +285,26 @@ pub(super) fn resolve<'a>(
     state: &mut HostState,
     admitted: Option<&'a PrincipalInvocationGuard>,
 ) -> ResolvedLog<'a> {
-    // Explicit file injection always wins. The public getter remains pure and
-    // never realizes pending state, including for external hook/recv contexts.
-    if let Some(file) = &state.invocation_capsule_log {
-        return resolve_file(file, state.deferred_logs.invocation.as_ref(), admitted);
-    }
-    if let Some(pending) = &state.deferred_logs.invocation
-        && matches!(pending.source, LogSource::Deferred(_))
-        && let Some(resolved) = pending.resolve(admitted)
-    {
-        state.invocation_capsule_log = resolved.file().cloned();
-        return resolved;
-    }
-    if let Some(file) = &state.capsule_log {
-        return resolve_file(file, state.deferred_logs.owner.as_ref(), admitted);
-    }
-    if let Some(pending) = &state.deferred_logs.owner
-        && matches!(pending.source, LogSource::Deferred(_))
-        && let Some(resolved) = pending.resolve(admitted)
-    {
-        state.capsule_log = resolved.file().cloned();
-        return resolved;
-    }
-    ResolvedLog::Absent
+    let invocation = state.deferred_logs.invocation.as_ref();
+    let owner = state.deferred_logs.owner.as_ref();
+    dispatch::resolve_slots(
+        &mut state.invocation_capsule_log,
+        &mut state.capsule_log,
+        |file| resolve_file(file, invocation, admitted),
+        || resolve_deferred(invocation, admitted),
+        |file| resolve_file(file, owner, admitted),
+        || resolve_deferred(owner, admitted),
+    )
+    .unwrap_or(ResolvedLog::Absent)
+}
+
+fn resolve_deferred<'a>(
+    binding: Option<&Arc<BoundLog>>,
+    admitted: Option<&'a PrincipalInvocationGuard>,
+) -> Option<(Option<LogFile>, ResolvedLog<'a>)> {
+    let pending = binding.filter(|log| matches!(log.source, LogSource::Deferred(_)))?;
+    let destination = pending.resolve(admitted)?;
+    Some((destination.file().cloned(), destination))
 }
 
 fn resolve_file<'a>(

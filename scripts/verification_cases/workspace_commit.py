@@ -326,6 +326,9 @@ def defects():
 
     source = Path("crates/astrid-capsule/src/engine/wasm/native_logs/dispatch.rs")
     for name, old, new, failure in [
+        ("slot selection loses invocation priority", "out.is_some() && *final(owner) == *old(owner) &&", "out.is_some() &&", trace),
+        ("slot selection loses warm destination", "&& (out matches Some(dest) && warm.ensures((&file,),dest))", "&& out.is_some()", trace),
+        ("slot selection loses cold cache binding", "Some(dest) => cold.ensures((),Some((after,dest)))", "Some(dest) => exists|cache:Option<F>| cold.ensures((),Some((cache,dest)))", trace),
         ("managed write drops owner guard", "output.write(file, Some(guard), record)", "output.write(file, None, record)", source),
         ("file write may be repeated", "Destination::Explicit(file) => output.write(file, None, record),",
          "Destination::Explicit(file) => { output.write(file, None, record); output.write(file, None, record) },", source),

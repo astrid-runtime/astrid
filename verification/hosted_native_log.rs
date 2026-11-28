@@ -8,6 +8,38 @@ use crate::principal_invocation_state::{PrincipalInvocation,acquire,binding};
 
 verus! {
 
+/// Interpret a warm refusal as a selected destination with no file. Cold misses
+/// permit fallback. Both cache results identify the exact callback's file.
+fn select_log_file(
+    invocation: &mut Option<u64>, owner: &mut Option<u64>, invocation_open: Option<u64>,
+    owner_open: Option<u64>, invocation_allowed: bool, owner_allowed: bool,
+) -> (out: Option<Option<u64>>)
+    ensures *final(invocation) == (if old(invocation).is_some() { *old(invocation) } else { invocation_open }),
+        *final(owner) == (if final(invocation).is_some() || old(owner).is_some() { *old(owner) } else { owner_open }),
+        out == match *old(invocation) {
+            Some(f) => Some(if invocation_allowed { Some(f) } else { None }),
+            None => match invocation_open {
+                Some(f) => Some(Some(f)),
+                None => match *old(owner) {
+                    Some(f) => Some(if owner_allowed { Some(f) } else { None }),
+                    None => match owner_open { Some(f) => Some(Some(f)), None => None },
+                },
+            },
+        },
+{
+    crate::native_log_dispatch::resolve_slots(invocation,owner,
+        |f:&u64| -> (r:Option<u64>) ensures r == (if invocation_allowed {Some(*f)} else {None})
+            { if invocation_allowed {Some(*f)} else {None} },
+        || -> (r:Option<(Option<u64>,Option<u64>)>)
+            ensures r == match invocation_open {Some(f) => Some((Some(f),Some(f))), None => None}
+            { match invocation_open {Some(f) => Some((Some(f),Some(f))), None => None} },
+        |f:&u64| -> (r:Option<u64>) ensures r == (if owner_allowed {Some(*f)} else {None})
+            { if owner_allowed {Some(*f)} else {None} },
+        || -> (r:Option<(Option<u64>,Option<u64>)>)
+            ensures r == match owner_open {Some(f) => Some((Some(f),Some(f))), None => None}
+            { match owner_open {Some(f) => Some((Some(f),Some(f))), None => None} })
+}
+
 spec fn available(entries:Map<u64,PrincipalInvocation>,owner:u64) -> bool {
     let (retired,count) = binding(entries,owner);
     !retired && count < usize::MAX

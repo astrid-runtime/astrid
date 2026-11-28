@@ -47,6 +47,63 @@ impl<F,G> Destination<F,G> {
     }
 }
 
+pub(crate) open spec fn callable<F,D,W:FnOnce(&F)->D,C:FnOnce()->Option<(Option<F>,D)>>(
+    before: Option<F>, warm: W, cold: C,
+) -> bool {
+    match before { Some(file) => warm.requires((&file,)), None => cold.requires(()) }
+}
+
+pub(crate) open spec fn slot_outcome<F,D,W:FnOnce(&F)->D,C:FnOnce()->Option<(Option<F>,D)>>(
+    before: Option<F>, after: Option<F>, out: Option<D>, warm: W, cold: C,
+) -> bool {
+    match before {
+        Some(file) => after == before && (out matches Some(dest) && warm.ensures((&file,),dest)),
+        None => match out {
+            Some(dest) => cold.ensures((),Some((after,dest))),
+            None => after.is_none() && cold.ensures((),None),
+        },
+    }
+}
+
+/// A present slot consumes the request even when warm admission returns Absent.
+fn resolve_slot<F,D,W:FnOnce(&F)->D,C:FnOnce()->Option<(Option<F>,D)>>(
+    slot: &mut Option<F>, warm: W, cold: C,
+) -> (out: Option<D>)
+    requires callable(*old(slot),warm,cold),
+    ensures slot_outcome(*old(slot),*final(slot),out,warm,cold),
+{
+    if let Some(file) = slot.as_ref() {
+        return Some(warm(file));
+    }
+    match cold() {
+        Some((file,destination)) => {
+            *slot = file;
+            Some(destination)
+        },
+        None => None,
+    }
+}
+
+/// A selected invocation leaves the owner cache untouched.
+pub(crate) fn resolve_slots<F,D,I:FnOnce(&F)->D,J:FnOnce()->Option<(Option<F>,D)>,
+    W:FnOnce(&F)->D,C:FnOnce()->Option<(Option<F>,D)>>(
+    invocation: &mut Option<F>, owner: &mut Option<F>,
+    invocation_warm: I, invocation_cold: J, owner_warm: W, owner_cold: C,
+) -> (out: Option<D>)
+    requires callable(*old(invocation),invocation_warm,invocation_cold),
+        callable(*old(owner),owner_warm,owner_cold),
+    ensures
+        (out.is_some() && *final(owner) == *old(owner) &&
+            slot_outcome(*old(invocation),*final(invocation),out,invocation_warm,invocation_cold))
+        || (slot_outcome(*old(invocation),*final(invocation),None,invocation_warm,invocation_cold)
+            && slot_outcome(*old(owner),*final(owner),out,owner_warm,owner_cold)),
+{
+    match resolve_slot(invocation,invocation_warm,invocation_cold) {
+        Some(dest) => Some(dest),
+        None => resolve_slot(owner,owner_warm,owner_cold),
+    }
+}
+
 /// Recheck the live owner of a file that matches the selected managed binding.
 pub(crate) trait Admission<B,G> {
     spec fn attempts(&self) -> Seq<(B,Option<G>)>;
