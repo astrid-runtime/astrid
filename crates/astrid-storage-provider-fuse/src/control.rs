@@ -195,7 +195,7 @@ mod listener_tests {
     async fn control_listener_is_nonblocking_and_private() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("control.sock");
-        let listener = bind_control_listener(&path)?.into_std()?;
+        let listener = bind_control_listener(&path)?;
         let flags = OFlag::from_bits_retain(fcntl(&listener, FcntlArg::F_GETFL)?);
         assert!(flags.contains(OFlag::O_NONBLOCK));
         assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
