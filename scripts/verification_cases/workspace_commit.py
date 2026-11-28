@@ -326,6 +326,8 @@ def defects():
 
     source = Path("crates/astrid-capsule/src/engine/wasm/native_logs/dispatch.rs")
     for name, old, new, failure in [
+        ("slot selection loses warm cache stability", "Some(file) => after == before && (out matches Some(dest)", "Some(file) => (out matches Some(dest)", trace),
+        ("slot selection loses cold miss cache stability", "None => after.is_none() && cold.ensures((),None)", "None => cold.ensures((),None)", trace),
         ("slot selection loses invocation priority", "out.is_some() && *final(owner) == *old(owner) &&", "out.is_some() &&", trace),
         ("slot selection loses warm destination", "&& (out matches Some(dest) && warm.ensures((&file,),dest))", "&& out.is_some()", trace),
         ("slot selection loses cold cache binding", "Some(dest) => cold.ensures((),Some((after,dest)))", "Some(dest) => exists|cache:Option<F>| cold.ensures((),Some((cache,dest)))", trace),
