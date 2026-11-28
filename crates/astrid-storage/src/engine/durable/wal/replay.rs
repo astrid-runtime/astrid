@@ -17,6 +17,7 @@ use super::codec::{
     decode_physical_header, decode_record, validate_logical_body, validate_record_version,
     wal_physical_limit,
 };
+use super::folded_roots::FoldedRoots;
 use super::root_history::{self, Decision};
 use super::scan::WalScanner;
 use super::transaction::{self, Batch, Event, Origin, Step};
@@ -24,7 +25,6 @@ use super::types::{WalEvent, WalObjectDescriptor, WalRootDescriptor};
 use super::{WalLimits, durable_error};
 use crate::engine::durable::format::{append_frames, canonical_record_bytes, encode_object_frame};
 use crate::engine::durable::representations::RepresentationStore;
-use crate::engine::durable::root_transition::{self, Replay};
 use crate::engine::durable::validation::{ClosureObjects, validate_incremental_closure};
 use crate::engine::durable::{
     ARENA_MAGIC, ArenaLocation, DurableError, PersistentObjectIdentity, PrincipalCodec, ROOT_MAGIC,
@@ -182,6 +182,7 @@ where
 {
     let replay_identity = identity.clone();
     let replay_codec = codec.clone();
+    let mut folded = FoldedRoots::capture(roots)?;
     let mut scanner = WalScanner::new(wal, identity, codec, limits).map_err(durable_error)?;
     let mut payload_reader = scanner
         .reader()
@@ -194,6 +195,7 @@ where
             &mut payload_reader,
             arena,
             roots,
+            &mut folded,
             index,
             validated,
             &mut root_history,
@@ -235,6 +237,7 @@ fn replay_transaction<P, I, C>(
     wal: &mut File,
     arena: &mut File,
     roots_file: &mut File,
+    folded: &mut FoldedRoots<P>,
     index: &mut BTreeMap<ObjectId, ArenaLocation>,
     validated: &mut BTreeSet<ObjectId>,
     root_history: &mut BTreeMap<P, (RootState, u64)>,
@@ -317,20 +320,14 @@ where
         })?;
         let actual = root_history::lookup(root_history, bound.owner());
         let replacement = transition.replacement();
-        if matches!(
-            root_transition::replay(
-                actual.map(Into::into),
-                transition.expected().map(Into::into),
-                replacement.into()
-            ),
-            Replay::Conflict
-        ) {
-            return Err(ModelError::RootConflict {
-                expected: transition.expected(),
-                actual,
-            }
-            .into());
-        }
+        let superseded = folded.is_superseded(
+            roots_file,
+            transition,
+            bound.owner(),
+            actual,
+            identity.scheme(),
+            limits,
+        )?;
 
         // Validate the complete owning closure before any canonical root
         // frame is appended.  WAL objects are supplied as an incoming map, so
@@ -348,7 +345,9 @@ where
             replacement.commit,
         )?;
         known.extend(reachable);
-        roots_to_publish.push(bound);
+        if !superseded {
+            roots_to_publish.push(bound);
+        }
     }
 
     let mut direct = Vec::new();

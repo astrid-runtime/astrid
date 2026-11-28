@@ -375,10 +375,97 @@ fn folded_root_at<M:crate::positional_read::Media,H:FrameDigest>(media:&M,hash:&
         assert(original.valid(at));
         assert(payload@==original.body(at));
         assert(original.body(at).len()==original.size(at));
+        assert(at as int+52+original.size(at)<=end);
     }
     let found=payload.as_slice()==encoded.as_slice();
     if found {assert(payload@ =~= encoded@);}
     Some(found)
+}
+
+/// Physical interpretation of the validated frame source used by the WAL scan.
+impl<M:crate::positional_read::Media,H:FrameDigest> crate::folded_scan::Reader for Physical<'_,M,H> {
+    type Error=();
+    closed spec fn frames(&self) -> crate::folded_scan::Frames { Media::frames(self) }
+
+    fn read(&mut self,at:u64,end:u64) -> (out:Result<Option<(u64,Vec<u8>)>,()>) {
+        if at==end {return Ok(None);}
+        let payload=self.bounded(at,end).ok_or(())?;
+        let next=at.checked_add(crate::arena_frame::WIDTH as u64).ok_or(())?
+            .checked_add(payload.len() as u64).ok_or(())?;
+        Ok(Some((next,payload)))
+    }
+}
+
+/// The first matching canonical frame consumes exactly its extent. Every
+/// skipped frame precedes it in physical order and has a different payload.
+fn folded_root_search<M:crate::positional_read::Media,H:FrameDigest>(media:&M,hash:&H,
+    start:u64,end:u64,limit:u64,name:&[u8],scheme:Scheme,expected:Option<crate::RootState>,replacement:crate::RootState)
+    -> (out:Option<(bool,u64)>)
+    requires start<=end,
+    ensures out matches Some((found,cursor)) ==> {
+        let physical=Physical{media,hash,magic:crate::arena_frame::ROOT_MAGIC,
+            version:crate::arena_frame::FRAME_VERSION,limit};
+        let needle=crate::journal_transition::wire(name@,scheme,expected,replacement);
+        let frames=Media::frames(&physical);
+        &&& start<=cursor<=end
+        &&& forall|at:u64,path:Seq<u64>| #[trigger] crate::folded_scan::known(frames,path,start,at,end,needle)
+            ==> found && cursor==at as int+crate::arena_frame::WIDTH+needle.len()
+        &&& if found {
+            exists|at:u64,path:Seq<u64>| #[trigger] crate::folded_scan::skipped(frames,path,start,at,needle)
+                && start<=at && physical.valid(at) && physical.body(at)==needle
+                && cursor==at as int+crate::arena_frame::WIDTH+physical.size(at)
+        } else { cursor==end && exists|path:Seq<u64>| #[trigger] crate::folded_scan::skipped(frames,path,start,end,needle) }
+    },
+{
+    let encoded=crate::journal_transition::encode(name,scheme,expected,replacement)?;
+    let mut source=Physical{media,hash,magic:crate::arena_frame::ROOT_MAGIC,
+        version:crate::arena_frame::FRAME_VERSION,limit};
+    let ghost original=source;
+    let ghost frames=Media::frames(&source);
+    let mut cursor=start;
+    let found=crate::folded_scan::find(&mut source,&mut cursor,end,encoded.as_slice()).ok()?;
+    proof {
+        assert forall|at:u64,path:Seq<u64>| #[trigger] crate::folded_scan::known(frames,path,start,at,end,encoded@)
+            implies found && cursor==at as int+crate::arena_frame::WIDTH+encoded.len() by {
+            if found {
+                let (seen,hit)=choose|seen:Seq<u64>,hit:u64| #[trigger] crate::folded_scan::skipped(frames,seen,start,hit,encoded@)
+                    && start<=hit && frames.contains_key(hit) && frames[hit]==encoded@
+                    && cursor==hit as int+crate::arena_frame::WIDTH+encoded.len();
+                crate::folded_scan::first_match(frames,path,seen,start,at,hit,end,encoded@,true);
+            } else {
+                let seen=choose|seen:Seq<u64>| #[trigger] crate::folded_scan::skipped(frames,seen,start,end,encoded@);
+                crate::folded_scan::first_match(frames,path,seen,start,at,end,end,encoded@,false);
+            }
+        }
+    }
+    if found {
+        proof {
+            let (path,at)=choose|path:Seq<u64>,at:u64| #[trigger] crate::folded_scan::skipped(frames,path,start,at,encoded@)
+                && start<=at && frames.contains_key(at) && frames[at]==encoded@
+                && cursor==at as int+crate::arena_frame::WIDTH+encoded.len();
+            assert(original.valid(at));
+            assert(original.body(at).len()==original.size(at));
+            assert(crate::folded_scan::skipped(frames,path,start,at,encoded@));
+        }
+    }
+    Some((found,cursor))
+}
+
+/// A later backwards transition cannot reuse journal evidence after this
+/// owner's WAL reaches its root. A different owner still has its own frontier.
+fn after_catch_up(owner:u64,peer:u64,head:crate::root_transition::Version,
+    prior:Option<crate::root_transition::Version>,stale:crate::root_transition::Version)
+    -> (out:(crate::root_transition::Overlap,crate::root_transition::Overlap))
+    requires owner!=peer,head.generation>stale.generation,
+        !crate::root_transition::matches_root(Some(head),prior),
+    ensures out.0 is Conflict, out.1 is HistoricalCandidate,
+{
+    use crate::root_transition::classify_overlap;
+    let mut caught=std::collections::BTreeSet::new();
+    let _current=classify_overlap(&mut caught,&owner,Some(head),None,head);
+    let later=classify_overlap(&mut caught,&owner,Some(head),prior,stale);
+    let other=classify_overlap(&mut caught,&peer,Some(head),prior,stale);
+    (later,other)
 }
 
 /// Each admitted gap is tiled by authenticated frames on the one arena image.

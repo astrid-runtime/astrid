@@ -179,11 +179,32 @@ def consumer_defects():
             lambda s, a=before, b=after: replace_once(s, a, b), wire,
         )
     duplicate_recovery = Path("verification/hosted_duplicate_recovery.rs")
+    scan = Path("crates/astrid-storage/src/engine/durable/wal/folded_scan.rs")
+    transition = Path("crates/astrid-storage/src/engine/durable/root_transition.rs")
+    for label, source, old, new in [
+        ("known first matching location", scan, "ensures found && stop==wanted,", "ensures found,"),
+        ("known match cannot disappear", scan, "ensures found && stop==wanted,", "ensures found ==> stop==wanted,"),
+        ("matching physical payload", scan, "&& old(reader).frames()[at]==needle@", "&& true"),
+        ("exclusive match cursor", scan, "&& *final(cursor)==at as int+super::arena_frame::WIDTH+needle.len()", "&& true"),
+        ("miss at captured end", scan, "Ok(false) => *final(cursor)==end && exists", "Ok(false) => exists"),
+        ("ordered preceding frames", scan, "#[trigger] skipped(old(reader).frames(),path,*old(cursor),at,needle@)", "(#[trigger] skipped(old(reader).frames(),path,*old(cursor),at,needle@) || path.len()>0)"),
+        ("catch-up changes only one owner", transition, "&&& final(caught_up)@ == (if current {old(caught_up)@.insert(*owner)} else {old(caught_up)@})", "&&& true"),
+        ("historical eligibility", transition, "(out is HistoricalCandidate)==historical\n        &&& (out is Conflict)==(!current && !historical)", "(out is HistoricalCandidate)==>historical\n        &&& (out is Conflict)==>!current"),
+    ]:
+        yield (
+            f"folded WAL search loses {label}", source,
+            lambda s, a=old, b=new: replace_once(s, a, b), duplicate_recovery,
+        )
     admission = Path("crates/astrid-storage/src/engine/durable/index/admission.rs")
     copies = Path("crates/astrid-storage/src/engine/durable/format/duplicates.rs")
     # Mutate the implementation. Trait postcondition errors point to its interface.
     for label, before, after, expected in [
         ("folded root predecessor", "journal_transition::encode(name,scheme,prior,next)?", "journal_transition::encode(name,scheme,None,next)?", duplicate_recovery),
+        ("folded root scheme", "journal_transition::encode(name,scheme,prior,next)?", "journal_transition::encode(name,Scheme{algorithm:scheme.construction,construction:scheme.algorithm},prior,next)?", duplicate_recovery),
+        ("folded root replacement", "journal_transition::encode(name,scheme,prior,next)?", "journal_transition::encode(name,scheme,prior,prior.unwrap_or(next))?", duplicate_recovery),
+        ("folded root magic", "let mut physical=Physical{media,hash,magic:crate::arena_frame::ROOT_MAGIC,", "let mut physical=Physical{media,hash,magic:crate::arena_frame::ARENA_MAGIC,", duplicate_recovery),
+        ("folded root version", "version:crate::arena_frame::FRAME_VERSION,limit};\n    let ghost original=physical;", "version:0,limit};\n    let ghost original=physical;", duplicate_recovery),
+        ("folded root captured end", "let payload=physical.bounded(at,end)?;", "let payload=physical.bounded(at,u64::MAX)?;", duplicate_recovery),
         ("folded root owner", "journal_transition::encode(name,scheme,prior,next)?", "journal_transition::encode(&[],scheme,prior,next)?", duplicate_recovery),
         ("bounded header", "BoundedFrame::new(at,end)", "BoundedFrame::new(at,u64::MAX)", copies),
         ("duplicate comparison", "physical_gap(s.media,s.hash,s.magic,s.version,s.limit,map,self.scheme,at,end)", "at<=end", admission),

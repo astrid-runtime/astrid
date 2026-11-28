@@ -567,3 +567,6 @@ mod retention_tests;
 
 #[cfg(test)]
 mod root_read_tests;
+
+#[cfg(test)]
+mod interrupted_fold_tests;

@@ -305,6 +305,8 @@ use arena_frame::ArenaLocation;
 mod arena_vectors;
 #[path = "../crates/astrid-storage/src/engine/durable/direct_placement.rs"]
 mod direct_placement;
+#[path = "../crates/astrid-storage/src/engine/durable/wal/folded_scan.rs"]
+mod folded_scan;
 #[path = "../crates/astrid-storage/src/engine/durable/format/positional_read.rs"]
 mod positional_read;
 #[path = "../crates/astrid-storage/src/engine/durable/format/verified_record.rs"]

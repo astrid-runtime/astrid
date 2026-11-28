@@ -1,12 +1,12 @@
 //! Compare durable roots by their generation and the full commit identity.
 use super::RootState;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::{
     laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq},
     pervasive::obeys_clone_eq,
-    std_specs::btree::btree_map_inv,
+    std_specs::btree::{btree_map_inv, btree_set_inv},
 };
 
 verus! {
@@ -281,6 +281,44 @@ pub(super) fn replay(actual: Option<Version>, expected: Option<Version>, replace
     if same_root(actual, Some(replacement)) { Replay::AlreadyPublished }
     else if same_root(actual, expected) { Replay::Apply }
     else { Replay::Conflict }
+}
+
+/// Only an older replacement before this owner's catch-up point may consult
+/// canonical history. Current transitions continue to the ordinary fold.
+pub(super) enum Overlap { Current, HistoricalCandidate, Conflict }
+
+pub(super) fn classify_overlap<P:Ord+Clone>(caught_up:&mut BTreeSet<P>,owner:&P,actual:Option<Version>,
+    expected:Option<Version>,replacement:Version) -> (out:Overlap)
+    requires btree_set_inv(old(caught_up)),obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),obeys_clone_eq::<P>(),
+    ensures btree_set_inv(final(caught_up)), ({
+        let current=matches_root(actual,Some(replacement)) || matches_root(actual,expected);
+        let historical=!current && !old(caught_up)@.contains(*owner) &&
+            (actual matches Some(head) && head.generation>replacement.generation);
+        &&& final(caught_up)@ == (if current {old(caught_up)@.insert(*owner)} else {old(caught_up)@})
+        &&& (out is Current)==current
+        &&& (out is HistoricalCandidate)==historical
+        &&& (out is Conflict)==(!current && !historical)
+    }),
+{
+    broadcast use vstd::std_specs::btree::lemma_btree_set_contains_ensures_if_obeys_cmp_concrete_eq;
+    broadcast use vstd::std_specs::btree::lemma_btree_set_insert_ensures_if_obeys_cmp_concrete_eq;
+    match replay(actual,expected,replacement) {
+        Replay::AlreadyPublished | Replay::Apply => {
+            proof { reveal(obeys_clone_eq); }
+            let ghost before=caught_up@;
+            if !caught_up.contains(owner) {
+                let copy=P::clone(owner);
+                assert(vstd::pervasive::cloned(*owner,copy));
+                caught_up.insert(copy);
+            }
+            assert(caught_up@ =~= before.insert(*owner));
+            Overlap::Current
+        },
+        Replay::Conflict => match actual {
+            Some(head) if !caught_up.contains(owner) && head.generation>replacement.generation => Overlap::HistoricalCandidate,
+            _ => Overlap::Conflict,
+        },
+    }
 }
 
 /// The journal payload and the root publication it describes travel together.

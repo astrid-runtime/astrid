@@ -171,6 +171,7 @@ INPUTS = [
     Path("crates/astrid-storage/src/engine/durable/direct_placement.rs"),
     Path("crates/astrid-storage/src/engine/durable/format/arena_span.rs"),
     Path("crates/astrid-storage/src/engine/durable/format/indexed_frame.rs"),
+    Path("crates/astrid-storage/src/engine/durable/wal/folded_scan.rs"),
     Path("crates/astrid-storage/src/engine/durable/format/positional_read.rs"),
     Path("crates/astrid-storage/src/engine/durable/format/verified_record.rs"),
     Path("crates/astrid-storage/src/storage_model/object_codes.rs"),
