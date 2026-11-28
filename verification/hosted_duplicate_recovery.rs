@@ -326,14 +326,12 @@ impl<M:crate::positional_read::Media,H:FrameDigest> Media for Physical<'_,M,H> {
         let magic=self.magic;
         let version=self.version;
         let limit=self.limit;
-        let start=crate::positional_read::extent(at,52,end).ok()?;
+        let bounded=crate::positional_read::BoundedFrame::new(at,end).ok()?;
         let decode=|h:&[u8;52]| -> (d:Result<crate::arena_frame::DecodedFrameHeader,()>)
-            ensures d matches Ok(v) ==> start as int+v.payload_len<=end && v.payload_len<=limit &&
+            ensures d matches Ok(v) ==> v.payload_len<=limit &&
                 crate::checkpoint_reader::header_matches(h@,magic,version,ArenaLocation{offset:at,payload_len:v.payload_len,checksum:v.checksum}),
         {
-            let d=crate::arena_frame::positioned_header(h,magic,version,limit).map_err(|_| ())?;
-            crate::positional_read::extent(start,d.payload_len,end).map_err(|_| ())?;
-            Ok(d)
+            crate::arena_frame::positioned_header(h,magic,version,limit).map_err(|_| ())
         };
         let validate=|d:crate::arena_frame::DecodedFrameHeader,p:&[u8]| -> (r:Result<[u8;32],()>)
             ensures r matches Ok(sum) ==> p.len()==d.payload_len && sum==d.checksum && sum==hash.digest(magic,d.payload_len,p@),
@@ -341,7 +339,7 @@ impl<M:crate::positional_read::Media,H:FrameDigest> Media for Physical<'_,M,H> {
             let calc=|m:[u8;8],n:u64,b:&[u8]| -> (s:[u8;32]) ensures s==hash.digest(m,n,b@), {hash.calculate(m,n,b)};
             crate::arena_frame::check_payload(d,magic,p,calc).map_err(|_| ())
         };
-        let (p,sum)=crate::positional_read::frame(media,at,decode,validate).ok()?;
+        let (p,sum)=bounded.read(media,decode,validate,|_| ()).ok()?;
         proof {
             let image=media.image();
             let header=image.subrange(at as int,at as int+52);
@@ -352,6 +350,35 @@ impl<M:crate::positional_read::Media,H:FrameDigest> Media for Physical<'_,M,H> {
         }
         Some(p)
     }
+}
+
+/// Check one candidate for recovery's historical-root evidence. A comparison
+/// result authenticates the full frame at this offset within the captured prefix.
+fn folded_root_at<M:crate::positional_read::Media,H:FrameDigest>(media:&M,hash:&H,
+    at:u64,end:u64,limit:u64,name:&[u8],scheme:Scheme,prior:Option<crate::RootState>,next:crate::RootState)
+    -> (out:Option<bool>)
+    ensures out matches Some(found) ==> {
+        let physical=Physical{media,hash,magic:crate::arena_frame::ROOT_MAGIC,
+            version:crate::arena_frame::FRAME_VERSION,limit};
+        &&& physical.valid(at)
+        &&& at as int+52+physical.size(at)<=end
+        &&& found == (physical.body(at)==crate::journal_transition::wire(name@,scheme,prior,next))
+    },
+{
+    let encoded=crate::journal_transition::encode(name,scheme,prior,next)?;
+    let mut physical=Physical{media,hash,magic:crate::arena_frame::ROOT_MAGIC,
+        version:crate::arena_frame::FRAME_VERSION,limit};
+    let ghost original=physical;
+    let payload=physical.bounded(at,end)?;
+    proof {
+        assert(duplicates::fits(original.frames(),at,end));
+        assert(original.valid(at));
+        assert(payload@==original.body(at));
+        assert(original.body(at).len()==original.size(at));
+    }
+    let found=payload.as_slice()==encoded.as_slice();
+    if found {assert(payload@ =~= encoded@);}
+    Some(found)
 }
 
 /// Each admitted gap is tiled by authenticated frames on the one arena image.

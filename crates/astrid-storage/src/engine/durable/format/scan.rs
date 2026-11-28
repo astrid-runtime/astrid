@@ -3,10 +3,10 @@
 use std::io::{Read as _, Seek as _};
 
 use super::{
-    DurableError, DurableFrameRange, DurableIo, FRAME_HEADER_LEN, FRAME_HEADER_LEN_USIZE,
-    FRAME_VERSION, RecoveryLimits, SeekFrom, corrupt, frame_checksum, frame_checksum_hasher,
-    io_error, positional_error, positional_read, scan_frames_with_source,
-    validate_positioned_header, validate_positioned_payload,
+    DurableError, DurableFrameRange, DurableIo, FRAME_HEADER_LEN_USIZE, FRAME_VERSION,
+    RecoveryLimits, SeekFrom, corrupt, frame_checksum, frame_checksum_hasher, io_error,
+    positional_error, positional_read, scan_frames_with_source, validate_positioned_header,
+    validate_positioned_payload,
 };
 use crate::engine::durable::frame_repair::{self, Damage, FrameReader};
 
@@ -46,7 +46,7 @@ pub(super) fn read_frame_preserving_cursor_within<F: DurableIo>(
         ExtentError::Overflow => DurableError::EncodingOverflow,
         ExtentError::Truncated => corrupt(file_name, offset, detail),
     };
-    let payload_offset = positional_read::extent(offset, FRAME_HEADER_LEN, captured_end)
+    let bounded = positional_read::BoundedFrame::new(offset, captured_end)
         .map_err(|e| extent_error(e, "published frame header is truncated"))?;
 
     let position = if source.durable_read_at_preserves_cursor() {
@@ -59,16 +59,11 @@ pub(super) fn read_frame_preserving_cursor_within<F: DurableIo>(
         )
     };
 
-    let result = positional_read::frame(
+    let result = bounded.read(
         source,
-        offset,
-        |header| {
-            let decoded = validate_positioned_header(file_name, magic, offset, header, limits)?;
-            positional_read::extent(payload_offset, decoded.payload_len, captured_end)
-                .map_err(|e| extent_error(e, "published frame payload is truncated"))?;
-            Ok(decoded)
-        },
+        |header| validate_positioned_header(file_name, magic, offset, header, limits),
         |decoded, payload| validate_positioned_payload(file_name, magic, offset, decoded, payload),
+        |error| extent_error(error, "published frame payload is truncated"),
     );
     if let Some(position) = position {
         source

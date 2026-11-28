@@ -131,6 +131,51 @@ pub(super) fn extent(start:u64,len:u64,end:u64) -> (out:Result<u64,ExtentError>)
     Ok(next)
 }
 
+/// The caller may save a sequential cursor between checking the fixed header
+/// extent and issuing positional I/O. The read retains the same captured end.
+pub(super) struct BoundedFrame { offset:u64, payload:u64, end:u64 }
+
+impl BoundedFrame {
+    #[verifier::type_invariant]
+    spec fn valid(&self) -> bool { self.payload == self.offset as int+52 && self.payload<=self.end }
+
+    pub(super) closed spec fn placement(&self) -> (u64,u64) { (self.offset,self.end) }
+
+    pub(super) fn new(offset:u64,end:u64) -> (out:Result<Self,ExtentError>)
+        ensures match out {
+            Ok(f) => f.placement()==(offset,end) && offset as int+52<=end,
+            Err(ExtentError::Overflow) => offset as int+52>u64::MAX,
+            Err(ExtentError::Truncated) => end<offset as int+52<=u64::MAX,
+        },
+    {
+        let payload=extent(offset,super::arena_frame::WIDTH as u64,end)?;
+        Ok(Self{offset,payload,end})
+    }
+
+    pub(super) fn read<M:Media,E,D,V,A>(&self,media:&M,decode:D,validate:V,extent_error:A)
+        -> (out:FrameResult<M::Error,E>)
+        where D:FnOnce(&[u8;52])->Result<super::arena_frame::DecodedFrameHeader,E>,
+            V:FnOnce(super::arena_frame::DecodedFrameHeader,&[u8])->Result<[u8;32],E>,
+            A:FnOnce(ExtentError)->E,
+        requires forall|h:&[u8;52]| #[trigger] decode.requires((h,)),
+            forall|d:super::arena_frame::DecodedFrameHeader,p:&[u8]| #[trigger] validate.requires((d,p)),
+            forall|error:ExtentError| #[trigger] extent_error.requires((error,)),
+        ensures out matches Ok((p,sum)) ==> located(media,self.placement().0,decode,validate,p,sum)
+            && self.placement().0 as int+52+p.len()<=self.placement().1,
+    {
+        proof { use_type_invariant(self); }
+        let bounded=|h:&[u8;52]| -> (r:Result<super::arena_frame::DecodedFrameHeader,E>)
+            ensures r matches Ok(d) ==> decode.ensures((h,),Ok(d)) &&
+                self.offset as int+52+d.payload_len<=self.end,
+        {
+            let d=decode(h)?;
+            extent(self.payload,d.payload_len,self.end).map_err(extent_error)?;
+            Ok(d)
+        };
+        frame(media,self.offset,bounded,validate)
+    }
+}
+
 pub(super) enum FrameError<I,E> { Header(Error<I>), Invalid(E), Capacity, Payload(Error<I>) }
 
 pub(super) open spec fn located<M:Media,E,D,V>(media:&M,offset:u64,decode:D,validate:V,p:Vec<u8>,sum:[u8;32]) -> bool
