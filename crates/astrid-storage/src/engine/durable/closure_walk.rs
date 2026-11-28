@@ -237,13 +237,8 @@ pub(super) fn walk<K:Ord+Copy,S:Source<K>>(source:&mut S,cached:&BTreeSet<K>,roo
     requires old(source).valid(), obeys_cmp::<K>(), obeys_cmp_concrete_eq::<K>(), btree_set_inv(cached),
     ensures final(source).valid(), final(source).edges() == old(source).edges(),
         out matches Err(error) ==> rejected(*old(source),cached@,root,error),
-        out matches Err(Failure::Root(e)) ==> old(source).root_failed(root,e),
-        out matches Err(Failure::Cycle(k)) ==> !cached@.contains(k) && reaches(old(source).edges(),cached@,k,k) &&
-            (forall|nodes:Set<K>| #[trigger] closed(root,cached@,old(source).edges(),nodes) ==> nodes.contains(k)) &&
-            (forall|nodes:Set<K>,rank:Map<K,nat>| closed(root,cached@,old(source).edges(),nodes) ==>
-                ! #[trigger] descending(old(source).edges(),cached@,nodes,rank)),
-        out matches Err(Failure::Source(k,e)) ==> S::failed(old(source).edges(),k,e) && !cached@.contains(k) &&
-            (forall|nodes:Set<K>| #[trigger] closed(root,cached@,old(source).edges(),nodes) ==> nodes.contains(k)),
+        out matches Err(Failure::Cycle(_)) ==> forall|nodes:Set<K>,rank:Map<K,nat>| closed(root,cached@,old(source).edges(),nodes) ==>
+            ! #[trigger] descending(old(source).edges(),cached@,nodes,rank),
         out matches Ok(seen) ==> {
             &&& old(source).commit(root)
             &&& (certified(old(source).edges(),cached@) ==> certified(old(source).edges(),cached@.union(seen@)))

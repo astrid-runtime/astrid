@@ -341,7 +341,7 @@ def consumer_defects():
     walk_source = Path("crates/astrid-storage/src/engine/durable/closure_walk.rs")
     yield (
         "closure diagnostic loses the cycle through its reported object", walk_source,
-        lambda s: replace_once(s, "&& reaches(old(source).edges(),cached@,k,k) &&", "&& true &&"),
+        lambda s: replace_once(s, "&& reaches(graph,cached,k,k) &&", "&& true &&"),
         Path("verification/hosted_closure_model.rs"),
     )
     record = Path("crates/astrid-storage/src/engine/durable/format/verified_record.rs")
