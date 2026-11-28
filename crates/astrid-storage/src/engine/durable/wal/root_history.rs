@@ -17,6 +17,10 @@ use vstd::{
 pub(super) mod batch;
 pub(super) use batch::{BatchError, fold_batch};
 
+#[path = "root_overlap.rs"]
+mod historical;
+pub(super) use historical::ReplayError;
+
 verus! {
 
 /// Every subsequent root in a WAL transaction must have a strictly larger canonical name.

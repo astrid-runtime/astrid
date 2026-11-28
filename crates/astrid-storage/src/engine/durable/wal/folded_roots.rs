@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::storage_model::{ModelError, RootState};
 
 use super::super::format::{DurableFrameRange, DurablePrefixEnd, read_frame_in_range};
-use super::root_history::{BoundJournal, OverlapCheck};
+use super::root_history::{BoundJournal, ReplayError};
 use crate::engine::durable::{
     DurableError, File, IdentityScheme, ROOT_FILE, ROOT_MAGIC, RecoveryLimits, io_error,
 };
@@ -42,26 +42,28 @@ impl<P: Ord + Clone> FoldedRoots<P> {
         scheme: IdentityScheme,
         limits: RecoveryLimits,
     ) -> Result<bool, DurableError> {
-        let decision = bound
-            .overlap(history, &mut self.caught_up, scheme.into())
-            .ok_or(DurableError::EncodingOverflow)?;
-        let actual = match decision {
-            OverlapCheck::Current => return Ok(false),
-            OverlapCheck::Historical(bytes, actual) => {
-                if self.contains_next(roots, &bytes, limits)? {
-                    return Ok(true);
+        let mut reader = RootFrames { roots, limits };
+        bound
+            .historical(
+                history,
+                &mut self.caught_up,
+                &mut reader,
+                &mut self.next,
+                self.captured_end.get(),
+                scheme.into(),
+            )
+            .map_err(|error| match error {
+                ReplayError::Encoding => DurableError::EncodingOverflow,
+                ReplayError::Media(error) => error,
+                ReplayError::Conflict(actual) => ModelError::RootConflict {
+                    expected: bound.expected(),
+                    actual,
                 }
-                actual
-            },
-            OverlapCheck::Conflict(actual) => actual,
-        };
-        Err(ModelError::RootConflict {
-            expected: bound.expected(),
-            actual,
-        }
-        .into())
+                .into(),
+            })
     }
 
+    #[cfg(test)]
     fn contains_next(
         &mut self,
         roots: &mut File,

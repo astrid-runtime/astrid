@@ -496,26 +496,26 @@ fn bound_root_search<M:crate::positional_read::Media,H:FrameDigest>(media:&M,has
         }
     }),
 {
-    use crate::wal_root_history::OverlapCheck;
-    match bound.overlap(history,caught,scheme)? {
-        OverlapCheck::Current => Some(ReplayedRoot::Current),
-        OverlapCheck::Conflict(seen) => Some(ReplayedRoot::Refused(seen)),
-        OverlapCheck::Historical(bytes,seen) => {
-            let mut source=Physical{media,hash,magic:crate::arena_frame::ROOT_MAGIC,version:crate::arena_frame::FRAME_VERSION,limit};
-            let ghost original=source;
-            let ghost frames=Media::frames(&source);
-            let mut cursor=start;
-            let found=crate::folded_scan::find(&mut source,&mut cursor,end,bytes.as_slice()).ok()?;
-            if found {
-                proof {
-                    let (path,at)=choose|path:Seq<u64>,at:u64| #[trigger] crate::folded_scan::skipped(frames,path,start,at,bytes@)
-                        && start<=at && frames.contains_key(at) && frames[at]==bytes@
-                        && cursor==at as int+crate::arena_frame::WIDTH+bytes.len();
-                    assert(original.valid(at) && original.body(at)==bytes@);
-                }
-                Some(ReplayedRoot::Historical(cursor))
-            } else {Some(ReplayedRoot::Refused(seen))}
+    use crate::wal_root_history::ReplayError;
+    let mut source=Physical{media,hash,magic:crate::arena_frame::ROOT_MAGIC,version:crate::arena_frame::FRAME_VERSION,limit};
+    let ghost original=source;
+    let mut cursor=start;
+    match bound.historical(history,caught,&mut source,&mut cursor,end,scheme) {
+        Ok(false)=>Some(ReplayedRoot::Current),
+        Ok(true)=>{
+            proof {
+                let (owner,name,expected,replacement,_)=bound.binding();
+                let needle=crate::journal_transition::wire(name,scheme,expected,replacement);
+                let frames=Media::frames(&original);
+                let (path,at)=choose|path:Seq<u64>,at:u64| #[trigger] crate::folded_scan::skipped(frames,path,start,at,needle)
+                    && start<=at && frames.contains_key(at) && frames[at]==needle
+                    && cursor==at as int+crate::arena_frame::WIDTH+needle.len();
+                assert(original.valid(at) && original.body(at)==needle);
+            }
+            Some(ReplayedRoot::Historical(cursor))
         },
+        Err(ReplayError::Conflict(seen))=>Some(ReplayedRoot::Refused(seen)),
+        Err(_)=>None,
     }
 }
 

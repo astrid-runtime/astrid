@@ -1,9 +1,9 @@
 //! Apply the queued root transitions in submission order before appending their journal records.
+use super::{BoundJournal, Decision, RootState, root_wire};
+#[cfg(verus_keep_ghost)]
+use super::{btree_map_inv, journal_transition, obeys_cmp, obeys_cmp_concrete_eq};
 use std::collections::BTreeMap;
 use vstd::prelude::*;
-use super::{BoundJournal,Decision,RootState,root_wire};
-#[cfg(verus_keep_ghost)]
-use super::{btree_map_inv,journal_transition,obeys_cmp,obeys_cmp_concrete_eq};
 #[cfg(verus_keep_ghost)]
 use vstd::std_specs::iter::IteratorSpec;
 

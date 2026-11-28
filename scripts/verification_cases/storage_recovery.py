@@ -228,6 +228,17 @@ def consumer_defects():
             f"queued root fold loses {label}", batch,
             lambda s, a=before, b=after: replace_once(s, a, b), writer,
         )
+    historical = Path("crates/astrid-storage/src/engine/durable/wal/root_overlap.rs")
+    for label, before, after in [
+        ("owner catch-up fence", "let eligible=!current && !old(caught)@.contains(owner) &&", "let eligible=!current &&"),
+        ("cursor end", "&& *final(cursor)==at as int+super::super::arena_frame::WIDTH+needle.len()", "&& true"),
+        ("matched bytes", "&& frames[at]==needle", "&& true"),
+        ("observed conflict", "Err(ReplayError::Conflict(seen))=>seen==actual && !current", "Err(ReplayError::Conflict(seen))=>!current"),
+    ]:
+        yield (
+            f"production historical decision loses {label}", historical,
+            lambda s, a=before, b=after: replace_once(s, a, b), duplicate_recovery,
+        )
     for label, old, new in [
         ("eligible owner", "Some(OverlapCheck::Historical(bytes,observed)) => eligible && observed==actual &&", "Some(OverlapCheck::Historical(bytes,observed)) => observed==actual &&"),
         ("historical frame bytes", "bytes@ == journal_transition::wire(name,scheme,expected,replacement),", "true,"),
@@ -236,7 +247,7 @@ def consumer_defects():
     ]:
         yield (
             f"bound WAL replay loses {label}", bound,
-            lambda s, a=old, b=new: replace_once(s, a, b), duplicate_recovery,
+            lambda s, a=old, b=new: replace_once(s, a, b), historical,
         )
     admission = Path("crates/astrid-storage/src/engine/durable/index/admission.rs")
     copies = Path("crates/astrid-storage/src/engine/durable/format/duplicates.rs")
