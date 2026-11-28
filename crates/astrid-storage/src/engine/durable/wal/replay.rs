@@ -344,15 +344,8 @@ where
         }
         let actual = root_history.get(&principal).map(|(root, _)| *root);
         let replacement = transition.replacement();
-        let superseded = actual.is_some_and(|root| root.generation > replacement.generation)
-            && folded.contains_next(roots_file, transition, identity.scheme(), limits)?;
-        if !superseded && actual != transition.expected() && actual != Some(replacement) {
-            return Err(ModelError::RootConflict {
-                expected: transition.expected(),
-                actual,
-            }
-            .into());
-        }
+        let superseded =
+            folded.is_superseded(roots_file, transition, actual, identity.scheme(), limits)?;
 
         // Validate the complete owning closure before any canonical root
         // frame is appended.  WAL objects are supplied as an incoming map, so
