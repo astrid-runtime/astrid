@@ -245,4 +245,82 @@ fn reject_pair(history:&mut BTreeMap<u64,(crate::RootState,u64)>,
     crate::wal_root_history::fold_batch(history,rows,scheme)
 }
 
+fn journal_payload(row:&Vec<u8>) -> (bytes:&[u8]) ensures bytes@==row@, {row.as_slice()}
+
+enum QueueWriteError<E> { Fold(crate::wal_root_history::BatchError), Append(frame::BatchError<E>) }
+
+/// Follow the complete staged queue into the coalesced root-journal write.
+/// The private owner table can advance before a write fails.
+fn write_queue<S:frame::BatchFile,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(
+    history:&mut BTreeMap<u64,(crate::RootState,u64)>,pending:Vec<crate::wal_root_history::BoundJournal<'_,u64>>,
+    scheme:Scheme,file:&mut S,hash:H,buffers:(Vec<u8>,Vec<ArenaLocation>))
+    -> (out:Result<Vec<ArenaLocation>,QueueWriteError<S::Error>>)
+    requires btree_map_inv(old(history)),old(file).image().len()<=u64::MAX,buffers.0.len()==0,buffers.1.len()==0,
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((frame::ROOT_MAGIC,n,b)),
+    ensures final(file).target()==old(file).target(), ({
+        let expected=crate::wal_root_history::batch::prefix(old(history)@,pending@,pending.len() as nat,scheme);
+        let base=old(file).image().len() as int;
+        &&& final(history)@==expected.history
+        &&& match out {
+            Err(QueueWriteError::Fold(e)) => expected.error==Some(e) && final(file).image()==old(file).image(),
+            Err(QueueWriteError::Append(e)) => expected.error.is_none() && expected.journals.len()>0 && match e {
+                frame::BatchError::Seek(f) => old(file).seek_failed(f) && final(file).image()==old(file).image(),
+                frame::BatchError::Overflow => final(file).image()==old(file).image(),
+                frame::BatchError::Write(f) => S::write_failed(old(file).target(),f),
+            },
+            Ok(rows) => {
+                &&& expected.error.is_none() && rows.len()==expected.journals.len()
+                &&& final(file).image().take(base)==old(file).image()
+                &&& if rows.len()==0 {final(file).image()==old(file).image() && final(file).cursor()==old(file).cursor()}
+                    else {rows@.last().offset as int+frame::WIDTH+rows@.last().payload_len==final(file).image().len()}
+                &&& forall|i:int| 0<=i<rows.len() ==> #[trigger] folded_journal(final(file).image(),base,rows@,i,
+                    expected.journals[i],hash,frame::ROOT_MAGIC,frame::FRAME_VERSION)
+            },
+        }
+    }),
+{
+    let ghost expected=crate::wal_root_history::batch::prefix(history@,pending@,pending.len() as nat,scheme);
+    let journals=match crate::wal_root_history::fold_batch(history,pending,scheme) {
+        Ok(journals)=>journals, Err(e)=>return Err(QueueWriteError::Fold(e)),
+    };
+    if journals.is_empty() {return Ok(Vec::new());}
+    let input=journals.as_slice();
+    let select=journal_payload;
+    let rows=match frame::append_batch(file,input,select,hash,frame::ROOT_MAGIC,frame::FRAME_VERSION,buffers) {
+        Ok(rows)=>rows, Err(e)=>return Err(QueueWriteError::Append(e)),
+    };
+    proof {
+        let magic=frame::ROOT_MAGIC; let version=frame::FRAME_VERSION;
+        let base=old(file).image().len() as u64;
+        let bytes=choose|b:Seq<u8>| file.image()==old(file).image()+b &&
+            #[trigger] frame::packed(input,select,hash,base,magic,version,Seq::empty(),b,rows@);
+        assert forall|i:int| 0<=i<rows.len() implies #[trigger] folded_journal(file.image(),base as int,rows@,i,
+            journals@[i]@,hash,magic,version) by {
+            crate::hosted_acknowledged_root::packed_row(input,select,hash,base,magic,version,Seq::empty(),bytes,rows@,i);
+            let loc=rows@[i];let at=loc.offset as int-base;let end=at+frame::WIDTH+loc.payload_len;
+            let selected=choose|b:&[u8]| #[trigger] select.ensures((&input@[i],),b) && b.len()==loc.payload_len &&
+                hash.ensures((magic,loc.payload_len,b),loc.checksum) &&
+                bytes.subrange(at,end)==frame::header_bytes(magic,version,loc.payload_len,loc.checksum)+b@;
+            assert(frame::hashed(hash,magic,selected@,loc.checksum));
+            assert(file.image().subrange(loc.offset as int,end+base) =~= bytes.subrange(at,end));
+        }
+        reveal_with_fuel(frame::packed,2);
+        let last=rows@.last();
+        let start=last.offset as int-base;
+        let body=choose|b:&[u8]| #[trigger] select.ensures((&input@[rows.len() as int-1],),b) &&
+            b.len()==last.payload_len && hash.ensures((magic,last.payload_len,b),last.checksum) &&
+            bytes==bytes.take(start)+frame::header_bytes(magic,version,last.payload_len,last.checksum)+b@;
+        vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+        assert(frame::header_bytes(magic,version,last.payload_len,last.checksum).len()==frame::WIDTH);
+        assert(last.offset as int+frame::WIDTH+last.payload_len==file.image().len());
+        assert(file.image().take(base as int) =~= old(file).image());
+        assert forall|i:int| 0<=i<rows.len() implies #[trigger] folded_journal(file.image(),base as int,rows@,i,
+            expected.journals[i],hash,magic,version) by {
+            assert(journals@.map_values(|v:Vec<u8>| v@)[i]==journals@[i]@);
+            assert(folded_journal(file.image(),base as int,rows@,i,journals@[i]@,hash,magic,version));
+        }
+    }
+    Ok(rows)
+}
+
 }

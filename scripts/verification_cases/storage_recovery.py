@@ -228,6 +228,16 @@ def consumer_defects():
             f"queued root fold loses {label}", batch,
             lambda s, a=before, b=after: replace_once(s, a, b), writer,
         )
+    for label, before, after in [
+        ("journal frame type", "frame::append_batch(file,input,select,hash,frame::ROOT_MAGIC", "frame::append_batch(file,input,select,hash,frame::ARENA_MAGIC"),
+        ("journal frame version", "select,hash,frame::ROOT_MAGIC,frame::FRAME_VERSION,buffers)", "select,hash,frame::ROOT_MAGIC,0,buffers)"),
+        ("refused queue", "Err(e)=>return Err(QueueWriteError::Fold(e))", "Err(_)=>return Ok(Vec::new())"),
+        ("nonempty append", "if journals.is_empty() {return Ok(Vec::new());}", "if journals.len()<=1 {return Ok(Vec::new());}"),
+    ]:
+        yield (
+            f"physical queue publication loses {label}", writer,
+            lambda s, a=before, b=after: replace_once(s, a, b), writer,
+        )
     historical = Path("crates/astrid-storage/src/engine/durable/wal/root_overlap.rs")
     for label, before, after in [
         ("owner catch-up fence", "let eligible=!current && !old(caught)@.contains(owner) &&", "let eligible=!current &&"),
