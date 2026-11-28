@@ -4,6 +4,7 @@
 //! checkpoint folds them into the canonical object arena and root journal.
 
 mod codec;
+mod folded_roots;
 mod overlay;
 mod replay;
 mod scan;
