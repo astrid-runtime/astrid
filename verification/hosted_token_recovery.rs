@@ -824,6 +824,16 @@ fn reopen_loaded_marker<'a,P:Ord+Copy,S,B,V,T,W,E,KE,Check,Select,Fail,M,I,K,D,A
         rev_read,used_read,legacy,Ghost(text@),path)
 }
 
+/// Select the named KV component only when it is the retained owner's component.
+fn select_marker_component(retained:Option<crate::ObjectId>,newest:crate::ObjectId)
+    -> (out:Option<crate::ObjectId>)
+    ensures out == (if retained == Some(newest) { retained } else { None }),
+{
+    let component=retained?;
+    if !component.same(&newest) {return None;}
+    Some(component)
+}
+
 /// Follow the owner in a physically retained restart table to its marker and run admission.
 /// A missing owner, unreadable header or different component yields no decision.
 fn decide_recovered_marker<P:Ord+Copy,S,B,V,T,W,E,KE,Check,Select,Fail,M,I,K,D,A,R,C,F>(
@@ -862,8 +872,7 @@ fn decide_recovered_marker<P:Ord+Copy,S,B,V,T,W,E,KE,Check,Select,Fail,M,I,K,D,A
             (kind is Revoked ==> decision is Revoked) && (single_use ==> !(decision is Allowed))),
 {
     let graph=crate::hosted_recovered_header::loaded_header(loaded,&owner,version,image,index,scheme)?;
-    let component=graph.component?;
-    if !component.same(&newest) {return None;}
+    select_marker_component(graph.component,newest)?;
     let result=reopen_loaded_marker(&graph,path,version,image,index,scheme,kind,target,single_use,other,
         select,fail,measure,start,values,translate,rev_read,used_read,legacy);
     Some((graph.root,result))
