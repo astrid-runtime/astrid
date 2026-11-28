@@ -35,7 +35,13 @@ contradict_function = cases.contradict_function
 consumer_defects = cases.consumer_defects
 
 RESULT = re.compile(r"verification results:: (\d+) verified, (\d+) errors")
-LOCATION = re.compile(r"^error[^\n]*\n\s+--> (\S+):\d+:\d+", re.MULTILINE)
+# Compiler diagnostics, timeouts and solver resource limits are inconclusive.
+PROOF_ERROR = re.compile(
+    r"^error: (?:assertion failed|precondition not satisfied|postcondition not satisfied|"
+    r"invariant not satisfied|decreases (?:not satisfied|clause might not decrease)|"
+    r"possible (?:arithmetic |division by zero|remainder by zero|out-of-bounds))[^\n]*"
+    r"\n\s+--> (\S+):\d+:\d+", re.MULTILINE,
+)
 
 
 def verified_counts(output: str) -> tuple[int, int] | None:
@@ -48,7 +54,7 @@ def verified_counts(output: str) -> tuple[int, int] | None:
 
 def error_in(output: str, relative: Path) -> bool:
     """Report whether the verifier located an error in `relative`."""
-    return any(Path(os.path.normpath(location)) == relative for location in LOCATION.findall(output))
+    return any(Path(os.path.normpath(location)) == relative for location in PROOF_ERROR.findall(output))
 
 
 def defects() -> list[tuple[str, Path, Callable[[str], str]]]:
@@ -95,18 +101,18 @@ def check_defect(verus: str, base: Path, name: str, relative: Path, defect, expe
     except ValueError as error:
         print(f"FAIL: {name}: {error}")
         return False
-    _, output = verify(verus, tree)
+    code, output = verify(verus, tree)
     counts = verified_counts(output)
     if counts is None:
         print(f"FAIL: {name}: verifier did not produce verification counts")
         print(output[-2000:])
         return False
-    if counts[1] == 0:
-        print(f"FAIL: {name}: the verifier reported no error")
+    if code == 0 or counts[1] == 0:
+        print(f"FAIL: {name}: expected a nonzero verifier exit and failed verification obligations")
         return False
     location = expected_error or relative
     if not error_in(output, location):
-        print(f"FAIL: {name}: no error in {location}")
+        print(f"FAIL: {name}: no rejected proof obligation in {location}")
         return False
     print(f"PASS: {name}: rejected")
     return True

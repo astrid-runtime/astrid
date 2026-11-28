@@ -227,7 +227,7 @@ reservation counters, remain the unverified callers of these transitions.
 
 Run `python3 scripts/verification_defect_checks.py` with the pinned verifier on
 the path. It applies deliberate defects to a scratch copy and fails unless the
-verifier reports an error at the expected source path. Weakening a callback
+verifier exits unsuccessfully and identifies a failed proof obligation at the expected source path. A solver limit or a compiler diagnostic alone leaves the mutation inconclusive and fails the job. Each CI shard checks its untouched scratch baseline under `--no-cheating` before running its assigned mutations with the same verifier options. Weakening a callback
 binding must fail in its trace consumer. Ordinary implementation mutations
 must fail in the edited file. One defect puts a false
 assertion at the start of every listed theorem, consumer and witness, which

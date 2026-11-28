@@ -76,6 +76,17 @@ class Results(unittest.TestCase):
         self.assertTrue(checks.error_in(output, checks.AUTHORITY))
         self.assertFalse(checks.error_in(output, checks.MODEL))
 
+    def test_solver_limit_and_compiler_errors_do_not_reject_a_mutation(self) -> None:
+        location = f"\n  --> {checks.AUTHORITY}:8:5\n"
+        for diagnostic in (
+            "error: function body check: resource limit (rlimit) exceeded",
+            "error[E0308]: mismatched types",
+            "error: cannot infer trigger",
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertFalse(checks.error_in(diagnostic + location, checks.AUTHORITY))
+        self.assertTrue(checks.error_in("error: precondition not satisfied" + location, checks.AUTHORITY))
+
     def test_same_basename_in_another_module_does_not_count(self) -> None:
         output = "error: assertion failed\n   --> another/module/authority.rs:131:13\n"
         self.assertFalse(checks.error_in(output, checks.AUTHORITY))

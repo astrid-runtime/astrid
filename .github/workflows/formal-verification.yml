@@ -18,9 +18,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        shard: [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+          11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+          21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+          31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+        ]
     runs-on: ubuntu-latest
-    # Hosted runs take roughly 80 seconds per mutation. Allow headroom for solver variance.
+    # A full verifier pass took 113–186 seconds on hosted runners. Forty shards
+    # assign at most 54 of the current 2,158 mutations to each four-hour job.
     timeout-minutes: 240
     steps:
       - name: Harden Runner
