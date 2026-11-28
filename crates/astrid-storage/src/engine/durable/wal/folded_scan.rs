@@ -23,7 +23,7 @@ pub(super) trait Reader {
 }
 
 /// Positions visited up to the current cursor, with no prior matching frame.
-pub(super) open spec fn skipped(frames:Frames,path:Seq<u64>,start:u64,at:u64,needle:Seq<u8>) -> bool {
+pub(super) closed spec fn skipped(frames:Frames,path:Seq<u64>,start:u64,at:u64,needle:Seq<u8>) -> bool {
     &&& path.len()>0 && path.first()==start && path.last()==at
     &&& forall|i:int| 0<=i<path.len()-1 ==> {
         let pos=#[trigger] path[i];
@@ -34,7 +34,7 @@ pub(super) open spec fn skipped(frames:Frames,path:Seq<u64>,start:u64,at:u64,nee
 
 /// A supplied journal path identifies the first match when its preceding
 /// frames differ and all its frame starts lie inside the captured prefix.
-pub(super) open spec fn known(frames:Frames,path:Seq<u64>,start:u64,at:u64,end:u64,needle:Seq<u8>) -> bool {
+pub(super) closed spec fn known(frames:Frames,path:Seq<u64>,start:u64,at:u64,end:u64,needle:Seq<u8>) -> bool {
     &&& skipped(frames,path,start,at,needle) && frames.contains_key(at) && frames[at]==needle
     &&& at as int+super::arena_frame::WIDTH+needle.len()<=end
     &&& forall|i:int| 0<=i<path.len() ==> #[trigger] path[i]<end

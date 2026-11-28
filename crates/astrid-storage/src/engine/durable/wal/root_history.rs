@@ -1,5 +1,5 @@
 //! Check a recovered owner's current root and retain the exact entry for publication.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use vstd::prelude::*;
 
 use super::{
@@ -82,6 +82,14 @@ pub(super) fn fold<P:Ord,R:Copy,F,J,E,W>(history:&mut BTreeMap<P,(R,u64)>,owner:
     }
 }
 
+/// A historical lookup carries the exact bytes authorized by the decoded
+/// binding. Missing evidence reports the same root observed during preflight.
+pub(super) enum OverlapCheck {
+    Current,
+    Historical(Vec<u8>,Option<RootState>),
+    Conflict(Option<RootState>),
+}
+
 /// Keep the decoded owner and canonical name together across closure validation.
 pub(super) struct BoundJournal<'a,P> {
     owner:P,
@@ -120,6 +128,54 @@ impl<'a,P:Ord> BoundJournal<'a,P> {
     pub(super) fn owner(&self) -> (p:&P) ensures *p==self.binding().0 {&self.owner}
 
     pub(super) fn expected(&self) -> (r:Option<RootState>) ensures r==self.binding().2 {self.expected}
+
+    pub(super) fn overlap(&self,history:&BTreeMap<P,(RootState,u64)>,caught:&mut BTreeSet<P>,
+        scheme:root_wire::Scheme) -> (out:Option<OverlapCheck>) where P:Clone,
+        requires btree_map_inv(history),vstd::std_specs::btree::btree_set_inv(old(caught)),
+            obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),vstd::pervasive::obeys_clone_eq::<P>(),
+        ensures vstd::std_specs::btree::btree_set_inv(final(caught)), ({
+            let (owner,name,expected,replacement,_) = self.binding();
+            let actual = if history@.contains_key(owner) {Some(history@[owner].0)} else {None};
+            let current = actual==Some(replacement) || actual==expected;
+            let eligible = !current && !old(caught)@.contains(owner) &&
+                (actual matches Some(r) && r.generation.value()>replacement.generation.value());
+            &&& final(caught)@ == (if current {old(caught)@.insert(owner)} else {old(caught)@})
+            &&& match out {
+                Some(OverlapCheck::Current) => current,
+                Some(OverlapCheck::Historical(bytes,observed)) => eligible && observed==actual &&
+                    bytes@ == journal_transition::wire(name,scheme,expected,replacement),
+                Some(OverlapCheck::Conflict(observed)) => !current && !eligible && observed==actual,
+                None => eligible && name.len()>=u64::MAX,
+            }
+        }),
+    {
+        let actual=lookup(history,self.owner());
+        let a=actual.map(root_transition::version);
+        let e=self.expected.map(root_transition::version);
+        let r=root_transition::version(self.replacement);
+        proof {
+            if let Some(head)=actual {
+                if root_transition::matches_root(a,Some(r)) {
+                    head.generation.same_value(self.replacement.generation);
+                    super::ObjectId::same_digest(head.commit,self.replacement.commit);
+                }
+                if let Some(prior)=self.expected {
+                    if root_transition::matches_root(a,e) {
+                        head.generation.same_value(prior.generation);
+                        super::ObjectId::same_digest(head.commit,prior.commit);
+                    }
+                }
+            }
+        }
+        match root_transition::classify_overlap(caught,&self.owner,a,e,r) {
+            root_transition::Overlap::Current => Some(OverlapCheck::Current),
+            root_transition::Overlap::Conflict => Some(OverlapCheck::Conflict(actual)),
+            root_transition::Overlap::HistoricalCandidate => {
+                let bytes=journal_transition::encode(self.name,scheme,self.expected,self.replacement)?;
+                Some(OverlapCheck::Historical(bytes,actual))
+            },
+        }
+    }
 
     pub(super) fn fold(self,history:&mut BTreeMap<P,(RootState,u64)>,scheme:root_wire::Scheme)
         -> (out:Option<Decision<RootState,Vec<u8>>>)

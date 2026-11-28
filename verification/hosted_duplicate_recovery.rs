@@ -408,8 +408,6 @@ fn folded_root_search<M:crate::positional_read::Media,H:FrameDigest>(media:&M,ha
         let needle=crate::journal_transition::wire(name@,scheme,expected,replacement);
         let frames=Media::frames(&physical);
         &&& start<=cursor<=end
-        &&& forall|at:u64,path:Seq<u64>| #[trigger] crate::folded_scan::known(frames,path,start,at,end,needle)
-            ==> found && cursor==at as int+crate::arena_frame::WIDTH+needle.len()
         &&& if found {
             exists|at:u64,path:Seq<u64>| #[trigger] crate::folded_scan::skipped(frames,path,start,at,needle)
                 && start<=at && physical.valid(at) && physical.body(at)==needle
@@ -424,20 +422,6 @@ fn folded_root_search<M:crate::positional_read::Media,H:FrameDigest>(media:&M,ha
     let ghost frames=Media::frames(&source);
     let mut cursor=start;
     let found=crate::folded_scan::find(&mut source,&mut cursor,end,encoded.as_slice()).ok()?;
-    proof {
-        assert forall|at:u64,path:Seq<u64>| #[trigger] crate::folded_scan::known(frames,path,start,at,end,encoded@)
-            implies found && cursor==at as int+crate::arena_frame::WIDTH+encoded.len() by {
-            if found {
-                let (seen,hit)=choose|seen:Seq<u64>,hit:u64| #[trigger] crate::folded_scan::skipped(frames,seen,start,hit,encoded@)
-                    && start<=hit && frames.contains_key(hit) && frames[hit]==encoded@
-                    && cursor==hit as int+crate::arena_frame::WIDTH+encoded.len();
-                crate::folded_scan::first_match(frames,path,seen,start,at,hit,end,encoded@,true);
-            } else {
-                let seen=choose|seen:Seq<u64>| #[trigger] crate::folded_scan::skipped(frames,seen,start,end,encoded@);
-                crate::folded_scan::first_match(frames,path,seen,start,at,end,end,encoded@,false);
-            }
-        }
-    }
     if found {
         proof {
             let (path,at)=choose|path:Seq<u64>,at:u64| #[trigger] crate::folded_scan::skipped(frames,path,start,at,encoded@)
@@ -449,6 +433,89 @@ fn folded_root_search<M:crate::positional_read::Media,H:FrameDigest>(media:&M,ha
         }
     }
     Some((found,cursor))
+}
+
+/// Specialize the production search result to a known path without exposing
+/// the path to the executable scanner or assuming success of host I/O.
+fn find_known_root<M:crate::positional_read::Media,H:FrameDigest>(media:&M,hash:&H,
+    start:u64,end:u64,limit:u64,name:&[u8],scheme:Scheme,expected:Option<crate::RootState>,
+    replacement:crate::RootState,Ghost(wanted):Ghost<u64>,Ghost(path):Ghost<Seq<u64>>)
+    -> (out:Option<(bool,u64)>)
+    requires start<=end, crate::folded_scan::known(
+        Media::frames(&Physical{media,hash,magic:crate::arena_frame::ROOT_MAGIC,version:crate::arena_frame::FRAME_VERSION,limit}),
+        path,start,wanted,end,crate::journal_transition::wire(name@,scheme,expected,replacement)),
+    ensures out matches Some((found,cursor)) ==> found &&
+        cursor==wanted as int+crate::arena_frame::WIDTH+crate::journal_transition::wire(name@,scheme,expected,replacement).len(),
+{
+    let (found,cursor)=folded_root_search(media,hash,start,end,limit,name,scheme,expected,replacement)?;
+    proof {
+        let source=Physical{media,hash,magic:crate::arena_frame::ROOT_MAGIC,version:crate::arena_frame::FRAME_VERSION,limit};
+        let frames=Media::frames(&source);
+        let needle=crate::journal_transition::wire(name@,scheme,expected,replacement);
+        if found {
+            let (at,seen)=choose|at:u64,seen:Seq<u64>| #[trigger] crate::folded_scan::skipped(frames,seen,start,at,needle)
+                && start<=at && source.valid(at) && source.body(at)==needle &&
+                cursor==at as int+crate::arena_frame::WIDTH+source.size(at);
+            assert(source.body(at).len()==source.size(at));
+            crate::folded_scan::first_match(frames,path,seen,start,wanted,at,end,needle,true);
+            assert(at==wanted);
+        } else {
+            let seen=choose|seen:Seq<u64>| #[trigger] crate::folded_scan::skipped(frames,seen,start,end,needle);
+            crate::folded_scan::first_match(frames,path,seen,start,wanted,end,end,needle,false);
+            assert(false);
+        }
+    }
+    Some((found,cursor))
+}
+
+enum ReplayedRoot { Current, Historical(u64), Refused(Option<crate::RootState>) }
+
+/// Bind the evidence search to the same decoded owner's actual root, WAL
+/// predecessor and replacement that the production preflight classified.
+fn bound_root_search<M:crate::positional_read::Media,H:FrameDigest>(media:&M,hash:&H,
+    bound:&crate::wal_root_history::BoundJournal<'_,u64>,
+    history:&BTreeMap<u64,(crate::RootState,u64)>, caught:&mut std::collections::BTreeSet<u64>,
+    start:u64,end:u64,limit:u64,scheme:Scheme) -> (out:Option<ReplayedRoot>)
+    requires start<=end,btree_map_inv(history),vstd::std_specs::btree::btree_set_inv(old(caught)),
+    ensures ({
+        let (owner,name,expected,replacement,_)=bound.binding();
+        let actual=if history@.contains_key(owner) {Some(history@[owner].0)} else {None};
+        let current=actual==Some(replacement) || actual==expected;
+        &&& final(caught)@ == (if current {old(caught)@.insert(owner)} else {old(caught)@})
+        &&& current == (out matches Some(ReplayedRoot::Current))
+        &&& out matches Some(ReplayedRoot::Refused(seen)) ==> seen==actual
+        &&& out matches Some(ReplayedRoot::Historical(cursor)) ==> {
+            let needle=crate::journal_transition::wire(name,scheme,expected,replacement);
+            let source=Physical{media,hash,magic:crate::arena_frame::ROOT_MAGIC,version:crate::arena_frame::FRAME_VERSION,limit};
+            &&& !old(caught)@.contains(owner) && !current
+            &&& actual matches Some(root) && root.generation.value()>replacement.generation.value()
+            &&& cursor<=end && exists|at:u64,path:Seq<u64>| start<=at &&
+                #[trigger] crate::folded_scan::skipped(Media::frames(&source),path,start,at,needle)
+                && source.valid(at) && source.body(at)==needle && cursor==at as int+crate::arena_frame::WIDTH+needle.len()
+        }
+    }),
+{
+    use crate::wal_root_history::OverlapCheck;
+    match bound.overlap(history,caught,scheme)? {
+        OverlapCheck::Current => Some(ReplayedRoot::Current),
+        OverlapCheck::Conflict(seen) => Some(ReplayedRoot::Refused(seen)),
+        OverlapCheck::Historical(bytes,seen) => {
+            let mut source=Physical{media,hash,magic:crate::arena_frame::ROOT_MAGIC,version:crate::arena_frame::FRAME_VERSION,limit};
+            let ghost original=source;
+            let ghost frames=Media::frames(&source);
+            let mut cursor=start;
+            let found=crate::folded_scan::find(&mut source,&mut cursor,end,bytes.as_slice()).ok()?;
+            if found {
+                proof {
+                    let (path,at)=choose|path:Seq<u64>,at:u64| #[trigger] crate::folded_scan::skipped(frames,path,start,at,bytes@)
+                        && start<=at && frames.contains_key(at) && frames[at]==bytes@
+                        && cursor==at as int+crate::arena_frame::WIDTH+bytes.len();
+                    assert(original.valid(at) && original.body(at)==bytes@);
+                }
+                Some(ReplayedRoot::Historical(cursor))
+            } else {Some(ReplayedRoot::Refused(seen))}
+        },
+    }
 }
 
 /// A later backwards transition cannot reuse journal evidence after this

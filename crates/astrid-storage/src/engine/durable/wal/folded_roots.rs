@@ -1,13 +1,11 @@
 //! Exact canonical-journal evidence for overlapping WAL replay.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::storage_model::{ModelError, RootState};
 
 use super::super::format::{DurableFrameRange, DurablePrefixEnd, read_frame_in_range};
-use super::types::WalRootTransition;
-use crate::engine::durable::root_transition::{Overlap, classify_overlap};
-use crate::engine::durable::roots::encode_root_record;
+use super::root_history::{BoundJournal, OverlapCheck};
 use crate::engine::durable::{
     DurableError, File, IdentityScheme, ROOT_FILE, ROOT_MAGIC, RecoveryLimits, io_error,
 };
@@ -39,30 +37,26 @@ impl<P: Ord + Clone> FoldedRoots<P> {
     pub(super) fn is_superseded(
         &mut self,
         roots: &mut File,
-        transition: &WalRootTransition,
-        owner: &P,
-        actual: Option<RootState>,
+        bound: &BoundJournal<'_, P>,
+        history: &BTreeMap<P, (RootState, u64)>,
         scheme: IdentityScheme,
         limits: RecoveryLimits,
     ) -> Result<bool, DurableError> {
-        let replacement = transition.replacement();
-        match classify_overlap(
-            &mut self.caught_up,
-            owner,
-            actual.map(Into::into),
-            transition.expected().map(Into::into),
-            replacement.into(),
-        ) {
-            Overlap::Current => return Ok(false),
-            Overlap::HistoricalCandidate
-                if self.contains_next(roots, transition, scheme, limits)? =>
-            {
-                return Ok(true);
+        let decision = bound
+            .overlap(history, &mut self.caught_up, scheme.into())
+            .ok_or(DurableError::EncodingOverflow)?;
+        let actual = match decision {
+            OverlapCheck::Current => return Ok(false),
+            OverlapCheck::Historical(bytes, actual) => {
+                if self.contains_next(roots, &bytes, limits)? {
+                    return Ok(true);
+                }
+                actual
             },
-            Overlap::HistoricalCandidate | Overlap::Conflict => {},
-        }
+            OverlapCheck::Conflict(actual) => actual,
+        };
         Err(ModelError::RootConflict {
-            expected: transition.expected(),
+            expected: bound.expected(),
             actual,
         }
         .into())
@@ -71,19 +65,12 @@ impl<P: Ord + Clone> FoldedRoots<P> {
     fn contains_next(
         &mut self,
         roots: &mut File,
-        transition: &WalRootTransition,
-        scheme: IdentityScheme,
+        encoded: &[u8],
         limits: RecoveryLimits,
     ) -> Result<bool, DurableError> {
-        let encoded = encode_root_record(
-            scheme,
-            transition.principal(),
-            transition.expected(),
-            transition.replacement(),
-        )?;
         let end = self.captured_end.get();
         let mut reader = RootFrames { roots, limits };
-        super::folded_scan::find(&mut reader, &mut self.next, end, &encoded)
+        super::folded_scan::find(&mut reader, &mut self.next, end, encoded)
     }
 }
 
@@ -115,6 +102,7 @@ impl super::folded_scan::Reader for RootFrames<'_> {
 mod tests {
     use super::*;
     use crate::engine::durable::format::append_frames;
+    use crate::engine::durable::roots::encode_root_record;
     use crate::engine::durable::tests::{TEST_IDENTITY_SCHEME, limits, transaction};
     use crate::storage_model::{RootGeneration, RootState};
 
@@ -127,8 +115,19 @@ mod tests {
         let r0 = state(0, b"zero");
         let r1 = state(1, b"one");
         let r2 = state(2, b"two");
-        let older = WalRootTransition::new(b"alice".to_vec(), Some(r0), r1);
-        let newer = WalRootTransition::new(b"alice".to_vec(), Some(r1), r2);
+        let bind = |prior, next| {
+            BoundJournal::bind(
+                b"alice",
+                Some(prior),
+                next,
+                0,
+                |_| Some("alice"),
+                |name| name.as_bytes().to_vec(),
+            )
+            .unwrap()
+        };
+        let older = bind(r0, r1);
+        let newer = bind(r1, r2);
         let mut file = File::native(tempfile::tempfile().unwrap());
         let rows = [(None, r0), (Some(r0), r1)].map(|(prior, next)| {
             encode_root_record(TEST_IDENTITY_SCHEME, b"alice", prior, next).unwrap()
@@ -139,8 +138,7 @@ mod tests {
             folded.is_superseded(
                 &mut file,
                 transition,
-                &"alice",
-                Some(current),
+                &BTreeMap::from([("alice", (current, 0))]),
                 TEST_IDENTITY_SCHEME,
                 limits(),
             )
@@ -182,30 +180,18 @@ mod tests {
             (b"alice", Some(prior), state(1, b"other second")),
         ] {
             let mut folded = FoldedRoots::<&str>::capture(&file).unwrap();
-            let wal = WalRootTransition::new(owner.to_vec(), expected, replacement);
-            assert!(
-                !folded
-                    .contains_next(&mut file, &wal, TEST_IDENTITY_SCHEME, limits())
-                    .unwrap()
-            );
+            let wal = encode(owner, expected, replacement);
+            assert!(!folded.contains_next(&mut file, &wal, limits()).unwrap());
         }
-        let wal = WalRootTransition::new(b"alice".to_vec(), Some(prior), next);
+        let wal = encode(b"alice", Some(prior), next);
         let mut folded = FoldedRoots::<&str>::capture(&file).unwrap();
-        assert!(
-            folded
-                .contains_next(&mut file, &wal, TEST_IDENTITY_SCHEME, limits())
-                .unwrap()
-        );
+        assert!(folded.contains_next(&mut file, &wal, limits()).unwrap());
         append_frames(
             &mut file,
             ROOT_MAGIC,
             &[encode(b"alice", Some(prior), next)],
         )
         .unwrap();
-        assert!(
-            !folded
-                .contains_next(&mut file, &wal, TEST_IDENTITY_SCHEME, limits())
-                .unwrap()
-        );
+        assert!(!folded.contains_next(&mut file, &wal, limits()).unwrap());
     }
 }

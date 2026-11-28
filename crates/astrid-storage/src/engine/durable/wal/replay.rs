@@ -318,16 +318,9 @@ where
         .ok_or(DurableError::InvalidPrincipal {
             offset: descriptor.offset().get(),
         })?;
-        let actual = root_history::lookup(root_history, bound.owner());
         let replacement = transition.replacement();
-        let superseded = folded.is_superseded(
-            roots_file,
-            transition,
-            bound.owner(),
-            actual,
-            identity.scheme(),
-            limits,
-        )?;
+        let superseded =
+            folded.is_superseded(roots_file, &bound, root_history, identity.scheme(), limits)?;
 
         // Validate the complete owning closure before any canonical root
         // frame is appended.  WAL objects are supplied as an incoming map, so

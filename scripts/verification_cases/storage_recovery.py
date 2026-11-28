@@ -195,6 +195,17 @@ def consumer_defects():
             f"folded WAL search loses {label}", source,
             lambda s, a=old, b=new: replace_once(s, a, b), duplicate_recovery,
         )
+    bound = Path("crates/astrid-storage/src/engine/durable/wal/root_history.rs")
+    for label, old, new in [
+        ("eligible owner", "Some(OverlapCheck::Historical(bytes,observed)) => eligible && observed==actual &&", "Some(OverlapCheck::Historical(bytes,observed)) => observed==actual &&"),
+        ("historical frame bytes", "bytes@ == journal_transition::wire(name,scheme,expected,replacement),", "true,"),
+        ("conflicting root", "Some(OverlapCheck::Conflict(observed)) => !current && !eligible && observed==actual,", "Some(OverlapCheck::Conflict(observed)) => !current && !eligible,"),
+        ("caught-up owner", "final(caught)@ == (if current {old(caught)@.insert(owner)} else {old(caught)@})", "true"),
+    ]:
+        yield (
+            f"bound WAL replay loses {label}", bound,
+            lambda s, a=old, b=new: replace_once(s, a, b), duplicate_recovery,
+        )
     admission = Path("crates/astrid-storage/src/engine/durable/index/admission.rs")
     copies = Path("crates/astrid-storage/src/engine/durable/format/duplicates.rs")
     # Mutate the implementation. Trait postcondition errors point to its interface.
