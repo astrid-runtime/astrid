@@ -218,6 +218,16 @@ def consumer_defects():
             f"folded replay validation loses {label}", bound,
             lambda s, a=before, b=after: replace_once(s, a, b), writer,
         )
+    batch = Path("crates/astrid-storage/src/engine/durable/wal/root_batch.rs")
+    for label, before, after in [
+        ("owner history", "final(history)@==end.history", "true"),
+        ("journal order", "journals@.map_values(|v:Vec<u8>| v@)==end.journals", "journals.len()==end.journals.len()"),
+        ("conflict identity", "Err(error)=>end.error==Some(error)", "Err(_)=>end.error.is_some()"),
+    ]:
+        yield (
+            f"queued root fold loses {label}", batch,
+            lambda s, a=before, b=after: replace_once(s, a, b), writer,
+        )
     for label, old, new in [
         ("eligible owner", "Some(OverlapCheck::Historical(bytes,observed)) => eligible && observed==actual &&", "Some(OverlapCheck::Historical(bytes,observed)) => observed==actual &&"),
         ("historical frame bytes", "bytes@ == journal_transition::wire(name,scheme,expected,replacement),", "true,"),

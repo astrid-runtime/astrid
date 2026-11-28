@@ -13,6 +13,10 @@ use vstd::{
     std_specs::btree::btree_map_inv,
 };
 
+#[path = "root_batch.rs"]
+pub(super) mod batch;
+pub(super) use batch::{BatchError, fold_batch};
+
 verus! {
 
 /// Every subsequent root in a WAL transaction must have a strictly larger canonical name.

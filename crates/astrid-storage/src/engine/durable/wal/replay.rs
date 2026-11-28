@@ -18,7 +18,7 @@ use super::codec::{
     wal_physical_limit,
 };
 use super::folded_roots::FoldedRoots;
-use super::root_history::{self, Decision};
+use super::root_history::{self, BatchError};
 use super::scan::WalScanner;
 use super::transaction::{self, Batch, Event, Origin, Step};
 use super::types::{WalEvent, WalObjectDescriptor, WalRootDescriptor};
@@ -391,20 +391,14 @@ where
         representations.publish_direct_update(update)?;
     }
 
-    let mut journals = Vec::new();
-    for bound in roots_to_publish {
-        let expected = bound.expected();
-        match bound
-            .fold(root_history, identity.scheme().into())
-            .ok_or(DurableError::EncodingOverflow)?
-        {
-            Decision::AlreadyPublished => {},
-            Decision::Conflict(actual) => {
-                return Err(ModelError::RootConflict { expected, actual }.into());
-            },
-            Decision::Applied(journal) => journals.push(journal),
-        }
-    }
+    let journals =
+        root_history::fold_batch(root_history, roots_to_publish, identity.scheme().into())
+            .map_err(|error| match error {
+                BatchError::Encoding => DurableError::EncodingOverflow,
+                BatchError::Conflict { expected, actual } => {
+                    ModelError::RootConflict { expected, actual }.into()
+                },
+            })?;
     if !journals.is_empty() {
         append_frames(roots_file, ROOT_MAGIC, &journals)?;
     }

@@ -188,4 +188,61 @@ fn replay_checked_root<M:crate::positional_read::Media,H:FrameDigest,S:crate::cl
     Some((decision,seen,journal))
 }
 
+/// Apply two different owners' prepared roots to a single history, preserving
+/// both offsets and the exact order of the journal records sent to the writer.
+fn publish_pair(history:&mut BTreeMap<u64,(crate::RootState,u64)>,
+    first:crate::wal_root_history::BoundJournal<'_,u64>,second:crate::wal_root_history::BoundJournal<'_,u64>,
+    scheme:Scheme) -> (out:Result<Vec<Vec<u8>>,crate::wal_root_history::BatchError>)
+    requires btree_map_inv(old(history)),first.binding().0!=second.binding().0,
+        !old(history)@.contains_key(first.binding().0),!old(history)@.contains_key(second.binding().0),
+        first.binding().2.is_none(),second.binding().2.is_none(),
+        first.binding().1.len()<u64::MAX,second.binding().1.len()<u64::MAX,
+    ensures ({
+        let (a,an,ae,ar,ao)=first.binding();
+        let (b,bn,be,br,bo)=second.binding();
+        &&& final(history)@==old(history)@.insert(a,(ar,ao)).insert(b,(br,bo))
+        &&& out matches Ok(bytes) && bytes.len()==2 &&
+            bytes@[0].view()==crate::journal_transition::wire(an,scheme,ae,ar) &&
+            bytes@[1].view()==crate::journal_transition::wire(bn,scheme,be,br)
+    }),
+{
+    let rows=vec![first,second];
+    let ghost before=history@;
+    let ghost predicted=crate::wal_root_history::batch::prefix(before,rows@,2,scheme);
+    let ghost (a,an,ae,ar,ao)=first.binding();
+    let ghost (b,bn,be,br,bo)=second.binding();
+    proof {
+        reveal_with_fuel(crate::wal_root_history::batch::prefix,3);
+        assert(rows@[0]==first && rows@[1]==second);
+        assert(predicted.history==before.insert(a,(ar,ao)).insert(b,(br,bo)));
+        assert(predicted.error.is_none());
+        assert(predicted.journals =~= seq![crate::journal_transition::wire(an,scheme,ae,ar),
+            crate::journal_transition::wire(bn,scheme,be,br)]);
+    }
+    let out=crate::wal_root_history::fold_batch(history,rows,scheme);
+    if let Ok(bytes)=&out {
+        assert(bytes@.map_values(|v:Vec<u8>| v@)[0]==bytes@[0]@);
+        assert(bytes@.map_values(|v:Vec<u8>| v@)[1]==bytes@[1]@);
+    }
+    out
+}
+
+/// A conflicting later descriptor observes the accepted predecessor in the
+/// private history. The caller receives the conflict before appending a batch.
+fn reject_pair(history:&mut BTreeMap<u64,(crate::RootState,u64)>,
+    first:crate::wal_root_history::BoundJournal<'_,u64>,second:crate::wal_root_history::BoundJournal<'_,u64>,
+    scheme:Scheme) -> (out:Result<Vec<Vec<u8>>,crate::wal_root_history::BatchError>)
+    requires btree_map_inv(old(history)),first.binding().0==second.binding().0,
+        !old(history)@.contains_key(first.binding().0),first.binding().2.is_none(),
+        first.binding().1.len()<u64::MAX,first.binding().3!=second.binding().3,
+        second.binding().2!=Some(first.binding().3),
+    ensures final(history)@==old(history)@.insert(first.binding().0,(first.binding().3,first.binding().4)),
+        out matches Err(crate::wal_root_history::BatchError::Conflict{expected,actual}) &&
+            expected==second.binding().2 && actual==Some(first.binding().3),
+{
+    let rows=vec![first,second];
+    proof {reveal_with_fuel(crate::wal_root_history::batch::prefix,3);}
+    crate::wal_root_history::fold_batch(history,rows,scheme)
+}
+
 }
