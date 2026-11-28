@@ -22,6 +22,15 @@ pub(crate) closed spec fn recovered<P,D,C,H>(table:Map<P,(RootState,u64)>,image:
     exists|calls,states| #[trigger] reconstructs(calls,states,table,image,end,limit,scheme,decode,recode,hash)
 }
 
+pub(crate) proof fn successful_trace<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    table:Map<P,(RootState,u64)>,image:Seq<u8>,end:u64,limit:u64,scheme:root_wire::Scheme,decode:D,recode:C,hash:H)
+    -> (w:(Seq<Call>,Seq<Map<P,(RootState,u64)>>))
+    requires recovered(table,image,end,limit,scheme,decode,recode,hash),
+    ensures reconstructs(w.0,w.1,table,image,end,limit,scheme,decode,recode,hash),
+{
+    choose|calls,states| #[trigger] reconstructs(calls,states,table,image,end,limit,scheme,decode,recode,hash)
+}
+
 /// A framing error is reached only after replaying the entire authenticated prefix.
 pub(crate) closed spec fn stopped<R:FrameReader,P,D,C,H>(reader:&R,at:u64,end:u64,error:crate::frame_repair::FrameError<R::Error>,
     limit:u64,scheme:root_wire::Scheme,decode:D,recode:C,hash:H) -> bool

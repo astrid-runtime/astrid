@@ -576,3 +576,6 @@ fn recover_appended<R:scan::FrameReader,P:Ord,H,D,C>(reader:&mut R,end:u64,schem
     out
 }
 }
+
+#[path = "hosted_native_checkpoint.rs"]
+pub(crate) mod native_checkpoint;

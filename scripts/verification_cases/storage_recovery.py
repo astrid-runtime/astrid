@@ -570,6 +570,17 @@ def consumer_defects():
             f"whole journal scan loses {label}", cold_scan,
             lambda s, a=clause, b=weaker: replace_once(s, a, b), live,
         )
+    native = Path("verification/hosted_native_checkpoint.rs")
+    for label, clause, defect in [
+        ("length field", "image.subrange(at as int+12,at as int+20))==body.len()", "image.subrange(at as int+11,at as int+19))==body.len()"),
+        ("payload start", "image.subrange(at as int+52,at as int+52+body.len())==body,", "image.subrange(at as int+51,at as int+51+body.len())==body,"),
+        ("owner bytes", "bytes.subrange(8,at)==name", "bytes.subrange(7,at-1)==name"),
+        ("expected predecessor", "Some(r)=>Some(wire_root(r)),None=>None", "Some(_)=>None,None=>None"),
+    ]:
+        yield (
+            f"native checkpoint loses {label}", native,
+            lambda s, a=clause, b=defect: replace_once(s, a, b), native,
+        )
     cold_snapshot = Path("verification/hosted_cold_snapshot.rs")
     for label, clause, consumer in [
         ("writer rows", "snapshot::matches_rows(roots@,img@.wire)", cold_snapshot),
