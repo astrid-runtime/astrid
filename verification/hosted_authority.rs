@@ -193,6 +193,8 @@ mod token_authority;
 use token_authority as authority;
 #[path = "../crates/astrid-capabilities/src/store/marker_batch.rs"]
 mod marker_batch;
+#[path = "../crates/astrid-capabilities/src/store/marker_recovery.rs"]
+mod marker_recovery;
 mod hosted_marker_publication;
 mod hosted_token_recovery;
 

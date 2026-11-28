@@ -18,6 +18,18 @@ def consumer_defects():
             f"marker assignment loses {label}", marker,
             lambda s, a=clause, b=weaker: replace_once(s, a, b), marker,
         )
+    startup = Path("crates/astrid-capabilities/src/store/marker_recovery.rs")
+    loading = Path("verification/hosted_token_recovery.rs")
+    for label, before, after in [
+        ("required first namespace", "out.kind() is Revoked", "true"),
+        ("required second namespace", "next.kind() is Consumed && next.valid()", "next.valid()"),
+        ("failed decoder row", "decode.ensures((&keys@[ids.len() as int],),Err(e)),\n                Ok(Progress::Pending", "true,\n                Ok(Progress::Pending"),
+        ("live token flags", "==authority::replay(groups[id]@)", "== (live@[id].revoked(),live@[id].used())"),
+    ]:
+        yield (
+            f"token startup loader loses {label}", startup,
+            lambda s, a=before, b=after: replace_once(s, a, b), loading,
+        )
     declaration = Path("crates/astrid-storage/src/engine/root_declaration.rs")
     for label, clause in [
         ("sealed checkpoint origin", "make.ensures((&self.payload().principal,self.payload().commit),hint)"),

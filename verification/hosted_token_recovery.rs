@@ -1,6 +1,7 @@
 //! Admission after enumerating the two durable token marker namespaces.
 use crate::{checkpoint_range::Page, checkpoint_walk::Contents, hosted_checkpoint_walk as checkpoint, marker_batch, marker_key, token_authority::{self, Admission, Marker}};
 use std::collections::HashMap;
+use crate::marker_recovery::{Pending,Progress};
 use vstd::prelude::*;
 use vstd::string::StringSliceAdditionalSpecFns;
 use vstd::{laws_eq::obeys_concrete_eq, std_specs::hash::{hash_map_inv, obeys_key_model}};
@@ -178,13 +179,29 @@ fn admission_from_images(revoked:&Presence,consumed:&Presence,target:Id,single_u
 
 /// A successful mixed enumeration cannot erase a canonical marker, even
 /// when the legacy decoder supplies unrelated IDs or repeats an existing ID.
-fn collect_mixed<E,F:Fn(&[u8])->Result<Id,E>+Copy>(groups:&mut HashMap<Id,Vec<Marker>>,
-    rows:&[Key],kind:Marker,target:Id,legacy:F) -> (out:Result<(),E>)
-    requires hash_map_inv(old(groups)),obeys_key_model::<Id>(),obeys_concrete_eq::<Id>(),
+spec fn phase(step:Progress<Id>,prior:Marker) -> bool {
+    match step {
+        Progress::Pending(next)=>prior is Revoked && next.valid() && next.kind() is Consumed,
+        Progress::Ready(live)=>prior is Consumed && hash_map_inv(&live),
+    }
+}
+
+spec fn retained(step:Progress<Id>,target:Id,kind:Marker) -> bool {
+    match step {
+        Progress::Pending(next)=>marker_batch::has(next.groups(),target,kind),
+        Progress::Ready(live)=>live@.contains_key(target) && match kind {
+            Marker::Revoked=>live@[target].revoked(),Marker::Consumed=>live@[target].used(),
+        },
+    }
+}
+
+fn collect_mixed<E,F:Fn(&[u8])->Result<Id,E>+Copy>(pending:Pending<Id>,
+    rows:&[Key],target:Id,legacy:F) -> (out:Result<Progress<Id>,E>)
+    requires pending.valid(),obeys_key_model::<Id>(),obeys_concrete_eq::<Id>(),
         forall|k:&[u8]| #[trigger] legacy.requires((k,)),
-    ensures hash_map_inv(final(groups)),
-        out.is_ok() ==> forall|m:Marker| marker_batch::has(old(groups)@,target,m) ||
-            (kind == m && listed(rows@,target)) ==> #[trigger] marker_batch::has(final(groups)@,target,m),
+    ensures out matches Ok(step) ==> phase(step,pending.kind()),
+        out matches Ok(step) ==> forall|m:Marker| marker_batch::has(pending.groups(),target,m) ||
+            (pending.kind()==m && listed(rows@,target)) ==> #[trigger] retained(step,target,m),
         out matches Err(e) ==> exists|i:int,k:&[u8]| 0 <= i < rows.len() && #[trigger] rows@[i]@ == k@ &&
             #[trigger] legacy.ensures((k,),Err(e)),
 {
@@ -203,20 +220,40 @@ fn collect_mixed<E,F:Fn(&[u8])->Result<Id,E>+Copy>(groups:&mut HashMap<Id,Vec<Ma
         }
         result
     };
-    let result = marker_batch::group(groups,rows,kind,decode);
-    let ghost ids = choose|ids:Seq<Id>| marker_batch::grouped(old(groups)@,groups@,ids,kind) &&
+    let result=pending.accept(rows,decode);
+    let ghost (ids,groups)=choose|ids:Seq<Id>,groups:Map<Id,Vec<Marker>>|
+        #[trigger] marker_batch::grouped(pending.groups(),groups,ids,pending.kind()) &&
         marker_batch::decoded(rows@,ids,decode) && match result {
-            Ok(()) => ids.len() == rows.len(),
-            Err(e) => ids.len() < rows.len() && decode.ensures((&rows@[ids.len() as int],),Err(e)),
+            Err(e)=>ids.len()<rows.len() && decode.ensures((&rows@[ids.len() as int],),Err(e)),
+            Ok(Progress::Pending(next))=>ids.len()==rows.len() && pending.kind() is Revoked &&
+                next.kind() is Consumed && next.valid() && next.groups()==groups,
+            Ok(Progress::Ready(live))=>ids.len()==rows.len() && pending.kind() is Consumed &&
+                hash_map_inv(&live) && live@.dom()==groups.dom() &&
+                forall|id:Id| groups.contains_key(id) ==> (#[trigger] live@[id].revoked(),live@[id].used())==token_authority::replay(groups[id]@),
         };
     proof {
-        if result.is_ok() {
+        let ghost outcome=result;
+        if let Ok(step)=outcome {
+            if groups.contains_key(target) {token_authority::replay_keeps_markers(groups[target]@);}
+
             if listed(rows@,target) {
                 let i = choose|i:int| 0 <= i < rows.len() && marker_key::spells(target@,rows@[i]@);
                 assert(decode.ensures((&rows@[i],),Ok(ids[i])));
                 assert(marker_key::spells(target@,rows@[i]@));
                 assert(ids[i] == target);
                 assert(ids.contains(target));
+            }
+            assert forall|m:Marker| marker_batch::has(pending.groups(),target,m) ||
+                (pending.kind()==m && listed(rows@,target)) implies #[trigger] retained(step,target,m) by {
+                assert(marker_batch::has(groups,target,m));
+                match step {
+                    Progress::Pending(next)=>{assert(next.groups()==groups);},
+                    Progress::Ready(live)=>{
+                        assert(live@.contains_key(target));
+                        assert((live@[target].revoked(),live@[target].used())==token_authority::replay(groups[target]@));
+                        match m {Marker::Revoked=>assert(live@[target].revoked()),Marker::Consumed=>assert(live@[target].used())}
+                    },
+                }
             }
         } else if let Err(e) = &result {
             let i = ids.len() as int;
@@ -253,10 +290,10 @@ fn mixed_image_fence<E,F:Fn(&[u8])->Result<Id,E>+Copy>(revoked:&Presence,consume
         match out { Err(e) => failed_image(revoked,consumed,legacy,e), _ => true },
 {
     let key = marker_key::encode(&target);
-    let kinds = Marker::recovery_order();
-    let mut groups = HashMap::new();
-    let r = crate::hosted_key_projection::namespace_keys(revoked,kinds[0].namespace().as_bytes(),&key);
-    if let Err(e) = collect_mixed(&mut groups,&r,kinds[0],target,legacy) {
+    let pending=Pending::start();
+    let r = crate::hosted_key_projection::namespace_keys(revoked,pending.namespace().as_bytes(),&key);
+    let first=collect_mixed(pending,&r,target,legacy);
+    if let Err(e)=first {
         proof {
             let (i,k) = choose|i:int,k:&[u8]| 0 <= i < r.len() && #[trigger] r@[i]@ == k@ && #[trigger] legacy.ensures((k,),Err(e));
             assert(revoked.deep_view().get("caps:revoked".spec_bytes() + seq![0u8] + r@[i]@) == Some(true));
@@ -267,8 +304,10 @@ fn mixed_image_fence<E,F:Fn(&[u8])->Result<Id,E>+Copy>(revoked:&Presence,consume
         }
         return Err(e);
     }
-    let c = crate::hosted_key_projection::namespace_keys(consumed,kinds[1].namespace().as_bytes(),&key);
-    if let Err(e) = collect_mixed(&mut groups,&c,kinds[1],target,legacy) {
+    let Ok(Progress::Pending(next))=first else {unreached()};
+    let c = crate::hosted_key_projection::namespace_keys(consumed,next.namespace().as_bytes(),&key);
+    let second=collect_mixed(next,&c,target,legacy);
+    if let Err(e)=second {
         proof {
             let (i,k) = choose|i:int,k:&[u8]| 0 <= i < c.len() && #[trigger] c@[i]@ == k@ && #[trigger] legacy.ensures((k,),Err(e));
             assert(consumed.deep_view().get("caps:used".spec_bytes() + seq![0u8] + c@[i]@) == Some(true));
@@ -279,6 +318,7 @@ fn mixed_image_fence<E,F:Fn(&[u8])->Result<Id,E>+Copy>(revoked:&Presence,consume
         }
         return Err(e);
     }
+    let Ok(Progress::Ready(live))=second else {unreached()};
     proof {
         if exists|i:int| 0 <= i < r.len() && #[trigger] r@[i]@ == key@ {
             let i = choose|i:int| 0 <= i < r.len() && r@[i]@ == key@;
@@ -292,7 +332,10 @@ fn mixed_image_fence<E,F:Fn(&[u8])->Result<Id,E>+Copy>(revoked:&Presence,consume
             marker_key::unique_text(target@,text,key@);
         }
     }
-    Ok(recovered_admission(groups,target,single_use))
+    assert(listed(r@,target) ==> retained(Progress::Pending(next),target,Marker::Revoked));
+    assert(listed(r@,target) ==> retained(Progress::Ready(live),target,Marker::Revoked));
+    assert(listed(c@,target) ==> retained(Progress::Ready(live),target,Marker::Consumed));
+    Ok(token_authority::status(&live,&target).admit(single_use))
 }
 
 /// Point presence when the immutable overlay shadows the checkpoint. A
@@ -424,22 +467,23 @@ spec fn marker_in_snapshot<I,T,V,E,R:Fn(Page<I,T>)->Result<Contents<I,T,V>,E>>(k
     })
 }
 
-fn restore_namespace<I,T,V,E,R,F>(groups:&mut HashMap<Id,Vec<Marker>>,kind:Marker,target:Id,root:Option<I>,read:R,
-    overlay:Option<&std::sync::Arc<crate::traversal::Node>>,legacy:F) -> (out:Result<(),RecoveryError<E>>)
+fn restore_namespace<I,T,V,E,R,F>(pending:Pending<Id>,kind:Marker,target:Id,root:Option<I>,read:R,
+    overlay:Option<&std::sync::Arc<crate::traversal::Node>>,legacy:F) -> (out:Result<Progress<Id>,RecoveryError<E>>)
     where R:Fn(Page<I,T>)->Result<Contents<I,T,V>,E>,F:Fn(&[u8])->Result<Id,E>+Copy,
-    requires checkpoint::readable(read),hash_map_inv(old(groups)),obeys_key_model::<Id>(),obeys_concrete_eq::<Id>(),
+    requires checkpoint::readable(read),pending.valid(),pending.kind()==kind,obeys_key_model::<Id>(),obeys_concrete_eq::<Id>(),
         vstd::laws_cmp::obeys_cmp::<Vec<u8>>(),vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
         crate::traversal::ordered(crate::traversal::deref_option(overlay)),forall|k:&[u8]| #[trigger] legacy.requires((k,)),
-    ensures hash_map_inv(final(groups)), match out {
-        Ok(()) => {
-            &&& forall|m:Marker| marker_batch::has(old(groups)@,target,m) ==> #[trigger] marker_batch::has(final(groups)@,target,m)
-            &&& marker_in_snapshot(kind,target,root,read,crate::traversal::deref_option(overlay)) ==> marker_batch::has(final(groups)@,target,kind)
+    ensures match out {
+        Ok(step) => {
+            &&& phase(step,kind)
+            &&& forall|m:Marker| marker_batch::has(pending.groups(),target,m) ==> #[trigger] retained(step,target,m)
+            &&& marker_in_snapshot(kind,target,root,read,crate::traversal::deref_option(overlay)) ==> retained(step,target,kind)
         },
         Err(RecoveryError::Page(m,e)) => m == kind && read_failed(read,e),
         Err(RecoveryError::Decoder(m,e)) => m == kind && decoder_failed(legacy,e),
     },
 {
-    let ns = kind.namespace().as_bytes();
+    let ns = pending.namespace().as_bytes();
     assert(ns@ == ns_bytes(kind));
     let mut table = match checkpoint::scan(root,ns,read) {
         Ok(t) => t, Err(e) => return Err(RecoveryError::Page(kind,e)),
@@ -448,7 +492,8 @@ fn restore_namespace<I,T,V,E,R,F>(groups:&mut HashMap<Id,Vec<Marker>>,kind:Marke
     let key = marker_key::encode(&target);
     apply_marker_overlay(&mut table,overlay,ns);
     let rows = crate::hosted_key_projection::namespace_keys(&table,ns,&key);
-    if let Err(e) = collect_mixed(groups,&rows,kind,target,legacy) {
+    let progress=collect_mixed(pending,&rows,target,legacy);
+    if let Err(e)=progress {
         proof {
             let (i,k) = choose|i:int,k:&[u8]| 0 <= i < rows.len() && #[trigger] rows@[i]@ == k@ && #[trigger] legacy.ensures((k,),Err(e));
             assert(decoder_failed(legacy,e));
@@ -477,7 +522,8 @@ fn restore_namespace<I,T,V,E,R,F>(groups:&mut HashMap<Id,Vec<Marker>>,kind:Marke
             assert(listed(rows@,target));
         }
     }
-    Ok(())
+    let Ok(step)=progress else {unreached()};
+    Ok(step)
 }
 
 // Membership follows a finite chain of scheduled children to the actual marker
@@ -535,9 +581,8 @@ fn reopen_from_pages<I,T,V,E,R,C,F>(rev_id:Option<I>,used_id:Option<I>,rev_read:
         Err(RecoveryError::Decoder(_,e)) => decoder_failed(legacy,e),
     },
 {
-    let kinds = Marker::recovery_order();
-    let mut groups = HashMap::new();
-    restore_namespace(&mut groups,kinds[0],target,rev_id,rev_read,rev_overlay,legacy)?;
+    let first=restore_namespace(Pending::start(),Marker::Revoked,target,rev_id,rev_read,rev_overlay,legacy)?;
+    let Progress::Pending(next)=first else {unreached()};
     proof {
         let ro = crate::traversal::deref_option(rev_overlay);
         let uo = crate::traversal::deref_option(used_overlay);
@@ -548,10 +593,14 @@ fn reopen_from_pages<I,T,V,E,R,C,F>(rev_id:Option<I>,used_id:Option<I>,rev_read:
             reachable_marker_in_snapshot(Marker::Consumed,target,used_id,used_read,uo);
         }
     }
-    let ghost revoked = marker_batch::has(groups@,target,Marker::Revoked);
-    restore_namespace(&mut groups,kinds[1],target,used_id,used_read,used_overlay,legacy)?;
-    assert(revoked ==> marker_batch::has(groups@,target,Marker::Revoked));
-    Ok(recovered_admission(groups,target,single_use))
+    let second=restore_namespace(next,Marker::Consumed,target,used_id,used_read,used_overlay,legacy)?;
+    let Progress::Ready(live)=second else {unreached()};
+    let ghost revoked=marker_in_snapshot(Marker::Revoked,target,rev_id,rev_read,crate::traversal::deref_option(rev_overlay));
+    let ghost used=marker_in_snapshot(Marker::Consumed,target,used_id,used_read,crate::traversal::deref_option(used_overlay));
+    assert(revoked ==> retained(first,target,Marker::Revoked));
+    assert(revoked ==> retained(second,target,Marker::Revoked));
+    assert(used ==> retained(second,target,Marker::Consumed));
+    Ok(token_authority::status(&live,&target).admit(single_use))
 }
 
 // Run both real namespace scans on the projection roots and overlays. The

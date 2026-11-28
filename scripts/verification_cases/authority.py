@@ -385,8 +385,8 @@ def marker_batch_consumers():
         )
     mixed = Path("verification/hosted_token_recovery.rs")
     for label, clause, weaker in [
-        ("earlier namespace", "marker_batch::has(old(groups)@,target,m) ||", "false ||"),
-        ("canonical row", "(kind == m && listed(rows@,target)) ==>", "false ==>"),
+        ("earlier namespace", "out matches Ok(step) ==> forall|m:Marker| marker_batch::has(pending.groups(),target,m) ||", "out matches Ok(step) ==> forall|m:Marker| false ||"),
+        ("canonical row", "(pending.kind()==m && listed(rows@,target)) ==>", "false ==>"),
         ("rejected row address", "exists|i:int,k:&[u8]| 0 <= i < rows.len() && #[trigger] rows@[i]@ == k@ &&",
          "exists|i:int,k:&[u8]| 0 <= i < rows.len() && #[trigger] rows@[i]@.len() >= 0 &&"),
     ]:

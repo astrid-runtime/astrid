@@ -26,7 +26,7 @@ jobs:
         ]
     runs-on: ubuntu-latest
     # A full verifier pass took 113–186 seconds on hosted runners. Forty shards
-    # assign at most 54 of the current 2,158 mutations to each four-hour job.
+    # distribute the full mutation set across four-hour jobs.
     timeout-minutes: 240
     steps:
       - name: Harden Runner

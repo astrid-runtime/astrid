@@ -16,7 +16,8 @@ use std::sync::{Arc, RwLock};
 mod authority;
 mod marker_batch;
 mod marker_key;
-use authority::{Admission, Marker, TokenStatus};
+mod marker_recovery;
+use authority::{Admission, TokenStatus};
 
 use crate::error::{CapabilityError, CapabilityResult};
 use crate::token::CapabilityToken;
@@ -116,14 +117,14 @@ impl CapabilityStore {
     ///
     /// Returns an error if loading existing revoked/used tokens fails.
     pub async fn with_kv_store(store: Arc<dyn KvStore>) -> CapabilityResult<Self> {
-        let mut recorded: HashMap<TokenId, Vec<Marker>> = HashMap::new();
-        for marker in Marker::recovery_order() {
-            let namespace = marker.namespace();
+        let mut recovery = marker_recovery::Pending::start();
+        let authority = loop {
+            let namespace = recovery.namespace();
             let keys = store
                 .list_keys(namespace)
                 .await
                 .map_err(|error| CapabilityError::StorageError(error.to_string()))?;
-            marker_batch::group(&mut recorded, &keys, marker, |key| {
+            let progress = recovery.accept(&keys, |key| {
                 marker_key::decode_compatible(key.as_bytes(), |bytes| {
                     let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
                     uuid::Uuid::parse_str(text)
@@ -138,11 +139,11 @@ impl CapabilityStore {
                     ))
                 })
             })?;
-        }
-        // Each token's live authority is replayed from the markers the store
-        // reports for it, as `TokenStatus::recover_markers` verifies. A token
-        // can have multiple spellings in legacy storage. Replay tolerates duplicates.
-        let authority = authority::recover_authority(recorded);
+            match progress {
+                marker_recovery::Progress::Pending(next) => recovery = next,
+                marker_recovery::Progress::Ready(authority) => break authority,
+            }
+        };
         Ok(Self {
             persistent_store: Some(store),
             authority: tokio::sync::RwLock::new(authority),

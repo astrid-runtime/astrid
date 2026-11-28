@@ -1,3 +1,4 @@
+use super::authority::Marker;
 use super::*;
 use crate::pattern::ResourcePattern;
 use crate::token::{AuditEntryId, TokenScope};
@@ -816,14 +817,16 @@ async fn operation_binding_mismatch_does_not_consume_the_grant() {
 
 #[tokio::test]
 async fn unreadable_marker_identity_prevents_authority_startup() {
-    let kv: Arc<dyn KvStore> = Arc::new(MemoryKvStore::new());
-    kv.set(NS_REVOKED, "invalid-id", PRESENCE_MARKER.to_vec())
-        .await
-        .unwrap();
-    assert!(matches!(
-        CapabilityStore::with_kv_store(kv).await,
-        Err(CapabilityError::StorageError(_)),
-    ));
+    for namespace in ["caps:revoked", "caps:used"] {
+        let kv: Arc<dyn KvStore> = Arc::new(MemoryKvStore::new());
+        kv.set(namespace, "not-a-token-id", PRESENCE_MARKER.to_vec())
+            .await
+            .unwrap();
+        assert!(matches!(
+            CapabilityStore::with_kv_store(kv).await,
+            Err(CapabilityError::StorageError(message)) if message.contains(namespace)
+        ));
+    }
 }
 
 #[tokio::test]
