@@ -25,7 +25,7 @@ use super::types::{WalEvent, WalObjectDescriptor, WalRootDescriptor};
 use super::{WalLimits, durable_error};
 use crate::engine::durable::format::{append_frames, canonical_record_bytes, encode_object_frame};
 use crate::engine::durable::representations::RepresentationStore;
-use crate::engine::durable::validation::{ClosureObjects, validate_incremental_closure};
+use crate::engine::durable::validation::{ClosureObjects, closure_error};
 use crate::engine::durable::{
     ARENA_MAGIC, ArenaLocation, DurableError, PersistentObjectIdentity, PrincipalCodec, ROOT_MAGIC,
     RecoveryLimits, SharedIdentity, SharedPrincipalCodec,
@@ -338,28 +338,29 @@ where
         .ok_or(DurableError::InvalidPrincipal {
             offset: descriptor.offset().get(),
         })?;
-        let replacement = transition.replacement();
         let superseded =
             folded.is_superseded(roots_file, &bound, root_history, identity.scheme(), limits)?;
 
         // Validate the complete owning closure before any canonical root
         // frame is appended.  WAL objects are supplied as an incoming map, so
         // a transaction can reference objects that are not in the arena yet.
-        let reachable = validate_incremental_closure(
-            &mut ClosureObjects::<I, P> {
-                arena,
-                index,
-                incoming: &incoming,
-                pending: None,
-                identity,
-                limits,
-            },
-            &known,
-            replacement.commit,
-        )?;
+        let (reachable, publish) = bound
+            .validate_replay(
+                &mut ClosureObjects::<I, P> {
+                    arena,
+                    index,
+                    incoming: &incoming,
+                    pending: None,
+                    identity,
+                    limits,
+                },
+                &known,
+                superseded,
+            )
+            .map_err(closure_error)?;
         known.extend(reachable);
-        if !superseded {
-            roots_to_publish.push(bound);
+        if let Some(root) = publish {
+            roots_to_publish.push(root);
         }
     }
 

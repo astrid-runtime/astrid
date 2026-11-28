@@ -138,10 +138,14 @@ pub(super) fn validate_incremental_closure<I: PersistentObjectIdentity, P: Ord>(
     validated: &BTreeSet<ObjectId>,
     root: ObjectId,
 ) -> Result<BTreeSet<ObjectId>, DurableError> {
-    closure_walk::walk(source, validated, root).map_err(|error| match error {
+    closure_walk::walk(source, validated, root).map_err(closure_error)
+}
+
+pub(super) fn closure_error(error: Failure<ObjectId, DurableError>) -> DurableError {
+    match error {
         Failure::Cycle(id) => ModelError::ObjectCycle(id).into(),
         Failure::Root(e) | Failure::Source(_, e) => e,
-    })
+    }
 }
 
 pub(super) fn usage_from_closure(

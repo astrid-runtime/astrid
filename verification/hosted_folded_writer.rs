@@ -133,4 +133,59 @@ fn retained_root<S:frame::BatchFile,M:crate::positional_read::Media,H:FrameDiges
     search_written(&media,hash,first,end,limit,name,scheme,prior,replacement,Ghost(rows@),Ghost(bodies),Ghost(rows.len() as int-1),compute)
 }
 
+/// A historical frame may suppress a publication only after the replacement
+/// commit passes the same owning-closure check used by ordinary recovery.
+fn replay_checked_root<M:crate::positional_read::Media,H:FrameDigest,S:crate::closure_walk::Source<ObjectId>>(
+    media:&M,hash:&H,bound:crate::wal_root_history::BoundJournal<'_,u64>,
+    history:&mut BTreeMap<u64,(crate::RootState,u64)>,caught:&mut std::collections::BTreeSet<u64>,
+    start:u64,end:u64,limit:u64,scheme:Scheme,objects:&mut S,known:&std::collections::BTreeSet<ObjectId>)
+    -> (out:Option<(ReplayedRoot,std::collections::BTreeSet<ObjectId>,Option<Vec<u8>>)>)
+    requires start<=end,btree_map_inv(old(history)),vstd::std_specs::btree::btree_set_inv(old(caught)),
+        old(objects).valid(),vstd::std_specs::btree::btree_set_inv(known),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures ({
+        let (owner,name,expected,replacement,offset)=bound.binding();
+        let prior=old(history)@;
+        let actual=if prior.contains_key(owner) {Some(prior[owner].0)} else {None};
+        let wire=crate::journal_transition::wire(name,scheme,expected,replacement);
+        let graph=old(objects).edges();
+        &&& out.is_none() ==> final(history)@==prior
+        &&& out matches Some((decision,seen,journal)) ==> {
+            &&& old(objects).commit(replacement.commit)
+            &&& crate::closure_walk::closed(replacement.commit,known@,graph,seen@)
+            &&& crate::closure_walk::certified(graph,known@) ==> crate::closure_walk::certified(graph,known@.union(seen@))
+            &&& match decision {
+                ReplayedRoot::Refused(_) => false,
+                ReplayedRoot::Historical(cursor) => {
+                    let source=Physical{media,hash,magic:frame::ROOT_MAGIC,version:frame::FRAME_VERSION,limit};
+                    &&& !old(caught)@.contains(owner) && (actual matches Some(r) && r.generation.value()>replacement.generation.value())
+                    &&& journal.is_none() && final(history)@==prior
+                    &&& exists|at:u64,path:Seq<u64>| start<=at && #[trigger] folded_scan::skipped(Media::frames(&source),path,start,at,wire)
+                        && source.valid(at) && source.body(at)==wire && cursor==at as int+frame::WIDTH+wire.len() && cursor<=end
+                },
+                ReplayedRoot::Current => if actual==Some(replacement) {journal.is_none() && final(history)@==prior}
+                    else {actual==expected && (journal matches Some(bytes) && bytes@==wire)
+                        && final(history)@==prior.insert(owner,(replacement,offset))},
+            }
+        }
+    }),
+{
+    use crate::wal_root_history::Decision;
+    let decision=bound_root_search(media,hash,&bound,history,caught,start,end,limit,scheme)?;
+    let historical=match decision {
+        ReplayedRoot::Historical(_) => true,
+        ReplayedRoot::Current => false,
+        ReplayedRoot::Refused(_) => return None,
+    };
+    let (seen,publish)=bound.validate_replay(objects,known,historical).ok()?;
+    let journal=match publish {
+        Some(root) => match root.fold(history,scheme)? {
+            Decision::AlreadyPublished => None,
+            Decision::Applied(bytes) => Some(bytes),
+            Decision::Conflict(_) => return None,
+        },
+        None => None,
+    };
+    Some((decision,seen,journal))
+}
+
 }

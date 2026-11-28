@@ -208,6 +208,16 @@ def consumer_defects():
             lambda s, a=old, b=new: replace_once(s, a, b), duplicate_recovery,
         )
     bound = Path("crates/astrid-storage/src/engine/durable/wal/root_history.rs")
+    for label, before, after in [
+        ("commit kind", "&&& old(source).commit(id)", "&&& true"),
+        ("owning closure", "&&& super::closure_walk::closed(id,known@,graph,seen@)", "&&& true"),
+        ("closure certificate", "==> super::closure_walk::certified(graph,known@.union(seen@))", "==> true"),
+        ("publication selection", "publish==(if superseded {None} else {Some(self)})", "publish.is_some() ==> publish==Some(self)"),
+    ]:
+        yield (
+            f"folded replay validation loses {label}", bound,
+            lambda s, a=before, b=after: replace_once(s, a, b), writer,
+        )
     for label, old, new in [
         ("eligible owner", "Some(OverlapCheck::Historical(bytes,observed)) => eligible && observed==actual &&", "Some(OverlapCheck::Historical(bytes,observed)) => observed==actual &&"),
         ("historical frame bytes", "bytes@ == journal_transition::wire(name,scheme,expected,replacement),", "true,"),

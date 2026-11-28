@@ -99,6 +99,8 @@ pub(super) struct BoundJournal<'a,P> {
     offset:u64,
 }
 
+type ReplayValidation<B,E> = Result<(BTreeSet<super::ObjectId>,Option<B>),super::closure_walk::Failure<super::ObjectId,E>>;
+
 impl<'a,P:Ord> BoundJournal<'a,P> {
     pub(super) closed spec fn binding(&self) -> (P,Seq<u8>,Option<RootState>,RootState,u64) {
         (self.owner,self.name@,self.expected,self.replacement,self.offset)
@@ -175,6 +177,29 @@ impl<'a,P:Ord> BoundJournal<'a,P> {
                 Some(OverlapCheck::Historical(bytes,actual))
             },
         }
+    }
+
+    /// A historical root still requires its full owning closure to validate.
+    /// Only a current transition can proceed to journal publication.
+    pub(super) fn validate_replay<S:super::closure_walk::Source<super::ObjectId>>(self,
+        source:&mut S,known:&BTreeSet<super::ObjectId>,superseded:bool)
+        -> (out:ReplayValidation<Self,S::Error>)
+        requires old(source).valid(), obeys_cmp::<super::ObjectId>(), obeys_cmp_concrete_eq::<super::ObjectId>(),
+            vstd::std_specs::btree::btree_set_inv(known),
+        ensures final(source).edges()==old(source).edges(),
+            out matches Ok((seen,publish)) ==> {
+                let graph=old(source).edges();
+                let id=self.binding().3.commit;
+                &&& publish==(if superseded {None} else {Some(self)})
+                &&& old(source).commit(id)
+                &&& super::closure_walk::closed(id,known@,graph,seen@)
+                &&& forall|nodes:Set<super::ObjectId>| #[trigger] super::closure_walk::closed(id,known@,graph,nodes)
+                    ==> seen@.subset_of(nodes)
+                &&& super::closure_walk::certified(graph,known@) ==> super::closure_walk::certified(graph,known@.union(seen@))
+            },
+    {
+        let seen=super::closure_walk::walk(source,known,self.replacement.commit)?;
+        Ok((seen,if superseded {None} else {Some(self)}))
     }
 
     pub(super) fn fold(self,history:&mut BTreeMap<P,(RootState,u64)>,scheme:root_wire::Scheme)
