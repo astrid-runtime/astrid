@@ -220,11 +220,23 @@ spec fn below<K>(older:Work<K>,younger:Work<K>,cache:Set<K>,rank:Map<K,nat>) -> 
 #[derive(Clone, Copy)]
 enum Mark { Active, Finished }
 
+pub(super) open spec fn rejected<K,S:Source<K>>(source:S,cached:Set<K>,root:K,error:Failure<K,S::Error>) -> bool {
+    let graph=source.edges();
+    match error {
+        Failure::Root(e)=>source.root_failed(root,e),
+        Failure::Source(k,e)=>S::failed(graph,k,e) && !cached.contains(k) &&
+            forall|nodes:Set<K>| #[trigger] closed(root,cached,graph,nodes) ==> nodes.contains(k),
+        Failure::Cycle(k)=>!cached.contains(k) && reaches(graph,cached,k,k) &&
+            forall|nodes:Set<K>| #[trigger] closed(root,cached,graph,nodes) ==> nodes.contains(k),
+    }
+}
+
 #[allow(clippy::too_many_lines, reason = "loop invariants and erased proofs accompany the traversal they establish")]
 pub(super) fn walk<K:Ord+Copy,S:Source<K>>(source:&mut S,cached:&BTreeSet<K>,root:K)
     -> (out:Result<BTreeSet<K>,Failure<K,S::Error>>)
     requires old(source).valid(), obeys_cmp::<K>(), obeys_cmp_concrete_eq::<K>(), btree_set_inv(cached),
-    ensures final(source).edges() == old(source).edges(),
+    ensures final(source).valid(), final(source).edges() == old(source).edges(),
+        out matches Err(error) ==> rejected(*old(source),cached@,root,error),
         out matches Err(Failure::Root(e)) ==> old(source).root_failed(root,e),
         out matches Err(Failure::Cycle(k)) ==> !cached@.contains(k) && reaches(old(source).edges(),cached@,k,k) &&
             (forall|nodes:Set<K>| #[trigger] closed(root,cached@,old(source).edges(),nodes) ==> nodes.contains(k)) &&

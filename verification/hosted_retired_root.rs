@@ -3,7 +3,8 @@ use super::*;
 
 verus! {
 
-fn read_retired<B,M,S,H,F,A,R,D,O>(history:&mut BTreeMap<u64,(crate::RootState,u64)>,
+fn read_retired<B,M,S,H,F,A,R,D,O,V:crate::closure_walk::Source<ObjectId>>(history:&mut BTreeMap<u64,(crate::RootState,u64)>,
+    older:crate::wal_root_history::BoundJournal<'_,u64>,objects:&mut V,known:std::collections::BTreeSet<ObjectId>,
     root:crate::wal_root_history::BoundJournal<'_,u64>,name:&[u8],prior:Option<crate::RootState>,next:crate::RootState,
     scheme:Scheme,file:&mut B,hash:&H,buffers:(Vec<u8>,Vec<ArenaLocation>),files:F,bind:A,rewind:R,
     wal_target:Ghost<(int,Seq<u8>)>,open:O,limit:u64)
@@ -11,7 +12,11 @@ fn read_retired<B,M,S,H,F,A,R,D,O>(history:&mut BTreeMap<u64,(crate::RootState,u
     where B:frame::BatchFile,M:crate::recovery_barrier::Files,S:crate::group_frontier::ResizeWal,
         H:FrameDigest,F:FnOnce(&B)->M,A:FnOnce((),&M)->S,R:FnOnce(S)->Result<S,S::Error>,
         D:crate::positional_read::Media,O:FnOnce(&S)->D,
-    requires btree_map_inv(old(history)),old(file).image().len()<=u64::MAX,buffers.0.len()==0,buffers.1.len()==0,
+    requires old(objects).valid(),vstd::std_specs::btree::btree_set_inv(&known),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        known@.contains(older.binding().3.commit),known@.contains(next.commit),
+        super::prepared::readable::<V>(old(objects).edges(),older.binding().3.commit),
+        super::prepared::readable::<V>(old(objects).edges(),next.commit),
+        btree_map_inv(old(history)),old(file).image().len()<=u64::MAX,buffers.0.len()==0,buffers.1.len()==0,
         root.binding().1==name@,root.binding().2==prior,root.binding().3==next,name.len()<u64::MAX,
         prior==(if old(history)@.contains_key(root.binding().0) {Some(old(history)@[root.binding().0].0)} else {None}),
         prior!=Some(next),crate::journal_transition::wire(name@,scheme,prior,next).len()<=limit,
@@ -62,7 +67,7 @@ fn read_retired<B,M,S,H,F,A,R,D,O>(history:&mut BTreeMap<u64,(crate::RootState,u
     let ghost base=file.image().len() as u64;
     let compute=|magic:[u8;8],n:u64,p:&[u8]| -> (sum:[u8;32]) ensures sum==hash.digest(magic,n,p@),
         {hash.calculate(magic,n,p)};
-    let batch=vec![root];
+    let batch=super::prepared::cached_pair(objects,known,older,root);
     let ghost expected=crate::wal_root_history::batch::prefix(history@,batch@,1,scheme);
     proof {
         reveal_with_fuel(crate::wal_root_history::batch::prefix,2);

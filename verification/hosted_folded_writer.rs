@@ -2,6 +2,9 @@
 use super::*;
 use crate::{arena_frame as frame,folded_scan,hosted_cold_journal::folded_journal};
 
+#[path = "hosted_prepared_roots.rs"]
+mod prepared;
+
 #[path = "hosted_retired_root.rs"]
 mod readback;
 

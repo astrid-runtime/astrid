@@ -209,7 +209,7 @@ def consumer_defects():
         )
     bound = Path("crates/astrid-storage/src/engine/durable/wal/root_history.rs")
     for label, before, after in [
-        ("commit kind", "&&& old(source).commit(id)", "&&& true"),
+        ("commit kind", "&&& old(source).commit(id)\n                &&& super::closure_walk::closed", "&&& true\n                &&& super::closure_walk::closed"),
         ("owning closure", "&&& super::closure_walk::closed(id,known@,graph,seen@)", "&&& true"),
         ("closure certificate", "==> super::closure_walk::certified(graph,known@.union(seen@))", "==> true"),
         ("publication selection", "publish==(if superseded {None} else {Some(self)})", "publish.is_some() ==> publish==Some(self)"),
@@ -217,6 +217,27 @@ def consumer_defects():
         yield (
             f"folded replay validation loses {label}", bound,
             lambda s, a=before, b=after: replace_once(s, a, b), writer,
+        )
+    preparation = Path("crates/astrid-storage/src/engine/durable/wal/root_preparation.rs")
+    prepared_writer = Path("verification/hosted_prepared_roots.rs")
+    for label, before, after in [
+        ("ordered validated roots", "==> prepared(descriptors.remaining(),old(source).edges(),known@,cache@,roots@)", "==> true"),
+        ("commit-kind trace", "out.is_ok() ==> checked_walks(descriptors.remaining(),*old(source),*final(source))", "true"),
+        ("first rejected descriptor", "==> stopped::<P,E,S>(descriptors.remaining(),old(source).edges(),known@,e)", "==> true"),
+        ("closure certificate", "==> closure_walk::certified(old(source).edges(),cache@)", "==> true"),
+    ]:
+        yield (
+            f"prepared root writer loses {label}", preparation,
+            lambda s, a=before, b=after: replace_once(s, a, b), prepared_writer,
+        )
+    for label, before in [
+        ("current queue", "final(queue)@==if superseded {old(queue)@} else {old(queue)@.push(self)}"),
+        ("failed closure origin", "super::closure_walk::rejected(*old(source),old(known)@,self.binding().3.commit,error)"),
+        ("visited cache", "final(known)@==old(known)@.union(visited)"),
+    ]:
+        yield (
+            f"prepared descriptor loop loses {label}", bound,
+            lambda s, a=before: replace_once(s, a, "true"), preparation,
         )
     batch = Path("crates/astrid-storage/src/engine/durable/wal/root_batch.rs")
     for label, before, after in [

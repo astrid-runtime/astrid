@@ -18,7 +18,7 @@ use super::codec::{
     wal_physical_limit,
 };
 use super::folded_roots::FoldedRoots;
-use super::root_history::{self, BatchError, publication};
+use super::root_history::{self, BatchError, preparation, publication};
 use super::scan::WalScanner;
 use super::transaction::{self, Batch, Event, Origin, Step};
 use super::types::{WalEvent, WalObjectDescriptor, WalRootDescriptor};
@@ -323,9 +323,7 @@ where
         index.insert(id, location);
     }
 
-    let mut roots_to_publish = Vec::new();
-    let mut known = validated.clone();
-    for descriptor in &transaction.roots {
+    let descriptors = transaction.roots.iter().map(|descriptor| {
         let transition = descriptor.transition();
         let bound = root_history::BoundJournal::bind(
             transition.principal(),
@@ -341,28 +339,24 @@ where
         let superseded =
             folded.is_superseded(roots_file, &bound, root_history, identity.scheme(), limits)?;
 
-        // Validate the complete owning closure before any canonical root
-        // frame is appended.  WAL objects are supplied as an incoming map, so
-        // a transaction can reference objects that are not in the arena yet.
-        let (reachable, publish) = bound
-            .validate_replay(
-                &mut ClosureObjects::<I, P> {
-                    arena,
-                    index,
-                    incoming: &incoming,
-                    pending: None,
-                    identity,
-                    limits,
-                },
-                &known,
-                superseded,
-            )
-            .map_err(closure_error)?;
-        known.extend(reachable);
-        if let Some(root) = publish {
-            roots_to_publish.push(root);
-        }
-    }
+        Ok((bound, superseded))
+    });
+    let (known, roots_to_publish) = preparation::prepare(
+        descriptors,
+        &mut ClosureObjects::<I, P> {
+            arena,
+            index,
+            incoming: &incoming,
+            pending: None,
+            identity,
+            limits,
+        },
+        validated.clone(),
+    )
+    .map_err(|error| match error {
+        preparation::Error::Descriptor(error) => error,
+        preparation::Error::Closure(error) => closure_error(error),
+    })?;
 
     let mut direct = Vec::new();
     if let Some(representations) = representations.as_deref_mut() {

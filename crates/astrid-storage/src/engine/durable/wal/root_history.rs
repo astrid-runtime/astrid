@@ -1,6 +1,8 @@
 //! Check a recovered owner's current root and retain the exact entry for publication.
 use std::collections::{BTreeMap, BTreeSet};
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::iter::IteratorSpec;
 
 use super::{
     RootState, journal_history, journal_transition,
@@ -20,6 +22,9 @@ pub(super) use batch::{BatchError, fold_batch};
 #[path = "root_overlap.rs"]
 mod historical;
 pub(super) use historical::ReplayError;
+
+#[path = "root_preparation.rs"]
+pub(super) mod preparation;
 
 #[path = "root_publication.rs"]
 pub(super) mod publication;
@@ -197,10 +202,12 @@ impl<'a,P:Ord> BoundJournal<'a,P> {
         -> (out:ReplayValidation<Self,S::Error>)
         requires old(source).valid(), obeys_cmp::<super::ObjectId>(), obeys_cmp_concrete_eq::<super::ObjectId>(),
             vstd::std_specs::btree::btree_set_inv(known),
-        ensures final(source).edges()==old(source).edges(),
+        ensures final(source).valid(),final(source).edges()==old(source).edges(),
+            out matches Err(error) ==> super::closure_walk::rejected(*old(source),known@,self.binding().3.commit,error),
             out matches Ok((seen,publish)) ==> {
                 let graph=old(source).edges();
                 let id=self.binding().3.commit;
+                &&& vstd::std_specs::btree::btree_set_inv(&seen)
                 &&& publish==(if superseded {None} else {Some(self)})
                 &&& old(source).commit(id)
                 &&& super::closure_walk::closed(id,known@,graph,seen@)
@@ -211,6 +218,65 @@ impl<'a,P:Ord> BoundJournal<'a,P> {
     {
         let seen=super::closure_walk::walk(source,known,self.replacement.commit)?;
         Ok((seen,if superseded {None} else {Some(self)}))
+    }
+
+    /// Retain validated objects even for historical roots. Only current roots
+    /// join the ordered publication queue, and failed validation changes neither.
+    pub(super) fn stage_replay<S:super::closure_walk::Source<super::ObjectId>>(
+        self,source:&mut S,known:&mut BTreeSet<super::ObjectId>,
+        superseded:bool,queue:&mut Vec<Self>,
+    ) -> (out:Result<(),super::closure_walk::Failure<super::ObjectId,S::Error>>)
+        requires old(source).valid(),obeys_cmp::<super::ObjectId>(),obeys_cmp_concrete_eq::<super::ObjectId>(),
+            vstd::std_specs::btree::btree_set_inv(old(known)),
+        ensures vstd::std_specs::btree::btree_set_inv(final(known)),final(source).edges()==old(source).edges(),final(source).valid(),
+            match out {
+                Err(error)=>final(known)@==old(known)@ && final(queue)@==old(queue)@ &&
+                    super::closure_walk::rejected(*old(source),old(known)@,self.binding().3.commit,error),
+                Ok(())=>{
+                    let graph=old(source).edges();
+                    let id=self.binding().3.commit;
+                    &&& old(source).commit(id)
+                    &&& final(queue)@==if superseded {old(queue)@} else {old(queue)@.push(self)}
+                    &&& exists|visited:Set<super::ObjectId>| #[trigger] super::closure_walk::closed(id,old(known)@,graph,visited)
+                        && final(known)@==old(known)@.union(visited) &&
+                        forall|nodes:Set<super::ObjectId>| #[trigger] super::closure_walk::closed(id,old(known)@,graph,nodes)
+                            ==> visited.subset_of(nodes)
+                    &&& super::closure_walk::certified(graph,old(known)@) ==> super::closure_walk::certified(graph,final(known)@)
+                },
+            },
+    {
+        let (seen,publish)=self.validate_replay(source,known,superseded)?;
+        let mut iter=seen.iter();
+        let ghost all=iter.remaining();
+        let ghost mut n=0int;
+        loop
+            invariant obeys_cmp::<super::ObjectId>(),obeys_cmp_concrete_eq::<super::ObjectId>(),
+                0<=n<=seen.len(),all.len()==seen.len(),all.unref().to_set()==seen@,iter.remaining()==all.skip(n),
+                vstd::std_specs::btree::btree_set_inv(known),
+                known@==old(known)@.union(all.unref().take(n).to_set()),
+            ensures vstd::std_specs::btree::btree_set_inv(known),known@==old(known)@.union(seen@),
+            decreases seen.len()-n,
+        {
+            let Some(id)=iter.next() else {
+                assert(n==all.len());
+                assert(all.unref().take(n) =~= all.unref());
+                assert(known@==old(known)@.union(seen@));
+                break;
+            };
+            let ghost prior=known@;
+            known.insert(*id);
+            proof {
+                assert(known@==prior.insert(*id));
+                all.unref().take(n).lemma_push_to_set_commute(*id);
+                assert(all.unref().take(n+1) =~= all.unref().take(n).push(*id));
+                assert(all.unref().take(n+1).to_set() =~= all.unref().take(n).to_set().insert(*id));
+                n=n+1;
+                assert(iter.remaining() =~= all.skip(n));
+            };
+        }
+        assert(known@ =~= old(known)@.union(seen@));
+        if let Some(root)=publish {queue.push(root);}
+        Ok(())
     }
 
     pub(super) fn fold(self,history:&mut BTreeMap<P,(RootState,u64)>,scheme:root_wire::Scheme)
