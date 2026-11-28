@@ -18,7 +18,7 @@ use super::codec::{
     wal_physical_limit,
 };
 use super::folded_roots::FoldedRoots;
-use super::root_history::{self, BatchError};
+use super::root_history::{self, BatchError, publication};
 use super::scan::WalScanner;
 use super::transaction::{self, Batch, Event, Origin, Step};
 use super::types::{WalEvent, WalObjectDescriptor, WalRootDescriptor};
@@ -27,7 +27,7 @@ use crate::engine::durable::format::{append_frames, canonical_record_bytes, enco
 use crate::engine::durable::representations::RepresentationStore;
 use crate::engine::durable::validation::{ClosureObjects, closure_error};
 use crate::engine::durable::{
-    ARENA_MAGIC, ArenaLocation, DurableError, PersistentObjectIdentity, PrincipalCodec, ROOT_MAGIC,
+    ARENA_MAGIC, ArenaLocation, DurableError, PersistentObjectIdentity, PrincipalCodec,
     RecoveryLimits, SharedIdentity, SharedPrincipalCodec,
 };
 
@@ -391,17 +391,22 @@ where
         representations.publish_direct_update(update)?;
     }
 
-    let journals =
-        root_history::fold_batch(root_history, roots_to_publish, identity.scheme().into())
-            .map_err(|error| match error {
-                BatchError::Encoding => DurableError::EncodingOverflow,
-                BatchError::Conflict { expected, actual } => {
-                    ModelError::RootConflict { expected, actual }.into()
-                },
-            })?;
-    if !journals.is_empty() {
-        append_frames(roots_file, ROOT_MAGIC, &journals)?;
-    }
+    publication::write(
+        root_history,
+        roots_to_publish,
+        identity.scheme().into(),
+        roots_file,
+        super::super::format::frame_checksum,
+        super::super::format::allocate_frame_batch,
+    )
+    .map_err(|e| match e {
+        publication::Error::Fold(BatchError::Encoding) => DurableError::EncodingOverflow,
+        publication::Error::Fold(BatchError::Conflict { expected, actual }) => {
+            ModelError::RootConflict { expected, actual }.into()
+        },
+        publication::Error::Reserve(error) => error,
+        publication::Error::Append(error) => super::super::format::batch_error(error),
+    })?;
     validated.extend(known);
     Ok(())
 }

@@ -21,6 +21,9 @@ pub(super) use batch::{BatchError, fold_batch};
 mod historical;
 pub(super) use historical::ReplayError;
 
+#[path = "root_publication.rs"]
+pub(super) mod publication;
+
 verus! {
 
 /// Every subsequent root in a WAL transaction must have a strictly larger canonical name.

@@ -2,6 +2,9 @@
 use super::*;
 use crate::{arena_frame as frame,folded_scan,hosted_cold_journal::folded_journal};
 
+#[path = "hosted_retired_root.rs"]
+mod readback;
+
 verus! {
 
 /// Decode the writer's actual header on this stable positional image. The
@@ -245,8 +248,6 @@ fn reject_pair(history:&mut BTreeMap<u64,(crate::RootState,u64)>,
     crate::wal_root_history::fold_batch(history,rows,scheme)
 }
 
-fn journal_payload(row:&Vec<u8>) -> (bytes:&[u8]) ensures bytes@==row@, {row.as_slice()}
-
 enum QueueWriteError<E> { Fold(crate::wal_root_history::BatchError), Append(frame::BatchError<E>) }
 
 /// Follow the complete staged queue into the coalesced root-journal write.
@@ -262,7 +263,7 @@ fn write_queue<S:frame::BatchFile,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(
         let base=old(file).image().len() as int;
         &&& final(history)@==expected.history
         &&& match out {
-            Err(QueueWriteError::Fold(e)) => expected.error==Some(e) && final(file).image()==old(file).image(),
+            Err(QueueWriteError::Fold(e)) => expected.error==Some(e) && final(file).image()==old(file).image() && final(file).cursor()==old(file).cursor(),
             Err(QueueWriteError::Append(e)) => expected.error.is_none() && expected.journals.len()>0 && match e {
                 frame::BatchError::Seek(f) => old(file).seek_failed(f) && final(file).image()==old(file).image(),
                 frame::BatchError::Overflow => final(file).image()==old(file).image(),
@@ -272,7 +273,8 @@ fn write_queue<S:frame::BatchFile,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(
                 &&& expected.error.is_none() && rows.len()==expected.journals.len()
                 &&& final(file).image().take(base)==old(file).image()
                 &&& if rows.len()==0 {final(file).image()==old(file).image() && final(file).cursor()==old(file).cursor()}
-                    else {rows@.last().offset as int+frame::WIDTH+rows@.last().payload_len==final(file).image().len()}
+                    else {final(file).cursor()==final(file).image().len() && rows@.first().offset==base &&
+                        rows@.last().offset as int+frame::WIDTH+rows@.last().payload_len==final(file).image().len()}
                 &&& forall|i:int| 0<=i<rows.len() ==> #[trigger] folded_journal(final(file).image(),base,rows@,i,
                     expected.journals[i],hash,frame::ROOT_MAGIC,frame::FRAME_VERSION)
             },
@@ -280,22 +282,23 @@ fn write_queue<S:frame::BatchFile,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(
     }),
 {
     let ghost expected=crate::wal_root_history::batch::prefix(history@,pending@,pending.len() as nat,scheme);
-    let journals=match crate::wal_root_history::fold_batch(history,pending,scheme) {
-        Ok(journals)=>journals, Err(e)=>return Err(QueueWriteError::Fold(e)),
+    use crate::wal_root_history::publication;
+    let reserve=|_:&[Vec<u8>]| -> (out:Result<frame::FrameBatch,()>) ensures out==Ok(buffers), {Ok(buffers)};
+    let rows=match publication::write(history,pending,scheme,file,hash,reserve) {
+        Ok(rows)=>rows,
+        Err(publication::Error::Fold(e))=>return Err(QueueWriteError::Fold(e)),
+        Err(publication::Error::Append(e))=>return Err(QueueWriteError::Append(e)),
+        Err(publication::Error::Reserve(_))=>{assert(false);unreached()},
     };
-    if journals.is_empty() {return Ok(Vec::new());}
-    let input=journals.as_slice();
-    let select=journal_payload;
-    let rows=match frame::append_batch(file,input,select,hash,frame::ROOT_MAGIC,frame::FRAME_VERSION,buffers) {
-        Ok(rows)=>rows, Err(e)=>return Err(QueueWriteError::Append(e)),
-    };
+    if rows.is_empty() {return Ok(rows);}
     proof {
         let magic=frame::ROOT_MAGIC; let version=frame::FRAME_VERSION;
         let base=old(file).image().len() as u64;
-        let bytes=choose|b:Seq<u8>| file.image()==old(file).image()+b &&
-            #[trigger] frame::packed(input,select,hash,base,magic,version,Seq::empty(),b,rows@);
+        let select=publication::payload;
+        let (input,bytes)=choose|input:&[Vec<u8>],b:Seq<u8>| input@.map_values(|v:Vec<u8>| v@)==expected.journals &&
+            file.image()==old(file).image()+b && #[trigger] frame::packed(input,select,hash,base,magic,version,Seq::empty(),b,rows@);
         assert forall|i:int| 0<=i<rows.len() implies #[trigger] folded_journal(file.image(),base as int,rows@,i,
-            journals@[i]@,hash,magic,version) by {
+            input@[i]@,hash,magic,version) by {
             crate::hosted_acknowledged_root::packed_row(input,select,hash,base,magic,version,Seq::empty(),bytes,rows@,i);
             let loc=rows@[i];let at=loc.offset as int-base;let end=at+frame::WIDTH+loc.payload_len;
             let selected=choose|b:&[u8]| #[trigger] select.ensures((&input@[i],),b) && b.len()==loc.payload_len &&
@@ -316,11 +319,19 @@ fn write_queue<S:frame::BatchFile,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(
         assert(file.image().take(base as int) =~= old(file).image());
         assert forall|i:int| 0<=i<rows.len() implies #[trigger] folded_journal(file.image(),base as int,rows@,i,
             expected.journals[i],hash,magic,version) by {
-            assert(journals@.map_values(|v:Vec<u8>| v@)[i]==journals@[i]@);
-            assert(folded_journal(file.image(),base as int,rows@,i,journals@[i]@,hash,magic,version));
+            assert(input@.map_values(|v:Vec<u8>| v@)[i]==input@[i]@);
+            assert(folded_journal(file.image(),base as int,rows@,i,input@[i]@,hash,magic,version));
         }
+        assert(folded_journal(file.image(),base as int,rows@,0,expected.journals[0],hash,magic,version));
+        assert(rows@.first().offset==base);
     }
     Ok(rows)
+}
+
+enum QueueFailure<E,M:crate::recovery_barrier::Files,S:crate::group_frontier::ResizeWal> {
+    Write(QueueWriteError<E>),
+    Stabilize(Vec<ArenaLocation>,M,Ghost<Seq<crate::recovery_barrier::Target>>,crate::recovery_barrier::Error<M::Error>),
+    Retire(Vec<ArenaLocation>,M,crate::group_frontier::CheckpointError<S::Error>),
 }
 
 /// Follow the written queue through the recovery barrier and durable WAL
@@ -328,7 +339,7 @@ fn write_queue<S:frame::BatchFile,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(
 fn retire_queue<B,M,S,H,F,A,R>(history:&mut BTreeMap<u64,(crate::RootState,u64)>,
     pending:Vec<crate::wal_root_history::BoundJournal<'_,u64>>,scheme:Scheme,file:&mut B,hash:H,
     buffers:(Vec<u8>,Vec<ArenaLocation>),files:F,bind:A,rewind:R,wal_target:Ghost<(int,Seq<u8>)>)
-    -> (out:Option<(S,Vec<ArenaLocation>)>)
+    -> (out:Result<(S,Vec<ArenaLocation>),QueueFailure<B::Error,M,S>>)
     where B:frame::BatchFile,M:crate::recovery_barrier::Files,S:crate::group_frontier::ResizeWal,
         H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,F:FnOnce(&B)->M,A:FnOnce((),&M)->S,R:FnOnce(S)->Result<S,S::Error>,
     requires btree_map_inv(old(history)),old(file).image().len()<=u64::MAX,buffers.0.len()==0,buffers.1.len()==0,
@@ -353,13 +364,37 @@ fn retire_queue<B,M,S,H,F,A,R>(history:&mut BTreeMap<u64,(crate::RootState,u64)>
     ensures final(file).target()==old(file).target(), ({
         let expected=crate::wal_root_history::batch::prefix(old(history)@,pending@,pending.len() as nat,scheme);
         &&& final(history)@==expected.history
-        &&& out matches Some((sink,rows)) ==> {
+        &&& out matches Err(QueueFailure::Write(e)) ==> match e {
+            QueueWriteError::Fold(f)=>expected.error==Some(f) && final(file).image()==old(file).image() && final(file).cursor()==old(file).cursor(),
+            QueueWriteError::Append(frame::BatchError::Seek(f))=>expected.error.is_none() && old(file).seek_failed(f) && final(file).image()==old(file).image(),
+            QueueWriteError::Append(frame::BatchError::Overflow)=>expected.error.is_none() && final(file).image()==old(file).image(),
+            QueueWriteError::Append(frame::BatchError::Write(f))=>expected.error.is_none() && B::write_failed(old(file).target(),f),
+        }
+        &&& out matches Err(QueueFailure::Stabilize(rows,m,prior,e)) ==> {
+            use crate::recovery_barrier::{Target,Error};
+            &&& expected.error.is_none() && m.roots_target()==old(file).target() && m.pending().get(Target::Roots)==Some(final(file).image())
+            &&& rows.len()==expected.journals.len() && forall|i:int| 0<=i<rows.len() ==>
+                #[trigger] folded_journal(final(file).image(),old(file).image().len() as int,rows@,i,expected.journals[i],hash,frame::ROOT_MAGIC,frame::FRAME_VERSION)
+            &&& m.calls()==match e {
+                Error::Arena(_)=>prior@.push(Target::Arena),
+                Error::Roots(_)=>prior@.push(Target::Arena).push(Target::Roots),
+                Error::Representations(_)=>prior@.push(Target::Arena).push(Target::Roots).push(Target::Representations),
+            }
+        }
+        &&& out matches Err(QueueFailure::Retire(rows,m,e)) ==> {
+            &&& expected.error.is_none() && m.roots_target()==old(file).target() && rows.len()==expected.journals.len()
+            &&& forall|i:int| 0<=i<rows.len() ==> #[trigger] folded_journal(final(file).image(),old(file).image().len() as int,rows@,i,expected.journals[i],hash,frame::ROOT_MAGIC,frame::FRAME_VERSION)
+            &&& exists|initial:S| #[trigger] bind.ensures(((),&m),initial) && initial.wal_target()==wal_target@ &&
+                crate::hosted_recovery_barrier::stopped_retirement(initial,rewind,e) &&
+                (if initial.volume_wal() {initial.canonical_pending()} else {initial.canonical_stable()}).get(crate::recovery_barrier::Target::Roots)==Some(final(file).image())
+        }
+        &&& out matches Ok((sink,rows)) ==> {
             let roots=crate::recovery_barrier::Target::Roots;
             let stable=sink.canonical_stable()[roots];
             let base=old(file).image().len() as int;
             &&& expected.error.is_none() && rows.len()==expected.journals.len()
             &&& sink.roots_target()==old(file).target() && sink.wal_target()==wal_target@
-            &&& sink.roots_target()!=sink.arena_target() && sink.roots_target()!=sink.wal_target()
+            &&& sink.roots_target()!=sink.arena_target() && sink.roots_target()!=sink.wal_target() && sink.arena_target()!=sink.wal_target()
             &&& sink.stable_image()==Seq::<u8>::empty() && sink.canonical_stable().get(roots)==Some(final(file).image())
             &&& stable.take(base)==old(file).image()
             &&& forall|i:int| 0<=i<rows.len() ==> #[trigger] folded_journal(stable,base,rows@,i,expected.journals[i],
@@ -367,11 +402,18 @@ fn retire_queue<B,M,S,H,F,A,R>(history:&mut BTreeMap<u64,(crate::RootState,u64)>
         }
     }),
 {
-    let rows=write_queue(history,pending,scheme,file,hash,buffers).ok()?;
+    let rows=match write_queue(history,pending,scheme,file,hash,buffers) {
+        Ok(rows)=>rows,Err(e)=>return Err(QueueFailure::Write(e)),
+    };
     let mut captured=files(file);
-    let sink=crate::hosted_recovery_barrier::recovered_checkpoint(&mut captured,(),bind,rewind,
-        Ghost(|_:()| wal_target@)).ok()?.ok()?;
-    Some((sink,rows))
+    let ghost prior=captured.calls();
+    let outcome=crate::hosted_recovery_barrier::recovered_checkpoint(&mut captured,(),bind,rewind,
+        Ghost(|_:()| wal_target@));
+    match outcome {
+        Ok(Ok(sink))=>Ok((sink,rows)),
+        Err(e)=>Err(QueueFailure::Stabilize(rows,captured,Ghost(prior),e)),
+        Ok(Err(e))=>Err(QueueFailure::Retire(rows,captured,e)),
+    }
 }
 
 }

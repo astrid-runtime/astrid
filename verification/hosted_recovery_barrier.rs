@@ -243,7 +243,17 @@ pub(crate) fn recovered_checkpoint<M:Files,W:Copy,S:crate::group_frontier::Resiz
             r.roots_target()==s.roots_target() && r.arena_target()==s.arena_target() && r.wal_target()==s.wal_target() && r.volume_wal()==s.volume_wal() &&
             r.canonical_pending()==s.canonical_pending() && r.canonical_stable()==s.canonical_stable() &&
             r.buffered_image()==s.buffered_image(),
-    ensures out matches Ok(Ok(s)) ==> {
+    ensures final(files).roots_target()==old(files).roots_target(),final(files).arena_target()==old(files).arena_target(),
+        final(files).pending()==old(files).pending(),final(files).volume_id()==old(files).volume_id(),
+        out matches Err(e) ==> final(files).calls()==match e {
+            Error::Arena(_)=>old(files).calls().push(Target::Arena),
+            Error::Roots(_)=>old(files).calls().push(Target::Arena).push(Target::Roots),
+            Error::Representations(_)=>old(files).calls().push(Target::Arena).push(Target::Roots).push(Target::Representations),
+        },
+        out matches Ok(Err(e)) ==> exists|initial:S| #[trigger] bind.ensures((wal,&*final(files)),initial) &&
+            stopped_retirement(initial,rewind,e) && (if initial.volume_wal() {initial.canonical_pending()} else {initial.canonical_stable()})
+                .get(Target::Roots)==old(files).pending().get(Target::Roots),
+        out matches Ok(Ok(s)) ==> {
         let stable=s.canonical_stable(); let pending=old(files).pending();
         &&& s.arena_target()==old(files).arena_target()
         &&& s.roots_target()==old(files).roots_target()
@@ -256,7 +266,12 @@ pub(crate) fn recovered_checkpoint<M:Files,W:Copy,S:crate::group_frontier::Resiz
 {
     let prepared=barrier::stabilize(files,wal)?;
     let original=prepared.finish(|w:W| -> (out:W) ensures out==w, {w});
-    Ok(retire_wal(bind(original,files),rewind))
+    let sink=bind(original,files);
+    let outcome=retire_wal(sink,rewind);
+    if let Err(e)=&outcome {
+        assert(bind.ensures((wal,&*files),sink) && stopped_retirement(sink,rewind,*e));
+    }
+    Ok(outcome)
 }
 
 /// A root and child enter the known set together only after the validator accepts their loaded records.

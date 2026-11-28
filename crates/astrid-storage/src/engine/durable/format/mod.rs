@@ -407,7 +407,7 @@ impl<F: DurableIo> super::arena_frame::BatchFile for F {
     }
 }
 
-fn batch_error(error: super::arena_frame::BatchError<io::Error>) -> DurableError {
+pub(super) fn batch_error(error: super::arena_frame::BatchError<io::Error>) -> DurableError {
     use super::arena_frame::BatchError;
     match error {
         BatchError::Seek(source) => io_error("seek durable batch append", source),
@@ -434,7 +434,7 @@ pub(super) fn prepare_frame_batch<T: AsRef<[u8]>, F: DurableIo>(
     .map_err(batch_error)
 }
 
-fn allocate_frame_batch<T: AsRef<[u8]>>(
+pub(super) fn allocate_frame_batch<T: AsRef<[u8]>>(
     payloads: &[T],
 ) -> Result<(Vec<u8>, Vec<ArenaLocation>), DurableError> {
     let capacity = payloads.iter().try_fold(0_usize, |total, payload| {

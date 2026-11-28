@@ -228,15 +228,16 @@ def consumer_defects():
             f"queued root fold loses {label}", batch,
             lambda s, a=before, b=after: replace_once(s, a, b), writer,
         )
+    publication = Path("crates/astrid-storage/src/engine/durable/wal/root_publication.rs")
     for label, before, after in [
-        ("journal frame type", "frame::append_batch(file,input,select,hash,frame::ROOT_MAGIC", "frame::append_batch(file,input,select,hash,frame::ARENA_MAGIC"),
-        ("journal frame version", "select,hash,frame::ROOT_MAGIC,frame::FRAME_VERSION,buffers)", "select,hash,frame::ROOT_MAGIC,0,buffers)"),
-        ("refused queue", "Err(e)=>return Err(QueueWriteError::Fold(e))", "Err(_)=>return Ok(Vec::new())"),
+        ("journal frame type", "frame::append_batch(file,input,payload,hash,frame::ROOT_MAGIC", "frame::append_batch(file,input,payload,hash,frame::ARENA_MAGIC"),
+        ("journal frame version", "payload,hash,frame::ROOT_MAGIC,frame::FRAME_VERSION,buffers)", "payload,hash,frame::ROOT_MAGIC,0,buffers)"),
+        ("refused queue", "Err(e)=>return Err(Error::Fold(e))", "Err(_)=>return Ok(Vec::new())"),
         ("nonempty append", "if journals.is_empty() {return Ok(Vec::new());}", "if journals.len()<=1 {return Ok(Vec::new());}"),
     ]:
         yield (
-            f"physical queue publication loses {label}", writer,
-            lambda s, a=before, b=after: replace_once(s, a, b), writer,
+            f"physical queue publication loses {label}", publication,
+            lambda s, a=before, b=after: replace_once(s, a, b), publication,
         )
     for label, before, after in [
         ("stable prefix", "&&& final(file).image().take(base)==old(file).image()", "&&& true"),
@@ -247,6 +248,26 @@ def consumer_defects():
         yield (
             f"recovery queue retirement loses {label}", writer,
             lambda s, a=before, b=after: replace_once(s, a, b), writer,
+        )
+    readback = Path("verification/hosted_retired_root.rs")
+    for label, before, after in [
+        ("successful reserve before append", "((out matches Ok(rows) && rows.len()>0) || (out matches Err(Error::Append(_))))", "(out matches Ok(rows) && rows.len()>0)"),
+        ("cursor on reservation failure", "final(file).cursor()==old(file).cursor() &&\n                refused(reserve", "true &&\n                refused(reserve"),
+    ]:
+        yield (
+            f"root queue reservation loses {label}", publication,
+            lambda s, a=before, b=after: replace_once(s, a, b), readback,
+        )
+    for label, before, after in [
+        ("stable WAL", "sink.stable_image()==Seq::<u8>::empty() && sink.canonical_stable()", "sink.canonical_stable()"),
+        ("durable prefix", "&&& stable.take(base)==old(file).image()", "&&& true"),
+        ("stable frame", "0<=i<rows.len() ==> #[trigger] folded_journal(stable,base", "0<i<rows.len() ==> #[trigger] folded_journal(stable,base"),
+        ("sync phase", "&&& m.calls()==match e", "&&& true || m.calls()==match e"),
+        ("retirement fault", "crate::hosted_recovery_barrier::stopped_retirement(initial,rewind,e) &&", "true &&"),
+    ]:
+        yield (
+            f"reopened WAL queue loses {label}", writer,
+            lambda s, a=before, b=after: replace_once(s, a, b), readback,
         )
     historical = Path("crates/astrid-storage/src/engine/durable/wal/root_overlap.rs")
     for label, before, after in [
