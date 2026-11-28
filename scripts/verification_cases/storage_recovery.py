@@ -238,6 +238,16 @@ def consumer_defects():
             f"physical queue publication loses {label}", writer,
             lambda s, a=before, b=after: replace_once(s, a, b), writer,
         )
+    for label, before, after in [
+        ("stable prefix", "&&& final(file).image().take(base)==old(file).image()", "&&& true"),
+        ("durable frame count", "Ok(rows) => {\n                &&& expected.error.is_none() && rows.len()==expected.journals.len()", "Ok(rows) => {\n                &&& expected.error.is_none()"),
+        ("root target at handoff", "m.roots_target()==b.target() && m.pending().get(", "m.pending().get("),
+        ("journal bytes at handoff", "==Some(b.image())", ".is_some()"),
+    ]:
+        yield (
+            f"recovery queue retirement loses {label}", writer,
+            lambda s, a=before, b=after: replace_once(s, a, b), writer,
+        )
     historical = Path("crates/astrid-storage/src/engine/durable/wal/root_overlap.rs")
     for label, before, after in [
         ("owner catch-up fence", "let eligible=!current && !old(caught)@.contains(owner) &&", "let eligible=!current &&"),

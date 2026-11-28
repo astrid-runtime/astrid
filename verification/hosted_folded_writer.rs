@@ -323,4 +323,55 @@ fn write_queue<S:frame::BatchFile,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(
     Ok(rows)
 }
 
+/// Follow the written queue through the recovery barrier and durable WAL
+/// retirement. The handoff must preserve the actual journal handle and bytes.
+fn retire_queue<B,M,S,H,F,A,R>(history:&mut BTreeMap<u64,(crate::RootState,u64)>,
+    pending:Vec<crate::wal_root_history::BoundJournal<'_,u64>>,scheme:Scheme,file:&mut B,hash:H,
+    buffers:(Vec<u8>,Vec<ArenaLocation>),files:F,bind:A,rewind:R,wal_target:Ghost<(int,Seq<u8>)>)
+    -> (out:Option<(S,Vec<ArenaLocation>)>)
+    where B:frame::BatchFile,M:crate::recovery_barrier::Files,S:crate::group_frontier::ResizeWal,
+        H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,F:FnOnce(&B)->M,A:FnOnce((),&M)->S,R:FnOnce(S)->Result<S,S::Error>,
+    requires btree_map_inv(old(history)),old(file).image().len()<=u64::MAX,buffers.0.len()==0,buffers.1.len()==0,
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((frame::ROOT_MAGIC,n,b)),
+        forall|b:&B| #[trigger] files.requires((b,)),
+        forall|b:&B,m:M| #[trigger] files.ensures((b,),m) ==> {
+            &&& m.roots_target()==b.target() && m.pending().get(crate::recovery_barrier::Target::Roots)==Some(b.image())
+            &&& m.pending().contains_key(crate::recovery_barrier::Target::Arena) && m.arena_target()!=b.target()
+            &&& wal_target@!=m.arena_target() && wal_target@!=b.target()
+            &&& m.has_representations() ==> m.pending().contains_key(crate::recovery_barrier::Target::Representations)
+        },
+        forall|m:&M| #[trigger] bind.requires(((),m)),
+        forall|m:&M,s:S| #[trigger] bind.ensures(((),m),s) ==> s.wal_target()==wal_target@ &&
+            s.roots_target()==m.roots_target() && s.arena_target()==m.arena_target() &&
+            s.volume_wal()==m.volume_id().is_some() && (m.volume_id() matches Some(id) ==> id==s.wal_target().0) &&
+            s.canonical_pending()==m.pending() && s.canonical_stable()==m.durable(),
+        forall|s:S| #[trigger] rewind.requires((s,)),
+        forall|s:S,r:S| #[trigger] rewind.ensures((s,),Ok(r)) ==>
+            r.roots_target()==s.roots_target() && r.arena_target()==s.arena_target() && r.wal_target()==s.wal_target() &&
+            r.volume_wal()==s.volume_wal() && r.canonical_pending()==s.canonical_pending() &&
+            r.canonical_stable()==s.canonical_stable() && r.buffered_image()==s.buffered_image(),
+    ensures final(file).target()==old(file).target(), ({
+        let expected=crate::wal_root_history::batch::prefix(old(history)@,pending@,pending.len() as nat,scheme);
+        &&& final(history)@==expected.history
+        &&& out matches Some((sink,rows)) ==> {
+            let roots=crate::recovery_barrier::Target::Roots;
+            let stable=sink.canonical_stable()[roots];
+            let base=old(file).image().len() as int;
+            &&& expected.error.is_none() && rows.len()==expected.journals.len()
+            &&& sink.roots_target()==old(file).target() && sink.wal_target()==wal_target@
+            &&& sink.roots_target()!=sink.arena_target() && sink.roots_target()!=sink.wal_target()
+            &&& sink.stable_image()==Seq::<u8>::empty() && sink.canonical_stable().get(roots)==Some(final(file).image())
+            &&& stable.take(base)==old(file).image()
+            &&& forall|i:int| 0<=i<rows.len() ==> #[trigger] folded_journal(stable,base,rows@,i,expected.journals[i],
+                hash,frame::ROOT_MAGIC,frame::FRAME_VERSION)
+        }
+    }),
+{
+    let rows=write_queue(history,pending,scheme,file,hash,buffers).ok()?;
+    let mut captured=files(file);
+    let sink=crate::hosted_recovery_barrier::recovered_checkpoint(&mut captured,(),bind,rewind,
+        Ghost(|_:()| wal_target@)).ok()?.ok()?;
+    Some((sink,rows))
+}
+
 }
