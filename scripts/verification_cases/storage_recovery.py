@@ -556,6 +556,23 @@ def consumer_defects():
             f"cold live checkpoint loses {label}", source,
             lambda s, a=clause: replace_once(s, a, "true"), live,
         )
+    cold_scan = Path("verification/hosted_cold_journal.rs")
+    for label, clause in [
+        ("next checkpoint certificate", "certified(rows,old(reader).image(),names,scheme,limit,hash)"),
+        ("complete recovered table", "table@==prefix(rows,rows.len()) &&"),
+        ("every predecessor admission", "consecutive(rows,rows.len()) && final(reader).position()==end &&"),
+        ("located failure", "failed::<R,P>(rows,old(reader).image(),old(reader).target(),at,e)"),
+    ]:
+        weaker = "true &&" if clause.endswith("&&") else "true"
+        yield (
+            f"whole journal scan loses {label}", cold_scan,
+            lambda s, a=clause, b=weaker: replace_once(s, a, b), live,
+        )
+    yield (
+        "whole journal scan skips earlier checkpoints", live,
+        lambda s: replace_once(s, "open(&media,0)", "open(&media,start)"),
+        live,
+    )
     declaration = Path("crates/astrid-storage/src/engine/root_declaration.rs")
     for label, clause in [
         ("sealed checkpoint origin", "make.ensures((&self.payload().principal,self.payload().commit),hint)"),

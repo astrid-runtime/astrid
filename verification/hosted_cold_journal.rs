@@ -28,6 +28,41 @@ impl<P> Row<P> {
     }
 }
 
+pub(crate) open spec fn folded_journal<H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    image:Seq<u8>,base:int,rows:Seq<crate::arena_frame::ArenaLocation>,i:int,
+    bytes:Seq<u8>,hash:H,magic:[u8;8],version:u16) -> bool {
+    let loc=rows[i];
+    let start=loc.offset as int;
+    let end=start+crate::arena_frame::WIDTH+bytes.len();
+    &&& start==if i==0 {base} else {rows[i-1].offset as int+crate::arena_frame::WIDTH+rows[i-1].payload_len}
+    &&& end<=image.len() && loc.payload_len==bytes.len()
+    &&& crate::arena_frame::hashed(hash,magic,bytes,loc.checksum)
+    &&& image.subrange(start,end)==crate::arena_frame::header_bytes(magic,version,loc.payload_len,loc.checksum)+bytes
+}
+
+pub(crate) type Transition<P> = (P,Option<RootState>,RootState);
+
+spec fn wire_root(root:RootState) -> root_wire::Root {
+    let g=vstd::bytes::spec_u64_to_le_bytes(root.generation.value());
+    root_wire::Root {generation:[g[0],g[1],g[2],g[3],g[4],g[5],g[6],g[7]],commit:root.commit.raw()}
+}
+
+proof fn represents_wire_root(root:RootState)
+    ensures history::represents(wire_root(root),root),
+{
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    assert(wire_root(root).generation@ =~= vstd::bytes::spec_u64_to_le_bytes(root.generation.value()));
+}
+
+pub(crate) closed spec fn checkpoint_rows<P>(transitions:Seq<Transition<P>>,names:spec_fn(P)->Seq<u8>,
+    locations:Seq<ArenaLocation>) -> Seq<Row<P>> {
+    Seq::new(transitions.len(),|i:int| {
+        let (key,prior,root)=transitions[i];
+        Row {key,name:names(key),prior,root,loc:locations[i],root_wire:wire_root(root),
+            prior_wire:match prior {Some(r)=>Some(wire_root(r)),None=>None}}
+    })
+}
+
 pub(crate) enum Failure<E> {Frame(scan::FrameError<E>),Transition(journal::Error)}
 
 #[verifier::spinoff_prover]
@@ -297,6 +332,100 @@ pub(crate) fn scan_suffix<R:scan::FrameReader,P:Ord,H,D,C>(reader:&mut R,start:u
         assert(n==rows.len());
     }
     Ok(history)
+}
+
+/// The certificate indexes physical transition frames and their canonical key names.
+pub(crate) closed spec fn certified<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    rows:Seq<Row<P>>,image:Seq<u8>,names:spec_fn(P)->Seq<u8>,scheme:root_wire::Scheme,limit:u64,hash:H) -> bool {
+    &&& describes(rows,image,scheme,limit,hash)
+    &&& forall|i:int| 0<=i<rows.len() ==> (#[trigger] rows[i]).name==names(rows[i].key)
+}
+
+pub(crate) proof fn empty_checkpoint<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    names:spec_fn(P)->Seq<u8>,scheme:root_wire::Scheme,limit:u64,hash:H)
+    ensures certified(Seq::<Row<P>>::empty(),Seq::empty(),names,scheme,limit,hash),
+{}
+
+/// Scan the old prefix and the new group from physical zero. The initial table is empty.
+#[verifier::spinoff_prover]
+pub(crate) fn scan_checkpoint<R:scan::FrameReader,P:Ord,H,D,C>(reader:&mut R,start:u64,end:u64,
+    scheme:root_wire::Scheme,limit:u64,hash:H,decode:D,recode:C,
+    Ghost(earlier):Ghost<Seq<Row<P>>>,Ghost(before):Ghost<Seq<u8>>,Ghost(transitions):Ghost<Seq<Transition<P>>>,Ghost(names):Ghost<spec_fn(P)->Seq<u8>>,Ghost(locs):Ghost<Seq<ArenaLocation>>)
+    -> (out:Result<BTreeMap<P,(RootState,u64)>,(u64,Failure<R::Error>)>)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,
+    requires start<=end,old(reader).position()==0,old(reader).image().len()==end,
+        certified(earlier,before,names,scheme,limit,hash),before.len()==start,old(reader).image().take(start as int)==before,
+        locs.len()==transitions.len(),locs.len()>0,locs.last().offset as int+52+locs.last().payload_len==end,
+        obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
+        forall|i:int| 0<=i<transitions.len() ==> {
+            &&& names(transitions[i].0).len()<u64::MAX && locs[i].payload_len<=limit
+            &&& #[trigger] folded_journal(old(reader).image(),start as int,locs,i,
+                journal::wire(names(transitions[i].0),scheme,transitions[i].1,transitions[i].2),hash,frame::ROOT_MAGIC,frame::FRAME_VERSION)
+        },
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((frame::ROOT_MAGIC,n,b)),
+        forall|n:u64,a:&[u8],b:&[u8],d:[u8;32],e:[u8;32]| a@==b@ && #[trigger] hash.ensures((frame::ROOT_MAGIC,n,a),d) &&
+            #[trigger] hash.ensures((frame::ROOT_MAGIC,n,b),e) ==> d==e,
+        forall|n:&[u8]| #[trigger] decode.requires((n,)),
+        forall|p:P,n:&[u8],v:Option<P>| n@==#[trigger] names(p) && #[trigger] decode.ensures((n,),v) ==> v==Some(p),
+        forall|p:&P| #[trigger] recode.requires((p,)),
+        forall|p:&P,v:Vec<u8>| #[trigger] recode.ensures((p,),v) ==> v@==names(*p),
+    ensures final(reader).image()==old(reader).image(),final(reader).target()==old(reader).target(),({
+        let rows=earlier+checkpoint_rows(transitions,names,locs);
+        &&& certified(rows,old(reader).image(),names,scheme,limit,hash)
+        &&& match out {
+            Ok(table)=>btree_map_inv(&table) && table@==prefix(rows,rows.len()) &&
+                consecutive(rows,rows.len()) && final(reader).position()==end &&
+                table@.get(transitions.last().0)==Some((transitions.last().2,locs.last().offset)),
+            Err((at,e))=>failed::<R,P>(rows,old(reader).image(),old(reader).target(),at,e),
+        }
+    }),
+{
+    let ghost rows=checkpoint_rows(transitions,names,locs);
+    let ghost combined=earlier+rows;
+    proof {
+        assert forall|i:int| 0<=i<rows.len() implies (#[trigger] rows[i]).frames(reader.image(),scheme,limit,hash) &&
+            rows[i].loc.offset==boundary(start,rows,i as nat) by {
+            let (key,prior,next)=transitions[i];
+            assert(folded_journal(reader.image(),start as int,locs,i,journal::wire(names(key),scheme,prior,next),hash,frame::ROOT_MAGIC,frame::FRAME_VERSION));
+            represents_wire_root(next);
+            if let Some(r)=prior {represents_wire_root(r);}
+            if i>0 {assert(rows[i-1].loc==locs[i-1]);}
+        }
+        assert(rows.last().loc==locs.last());
+        assert(describes_suffix(start,rows,reader.image(),scheme,limit,hash));
+        assert forall|i:int| 0<=i<combined.len() implies (#[trigger] combined[i]).frames(reader.image(),scheme,limit,hash) &&
+            combined[i].loc.offset==boundary(0,combined,i as nat) && combined[i].name==names(combined[i].key) by {
+            if i<earlier.len() {
+                let row=earlier[i];
+                assert(row.frames(before,scheme,limit,hash));
+                let at=row.loc.offset as int;
+                let hi=at+52+row.loc.payload_len;
+                assert(reader.image().subrange(at,hi) =~= before.subrange(at,hi));
+                if i>0 {assert(combined[i-1]==earlier[i-1]);}
+            } else {
+                let j=i-earlier.len();
+                assert(combined[i]==rows[j]);
+                assert(rows[j].frames(reader.image(),scheme,limit,hash));
+                if j>0 {assert(combined[i-1]==rows[j-1]);}
+                else if i>0 {assert(combined[i-1]==earlier.last());assert(boundary(0,earlier,earlier.len())==start);}
+                else {assert(start==0);}
+            }
+        }
+        assert(combined.last()==rows.last());
+        assert(certified(combined,reader.image(),names,scheme,limit,hash));
+        assert forall|i:int,n:&[u8],p:Option<P>| 0<=i<combined.len() && n@==(#[trigger] combined[i]).name &&
+            #[trigger] decode.ensures((n,),p) implies p==Some(combined[i].key) by {
+            assert(names(combined[i].key)==n@);
+        }
+        assert(readable(combined,reader.image(),end,scheme,limit,hash,decode,recode));
+    }
+    let result=recover(reader,end,scheme,limit,hash,decode,recode,Ghost(combined));
+    proof {
+        reveal_with_fuel(applied,2);
+        assert(combined.last()==rows.last());
+        assert(rows.last().key==transitions.last().0 && rows.last().root==transitions.last().2);
+    }
+    result
 }
 
 pub(crate) fn recover<R:scan::FrameReader,P:Ord,H,D,C>(reader:&mut R,end:u64,scheme:root_wire::Scheme,limit:u64,
