@@ -38,7 +38,7 @@ RESULT = re.compile(r"verification results:: (\d+) verified, (\d+) errors")
 # Compiler diagnostics, timeouts and solver resource limits are inconclusive.
 PROOF_ERROR = re.compile(
     r"^error: (?:assertion failed|precondition not satisfied|postcondition not satisfied|"
-    r"invariant not satisfied|decreases (?:not satisfied|clause might not decrease)|"
+    r"unable to prove post-condition of closure(?=\n)|invariant not satisfied|decreases (?:not satisfied|clause might not decrease)|"
     r"possible (?:arithmetic |division by zero|remainder by zero|out-of-bounds))[^\n]*"
     r"\n\s+--> (\S+):\d+:\d+", re.MULTILINE,
 )

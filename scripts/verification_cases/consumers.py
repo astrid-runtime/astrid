@@ -665,7 +665,7 @@ def consumer_defects():
     )
     yield (
         "closure completeness loses the source of an error", walk,
-        lambda s: replace_once(s, "S::failed(old(source).edges(),k,e) && !cached@.contains(k)", "!cached@.contains(k)"), graph,
+        lambda s: replace_once(s, "S::failed(graph,k,e) && !cached.contains(k)", "!cached.contains(k)"), graph,
     )
     yield (
         "closure success forgets acyclicity", walk,

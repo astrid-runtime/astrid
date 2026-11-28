@@ -461,6 +461,7 @@ pub(super) fn written_marker(key:Vec<u8>,previous:Option<ObjectId>,prior_depth:u
         assert(batch::ordered(rows@));
     }
     let record=match crate::delta_writer::record(version,previous,prior_depth,prior_bytes,&rows,totals) {Ok(r)=>r,Err(_)=>{assert(false);unreached()}};
+    assert(record.contents().4 == totals.logical_bytes);
     let header=Header{depth:prior_depth.saturating_add(1),delta_bytes:prior_bytes.saturating_add(charge),entries:totals.entries,quota_bytes:totals.quota_bytes,count:1};
     let bytes=record.canonical_bytes();let refs=record.references();
     let check=|_:&[u8]| -> (r:Option<u8>) ensures r.is_none(), {None};

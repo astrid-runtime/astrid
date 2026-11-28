@@ -87,6 +87,11 @@ class Results(unittest.TestCase):
                 self.assertFalse(checks.error_in(diagnostic + location, checks.AUTHORITY))
         self.assertTrue(checks.error_in("error: precondition not satisfied" + location, checks.AUTHORITY))
 
+    def test_closure_postcondition_diagnostic_requires_the_expected_file(self) -> None:
+        output = f"error: unable to prove post-condition of closure\n   --> {checks.MODEL}:728:17\n"
+        self.assertTrue(checks.error_in(output, checks.MODEL))
+        self.assertFalse(checks.error_in(output, checks.AUTHORITY))
+
     def test_same_basename_in_another_module_does_not_count(self) -> None:
         output = "error: assertion failed\n   --> another/module/authority.rs:131:13\n"
         self.assertFalse(checks.error_in(output, checks.AUTHORITY))
