@@ -92,6 +92,11 @@ class Results(unittest.TestCase):
         self.assertTrue(checks.error_in(output, checks.MODEL))
         self.assertFalse(checks.error_in(output, checks.AUTHORITY))
 
+    def test_loop_invariant_diagnostic_requires_the_expected_file(self) -> None:
+        output = f"error: loop invariant not satisfied\n   --> {checks.MODEL}:353:25\n"
+        self.assertTrue(checks.error_in(output, checks.MODEL))
+        self.assertFalse(checks.error_in(output, checks.AUTHORITY))
+
     def test_same_basename_in_another_module_does_not_count(self) -> None:
         output = "error: assertion failed\n   --> another/module/authority.rs:131:13\n"
         self.assertFalse(checks.error_in(output, checks.AUTHORITY))
