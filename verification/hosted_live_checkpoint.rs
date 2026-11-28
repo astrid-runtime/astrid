@@ -128,7 +128,7 @@ fn prepare_checkpoint_prefix<N:Fn(&u64)->Owner+Copy>(selected:Vec<crate::root_tr
 enum LiveFoldError<F,E> {
     Append(crate::arena_frame::BatchError<F>),
     Barrier(E),
-    Retirement(crate::group_frontier::CheckpointError<E>),
+    Retirement(crate::group_frontier::CheckpointError<E>,Ghost<Seq<crate::arena_frame::ArenaLocation>>),
     FrameLimit(usize),
 }
 
@@ -168,7 +168,20 @@ fn checkpoint_retained_roots<File,Hash,S,Bind,A,R,J,V,Seek,Read,Open,Name,Key>(s
             s.wal_target()!=s.roots_target() && s.arena_target()!=s.roots_target() &&
             s.canonical_pending().get(crate::recovery_barrier::Target::Roots)==Some(f.image()) &&
             crate::hosted_recovery_barrier::live_phases(s,arena,representations,roots,volume,rewind),
-    ensures out matches Err(LiveFoldError::FrameLimit(i)) ==> 0<=i<earlier.len()+1 &&
+    ensures out matches Err(LiveFoldError::Barrier(e)) ==> exists|s:S| #[trigger] bind.ensures((final(file),),s) &&
+        s.roots_target()==final(file).target() && s.canonical_pending().get(crate::recovery_barrier::Target::Roots)==Some(final(file).image()) &&
+        crate::hosted_recovery_barrier::fold_refused(s,arena,representations,roots,volume,e),
+        out matches Err(LiveFoldError::Retirement(e,locs)) ==> {
+            let names=|p:u64| (owners@)(p).bytes();
+            let transitions=earlier@.push(selected).map(|_:int,s:crate::root_transition::SelectedRoot<u64>| s.binding());
+            &&& exists|s:S| #[trigger] bind.ensures((final(file),),s) && s.roots_target()==final(file).target() &&
+                s.canonical_pending().get(crate::recovery_barrier::Target::Roots)==Some(final(file).image()) &&
+                crate::hosted_recovery_barrier::retirement_refused(s,rewind,e)
+            &&& locs@.len()==transitions.len()>0
+            &&& (forall|i:int| 0<=i<locs@.len() ==> (#[trigger] locs@[i]).payload_len<=limit) ==>
+                cold::certified(first,prior_rows@+cold::checkpoint_rows(transitions,names,locs@),final(file).image(),names,scheme,limit,hash)
+        },
+        out matches Err(LiveFoldError::FrameLimit(i)) ==> 0<=i<earlier.len()+1 &&
         selected_wire(earlier@.push(selected)[i as int],|p:u64| (owners@)(p).bytes(),scheme).len()>limit,
         out matches Ok((media,installed,ack,rows,replayed,native)) ==> {
         let (key,prior,next)=selected.binding();
@@ -241,15 +254,7 @@ fn checkpoint_retained_roots<File,Hash,S,Bind,A,R,J,V,Seek,Read,Open,Name,Key>(s
             assert(all[i]==pending@[i]);
         }
     }
-    let initial=bind(file);
-    let media=match crate::hosted_recovery_barrier::retire_live_fold(initial,arena,representations,roots,volume,rewind) {
-        Ok(Ok(media))=>media,
-        Ok(Err(error))=>return Err(LiveFoldError::Retirement(error)),
-        Err(error)=>return Err(LiveFoldError::Barrier(error)),
-    };
-    let start=rows[0].offset;
-    let (mut reader,end)=open(&media,0);
-    let ghost image=reader.image();
+    let ghost image=file.image();
     assert forall|i:int| 0<=i<rows.len() implies #[trigger] folded_journal(image,old(file).image().len() as int,rows@,i,
         crate::journal_transition::wire(names(transitions[i].0),scheme,transitions[i].1,transitions[i].2),hash,ROOT_MAGIC,FRAME_VERSION) by {
         if i<earlier.len() {
@@ -263,6 +268,23 @@ fn checkpoint_retained_roots<File,Hash,S,Bind,A,R,J,V,Seek,Read,Open,Name,Key>(s
     }
     assert(folded_journal(image,old(file).image().len() as int,rows@,0,
         crate::journal_transition::wire(names(transitions[0].0),scheme,transitions[0].1,transitions[0].2),hash,ROOT_MAGIC,FRAME_VERSION));
+    proof {
+        if forall|i:int| 0<=i<rows.len() ==> (#[trigger] rows@[i]).payload_len<=limit {
+            cold::certify_append(first,prior_rows@,old(file).image(),transitions,names,rows@,image,
+                old(file).image().len() as u64,scheme,limit,hash);
+        }
+    }
+    let initial=bind(file);
+    let media=match crate::hosted_recovery_barrier::retire_live_fold(initial,arena,representations,roots,volume,rewind) {
+        Ok(Ok(media))=>media,
+        Ok(Err(error))=>{
+            return Err(LiveFoldError::Retirement(error,Ghost(rows@)));
+        },
+        Err(error)=>return Err(LiveFoldError::Barrier(error)),
+    };
+    let start=rows[0].offset;
+    let (mut reader,end)=open(&media,0);
+    assert(image==reader.image());
     let mut i=0;
     while i<rows.len()
         invariant i<=rows.len(),forall|j:int| 0<=j<i ==> (#[trigger] rows@[j]).payload_len<=limit,
@@ -289,8 +311,8 @@ fn checkpoint_retained_roots<File,Hash,S,Bind,A,R,J,V,Seek,Read,Open,Name,Key>(s
         result
     };
     let recode=|p:&u64| -> (bytes:Vec<u8>) ensures bytes@==names(*p), {name_of(p).encode()};
-    let replayed=cold::scan_checkpoint(&mut reader,start,end,scheme,limit,hash,decode,recode,
-        first,prior_rows,Ghost(old(file).image()),Ghost(transitions),Ghost(names),Ghost(rows@));
+    let replayed=cold::scan_checkpoint(&mut reader,end,scheme,limit,hash,decode,recode,
+        first,prior_rows,Ghost(transitions),Ghost(names),Ghost(rows@));
     let physical=Ghost(prior_rows@+cold::checkpoint_rows(transitions,names,rows@));
     let (mut native_reader,native_end)=open(&media,0u64);
     let native=cold::native_checkpoint::recover_checkpoint(&mut native_reader,native_end,limit,scheme,decode,recode,hash,first,physical,Ghost(names));

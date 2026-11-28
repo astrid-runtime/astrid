@@ -79,6 +79,41 @@ fn checkpoint_resize<M:Files,W:Copy,S:crate::group_frontier::ResizeWal,F:FnOnce(
     Ok((sink,result))
 }
 
+/// Observe the actual resize log, including a drain failure before a resize was attempted.
+spec fn resize_observed<S:crate::group_frontier::ResizeWal>(before:S,after:S) -> bool {
+    let stable=if before.volume_wal() {before.canonical_pending()} else {before.canonical_stable()};
+    &&& before.wal_target()==after.wal_target()
+    &&& before.roots_target()==after.roots_target() && before.arena_target()==after.arena_target()
+    &&& after.resizes()==before.resizes().push((0,stable))
+}
+
+/// A retirement failure identifies the bytes protected before the destructive operation.
+pub(super) closed spec fn stopped_retirement<S:crate::group_frontier::ResizeWal,R:FnOnce(S)->Result<S,S::Error>>(
+    initial:S,rewind:R,error:crate::group_frontier::CheckpointError<S::Error>) -> bool {
+    let stable=if initial.volume_wal() {initial.canonical_pending()} else {initial.canonical_stable()};
+    match error {
+        crate::group_frontier::CheckpointError::Truncate(e)=>crate::group_frontier::resize_failure(initial,0,e),
+        crate::group_frontier::CheckpointError::Rewind(e)=>exists|t:S| resize_observed(initial,t) &&
+            t.canonical_stable()==stable && t.buffered_image()==Seq::<u8>::empty() && #[trigger] rewind.ensures((t,),Err(e)),
+        crate::group_frontier::CheckpointError::Sync(e)=>exists|t:S,r:S| resize_observed(initial,t) &&
+            t.canonical_stable()==stable && t.buffered_image()==Seq::<u8>::empty() && #[trigger] rewind.ensures((t,),Ok(r)) &&
+            r.canonical_stable()==stable && r.buffered_image()==Seq::<u8>::empty() &&
+            (r.drain_error(e) || exists|d:S| d.wal_target()==r.wal_target() && d.file_image()==r.buffered_image() && #[trigger] d.sync_error(e)),
+    }
+}
+
+fn truncate_wal<S:crate::group_frontier::ResizeWal>(input:S) -> (out:Result<S,S::Error>)
+    ensures out matches Err(e) ==> crate::group_frontier::resize_failure(input,0,e),
+        out matches Ok(t) ==> resize_observed(input,t) && t.volume_wal()==input.volume_wal() &&
+            t.canonical_pending()==input.canonical_pending() && t.buffered_image()==Seq::<u8>::empty() &&
+            t.canonical_stable()==(if input.volume_wal() {input.canonical_pending()} else {input.canonical_stable()}),
+{
+    let mut s=input;
+    crate::group_frontier::resize_buffered(&mut s,0)?;
+    assert(s.buffered_image() =~= Seq::<u8>::empty());
+    Ok(s)
+}
+
 /// Complete the writer's final checkpoint on the prepared handle. A successful seek
 /// to zero on this drained buffer moves the cursor and preserves the file images.
 fn retire_wal<S:crate::group_frontier::ResizeWal,R:FnOnce(S)->Result<S,S::Error>>(sink:S,rewind:R)
@@ -88,20 +123,15 @@ fn retire_wal<S:crate::group_frontier::ResizeWal,R:FnOnce(S)->Result<S,S::Error>
             r.roots_target()==s.roots_target() && r.arena_target()==s.arena_target() && r.wal_target()==s.wal_target() && r.volume_wal()==s.volume_wal() &&
             r.canonical_pending()==s.canonical_pending() && r.canonical_stable()==s.canonical_stable() &&
             r.buffered_image()==s.buffered_image(),
-    ensures out matches Ok(s) ==> s.roots_target()==sink.roots_target() && s.arena_target()==sink.arena_target() && s.wal_target()==sink.wal_target() && s.stable_image()==Seq::<u8>::empty() &&
+    ensures out matches Err(e) ==> stopped_retirement(sink,rewind,e),
+        out matches Ok(s) ==> s.roots_target()==sink.roots_target() && s.arena_target()==sink.arena_target() && s.wal_target()==sink.wal_target() && s.stable_image()==Seq::<u8>::empty() &&
         s.canonical_stable()==(if sink.volume_wal() {sink.canonical_pending()} else {sink.canonical_stable()}),
 {
-    use crate::group_frontier::{checkpoint_io,resize_buffered,publish_buffer};
-    checkpoint_io(sink,|mut s:S| -> (out:Result<S,S::Error>)
-        ensures out matches Ok(t) ==> t.roots_target()==s.roots_target() && t.arena_target()==s.arena_target() && t.wal_target()==s.wal_target() && t.volume_wal()==s.volume_wal() &&
-            t.canonical_pending()==s.canonical_pending() && t.buffered_image()==Seq::<u8>::empty() &&
-            t.canonical_stable()==(if s.volume_wal() {s.canonical_pending()} else {s.canonical_stable()}),
-        {
-            resize_buffered(&mut s,0)?;
-            assert(s.buffered_image() =~= Seq::<u8>::empty());
-            Ok(s)
-        },rewind,|mut s:S| -> (out:Result<S,S::Error>)
-        ensures out matches Ok(t) ==> t.roots_target()==s.roots_target() && t.arena_target()==s.arena_target() && t.wal_target()==s.wal_target() && t.stable_image()==s.buffered_image() &&
+    use crate::group_frontier::{checkpoint_io,publish_buffer};
+    checkpoint_io(sink,truncate_wal::<S>,rewind,|mut s:S| -> (out:Result<S,S::Error>)
+        ensures out matches Err(e) ==> s.drain_error(e) || exists|d:S| d.wal_target()==s.wal_target() &&
+                d.file_image()==s.buffered_image() && #[trigger] d.sync_error(e),
+            out matches Ok(t) ==> t.roots_target()==s.roots_target() && t.arena_target()==s.arena_target() && t.wal_target()==s.wal_target() && t.stable_image()==s.buffered_image() &&
             t.canonical_stable()==(if s.volume_wal() {s.canonical_pending()} else {s.canonical_stable()}),
         {
             publish_buffer(&mut s)?;
@@ -143,13 +173,37 @@ pub(super) open spec fn live_phases<S,A,R,J,V,Seek>(initial:S,arena:A,representa
     &&& forall|s:S,r:S| #[trigger] rewind.ensures((s,),Ok(r)) ==> same_fold(s,r) && r.canonical_stable()==s.canonical_stable()
 }
 
+/// The I/O error came from one of these four ordered canonical operations.
+pub(super) open spec fn fold_refused<S:crate::group_frontier::ResizeWal,A,R,J,V>(initial:S,arena:A,representations:R,roots:J,volume:V,e:S::Error) -> bool
+    where A:FnOnce(S)->Result<S,S::Error>,R:FnOnce(S)->Result<S,S::Error>,J:FnOnce(S)->Result<S,S::Error>,V:FnOnce(S)->Result<S,S::Error>,
+{
+    arena.ensures((initial,),Err(e)) ||
+        exists|a:S| #[trigger] arena.ensures((initial,),Ok(a)) && synced(initial,a,Target::Arena) &&
+            (representations.ensures((a,),Err(e)) || exists|r:S| #[trigger] representations.ensures((a,),Ok(r)) &&
+                synced(a,r,Target::Representations) && (roots.ensures((r,),Err(e)) || exists|j:S|
+                    #[trigger] roots.ensures((r,),Ok(j)) && synced(r,j,Target::Roots) && volume.ensures((j,),Err(e))))
+}
+
+/// WAL retirement reached a stable copy of this particular checkpoint before attempting to discard the log.
+pub(super) open spec fn retirement_refused<S:crate::group_frontier::ResizeWal,Seek:FnOnce(S)->Result<S,S::Error>>(
+    initial:S,rewind:Seek,e:crate::group_frontier::CheckpointError<S::Error>) -> bool {
+    exists|media:S| same_fold(initial,media) &&
+        media.canonical_stable().get(Target::Roots)==initial.canonical_pending().get(Target::Roots) &&
+        media.canonical_stable().get(Target::Arena)==initial.canonical_pending().get(Target::Arena) &&
+        (initial.canonical_pending().contains_key(Target::Representations) ==>
+            media.canonical_stable().get(Target::Representations)==initial.canonical_pending().get(Target::Representations)) &&
+        #[trigger] stopped_retirement(media,rewind,e)
+}
+
 /// Use the live fold barrier before the production writer's WAL resize, rewind and final sync.
 pub(super) fn retire_live_fold<S,A,R,J,V,Seek>(initial:S,arena:A,representations:R,roots:J,volume:V,rewind:Seek)
     -> (out:Result<Result<S,crate::group_frontier::CheckpointError<S::Error>>,S::Error>)
     where S:crate::group_frontier::ResizeWal,A:FnOnce(S)->Result<S,S::Error>,R:FnOnce(S)->Result<S,S::Error>,
         J:FnOnce(S)->Result<S,S::Error>,V:FnOnce(S)->Result<S,S::Error>,Seek:FnOnce(S)->Result<S,S::Error>,
     requires live_phases(initial,arena,representations,roots,volume,rewind),
-    ensures out matches Ok(Ok(s)) ==> {
+    ensures out matches Err(e) ==> fold_refused(initial,arena,representations,roots,volume,e),
+        out matches Ok(Err(e)) ==> retirement_refused(initial,rewind,e),
+        out matches Ok(Ok(s)) ==> {
         &&& s.wal_target()==initial.wal_target() && s.roots_target()==initial.roots_target() && s.arena_target()==initial.arena_target()
         &&& s.stable_image()==Seq::<u8>::empty()
         &&& s.canonical_stable().get(Target::Roots)==initial.canonical_pending().get(Target::Roots)
@@ -166,7 +220,9 @@ pub(super) fn retire_live_fold<S,A,R,J,V,Seek>(initial:S,arena:A,representations
         assert(same_fold(initial,media));
         assert(media.canonical_stable().get(Target::Roots)==initial.canonical_pending().get(Target::Roots));
     }
-    Ok(retire_wal(media,rewind))
+    let outcome=retire_wal(media,rewind);
+    proof {if let Err(e)=&outcome {assert(stopped_retirement(media,rewind,*e));}}
+    Ok(outcome)
 }
 
 /// Match the writer to the canonical handles that recovery just handed off.

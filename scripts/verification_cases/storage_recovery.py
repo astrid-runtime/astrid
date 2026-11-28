@@ -558,7 +558,7 @@ def consumer_defects():
         )
     cold_scan = Path("verification/hosted_cold_journal.rs")
     for label, clause, weaker in [
-        ("next checkpoint certificate", "certified(first,rows,old(reader).image(),names,scheme,limit,hash)", "true"),
+        ("next checkpoint certificate", "certified(first,earlier+checkpoint_rows(transitions,names,locs),image,names,scheme,limit,hash)", "true"),
         ("complete recovered table", "table@==prefix(rows,rows.len()) &&", "true &&"),
         ("every predecessor admission", "prefix(rows,rows.len()) && consecutive(rows,rows.len()),", "prefix(rows,rows.len()),"),
         ("located failure", "failed::<R,P>(rows,old(reader).image(),old(reader).target(),at,e)", "true"),
@@ -589,6 +589,18 @@ def consumer_defects():
     ]:
         yield (
             f"native compacted checkpoint loses {label}", source,
+            lambda s, a=clause, b=weaker: replace_once(s, a, b), consumer,
+        )
+    barrier = Path("verification/hosted_recovery_barrier.rs")
+    frontier = Path("crates/astrid-storage/src/engine/durable/frontier.rs")
+    for label, source, clause, weaker, consumer in [
+        ("retirement evidence", barrier, "out matches Ok(Err(e)) ==> retirement_refused(initial,rewind,e)", "true", live),
+        ("canonical sync refusal", barrier, "out matches Err(e) ==> fold_refused(initial,arena,representations,roots,volume,e)", "true", live),
+        ("truncate length", barrier, "resize_buffered(&mut s,0)?", "resize_buffered(&mut s,1)?", barrier),
+        ("resize error source", frontier, "out matches Err(e) ==> old(self).resize_error(length,e)", "true", frontier),
+    ]:
+        yield (
+            f"interrupted live checkpoint loses {label}", source,
             lambda s, a=clause, b=weaker: replace_once(s, a, b), consumer,
         )
     cold_snapshot = Path("verification/hosted_cold_snapshot.rs")

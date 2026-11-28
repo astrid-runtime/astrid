@@ -414,22 +414,66 @@ pub(crate) proof fn empty_checkpoint<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
     ensures certified(None,Seq::<Row<P>>::empty(),Seq::empty(),names,scheme,limit,hash),
 {}
 
-/// Scan the old prefix and the new group from physical zero. The initial table is empty.
+/// The append certificate depends on the emitted bytes, independently of subsequent sync I/O.
 #[verifier::spinoff_prover]
-pub(crate) fn scan_checkpoint<R:scan::FrameReader,P:Ord,H,D,C>(reader:&mut R,start:u64,end:u64,
-    scheme:root_wire::Scheme,limit:u64,hash:H,decode:D,recode:C,
-    first:InitialSnapshot<P>,Ghost(earlier):Ghost<Seq<Row<P>>>,Ghost(before):Ghost<Seq<u8>>,Ghost(transitions):Ghost<Seq<Transition<P>>>,Ghost(names):Ghost<spec_fn(P)->Seq<u8>>,Ghost(locs):Ghost<Seq<ArenaLocation>>)
-    -> (out:Result<BTreeMap<P,(RootState,u64)>,snapshot::JournalFailure<R::Error>>)
-    where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,
-    requires start<=end,old(reader).position()==0,old(reader).image().len()==end,
-        certified(first,earlier,before,names,scheme,limit,hash),before.len()==start,old(reader).image().take(start as int)==before,
-        locs.len()==transitions.len(),locs.len()>0,locs.last().offset as int+52+locs.last().payload_len==end,
-        obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
+#[verifier::rlimit(15)]
+pub(crate) proof fn certify_append<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(first:InitialSnapshot<P>,earlier:Seq<Row<P>>,
+    before:Seq<u8>,transitions:Seq<Transition<P>>,names:spec_fn(P)->Seq<u8>,locs:Seq<ArenaLocation>,image:Seq<u8>,
+    start:u64,scheme:root_wire::Scheme,limit:u64,hash:H)
+    requires certified(first,earlier,before,names,scheme,limit,hash),before.len()==start<=image.len(),image.take(start as int)==before,
+        locs.len()==transitions.len()>0,locs.last().offset as int+52+locs.last().payload_len==image.len(),
         forall|i:int| 0<=i<transitions.len() ==> {
             &&& names(transitions[i].0).len()<u64::MAX && locs[i].payload_len<=limit
-            &&& #[trigger] folded_journal(old(reader).image(),start as int,locs,i,
-                journal::wire(names(transitions[i].0),scheme,transitions[i].1,transitions[i].2),hash,frame::ROOT_MAGIC,frame::FRAME_VERSION)
+            &&& #[trigger] folded_journal(image,start as int,locs,i,journal::wire(names(transitions[i].0),scheme,
+                transitions[i].1,transitions[i].2),hash,frame::ROOT_MAGIC,frame::FRAME_VERSION)
         },
+    ensures certified(first,earlier+checkpoint_rows(transitions,names,locs),image,names,scheme,limit,hash),
+{
+    let rows=checkpoint_rows(transitions,names,locs);let combined=earlier+rows;let origin=first_transition(first);
+    if let Some(img)=first {snapshot::preserve_prefix(img@,before,image,scheme,limit,hash,names);}
+    assert forall|i:int| 0<=i<rows.len() implies (#[trigger] rows[i]).frames(image,scheme,limit,hash) &&
+        rows[i].loc.offset==boundary(start,rows,i as nat) by {
+        let (key,prior,next)=transitions[i];
+        assert(folded_journal(image,start as int,locs,i,journal::wire(names(key),scheme,prior,next),hash,frame::ROOT_MAGIC,frame::FRAME_VERSION));
+        represents_wire_root(next);
+        if let Some(r)=prior {represents_wire_root(r);}
+        if i>0 {assert(rows[i-1].loc==locs[i-1]);}
+    }
+    assert(rows.last().loc==locs.last());
+    assert(describes_suffix(start,rows,image,scheme,limit,hash));
+    assert forall|i:int| 0<=i<combined.len() implies (#[trigger] combined[i]).frames(image,scheme,limit,hash) &&
+        combined[i].loc.offset==boundary(origin,combined,i as nat) && combined[i].name==names(combined[i].key) by {
+        if i<earlier.len() {
+            let row=earlier[i];
+            assert(row.frames(before,scheme,limit,hash));
+            let at=row.loc.offset as int;
+            let hi=at+52+row.loc.payload_len;
+            assert(image.subrange(at,hi) =~= before.subrange(at,hi));
+            if i>0 {assert(combined[i-1]==earlier[i-1]);}
+        } else {
+            let j=i-earlier.len();
+            assert(combined[i]==rows[j]);
+            assert(rows[j].frames(image,scheme,limit,hash));
+            if j>0 {assert(combined[i-1]==rows[j-1]);}
+            else if i>0 {assert(combined[i-1]==earlier.last());assert(boundary(origin,earlier,earlier.len())==start);}
+            else {assert(start==origin);}
+        }
+    }
+    assert(combined.last()==rows.last());
+    assert(certified(first,combined,image,names,scheme,limit,hash));
+}
+
+/// Scan the old prefix and the new group from physical zero. The initial table is empty.
+#[verifier::spinoff_prover]
+pub(crate) fn scan_checkpoint<R:scan::FrameReader,P:Ord,H,D,C>(reader:&mut R,end:u64,
+    scheme:root_wire::Scheme,limit:u64,hash:H,decode:D,recode:C,
+    first:InitialSnapshot<P>,Ghost(earlier):Ghost<Seq<Row<P>>>,Ghost(transitions):Ghost<Seq<Transition<P>>>,Ghost(names):Ghost<spec_fn(P)->Seq<u8>>,Ghost(locs):Ghost<Seq<ArenaLocation>>)
+    -> (out:Result<BTreeMap<P,(RootState,u64)>,snapshot::JournalFailure<R::Error>>)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,D:Fn(&[u8])->Option<P>+Copy,C:Fn(&P)->Vec<u8>+Copy,
+    requires old(reader).position()==0,old(reader).image().len()==end,
+        locs.len()==transitions.len()>0,
+        certified(first,earlier+checkpoint_rows(transitions,names,locs),old(reader).image(),names,scheme,limit,hash),
+        obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((frame::ROOT_MAGIC,n,b)),
         forall|n:u64,a:&[u8],b:&[u8],d:[u8;32],e:[u8;32]| a@==b@ && #[trigger] hash.ensures((frame::ROOT_MAGIC,n,a),d) &&
             #[trigger] hash.ensures((frame::ROOT_MAGIC,n,b),e) ==> d==e,
@@ -460,51 +504,22 @@ pub(crate) fn scan_checkpoint<R:scan::FrameReader,P:Ord,H,D,C>(reader:&mut R,sta
     let ghost combined=earlier+rows;
     let ghost origin=first_transition(first);
     proof {
-        if let Some(img)=first {snapshot::preserve_prefix(img@,before,reader.image(),scheme,limit,hash,names);}
-        assert forall|i:int| 0<=i<rows.len() implies (#[trigger] rows[i]).frames(reader.image(),scheme,limit,hash) &&
-            rows[i].loc.offset==boundary(start,rows,i as nat) by {
-            let (key,prior,next)=transitions[i];
-            assert(folded_journal(reader.image(),start as int,locs,i,journal::wire(names(key),scheme,prior,next),hash,frame::ROOT_MAGIC,frame::FRAME_VERSION));
-            represents_wire_root(next);
-            if let Some(r)=prior {represents_wire_root(r);}
-            if i>0 {assert(rows[i-1].loc==locs[i-1]);}
-        }
-        assert(rows.last().loc==locs.last());
-        assert(describes_suffix(start,rows,reader.image(),scheme,limit,hash));
-        assert forall|i:int| 0<=i<combined.len() implies (#[trigger] combined[i]).frames(reader.image(),scheme,limit,hash) &&
-            combined[i].loc.offset==boundary(origin,combined,i as nat) && combined[i].name==names(combined[i].key) by {
-            if i<earlier.len() {
-                let row=earlier[i];
-                assert(row.frames(before,scheme,limit,hash));
-                let at=row.loc.offset as int;
-                let hi=at+52+row.loc.payload_len;
-                assert(reader.image().subrange(at,hi) =~= before.subrange(at,hi));
-                if i>0 {assert(combined[i-1]==earlier[i-1]);}
-            } else {
-                let j=i-earlier.len();
-                assert(combined[i]==rows[j]);
-                assert(rows[j].frames(reader.image(),scheme,limit,hash));
-                if j>0 {assert(combined[i-1]==rows[j-1]);}
-                else if i>0 {assert(combined[i-1]==earlier.last());assert(boundary(origin,earlier,earlier.len())==start);}
-                else {assert(start==origin);}
-            }
-        }
         assert(combined.last()==rows.last());
-        assert(certified(first,combined,reader.image(),names,scheme,limit,hash));
+        assert(rows.last().key==transitions.last().0 && rows.last().root==transitions.last().2 && rows.last().loc==locs.last());
         physical_start(first,combined,reader.image(),names,scheme,limit,hash);
         assert forall|i:int,n:&[u8],p:Option<P>| 0<=i<combined.len() && n@==(#[trigger] combined[i]).name &&
             #[trigger] decode.ensures((n,),p) implies p==Some(combined[i].key) by {
             assert(names(combined[i].key)==n@);
         }
+        assert forall|i:int,v:Vec<u8>| 0<=i<combined.len() && #[trigger] recode.ensures((&combined[i].key,),v)
+            implies v@==combined[i].name by {assert(combined[i].name==names(combined[i].key));}
         assert(readable_suffix(origin,combined,reader.image(),end,scheme,limit,hash,decode,recode));
     }
     match first {
         None=>{
             let result=recover(reader,end,scheme,limit,hash,decode,recode,Ghost(combined));
             proof {
-                reveal_with_fuel(applied,2);
-                assert(combined.last()==rows.last());
-                assert(rows.last().key==transitions.last().0 && rows.last().root==transitions.last().2);
+                last_applied(Map::empty(),combined);
             }
             match result {Ok(table)=>Ok(table),Err((at,e))=>Err(snapshot::JournalFailure::Transition(at,e))}
         },
@@ -515,8 +530,6 @@ pub(crate) fn scan_checkpoint<R:scan::FrameReader,P:Ord,H,D,C>(reader:&mut R,sta
                 if let Ok(table)=&result {
                     let base=snapshot::applied_base(img@,combined,table@);
                     last_applied(base,combined);
-                    assert(combined.last()==rows.last());
-                    assert(rows.last().key==transitions.last().0 && rows.last().root==transitions.last().2);
                 }
             }
             result

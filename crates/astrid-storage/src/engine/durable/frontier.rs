@@ -243,14 +243,22 @@ pub(super) fn publish_buffer<S:BufferedWal>(sink:&mut S) -> (out:Result<(),S::Er
 }
 
 pub(super) trait ResizeWal:BufferedWal {
+    spec fn resize_error(&self,length:u64,error:Self::Error) -> bool;
     fn resize_region(&mut self,length:u64) -> (out:Result<(),Self::Error>)
         ensures final(self).wal_target()==old(self).wal_target(),
             final(self).roots_target()==old(self).roots_target() && final(self).arena_target()==old(self).arena_target(),
             final(self).resizes()==old(self).resizes().push((length,old(self).canonical_stable())),
+            out matches Err(e) ==> old(self).resize_error(length,e),
             out.is_ok() ==> final(self).volume_wal()==old(self).volume_wal() && final(self).canonical_pending()==old(self).canonical_pending(),
             out.is_ok() ==> final(self).canonical_stable()==old(self).canonical_stable() &&
                 final(self).buffered_image().len()==length &&
                 (length<=old(self).file_image().len() ==> final(self).buffered_image()==old(self).file_image().take(length as int));
+}
+
+pub(super) open spec fn resize_failure<S:ResizeWal>(before:S,length:u64,e:S::Error) -> bool {
+    let canonical=if before.volume_wal() {before.canonical_pending()} else {before.canonical_stable()};
+    before.drain_error(e) || exists|d:S| d.wal_target()==before.wal_target() &&
+        d.file_image()==before.buffered_image() && d.canonical_stable()==canonical && #[trigger] d.resize_error(length,e)
 }
 
 /// The buffered writer flushes before changing the WAL length on resume and checkpoint.
@@ -260,13 +268,20 @@ pub(super) fn resize_buffered<S:ResizeWal>(sink:&mut S,length:u64) -> (out:Resul
         let called=old(sink).resizes().push((length,canonical));
         &&& final(sink).roots_target()==old(sink).roots_target() && final(sink).arena_target()==old(sink).arena_target()
         &&& final(sink).resizes()==called || (out.is_err() && final(sink).resizes()==old(sink).resizes())
+        &&& out matches Err(e) ==> resize_failure(*old(sink),length,e)
+        &&& out matches Err(e) ==> (final(sink).resizes()==old(sink).resizes() && old(sink).drain_error(e)) ||
+            (final(sink).resizes()==called && exists|d:S| d.wal_target()==old(sink).wal_target() &&
+                d.file_image()==old(sink).buffered_image() && d.canonical_stable()==canonical && #[trigger] d.resize_error(length,e))
         &&& out.is_ok() ==> final(sink).volume_wal()==old(sink).volume_wal() && final(sink).canonical_pending()==old(sink).canonical_pending()
         &&& out.is_ok() ==> final(sink).canonical_stable()==canonical && final(sink).buffered_image().len()==length &&
             (length<=old(sink).buffered_image().len() ==> final(sink).buffered_image()==old(sink).buffered_image().take(length as int))
     }),
 {
     sink.drain()?;
-    sink.resize_region(length)
+    let ghost drained=*sink;
+    let result=sink.resize_region(length);
+    proof {if let Err(e)=&result {assert(drained.resize_error(length,*e));}}
+    result
 }
 
 pub(super) enum CheckpointError<E> { Truncate(E), Rewind(E), Sync(E) }
