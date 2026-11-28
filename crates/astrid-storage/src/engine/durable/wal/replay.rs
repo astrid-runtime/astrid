@@ -17,6 +17,7 @@ use super::codec::{
     decode_physical_header, decode_record_header, record_body, validate_logical_body,
     validate_record_version, wal_physical_limit,
 };
+use super::folded_roots::FoldedRoots;
 use super::scan::WalScanner;
 use super::types::{WalEvent, WalObjectDescriptor, WalRootDescriptor, WalRootTransition};
 use super::{WalLimits, durable_error};
@@ -154,6 +155,7 @@ where
 {
     let replay_identity = identity.clone();
     let replay_codec = codec.clone();
+    let mut folded = FoldedRoots::capture(roots)?;
     let mut scanner = WalScanner::new(wal, identity, codec, limits).map_err(durable_error)?;
     let mut payload_reader = scanner
         .reader()
@@ -195,6 +197,7 @@ where
                     &mut payload_reader,
                     arena,
                     roots,
+                    &mut folded,
                     index,
                     validated,
                     root_history,
@@ -257,6 +260,7 @@ fn replay_transaction<P, I, C>(
     wal: &mut File,
     arena: &mut File,
     roots_file: &mut File,
+    folded: &mut FoldedRoots,
     index: &mut BTreeMap<ObjectId, ArenaLocation>,
     validated: &mut BTreeSet<ObjectId>,
     root_history: &mut BTreeMap<P, (RootState, u64)>,
@@ -340,7 +344,9 @@ where
         }
         let actual = root_history.get(&principal).map(|(root, _)| *root);
         let replacement = transition.replacement();
-        if actual != transition.expected() && actual != Some(replacement) {
+        let superseded = actual.is_some_and(|root| root.generation > replacement.generation)
+            && folded.contains_next(roots_file, transition, identity.scheme(), limits)?;
+        if !superseded && actual != transition.expected() && actual != Some(replacement) {
             return Err(ModelError::RootConflict {
                 expected: transition.expected(),
                 actual,
@@ -364,7 +370,9 @@ where
             replacement.commit,
         )?;
         known.extend(reachable);
-        roots_to_publish.push((principal, transition.clone(), descriptor.offset().get()));
+        if !superseded {
+            roots_to_publish.push((principal, transition.clone(), descriptor.offset().get()));
+        }
     }
 
     let mut direct = Vec::new();
