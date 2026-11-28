@@ -186,7 +186,13 @@ fn shutdown_child() {
     });
 }
 
-fn failed_boot(home: &AstridHome, workspace: &Path, log: &Path, file_logging: bool) {
+fn failed_boot(
+    home: &AstridHome,
+    workspace: &Path,
+    log: &Path,
+    file_logging: bool,
+    expected: &str,
+) {
     let mut command = daemon_command(home, workspace, log, false);
     if file_logging {
         command.env_remove("ASTRID_DAEMON_LOG_TARGET");
@@ -206,10 +212,54 @@ fn failed_boot(home: &AstridHome, workspace: &Path, log: &Path, file_logging: bo
     }
     assert!(
         !home.ready_path().exists(),
-        "invalid policy published readiness"
+        "rejected boot published readiness"
     );
     let text = std::fs::read_to_string(log).unwrap();
-    assert!(text.contains("cannot load boot policy"), "{text}");
+    assert!(text.contains(expected), "{text}");
+}
+
+#[test]
+fn unreadable_consumption_marker_prevents_daemon_readiness_and_allows_repair() {
+    let root = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(root.path().join("home"));
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let mut seed = launch(&home, &workspace, &root.path().join("seed.log"), false);
+    stop(&home, &mut seed);
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let change_marker = |install: bool| {
+        runtime.block_on(async {
+            let store = astrid_storage::open_runtime_principal_store(
+                &home,
+                std::sync::Arc::new(|_: &astrid_storage::StateOwner| Ok(None)),
+            )
+            .await
+            .unwrap();
+            let kv = store.kv();
+            if install {
+                kv.set("caps:used", "invalid-token-id", vec![1])
+                    .await
+                    .unwrap();
+            } else {
+                assert!(kv.delete("caps:used", "invalid-token-id").await.unwrap());
+            }
+        });
+    };
+    change_marker(true);
+    failed_boot(
+        &home,
+        &workspace,
+        &root.path().join("marker.log"),
+        false,
+        "invalid token marker in caps:used",
+    );
+    change_marker(false);
+    let mut repaired = launch(&home, &workspace, &root.path().join("repaired.log"), false);
+    stop(&home, &mut repaired);
 }
 
 #[test]
@@ -224,7 +274,13 @@ fn fresh_invalid_policy_never_starts_file_logging_and_can_retry() {
         "[capsule]\nhost_io_concurrency = 'bad'\n",
     )
     .unwrap();
-    failed_boot(&home, &workspace, &root.path().join("invalid.log"), true);
+    failed_boot(
+        &home,
+        &workspace,
+        &root.path().join("invalid.log"),
+        true,
+        "cannot load boot policy",
+    );
     assert!(
         !home.log_dir().exists(),
         "file logging amended a failed boot"
@@ -252,7 +308,13 @@ fn malformed_packed_policy_fails_closed_then_recovers_after_correction() {
     let mut daemon = launch(&home, &workspace, &root.path().join("seed.log"), false);
     std::fs::write(home.config_path(), "[http]\ndefault_timeout_secs = 'bad'\n").unwrap();
     stop(&home, &mut daemon);
-    failed_boot(&home, &workspace, &root.path().join("invalid.log"), true);
+    failed_boot(
+        &home,
+        &workspace,
+        &root.path().join("invalid.log"),
+        true,
+        "cannot load boot policy",
+    );
     std::fs::write(home.config_path(), "[http]\ndefault_timeout_secs = 47\n").unwrap();
     let mut daemon = launch(&home, &workspace, &root.path().join("corrected.log"), false);
     assert!(
