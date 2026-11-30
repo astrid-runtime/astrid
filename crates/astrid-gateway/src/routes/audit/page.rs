@@ -54,10 +54,11 @@ pub(super) fn matching<R, F: Fn(&R) -> (u64, Option<&str>)>(
     ensures
         rendered.is_none() ==> out.is_none(),
         rendered matches Some(row) ==> exists |ts:u64, m:Option<&str>|
-            fields.ensures((&row,), (ts,m)) && out == if
-                (since matches Some(s) ==> s <= ts) && (until matches Some(u) ==> ts <= u)
-                && (method matches Some(wanted) ==> m matches Some(actual) && actual@ == wanted@)
-            { Some(row) } else { None },
+            fields.ensures((&row,), (ts,m)) && ({
+                let selected = (since matches Some(s) ==> s <= ts) && (until matches Some(u) ==> ts <= u)
+                && (method matches Some(wanted) ==> m matches Some(actual) && actual@ == wanted@);
+                out == if selected { Some(row) } else { None }
+            }),
 {
     let row = rendered?;
     let (ts, m) = fields(&row);

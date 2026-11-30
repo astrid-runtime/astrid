@@ -46,7 +46,7 @@ def defects():
 
     for name, old, new in [
         ("may fabricate a non-renderable row", "rendered.is_none() ==> out.is_none()", "true"),
-        ("may substitute a rendered row", "&& out == if", "&& out.is_some() || out == if"),
+        ("may substitute a rendered row", "out == if selected { Some(row) } else { None }", "out.is_some() == selected"),
     ]:
         yield (
             f"historical audit query {name}", page,
