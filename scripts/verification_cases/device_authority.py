@@ -146,3 +146,11 @@ def document_io_defects():
         lambda source: replace_once(source, "    rename(stage, target)", "    rename(target, stage)"),
         staged,
     )
+    for label, original, changed in [
+        ("reopens the staging path", "load(&target, read, decode)", "load(&stage, read, decode)"),
+        ("reopens after failed publication", "crate::document_io::save(&target, profile, encode, persist)?;", "let _ = crate::document_io::save(&target, profile, encode, persist);"),
+    ]:
+        yield (
+            f"profile recovery {label}", publish,
+            lambda source, a=original, b=changed: replace_once(source, a, b), publish,
+        )
