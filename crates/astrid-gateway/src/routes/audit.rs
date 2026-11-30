@@ -228,21 +228,10 @@ pub async fn get_audit(
     // disk is bounded by the operator's rotation policy; for a
     // routine workload (thousands of entries per day, not millions)
     // this is fine. Tracked as a perf follow-up if/when it bites.
-    let all = audit_log
+    let entries = audit_log
         .get_session_entries(&session_id)
         .await
         .map_err(|e| GatewayError::Internal(anyhow::anyhow!("audit read failed: {e}")))?;
-
-    // Newest first. The storage backend already returns entries in
-    // insertion order (oldest first), so a plain `reverse()` is both
-    // cheaper (O(N) vs O(N log N) sort, zero allocation) AND
-    // preserves true insertion order for entries that share a
-    // second-granular timestamp — a stable sort with `Reverse` would
-    // keep equal-ts entries oldest-first inside the slice, which
-    // breaks the cursor's expectation that "page 1" lists every
-    // entry strictly newer than page 2.
-    let mut entries: Vec<AuditEntry> = all;
-    entries.reverse();
 
     // Resolve an explicit filter only under post-read authority. Pagination
     // applies the current policy to each record, so narrowing takes effect at
@@ -358,7 +347,7 @@ fn validate_scope_continuation(
     }
 }
 
-/// Walk the entries (newest first) and assemble one page worth of
+/// Walk the insertion-ordered snapshot from newest to oldest and assemble one page worth of
 /// rendered views, honouring every stable filter plus the live
 /// principal restriction. Returns the page plus the next-page cursor
 /// (or `None` if the result is the last page), and rejects a live
@@ -393,7 +382,7 @@ fn paginate_page(
     {
         return Err(GatewayError::BadRequest(CURSOR_SCOPE_CHANGED.into()));
     }
-    let page = visit::visit(entries, page, |mut page, entry| {
+    let page = visit::newest_first(entries, page, |mut page, entry| {
         let Some(view) = render_entry(&entry) else {
             return visit::Step::Next(page);
         };

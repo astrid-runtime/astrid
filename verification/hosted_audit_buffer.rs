@@ -115,7 +115,7 @@ proof fn prefix_sound<'a,F:Fn(Buffer<'a,Row<'a>>,Candidate<'a>)->Step<Buffer<'a,
 fn scan<'a>(start: Boundary, initial: Scope<'a>, limit: usize, candidates: Vec<Candidate<'a>>)
     -> (out: Option<(Vec<Row<'a>>, Option<(Coordinate, Scope<'a>)>)>)
     ensures ({
-        let expected = walk(start, initial, limit, candidates@, candidates.len() as int);
+        let expected = walk(start, initial, limit, candidates@.reverse(), candidates.len() as int);
         &&& out.is_none() == (expected.refused || expected.boundary is Seeking)
         &&& (out matches Some((rows, cursor)) ==> (rows@ == expected.rows && rows.len() <= limit &&
             cursor == if rows.len() == limit && expected.continued { expected.anchor } else { None }))
@@ -132,8 +132,8 @@ fn scan<'a>(start: Boundary, initial: Scope<'a>, limit: usize, candidates: Vec<C
             Ok(false) => Step::Next(previous),
         }
     };
-    let ghost rows = candidates@;
-    let result = audit_visit::visit(candidates, buf, apply);
+    let ghost rows = candidates@.reverse();
+    let result = audit_visit::newest_first(candidates, buf, apply);
     proof {
         let states = choose |states: Seq<Buffer<'a, Row<'a>>>|
             audit_visit::completed(rows, buf, apply, states, result);

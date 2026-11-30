@@ -97,8 +97,7 @@ async fn pagination_narrows_live_without_hiding_the_callers_records() {
         .await
         .expect("append");
     }
-    let mut entries = log.get_session_entries(&session).await.expect("read");
-    entries.reverse();
+    let entries = log.get_session_entries(&session).await.expect("read");
 
     let checks = Arc::new(AtomicUsize::new(0));
     let checks_for_probe = Arc::clone(&checks);
@@ -157,7 +156,6 @@ async fn pagination_cursor_survives_live_narrowing_with_same_second_batch() {
         .expect("append");
     }
     let mut entries = log.get_session_entries(&session).await.expect("read");
-    entries.reverse();
     let same_second = Timestamp::from_datetime(
         chrono::Utc
             .timestamp_opt(1_700_000_000, 0)
@@ -170,10 +168,10 @@ async fn pagination_cursor_survives_live_narrowing_with_same_second_batch() {
             .single()
             .unwrap(),
     );
-    for entry in &mut entries[..3] {
+    for entry in &mut entries[1..] {
         entry.timestamp = same_second;
     }
-    entries[3].timestamp = next_second;
+    entries[0].timestamp = next_second;
 
     let firehose_probe = super::super::events::CapabilityProbe::new(|_, _, _| true);
     let self_only_probe = super::super::events::CapabilityProbe::new(|_, _, _| false);
@@ -207,7 +205,7 @@ async fn pagination_cursor_survives_live_narrowing_with_same_second_batch() {
     assert_eq!(cursor.timestamp, Some(1_700_000_000));
     assert_eq!(cursor.same_second_offset, 1);
     assert_eq!(cursor.scope, Some(CursorScope::All));
-    assert_eq!(cursor.anchor_entry_id, Some(entries[0].id.0));
+    assert_eq!(cursor.anchor_entry_id, Some(entries[3].id.0));
     cursor.scope = validate_cursor_scope(
         cursor.timestamp,
         cursor.scope.as_ref(),
@@ -231,7 +229,7 @@ async fn pagination_cursor_survives_live_narrowing_with_same_second_batch() {
     assert_eq!(cursor.timestamp, Some(1_700_000_000));
     assert_eq!(cursor.same_second_offset, 3);
     assert_eq!(cursor.scope, Some(CursorScope::Principal(caller.clone())));
-    assert_eq!(cursor.anchor_entry_id, Some(entries[2].id.0));
+    assert_eq!(cursor.anchor_entry_id, Some(entries[1].id.0));
     cursor.scope = validate_cursor_scope(
         cursor.timestamp,
         cursor.scope.as_ref(),
@@ -275,7 +273,6 @@ async fn identity_cursor_survives_same_second_append_between_pages() {
             .unwrap(),
     );
     let mut first_snapshot = log.get_session_entries(&session).await.expect("read");
-    first_snapshot.reverse();
     for entry in &mut first_snapshot {
         entry.timestamp = timestamp;
     }
@@ -300,7 +297,10 @@ async fn identity_cursor_survives_same_second_append_between_pages() {
     assert_eq!(page_one[0].method.as_deref(), Some("PageOne"));
 
     let mut cursor = parse_cursor(next_cursor.as_deref()).expect("identity cursor");
-    assert_eq!(cursor.anchor_entry_id, Some(first_snapshot[0].id.0));
+    assert_eq!(
+        cursor.anchor_entry_id,
+        Some(first_snapshot.last().unwrap().id.0)
+    );
     cursor.scope = validate_cursor_scope(
         cursor.timestamp,
         cursor.scope.as_ref(),
@@ -321,7 +321,6 @@ async fn identity_cursor_survives_same_second_append_between_pages() {
     .await
     .expect("append between pages");
     let mut second_snapshot = log.get_session_entries(&session).await.expect("read");
-    second_snapshot.reverse();
     for entry in &mut second_snapshot {
         entry.timestamp = timestamp;
     }
@@ -352,8 +351,7 @@ async fn identity_cursor_missing_anchor_requires_restart() {
     )
     .await
     .expect("append");
-    let mut entries = log.get_session_entries(&session).await.expect("read");
-    entries.reverse();
+    let entries = log.get_session_entries(&session).await.expect("read");
 
     let self_only_probe = super::super::events::CapabilityProbe::new(|_, _, _| false);
     let caller = PrincipalId::new("alice").unwrap();
@@ -395,8 +393,7 @@ async fn exact_limit_page_preserves_scope_cursor_after_hidden_row() {
         .await
         .expect("append");
     }
-    let mut entries = log.get_session_entries(&session).await.expect("read");
-    entries.reverse();
+    let entries = log.get_session_entries(&session).await.expect("read");
 
     let self_only_probe = super::super::events::CapabilityProbe::new(|_, _, _| false);
     let firehose_probe = super::super::events::CapabilityProbe::new(|_, _, _| true);
@@ -451,8 +448,7 @@ async fn exact_limit_physical_eof_has_no_continuation_cursor() {
     )
     .await
     .expect("append");
-    let mut entries = log.get_session_entries(&session).await.expect("read");
-    entries.reverse();
+    let entries = log.get_session_entries(&session).await.expect("read");
 
     let self_only_probe = super::super::events::CapabilityProbe::new(|_, _, _| false);
     let caller = PrincipalId::new("alice").unwrap();
@@ -546,7 +542,6 @@ async fn pagination_cursor_rejects_scope_widening_after_self_only_page() {
         .expect("append");
     }
     let mut entries = log.get_session_entries(&session).await.expect("read");
-    entries.reverse();
     let same_second = Timestamp::from_datetime(
         chrono::Utc
             .timestamp_opt(1_700_000_000, 0)
@@ -622,8 +617,7 @@ async fn pagination_rejects_mid_page_scope_widening_after_visible_rows() {
         .await
         .expect("append");
     }
-    let mut entries = log.get_session_entries(&session).await.expect("read");
-    entries.reverse();
+    let entries = log.get_session_entries(&session).await.expect("read");
 
     let checks = Arc::new(AtomicUsize::new(0));
     let checks_for_probe = Arc::clone(&checks);
@@ -672,8 +666,7 @@ async fn pagination_rejects_scope_widening_before_first_visible_row() {
         .await
         .expect("append");
     }
-    let mut entries = log.get_session_entries(&session).await.expect("read");
-    entries.reverse();
+    let entries = log.get_session_entries(&session).await.expect("read");
 
     let checks = Arc::new(AtomicUsize::new(0));
     let checks_for_probe = Arc::clone(&checks);
@@ -723,7 +716,6 @@ async fn identity_cursor_rejects_widening_while_seeking_anchor() {
         .expect("append");
     }
     let mut entries = log.get_session_entries(&session).await.expect("read");
-    entries.reverse();
     let cursor_ts = 1_700_000_000_u64;
     let timestamp = Timestamp::from_datetime(
         chrono::Utc
@@ -751,7 +743,7 @@ async fn identity_cursor_rejects_widening_while_seeking_anchor() {
         timestamp: Some(cursor_ts),
         same_second_offset: 1,
         scope: Some(CursorScope::Principal(caller.clone())),
-        anchor_entry_id: Some(entries[1].id.0),
+        anchor_entry_id: Some(entries[0].id.0),
     };
 
     cursor.scope = validate_cursor_scope(

@@ -1,4 +1,4 @@
-//! Consume audit candidates in order, dropping the partial page on refusal.
+//! Consume the storage snapshot newest first, dropping the partial page on refusal.
 use vstd::prelude::*;
 
 verus! {
@@ -33,45 +33,53 @@ pub(super) open spec fn completed<E, S, F: Fn(S, E) -> Step<S>>(
 
 /// A terminal result comes from the first stopping or refusing step, or from
 /// exhaustion after a continuing step for every input element.
-pub(super) fn visit<E, S, F: Fn(S, E) -> Step<S>>(items: Vec<E>, initial: S, apply: F)
+#[expect(clippy::manual_while_let_some, reason = "Verus uses the pure loop guard to prove snapshot exhaustion")]
+pub(super) fn newest_first<E, S, F: Fn(S, E) -> Step<S>>(items: Vec<E>, initial: S, apply: F)
     -> (out: Option<S>)
     requires forall |s:S, e:E| #[trigger] apply.requires((s,e)),
-    ensures exists |states: Seq<S>| completed(items@, initial, apply, states, out),
+    ensures exists |states: Seq<S>| completed(items@.reverse(), initial, apply, states, out),
 {
+    let ghost ordered = items@.reverse();
+    let mut remaining = items;
     let mut state = initial;
     let ghost mut states = seq![initial];
-    for item in iter: items
+    while !remaining.is_empty()
         invariant
             forall |s:S, e:E| #[trigger] apply.requires((s,e)),
-            states.len() == iter.index + 1, states.last() == state,
-            prefix(items@, initial, apply, states),
+            ordered == items@.reverse(),
+            remaining.len() + states.len() == ordered.len() + 1, states.last() == state,
+            remaining@ == items@.take(remaining.len() as int),
+            prefix(ordered, initial, apply, states),
+        decreases remaining.len(),
     {
-        let ghost index = iter.index as int;
+        let ghost index = states.len() - 1;
+        let item = remaining.pop().expect("nonempty snapshot has a final entry");
+        assert(item == ordered[index]);
         let step = apply(state, item);
-        assert(apply.ensures((states[index],items@[index]), step));
+        assert(apply.ensures((states[index],ordered[index]), step));
         match step {
             Step::Next(next) => {
                 proof {
                     let before = states;
                     states = states.push(next);
                     assert forall |i:int| 0 <= i < states.len() - 1 implies
-                        apply.ensures((states[i],items@[i]), Step::Next(#[trigger] states[i+1])) by {
+                        apply.ensures((states[i],ordered[i]), Step::Next(#[trigger] states[i+1])) by {
                         if i < index { assert(before[i+1] == states[i+1]); }
                     }
                 }
                 state = next;
             },
             Step::Stop(end) => {
-                assert(completed(items@, initial, apply, states, Some(end)));
+                assert(completed(ordered, initial, apply, states, Some(end)));
                 return Some(end);
             },
             Step::Refused => {
-                assert(completed(items@, initial, apply, states, None));
+                assert(completed(ordered, initial, apply, states, None));
                 return None;
             },
         }
     }
-    assert(completed(items@, initial, apply, states, Some(state)));
+    assert(completed(ordered, initial, apply, states, Some(state)));
     Some(state)
 }
 }

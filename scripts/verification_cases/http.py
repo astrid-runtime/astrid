@@ -56,6 +56,13 @@ def defects():
             lambda s, a=old, b=new: replace_once(s, a, b), scan,
         )
 
+    yield (
+        "historical audit traversal may select a different storage order", visit,
+        lambda s: replace_once(s, "completed(items@.reverse(), initial, apply, states, out)",
+                               "completed(items@.reverse(), initial, apply, states, out) || completed(items@, initial, apply, states, out)"),
+        scan,
+    )
+
     position = Path("crates/astrid-gateway/src/routes/audit/position.rs")
     cursor = Path("verification/hosted_audit_cursor.rs")
     for name, old, new in [
