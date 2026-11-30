@@ -13,6 +13,7 @@ struct LiveSocket {
     // Close the OS handle before releasing this operation's retirement receiver.
     stream: Mutex<LocalStream>,
     lifecycle: std::sync::OnceLock<SignedLifecycle>,
+    identity: Arc<ConnectionIdentity>,
     session: Arc<DeviceSession>,
 }
 
@@ -49,9 +50,11 @@ impl SignedSocket {
         runtime: &tokio::runtime::Handle,
     ) -> Self {
         let session = Arc::new(session);
+        let identity = Arc::new(identity);
         let live = Arc::new(LiveSocket {
             stream: Mutex::new(stream),
             lifecycle: std::sync::OnceLock::new(),
+            identity: Arc::clone(&identity),
             session: Arc::clone(&session),
         });
         let (socket_owner, socket_released) = oneshot::channel();
@@ -61,7 +64,7 @@ impl SignedSocket {
             authority: SocketAuthority {
                 session: Arc::downgrade(&session),
                 registration: session.registration().map(Into::into),
-                identity: Arc::new(identity),
+                identity,
                 _owner: Arc::new(frame_owner),
             },
             _owner: Arc::new(socket_owner),
@@ -94,8 +97,11 @@ impl SignedSocket {
     }
 
     pub(crate) fn live_identity(&self) -> Option<ConnectionIdentity> {
-        let live = self.socket.upgrade()?;
-        (!live.session.is_retired()).then(|| self.authority.identity.as_ref().clone())
+        super::super::request_identity::observe(
+            self.socket.upgrade(),
+            |socket| socket.session.is_retired(),
+            |socket| socket.identity.as_ref().clone(),
+        )
     }
 
     pub(crate) fn authority(&self) -> &SocketAuthority {

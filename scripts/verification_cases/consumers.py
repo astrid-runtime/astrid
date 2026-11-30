@@ -13,6 +13,17 @@ from .common import (
 
 def consumer_defects():
     """Weaken a production guarantee and require its trace consumer to fail."""
+    for label, clause in [
+        ("signed session liveness", "retired.ensures((&s,),false) && identity.ensures((&s,),i)"),
+        ("registered identity", "registered.ensures((rep,),identity)"),
+        ("typed lookup error", "lookup.ensures((rep,),Err(e))"),
+    ]:
+        yield (
+            f"request context loses {label}",
+            Path("crates/astrid-capsule/src/engine/wasm/request_identity.rs"),
+            lambda source, clause=clause: replace_once(source, clause, "true"),
+            Path("verification/hosted_request_identity.rs"),
+        )
     yield from authority.live_token_consumers()
     for label, clause in [
         ("writer identity", "ensures spells(id@, text@),"),

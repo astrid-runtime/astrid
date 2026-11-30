@@ -71,3 +71,44 @@ async fn retirement_drains_pending_io_without_closing_a_sibling() {
         Some(42)
     );
 }
+
+#[tokio::test]
+async fn request_context_keeps_retired_socket_distinct_from_new_grant_and_slot_binding() {
+    use crate::engine::wasm::bindings::astrid::request_context::host::Host;
+    use crate::engine::wasm::host_state::NetStream;
+    use crate::engine::wasm::test_fixtures::minimal_host_state;
+    use wasmtime::component::Resource;
+
+    let registry = DeviceSessions::default();
+    let principal = PrincipalId::new("alice").unwrap();
+    let key = DeviceKeyId::new("1".repeat(16)).unwrap();
+    let (socket, _peer) = connection(&registry, &principal, &key);
+    let owner = socket.authority().identity.request_owner.to_string();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let rep = state
+        .resource_table
+        .push(NetStream::Signed(socket))
+        .unwrap()
+        .rep();
+    state.bind_connection_principal(rep, PrincipalId::new("bob").unwrap(), None);
+    assert_eq!(
+        Host::connection_owner(&mut state, Resource::new_borrow(rep)).unwrap(),
+        Some(owner)
+    );
+    assert_eq!(
+        Host::connection_principal(&mut state, Resource::new_borrow(rep)).unwrap(),
+        Some(principal.to_string())
+    );
+
+    registry.retire(&principal, &key).await.unwrap();
+    let (_replacement, _replacement_peer) = connection(&registry, &principal, &key);
+    assert!(state.connection_principals.contains_key(&rep));
+    assert_eq!(
+        Host::connection_owner(&mut state, Resource::new_borrow(rep)).unwrap(),
+        None
+    );
+    assert_eq!(
+        Host::connection_principal(&mut state, Resource::new_borrow(rep)).unwrap(),
+        None
+    );
+}

@@ -210,6 +210,8 @@ INPUTS = [
     NATIVE_QUEUE,
     NATIVE_TOPIC,
     NATIVE_RECIPIENT,
+    Path("crates/astrid-capsule/src/engine/wasm/request_identity.rs"),
+    Path("verification/hosted_request_identity.rs"),
     CONSENT_IDENTITY,
     Path("crates/astrid-capsule/src/engine/wasm/host/consent_reply.rs"),
     Path("verification/hosted_consent_reply.rs"),

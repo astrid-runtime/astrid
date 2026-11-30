@@ -4,23 +4,30 @@ use wasmtime::component::Resource;
 
 use crate::engine::wasm::bindings::astrid::net::host::{ErrorCode, TcpStream};
 use crate::engine::wasm::bindings::astrid::request_context::host as request_context;
-use crate::engine::wasm::host_state::{HostState, NetStream};
+use crate::engine::wasm::host_state::{ConnectionIdentity, HostState, NetStream};
 
-fn resource_identity(
-    state: &HostState,
-    rep: u32,
-) -> Result<Option<crate::engine::wasm::host_state::ConnectionIdentity>, ErrorCode> {
-    let stream = state
-        .resource_table
-        .get::<NetStream>(&Resource::new_borrow(rep))
-        .map_err(|_| ErrorCode::InvalidHandle)?;
-    Ok(match stream {
-        NetStream::Signed(socket) => socket.live_identity(),
-        _ => state
-            .connection_principals
-            .get(&rep)
-            .map(|entry| entry.clone()),
-    })
+use super::super::request_identity::{Source, resolve};
+
+fn resource_identity(state: &HostState, rep: u32) -> Result<Option<ConnectionIdentity>, ErrorCode> {
+    resolve(
+        rep,
+        |slot| {
+            let stream = state
+                .resource_table
+                .get::<NetStream>(&Resource::new_borrow(slot))
+                .map_err(|_| ErrorCode::InvalidHandle)?;
+            Ok(match stream {
+                NetStream::Signed(socket) => Source::Signed(socket.live_identity()),
+                NetStream::Unix(_) | NetStream::Tcp(_) => Source::Registered,
+            })
+        },
+        |slot| {
+            state
+                .connection_principals
+                .get(&slot)
+                .map(|entry| entry.clone())
+        },
+    )
 }
 
 impl request_context::Host for HostState {

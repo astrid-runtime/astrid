@@ -87,6 +87,7 @@ mod invocation_owner;
 mod mount_selection;
 mod native_logs;
 mod principal_tracker;
+mod request_identity;
 pub use native_logs::NativeLogRoot;
 #[cfg(test)]
 use native_logs::eager::open_capsule_log_at;

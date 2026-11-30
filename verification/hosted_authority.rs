@@ -557,6 +557,9 @@ mod device_challenge;
 #[path = "../crates/astrid-core/src/profile/device_admission.rs"]
 mod device_admission;
 
+#[path = "../crates/astrid-capsule/src/engine/wasm/request_identity.rs"]
+mod request_identity;
+mod hosted_request_identity;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/consent_identity.rs"]
 mod consent_identity;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/consent_reply.rs"]
