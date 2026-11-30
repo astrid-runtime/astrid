@@ -24,6 +24,18 @@ def consumer_defects():
             lambda s, a=old, b=new: replace_once(s, a, b), consumer,
         )
 
+    member = Path("verification/hosted_committed_wal_root.rs")
+    for label, old, new in [
+        ("start", "offset as u64,decoded,encoded", "r.next as u64,decoded,encoded"),
+        ("bytes", "history,r.body,scheme", "history,&[],scheme"),
+        ("application", "Some(resolve_and_fold(history,r.body,scheme,name,prior,next,offset as u64,decoded,encoded))",
+         "Some(Replay::UnknownPrincipal)"),
+    ]:
+        yield (
+            f"committed WAL member loses {label}", member,
+            lambda s, a=old, b=new: replace_once(s, a, b), member,
+        )
+
     frontier = Path("crates/astrid-storage/src/engine/durable/frontier.rs")
     for label, clause, weaker in [
         ("container pending bytes", "Ok(JournalFlush::AwaitingContainer(c))=>c.journal_image()==old(sink).pending()+bytes@", "Ok(JournalFlush::AwaitingContainer(c))=>true"),

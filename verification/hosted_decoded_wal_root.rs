@@ -5,13 +5,13 @@ use crate::{RootState, decoded_root::{InvalidRoot, WalRootTransition}, journal_t
 
 verus! {
 
-enum Replay {
+pub(super) enum Replay {
     Invalid(InvalidRoot),
     UnknownPrincipal,
     Decided(Decision<RootState,Vec<u8>>),
 }
 
-fn resolve_and_fold(history:&mut BTreeMap<u64,(RootState,u64)>,body:&[u8],scheme:Scheme,
+pub(super) fn resolve_and_fold(history:&mut BTreeMap<u64,(RootState,u64)>,body:&[u8],scheme:Scheme,
     name:&[u8],expected:Option<RootState>,replacement:RootState,offset:u64,
     decoded:Option<u64>,encoded:Vec<u8>) -> (out:Replay)
     requires btree_map_inv(old(history)),

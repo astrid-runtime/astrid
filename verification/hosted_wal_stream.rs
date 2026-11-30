@@ -8,6 +8,9 @@ use vstd::prelude::*;
 #[path = "hosted_wal_writer_trace.rs"]
 mod writer_trace;
 
+#[path = "hosted_committed_wal_root.rs"]
+mod committed_root;
+
 verus! {
 
 #[derive(Clone, Copy)]
