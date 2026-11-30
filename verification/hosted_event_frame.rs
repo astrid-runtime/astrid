@@ -175,4 +175,17 @@ fn publish_and_check<K: Eq + std::hash::Hash>(
         ensures at == if live@.contains_key(*principal) { Some(live@[*principal]) } else { None },
     { lookup(live,principal) }, |_: &K, _: &str, _: u64| false)
 }
+
+/// The request identifies which gateway is hydrated. An observed failure
+/// cannot yield a serving handle, and success returns that same gateway.
+fn listener_handoff<'a, S, E>(gateway: &'a S, observed: Result<(), E>)
+    -> (out: Result<&'a S,E>)
+    ensures out == match observed { Ok(()) => Ok(gateway), Err(e) => Err(e) },
+{
+    let (pending, requested) = crate::gateway_startup::begin(gateway,
+        |state: &'a S| -> (at: &'a S) ensures at == state, { state });
+    assert(requested == gateway);
+    let ready = pending.finish(observed)?;
+    Ok(ready.state())
+}
 }

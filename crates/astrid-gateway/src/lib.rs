@@ -50,6 +50,7 @@ pub mod metrics;
 pub mod openapi;
 pub mod revocations;
 pub mod routes;
+mod startup;
 pub mod state;
 pub mod tls;
 
@@ -252,6 +253,13 @@ where
     .await
 }
 
+async fn hydrate_for_listener(
+    state: &Arc<GatewayState>,
+) -> Result<startup::Ready<'_, Arc<GatewayState>>> {
+    let (pending, hydration) = startup::begin(state, |gateway| gateway.hydrate_revocations());
+    pending.finish(hydration.await)
+}
+
 async fn run_with_audit_probe_on_listener(
     state: Arc<GatewayState>,
     listener: TcpListener,
@@ -265,10 +273,10 @@ async fn run_with_audit_probe_on_listener(
         .local_addr()
         .context("failed to read pre-bound gateway listener address")?;
     warn_if_plaintext_non_loopback(addr);
-    state.hydrate_revocations().await?;
+    let ready = hydrate_for_listener(&state).await?;
     let workspace_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     serve_http_listener(
-        state,
+        ready,
         listener,
         shutdown,
         workspace_root,
@@ -293,14 +301,14 @@ async fn run_inner(
     })?;
 
     if let Some(tls_cfg) = state.config.tls.as_ref() {
-        state.hydrate_revocations().await?;
+        let ready = hydrate_for_listener(&state).await?;
         // TLS path: bind via axum-server, layer rustls in front of
         // the same router. The plain-HTTP TcpListener::bind dance
         // doesn't apply here — axum-server opens its own listener.
         info!(addr = %addr, scheme = "https", "astrid-gateway listening (TLS)");
         let rustls = tls::load_rustls_config(tls_cfg).await?;
         let router = tls::apply_hsts(routes::build_with_workspace_and_probe(
-            state,
+            Arc::clone(ready.state()),
             workspace_root,
             workspace_layout,
             capability_probe,
@@ -310,13 +318,13 @@ async fn run_inner(
 
     warn_if_plaintext_non_loopback(addr);
 
-    state.hydrate_revocations().await?;
+    let ready = hydrate_for_listener(&state).await?;
 
     let listener = TcpListener::bind(addr)
         .await
         .with_context(|| format!("failed to bind gateway listener on {addr}"))?;
     serve_http_listener(
-        state,
+        ready,
         listener,
         shutdown,
         workspace_root,
@@ -336,13 +344,14 @@ fn warn_if_plaintext_non_loopback(addr: SocketAddr) {
 }
 
 async fn serve_http_listener(
-    state: Arc<GatewayState>,
+    ready: startup::Ready<'_, Arc<GatewayState>>,
     listener: TcpListener,
     shutdown: impl Future<Output = ()> + Send + 'static,
     workspace_root: std::path::PathBuf,
     workspace_layout: astrid_core::dirs::WorkspaceLayout,
     capability_probe: routes::events::CapabilityProbe,
 ) -> Result<()> {
+    let state = Arc::clone(ready.state());
     let bound = listener
         .local_addr()
         .context("failed to read bound gateway listener address")?;

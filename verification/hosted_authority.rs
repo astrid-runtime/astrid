@@ -20,6 +20,8 @@ mod gateway_record;
 mod gateway_principal_key;
 #[path = "../crates/astrid-gateway/src/revocations/fences.rs"]
 mod gateway_fences;
+#[path = "../crates/astrid-gateway/src/startup.rs"]
+mod gateway_startup;
 mod hosted_event_frame;
 #[path = "../crates/astrid-gateway/src/routes/events/disclosure.rs"]
 mod audit_disclosure;

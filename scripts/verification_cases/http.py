@@ -12,6 +12,7 @@ def defects():
     yield from principal_fence_reply()
     yield from principal_fence_identity()
     yield from principal_fence_table()
+    yield from gateway_startup()
     page = Path("crates/astrid-gateway/src/routes/audit/page.rs")
     history = Path("verification/hosted_audit_page.rs")
     for name, old, new in [
@@ -316,4 +317,20 @@ def principal_fence_table():
         yield (
             f"recovered fence table may {label}", table,
             lambda text, a=old, b=new: replace_once(text, a, b), consumer,
+        )
+
+
+def gateway_startup():
+    gate = Path("crates/astrid-gateway/src/startup.rs")
+    consumer = Path("verification/hosted_event_frame.rs")
+    for label, clause, weakened in [
+        ("hydrate another state", "hydrate.ensures((state,),out.1)", "true"),
+        ("lose its pending state", "out.0.subject() == state", "true"),
+        ("substitute the ready state", "ready.subject() == self.subject()", "true"),
+        ("admit a failed hydration", "Err(error) => out == Err(error)", "Err(_) => true"),
+        ("release a different gateway", "state == self.subject()", "true"),
+    ]:
+        yield (
+            f"gateway startup may {label}", gate,
+            lambda text, a=clause, b=weakened: replace_once(text, a, b), consumer,
         )

@@ -639,3 +639,49 @@ async fn device_delete_cas_failure_does_not_resurrect_scoped_bearer_after_restar
     );
     assert_refresh_is_unauthorized(restarted, &bearer).await;
 }
+
+#[tokio::test]
+async fn invalid_recovered_fence_refuses_all_gateway_startup_paths() {
+    let store = Arc::new(FailingCasStore::default());
+    store
+        .inner
+        .set(
+            astrid_gateway::revocations::REVOCATION_NAMESPACE,
+            "principal/alice",
+            vec![1],
+        )
+        .await
+        .unwrap();
+    let mut state = state_with(
+        SigningMaterial::fresh(),
+        store,
+        Arc::new(RwLock::new(HashMap::new())),
+        Arc::new(RwLock::new(HashMap::new())),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    // An early HTTP bind would yield an address-in-use error instead.
+    Arc::get_mut(&mut state).unwrap().config.listen = listener.local_addr().unwrap().to_string();
+    let error = astrid_gateway::run(Arc::clone(&state), async {})
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("expected 8"));
+
+    let error = astrid_gateway::run_with_registration_probe_on_listener(
+        Arc::clone(&state),
+        listener,
+        async {},
+        |_, _, _| false,
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("expected 8"));
+
+    // TLS configuration would fail if startup reached certificate loading.
+    let dir = tempfile::tempdir().unwrap();
+    Arc::get_mut(&mut state).unwrap().config.tls = Some(astrid_gateway::config::TlsConfig {
+        cert_path: dir.path().join("absent-cert.pem"),
+        key_path: dir.path().join("absent-key.pem"),
+    });
+    let error = astrid_gateway::run(state, async {}).await.unwrap_err();
+    assert!(format!("{error:#}").contains("expected 8"));
+}
