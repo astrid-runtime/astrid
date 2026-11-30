@@ -1,50 +1,23 @@
 //! Recovery contracts for complete and incomplete scanner event prefixes.
 use crate::commit_wire::{CheckedMarker,Counts,Marker};
+#[cfg(verus_keep_ghost)]
+use crate::commit_wire::unique_marker;
 use crate::wal_transaction::{self as tx, Batch,Event,Origin,Step};
 use vstd::prelude::*;
 
 verus! {
 
-pub(super) proof fn unique_marker(decoded: Marker, marker: Marker)
-    requires decoded.wire() == marker.wire(),
-    ensures decoded == marker,
+/// Specialize native admission to a digest supplied by the scanner model.
+fn admit_marker(begin:u64,body:&[u8],observed:Counts,digest:[u8;32])
+    -> (out:Option<crate::commit_wire::AdmittedCommit>)
+    ensures out.is_some()==(observed.sequence!=0 && observed.roots!=0 &&
+            body@==(Marker {counts:observed,digest}).wire()),
+        out matches Some(c) ==> c.begin()==begin && c.marker()==(Marker {counts:observed,digest}),
 {
-    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
-    assert(decoded.counts == marker.counts) by {
-        assert(decoded.wire().subrange(0,8) =~= vstd::bytes::spec_u64_to_le_bytes(decoded.counts.sequence));
-        assert(decoded.wire().subrange(8,16) =~= vstd::bytes::spec_u64_to_le_bytes(decoded.counts.logical));
-        assert(decoded.wire().subrange(16,24) =~= vstd::bytes::spec_u64_to_le_bytes(decoded.counts.objects));
-        assert(decoded.wire().subrange(24,32) =~= vstd::bytes::spec_u64_to_le_bytes(decoded.counts.roots));
-        assert(decoded.wire().subrange(32,40) =~= vstd::bytes::spec_u64_to_le_bytes(decoded.counts.bytes));
-        assert(marker.wire().subrange(0,8) =~= vstd::bytes::spec_u64_to_le_bytes(marker.counts.sequence));
-        assert(marker.wire().subrange(8,16) =~= vstd::bytes::spec_u64_to_le_bytes(marker.counts.logical));
-        assert(marker.wire().subrange(16,24) =~= vstd::bytes::spec_u64_to_le_bytes(marker.counts.objects));
-        assert(marker.wire().subrange(24,32) =~= vstd::bytes::spec_u64_to_le_bytes(marker.counts.roots));
-        assert(marker.wire().subrange(32,40) =~= vstd::bytes::spec_u64_to_le_bytes(marker.counts.bytes));
-    }
-    assert(decoded.wire().skip(40) =~= decoded.digest@);
-    assert(marker.wire().skip(40) =~= marker.digest@);
-    assert(decoded.digest@ =~= marker.digest@);
-    assert(decoded.digest == marker.digest);
-    assert(decoded == marker);
-}
-
-/// An arbitrary scanner input matches the observed transaction iff the fixed
-/// body is its canonical encoding and the observed sequence is nonzero.
-fn check_body(body: &[u8], observed: Counts, digest: [u8;32]) -> (accepted: Option<CheckedMarker>)
-    ensures accepted.is_some() == (observed.sequence != 0 && body@ == (Marker {counts: observed, digest}).wire()),
-        accepted matches Some(m) ==> m.marker() == (Marker {counts: observed, digest}),
-{
-    let ghost expected = Marker {counts: observed, digest};
-    proof { vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes(); }
-    assert(expected.wire().len() == 72);
-    let decoded = crate::commit_wire::decode(body)?;
-    proof { if body@ == expected.wire() { unique_marker(decoded,expected); } }
-    if decoded.counts.sequence == 0 { return None; }
-    let finish = || -> (d:[u8;32]) ensures d == digest {digest};
-    match decoded.confirm(&observed,finish) {
-        Ok(checked) => Some(checked), Err(_) => None,
-    }
+    let finish=|| -> (d:[u8;32]) ensures d==digest {digest};
+    let ghost expected=Marker {counts:observed,digest};
+    assert forall|d:[u8;32]| #[trigger] finish.ensures((),d) implies d==expected.digest by {};
+    crate::commit_wire::admit(begin,body,&observed,finish).ok()
 }
 
 /// Check the bytes emitted by the production Commit writer against the
@@ -92,18 +65,21 @@ fn writer_marker_is_readable<H>(marker:Marker, observed:Counts, digest:[u8;32],
     let (header,body) = logical::split(bytes)?;
     assert(header.sequence@ =~= vstd::bytes::spec_u64_to_le_bytes(marker.counts.sequence));
     assert(header.ordinal@ =~= vstd::bytes::spec_u64_to_le_bytes(marker.counts.logical));
-    let kind = logical::WalRecordKind::from_tag(header.kind)?;
-    if !matches!(kind,logical::WalRecordKind::Commit) || !physical.accepts(kind,header.flags)
-        || header.reserved != [0;2] || observed.roots == 0 { return None; }
-    let body = logical::body_at_position(body,u64::from_le_bytes(header.sequence),u64::from_le_bytes(header.ordinal),
-        observed.sequence,observed.logical).ok()?;
+    assert(header.kind==4 && header.flags==0 && header.reserved@ =~= seq![0u8,0u8]);
+    assert(physical.wire()==h);
+    assert(physical.version==1);
+    proof { vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes(); }
+    assert(vstd::bytes::spec_u64_from_le_bytes(header.sequence@)==marker.counts.sequence);
+    let dispatch=header.dispatch(physical).ok()?;
+    if !matches!(dispatch.kind,logical::WalRecordKind::Commit) {return None;}
+    let body=logical::body_at_position(body,dispatch.sequence,dispatch.ordinal,observed.sequence,observed.logical).ok()?;
     assert(body@ =~= marker.wire());
-    let checked = check_body(body,observed,digest);
+    let admitted = admit_marker(0,body,observed,digest)?;
     proof {
         let expected = Marker {counts:observed,digest};
         if expected.wire() == marker.wire() { unique_marker(expected,marker); }
     }
-    checked
+    Some(admitted.parts().1)
 }
 
 /// The concrete accumulator retains the order and identity of arbitrary
@@ -168,8 +144,9 @@ fn finish_prefix<'a,O,R>(origin: Origin, objects: &'a [O], roots: &'a [R],
 {
     let pending = pending_descriptors(origin,objects,roots);
     let end = match marker {
-        Some((offset,m)) => match check_body(m,observed,digest) {
-            Some(marker) => Event::Commit {offset,marker}, None => return None,
+        Some((offset,m)) => {
+            let commit=admit_marker(offset,m,observed,digest)?;
+            Event::Commit(commit)
         },
         None => Event::Tail,
     };

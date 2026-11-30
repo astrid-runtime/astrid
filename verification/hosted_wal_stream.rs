@@ -325,31 +325,27 @@ fn scan_transaction<'a,H,F>(stream:&'a [u8],start:usize,limit:u64,chunk_size:usi
         let kind = match r.kind {
             WalRecordKind::Begin => return None,
             WalRecordKind::Commit => {
-                if counts.roots == 0 {return None;}
-                proof {
-                    if let Some(w) = witness@ {
-                        assert(rs =~= w.rows);
-                        vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
-                        assert(body.len() == 72);
-                    }
-                }
-                let marker = commit_wire::decode(body)?;
                 let p = data.as_slice();
-                let sum = finish(p);
+                let ghost sum=(digest@)(p@);
+                let compare = || -> (d:[u8;32])
+                    ensures finish.ensures((p,),d) && d==sum,
+                {finish(p)};
                 proof {
-                    if let Some(w) = witness@ {
-                        let expected = commit_wire::Marker {counts,digest:sum};
-                        assert(finish.ensures((p,),sum));
-                        assert(expected.wire() == marker.wire());
-                        crate::hosted_wal_model::unique_marker(expected,marker);
+                    if let Some(w)=witness@ {
+                        assert(rs =~= w.rows);
+                        begin_facts(w,stream@,start,limit,checksum@,digest@);
+                        assert(w.rows[0].sequence!=0) by {reveal(at_record);}
+                        let expected=commit_wire::Marker {counts,digest:sum};
+                        assert(expected.wire()==body@);
+                        assert forall|d:[u8;32]| #[trigger] compare.ensures((),d) implies d==expected.digest by {};
                     }
                 }
-                let compare = || -> (d:[u8;32]) ensures d == sum {sum};
-                let checked = marker.confirm(&counts,compare).ok()?;
+                let commit=commit_wire::admit(start as u64,body,&counts,compare).ok()?;
+                let (_,checked)=commit.parts();
                 assert(compare.ensures((),checked.marker().digest));
                 assert(finish.ensures((p,),checked.marker().digest));
                 assert(receipt(stream@,start,limit,checksum@,digest@,r.next,checked,rs,r)) by {reveal(receipt);}
-                let batch = match advance(Some(batch),Event::Commit {offset:start as u64,marker:checked}) {
+                let batch = match advance(Some(batch),Event::Commit(commit)) {
                     Ok(Step::Committed(batch)) => batch, _ => return None,
                 };
                 return Some(Scan {end:r.next,marker:checked,batch,trace:Ghost((rs,r))});

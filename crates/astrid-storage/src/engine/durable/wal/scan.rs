@@ -8,6 +8,7 @@ use super::codec::{
     decode_object_body, decode_object_storage_body, decode_physical_header, decode_record,
     decode_root_body, new_digest, update_digest, validate_logical_body, wal_physical_limit,
 };
+use super::commit_wire::{AdmissionError, Mismatch};
 use super::measured_record::{DataKind, Measured};
 use super::physical_wire::{Extent, extent};
 use super::types::{
@@ -414,47 +415,48 @@ where
         let active = self.active.as_ref().ok_or(WalError::InvalidTransaction(
             "WAL Commit has no active transaction",
         ))?;
-        if active.counts.roots == 0 {
-            return Err(WalError::ZeroRoots);
-        }
-        let marker = super::commit_wire::decode(body).ok_or(WalError::Corrupt {
-            offset,
-            detail: "WAL Commit body length is invalid",
-        })?;
-        let sequence = WalSequence::new(marker.counts.sequence).ok_or(WalError::Corrupt {
-            offset,
-            detail: "WAL Commit sequence is zero",
-        })?;
-        let checked = marker
-            .confirm(&active.counts, || {
+        let commit =
+            super::commit_wire::admit(active.begin_offset.get(), body, &active.counts, || {
                 *super::codec::finish_digest(&active.digest).as_bytes()
             })
-            .map_err(|mismatch| match mismatch {
-                super::commit_wire::Mismatch::Digest => WalError::DigestMismatch,
-                super::commit_wire::Mismatch::Sequence => WalError::CommitSequenceMismatch {
-                    expected: active.sequence,
-                    found: sequence,
+            .map_err(|error| match error {
+                AdmissionError::ZeroRoots => WalError::ZeroRoots,
+                AdmissionError::Length => WalError::Corrupt {
+                    offset,
+                    detail: "WAL Commit body length is invalid",
                 },
-                super::commit_wire::Mismatch::Logical => WalError::CommitCountMismatch {
-                    field: "logical records",
+                AdmissionError::ZeroSequence => WalError::Corrupt {
+                    offset,
+                    detail: "WAL Commit sequence is zero",
                 },
-                super::commit_wire::Mismatch::Objects => {
-                    WalError::CommitCountMismatch { field: "objects" }
-                },
-                super::commit_wire::Mismatch::Roots => {
-                    WalError::CommitCountMismatch { field: "roots" }
-                },
-                super::commit_wire::Mismatch::Bytes => WalError::CommitCountMismatch {
-                    field: "logical bytes",
+                AdmissionError::Mismatch(reason, sequence) => match reason {
+                    Mismatch::Digest => WalError::DigestMismatch,
+                    Mismatch::Sequence => match WalSequence::new(sequence) {
+                        Some(found) => WalError::CommitSequenceMismatch {
+                            expected: active.sequence,
+                            found,
+                        },
+                        None => WalError::Corrupt {
+                            offset,
+                            detail: "WAL Commit sequence is zero",
+                        },
+                    },
+                    Mismatch::Logical => WalError::CommitCountMismatch {
+                        field: "logical records",
+                    },
+                    Mismatch::Objects => WalError::CommitCountMismatch { field: "objects" },
+                    Mismatch::Roots => WalError::CommitCountMismatch { field: "roots" },
+                    Mismatch::Bytes => WalError::CommitCountMismatch {
+                        field: "logical bytes",
+                    },
                 },
             })?;
         let transaction = WalTransactionDescriptor {
-            begin_offset: active.begin_offset,
             offset,
             length: physical_length,
-            marker: checked,
+            commit,
         };
-        self.last_sequence = Some(sequence);
+        self.last_sequence = Some(active.sequence);
         self.active = None;
         Ok(Some(WalEvent::Commit(transaction)))
     }

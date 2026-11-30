@@ -25,8 +25,18 @@ pub(super) struct Marker {
 pub(super) enum Mismatch { Sequence, Logical, Objects, Roots, Bytes, Digest }
 
 impl Counts {
+    pub(super) open spec fn first_mismatch(&self, observed:&Self) -> Option<Mismatch> {
+        if self.sequence!=observed.sequence {Some(Mismatch::Sequence)}
+        else if self.logical!=observed.logical {Some(Mismatch::Logical)}
+        else if self.objects!=observed.objects {Some(Mismatch::Objects)}
+        else if self.roots!=observed.roots {Some(Mismatch::Roots)}
+        else if self.bytes!=observed.bytes {Some(Mismatch::Bytes)}
+        else {None}
+    }
+
     pub(super) fn validate(&self, observed: &Self) -> (result: Result<(),Mismatch>)
         ensures result.is_ok() == (*self == *observed), !(result matches Err(Mismatch::Digest)),
+            result matches Err(e) ==> self.first_mismatch(observed)==Some(e),
     {
         if self.sequence != observed.sequence { return Err(Mismatch::Sequence); }
         if self.logical != observed.logical { return Err(Mismatch::Logical); }
@@ -113,12 +123,89 @@ impl Marker {
             out matches Err(Mismatch::Digest) ==> self.counts == *observed && exists|d:[u8;32]|
                 #[trigger] finish_digest.ensures((),d) && d@ != self.digest@,
             out.is_err() && !(out matches Err(Mismatch::Digest)) ==> self.counts != *observed,
+            out matches Err(e) ==> (e is Digest || self.counts.first_mismatch(observed)==Some(e)),
     {
         self.counts.validate(observed)?;
         let digest = finish_digest();
         if !self.digest_matches(&digest) { return Err(Mismatch::Digest); }
         assert(digest == self.digest);
         Ok(CheckedMarker(self))
+    }
+}
+
+pub(super) proof fn unique_marker(decoded: Marker, marker: Marker)
+    requires decoded.wire() == marker.wire(),
+    ensures decoded == marker,
+{
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    assert(decoded.counts == marker.counts) by {
+        assert(decoded.wire().subrange(0,8) =~= vstd::bytes::spec_u64_to_le_bytes(decoded.counts.sequence));
+        assert(decoded.wire().subrange(8,16) =~= vstd::bytes::spec_u64_to_le_bytes(decoded.counts.logical));
+        assert(decoded.wire().subrange(16,24) =~= vstd::bytes::spec_u64_to_le_bytes(decoded.counts.objects));
+        assert(decoded.wire().subrange(24,32) =~= vstd::bytes::spec_u64_to_le_bytes(decoded.counts.roots));
+        assert(decoded.wire().subrange(32,40) =~= vstd::bytes::spec_u64_to_le_bytes(decoded.counts.bytes));
+        assert(marker.wire().subrange(0,8) =~= vstd::bytes::spec_u64_to_le_bytes(marker.counts.sequence));
+        assert(marker.wire().subrange(8,16) =~= vstd::bytes::spec_u64_to_le_bytes(marker.counts.logical));
+        assert(marker.wire().subrange(16,24) =~= vstd::bytes::spec_u64_to_le_bytes(marker.counts.objects));
+        assert(marker.wire().subrange(24,32) =~= vstd::bytes::spec_u64_to_le_bytes(marker.counts.roots));
+        assert(marker.wire().subrange(32,40) =~= vstd::bytes::spec_u64_to_le_bytes(marker.counts.bytes));
+    }
+    assert(decoded.wire().skip(40) =~= decoded.digest@);
+    assert(marker.wire().skip(40) =~= marker.digest@);
+    assert(decoded.digest@ =~= marker.digest@);
+    assert(decoded.digest == marker.digest);
+    assert(decoded == marker);
+}
+
+/// The begin position and marker travel together from admission to batch release.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct AdmittedCommit {
+    begin: u64,
+    checked: CheckedMarker,
+}
+
+impl AdmittedCommit {
+    pub(super) closed spec fn begin(self) -> u64 {self.begin}
+    pub(super) closed spec fn marker(self) -> Marker {self.checked.marker()}
+    pub(super) fn parts(self) -> (out:(u64,CheckedMarker))
+        ensures out.0==self.begin() && out.1.marker()==self.marker(),
+    {(self.begin,self.checked)}
+}
+
+pub(super) enum AdmissionError {
+    ZeroRoots,
+    Length,
+    ZeroSequence,
+    Mismatch(Mismatch, u64),
+}
+
+/// Issue the scanner's Commit evidence only for the exact observed transaction.
+pub(super) fn admit<F:FnOnce()->[u8;32]>(begin:u64, body:&[u8], observed:&Counts, finish:F)
+    -> (out:Result<AdmittedCommit, AdmissionError>)
+    requires finish.requires(()),
+    ensures
+        forall|m:Marker| #[trigger] m.wire()==body@ && m.counts==*observed && observed.sequence!=0 &&
+            observed.roots!=0 && (forall|d:[u8;32]| #[trigger] finish.ensures((),d) ==> d==m.digest)
+            ==> (out matches Ok(checked) && checked.marker()==m),
+        (out matches Err(AdmissionError::ZeroRoots)) == (observed.roots == 0),
+        (out matches Err(AdmissionError::Length)) == (observed.roots != 0 && body.len() != LENGTH),
+        out matches Ok(checked) ==> checked.begin()==begin && checked.marker().wire() == body@ && checked.marker().counts == *observed
+            && observed.sequence != 0 && observed.roots != 0 && finish.ensures((),checked.marker().digest),
+        out matches Err(AdmissionError::ZeroSequence) ==> forall|m:Marker| #[trigger] m.wire()==body@ ==> m.counts.sequence==0,
+        out matches Err(AdmissionError::Mismatch(reason,seq)) ==> forall|m:Marker| #[trigger] m.wire()==body@
+            ==> m.counts.sequence==seq && seq!=0 && match reason {
+                Mismatch::Digest => m.counts==*observed && exists|d:[u8;32]| #[trigger] finish.ensures((),d) && d@!=m.digest@,
+                _ => m.counts!=*observed && m.counts.first_mismatch(observed)==Some(reason),
+            },
+{
+    proof { vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes(); }
+    if observed.roots==0 { return Err(AdmissionError::ZeroRoots); }
+    let marker=decode(body).ok_or(AdmissionError::Length)?;
+    assert forall|m:Marker| #[trigger] m.wire()==body@ implies m==marker by { unique_marker(m,marker); }
+    if marker.counts.sequence==0 { return Err(AdmissionError::ZeroSequence); }
+    match marker.confirm(observed,finish) {
+        Ok(checked)=>Ok(AdmittedCommit {begin,checked}),
+        Err(reason)=>Err(AdmissionError::Mismatch(reason,marker.counts.sequence)),
     }
 }
 

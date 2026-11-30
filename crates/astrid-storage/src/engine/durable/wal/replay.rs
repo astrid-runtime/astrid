@@ -56,10 +56,7 @@ where
             }),
             Some(WalEvent::Object(object)) => Event::Object(object),
             Some(WalEvent::Root(root)) => Event::Root(root),
-            Some(WalEvent::Commit(tx)) => Event::Commit {
-                offset: tx.begin_offset.get(),
-                marker: tx.marker,
-            },
+            Some(WalEvent::Commit(tx)) => Event::Commit(tx.commit),
             Some(WalEvent::Tail(_)) => Event::Tail,
             None => Event::Eof,
         };

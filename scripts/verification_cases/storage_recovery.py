@@ -24,6 +24,22 @@ def consumer_defects():
             lambda s, a=old, b=new: replace_once(s, a, b), consumer,
         )
 
+    marker = Path("crates/astrid-storage/src/engine/durable/wal/commit_wire.rs")
+    stream = Path("verification/hosted_wal_stream.rs")
+    for label, old, new, consumer in [
+        ("transaction origin", "checked.begin()==begin &&", "true &&", stream),
+        ("root requirement", "if observed.roots==0", "if false", marker),
+        ("sequence requirement", "if marker.counts.sequence==0", "if false", marker),
+        ("canonical body", "checked.marker().wire() == body@ &&", "true &&", stream),
+        ("observed counters", "checked.marker().counts == *observed", "true", stream),
+        ("observed digest", "finish.ensures((),checked.marker().digest)", "true", stream),
+        ("count diagnostic", "return Err(Mismatch::Objects);", "return Err(Mismatch::Roots);", marker),
+    ]:
+        yield (
+            f"WAL commit admission loses {label}", marker,
+            lambda s, a=old, b=new: replace_once(s, a, b), consumer,
+        )
+
     dispatch = Path("crates/astrid-storage/src/engine/durable/wal/record_wire.rs")
     for label, old, new in [
         ("sequence binding", "d.sequence==sequence &&", "true &&"),

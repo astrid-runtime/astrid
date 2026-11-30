@@ -323,10 +323,9 @@ pub(crate) enum WalTailKind {
 /// Summary of one complete transaction's committed physical span.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct WalTransactionDescriptor {
-    pub(super) begin_offset: WalOffset,
     pub(super) offset: WalOffset,
     pub(super) length: WalLength,
-    pub(super) marker: super::commit_wire::CheckedMarker,
+    pub(super) commit: super::commit_wire::AdmittedCommit,
 }
 
 /// One streaming scanner event. Object payloads are never retained here.

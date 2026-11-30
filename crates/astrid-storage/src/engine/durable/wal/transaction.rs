@@ -1,5 +1,5 @@
 //! Accumulate descriptors until the scanner commits this exact transaction.
-use super::commit_wire::CheckedMarker;
+use super::commit_wire::AdmittedCommit;
 use vstd::prelude::*;
 
 verus! {
@@ -20,7 +20,7 @@ pub(super) enum Event<O,R> {
     Begin(Origin),
     Object(O),
     Root(R),
-    Commit { offset: u64, marker: CheckedMarker },
+    Commit(AdmittedCommit),
     Tail,
     Eof,
 }
@@ -76,9 +76,9 @@ pub(super) fn advance<O,R>(pending: Option<Batch<O,R>>, event: Event<O,R>)
                 Some(p) => result matches Ok(Step::Pending(b)) && b.contents() ==
                     (Contents { roots: p.contents().roots.push(root), ..p.contents() }),
             },
-            Event::Commit { offset, marker } => match pending {
+            Event::Commit(commit) => match pending {
                 None => result matches Err(Error::CommitBeforeBegin),
-                Some(p) => if matches_commit(p.contents(), Origin { offset, sequence: marker.marker().counts.sequence }, marker.marker().counts.objects, marker.marker().counts.roots) {
+                Some(p) => if matches_commit(p.contents(), Origin { offset:commit.begin(), sequence: commit.marker().counts.sequence }, commit.marker().counts.objects, commit.marker().counts.roots) {
                     result matches Ok(Step::Committed(b)) && b == p
                 } else { result matches Err(Error::Mismatch) },
             },
@@ -101,7 +101,8 @@ pub(super) fn advance<O,R>(pending: Option<Batch<O,R>>, event: Event<O,R>)
             batch.roots.push(root);
             Ok(Step::Pending(batch))
         },
-        Event::Commit { offset, marker } => {
+        Event::Commit(commit) => {
+            let (offset,marker)=commit.parts();
             let counts = marker.counts();
             let batch = pending.ok_or(Error::CommitBeforeBegin)?;
             if batch.origin.sequence != counts.sequence || batch.origin.offset != offset ||
