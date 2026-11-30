@@ -238,6 +238,10 @@ mod hosted_arena_scan;
 mod root_transition;
 #[path = "../crates/astrid-storage/src/engine/durable/wal/root_history.rs"]
 mod wal_root_history;
+use wal_root_history as root_history;
+#[path = "../crates/astrid-storage/src/engine/durable/wal/decoded_root.rs"]
+mod decoded_root;
+mod hosted_decoded_wal_root;
 #[path = "../crates/astrid-storage/src/engine/durable/closure_load.rs"]
 mod closure_load;
 #[path = "../crates/astrid-storage/src/engine/durable/wal/group_publication.rs"]

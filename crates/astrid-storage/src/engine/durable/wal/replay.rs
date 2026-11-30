@@ -325,17 +325,15 @@ where
 
     let descriptors = transaction.roots.iter().map(|descriptor| {
         let transition = descriptor.transition();
-        let bound = root_history::BoundJournal::bind(
-            transition.principal(),
-            transition.expected(),
-            transition.replacement(),
-            descriptor.offset().get(),
-            |bytes| codec.decode(bytes),
-            |principal| codec.encode(principal),
-        )
-        .ok_or(DurableError::InvalidPrincipal {
-            offset: descriptor.offset().get(),
-        })?;
+        let bound = transition
+            .bind(
+                descriptor.offset().get(),
+                |bytes| codec.decode(bytes),
+                |principal| codec.encode(principal),
+            )
+            .ok_or(DurableError::InvalidPrincipal {
+                offset: descriptor.offset().get(),
+            })?;
         let superseded =
             folded.is_superseded(roots_file, &bound, root_history, identity.scheme(), limits)?;
 

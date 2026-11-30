@@ -2,7 +2,8 @@ use std::fmt;
 use std::num::NonZeroU64;
 
 use super::super::RecoveryLimits;
-use crate::storage_model::{ObjectId, RootState};
+pub(crate) use super::decoded_root::WalRootTransition;
+use crate::storage_model::ObjectId;
 
 /// The parser bound applied independently to every physical record payload.
 pub(crate) type WalLimits = RecoveryLimits;
@@ -230,44 +231,6 @@ impl WalBeginHints {
 }
 
 pub(crate) use super::record_wire::WalRecordKind;
-
-/// A typed root transition decoded from a canonical root record.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct WalRootTransition {
-    principal: Vec<u8>,
-    expected: Option<RootState>,
-    replacement: RootState,
-}
-
-impl WalRootTransition {
-    /// Construct a transition from canonical principal bytes and roots.
-    pub(super) fn new(
-        principal: Vec<u8>,
-        expected: Option<RootState>,
-        replacement: RootState,
-    ) -> Self {
-        Self {
-            principal,
-            expected,
-            replacement,
-        }
-    }
-
-    /// Borrow canonical principal bytes.
-    pub(super) fn principal(&self) -> &[u8] {
-        &self.principal
-    }
-
-    /// Return the expected prior root.
-    pub(super) const fn expected(&self) -> Option<RootState> {
-        self.expected
-    }
-
-    /// Return the replacement root.
-    pub(super) const fn replacement(&self) -> RootState {
-        self.replacement
-    }
-}
 
 /// Descriptor for one object record; payload bytes are not retained.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

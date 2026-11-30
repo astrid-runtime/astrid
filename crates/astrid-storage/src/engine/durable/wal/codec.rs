@@ -1,7 +1,7 @@
 use super::super::format::{decode_object_frame, encode_object_frame, frame_checksum};
 use super::super::root_wire::{self, BindingError, OwnerError, RootError, TailError};
-use super::super::roots::encode_root_record;
 use super::super::{IdentityScheme, PersistentObjectIdentity, PrincipalCodec};
+use super::decoded_root::InvalidRoot;
 use crate::storage_model::{ObjectId, ObjectRecord, RootState};
 use std::borrow::Cow;
 
@@ -450,28 +450,20 @@ where
     let (principal, expected, replacement) = root_fields(body, scheme, codec, offset)?;
     let expected = expected.map(Into::into);
     let replacement = replacement.into();
-    validate_root_generation(expected, replacement).map_err(|_| WalError::Corrupt {
-        offset,
-        detail: "WAL root generation transition is invalid",
-    })?;
-    let canonical = encode_root_record(scheme, principal, expected, replacement).map_err(|_| {
-        WalError::Corrupt {
-            offset,
-            detail: "WAL root canonical encoding failed",
-        }
-    })?;
-    if canonical.as_slice() != body {
-        return Err(WalError::Corrupt {
-            offset,
-            detail: "WAL root record is not canonical",
-        });
-    }
+    let transition =
+        WalRootTransition::checked(body, scheme.into(), principal, expected, replacement).map_err(
+            |error| WalError::Corrupt {
+                offset,
+                detail: match error {
+                    InvalidRoot::Generation => "WAL root generation transition is invalid",
+                    InvalidRoot::Encoding => "WAL root canonical encoding failed",
+                    InvalidRoot::Noncanonical => "WAL root record is not canonical",
+                },
+            },
+        )?;
     let length =
         u64::try_from(body.len()).map_err(|_| WalError::Encoding("WAL root length overflow"))?;
-    Ok((
-        WalRootTransition::new(principal.to_vec(), expected, replacement),
-        WalLength::new(length),
-    ))
+    Ok((transition, WalLength::new(length)))
 }
 
 /// Validate the prepared bytes at the live writer boundary. Return the owner
@@ -535,10 +527,7 @@ fn validate_root_generation(
     expected: Option<RootState>,
     replacement: RootState,
 ) -> Result<(), WalError> {
-    if super::super::root_transition::valid_generation(
-        expected.map(Into::into),
-        replacement.generation.get(),
-    ) {
+    if super::super::root_transition::valid_successor(expected, replacement) {
         Ok(())
     } else {
         Err(WalError::InvalidTransaction(

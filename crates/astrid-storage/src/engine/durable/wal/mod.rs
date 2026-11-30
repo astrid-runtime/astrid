@@ -5,6 +5,7 @@
 
 mod codec;
 mod commit_wire;
+mod decoded_root;
 mod folded_roots;
 mod folded_scan;
 mod interior;

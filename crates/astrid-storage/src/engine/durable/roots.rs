@@ -200,6 +200,7 @@ fn apply_error(offset: u64, error: journal_apply::Error) -> DurableError {
     }
 }
 
+#[cfg(test)]
 pub(super) fn encode_root_record(
     scheme: IdentityScheme,
     principal: &[u8],

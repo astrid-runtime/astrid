@@ -268,6 +268,16 @@ pub(super) fn valid_generation(expected: Option<Version>, replacement: u64) -> (
     }
 }
 
+/// Check the generation of a root transition decoded or prepared for the WAL.
+pub(super) fn valid_successor(expected: Option<RootState>, replacement: RootState) -> (valid: bool)
+    ensures valid == match expected {
+        None => replacement.generation.value() == 0,
+        Some(r) => replacement.generation.value() as int == r.generation.value() as int + 1,
+    },
+{
+    valid_generation(optional(expected), replacement.generation.get())
+}
+
 /// A previously published WAL transition can be replayed idempotently.
 pub(super) enum Replay { AlreadyPublished, Apply, Conflict }
 

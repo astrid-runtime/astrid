@@ -7,6 +7,23 @@ from .common import replace_once
 
 
 def consumer_defects():
+    decoded = Path("crates/astrid-storage/src/engine/durable/wal/decoded_root.rs")
+    folded = Path("verification/hosted_decoded_wal_root.rs")
+    for label, old, new, consumer in [
+        ("generation", "if !root_transition::valid_successor(expected, replacement)", "if false", decoded),
+        ("canonical body", "if bytes.as_slice() != body", "if false", decoded),
+        ("retained fields", "t.fields() == (name@, expected, replacement)", "true", folded),
+        ("bound name", "(n,e,r) == self.fields() && at == offset", "(e,r) == (self.fields().1,self.fields().2) && at == offset", folded),
+        ("physical offset", "(n,e,r) == self.fields() && at == offset", "(n,e,r) == self.fields()", folded),
+        ("principal refusal", "None => journal_transition::invalid_name(self.fields().0,decode,recode)", "None => true", folded),
+        ("resolved owner", "bytes@ == n && #[trigger] journal_transition::named(bytes,p,decode,recode)",
+         "bytes@ == n && (true || #[trigger] journal_transition::named(bytes,p,decode,recode))", folded),
+    ]:
+        yield (
+            f"decoded WAL transition loses {label}", decoded,
+            lambda s, a=old, b=new: replace_once(s, a, b), consumer,
+        )
+
     frontier = Path("crates/astrid-storage/src/engine/durable/frontier.rs")
     for label, clause, weaker in [
         ("container pending bytes", "Ok(JournalFlush::AwaitingContainer(c))=>c.journal_image()==old(sink).pending()+bytes@", "Ok(JournalFlush::AwaitingContainer(c))=>true"),
