@@ -37,7 +37,7 @@ def consumer_defects():
 
     for label, clause, weaker in [
         ("target", "ensures final(sink).wal_target()==old(sink).wal_target(), ({", "ensures true, ({"),
-        ("attempt images", "final(sink).resizes()==called || (out.is_err() && final(sink).resizes()==old(sink).resizes())", "out.is_err() || final(sink).resizes()==called"),
+        ("attempt images", "final(sink).resizes()==called || (out.is_err() && final(sink).resizes()==old(sink).resizes())", "true"),
         ("retained canonical images", "final(sink).canonical_stable()==canonical && final(sink).buffered_image().len()==length", "final(sink).buffered_image().len()==length"),
         ("retained WAL prefix", "final(sink).buffered_image()==old(sink).buffered_image().take(length as int)", "true"),
     ]:
@@ -106,7 +106,7 @@ def consumer_defects():
         yield (
             f"root journal readback loses {label}", transition,
             lambda s, a=clause, b=weaker: replace_once(s, a, b),
-            Path("verification/hosted_acknowledged_root.rs"),
+            Path("crates/astrid-storage/src/engine/durable/journal_payload.rs"),
         )
 
     fences = Path("crates/astrid-core/src/principal/retirement.rs")
@@ -415,7 +415,7 @@ def consumer_defects():
         yield (
             f"coalesced read partition loses {label}", reader,
             lambda s, a=clause, b=weaker: replace_once(s, a, b),
-            Path("verification/hosted_arena_append.rs"),
+            reader if label == "frame containment" else Path("verification/hosted_arena_append.rs"),
         )
     for label, clause, weaker in [
         ("requested digest", "id.digest()==body.subrange(8,40) && record::record_at(body,40,scheme,r)", "record::record_at(body,40,scheme,r)"),
@@ -579,9 +579,9 @@ def consumer_defects():
         ("failure isolation", "out.is_err() ==> final(history)@ == old(history)@", "true"),
         ("owner length refusal", "(out matches Err(Error::Length)) ==", "(out matches Err(Error::Length)) ==>"),
         ("physical payload", "(out matches Err(Error::Noncanonical)) ==", "(out matches Err(Error::Noncanonical)) ==>"),
-        ("codec refusal", "out matches Err(Error::Principal) ==> exists", "false ==> exists"),
+        ("codec refusal", "Error::Principal=>invalid_name(t.principal@,decode,recode)", "Error::Principal=>true"),
         ("owner binding", "n@ == self.principal@ && #[trigger] named(n,p,decode,recode)", "#[trigger] named(n,p,decode,recode)"),
-        ("generation check", "out.is_ok() == (actual == self.expected", "out.is_ok() ==> (actual == self.expected"),
+        ("generation check", "out.is_ok() == (actual == self.expected", "out.is_ok() <== (actual == self.expected"),
         ("restored root and offset", "out.is_ok() ==> final(history)@ == old(history)@.insert(p,(self.replacement,at))", "true"),
     ]:
         yield (

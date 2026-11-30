@@ -38,6 +38,8 @@ RESULT = re.compile(r"verification results:: (\d+) verified, (\d+) errors")
 # Compiler diagnostics, timeouts and solver resource limits are inconclusive.
 PROOF_ERROR = re.compile(
     r"^error: (?:assertion failed|precondition not satisfied|postcondition not satisfied|"
+    r"cannot show invariant holds at end of block(?=\n)|"
+    r"Call to non-static function fails to satisfy `callee.requires\(args\)`(?=\n)|"
     r"unable to prove post-condition of closure(?=\n)|(?:loop )?invariant not satisfied|decreases (?:not satisfied|clause might not decrease)|"
     r"possible (?:arithmetic |division by zero|remainder by zero|out-of-bounds))[^\n]*"
     r"\n\s+--> (\S+):\d+:\d+", re.MULTILINE,
@@ -113,6 +115,8 @@ def check_defect(verus: str, base: Path, name: str, relative: Path, defect, expe
     location = expected_error or relative
     if not error_in(output, location):
         print(f"FAIL: {name}: no rejected proof obligation in {location}")
+        for diagnostic in re.findall(r"^error[^\n]*\n[ \t]+--> [^\n]+", output, re.MULTILINE)[:5]:
+            print(diagnostic)
         return False
     print(f"PASS: {name}: rejected")
     return True

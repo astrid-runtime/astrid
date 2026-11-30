@@ -20,7 +20,8 @@ def consumer_defects():
     ]:
         yield (
             f"token marker codec loses {label}", Path("crates/astrid-capabilities/src/store/marker_key.rs"),
-            lambda s, clause=clause: replace_once(s, clause, "ensures true,"), MODEL,
+            lambda s, clause=clause: replace_once(s, clause, "ensures true,"),
+            Path("verification/hosted_key_projection.rs") if label == "writer identity" else MODEL,
         )
     for label, clause in [
         ("key coverage", "live@.dom() == recorded@.dom()"),

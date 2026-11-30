@@ -97,6 +97,16 @@ class Results(unittest.TestCase):
         self.assertTrue(checks.error_in(output, checks.MODEL))
         self.assertFalse(checks.error_in(output, checks.AUTHORITY))
 
+    def test_invariant_close_and_dynamic_call_require_the_expected_file(self) -> None:
+        for diagnostic in (
+            "cannot show invariant holds at end of block",
+            "Call to non-static function fails to satisfy `callee.requires(args)`",
+        ):
+            output = f"error: {diagnostic}\n   --> {checks.MODEL}:74:9\n"
+            with self.subTest(diagnostic=diagnostic):
+                self.assertTrue(checks.error_in(output, checks.MODEL))
+                self.assertFalse(checks.error_in(output, checks.AUTHORITY))
+
     def test_same_basename_in_another_module_does_not_count(self) -> None:
         output = "error: assertion failed\n   --> another/module/authority.rs:131:13\n"
         self.assertFalse(checks.error_in(output, checks.AUTHORITY))

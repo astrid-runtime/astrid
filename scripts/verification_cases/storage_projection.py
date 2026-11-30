@@ -256,7 +256,8 @@ def consumer_defects():
     ]:
         yield (
             f"ordered mutation replay loses {label}", mutations,
-            lambda s, a=clause, b=weaker: replace_once(s, a, b), Path("verification/hosted_replay_values.rs"),
+            lambda s, a=clause, b=weaker: replace_once(s, a, b),
+            mutations if label == "encoded mutation" else Path("verification/hosted_replay_values.rs"),
         )
     reader = Path("crates/astrid-storage/src/engine/durable/read_admission.rs")
     for label, clause, weaker in [

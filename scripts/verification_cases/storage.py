@@ -595,10 +595,17 @@ def checkpoint_reference_consumers():
 def checkpoint_totals_consumers():
     path = Path("crates/astrid-storage/src/kv/tree/checkpoint_totals.rs")
     consumer = Path("verification/hosted_checkpoint_totals.rs")
+    # Both the success equivalence and the error classification rule out a
+    # refusal on complete input. Permit that refusal in both guarantees.
+    def allow_spurious_refusal(text):
+        text = replace_once(text, "out.is_ok() == (*old(cursor)", "out.is_ok() ==> (*old(cursor)")
+        return replace_once(text, "out matches Err(e) ==> failure(",
+                            "out matches Err(e) ==> *old(cursor) as int + 24 > bytes.len() ==> failure(")
+
+    yield ("checkpoint totals lose full field acceptance", path, allow_spurious_refusal, consumer)
     for label, clause, weaker in [
         ("writer bytes", "final(bytes)@ == old(bytes)@ + self.wire()", "true"),
         ("reader bytes", "crate::storage_fields::at(bytes@,*old(cursor) as int,t.wire())", "true"),
-        ("full field acceptance", "out.is_ok() == (*old(cursor)", "out.is_ok() ==> (*old(cursor)"),
         ("short field rejection", "out.is_ok() == (*old(cursor)", "out.is_ok() <== (*old(cursor)"),
     ]:
         yield (
@@ -720,7 +727,7 @@ def checkpoint_entries_consumers():
     record = Path("crates/astrid-storage/src/kv/tree/checkpoint_leaf_record.rs")
     for label, path, name, clause, weaker in [
         ("declared count", entries, "entries", "Ok(rows) => rows.len() == count && exists", "Ok(rows) => exists"),
-        ("initial cursors", entries, "entries", " && path[0] == (start,0usize)", ""),
+        ("initial cursors", entries, "leaf_record", " && path[0] == (start,0usize)", ""),
         ("final cursors", entries, "entries", " && path.last() == end", ""),
         ("key acceptance", entries, "entries", "k@ == row.key@ && r is Ok", "k@ == row.key@"),
         ("value error evidence", entries, "entries", "body <= bytes.len() && value::failure(bytes,body,end as int,refs,start.1,i,e) &&", "body <= bytes.len() &&"),
@@ -756,7 +763,7 @@ def checkpoint_record_consumers():
         yield (
             f"checkpoint envelope loses {label}", path,
             lambda text, clause=clause, weaker=weaker: replace_once(text, clause, weaker),
-            Path("verification/hosted_checkpoint_record.rs"),
+            Path("crates/astrid-storage/src/kv/tree/checkpoint_cache.rs") if label == "admitted identity" else Path("verification/hosted_checkpoint_record.rs"),
         )
 
     for label, clause, weaker, consumer in [

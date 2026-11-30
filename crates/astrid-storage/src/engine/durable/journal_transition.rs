@@ -113,14 +113,10 @@ impl Record {
             (out matches Err(Error::Length)) == (self.principal.len() >= u64::MAX),
             (out matches Err(Error::Noncanonical)) == (self.principal.len() < u64::MAX &&
                 payload@ != wire(self.principal@,scheme,self.expected,self.replacement)),
-            out matches Err(Error::Principal) ==> exists|n:&[u8]| n@ == self.principal@ && (
-                #[trigger] decode.ensures((n,),None) || exists|p:P,v:Vec<u8>| #[trigger] decode.ensures((n,),Some(p))
-                    && #[trigger] recode.ensures((&p,),v) && v@ != n@),
             (out.is_ok() || (out matches Err(Error::History(_)))) ==> exists|n:&[u8],p:P|
                 n@ == self.principal@ && #[trigger] named(n,p,decode,recode) && {
                     let actual = if old(history)@.contains_key(p) {Some(old(history)@[p].0)} else {None};
                     let next = match actual {None=>0int,Some(r)=>r.generation.value() as int + 1};
-                    &&& out matches Err(Error::History(e)) ==> history_reason(actual,self.expected,self.replacement,e)
                     &&& out.is_ok() == (actual == self.expected && self.replacement.generation.value() == next)
                     &&& out matches Err(Error::History(e)) ==> history_reason(actual,self.expected,self.replacement,e)
                     &&& out.is_ok() ==> final(history)@ == old(history)@.insert(p,(self.replacement,at))

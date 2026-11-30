@@ -86,7 +86,15 @@ fn range_reader<E,F:Fn(&[u8])->Result<(),E>+Copy,L:FnOnce(ObjectId)->Result<Obje
                 checkpoint_record::descending(node) && record.contents().1 == v.number() &&
                 !crate::checkpoint_page::agrees(*page,Handle {object:crate::checkpoint_page::object(*page),node}),
         out matches Err(checkpoint_record::ScheduledError::Source(e)) ==> load.ensures((crate::checkpoint_page::object(*page),),Err(e)),
-{ checkpoint_record::load_scheduled(page,v,load,validate) }
+{
+    // This consumer uses the loader's contract without unfolding page decoding.
+    hide(checkpoint_record::parsed);
+    hide(checkpoint_record::ordered);
+    hide(checkpoint_record::descending);
+    hide(crate::checkpoint_page::agrees);
+    hide(checkpoint_record::refusal);
+    checkpoint_record::load_scheduled(page,v,load,validate)
+}
 
 // A denied owner and an absent ID take distinct paths; a staged body at the
 // scheduled address wins even when the backing reader would deny this owner.
