@@ -14,6 +14,8 @@
 //! * Anyone else → only entries whose `principal` matches the
 //!   caller's own principal.
 
+mod page;
+
 use std::sync::Arc;
 
 use astrid_audit::{AuditAction, AuditEntry, AuditOutcome};
@@ -301,16 +303,13 @@ struct AuditAccess<'a> {
 
 impl AuditAccess<'_> {
     fn current_principal_filter(&self) -> Option<&PrincipalId> {
-        if super::events::caller_holds(
+        let firehose = super::events::caller_holds(
             self.capability_probe,
             self.caller_principal,
             self.device,
             AUDIT_FIREHOSE_CAP,
-        ) {
-            self.requested_principal
-        } else {
-            Some(self.caller_principal)
-        }
+        );
+        page::filter(self.caller_principal, self.requested_principal, firehose)
     }
 
     fn current_cursor_scope(&self) -> CursorScope {
@@ -457,18 +456,19 @@ fn paginate_page(
             break;
         }
 
-        if let Some(p) = effective_scope.principal_filter()
-            && view.principal.as_deref() != Some(p.as_str())
-        {
+        let timestamp = view.ts_epoch;
+        let filter = effective_scope.principal_filter().map(PrincipalId::as_str);
+        if !page::append(&mut page, view, filter, |record| {
+            record.principal.as_deref()
+        }) {
             skipped_by_scope_before_limit = true;
             continue;
         }
 
-        last_visible_ts = Some(view.ts_epoch);
+        last_visible_ts = Some(timestamp);
         last_visible_ts_position = raw_ts_position;
         last_visible_scope = Some(effective_scope.clone());
         last_visible_entry_id = Some(entry.id.0);
-        page.push(view);
     }
 
     if !anchor_found {

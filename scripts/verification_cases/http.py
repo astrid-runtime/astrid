@@ -5,6 +5,21 @@ from .common import replace_once
 
 
 def defects():
+    page = Path("crates/astrid-gateway/src/routes/audit/page.rs")
+    history = Path("verification/hosted_audit_page.rs")
+    for name, old, new in [
+        ("may widen a principal scope", "scope == if firehose { requested } else { Some(subscriber) }", "firehose ==> scope == requested"),
+        ("may ignore the requested principal", "scope == if firehose { requested } else { Some(subscriber) }", "!firehose ==> scope == Some(subscriber)"),
+        ("may omit an unrestricted record", "filter.is_none() ==> added", "true"),
+        ("may admit a different actor", "added <==> (field matches Some(value) && value@ == p@)", "(field matches Some(value) && value@ == p@) ==> added"),
+        ("may drop a matching record", "added <==> (field matches Some(value) && value@ == p@)", "added ==> (field matches Some(value) && value@ == p@)"),
+        ("may replace previously admitted records", "final(page)@ == if added { old(page)@.push(record) } else { old(page)@ }", "final(page).len() == old(page).len() + (if added { 1int } else { 0int })"),
+    ]:
+        yield (
+            f"historical audit page {name}", page,
+            lambda s, a=old, b=new: replace_once(s, a, b), history,
+        )
+
     trace = Path("verification/hosted_audit_disclosure.rs")
     profile = Path("verification/hosted_device_profile.rs")
     for label, source, old, new in [

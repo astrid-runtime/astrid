@@ -3,6 +3,9 @@
 extern crate self as astrid_core;
 #[path = "../crates/astrid-gateway/src/routes/events/disclosure.rs"]
 mod audit_disclosure;
+#[path = "../crates/astrid-gateway/src/routes/audit/page.rs"]
+mod audit_page;
+mod hosted_audit_page;
 mod hosted_audit_disclosure;
 #[path = "../crates/astrid-storage/src/content_dag/file_wire.rs"]
 mod file_wire;
