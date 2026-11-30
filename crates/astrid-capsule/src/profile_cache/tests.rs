@@ -244,7 +244,7 @@ fn invalidation_prevents_stale_load_publication() {
     );
     cache.invalidate(&p);
 
-    assert!(cache.publish_loaded(stale, &load).is_none());
+    assert!(cache.publish_loaded(stale, &load, Arc::clone).is_none());
     assert_eq!(cache.len(), 0);
     assert!(!cache.resolve(&p).expect("resolve current profile").enabled);
 }
@@ -259,7 +259,11 @@ fn invalidating_one_principal_does_not_reject_another_principal_load() {
 
     cache.invalidate(&alice);
 
-    assert!(cache.publish_loaded(bob_profile, &bob_load).is_some());
+    assert!(
+        cache
+            .publish_loaded(bob_profile, &bob_load, Arc::clone)
+            .is_some()
+    );
     assert_eq!(cache.len(), 1);
 }
 
@@ -623,14 +627,14 @@ fn shared_load_token_lives_until_last_loader_and_cannot_publish_after_alias_reus
     let current = cache.begin_load(&principal);
     assert!(
         cache
-            .publish_loaded(Arc::new(PrincipalProfile::default()), &stale)
+            .publish_loaded(Arc::new(PrincipalProfile::default()), &stale, Arc::clone)
             .is_none()
     );
     drop(stale);
     assert_eq!(cache.state.read().unwrap().loads.len(), 1);
     assert!(
         cache
-            .publish_loaded(Arc::new(PrincipalProfile::default()), &current)
+            .publish_loaded(Arc::new(PrincipalProfile::default()), &current, Arc::clone)
             .is_some()
     );
     drop(current);
@@ -769,5 +773,62 @@ fn session_install_excludes_the_device_removal_writer_through_the_callback() {
                 ))
                 .is_err()
         );
+    }
+}
+
+#[test]
+fn group_sampling_holds_the_profile_snapshot_on_cache_miss_and_hit() {
+    let (_dir, cache) = fixture();
+    let principal = PrincipalId::default();
+    for _ in 0..2 {
+        cache
+            .resolve_snapshot(&principal, |_| {
+                assert!(matches!(
+                    cache.state.try_write(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ));
+            })
+            .unwrap();
+    }
+}
+
+thread_local! {
+    // Advance both policies at the first point the cache permits invalidation.
+    pub(super) static AFTER_SNAPSHOT_UNLOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[test]
+fn public_pair_excludes_group_replacement_after_profile_unlock() {
+    for warm in [false, true] {
+        let (_dir, cache) = provisioned_fixture();
+        let cache = Arc::new(cache);
+        let alice = principal("alice");
+        if warm {
+            cache.resolve(&alice).unwrap();
+        }
+        let previous = Arc::new(astrid_core::GroupConfig::builtin_only());
+        let groups = Arc::new(arc_swap::ArcSwap::from(Arc::clone(&previous)));
+        AFTER_SNAPSHOT_UNLOCK.set(Some(Box::new({
+            let cache = Arc::clone(&cache);
+            let groups = Arc::clone(&groups);
+            let alice = alice.clone();
+            move || {
+                let replacement = PrincipalProfile {
+                    enabled: false,
+                    ..PrincipalProfile::default()
+                };
+                replacement
+                    .save_to_path(&cache.astrid_home.profile_path(&alice))
+                    .unwrap();
+                cache.invalidate(&alice);
+                groups.store(Arc::new(astrid_core::GroupConfig::builtin_only()));
+            }
+        })));
+        let (profile, sampled) = cache.resolve_with_groups(&alice, &groups).unwrap();
+        assert!(Arc::ptr_eq(&previous, &sampled));
+        assert!(!Arc::ptr_eq(&groups.load_full(), &sampled));
+        assert!(profile.enabled);
+        assert!(!cache.resolve(&alice).unwrap().enabled);
     }
 }

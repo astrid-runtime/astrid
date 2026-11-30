@@ -44,7 +44,10 @@ impl Kernel {
         capability: &str,
         lookup: impl for<'p> FnOnce(&'p PrincipalProfile, &DeviceKeyId<&str>) -> Option<&'p DeviceKey>,
     ) -> bool {
-        let Ok(profile) = self.profile_cache.resolve(principal) else {
+        let Ok((profile, groups)) = self
+            .profile_cache
+            .resolve_with_groups(principal, &self.groups)
+        else {
             return false;
         };
         if !profile.enabled {
@@ -64,7 +67,6 @@ impl Kernel {
             None => None,
         };
 
-        let groups = self.groups.load_full();
         let mut check = astrid_capabilities::CapabilityCheck::new_borrowed(
             profile.as_ref(),
             groups.as_ref(),

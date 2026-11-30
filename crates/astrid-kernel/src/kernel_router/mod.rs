@@ -793,7 +793,10 @@ fn authorize_with(
         &PrincipalProfile,
     ) -> Result<Option<&astrid_core::profile::DeviceKey>, PermissionError>,
 ) -> Result<AuthorizedRequest, PermissionError> {
-    let profile = match kernel.profile_cache.resolve(caller) {
+    let (profile, groups) = match kernel
+        .profile_cache
+        .resolve_with_groups(caller, &kernel.groups)
+    {
         Ok(p) => p,
         Err(e) => {
             warn!(
@@ -825,7 +828,6 @@ fn authorize_with(
             principal: caller.clone(),
         });
     }
-    let groups = kernel.groups.load_full();
 
     let device = device_for(&profile)?;
     let device_scope = device.map(|device| device.scope.clone());

@@ -160,33 +160,62 @@ impl PrincipalProfileCache {
     /// The caller is expected to deny the invocation on any of these errors
     /// (see Layer 3 design doc, issue #666).
     pub fn resolve(&self, principal: &PrincipalId) -> ProfileResult<Arc<PrincipalProfile>> {
+        self.resolve_snapshot(principal, Arc::clone)
+    }
+
+    /// Sample the live group policy while the resolved profile is still current
+    /// in the cache. Both snapshots stay immutable for the caller's decision.
+    ///
+    /// # Errors
+    /// Returns the same profile resolution errors as [`Self::resolve`].
+    pub fn resolve_with_groups(
+        &self,
+        principal: &PrincipalId,
+        groups: &arc_swap::ArcSwap<astrid_core::GroupConfig>,
+    ) -> ProfileResult<(Arc<PrincipalProfile>, Arc<astrid_core::GroupConfig>)> {
+        self.resolve_snapshot(principal, |profile| {
+            (Arc::clone(profile), groups.load_full())
+        })
+    }
+
+    fn resolve_snapshot<T>(
+        &self,
+        principal: &PrincipalId,
+        snapshot: impl Fn(&Arc<PrincipalProfile>) -> T,
+    ) -> ProfileResult<T> {
         // `default` is the explicit single-tenant compatibility identity and
         // may use the built-in profile when no file exists. Every other
         // principal is an isolation boundary: silently manufacturing the
         // permissive default profile for a deleted or half-provisioned alias
         // would restore authority after its profile fence was removed.
-        loop {
+        let result = loop {
             let state = self
                 .state
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(profile) = state.profiles.get(principal) {
-                return Ok(Arc::clone(profile));
+                break snapshot(profile);
             }
             drop(state);
             let load = self.begin_load(principal);
             let profile = Arc::new(self.load_profile(principal)?);
-            if let Some(profile) = self.publish_loaded(profile, &load) {
-                return Ok(profile);
+            if let Some(profile) = self.publish_loaded(profile, &load, &snapshot) {
+                break profile;
             }
+        };
+        #[cfg(test)]
+        if let Some(after_unlock) = tests::AFTER_SNAPSHOT_UNLOCK.take() {
+            after_unlock();
         }
+        Ok(result)
     }
 
-    fn publish_loaded(
+    fn publish_loaded<T>(
         &self,
         profile: Arc<PrincipalProfile>,
         load: &ProfileLoad<'_>,
-    ) -> Option<Arc<PrincipalProfile>> {
+        snapshot: impl FnOnce(&Arc<PrincipalProfile>) -> T,
+    ) -> Option<T> {
         let mut state = self
             .state
             .write()
@@ -198,7 +227,7 @@ impl PrincipalProfileCache {
             .profiles
             .entry(load.principal().clone())
             .or_insert(profile);
-        Some(Arc::clone(entry))
+        Some(snapshot(entry))
     }
 
     /// Drop the cached entry for `principal`, forcing a reload on the next
