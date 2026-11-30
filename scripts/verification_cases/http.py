@@ -5,6 +5,7 @@ from .common import replace_once
 
 
 def defects():
+    yield from event_frame_poll()
     page = Path("crates/astrid-gateway/src/routes/audit/page.rs")
     history = Path("verification/hosted_audit_page.rs")
     for name, old, new in [
@@ -193,4 +194,19 @@ def defects():
         yield (
             f"HTTP stream slot {name}", slots,
             lambda s, a=original, b=changed: replace_once(s, a, b), slot_trace,
+        )
+
+
+def event_frame_poll():
+    gate = Path("crates/astrid-gateway/src/auth/frame_poll.rs")
+    consumer = Path("verification/hosted_event_frame.rs")
+    for label, contract in [
+        ("skip the initial lifetime check", "check.ensures((caller,), out.is_some())"),
+        ("lose the authenticated caller", "out matches Some(poll) ==> poll.subject() == caller"),
+        ("skip the final lifetime check", "check.ensures((self.subject(),), out.is_some())"),
+        ("substitute the released frame", "out matches Some(sent) ==> sent == frame"),
+    ]:
+        yield (
+            f"event stream may {label}", gate,
+            lambda text, old=contract: replace_once(text, old, "true"), consumer,
         )

@@ -46,6 +46,8 @@
 //! the value is bound — handlers never read it out of the request
 //! body.
 
+mod frame_poll;
+
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -395,10 +397,11 @@ pub async fn require_session(
         use futures::StreamExt;
         let mut source = body.into_data_stream();
         Body::from_stream(async_stream::stream! {
-            while caller.check_lifetime(&state).is_ok() {
+            let live = |subject: &CallerContext| subject.check_lifetime(&state).is_ok();
+            while let Some(poll) = frame_poll::FramePoll::begin(&caller, live) {
                 let Some(frame) = source.next().await else { break };
                 // A fence may have advanced while the producer was pending.
-                if caller.check_lifetime(&state).is_err() { break; }
+                let Some(frame) = poll.release(frame, live) else { break };
                 yield frame;
             }
         })

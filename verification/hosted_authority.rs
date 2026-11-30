@@ -7,6 +7,9 @@ mod hosted_audit_replay;
 #[path = "../crates/astrid-audit/src/storage/binding.rs"]
 mod audit_binding;
 mod hosted_audit_index;
+#[path = "../crates/astrid-gateway/src/auth/frame_poll.rs"]
+mod frame_poll;
+mod hosted_event_frame;
 #[path = "../crates/astrid-gateway/src/routes/events/disclosure.rs"]
 mod audit_disclosure;
 #[path = "../crates/astrid-gateway/src/routes/audit/position.rs"]
