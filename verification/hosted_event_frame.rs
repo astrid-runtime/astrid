@@ -112,4 +112,27 @@ fn reopened_tombstone<T>(record: &crate::gateway_record::Record, bearer: &Lifeti
     };
     observed_poll(bearer, input, &observation, &observation)
 }
+
+/// Success and retry do not consume a fallback result. After a CAS error,
+/// acknowledgement requires a successful tombstone, and carries its full fence.
+fn principal_write_reply<E>(next: u64, cas: Result<bool, E>, set: Result<(), E>)
+    -> (ack: Result<Option<u64>, (E, E)>)
+    ensures ack == match cas {
+        Ok(true) => Ok(Some(next)),
+        Ok(false) => Ok(None),
+        Err(cause) => match set {
+            Ok(()) => Ok(Some(u64::MAX)),
+            Err(failure) => Err((cause, failure)),
+        },
+    },
+{
+    use crate::gateway_record::{complete, finish_fallback, Completion};
+    match complete(next, cas) {
+        Completion::Acknowledged(at) => Ok(Some(at)),
+        Completion::Retry => Ok(None),
+        Completion::Fallback(cause) => match finish_fallback(set) {
+            Ok(at) => Ok(Some(at)), Err(failure) => Err((cause, failure)),
+        },
+    }
+}
 }

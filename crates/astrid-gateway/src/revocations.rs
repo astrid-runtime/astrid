@@ -138,15 +138,15 @@ pub async fn record_principal_max(
             epoch::Update::Keep(existing) => return Ok(existing),
             epoch::Update::Compare(next) => next,
         };
-        match record
+        let result = record
             .replace(current.as_deref(), wanted, |ns, key, expected, bytes| {
                 store.compare_and_swap(ns, key, expected, bytes)
             })
-            .await
-        {
-            Ok(true) => return Ok(wanted),
-            Ok(false) => {},
-            Err(cas_error) => {
+            .await;
+        match record::complete(wanted, result) {
+            record::Completion::Acknowledged(at) => return Ok(at),
+            record::Completion::Retry => {},
+            record::Completion::Fallback(cas_error) => {
                 // A successful delete must never become reversible merely
                 // because the monotonic CAS path is unavailable. Persist an
                 // unconditional maximum-epoch tombstone: this intentionally
@@ -156,14 +156,12 @@ pub async fn record_principal_max(
                 // write also fails, no durable fence exists; propagate that
                 // loss so the caller can retain only a process-local fence and
                 // avoid claiming restart durability.
-                record.tombstone(|ns, key, bytes| store.set(ns, key, bytes))
-                    .await
-                    .map_err(|fallback_error| {
+                let write = record.tombstone(|ns, key, bytes| store.set(ns, key, bytes));
+                return record::finish_fallback(write.await).map_err(|fallback_error| {
                         anyhow::anyhow!(
                             "write principal revocation {principal}: CAS failed: {cas_error}; fail-closed tombstone failed: {fallback_error}"
                         )
-                    })?;
-                return Ok(u64::MAX);
+                    });
             },
         }
     }

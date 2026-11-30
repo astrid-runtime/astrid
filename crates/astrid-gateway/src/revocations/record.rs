@@ -8,6 +8,30 @@ pub(crate) struct Record<'a> {
     pub(crate) key: &'a str,
 }
 
+pub(crate) enum Completion<E> {
+    Acknowledged(u64),
+    Retry,
+    Fallback(E),
+}
+
+pub(crate) fn complete<E>(next: u64, result: Result<bool, E>) -> (out: Completion<E>)
+    ensures out == match result {
+        Ok(true) => Completion::Acknowledged(next), Ok(false) => Completion::Retry,
+        Err(cause) => Completion::Fallback(cause),
+    },
+{
+    match result {
+        Ok(true) => Completion::Acknowledged(next), Ok(false) => Completion::Retry,
+        Err(cause) => Completion::Fallback(cause),
+    }
+}
+
+pub(crate) fn finish_fallback<E>(result: Result<(), E>) -> (out: Result<u64, E>)
+    ensures out == match result { Ok(()) => Ok(u64::MAX), Err(e) => Err(e) },
+{
+    match result { Ok(()) => Ok(u64::MAX), Err(e) => Err(e) }
+}
+
 impl<'a> Record<'a> {
     pub(crate) fn read<T, F>(&self, get: F) -> (out: T)
         where F: FnOnce(&'a str, &'a str) -> T,

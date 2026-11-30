@@ -9,6 +9,7 @@ def defects():
     yield from bearer_lifetime()
     yield from recovered_bearer_epoch()
     yield from principal_fence_record()
+    yield from principal_fence_reply()
     page = Path("crates/astrid-gateway/src/routes/audit/page.rs")
     history = Path("verification/hosted_audit_page.rs")
     for name, old, new in [
@@ -267,4 +268,19 @@ def principal_fence_record():
         yield (
             f"principal fence record may {name}", record,
             lambda s, a=before, b=after: replace_once(s, a, b), consumer,
+        )
+
+
+def principal_fence_reply():
+    record = Path("crates/astrid-gateway/src/revocations/record.rs")
+    consumer = Path("verification/hosted_event_frame.rs")
+    for label, old, new in [
+        ("acknowledge a CAS conflict", "ensures out == match result {\n        Ok(true)", "ensures result == Ok(false) || out == match result {\n        Ok(true)"),
+        ("omit the tombstone after an error", "ensures out == match result {\n        Ok(true)", "ensures result.is_err() || out == match result {\n        Ok(true)"),
+        ("acknowledge a failed tombstone", "ensures out == match result { Ok(())", "ensures result.is_err() || out == match result { Ok(())"),
+        ("misreport a successful tombstone", "ensures out == match result { Ok(())", "ensures result.is_ok() || out == match result { Ok(())"),
+    ]:
+        yield (
+            f"principal fence writer may {label}", record,
+            lambda text, a=old, b=new: replace_once(text, a, b), consumer,
         )
