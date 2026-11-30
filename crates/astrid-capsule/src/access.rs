@@ -275,7 +275,7 @@ impl CapsuleAccessResolver {
                 return None;
             },
         };
-        let profile = match self.profile_cache.resolve(&pid) {
+        let (profile, groups) = match self.profile_cache.resolve_with_groups(&pid, &self.groups) {
             Ok(profile) => profile,
             Err(error) => {
                 warn!(
@@ -324,7 +324,6 @@ impl CapsuleAccessResolver {
             },
         };
 
-        let groups = self.groups.load_full();
         let mut device_check = CapabilityCheck::new(profile.as_ref(), groups.as_ref(), pid.clone());
         if let Some(scope) = &device_scope {
             device_check = device_check.with_device_scope(scope);

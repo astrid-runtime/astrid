@@ -755,7 +755,10 @@ fn authorize_request(
     device_key_id: Option<&str>,
     required_cap: &str,
 ) -> Result<AuthorizedRequest, PermissionError> {
-    let profile = match kernel.profile_cache.resolve(caller) {
+    let (profile, groups) = match kernel
+        .profile_cache
+        .resolve_with_groups(caller, &kernel.groups)
+    {
         Ok(p) => p,
         Err(e) => {
             warn!(
@@ -787,7 +790,6 @@ fn authorize_request(
             principal: caller.clone(),
         });
     }
-    let groups = kernel.groups.load_full();
 
     let device = resolve_device(profile.as_ref(), caller, device_key_id, required_cap)?;
     let device_scope = device.map(|device| device.scope.clone());

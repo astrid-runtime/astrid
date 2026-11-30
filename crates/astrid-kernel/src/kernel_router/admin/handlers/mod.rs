@@ -720,7 +720,10 @@ fn caller_has_global_agent_list(
     if let Some(authorization) = authorization {
         return authorization.capability_check().has("agent:list");
     }
-    let Ok(profile) = kernel.profile_cache.resolve(caller) else {
+    let Ok((profile, groups)) = kernel
+        .profile_cache
+        .resolve_with_groups(caller, &kernel.groups)
+    else {
         return false;
     };
     let Ok(device_scope) = crate::kernel_router::resolve_device_scope(
@@ -731,7 +734,7 @@ fn caller_has_global_agent_list(
     ) else {
         return false;
     };
-    let groups = kernel.groups.load_full();
+
     let mut check = astrid_capabilities::CapabilityCheck::new(
         profile.as_ref(),
         groups.as_ref(),
