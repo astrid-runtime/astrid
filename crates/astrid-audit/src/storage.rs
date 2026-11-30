@@ -812,25 +812,31 @@ impl AuditStorage for KvAuditStorage {
         // Finish it under the same writer lock before reserving another slot.
         let guard = DURABLE_APPEND_LOCK.lock().await;
         self.recover_append_intents().await?;
+        let stored = self
+            .store
+            .get(NS_ENTRIES, &entry_key)
+            .await
+            .map_err(|error| AuditError::StorageError(error.to_string()))?;
+        if stored.as_ref().is_some_and(|bytes| bytes != &entry_data) {
+            return Err(AuditError::StorageError(
+                "direct audit write conflicts with a stored record".to_owned(),
+            ));
+        }
         if let (_, Some(metadata)) = self
             .load_chain_metadata(&entry.session_id, entry.principal.as_ref())
             .await?
         {
             if metadata.head.as_ref() == Some(&entry.id) {
-                let stored = self
-                    .store
-                    .get(NS_ENTRIES, &entry_key)
-                    .await
-                    .map_err(|error| AuditError::StorageError(error.to_string()))?;
-                return if stored.as_ref() == Some(&entry_data) {
+                return if stored.is_some() {
                     Ok(())
                 } else {
                     Err(AuditError::StorageError(
-                        "direct audit write conflicts with the current head record".to_owned(),
+                        "direct audit write found a missing head record".to_owned(),
                     ))
                 };
             }
-            if metadata.head_hash == entry.previous_hash
+            if stored.is_none()
+                && metadata.head_hash == entry.previous_hash
                 && self
                     .append_if_head_durable_locked(&guard, entry, metadata.head.as_ref())
                     .await?

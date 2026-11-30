@@ -78,6 +78,18 @@ async fn direct_store_after_reopen_finishes_pending_append_before_reserving() {
             .unwrap(),
         Some(second.id.clone())
     );
+    let mut replacement = entry("later", second.content_hash());
+    replacement.id = first.id.clone();
+    assert!(reopened.store(&replacement).await.is_err());
+    assert_eq!(
+        reopened
+            .get(&first.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .content_hash(),
+        first.content_hash()
+    );
     let (_, metadata) = reopened
         .load_chain_metadata(&session, second.principal.as_ref())
         .await
