@@ -1,23 +1,9 @@
 //! Independently varying lifetime observations surround the suspended body poll.
 use crate::bearer_lifetime::Lifetime;
-use crate::frame_poll::FramePoll;
+use crate::frame_poll::{self, BodyStep};
 use vstd::prelude::*;
 
 verus! {
-fn delivery<C, T>(bearer: &C, received: Option<T>, before: impl FnOnce(&C) -> bool,
-    after: impl FnOnce(&C) -> bool) -> (out: Option<T>)
-    requires before.requires((bearer,)), after.requires((bearer,)),
-    ensures
-        exists|admitted: bool| #[trigger] before.ensures((bearer,), admitted)
-            && (if admitted && received.is_some() {
-                exists|live: bool| #[trigger] after.ensures((bearer,), live)
-                    && out == (if live { received } else { None })
-            } else { out.is_none() }),
-{
-    let poll = FramePoll::begin(bearer, before)?;
-    poll.release(received?, after)
-}
-
 struct Observation<'a> {
     now: u64,
     principal: u128,
@@ -49,11 +35,19 @@ impl Observation<'_> {
     }
 }
 
-fn observed_delivery<T>(bearer: &Lifetime<u128>, received: Option<T>,
-    first: &Observation, last: &Observation) -> (out: Option<T>)
-    ensures out == if first.allows(bearer) && last.allows(bearer) { received } else { None },
+fn observed_poll<T>(bearer: &Lifetime<u128>, input: BodyStep<T>,
+    first: &Observation, last: &Observation) -> (out: BodyStep<T>)
+    ensures out == if !first.allows(bearer) { BodyStep::Closed } else {
+        match input {
+            BodyStep::Frame(frame) if last.allows(bearer) => BodyStep::Frame(frame),
+            BodyStep::Frame(_) | BodyStep::Closed => BodyStep::Closed,
+            BodyStep::Pending => BodyStep::Pending,
+        }
+    },
 {
-    delivery(bearer, received, |b: &Lifetime<u128>| -> (live: bool) ensures live == first.allows(b), { first.observe(b) },
+    frame_poll::drive(bearer,
+        |b: &Lifetime<u128>| -> (live: bool) ensures live == first.allows(b), { first.observe(b) },
+        || -> (polled: BodyStep<T>) ensures polled == input, { input },
         |b: &Lifetime<u128>| -> (live: bool) ensures live == last.allows(b), { last.observe(b) })
 }
 }

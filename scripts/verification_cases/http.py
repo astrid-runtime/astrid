@@ -200,7 +200,6 @@ def defects():
 
 def event_frame_poll():
     gate = Path("crates/astrid-gateway/src/auth/frame_poll.rs")
-    consumer = Path("verification/hosted_event_frame.rs")
     for label, contract in [
         ("skip the initial lifetime check", "check.ensures((caller,), out.is_some())"),
         ("lose the authenticated caller", "out matches Some(poll) ==> poll.subject() == caller"),
@@ -209,7 +208,7 @@ def event_frame_poll():
     ]:
         yield (
             f"event stream may {label}", gate,
-            lambda text, old=contract: replace_once(text, old, "true"), consumer,
+            lambda text, old=contract: replace_once(text, old, "true"), gate,
         )
 
 
@@ -225,8 +224,14 @@ def bearer_lifetime():
             f"event stream may {label}", policy,
             lambda text, a=old, b=new: replace_once(text, a, b), consumer,
         )
-    yield (
-        "event stream may replace the observed frame", consumer,
-        lambda text: replace_once(text, "out == (if live { received } else { None })",
-                                  "out.is_some() == live"), consumer,
-    )
+    poll = Path("crates/astrid-gateway/src/auth/frame_poll.rs")
+    for label, old, new in [
+        ("replace the observed frame", "out == if live { BodyStep::Frame(frame) } else { BodyStep::Closed }",
+         "(out is Frame) == live"),
+        ("drop a pending poll", "BodyStep::Pending => out is Pending", "BodyStep::Pending => true"),
+        ("resurrect an exhausted source", "BodyStep::Closed => out is Closed", "BodyStep::Closed => true"),
+    ]:
+        yield (
+            f"event stream may {label}", poll,
+            lambda text, a=old, b=new: replace_once(text, a, b), consumer,
+        )

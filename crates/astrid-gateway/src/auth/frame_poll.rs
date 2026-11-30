@@ -25,4 +25,37 @@ impl<'a, C> FramePoll<'a, C> {
         if check(self.caller) { Some(frame) } else { None }
     }
 }
+
+/// One body poll, including the pending result that hands control back to the executor.
+pub(super) enum BodyStep<T> {
+    Pending,
+    Closed,
+    Frame(T),
+}
+
+/// Drive a single native poll. A denial closes this stream even if its source is still live.
+pub(super) fn drive<C, T, B, N, A>(caller: &C, before: B, next: N, after: A) -> (out: BodyStep<T>)
+    where B: FnOnce(&C) -> bool, N: FnOnce() -> BodyStep<T>, A: FnOnce(&C) -> bool,
+    requires before.requires((caller,)), next.requires(()), after.requires((caller,)),
+    ensures exists|admitted: bool| #[trigger] before.ensures((caller,), admitted)
+        && (if !admitted { out is Closed } else {
+            exists|step: BodyStep<T>| #[trigger] next.ensures((), step) && match step {
+                BodyStep::Pending => out is Pending,
+                BodyStep::Closed => out is Closed,
+                BodyStep::Frame(frame) => exists|live: bool| #[trigger] after.ensures((caller,), live)
+                    && out == if live { BodyStep::Frame(frame) } else { BodyStep::Closed },
+            }
+        }),
+{
+    let Some(poll) = FramePoll::begin(caller, before) else { return BodyStep::Closed; };
+    let step = next();
+    assert(next.ensures((), step));
+    match step {
+        BodyStep::Frame(frame) => match poll.release(frame, after) {
+            Some(frame) => BodyStep::Frame(frame),
+            None => BodyStep::Closed,
+        },
+        other => other,
+    }
+}
 }

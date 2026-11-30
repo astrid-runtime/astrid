@@ -383,17 +383,31 @@ pub async fn require_session(
         return Ok(response);
     }
     Ok(response.map(|body| {
+        use frame_poll::BodyStep;
         use futures::StreamExt;
+        use std::task::Poll;
+
         let mut source = body.into_data_stream();
-        Body::from_stream(async_stream::stream! {
-            let live = |subject: &CallerContext| subject.check_lifetime(&state).is_ok();
-            while let Some(poll) = frame_poll::FramePoll::begin(&caller, live) {
-                let Some(frame) = source.next().await else { break };
-                // A fence may have advanced while the producer was pending.
-                let Some(frame) = poll.release(frame, live) else { break };
-                yield frame;
-            }
-        })
+        Body::from_stream(
+            futures::stream::poll_fn(move |cx| {
+                let live = |subject: &CallerContext| subject.check_lifetime(&state).is_ok();
+                match frame_poll::drive(
+                    &caller,
+                    live,
+                    || match source.poll_next_unpin(cx) {
+                        Poll::Pending => BodyStep::Pending,
+                        Poll::Ready(None) => BodyStep::Closed,
+                        Poll::Ready(Some(frame)) => BodyStep::Frame(frame),
+                    },
+                    live,
+                ) {
+                    BodyStep::Pending => Poll::Pending,
+                    BodyStep::Closed => Poll::Ready(None),
+                    BodyStep::Frame(frame) => Poll::Ready(Some(frame)),
+                }
+            })
+            .fuse(),
+        )
     }))
 }
 

@@ -102,3 +102,42 @@ async fn signed_expiry_stops_an_open_feed() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn revocation_during_a_ready_body_poll_suppresses_that_frame() {
+    let (state, _) = live_state();
+    let principal = PrincipalId::new("alice").unwrap();
+    let token = mint_bearer(&state.signing.signer, &principal, 3600);
+    let issued = verify_bearer(&state, &token).unwrap().issued_at_epoch;
+    let poll_state = Arc::clone(&state);
+    let owner = principal.clone();
+    let route = axum::routing::get(move || async move {
+        let body = futures::stream::once(async move {
+            poll_state.revoked_at.write().unwrap().insert(owner, issued);
+            Ok::<_, std::convert::Infallible>("data: protected\n\n")
+        });
+        (
+            [(header::CONTENT_TYPE, "text/event-stream")],
+            Body::from_stream(body),
+        )
+    });
+    let app =
+        axum::Router::new()
+            .route("/", route)
+            .route_layer(axum::middleware::from_fn_with_state(
+                Arc::clone(&state),
+                astrid_gateway::auth::require_session,
+            ));
+    let request = Request::get("/")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body().into_data_stream();
+    assert!(stream.next().await.is_none());
+    assert_eq!(
+        state.revoked_at.read().unwrap().get(&principal),
+        Some(&issued)
+    );
+}
