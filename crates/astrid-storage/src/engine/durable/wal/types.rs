@@ -294,10 +294,8 @@ pub(crate) struct WalCommitDescriptor {
 /// Descriptor emitted for a Begin record.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct WalBeginDescriptor {
-    /// Begin record offset.
-    pub(super) offset: WalOffset,
-    /// Transaction sequence.
-    pub(super) sequence: WalSequence,
+    /// Origin taken from the same measurement that consumed the Begin body.
+    pub(super) origin: super::transaction::Origin,
     /// Identity scheme declared by the transaction.
     pub(super) scheme: super::super::IdentityScheme,
     /// Optional non-authoritative hints.

@@ -353,6 +353,10 @@ use wal_measurement as measurement;
 use wal_physical_wire as physical_wire;
 #[path = "../crates/astrid-storage/src/engine/durable/wal/measured_record.rs"]
 mod wal_measured_record;
+use wal_measured_record as measured_record;
+use wal_transaction as transaction;
+#[path = "../crates/astrid-storage/src/engine/durable/wal/scan_progress.rs"]
+mod wal_scan_progress;
 #[path = "../crates/astrid-storage/src/engine/durable/wal/object_storage.rs"]
 mod wal_object_storage;
 #[path = "../crates/astrid-storage/src/engine/durable/wal/physical_wire.rs"]

@@ -9,8 +9,9 @@ use super::codec::{
     decode_root_body, new_digest, update_digest, validate_logical_body, wal_physical_limit,
 };
 use super::commit_wire::{AdmissionError, Mismatch};
-use super::measured_record::{DataKind, Measured};
+use super::measured_record::DataKind;
 use super::physical_wire::{Extent, extent};
+use super::scan_progress::ScanProgress;
 use super::types::{
     WalBeginDescriptor, WalError, WalEvent, WalLength, WalLimits, WalObjectDescriptor, WalOffset,
     WalOrdinal, WalRecordKind, WalResumeState, WalRootDescriptor, WalScanTail, WalSequence,
@@ -65,10 +66,8 @@ pub(crate) struct WalScanner<R, I, C, P> {
 }
 
 struct ActiveScan {
-    begin_offset: WalOffset,
-    sequence: WalSequence,
+    progress: ScanProgress,
     scheme: super::super::IdentityScheme,
-    counts: super::commit_wire::Counts,
     digest: blake3::Hasher,
     previous_object: Option<crate::storage_model::ObjectId>,
     previous_principal: Option<Vec<u8>>,
@@ -256,20 +255,22 @@ where
         let active = self.active.as_ref().ok_or(WalError::InvalidTransaction(
             "WAL active transaction disappeared",
         ))?;
+        let sequence = WalSequence::new(active.progress.origin().sequence)
+            .ok_or(WalError::InvalidTransaction("WAL active sequence is zero"))?;
         let body = super::record_wire::body_at_position(
             body,
             record.sequence.get(),
             record.ordinal.get(),
-            active.sequence.get(),
-            active.counts.logical,
+            sequence.get(),
+            active.progress.counts().logical,
         )
         .map_err(|error| match error {
             super::record_wire::PositionError::Sequence => WalError::SequenceMismatch {
-                expected: active.sequence,
+                expected: sequence,
                 found: record.sequence,
             },
             super::record_wire::PositionError::Ordinal => WalError::OrdinalMismatch {
-                expected: WalOrdinal::new(active.counts.logical),
+                expected: WalOrdinal::new(active.progress.counts().logical),
                 found: record.ordinal,
             },
         })?;
@@ -282,7 +283,7 @@ where
                 self.consume_object(offset, physical_length, record.flags, body)
             },
             WalRecordKind::Root => self.consume_root(offset, physical_length, body),
-            WalRecordKind::Commit => self.consume_commit(offset, physical_length, body),
+            WalRecordKind::Commit => self.consume_commit(offset, physical_length, body, sequence),
         }
     }
 
@@ -316,24 +317,26 @@ where
         if self.identity.scheme() != scheme {
             return Err(WalError::IdentitySchemeMismatch);
         }
-        let measured =
-            Measured::begin(record.sequence.get(), body).map_err(|_| WalError::CountOverflow {
-                field: "logical bytes",
-            })?;
         let mut digest = new_digest();
-        let (counts, ()) = measured.observe(update_digest(&mut digest));
+        let (progress, ()) = ScanProgress::start(
+            offset.get(),
+            record.sequence.get(),
+            body,
+            update_digest(&mut digest),
+        )
+        .map_err(|_| WalError::CountOverflow {
+            field: "logical bytes",
+        })?;
+        let origin = progress.origin();
         self.active = Some(ActiveScan {
-            begin_offset: offset,
-            sequence: record.sequence,
+            progress,
             scheme,
-            counts,
             digest,
             previous_object: None,
             previous_principal: None,
         });
         Ok(Some(WalEvent::Begin(WalBeginDescriptor {
-            offset,
-            sequence: record.sequence,
+            origin,
             scheme,
             hints,
         })))
@@ -351,7 +354,7 @@ where
         ))?;
         let scheme = active.scheme;
         let previous = active.previous_object;
-        if active.counts.roots != 0 {
+        if active.progress.counts().roots != 0 {
             return Err(WalError::OrderingViolation);
         }
         let (encoding, canonical) = decode_object_storage_body(body, flags, self.limits, offset)?;
@@ -359,14 +362,16 @@ where
         if !id.follows(previous) {
             return Err(WalError::OrderingViolation);
         }
-        let measured =
-            Measured::append(active.counts, DataKind::Object(encoding), body).map_err(|error| {
-                WalError::CountOverflow {
-                    field: error.field("ordinals"),
-                }
+        active
+            .progress
+            .append(
+                DataKind::Object(encoding),
+                body,
+                update_digest(&mut active.digest),
+            )
+            .map_err(|error| WalError::CountOverflow {
+                field: error.field("ordinals"),
             })?;
-        let (counts, ()) = measured.observe(update_digest(&mut active.digest));
-        active.counts = counts;
         active.previous_object = Some(id);
         Ok(Some(WalEvent::Object(WalObjectDescriptor {
             offset,
@@ -391,13 +396,12 @@ where
         if !super::root_history::follows(previous, transition.principal()) {
             return Err(WalError::OrderingViolation);
         }
-        let measured = Measured::append(active.counts, DataKind::Root, body).map_err(|error| {
-            WalError::CountOverflow {
+        active
+            .progress
+            .append(DataKind::Root, body, update_digest(&mut active.digest))
+            .map_err(|error| WalError::CountOverflow {
                 field: error.field("ordinals"),
-            }
-        })?;
-        let (counts, ()) = measured.observe(update_digest(&mut active.digest));
-        active.counts = counts;
+            })?;
         active.previous_principal = Some(transition.principal().to_vec());
         Ok(Some(WalEvent::Root(WalRootDescriptor {
             offset,
@@ -411,52 +415,55 @@ where
         offset: WalOffset,
         physical_length: WalLength,
         body: &[u8],
+        active_sequence: WalSequence,
     ) -> Result<Option<WalEvent>, WalError> {
         let active = self.active.as_ref().ok_or(WalError::InvalidTransaction(
             "WAL Commit has no active transaction",
         ))?;
-        let commit =
-            super::commit_wire::admit(active.begin_offset.get(), body, &active.counts, || {
-                *super::codec::finish_digest(&active.digest).as_bytes()
-            })
-            .map_err(|error| match error {
-                AdmissionError::ZeroRoots => WalError::ZeroRoots,
-                AdmissionError::Length => WalError::Corrupt {
-                    offset,
-                    detail: "WAL Commit body length is invalid",
-                },
-                AdmissionError::ZeroSequence => WalError::Corrupt {
-                    offset,
-                    detail: "WAL Commit sequence is zero",
-                },
-                AdmissionError::Mismatch(reason, sequence) => match reason {
-                    Mismatch::Digest => WalError::DigestMismatch,
-                    Mismatch::Sequence => match WalSequence::new(sequence) {
-                        Some(found) => WalError::CommitSequenceMismatch {
-                            expected: active.sequence,
-                            found,
-                        },
-                        None => WalError::Corrupt {
-                            offset,
-                            detail: "WAL Commit sequence is zero",
-                        },
+        let commit = super::commit_wire::admit(
+            active.progress.origin().offset,
+            body,
+            &active.progress.counts(),
+            || *super::codec::finish_digest(&active.digest).as_bytes(),
+        )
+        .map_err(|error| match error {
+            AdmissionError::ZeroRoots => WalError::ZeroRoots,
+            AdmissionError::Length => WalError::Corrupt {
+                offset,
+                detail: "WAL Commit body length is invalid",
+            },
+            AdmissionError::ZeroSequence => WalError::Corrupt {
+                offset,
+                detail: "WAL Commit sequence is zero",
+            },
+            AdmissionError::Mismatch(reason, sequence) => match reason {
+                Mismatch::Digest => WalError::DigestMismatch,
+                Mismatch::Sequence => match WalSequence::new(sequence) {
+                    Some(found) => WalError::CommitSequenceMismatch {
+                        expected: active_sequence,
+                        found,
                     },
-                    Mismatch::Logical => WalError::CommitCountMismatch {
-                        field: "logical records",
-                    },
-                    Mismatch::Objects => WalError::CommitCountMismatch { field: "objects" },
-                    Mismatch::Roots => WalError::CommitCountMismatch { field: "roots" },
-                    Mismatch::Bytes => WalError::CommitCountMismatch {
-                        field: "logical bytes",
+                    None => WalError::Corrupt {
+                        offset,
+                        detail: "WAL Commit sequence is zero",
                     },
                 },
-            })?;
+                Mismatch::Logical => WalError::CommitCountMismatch {
+                    field: "logical records",
+                },
+                Mismatch::Objects => WalError::CommitCountMismatch { field: "objects" },
+                Mismatch::Roots => WalError::CommitCountMismatch { field: "roots" },
+                Mismatch::Bytes => WalError::CommitCountMismatch {
+                    field: "logical bytes",
+                },
+            },
+        })?;
         let transaction = WalTransactionDescriptor {
             offset,
             length: physical_length,
             commit,
         };
-        self.last_sequence = Some(active.sequence);
+        self.last_sequence = Some(active_sequence);
         self.active = None;
         Ok(Some(WalEvent::Commit(transaction)))
     }
@@ -482,7 +489,10 @@ where
         force_tail: bool,
     ) -> Option<WalEvent> {
         use super::interior::{Boundary, boundary};
-        let active_begin = self.active.as_ref().map(|active| active.begin_offset.get());
+        let active_begin = self
+            .active
+            .as_ref()
+            .map(|active| active.progress.origin().offset);
         self.finished = true;
         match boundary(active_begin, offset.get(), force_tail) {
             Boundary::Tail(begin) => {

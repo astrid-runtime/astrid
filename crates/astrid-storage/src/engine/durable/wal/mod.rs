@@ -19,6 +19,7 @@ mod record_wire;
 mod replay;
 mod root_history;
 mod scan;
+mod scan_progress;
 mod transaction;
 mod types;
 mod writer;

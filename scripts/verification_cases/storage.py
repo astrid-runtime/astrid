@@ -44,7 +44,7 @@ def defects():
         (
             "stream scan releases the batch against the Commit offset",
             stream,
-            lambda source: replace_once(source, "commit_wire::admit(start as u64,body", "commit_wire::admit(cursor as u64,body"),
+            lambda source: replace_once(source, "commit_wire::admit(progress.origin().offset,body", "commit_wire::admit(cursor as u64,body"),
         ),
         (
             "stream scan swaps a root span for the Begin span",

@@ -24,8 +24,22 @@ def consumer_defects():
             lambda s, a=old, b=new: replace_once(s, a, b), consumer,
         )
 
-    marker = Path("crates/astrid-storage/src/engine/durable/wal/commit_wire.rs")
+    progress = Path("crates/astrid-storage/src/engine/durable/wal/scan_progress.rs")
     stream = Path("verification/hosted_wal_stream.rs")
+    for label, old, new, consumer in [
+        ("Begin position", "Self {begin:at,counts}", "Self {begin:0,counts}", progress),
+        ("Begin body", "Measured::begin(sequence,body)", "Measured::begin(sequence,&[])", progress),
+        ("origin retention", "&&& at==next", "&&& true", stream),
+        ("root count", "&&& after.roots as int==before.roots as int+(if kind is Root {1int} else {0int})", "&&& true", stream),
+        ("object count", "&&& after.objects as int==before.objects as int+(if kind is Object {1int} else {0int})", "&&& true", stream),
+        ("digest ordinal", "before.sequence,before.logical,body.len()", "before.sequence,0,body.len()", progress),
+    ]:
+        yield (
+            f"WAL scan progress loses {label}", progress,
+            lambda s, a=old, b=new: replace_once(s, a, b), consumer,
+        )
+
+    marker = Path("crates/astrid-storage/src/engine/durable/wal/commit_wire.rs")
     for label, old, new, consumer in [
         ("transaction origin", "checked.begin()==begin &&", "true &&", stream),
         ("root requirement", "if observed.roots==0", "if false", marker),

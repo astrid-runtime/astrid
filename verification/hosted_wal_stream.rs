@@ -2,7 +2,8 @@
 use crate::{commit_wire::{self, CheckedMarker, Counts}, hosted_wal_physical_model::read_at,
     wal_measured_record::{DataKind,Measured,ObjectEncoding}, wal_measurement,
     wal_physical_wire as physical, wal_record_wire::{self as logical,WalRecordKind}};
-use crate::wal_transaction::{advance, Batch, Event, Origin, Step};
+use crate::wal_transaction::{advance, Batch, Event, Step};
+use crate::wal_scan_progress::ScanProgress;
 use vstd::prelude::*;
 
 #[path = "hosted_wal_writer_trace.rs"]
@@ -160,22 +161,14 @@ spec fn receipt(stream:Seq<u8>,start:usize,limit:u64,
     &&& digest(transcript(rs)) == checked.marker().digest
 }
 
-fn observe(r:&Record, measured:Measured) -> (out:(Counts,Vec<u8>))
-    requires ({let (k,f,o,c,b) = measured.parts(); k == r.kind && f == r.flags &&
-        o == r.ordinal && c.sequence == r.sequence && b == r.body}),
-    ensures out.0 == measured.parts().3 && out.1@ == chunk(*r),
+fn collect(header:&[u8],body:&[u8]) -> (bytes:Vec<u8>)
+    ensures bytes@ == header@ + body@,
 {
-    let collect = |header:&[u8],body:&[u8]| -> (bytes:Vec<u8>) ensures bytes@ == header@ + body@ {
-        let mut bytes = Vec::new(); bytes.extend_from_slice(header); bytes.extend_from_slice(body);
-        assert(bytes@ =~= header@ + body@); bytes
-    };
-    let (counts,bytes) = measured.observe(collect);
-    proof {
-        let h = choose|h:&[u8]| h@ == wal_measurement::digest_header(r.kind,r.flags,r.sequence,r.ordinal,r.body.len() as u64)
-            && #[trigger] collect.ensures((h,r.body),bytes);
-        assert(collect.ensures((h,r.body),bytes));
-    }
-    (counts,bytes)
+    let mut bytes=Vec::new();
+    bytes.extend_from_slice(header);
+    bytes.extend_from_slice(body);
+    assert(bytes@ =~= header@ + body@);
+    bytes
 }
 
 /// Proof-only description of a complete transaction. Each state is the
@@ -279,12 +272,17 @@ fn scan_transaction<'a,H,F>(stream:&'a [u8],start:usize,limit:u64,chunk_size:usi
     if !matches!(begin.kind,WalRecordKind::Begin) || begin.ordinal != 0 {return None;}
     let sequence = begin.sequence;
     let mut cursor = begin.next;
-    let origin = Origin {sequence,offset:start as u64};
+    let (mut progress,mut data)=ScanProgress::start(start as u64,sequence,begin.body,collect).ok()?;
+    let origin=progress.origin();
     let mut batch = match advance(None,Event::<Record,Record>::Begin(origin)) {
         Ok(Step::Pending(batch)) => batch, _ => return None,
     };
-    let first = Measured::begin(sequence,begin.body).ok()?;
-    let (mut counts,mut data) = observe(&begin,first);
+    let mut counts=progress.counts();
+    proof {
+        let h=choose|h:&[u8]| h@==wal_measurement::digest_header(WalRecordKind::Begin,0,sequence,0,begin.body.len() as u64) &&
+            #[trigger] collect.ensures((h,begin.body),data);
+        assert(collect.ensures((h,begin.body),data));
+    }
     let ghost mut rs = seq![begin];
     assert(rs.drop_last() =~= Seq::<Record>::empty());
     assert(rs.last() == begin);
@@ -301,6 +299,7 @@ fn scan_transaction<'a,H,F>(stream:&'a [u8],start:usize,limit:u64,chunk_size:usi
             cursor <= stream.len(), rs.len() > 0, cursor == rs.last().next,
             data_chain(stream@,start,rs,limit,checksum@), data@ == transcript(rs),
             counts.objects == totals(rs).0, counts.roots == totals(rs).1, counts.bytes == totals(rs).2,
+            progress.state()==(origin.offset,counts),
             batch.contents().origin == origin, origin.offset == start, origin.sequence == sequence,
             batch.contents().objects == selected(rs,WalRecordKind::Object), batch.contents().roots == selected(rs,WalRecordKind::Root),
             batch.contents().objects.len() == counts.objects, batch.contents().roots.len() == counts.roots,
@@ -340,7 +339,7 @@ fn scan_transaction<'a,H,F>(stream:&'a [u8],start:usize,limit:u64,chunk_size:usi
                         assert forall|d:[u8;32]| #[trigger] compare.ensures((),d) implies d==expected.digest by {};
                     }
                 }
-                let commit=commit_wire::admit(start as u64,body,&counts,compare).ok()?;
+                let commit=commit_wire::admit(progress.origin().offset,body,&progress.counts(),compare).ok()?;
                 let (_,checked)=commit.parts();
                 assert(compare.ensures((),checked.marker().digest));
                 assert(finish.ensures((p,),checked.marker().digest));
@@ -356,11 +355,16 @@ fn scan_transaction<'a,H,F>(stream:&'a [u8],start:usize,limit:u64,chunk_size:usi
                 DataKind::Object(ObjectEncoding::from_flag(r.flags)?)
             },
         };
-        let measured = Measured::append(counts,kind,body).ok()?;
-        let (next,part) = observe(&r,measured);
+        let part=progress.append(kind,body,collect).ok()?;
+        proof {
+            let h=choose|h:&[u8]| h@==wal_measurement::digest_header(r.kind,r.flags,r.sequence,r.ordinal,r.body.len() as u64) &&
+                #[trigger] collect.ensures((h,body),part);
+            assert(collect.ensures((h,body),part));
+            assert(part@==chunk(r));
+        }
         let event = match kind { DataKind::Object(_) => Event::Object(r), DataKind::Root => Event::Root(r) };
         batch = match advance(Some(batch),event) { Ok(Step::Pending(batch)) => batch, _ => return None };
-        counts = next;
+        counts = progress.counts();
         cursor = r.next;
         data.extend_from_slice(&part);
         let ghost extended = rs.push(r);

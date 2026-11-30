@@ -19,7 +19,7 @@ use super::codec::{
 use super::folded_roots::FoldedRoots;
 use super::root_history::{self, BatchError, preparation, publication};
 use super::scan::WalScanner;
-use super::transaction::{self, Batch, Event, Origin, Step};
+use super::transaction::{self, Batch, Event, Step};
 use super::types::{WalEvent, WalObjectDescriptor, WalRootDescriptor};
 use super::{WalLimits, durable_error};
 use crate::engine::durable::format::{append_frames, canonical_record_bytes, encode_object_frame};
@@ -50,10 +50,7 @@ where
     let mut pending = None;
     loop {
         let event = match scanner.next_event().map_err(durable_error)? {
-            Some(WalEvent::Begin(begin)) => Event::Begin(Origin {
-                sequence: begin.sequence.get(),
-                offset: begin.offset.get(),
-            }),
+            Some(WalEvent::Begin(begin)) => Event::Begin(begin.origin),
             Some(WalEvent::Object(object)) => Event::Object(object),
             Some(WalEvent::Root(root)) => Event::Root(root),
             Some(WalEvent::Commit(tx)) => Event::Commit(tx.commit),

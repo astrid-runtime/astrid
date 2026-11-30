@@ -281,6 +281,7 @@ INPUTS = [
     Path("crates/astrid-storage/src/engine/durable/group/receipt.rs"),
     Path("crates/astrid-storage/src/engine/durable/frontier.rs"),
     Path("crates/astrid-storage/src/engine/durable/wal/measured_record.rs"),
+    Path("crates/astrid-storage/src/engine/durable/wal/scan_progress.rs"),
     Path("crates/astrid-storage/src/engine/durable/wal/object_storage.rs"),
     Path("crates/astrid-storage/src/engine/durable/wal/measurement.rs"),
     Path("crates/astrid-storage/src/engine/durable/wal/interior.rs"),

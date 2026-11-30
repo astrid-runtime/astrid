@@ -4,7 +4,7 @@ use vstd::prelude::*;
 
 verus! {
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) struct Origin {
     pub(super) sequence: u64,
     pub(super) offset: u64,
