@@ -492,6 +492,17 @@ def key_projection_consumers():
             lambda text, clause=clause, weaker=weaker: replace_once(text, clause, weaker), consumer,
         )
 
+    encoding = Path("crates/astrid-storage/src/kv/encoding.rs")
+    for label, before, after in [
+        ("lower bound", "let start = composite(namespace, prefix);", "let start = composite(namespace, &[]);"),
+        ("upper bound", "let end = prefix_end(namespace, prefix);", "let end = prefix_end(namespace, &[]);"),
+        ("strip length", "(start, end, namespace.len().saturating_add(1))", "(start, end, namespace.len())"),
+    ]:
+        yield (
+            f"KV prefix scan loses {label}", encoding,
+            lambda text, a=before, b=after: replace_once(text, a, b), encoding,
+        )
+
 
 def overlay_range_consumers():
     path = Path("crates/astrid-storage/src/kv/tree/overlay/range.rs")

@@ -55,6 +55,55 @@ fn overlay_wins(keys: &mut BTreeMap<Vec<u8>,bool>, original: Vec<u8>, replacemen
     key_projection::overlay(keys,replacement,value);
 }
 
+/// A prefix scan over an ordered immutable overlay and a checkpoint table
+/// already confined to that range returns every surviving matching address.
+/// Output retains the logical prefix (for example, "principal/").
+fn prefix_snapshot(
+    table: &mut BTreeMap<Vec<u8>,bool>,
+    root: Option<&std::sync::Arc<crate::traversal::Node>>,
+    namespace: &[u8], prefix: &[u8], target: &[u8],
+) -> (logical: Vec<Vec<u8>>)
+    requires btree_map_inv(old(table)), obeys_cmp::<Vec<u8>>(), obeys_cmp_deep_eq::<Vec<u8>>(),
+        crate::traversal::ordered(crate::traversal::deref_option(root)),
+        forall|k:Seq<u8>| old(table).deep_view().get(k) == Some(true) ==>
+            #[trigger] encoding::matches_prefix(k, namespace@ + seq![0u8] + prefix@),
+        encoding::matches_prefix(target@, prefix@),
+    ensures ({
+        let address = namespace@ + seq![0u8] + target@;
+        let overlay = crate::traversal::lookup_spec(crate::traversal::deref_option(root), address);
+        (exists|i:int| 0 <= i < logical.len() && #[trigger] logical@[i]@ == target@)
+            == match overlay {
+                Some(value) => value.is_some(),
+                None => old(table).deep_view().get(address) == Some(true),
+            }
+    }),
+{
+    let (start, end, strip) = encoding::projection_range(namespace, prefix);
+    crate::hosted_overlay_range::apply_snapshot(root, &start, &end, table);
+    assert forall|k:Vec<u8>| table@.get(k) == Some(true) implies
+        #[trigger] encoding::matches_prefix(k@, namespace@ + seq![0u8]) by {
+        visible(table, k@);
+        if !encoding::matches_prefix(k@, start@) {
+            assert(!encoding::range_contains(start@, end@, k@));
+            assert(old(table).deep_view().get(k@) == Some(true));
+        }
+        assert(encoding::matches_prefix(k@, start@));
+        let ns = namespace@ + seq![0u8];
+        assert forall|i:int| 0 <= i < ns.len() implies k@[i] == #[trigger] ns[i] by {
+            assert(start@[i] == ns[i]);
+            assert(k@[i] == start@[i]);
+        }
+    }
+    let address = encoding::composite(namespace, target);
+    assert(encoding::matches_prefix(address@, start@)) by {
+        assert forall|i:int| 0 <= i < start.len() implies address@[i] == #[trigger] start@[i] by {
+            if i >= strip { assert(target@[i-strip] == prefix@[i-strip]); }
+        }
+    }
+    assert(encoding::range_contains(start@, end@, address@));
+    namespace_keys(table, namespace, target)
+}
+
 /// For a single namespace the projected suffix identifies exactly one
 /// physical address. A false presence flag cannot return its logical key.
 pub(super) fn namespace_keys(keys: &BTreeMap<Vec<u8>,bool>, namespace: &[u8], target: &[u8]) -> (logical: Vec<Vec<u8>>)

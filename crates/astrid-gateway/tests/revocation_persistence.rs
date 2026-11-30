@@ -685,3 +685,44 @@ async fn invalid_recovered_fence_refuses_all_gateway_startup_paths() {
     let error = astrid_gateway::run(state, async {}).await.unwrap_err();
     assert!(format!("{error:#}").contains("expected 8"));
 }
+
+#[tokio::test]
+async fn principal_fences_survive_closing_and_reopening_the_runtime_volume() {
+    use astrid_gateway::revocations::{load_from_store, record_principal_max};
+    use astrid_storage::{StateOwner, open_runtime_kv};
+
+    let directory = tempfile::tempdir().expect("temporary runtime home");
+    let home = astrid_core::dirs::AstridHome::from_path(directory.path());
+    let unlimited = |_: &StateOwner| Ok(None);
+    let alice = PrincipalId::new("alice").expect("principal");
+    let neighbor = PrincipalId::new("alice-2").expect("principal");
+
+    let store = open_runtime_kv(&home, Arc::new(unlimited))
+        .await
+        .expect("open volume");
+    for (principal, requested, expected) in [(&alice, 20, 20), (&neighbor, 7, 7), (&alice, 3, 20)] {
+        assert_eq!(
+            record_principal_max(&*store, principal, requested)
+                .await
+                .expect("record epoch"),
+            expected
+        );
+    }
+    // The same logical key in an adjacent physical namespace must be excluded.
+    store
+        .set("system:gateway:revocations-2", "principal/alice", vec![0])
+        .await
+        .expect("write neighboring row");
+    store.close().await.expect("close volume");
+    drop(store);
+
+    let reopened = open_runtime_kv(&home, Arc::new(unlimited))
+        .await
+        .expect("reopen volume");
+    let (principals, devices) = load_from_store(&*reopened)
+        .await
+        .expect("recover fences from disk");
+    assert_eq!(principals, HashMap::from([(alice, 20), (neighbor, 7)]));
+    assert!(devices.is_empty());
+    reopened.close().await.expect("close recovered volume");
+}

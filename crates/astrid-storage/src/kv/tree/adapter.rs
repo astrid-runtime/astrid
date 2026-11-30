@@ -166,9 +166,8 @@ where
         validate_namespace(namespace)?;
         validate_prefix(prefix)?;
         let owner = self.resolver.resolve(namespace)?;
-        let start = composite_key(namespace, prefix);
-        let end = prefix_range_end(namespace, prefix);
-        let strip = namespace.len().saturating_add(1);
+        let (start, end, strip) =
+            super::encoding::projection_range(namespace.as_bytes(), prefix.as_bytes());
         let blocking = self.blocking_store();
         run_blocking(move || {
             blocking.read(owner, |context, header| {
@@ -186,10 +185,9 @@ where
         validate_namespace(namespace)?;
         validate_prefix(prefix)?;
         let owner = self.resolver.resolve(namespace)?;
-        let start = composite_key(namespace, prefix);
-        let end = prefix_range_end(namespace, prefix);
+        let (start, end, strip) =
+            super::encoding::projection_range(namespace.as_bytes(), prefix.as_bytes());
         let namespace = namespace.to_owned();
-        let strip = namespace.len().saturating_add(1);
         let blocking = self.blocking_store();
         run_blocking(move || {
             blocking.read(owner, |context, header| {
@@ -218,10 +216,9 @@ where
         validate_namespace(namespace)?;
         validate_prefix(prefix)?;
         let owner = self.resolver.resolve(namespace)?;
-        let start = composite_key(namespace, prefix);
-        let end = prefix_range_end(namespace, prefix);
+        let (start, end, strip) =
+            super::encoding::projection_range(namespace.as_bytes(), prefix.as_bytes());
         let namespace = namespace.to_owned();
-        let strip = namespace.len().saturating_add(1);
         let blocking = self.blocking_store();
         run_blocking(move || {
             blocking.read(owner, |context, header| {

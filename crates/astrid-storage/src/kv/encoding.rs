@@ -72,6 +72,18 @@ pub(super) fn prefix_end(namespace: &[u8], prefix: &[u8]) -> (end: Vec<u8>)
     }
 }
 
+/// The range includes the requested logical prefix. Projection removes only
+/// the namespace and separator so consumers can validate the complete key.
+pub(super) fn projection_range(namespace: &[u8], prefix: &[u8]) -> (out: (Vec<u8>, Vec<u8>, usize))
+    ensures out.0@ == namespace@ + seq![0u8] + prefix@,
+        exact_interval(out.0@, out.1@), out.2 == namespace.len() + 1,
+{
+    let start = composite(namespace, prefix);
+    let end = prefix_end(namespace, prefix);
+    assert(namespace.len() < start.len());
+    (start, end, namespace.len().saturating_add(1))
+}
+
 #[inline]
 pub(super) fn entry_in_range(key: &[u8], start: &[u8], end: &[u8]) -> (selected: bool)
     ensures selected == range_contains(start@, end@, key@),
