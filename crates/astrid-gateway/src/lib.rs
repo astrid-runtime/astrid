@@ -186,8 +186,9 @@ where
         .local_addr()
         .context("failed to read pre-bound gateway listener address")?;
     warn_if_plaintext_non_loopback(addr);
-    state.hydrate_revocations().await?;
+    let subscriptions = revocations::Subscriptions::hydrate(&state).await?;
     let workspace_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    revocations::Subscriptions::start(subscriptions, &state);
     serve_http_listener(
         state,
         listener,
@@ -214,12 +215,13 @@ async fn run_inner(
     })?;
 
     if let Some(tls_cfg) = state.config.tls.as_ref() {
-        state.hydrate_revocations().await?;
+        let subscriptions = revocations::Subscriptions::hydrate(&state).await?;
         // TLS path: bind via axum-server, layer rustls in front of
         // the same router. The plain-HTTP TcpListener::bind dance
         // doesn't apply here — axum-server opens its own listener.
         info!(addr = %addr, scheme = "https", "astrid-gateway listening (TLS)");
         let rustls = tls::load_rustls_config(tls_cfg).await?;
+        revocations::Subscriptions::start(subscriptions, &state);
         let router = tls::apply_hsts(routes::build_with_workspace_and_probe(
             state,
             workspace_root,
@@ -231,11 +233,12 @@ async fn run_inner(
 
     warn_if_plaintext_non_loopback(addr);
 
-    state.hydrate_revocations().await?;
+    let subscriptions = revocations::Subscriptions::hydrate(&state).await?;
 
     let listener = TcpListener::bind(addr)
         .await
         .with_context(|| format!("failed to bind gateway listener on {addr}"))?;
+    revocations::Subscriptions::start(subscriptions, &state);
     serve_http_listener(
         state,
         listener,
@@ -268,28 +271,6 @@ async fn serve_http_listener(
         .local_addr()
         .context("failed to read bound gateway listener address")?;
     info!(addr = %bound, scheme = "http", "astrid-gateway listening");
-
-    // Spawn the revocation watcher as soon as we know we have a live
-    // bus. Detached: the task exits when the bus drops at daemon
-    // shutdown, so no explicit join is needed.
-    if let Some(bus) = state.event_bus.clone() {
-        revocations::spawn_watcher(
-            bus.clone(),
-            Arc::clone(&state.revoked_at),
-            state.storage_kv.clone(),
-        );
-        // Per-device bearer revocation: evict a device-scoped bearer the
-        // instant its key_id is revoked via PairDeviceRevoke.
-        revocations::spawn_key_revocation_watcher(
-            bus,
-            Arc::clone(&state.revoked_key_ids),
-            state.storage_kv.clone(),
-        );
-    } else {
-        tracing::warn!(
-            "gateway running without a kernel event bus — bearer revocations on principal delete will NOT take effect for this process"
-        );
-    }
 
     let router = routes::build_with_workspace_and_probe(
         state,

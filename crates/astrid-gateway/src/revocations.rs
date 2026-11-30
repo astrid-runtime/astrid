@@ -37,6 +37,45 @@ use anyhow::Context;
 use astrid_core::PrincipalId;
 use astrid_storage::KvStore;
 
+/// Subscribe before reading persisted state, then process buffered events only
+/// after hydration succeeds so installing the snapshot cannot overwrite them.
+pub(crate) struct Subscriptions {
+    principals: astrid_events::EventReceiver,
+    devices: astrid_events::EventReceiver,
+}
+
+impl Subscriptions {
+    pub(crate) async fn hydrate(state: &crate::GatewayState) -> anyhow::Result<Option<Self>> {
+        let subscriptions = state.event_bus.as_ref().map(|bus| Self {
+            principals: bus
+                .subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "revocation_watcher"),
+            devices: bus
+                .subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "key_revocation_watcher"),
+        });
+        state.hydrate_revocations().await?;
+        Ok(subscriptions)
+    }
+
+    pub(crate) fn start(subscriptions: Option<Self>, state: &crate::GatewayState) {
+        if let Some(receivers) = subscriptions {
+            watch_principals(
+                receivers.principals,
+                Arc::clone(&state.revoked_at),
+                state.storage_kv.clone(),
+            );
+            watch_devices(
+                receivers.devices,
+                Arc::clone(&state.revoked_key_ids),
+                state.storage_kv.clone(),
+            );
+        } else {
+            tracing::warn!(
+                "gateway running without a kernel event bus; live revocation events are unavailable"
+            );
+        }
+    }
+}
+
 /// Fixed host-only control namespace. Capsules never receive this scope.
 pub const REVOCATION_NAMESPACE: &str = "system:gateway:revocations";
 const PRINCIPAL_PREFIX: &str = "principal/";
@@ -452,9 +491,19 @@ pub fn spawn_watcher(
     revoked_at: Arc<RwLock<HashMap<PrincipalId, u64>>>,
     storage: Option<Arc<dyn KvStore>>,
 ) {
+    watch_principals(
+        bus.subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "revocation_watcher"),
+        revoked_at,
+        storage,
+    );
+}
+
+fn watch_principals(
+    mut receiver: astrid_events::EventReceiver,
+    revoked_at: Arc<RwLock<HashMap<PrincipalId, u64>>>,
+    storage: Option<Arc<dyn KvStore>>,
+) {
     tokio::spawn(async move {
-        let mut receiver =
-            bus.subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "revocation_watcher");
         while let Some(event) = receiver.recv().await {
             let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
                 continue;
@@ -570,9 +619,19 @@ pub fn spawn_key_revocation_watcher(
     revoked_key_ids: Arc<RwLock<std::collections::HashMap<String, u64>>>,
     storage: Option<Arc<dyn KvStore>>,
 ) {
+    watch_devices(
+        bus.subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "key_revocation_watcher"),
+        revoked_key_ids,
+        storage,
+    );
+}
+
+fn watch_devices(
+    mut receiver: astrid_events::EventReceiver,
+    revoked_key_ids: Arc<RwLock<std::collections::HashMap<String, u64>>>,
+    storage: Option<Arc<dyn KvStore>>,
+) {
     tokio::spawn(async move {
-        let mut receiver =
-            bus.subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "key_revocation_watcher");
         while let Some(event) = receiver.recv().await {
             let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
                 continue;
