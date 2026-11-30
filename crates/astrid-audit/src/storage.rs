@@ -803,15 +803,15 @@ impl AuditStorage for KvAuditStorage {
     }
 
     async fn store(&self, entry: &AuditEntry) -> AuditResult<()> {
-        // Replay may still own the next sequence after a cancelled append.
-        // Finish it under the same writer lock before reserving another slot.
-        let guard = DURABLE_APPEND_LOCK.lock().await;
-        self.recover_append_intents().await?;
         let entry_key = entry.id.0.to_string();
 
         let entry_data =
             serde_json::to_vec(entry).map_err(|e| AuditError::SerializationError(e.to_string()))?;
 
+        // Replay may still own the next sequence after a cancelled append.
+        // Finish it under the same writer lock before reserving another slot.
+        let guard = DURABLE_APPEND_LOCK.lock().await;
+        self.recover_append_intents().await?;
         if let (_, Some(metadata)) = self
             .load_chain_metadata(&entry.session_id, entry.principal.as_ref())
             .await?
