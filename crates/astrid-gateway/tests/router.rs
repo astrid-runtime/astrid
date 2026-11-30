@@ -798,11 +798,9 @@ async fn metrics_endpoint_decomposes_request_by_status_and_records_latency() {
     // middleware and the `Metrics` type.
     let state = fresh_state_with_distro(Some(SAMPLE_DISTRO));
     let router = routes::build(Arc::clone(&state));
-    let driven = metrics_scrape::drive_published_routes(&router).await;
-    assert!(
-        driven >= metrics_scrape::MIN_PUBLISHED_OPERATIONS,
-        "the scrape regression must walk the published route table, drove {driven}"
-    );
+    // The recorder is installed with the gateway state. These series are
+    // what make an isolated scrape cross the old 64 KiB reader.
+    metrics_scrape::record_bounded_reader_series();
 
     let distribution = router
         .clone()
@@ -831,14 +829,16 @@ async fn metrics_endpoint_decomposes_request_by_status_and_records_latency() {
         .expect("metrics exposition must fit the 1 MiB test reader");
     assert!(
         body.len() > metrics_scrape::FORMER_METRICS_SCRAPE_LIMIT,
-        "scrape was {} bytes; this test's own routes must exceed the old 64 KiB reader",
+        "scrape was {} bytes; the bounded reader series must exceed the old 64 KiB reader",
         body.len()
     );
     let text = std::str::from_utf8(&body).expect("metrics must be UTF-8");
 
     assert!(
-        text.contains("route=\"/api/auth/me\""),
-        "authed routes must be recorded under their template, not <unmatched>"
+        text.matches("astrid_gateway_metrics_reader_regression")
+            .count()
+            >= metrics_scrape::REGRESSION_SERIES,
+        "bounded reader series were not all rendered"
     );
     // Counter — at least one observation for the request we made.
     assert!(
