@@ -406,12 +406,12 @@ fn read_object_record<I: PersistentObjectIdentity>(
     wal.read_exact(&mut header)
         .map_err(|source| io_error("read ASTWAL2 object replay header", source))?;
     let physical = decode_physical_header(&header, descriptor.offset()).map_err(durable_error)?;
-    let expected_length = u64::try_from(PHYSICAL_HEADER_LEN)
-        .ok()
-        .and_then(|header| header.checked_add(physical.payload_len().get()))
-        .ok_or(DurableError::EncodingOverflow)?;
-    if expected_length != descriptor.length().get()
-        || physical.payload_len() > wal_physical_limit(limits).length()
+    if !physical
+        .matches_descriptor(
+            descriptor.length().get(),
+            wal_physical_limit(limits).length().get(),
+        )
+        .ok_or(DurableError::EncodingOverflow)?
     {
         return Err(corrupt_wal("WAL object descriptor length mismatch"));
     }

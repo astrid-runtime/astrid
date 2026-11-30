@@ -23,6 +23,15 @@ pub(super) struct Envelope {
 }
 
 impl Envelope {
+    /// Admit a reread only when its complete physical length matches the scanned descriptor.
+    pub(super) fn matches_descriptor(self, length:u64, limit:u64) -> (out:Option<bool>)
+        ensures out.is_none() == (self.size as int + WIDTH > u64::MAX),
+            out matches Some(ok) ==> ok == (length as int == self.size as int + WIDTH && self.size <= limit),
+    {
+        let total = self.size.checked_add(WIDTH as u64)?;
+        Some(total == length && self.size <= limit)
+    }
+
     pub(super) open spec fn wire(self) -> Seq<u8> {
         MAGIC@ + seq![self.version,0u8,0u8,0u8] + vstd::bytes::spec_u64_to_le_bytes(self.size) + self.checksum@
     }

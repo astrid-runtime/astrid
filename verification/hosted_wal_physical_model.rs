@@ -110,6 +110,35 @@ pub(super) fn read_at<'a,F>(stream:&'a [u8], at:usize, limit:u64, hash:F,
     Some((end,payload,header))
 }
 
+/// An object replay rereading a valid frame at the scanned offset accepts
+/// precisely its occupied byte range, subject to the replay size limit.
+fn reread_extent<F>(stream:&[u8], at:usize, scanned_length:u64, scan_limit:u64, replay_limit:u64,
+    hash:F, Ghost(checksum):Ghost<spec_fn(Seq<u8>) -> [u8;32]>, chunk:usize)
+    -> (out:Option<(usize,bool)>)
+    where F: FnOnce([u8;8],u64,&[u8]) -> [u8;32],
+    requires forall|m:[u8;8],len:u64,data:&[u8]| #[trigger] hash.requires((m,len,data)),
+        forall|data:&[u8],sum:[u8;32]| #[trigger] hash.ensures((physical::MAGIC,data.len() as u64,data),sum)
+            ==> sum == checksum(data@),
+    ensures ({
+        let start = at as int + physical::WIDTH;
+        if start > stream.len() { out.is_none() } else {
+            let h = stream@.subrange(at as int,start);
+            let size = vstd::bytes::spec_u64_from_le_bytes(h.subrange(12,20));
+            let end = start + size;
+            &&& out.is_some() == (physical::supported(h) && end <= stream.len() && size <= scan_limit &&
+                checksum(stream@.subrange(start,end))@ == h.skip(20))
+            &&& out matches Some((next,admitted)) ==> next == end &&
+                admitted == (at as int + scanned_length == end && size <= replay_limit)
+        }
+    }),
+{
+    let (end,_,envelope) = read_at(stream,at,scan_limit,hash,Ghost(checksum),chunk)?;
+    proof { vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes(); }
+    assert(envelope.wire().subrange(12,20) =~= vstd::bytes::spec_u64_to_le_bytes(envelope.size));
+    let admitted = envelope.matches_descriptor(scanned_length,replay_limit)?;
+    Some((end,admitted))
+}
+
 /// A sealed logical frame is readable at its actual offset between arbitrary
 /// neighboring bytes. No bytes in either neighbor enter the selected payload.
 fn round_trip<F>(prefix:&[u8], suffix:&[u8], record:logical::Header, body:&[u8], limit:u64, hash:F,

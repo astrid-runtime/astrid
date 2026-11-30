@@ -814,6 +814,12 @@ def consumer_defects():
         Path("verification/hosted_wal_binding.rs"),
     )
     yield (
+        "object reread extent loses descriptor equality",
+        Path("crates/astrid-storage/src/engine/durable/wal/physical_wire.rs"),
+        lambda source: replace_once(source, "ok == (length as int == self.size as int + WIDTH && self.size <= limit)", "ok ==> self.size <= limit"),
+        Path("verification/hosted_wal_physical_model.rs"),
+    )
+    yield (
         "WAL physical consumer loses size equality",
         Path("crates/astrid-storage/src/engine/durable/wal/physical_wire.rs"),
         lambda source: replace_once(source, "e.size == vstd::bytes::spec_u64_from_le_bytes(header@.subrange(12,20))", "true"),
