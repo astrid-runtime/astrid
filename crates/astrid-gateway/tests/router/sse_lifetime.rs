@@ -77,12 +77,16 @@ async fn device_revocation_before_first_agent_feed_poll_suppresses_ready() {
 #[tokio::test]
 async fn signed_expiry_stops_an_open_feed() {
     use std::time::{SystemTime, UNIX_EPOCH};
-    let (state, _) = live_state();
+    let (state, bus) = live_state();
     let principal = PrincipalId::new("alice").unwrap();
     let token = mint_bearer(&state.signing.signer, &principal, 5);
     let expiry = verify_bearer(&state, &token).unwrap().expires_at_epoch;
-    let mut body = open(state, &token, "/api/agent/stream").await;
+    let mut body = open(state, &token, "/api/events").await;
     assert!(body.next().await.unwrap().is_ok());
+    publish_own_entry(&bus);
+    assert!(body.next().await.unwrap().is_ok());
+    let mut pending = Box::pin(body.next());
+    assert!(matches!(poll!(&mut pending), Poll::Pending));
     let deadline = UNIX_EPOCH + Duration::from_secs(expiry);
     tokio::time::sleep(
         deadline
@@ -90,5 +94,11 @@ async fn signed_expiry_stops_an_open_feed() {
             .unwrap_or_default(),
     )
     .await;
-    assert!(body.next().await.is_none());
+    publish_own_entry(&bus);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), pending)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
