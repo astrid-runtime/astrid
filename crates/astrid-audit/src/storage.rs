@@ -455,7 +455,7 @@ impl KvAuditStorage {
                 .await
                 .map_err(|e| AuditError::StorageError(e.to_string()))?
             {
-                return Ok(sequence.value());
+                return Ok(next.value());
             }
         }
     }
