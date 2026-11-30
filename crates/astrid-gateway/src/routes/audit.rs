@@ -378,14 +378,12 @@ fn paginate_page(
         anchor_entry_id,
     } = cursor;
     let initial_scope = access.current_principal_filter().map(PrincipalId::as_str);
-    let mut page = buffer::Buffer::new(limit, initial_scope);
-    let mut raw_last_ts = None;
-    let mut raw_ts_position = 0;
-    let mut boundary = position::Boundary::new(
+    let boundary = position::Boundary::new(
         anchor_entry_id.map(|id| id.as_u128()),
         cursor_ts,
         cursor_offset,
     );
+    let mut page = buffer::Buffer::new(limit, initial_scope, boundary);
     if let Some(previous) = cursor_scope.as_ref()
         && !buffer::continues(
             previous.principal_filter().map(PrincipalId::as_str),
@@ -409,31 +407,25 @@ fn paginate_page(
             continue;
         }
 
-        raw_ts_position = position::run_position(raw_last_ts, raw_ts_position, view.ts_epoch);
-        raw_last_ts = Some(view.ts_epoch);
-
         let current_scope = access.current_principal_filter().map(PrincipalId::as_str);
 
-        let at = buffer::Coordinate {
-            id: entry.id.0.as_u128(),
-            timestamp: view.ts_epoch,
-            offset: raw_ts_position,
-        };
         if page
-            .consider(&mut boundary, at, view, current_scope, |record| {
-                record.principal.as_deref()
-            })
+            .consider(
+                entry.id.0.as_u128(),
+                view.ts_epoch,
+                view,
+                current_scope,
+                |record| record.principal.as_deref(),
+            )
             .map_err(|()| GatewayError::BadRequest(CURSOR_SCOPE_CHANGED.into()))?
         {
             break;
         }
     }
 
-    if boundary.missing_anchor() {
-        return Err(GatewayError::BadRequest(CURSOR_ANCHOR_MISSING.into()));
-    }
-
-    let (page, cursor) = page.finish();
+    let (page, cursor) = page
+        .finish()
+        .ok_or_else(|| GatewayError::BadRequest(CURSOR_ANCHOR_MISSING.into()))?;
     let next_cursor = cursor.map(|(at, scope)| {
         format!(
             "{}_{}_{}_{}",

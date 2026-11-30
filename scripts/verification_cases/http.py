@@ -28,13 +28,16 @@ def defects():
     buffer = Path("crates/astrid-gateway/src/routes/audit/buffer.rs")
     scan = Path("verification/hosted_audit_buffer.rs")
     for name, old, new in [
+        ("may leak a missing-anchor page", "out.is_none() == (self.boundary is Seeking)", "out.is_none() ==> (self.boundary is Seeking)"),
+        ("may lose its observed timestamp", "final(self).previous_ts == Some(timestamp)", "true"),
+        ("may skip within a timestamp run", "final(self).position as int == if", "final(self).position as int <= if"),
         ("admits a wider scope", "result.is_err() == !narrows(old(self).scope, filter)", "result.is_err() ==> !narrows(old(self).scope, filter)"),
         ("forgets the observed scope", "result.is_ok() ==> final(self).scope == filter", "true"),
         ("substitutes the outgoing boundary", "final(self).last == Some((at, filter))", "final(self).last.is_some()"),
         ("loses the earlier visible boundary", "!added ==> final(self).last == old(self).last", "true"),
         ("drops the continuation signal", "final(self).continuation == (old(self).continuation || (after && !added))", "final(self).continuation ==> (old(self).continuation || (after && !added))"),
         ("substitutes returned rows", "result.0 == self.rows", "result.0.len() == self.rows.len()"),
-        ("drops the emitted boundary", "result.1 == if self.rows.len()", "false ==> result.1 == if self.rows.len()"),
+        ("drops the emitted boundary", "result.1 == if self.rows.len()", "true || result.1 == if self.rows.len()"),
     ]:
         yield (
             f"historical audit buffer {name}", buffer,

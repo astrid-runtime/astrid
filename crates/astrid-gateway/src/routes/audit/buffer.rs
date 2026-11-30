@@ -1,5 +1,8 @@
 //! Buffer admitted rows and remember the exact row used for continuation.
-use super::{page, position::Boundary};
+use super::{
+    page,
+    position::{self, Boundary},
+};
 use vstd::prelude::*;
 
 verus! {
@@ -24,6 +27,9 @@ pub(super) struct Coordinate {
 }
 
 pub(super) struct Buffer<'a, R> {
+    pub(super) boundary: Boundary,
+    pub(super) previous_ts: Option<u64>,
+    pub(super) position: usize,
     pub(super) rows: Vec<R>,
     pub(super) last: Option<(Coordinate, Option<&'a str>)>,
     pub(super) continuation: bool,
@@ -32,29 +38,35 @@ pub(super) struct Buffer<'a, R> {
 }
 
 impl<'a, R> Buffer<'a, R> {
-    pub(super) fn new(limit: usize, scope: Option<&'a str>) -> (b: Self)
+    pub(super) fn new(limit: usize, scope: Option<&'a str>, boundary: Boundary) -> (b: Self)
         ensures b.rows@ == Seq::<R>::empty(), b.last.is_none(), !b.continuation, b.limit == limit, b.scope == scope,
+            b.boundary == boundary, b.previous_ts.is_none(), b.position == 0,
     {
-        Self { rows: Vec::new(), last: None, continuation: false, limit, scope }
+        Self { boundary, previous_ts: None, position: 0, rows: Vec::new(), last: None, continuation: false, limit, scope }
     }
 
     /// Return true when the first candidate beyond a full page ends the walk.
     pub(super) fn consider<F: Fn(&R) -> Option<&str>>(
-        &mut self, boundary: &mut Boundary, at: Coordinate, row: R,
+        &mut self, id: u128, timestamp: u64, row: R,
         filter: Option<&'a str>, owner: F,
     ) -> (result: Result<bool, ()>)
         requires filter.is_some() ==> owner.requires((&row,)),
         ensures
             final(self).limit == old(self).limit,
             result.is_err() == !narrows(old(self).scope, filter),
-            result.is_err() ==> (*final(self) == *old(self) && *final(boundary) == *old(boundary)),
+            result.is_err() ==> *final(self) == *old(self),
             result.is_ok() ==> final(self).scope == filter,
-            result.is_ok() ==> *final(boundary) == match *old(boundary) {
-                Boundary::Seeking(anchor) if anchor == at.id => Boundary::AfterAnchor,
+            result.is_ok() ==> final(self).previous_ts == Some(timestamp),
+            result.is_ok() ==> final(self).position as int == if old(self).previous_ts == Some(timestamp) {
+                if old(self).position == usize::MAX { usize::MAX as int } else { old(self).position as int + 1 }
+            } else { 1int },
+            result.is_ok() ==> final(self).boundary == match old(self).boundary {
+                Boundary::Seeking(anchor) if anchor == id => Boundary::AfterAnchor,
                 previous => previous,
             },
             result matches Ok(stop) ==> ({
-                let after = match *old(boundary) {
+                let at = Coordinate { id, timestamp, offset: final(self).position };
+                let after = match old(self).boundary {
                     Boundary::Seeking(_) => false,
                     Boundary::Legacy(t, n) => at.timestamp < t || (at.timestamp == t && at.offset > n),
                     _ => true,
@@ -73,7 +85,10 @@ impl<'a, R> Buffer<'a, R> {
     {
         if !continues(self.scope, filter) { return Err(()); }
         self.scope = filter;
-        if !boundary.consider(at.id, at.timestamp, at.offset) { return Ok(false); }
+        self.position = position::run_position(self.previous_ts, self.position, timestamp);
+        self.previous_ts = Some(timestamp);
+        let at = Coordinate { id, timestamp, offset: self.position };
+        if !self.boundary.consider(id, timestamp, at.offset) { return Ok(false); }
         if page::full(&self.rows, self.limit) {
             self.continuation = true;
             return Ok(true);
@@ -86,13 +101,16 @@ impl<'a, R> Buffer<'a, R> {
         Ok(false)
     }
 
-    pub(super) fn finish(self) -> (result: (Vec<R>, Option<(Coordinate, Option<&'a str>)>))
-        ensures result.0 == self.rows, result.1 == if self.rows.len() == self.limit && self.continuation {
-            self.last
-        } else { None },
+    pub(super) fn finish(self) -> (out: Option<(Vec<R>, Option<(Coordinate, Option<&'a str>)>)>)
+        ensures
+            out.is_none() == (self.boundary is Seeking),
+            out matches Some(result) ==> (result.0 == self.rows && result.1 == if self.rows.len() == self.limit && self.continuation {
+                self.last
+            } else { None }),
     {
+        if self.boundary.missing_anchor() { return None; }
         let cursor = if self.rows.len() == self.limit && self.continuation { self.last } else { None };
-        (self.rows, cursor)
+        Some((self.rows, cursor))
     }
 }
 }

@@ -18,9 +18,11 @@ fn actor<'a>(row: &'a Row) -> (out: Scope<'a>)
     row.actor
 }
 
-type Candidate<'a> = (Coordinate, Scope<'a>, Row<'a>);
+type Candidate<'a> = (u128, u64, Scope<'a>, Row<'a>);
 
 struct Walk<'a> {
+    previous_ts: Option<u64>,
+    position: usize,
     boundary: Boundary,
     rows: Seq<Row<'a>>,
     anchor: Option<(Coordinate, Scope<'a>)>,
@@ -31,7 +33,11 @@ struct Walk<'a> {
 }
 
 spec fn advance<'a>(previous: Walk<'a>, limit: usize, candidate: Candidate<'a>) -> Walk<'a> {
-    let (at, scope, row) = candidate;
+    let (id, timestamp, scope, row) = candidate;
+    let position = if previous.previous_ts != Some(timestamp) { 1usize }
+        else if previous.position == usize::MAX { usize::MAX }
+        else { (previous.position + 1) as usize };
+    let at = Coordinate { id, timestamp, offset: position };
     let after = match previous.boundary {
         Boundary::Seeking(_) => false,
         Boundary::Legacy(t, n) => at.timestamp < t || (at.timestamp == t && at.offset > n),
@@ -41,16 +47,16 @@ spec fn advance<'a>(previous: Walk<'a>, limit: usize, candidate: Candidate<'a>) 
     else if previous.scope matches Some(p) && !(scope matches Some(c) && p@ == c@) {
         Walk { refused: true, ..previous }
     } else if !after {
-        Walk { scope, boundary: match previous.boundary {
+        Walk { previous_ts: Some(timestamp), position, scope, boundary: match previous.boundary {
             Boundary::Seeking(id) if id == at.id => Boundary::AfterAnchor,
             other => other,
         }, ..previous }
     } else if previous.rows.len() >= limit {
-        Walk { scope, stopped: true, continued: true, ..previous }
+        Walk { previous_ts: Some(timestamp), position, scope, stopped: true, continued: true, ..previous }
     } else if scope matches Some(p) && !(row.actor matches Some(v) && p@ == v@) {
-        Walk { scope, continued: true, ..previous }
+        Walk { previous_ts: Some(timestamp), position, scope, continued: true, ..previous }
     } else {
-        Walk { scope, rows: previous.rows.push(row), anchor: Some((at, scope)), ..previous }
+        Walk { previous_ts: Some(timestamp), position, scope, rows: previous.rows.push(row), anchor: Some((at, scope)), ..previous }
     }
 }
 
@@ -58,7 +64,7 @@ spec fn walk<'a>(start: Boundary, initial: Scope<'a>, limit: usize, candidates: 
     decreases n,
 {
     if n <= 0 {
-        Walk { boundary: start, rows: Seq::empty(), anchor: None, continued: false, stopped: false, scope: initial, refused: false }
+        Walk { previous_ts: None, position: 0, boundary: start, rows: Seq::empty(), anchor: None, continued: false, stopped: false, scope: initial, refused: false }
     } else { advance(walk(start, initial, limit, candidates, n-1), limit, candidates[n-1]) }
 }
 
@@ -71,8 +77,7 @@ fn scan<'a>(start: Boundary, initial: Scope<'a>, limit: usize, candidates: &[Can
             cursor == if rows.len() == limit && expected.continued { expected.anchor } else { None }))
     }),
 {
-    let mut boundary = start;
-    let mut buf = Buffer::new(limit, initial);
+    let mut buf = Buffer::new(limit, initial, start);
     let mut stopped = false;
     let mut refused = false;
     let mut i = 0;
@@ -84,7 +89,9 @@ fn scan<'a>(start: Boundary, initial: Scope<'a>, limit: usize, candidates: &[Can
                 &&& buf.rows@ == expected.rows
                 &&& buf.last == expected.anchor
                 &&& buf.continuation == expected.continued
-                &&& boundary == expected.boundary
+                &&& buf.boundary == expected.boundary
+                &&& buf.previous_ts == expected.previous_ts
+                &&& buf.position == expected.position
                 &&& refused == expected.refused
                 &&& buf.scope == expected.scope
                 &&& stopped == expected.stopped
@@ -92,14 +99,14 @@ fn scan<'a>(start: Boundary, initial: Scope<'a>, limit: usize, candidates: &[Can
         decreases candidates.len() - i,
     {
         if !stopped && !refused {
-            let (at, scope, row) = candidates[i];
-            match buf.consider(&mut boundary, at, row, scope, actor) {
+            let (id, ts, scope, row) = candidates[i];
+            match buf.consider(id, ts, row, scope, actor) {
                 Err(()) => refused = true,
                 Ok(done) => stopped = done,
             }
         }
         i += 1;
     }
-    if refused || boundary.missing_anchor() { None } else { Some(buf.finish()) }
+    if refused { None } else { buf.finish() }
 }
 }
