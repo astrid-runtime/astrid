@@ -87,7 +87,7 @@ async fn acknowledged_device_removal_survives_process_exit_and_kernel_reopen() {
     // policy. Each decision must use the flags from its own cold profile read.
     let home = AstridHome::from_path(home.path());
     let mut profile = super::PrincipalProfile::load_required(&home, &owner).unwrap();
-    for (enabled, keypair) in [(false, true), (true, false), (true, true)] {
+    for (enabled, keypair) in [(false, true), (true, false), (false, false), (true, true)] {
         profile.enabled = enabled;
         profile
             .auth
