@@ -4,7 +4,7 @@ The [hosted security contract](hosted-security-contract.md) defines the full aut
 
 ## Hosted assurance status
 
-The whole-host claim remains open. The guest inventory enumerates 202 functions and 15 implicit destructors, and the management inventory enumerates 20 kernel and 48 admin request variants. These counts measure entry points. A single entry can cause multiple effects, including a response disclosing data, a queued action, or a write performed after its caller cancels. Native socket and MCP ingress also reach effects outside the guest linker.
+The whole-host claim remains open. The guest inventory enumerates 202 functions and 15 implicit destructors, and the management inventory enumerates 20 kernel and 48 admin request variants. These counts measure entry points. A single entry can cause multiple effects, including a response disclosing data, a queued action, or a write performed after its caller cancels. Native socket and MCP ingress also reach effects outside the guest linker. The gateway HTTP inventory maps 57 explicit methods to admission classes and effect targets in the [scenario manifest](../e2e/http-scenarios.toml).
 
 | Operation | What the checker establishes | What the full hosted claim still needs |
 | --- | --- | --- |

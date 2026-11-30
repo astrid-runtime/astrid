@@ -519,70 +519,8 @@ fn openapi_types_kernel_payloads_instead_of_opaque_json() {
     );
 }
 
-// Every concrete method/path the router exposes. Keep this table next to the
-// router drift test and update it with any route registration change; it is the
-// only maintained inventory because axum does not expose one after build.
-const ROUTER_METHODS: &[(&str, &str)] = &[
-    // Public
-    ("GET", "/api/distribution"),
-    ("GET", "/api/distribution/onboarding"),
-    ("POST", "/api/auth/redeem"),
-    ("POST", "/api/auth/pair-device/redeem"),
-    ("GET", "/api/openapi.json"),
-    ("GET", "/healthz"),
-    ("GET", "/metrics"),
-    // Authed
-    ("GET", "/api/auth/me"),
-    ("POST", "/api/auth/refresh"),
-    ("POST", "/api/auth/pair-device"),
-    ("GET", "/api/sys/principals"),
-    ("POST", "/api/sys/principals"),
-    ("GET", "/api/sys/principals/{id}"),
-    ("PATCH", "/api/sys/principals/{id}"),
-    ("DELETE", "/api/sys/principals/{id}"),
-    ("POST", "/api/sys/principals/{id}/enable"),
-    ("POST", "/api/sys/principals/{id}/disable"),
-    ("POST", "/api/sys/principals/{id}/caps"),
-    ("DELETE", "/api/sys/principals/{id}/caps"),
-    ("GET", "/api/sys/principals/{id}/quotas"),
-    ("PUT", "/api/sys/principals/{id}/quotas"),
-    ("GET", "/api/sys/principals/{id}/usage"),
-    ("GET", "/api/sys/principals/{id}/devices"),
-    ("DELETE", "/api/sys/principals/{id}/devices/{key_id}"),
-    ("GET", "/api/sys/groups"),
-    ("POST", "/api/sys/groups"),
-    ("PATCH", "/api/sys/groups/{name}"),
-    ("DELETE", "/api/sys/groups/{name}"),
-    ("POST", "/api/sys/invites"),
-    ("GET", "/api/sys/invites"),
-    ("DELETE", "/api/sys/invites/{fingerprint}"),
-    ("GET", "/api/sys/capabilities"),
-    ("GET", "/api/capsules"),
-    ("POST", "/api/capsules"),
-    ("GET", "/api/capsules/{id}"),
-    ("GET", "/api/capsules/{id}/topics"),
-    ("GET", "/api/capsules/{id}/env"),
-    ("POST", "/api/capsules/{id}/env/{field}"),
-    ("GET", "/api/events"),
-    ("GET", "/api/sys/audit"),
-    ("POST", "/api/agent/prompt"),
-    ("GET", "/api/agent/requests"),
-    ("GET", "/api/agent/stream"),
-    ("GET", "/api/agent/sessions"),
-    ("GET", "/api/agent/sessions/search"),
-    ("GET", "/api/agent/sessions/{id}"),
-    ("PATCH", "/api/agent/sessions/{id}"),
-    ("DELETE", "/api/agent/sessions/{id}"),
-    ("GET", "/api/agent/sessions/{id}/messages"),
-    ("POST", "/api/agent/elicit-response"),
-    ("POST", "/api/agent/approval-response"),
-    ("GET", "/api/models"),
-    ("GET", "/api/models/active"),
-    ("PUT", "/api/models/active"),
-    ("GET", "/api/sys/status"),
-    ("GET", "/api/sys/readiness"),
-    ("POST", "/api/sys/capsules/reload"),
-];
+#[path = "router/http_inventory.rs"]
+mod http_inventory;
 
 #[test]
 fn openapi_lists_every_router_route() {
@@ -593,13 +531,10 @@ fn openapi_lists_every_router_route() {
     // macro), this test catches it before review. The same method/path must
     // also have a runtime scenario or explicit waiver in e2e/http-scenarios.toml.
     use astrid_gateway::openapi::ApiDoc;
-    use std::collections::BTreeSet;
     use utoipa::OpenApi;
 
-    let router: BTreeSet<String> = ROUTER_METHODS
-        .iter()
-        .map(|(method, path)| format!("{method} {path}"))
-        .collect();
+    let router: std::collections::BTreeSet<_> =
+        http_inventory::registered_methods().into_keys().collect();
     let spec = openapi_methods(ApiDoc::openapi());
     let manifest = parse_http_manifest(
         include_str!("../../../e2e/http-scenarios.toml"),

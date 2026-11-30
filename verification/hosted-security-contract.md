@@ -107,6 +107,12 @@ Send supplies the verified selector with the store's registry, the parsed uplink
 
 The registry belongs to the capsule instance. Returning a pooled store clears invocation state but retains its registered descriptors. A later caller on that store with the uplink capability and matching ID can send using a retained descriptor. The verified selector takes a generic guard and sink. Its tracked-call theorem uses a single principal's transition state and a tuple-valued sink. The concrete guard destructor, message builder and channel operation are exercised by runtime tests and still require implementation refinement. The tracked-call theorem assumes a tracker. The pooled constructor installs one. Constructors with optional or absent trackers require separate reachability analysis. The proof still needs to establish the authority of each store configuration, the binding between a runtime guard and its principal generation, and channel creation and lifetime. The tracked tree exposes the receiver to embedders through `take_inbound_rx`. Successful enqueue alone establishes no claim about processing by a downstream recipient.
 
+## Hosted HTTP gateway inventory
+
+The gateway registers 57 explicit method and path pairs. Of these, 50 require a bearer, two redeem a supplied token, and five serve public discovery or operational data. The [HTTP scenario manifest](../e2e/http-scenarios.toml) names the admission class, scenario and target obligation for every pair. The obligation includes the recipient when the effect is disclosure.
+
+The gateway integration tests compare the route declarations in `astrid-gateway/src/routes/mod.rs` with OpenAPI and the scenario manifest, including chained HTTP methods on session resources. A dispatch test checks the methods advertised by the composed router for each registered path. A separate test checks refusal without credentials on every bearer route, including implicit HEAD requests to protected GET routes. The configured CORS layer can serve preflights. The endpoint count excludes those framework behaviors. Authentication at dispatch is one boundary. Authorizing the actual downstream effect still requires tracing kernel requests, local workspace reads and writes, token redemption, and each disclosure or publication across a long-lived stream.
+
 ## Hosted management IPC inventory
 
 The request bus has two management subscribers. The kernel subscriber decodes
