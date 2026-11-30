@@ -38,6 +38,9 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use tower::ServiceExt;
 
+#[path = "router/metrics_scrape.rs"]
+mod metrics_scrape;
+
 const SAMPLE_DISTRO: &str = r#"
 schema-version = 1
 
@@ -795,34 +798,48 @@ async fn metrics_endpoint_decomposes_request_by_status_and_records_latency() {
     // middleware and the `Metrics` type.
     let state = fresh_state_with_distro(Some(SAMPLE_DISTRO));
     let router = routes::build(Arc::clone(&state));
+    let driven = metrics_scrape::drive_published_routes(&router).await;
+    assert!(
+        driven >= metrics_scrape::MIN_PUBLISHED_OPERATIONS,
+        "the scrape regression must walk the published route table, drove {driven}"
+    );
 
-    // Drive one /api/distribution → expected 200.
-    let resp = router
+    let distribution = router
         .clone()
         .oneshot(
             Request::builder()
                 .uri("/api/distribution")
                 .body(Body::empty())
-                .unwrap(),
+                .expect("distribution request"),
         )
         .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+        .expect("distribution response");
+    assert_eq!(distribution.status(), StatusCode::OK);
 
-    // Scrape /metrics and verify shape.
-    let metrics_resp = router
+    let metrics = router
         .oneshot(
             Request::builder()
                 .uri("/metrics")
                 .body(Body::empty())
-                .unwrap(),
+                .expect("metrics request"),
         )
         .await
-        .unwrap();
-    assert_eq!(metrics_resp.status(), StatusCode::OK);
-    let body = to_bytes(metrics_resp.into_body(), 64 * 1024).await.unwrap();
+        .expect("metrics response");
+    assert_eq!(metrics.status(), StatusCode::OK);
+    let body = to_bytes(metrics.into_body(), metrics_scrape::METRICS_SCRAPE_CEILING)
+        .await
+        .expect("metrics exposition must fit the 1 MiB test reader");
+    assert!(
+        body.len() > metrics_scrape::FORMER_METRICS_SCRAPE_LIMIT,
+        "scrape was {} bytes; this test's own routes must exceed the old 64 KiB reader",
+        body.len()
+    );
     let text = std::str::from_utf8(&body).expect("metrics must be UTF-8");
 
+    assert!(
+        text.contains("route=\"/api/auth/me\""),
+        "authed routes must be recorded under their template, not <unmatched>"
+    );
     // Counter — at least one observation for the request we made.
     assert!(
         text.contains(
