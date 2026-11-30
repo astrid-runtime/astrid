@@ -10,6 +10,8 @@ def defects():
     yield from recovered_bearer_epoch()
     yield from principal_fence_record()
     yield from principal_fence_reply()
+    yield from principal_fence_identity()
+    yield from principal_fence_table()
     page = Path("crates/astrid-gateway/src/routes/audit/page.rs")
     history = Path("verification/hosted_audit_page.rs")
     for name, old, new in [
@@ -282,5 +284,36 @@ def principal_fence_reply():
     ]:
         yield (
             f"principal fence writer may {label}", record,
+            lambda text, a=old, b=new: replace_once(text, a, b), consumer,
+        )
+
+
+def principal_fence_identity():
+    key = Path("crates/astrid-gateway/src/revocations/principal_key.rs")
+    record = Path("crates/astrid-gateway/src/revocations/record.rs")
+    consumer = Path("verification/hosted_event_frame.rs")
+    for label, source, old, new in [
+        ("write a different alias", key, "ensures key@ == PREFIX@ + alias@", "ensures key@.len() == PREFIX@.len() + alias@.len()"),
+        ("discard a valid key", key, "out.is_some() == (key.is_ascii()", "out.is_some() ==> (key.is_ascii()"),
+        ("recover another owner", key, "Some(alias) ==> key@ == PREFIX@ + alias@", "Some(alias) ==> alias@.len() == key@.len() - PREFIX@.len()"),
+        ("use another namespace", record, "record.namespace == REVOCATION_NAMESPACE", "true"),
+        ("use another storage key", record, "ensures record.key == key", "ensures true"),
+    ]:
+        yield (
+            f"principal fence may {label}", source,
+            lambda text, a=old, b=new: replace_once(text, a, b), consumer,
+        )
+
+
+def principal_fence_table():
+    table = Path("crates/astrid-gateway/src/revocations/fences.rs")
+    consumer = Path("verification/hosted_event_frame.rs")
+    for label, old, new in [
+        ("modify a neighboring row", "final(rows)@ == old(rows)@.insert(principal, epoch)", "final(rows)@.contains_key(principal)"),
+        ("keep a stale serving table", "*final(live) == recovered", "true"),
+        ("look up another principal", "ensures epoch == if live@.contains_key(*principal)", "ensures epoch.is_none() || epoch == if live@.contains_key(*principal)"),
+    ]:
+        yield (
+            f"recovered fence table may {label}", table,
             lambda text, a=old, b=new: replace_once(text, a, b), consumer,
         )

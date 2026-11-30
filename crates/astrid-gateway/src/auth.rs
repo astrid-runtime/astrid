@@ -335,12 +335,13 @@ impl CallerContext {
         let live = bearer.live(
             now,
             |principal| {
-                state
-                    .revoked_at
-                    .read()
-                    .expect("revocation map poisoned — fail-stop on the auth path")
-                    .get(principal)
-                    .copied()
+                crate::revocations::fences::lookup(
+                    &state
+                        .revoked_at
+                        .read()
+                        .expect("revocation map poisoned — fail-stop on the auth path"),
+                    principal,
+                )
             },
             |_, key_id, issued| {
                 state

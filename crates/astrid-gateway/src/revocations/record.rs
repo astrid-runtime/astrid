@@ -3,6 +3,8 @@ use super::epoch;
 use vstd::prelude::*;
 
 verus! {
+/// Fixed host-only namespace for gateway revocation state.
+pub const REVOCATION_NAMESPACE: &str = "system:gateway:revocations";
 pub(crate) struct Record<'a> {
     pub(crate) namespace: &'a str,
     pub(crate) key: &'a str,
@@ -33,6 +35,12 @@ pub(crate) fn finish_fallback<E>(result: Result<(), E>) -> (out: Result<u64, E>)
 }
 
 impl<'a> Record<'a> {
+    pub(crate) fn at(key: &'a str) -> (record: Self)
+        ensures record.key == key, record.namespace == REVOCATION_NAMESPACE,
+    {
+        Self { namespace: REVOCATION_NAMESPACE, key }
+    }
+
     pub(crate) fn read<T, F>(&self, get: F) -> (out: T)
         where F: FnOnce(&'a str, &'a str) -> T,
         requires get.requires((self.namespace, self.key)),

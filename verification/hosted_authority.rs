@@ -16,6 +16,10 @@ mod revocation_epoch;
 use revocation_epoch as epoch;
 #[path = "../crates/astrid-gateway/src/revocations/record.rs"]
 mod gateway_record;
+#[path = "../crates/astrid-gateway/src/revocations/principal_key.rs"]
+mod gateway_principal_key;
+#[path = "../crates/astrid-gateway/src/revocations/fences.rs"]
+mod gateway_fences;
 mod hosted_event_frame;
 #[path = "../crates/astrid-gateway/src/routes/events/disclosure.rs"]
 mod audit_disclosure;

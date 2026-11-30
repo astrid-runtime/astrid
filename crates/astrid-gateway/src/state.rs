@@ -390,10 +390,13 @@ impl GatewayState {
         };
         let _ = crate::revocations::migrate_legacy_file(store).await?;
         let (principals, devices) = crate::revocations::load_from_store(store).await?;
-        *self
-            .revoked_at
-            .write()
-            .expect("revocation map poisoned during startup hydration") = principals;
+        crate::revocations::fences::publish(
+            &mut self
+                .revoked_at
+                .write()
+                .expect("revocation map poisoned during startup hydration"),
+            principals,
+        );
         *self
             .revoked_key_ids
             .write()

@@ -2,31 +2,32 @@
 use crate::bearer_lifetime::Lifetime;
 use crate::frame_poll::{self, BodyStep};
 use vstd::prelude::*;
+use vstd::string::StringSliceAdditionalSpecFns;
 
 verus! {
 struct Observation<'a> {
     now: u64,
-    principal: u128,
+    principal: &'a str,
     principal_epoch: Option<u64>,
     key: &'a str,
     key_epoch: Option<u64>,
 }
 
 impl Observation<'_> {
-    spec fn allows(self, b: &Lifetime<u128>) -> bool {
+    spec fn allows(self, b: &Lifetime<&str>) -> bool {
         &&& self.now < b.expires
-        &&& !(self.principal == *b.principal && (self.principal_epoch matches Some(at) && b.issued <= at))
+        &&& !(self.principal@ == (*b.principal)@ && (self.principal_epoch matches Some(at) && b.issued <= at))
         &&& !(b.device matches Some(key) && key@ == self.key@ && (self.key_epoch matches Some(at) && b.issued <= at))
     }
 
-    fn observe(&self, b: &Lifetime<u128>) -> (live: bool)
+    fn observe(&self, b: &Lifetime<&str>) -> (live: bool)
         ensures live == self.allows(b),
     {
         b.live(self.now,
-            |subject: &u128| -> (epoch: Option<u64>)
-                ensures epoch == if *subject == self.principal { self.principal_epoch } else { None },
+            |subject: &&str| -> (epoch: Option<u64>)
+                ensures epoch == if (*subject)@ == self.principal@ { self.principal_epoch } else { None },
             { if *subject == self.principal { self.principal_epoch } else { None } },
-            |_: &u128, key: &str, issued: u64| -> (denied: bool)
+            |_: &&str, key: &str, issued: u64| -> (denied: bool)
                 ensures denied == (key@ == self.key@ && (self.key_epoch matches Some(at) && issued <= at)),
             { match self.key_epoch {
                 Some(at) => key == self.key && issued <= at,
@@ -35,7 +36,7 @@ impl Observation<'_> {
     }
 }
 
-fn observed_poll<T>(bearer: &Lifetime<u128>, input: BodyStep<T>,
+fn observed_poll<T>(bearer: &Lifetime<&str>, input: BodyStep<T>,
     first: &Observation, last: &Observation) -> (out: BodyStep<T>)
     ensures out == if !first.allows(bearer) { BodyStep::Closed } else {
         match input {
@@ -46,27 +47,45 @@ fn observed_poll<T>(bearer: &Lifetime<u128>, input: BodyStep<T>,
     },
 {
     frame_poll::drive(bearer,
-        |b: &Lifetime<u128>| -> (live: bool) ensures live == first.allows(b), { first.observe(b) },
+        |b: &Lifetime<&str>| -> (live: bool) ensures live == first.allows(b), { first.observe(b) },
         || -> (polled: BodyStep<T>) ensures polled == input, { input },
-        |b: &Lifetime<u128>| -> (live: bool) ensures live == last.allows(b), { last.observe(b) })
+        |b: &Lifetime<&str>| -> (live: bool) ensures live == last.allows(b), { last.observe(b) })
 }
 
 /// Observe the same prior bytes as the writer. On an unchanged fence the store
 /// retains those bytes; the other branch models a successful CAS of the encoded epoch.
-fn reopened_principal_poll<T>(record: &crate::gateway_record::Record, bearer: &Lifetime<u128>, input: BodyStep<T>, requested: u64,
+fn reopened_principal_poll<T>(alias: &str, bearer: &Lifetime<&str>, input: BodyStep<T>, requested: u64,
     previous: Option<&[u8]>, now: u64) -> (out: Result<(u64, BodyStep<T>), ()>)
-    requires bearer.issued <= requested,
+    requires alias.is_ascii(), 1 <= alias@.len() <= 64,
+        forall|i:int| 0 <= i < alias.spec_bytes().len() ==> crate::principal_syntax::allowed(#[trigger] alias.spec_bytes()[i]),
     ensures
         out.is_err() == (previous matches Some(raw) && raw.len() != 8),
-        out matches Ok((epoch, step)) ==> step is Closed && epoch == match previous {
+        out matches Ok((epoch, step)) ==> step == (if now >= bearer.expires || (alias@ == (*bearer.principal)@ && bearer.issued <= epoch) { BodyStep::Closed } else { input }),
+        out matches Ok((epoch, _)) ==> epoch == match previous {
             Some(raw) if vstd::bytes::spec_u64_from_le_bytes(raw@) > requested
                 => vstd::bytes::spec_u64_from_le_bytes(raw@),
             _ => requested,
         },
 {
     use crate::revocation_epoch::{self as epoch, Update};
+    use crate::gateway_principal_key::{encode, owner, PREFIX};
+    let stored_key = encode(alias);
+    let record = crate::gateway_record::Record::at(stored_key.as_str());
+    assert(record.namespace == "system:gateway:revocations");
+    proof {
+        assert(PREFIX == "principal/");
+        reveal_strlit("principal/");
+        vstd::string::is_ascii_concat(record.key, PREFIX, alias);
+        assert(record.key@.take(PREFIX@.len() as int) =~= PREFIX@);
+    }
+    let recovered_owner = owner(record.key).ok_or(())?;
+    assert(record.key@.skip(PREFIX@.len() as int) =~= alias@);
+    assert(record.key@.skip(PREFIX@.len() as int) =~= recovered_owner@);
     let (ns, key) = record.read(|ns, key| -> (at: (&str, &str)) ensures at == (ns, key), { (ns, key) });
     assert((ns, key) == (record.namespace, record.key));
+    let syntax = crate::principal_syntax::classify(recovered_owner.as_bytes());
+    proof { vstd::string::is_ascii_spec_bytes(alias); }
+    assert(syntax is Valid);
     let old = match previous {
         Some(bytes) => Some(epoch::decode(bytes).ok_or(())?),
         None => None,
@@ -87,14 +106,14 @@ fn reopened_principal_poll<T>(record: &crate::gateway_record::Record, bearer: &L
     let restored = epoch::decode(durable).ok_or(())?;
     assert(restored == acknowledged);
     let observation = Observation {
-        now, principal: *bearer.principal, principal_epoch: Some(restored), key: "", key_epoch: None,
+        now, principal: recovered_owner, principal_epoch: Some(restored), key: "", key_epoch: None,
     };
     Ok((restored, observed_poll(bearer, input, &observation, &observation)))
 }
 
 /// A successful fallback set carries MAX at the same record as the recovery
 /// read. Under that storage premise every issue epoch is fenced.
-fn reopened_tombstone<T>(record: &crate::gateway_record::Record, bearer: &Lifetime<u128>,
+fn reopened_tombstone<T>(record: &crate::gateway_record::Record, bearer: &Lifetime<&str>,
     input: BodyStep<T>, now: u64) -> (out: BodyStep<T>)
     ensures out is Closed,
 {
@@ -134,5 +153,26 @@ fn principal_write_reply<E>(next: u64, cas: Result<bool, E>, set: Result<(), E>)
             Ok(at) => Ok(Some(at)), Err(failure) => Err((cause, failure)),
         },
     }
+}
+
+/// Complete recovery of an independently built table, then authenticate against
+/// that replacement. The previous live table may have unrelated stale entries.
+fn publish_and_check<K: Eq + std::hash::Hash>(
+    live: &mut std::collections::HashMap<K,u64>, mut recovered: std::collections::HashMap<K,u64>,
+    row: K, epoch: u64, bearer: &Lifetime<K>, now: u64,
+) -> (allowed: bool)
+    requires vstd::std_specs::hash::hash_map_inv(&recovered),
+        vstd::std_specs::hash::obeys_key_model::<K>(), vstd::laws_eq::obeys_concrete_eq::<K>(),
+        bearer.device.is_none(),
+    ensures final(live)@ == recovered@.insert(row,epoch),
+        allowed == (now < bearer.expires && !(final(live)@.contains_key(*bearer.principal)
+            && bearer.issued <= final(live)@[*bearer.principal])),
+{
+    use crate::gateway_fences::{install_row, publish, lookup};
+    install_row(&mut recovered, row, epoch);
+    publish(live, recovered);
+    bearer.live(now, |principal: &K| -> (at: Option<u64>)
+        ensures at == if live@.contains_key(*principal) { Some(live@[*principal]) } else { None },
+    { lookup(live,principal) }, |_: &K, _: &str, _: u64| false)
 }
 }

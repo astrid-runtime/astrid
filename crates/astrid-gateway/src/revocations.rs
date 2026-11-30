@@ -28,6 +28,8 @@
 //! critical sections are non-`await`-blocking by construction.
 
 mod epoch;
+pub(crate) mod fences;
+mod principal_key;
 mod record;
 
 use epoch::encode as encode_epoch;
@@ -41,9 +43,8 @@ use anyhow::Context;
 use astrid_core::PrincipalId;
 use astrid_storage::KvStore;
 
-/// Fixed host-only control namespace. Capsules never receive this scope.
-pub const REVOCATION_NAMESPACE: &str = "system:gateway:revocations";
-const PRINCIPAL_PREFIX: &str = "principal/";
+use principal_key::PREFIX as PRINCIPAL_PREFIX;
+pub use record::REVOCATION_NAMESPACE;
 const DEVICE_PREFIX: &str = "device/";
 const MIGRATION_RECEIPT_KEY: &str = "migration/legacy-json-v1";
 const MAX_REVOCATION_ENTRIES: usize = 1_000_000;
@@ -120,11 +121,8 @@ pub async fn record_principal_max(
     principal: &PrincipalId,
     epoch: u64,
 ) -> anyhow::Result<u64> {
-    let key = format!("{PRINCIPAL_PREFIX}{principal}");
-    let record = record::Record {
-        namespace: REVOCATION_NAMESPACE,
-        key: &key,
-    };
+    let key = principal_key::encode(principal.as_str());
+    let record = record::Record::at(&key);
     loop {
         let current = record
             .read(|ns, key| store.get(ns, key))
@@ -308,17 +306,12 @@ pub async fn load_from_store(
     }
     let mut principals = HashMap::with_capacity(principal_keys.len());
     for key in principal_keys {
-        let alias = key
-            .strip_prefix(PRINCIPAL_PREFIX)
-            .filter(|alias| !alias.is_empty())
+        let alias = principal_key::owner(&key)
             .ok_or_else(|| anyhow::anyhow!("invalid principal revocation key {key:?}"))?;
         let principal = PrincipalId::new(alias).map_err(|error| {
             anyhow::anyhow!("invalid principal revocation key {key:?}: {error}")
         })?;
-        let record = record::Record {
-            namespace: REVOCATION_NAMESPACE,
-            key: &key,
-        };
+        let record = record::Record::at(&key);
         let value = record
             .read(|ns, path| store.get(ns, path))
             .await
@@ -326,7 +319,7 @@ pub async fn load_from_store(
             .ok_or_else(|| {
                 anyhow::anyhow!("principal revocation {key:?} disappeared during load")
             })?;
-        principals.insert(principal, decode_epoch(&value, &key)?);
+        fences::install_row(&mut principals, principal, decode_epoch(&value, &key)?);
     }
     let mut devices = HashMap::with_capacity(device_keys.len());
     for key in device_keys {

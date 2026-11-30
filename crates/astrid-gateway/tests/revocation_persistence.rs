@@ -276,6 +276,36 @@ async fn principal_delete_cas_failure_does_not_resurrect_bearer_after_restart() 
         verify_bearer(&restarted, &bearer).is_err(),
         "principal deletion must remain durable when the watcher CAS fails"
     );
+    let peer = PrincipalId::new("alice-2").unwrap();
+    let peer_token = mint_bearer(&signing.signer, &peer, 3600);
+    assert_auth_me_status(Arc::clone(&restarted), &peer_token, StatusCode::OK).await;
+
+    // A malformed second principal key must abort the entire reload. Keep
+    // the serving fence even if its backing value had changed before reload.
+    store
+        .inner
+        .set(
+            astrid_gateway::revocations::REVOCATION_NAMESPACE,
+            "principal/alice",
+            0_u64.to_le_bytes().to_vec(),
+        )
+        .await
+        .unwrap();
+    store
+        .inner
+        .set(
+            astrid_gateway::revocations::REVOCATION_NAMESPACE,
+            "principal/alice/2",
+            u64::MAX.to_le_bytes().to_vec(),
+        )
+        .await
+        .unwrap();
+    assert!(restarted.hydrate_revocations().await.is_err());
+    assert_eq!(
+        restarted.revoked_at.read().unwrap().get(&principal),
+        Some(&u64::MAX)
+    );
+    assert_auth_me_status(Arc::clone(&restarted), &peer_token, StatusCode::OK).await;
     assert_refresh_is_unauthorized(restarted, &bearer).await;
 }
 
