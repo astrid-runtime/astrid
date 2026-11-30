@@ -1,6 +1,7 @@
 //! Cursor position, authorization, page capacity and outgoing anchor in one scan.
 //! Inputs are the rendered, stable-filtered candidates and observed scopes.
 use crate::{audit_buffer::{Buffer, Coordinate}, audit_position::Boundary};
+use crate::audit_visit::{self, Step};
 use vstd::prelude::*;
 
 verus! {
@@ -68,7 +69,50 @@ spec fn walk<'a>(start: Boundary, initial: Scope<'a>, limit: usize, candidates: 
     } else { advance(walk(start, initial, limit, candidates, n-1), limit, candidates[n-1]) }
 }
 
-fn scan<'a>(start: Boundary, initial: Scope<'a>, limit: usize, candidates: &[Candidate<'a>])
+spec fn projection<'a>(b: Buffer<'a, Row<'a>>, stopped: bool) -> Walk<'a> {
+    Walk { previous_ts: b.previous_ts, position: b.position, boundary: b.boundary, rows: b.rows@,
+        anchor: b.last, continued: b.continuation, scope: b.scope, refused: false, stopped }
+}
+
+spec fn transition<'a>(b: Buffer<'a, Row<'a>>, c: Candidate<'a>, op: Step<Buffer<'a, Row<'a>>>) -> bool {
+    let after = advance(projection(b, false), b.limit, c);
+    match op {
+        Step::Next(next) => next.limit == b.limit && projection(next,false) == after,
+        Step::Stop(end) => end.limit == b.limit && projection(end,true) == after,
+        Step::Refused => after.refused,
+    }
+}
+
+proof fn unchanged_after_stop<'a>(start: Boundary, initial: Scope<'a>, limit: usize, rows: Seq<Candidate<'a>>, n:int, end:int)
+    requires 0 <= n <= end <= rows.len(), ({
+        let at = walk(start,initial,limit,rows,n); at.stopped || at.refused
+    }),
+    ensures walk(start,initial,limit,rows,end) == walk(start,initial,limit,rows,n),
+    decreases end - n,
+{
+    if n < end { unchanged_after_stop(start,initial,limit,rows,n,end-1); }
+}
+
+proof fn prefix_sound<'a,F:Fn(Buffer<'a,Row<'a>>,Candidate<'a>)->Step<Buffer<'a,Row<'a>>>>(
+    start: Boundary, initial: Scope<'a>, limit: usize, rows: Seq<Candidate<'a>>,
+    buf: Buffer<'a,Row<'a>>, apply:F, states:Seq<Buffer<'a,Row<'a>>>, i:int,
+)
+    requires
+        audit_visit::prefix(rows,buf,apply,states), 0 <= i < states.len(),
+        buf.limit == limit, projection(buf,false) == walk(start,initial,limit,rows,0),
+        forall |b:Buffer<'a,Row<'a>>, c:Candidate<'a>, op:Step<Buffer<'a,Row<'a>>>|
+            #[trigger] apply.ensures((b,c),op) ==> transition(b,c,op),
+    ensures states[i].limit == limit, states[i].rows.len() <= limit,
+        projection(states[i],false) == walk(start,initial,limit,rows,i),
+    decreases i,
+{
+    if i > 0 {
+        prefix_sound(start,initial,limit,rows,buf,apply,states,i-1);
+        assert(apply.ensures((states[i-1],rows[i-1]),Step::Next(states[i])));
+    }
+}
+
+fn scan<'a>(start: Boundary, initial: Scope<'a>, limit: usize, candidates: Vec<Candidate<'a>>)
     -> (out: Option<(Vec<Row<'a>>, Option<(Coordinate, Scope<'a>)>)>)
     ensures ({
         let expected = walk(start, initial, limit, candidates@, candidates.len() as int);
@@ -77,36 +121,28 @@ fn scan<'a>(start: Boundary, initial: Scope<'a>, limit: usize, candidates: &[Can
             cursor == if rows.len() == limit && expected.continued { expected.anchor } else { None }))
     }),
 {
-    let mut buf = Buffer::new(limit, initial, start);
-    let mut stopped = false;
-    let mut refused = false;
-    let mut i = 0;
-    while i < candidates.len()
-        invariant
-            i <= candidates.len(), buf.limit == limit, buf.rows.len() <= limit,
-            ({
-                let expected = walk(start, initial, limit, candidates@, i as int);
-                &&& buf.rows@ == expected.rows
-                &&& buf.last == expected.anchor
-                &&& buf.continuation == expected.continued
-                &&& buf.boundary == expected.boundary
-                &&& buf.previous_ts == expected.previous_ts
-                &&& buf.position == expected.position
-                &&& refused == expected.refused
-                &&& buf.scope == expected.scope
-                &&& stopped == expected.stopped
-            }),
-        decreases candidates.len() - i,
+    let buf = Buffer::new(limit, initial, start);
+    let apply = |mut previous: Buffer<'a, Row<'a>>, c: Candidate<'a>| -> (s: Step<Buffer<'a, Row<'a>>>)
+        ensures transition(previous,c,s),
     {
-        if !stopped && !refused {
-            let (id, ts, scope, row) = candidates[i];
-            match buf.consider(id, ts, row, scope, actor) {
-                Err(()) => refused = true,
-                Ok(done) => stopped = done,
-            }
+        let (id, ts, scope, row) = c;
+        match previous.consider(id, ts, row, scope, actor) {
+            Err(()) => Step::Refused,
+            Ok(true) => Step::Stop(previous),
+            Ok(false) => Step::Next(previous),
         }
-        i += 1;
+    };
+    let ghost rows = candidates@;
+    let result = audit_visit::visit(candidates, buf, apply);
+    proof {
+        let states = choose |states: Seq<Buffer<'a, Row<'a>>>|
+            audit_visit::completed(rows, buf, apply, states, result);
+        let i = states.len() - 1;
+        prefix_sound(start, initial, limit, rows, buf, apply, states, i);
+        if i < rows.len() {
+            unchanged_after_stop(start, initial, limit, rows,i+1,rows.len() as int);
+        }
     }
-    if refused { None } else { buf.finish() }
+    match result { None => None, Some(end) => end.finish() }
 }
 }

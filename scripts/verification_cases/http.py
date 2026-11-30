@@ -44,6 +44,18 @@ def defects():
             lambda s, a=old, b=new: replace_once(s, a, b), scan,
         )
 
+    visit = Path("crates/astrid-gateway/src/routes/audit/visit.rs")
+    for label, old, new in [
+        ("loses starting authority", "states[0] == initial", "true"),
+        ("may refuse without a rejecting step", "None => apply.ensures((s, items[i]), Step::Refused)", "None => true"),
+        ("may substitute an early result", "Some(end) => apply.ensures((s, items[i]), Step::Stop(end))", "Some(end) => true"),
+        ("may substitute the exhausted page", "out == Some(s)", "out.is_some()"),
+    ]:
+        yield (
+            f"historical audit traversal {label}", visit,
+            lambda s, a=old, b=new: replace_once(s, a, b), scan,
+        )
+
     position = Path("crates/astrid-gateway/src/routes/audit/position.rs")
     cursor = Path("verification/hosted_audit_cursor.rs")
     for name, old, new in [

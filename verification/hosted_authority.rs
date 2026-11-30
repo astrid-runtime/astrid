@@ -12,6 +12,8 @@ use audit_page as page;
 use audit_position as position;
 #[path = "../crates/astrid-gateway/src/routes/audit/buffer.rs"]
 mod audit_buffer;
+#[path = "../crates/astrid-gateway/src/routes/audit/visit.rs"]
+mod audit_visit;
 mod hosted_audit_buffer;
 mod hosted_audit_page;
 mod hosted_audit_disclosure;

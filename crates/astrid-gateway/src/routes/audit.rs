@@ -17,6 +17,7 @@
 mod buffer;
 mod page;
 mod position;
+mod visit;
 
 use std::sync::Arc;
 
@@ -383,7 +384,7 @@ fn paginate_page(
         cursor_ts,
         cursor_offset,
     );
-    let mut page = buffer::Buffer::new(limit, initial_scope, boundary);
+    let page = buffer::Buffer::new(limit, initial_scope, boundary);
     if let Some(previous) = cursor_scope.as_ref()
         && !buffer::continues(
             previous.principal_filter().map(PrincipalId::as_str),
@@ -392,9 +393,9 @@ fn paginate_page(
     {
         return Err(GatewayError::BadRequest(CURSOR_SCOPE_CHANGED.into()));
     }
-    for entry in entries {
+    let page = visit::visit(entries, page, |mut page, entry| {
         let Some(view) = render_entry(&entry) else {
-            continue;
+            return visit::Step::Next(page);
         };
 
         if !page::eligible(
@@ -404,24 +405,24 @@ fn paginate_page(
             query.until,
             query.method.as_deref(),
         ) {
-            continue;
+            return visit::Step::Next(page);
         }
 
         let current_scope = access.current_principal_filter().map(PrincipalId::as_str);
 
-        if page
-            .consider(
-                entry.id.0.as_u128(),
-                view.ts_epoch,
-                view,
-                current_scope,
-                |record| record.principal.as_deref(),
-            )
-            .map_err(|()| GatewayError::BadRequest(CURSOR_SCOPE_CHANGED.into()))?
-        {
-            break;
+        match page.consider(
+            entry.id.0.as_u128(),
+            view.ts_epoch,
+            view,
+            current_scope,
+            |record| record.principal.as_deref(),
+        ) {
+            Ok(false) => visit::Step::Next(page),
+            Ok(true) => visit::Step::Stop(page),
+            Err(()) => visit::Step::Refused,
         }
-    }
+    })
+    .ok_or_else(|| GatewayError::BadRequest(CURSOR_SCOPE_CHANGED.into()))?;
 
     let (page, cursor) = page
         .finish()
