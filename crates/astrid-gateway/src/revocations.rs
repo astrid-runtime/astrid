@@ -486,6 +486,10 @@ pub async fn migrate_legacy_file(store: &dyn KvStore) -> anyhow::Result<bool> {
 /// lock means an earlier writer crashed mid-update, and continuing
 /// against an undefined snapshot is worse than dropping the task.
 #[allow(clippy::implicit_hasher)] // map shape is internal to this module
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "preserve the public Arc-taking watcher API"
+)]
 pub fn spawn_watcher(
     bus: Arc<astrid_events::EventBus>,
     revoked_at: Arc<RwLock<HashMap<PrincipalId, u64>>>,
@@ -614,6 +618,10 @@ fn watch_principals(
 /// Panics if the `revoked_key_ids` `RwLock` is poisoned — same fail-stop
 /// posture as the verify path.
 #[allow(clippy::implicit_hasher)] // map shape is internal to this module
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "preserve the public Arc-taking watcher API"
+)]
 pub fn spawn_key_revocation_watcher(
     bus: Arc<astrid_events::EventBus>,
     revoked_key_ids: Arc<RwLock<std::collections::HashMap<String, u64>>>,
