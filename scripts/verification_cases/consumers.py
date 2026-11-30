@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from . import authority, file_descriptor, file_open, http, mcp, persistent_process, retirement, runtime_residency, storage, storage_journal_checkpoint, storage_recovery, workspace_commit
+from . import authority, device_authority, file_descriptor, file_open, http, mcp, persistent_process, retirement, runtime_residency, storage, storage_journal_checkpoint, storage_recovery, workspace_commit
 from .common import (
     AUTHORITY,
     MODEL,
@@ -13,43 +13,7 @@ from .common import (
 
 def consumer_defects():
     """Weaken a production guarantee and require its trace consumer to fail."""
-    for label, clause in [
-        ("signed session liveness", "retired.ensures((&s,),false) && identity.ensures((&s,),i)"),
-        ("registered identity", "registered.ensures((rep,),identity)"),
-        ("typed lookup error", "lookup.ensures((rep,),Err(e))"),
-    ]:
-        yield (
-            f"request context loses {label}",
-            Path("crates/astrid-capsule/src/engine/wasm/request_identity.rs"),
-            lambda source, clause=clause: replace_once(source, clause, "true"),
-            Path("verification/hosted_request_identity.rs"),
-        )
-    for label, clause in [
-        ("all selected channels closed", "receipt.is_some() ==> forall|j: int| 0 <= j < self.handles().len() ==>\n                closed.ensures((&self.handles()[j],), true)"),
-        ("an open channel on refusal", "receipt.is_none() ==> exists|j: int| 0 <= j < self.handles().len() &&\n                closed.ensures((&self.handles()[j],), false)"),
-    ]:
-        yield (
-            f"device receipt loses {label}",
-            Path("crates/astrid-core/src/profile/device_sessions/phase.rs"),
-            lambda source, clause=clause: replace_once(source, clause, "true"),
-            Path("verification/hosted_request_identity.rs"),
-        )
-    publication = Path("crates/astrid-capsule/src/profile_cache/published_removal.rs")
-    device_trace = Path("verification/hosted_request_identity.rs")
-    for label, source, original, changed in [
-        ("loses the lexical owner", Path("crates/astrid-core/src/dirs/profile_name.rs"), 'ensures name@ == owner@ + ".toml"@', 'ensures true'),
-        ("loses the published path and key", publication, "p.publication()==(target,key) && ", ""),
-        ("loses the retirement subject", publication, "*key==self.publication().1", "true"),
-        ("loses write failure", publication, "Err(e)=>write.ensures((&target,profile),Err(e))", "Err(_)=>true"),
-        ("loses barrier failure", publication, "Err(e)=>barrier.ensures((&self.publication().0,),Err(e))", "Err(_)=>true"),
-        ("loses write success", publication, "&& write.ensures((&target,profile),Ok(()))", ""),
-        ("loses the drained receipt", publication, "r==receipt && ", ""),
-        ("loses barrier success", publication, "&& barrier.ensures((&self.publication().0,),Ok(()))", ""),
-    ]:
-        yield (
-            f"device publication {label}", source,
-            lambda s, a=original, b=changed: replace_once(s, a, b), device_trace,
-        )
+    yield from device_authority.request_identity_defects()
     yield from authority.live_token_consumers()
     for label, clause in [
         ("writer identity", "ensures spells(id@, text@),"),
@@ -315,75 +279,7 @@ def consumer_defects():
             lambda s, alt=alternate: replace_once(s, guarantee, guarantee + " || " + prefix + alt),
             Path("verification/hosted_process_command.rs"),
         )
-    reply = Path("crates/astrid-capsule/src/engine/wasm/host/consent_reply.rs")
-    trace = Path("verification/hosted_consent_reply.rs")
-    for name, original, changed, target in [
-        ("loses retirement rejection", "Err(()) => held.is_none(),\n        Ok(p)", "Err(()) => true,\n        Ok(p)", trace),
-        ("loses caller retirement rejection", "Err(()) => held.is_none(),\n            Ok(c)", "Err(()) => true,\n            Ok(c)", trace),
-        ("loses responder retirement rejection", "Err(()) => held.is_none(),\n            },", "Err(()) => true,\n            },", trace),
-        ("routes denial to the session store", "if !matches!(decision, Decision::Session) { SessionRoute::Skip }",
-         "if !matches!(decision, Decision::Session) { SessionRoute::Unstamped }", reply),
-        ("skips a responder generation", " || responder.1.is_some() {", " {", reply),
-        ("loses checked session routing", "else { SessionRoute::CheckProfile },", "else { r },", trace),
-        ("drops live device admission", "held matches Some(h) && h.guards() == (p,c,s)", "true", trace),
-        ("grants unknown decisions", "else {Decision::Deny}\n}\n\n/// Hosted", "else {Decision::Once}\n}\n\n/// Hosted", reply),
-        ("skips persistent publication", "save_at(p,a,destination,writer)?;", "let _ = destination;", reply),
-        ("reports the wrong scope", "Ok(decision)\n}", "Ok(Decision::Always)\n}", reply),
-        ("loses persistent acknowledgement", "value == Decision::Always && old(writer).permits(p,a,d,Ok(()))", "value == Decision::Always", trace),
-        ("loses the persistence error", "Err(error) => old(writer).permits(p,a,d,Err(error))", "Err(error) => true", trace),
-        ("writes both workspace scopes", "Destination::Hosted(path) => writer.hosted(p,a,path)", "Destination::Hosted(path) => {let _ = writer.workspace(p,a); writer.hosted(p,a,path)}", reply),
-        ("misroutes a hosted write", "Destination::Hosted(path) => writer.hosted(p,a,path)", "Destination::Hosted(path) => writer.workspace(p,a)", reply),
-        ("writes after a nonpersistent reply", "save_at(p,a,destination,writer)?;\n    }", "save_at(p,a,destination,writer)?;\n    } else if let Ok(d) = target {let _ = save_at(p,a,d,writer);}", reply),
-        ("loses the exclusive write history", "final(writer).attempts() == match target {", "true || final(writer).attempts() == match target {", trace),
-        ("suppresses an unusable destination", "Err(e) => out == Err(e)", "Err(e) => true", trace),
-    ]:
-        yield (
-            f"approval reply {name}", reply,
-            lambda s, a=original, b=changed: replace_once(s, a, b), target,
-        )
-    registration = Path("crates/astrid-core/src/profile/device_registration.rs")
-    profile_trace = Path("verification/hosted_device_profile.rs")
-    for name, original, changed in [
-        ("omits enabled profile policy", "Some(record) => enabled && keypair &&", "Some(record) => keypair &&"),
-        ("forgets the selected generation", "&& generation.ensures((record,),expected)", ""),
-        ("forgets the selected record", "&& *record == rows@[i],", ","),
-        ("permits rejection of a live record", "None => !enabled || !keypair", "None => true || !enabled || !keypair"),
-    ]:
-        yield (
-            f"device profile {name}", registration,
-            lambda s, a=original, b=changed: replace_once(s, a, b), profile_trace,
-        )
-    for name, source, original, changed in [
-        ("loses the survivor image", registration, "&& final(registrations)@ == old(registrations)@.remove(index)", "&& true"),
-        ("rechecks the removed device instead of the requested one", profile_trace, "resolve(loaded.enabled,loaded.keypair,loaded.rows.as_slice(),queried,generation)", "resolve(loaded.enabled,loaded.keypair,loaded.rows.as_slice(),removed,generation)"),
-        ("ignores the reopened profile enable flag", profile_trace, "resolve(loaded.enabled,loaded.keypair,", "resolve(true,loaded.keypair,"),
-        ("ignores the reopened keypair policy", profile_trace, "resolve(loaded.enabled,loaded.keypair,", "resolve(loaded.enabled,true,"),
-        ("forgets the generation at reopen", profile_trace, "resolve(loaded.enabled,loaded.keypair,loaded.rows.as_slice(),queried,generation)", "resolve(loaded.enabled,loaded.keypair,loaded.rows.as_slice(),queried,None)"),
-        ("uses the queried fingerprint as the profile owner", profile_trace, "match reopen(owner,rows)", "match reopen(queried,rows)"),
-        ("reports admission after a reopen error", profile_trace, "assert(reopen.ensures((owner,&*rows),Err(e))); return Err(e);", "let empty=ReopenedProfile { enabled:false,keypair:false,rows:Vec::new() }; return Ok(Some((true,Ghost(empty))));"),
-    ]:
-        yield (
-            f"device restart {name}", source,
-            lambda s, a=original, b=changed: replace_once(s, a, b), profile_trace,
-        )
-    for name, original, changed, expected_file in [
-        ("loses signed lookup rejection", "ensures r.is_ok() == self.permitted()", "ensures true", trace),
-        ("ignores a retiring registry", "&& bind_after_lookup(Vec::new(),0,self.principal,self.fingerprint,self.retirement) { Ok(self.generation)", "{ Ok(self.generation)", profile_trace),
-    ]:
-        yield (
-            f"device profile {name}", profile_trace,
-            lambda s, a=original, b=changed: replace_once(s, a, b),
-            expected_file,
-        )
-    for name, original, changed, source, expected_file in [
-        ("ignores rejected principal admission", "wire,owner_guard,caller.admission()", "wire,Ok(()),caller.admission()", trace, trace),
-        ("retires an unrelated owner", "entries.as_mut_slice(),who,which", "entries.as_mut_slice(),key,which", profile_trace, profile_trace),
-        ("ignores the observed retirement", "self.fingerprint,self.retirement) { Ok(self.generation)", "self.fingerprint,None) { Ok(self.generation)", profile_trace, profile_trace),
-    ]:
-        yield (
-            f"approval registry {name}", source,
-            lambda s, a=original, b=changed: replace_once(s, a, b), expected_file,
-        )
+    yield from device_authority.consent_and_profile_defects()
     copies = Path("crates/astrid-storage/src/engine/durable/format/duplicates.rs")
     copies_trace = Path("verification/hosted_duplicate_recovery.rs")
     for name, original, changed, target in [
