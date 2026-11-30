@@ -2,6 +2,31 @@
 use vstd::prelude::*;
 
 verus! {
+pub(super) const DEFAULT_LIMIT: usize = 100;
+pub(super) const MAX_LIMIT: usize = 1000;
+
+/// Resolve the public page-size request before reading the audit log.
+pub(super) fn limit(request: Option<usize>) -> (resolved: Result<usize, usize>)
+    ensures
+        resolved == match request {
+            None | Some(0) => Ok(DEFAULT_LIMIT),
+            Some(n) => if n <= MAX_LIMIT { Ok(n) } else { Err(n) },
+        },
+        resolved matches Ok(n) ==> 0 < n <= MAX_LIMIT,
+{
+    match request {
+        None | Some(0) => Ok(DEFAULT_LIMIT),
+        Some(n) if n <= MAX_LIMIT => Ok(n),
+        Some(n) => Err(n),
+    }
+}
+
+pub(super) fn full<R>(page: &[R], limit: usize) -> (full: bool)
+    ensures full == (page.len() >= limit),
+{
+    page.len() >= limit
+}
+
 /// Apply the inclusive request bounds to the rendered timestamp and method.
 pub(super) fn eligible(
     ts: u64, method: Option<&str>, since: Option<u64>, until: Option<u64>,

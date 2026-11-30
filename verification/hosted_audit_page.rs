@@ -38,37 +38,53 @@ spec fn requested_row(q: Query, row: Row) -> bool {
     && (q.method matches Some(m) ==> row.method matches Some(actual) && m@ == actual@)
 }
 
-spec fn collected<'a>(subscriber: &'a str, requested: Option<&'a str>, q: Query<'a>, observations: Seq<(bool, Row<'a>)>, n: int) -> Seq<Row<'a>>
+spec fn collected<'a>(subscriber: &'a str, requested: Option<&'a str>, q: Query<'a>, limit: usize, observations: Seq<(bool, Row<'a>)>, n: int) -> Seq<Row<'a>>
     decreases n,
 {
     if n <= 0 { Seq::empty() } else {
-        let before = collected(subscriber, requested, q, observations, n - 1);
+        let before = collected(subscriber, requested, q, limit, observations, n - 1);
         let (firehose, row) = observations[n - 1];
         let filter = if firehose { requested } else { Some(subscriber) };
-        if requested_row(q, row) && matches_filter(filter, row) { before.push(row) } else { before }
+        if before.len() < limit && requested_row(q, row) && matches_filter(filter, row) { before.push(row) } else { before }
     }
 }
 
 /// After any prefix, the page contains exactly the admitted records in order.
 /// A record's target and payload are retained without conferring visibility.
-fn history<'a>(subscriber: &'a str, requested: Option<&'a str>, q: Query<'a>, observations: &[(bool, Row<'a>)]) -> (out: Vec<Row<'a>>)
-    ensures out@ == collected(subscriber, requested, q, observations@, observations.len() as int),
+fn history<'a>(subscriber: &'a str, requested: Option<&'a str>, q: Query<'a>, limit: usize, observations: &[(bool, Row<'a>)]) -> (out: Vec<Row<'a>>)
+    ensures out.len() <= limit, out@ == collected(subscriber, requested, q, limit, observations@, observations.len() as int),
 {
     let mut page = Vec::new();
     let mut i = 0;
     while i < observations.len()
-        invariant i <= observations.len(), page@ == collected(subscriber, requested, q, observations@, i as int),
+        invariant i <= observations.len(), page.len() <= limit, page@ == collected(subscriber, requested, q, limit, observations@, i as int),
         decreases observations.len() - i,
     {
         let (firehose, row) = observations[i];
-        if audit_page::eligible(row.timestamp, row.method, q.since, q.until, q.method) {
+        if !audit_page::full(&page, limit) && audit_page::eligible(row.timestamp, row.method, q.since, q.until, q.method) {
             let filter = audit_page::filter(subscriber, requested, firehose);
             let added = audit_page::append(&mut page, row, filter, actor);
             assert(added == matches_filter(filter, row));
         }
-        assert(page@ == collected(subscriber, requested, q, observations@, i as int + 1));
+        assert(page@ == collected(subscriber, requested, q, limit, observations@, i as int + 1));
         i += 1;
     }
     page
 }
+/// An out-of-range request is refused; zero and omission use the documented default.
+fn requested_history<'a>(subscriber: &'a str, requested: Option<&'a str>, q: Query<'a>,
+    size: Option<usize>, rows: &[(bool, Row<'a>)]) -> (out: Option<Vec<Row<'a>>>)
+    ensures
+        out.is_none() == (size matches Some(n) && n > audit_page::MAX_LIMIT),
+        out matches Some(page) ==> page.len() <= audit_page::MAX_LIMIT && page@ ==
+            collected(subscriber, requested, q, match size {
+                None | Some(0) => audit_page::DEFAULT_LIMIT, Some(n) => n,
+            }, rows@, rows.len() as int),
+{
+    match audit_page::limit(size) {
+        Ok(limit) => Some(history(subscriber, requested, q, limit, rows)),
+        Err(_) => None,
+    }
+}
+
 }

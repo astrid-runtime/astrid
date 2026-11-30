@@ -8,6 +8,9 @@ def defects():
     page = Path("crates/astrid-gateway/src/routes/audit/page.rs")
     history = Path("verification/hosted_audit_page.rs")
     for name, old, new in [
+        ("may stop before the requested size", "full == (page.len() >= limit)", "full <== (page.len() >= limit)"),
+        ("may overrun the requested size", "full == (page.len() >= limit)", "full ==> (page.len() >= limit)"),
+        ("may reinterpret the requested size", "resolved == match request", "false ==> resolved == match request"),
         ("may discard a requested row", "ensures included == (", "ensures included ==> ("),
         ("may ignore request bounds", "ensures included == (", "ensures included <== ("),
         ("may widen a principal scope", "scope == if firehose { requested } else { Some(subscriber) }", "firehose ==> scope == requested"),

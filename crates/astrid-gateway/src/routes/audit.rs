@@ -32,15 +32,10 @@ use crate::routes::events::AUDIT_FIREHOSE_CAP;
 use crate::routes::principals::caller_from;
 use crate::state::GatewayState;
 
-/// Default page size. Matches the `limit` knob's default in the
-/// issue spec. Keeps response bodies bounded for casual scraping
-/// while still allowing a single page to cover a quiet hour.
-const DEFAULT_LIMIT: usize = 100;
+#[cfg(test)]
+use page::DEFAULT_LIMIT;
+use page::MAX_LIMIT;
 
-/// Hard upper bound on `limit`. A dashboard that wants more should
-/// paginate; the cap exists so a malicious bearer can't request a
-/// 10-million-entry page and OOM the gateway.
-const MAX_LIMIT: usize = 1000;
 const CURSOR_SCOPE_ALL: &str = "all";
 const CURSOR_SCOPE_PRINCIPAL_PREFIX: char = 'p';
 const CURSOR_SCOPE_CHANGED: &str = "audit visibility widened or changed principal during pagination; restart pagination without a cursor";
@@ -48,7 +43,7 @@ const CURSOR_ANCHOR_MISSING: &str =
     "audit cursor anchor is no longer available; restart pagination without a cursor";
 
 /// Query parameters for `GET /api/sys/audit`. All optional —
-/// the default behaviour is "the last [`DEFAULT_LIMIT`] entries
+/// the default behaviour is "the last [`page::DEFAULT_LIMIT`] entries
 /// scoped to whatever the caller is allowed to see".
 #[derive(Debug, Clone, Default, Deserialize, ToSchema)]
 pub struct AuditQuery {
@@ -67,7 +62,7 @@ pub struct AuditQuery {
     /// only their own principal regardless of this field.
     #[serde(default)]
     pub principal: Option<String>,
-    /// Page size, default [`DEFAULT_LIMIT`], capped at [`MAX_LIMIT`].
+    /// Page size, default [`page::DEFAULT_LIMIT`], capped at [`MAX_LIMIT`].
     #[serde(default)]
     pub limit: Option<usize>,
     /// Opaque cursor returned by a previous page. Today the cursor
@@ -221,15 +216,9 @@ pub async fn get_audit(
         },
     };
 
-    let limit = match query.limit {
-        Some(l) if l > MAX_LIMIT => {
-            return Err(GatewayError::BadRequest(format!(
-                "limit {l} exceeds the cap of {MAX_LIMIT}"
-            )));
-        },
-        Some(0) | None => DEFAULT_LIMIT,
-        Some(l) => l,
-    };
+    let limit = page::limit(query.limit).map_err(|value| {
+        GatewayError::BadRequest(format!("limit {value} exceeds the cap of {MAX_LIMIT}"))
+    })?;
 
     // Pull the full session slice from the audit log. The audit log
     // doesn't expose an "after cursor" query primitive today, so we
@@ -387,7 +376,8 @@ fn paginate_page(
         scope: cursor_scope,
         anchor_entry_id,
     } = cursor;
-    let mut page: Vec<AuditEntryView> = Vec::with_capacity(limit);
+    // Allocate as records are admitted, including for sparse queries.
+    let mut page: Vec<AuditEntryView> = Vec::new();
     let mut raw_last_ts: Option<u64> = None;
     let mut raw_ts_position: usize = 0;
     let mut last_visible_ts: Option<u64> = None;
@@ -431,7 +421,7 @@ fn paginate_page(
             continue;
         }
 
-        if page.len() >= limit {
+        if page::full(&page, limit) {
             has_more = true;
             break;
         }
