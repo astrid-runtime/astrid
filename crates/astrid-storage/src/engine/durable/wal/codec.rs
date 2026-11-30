@@ -428,27 +428,23 @@ pub(super) fn decode_root_body<P, C>(
     scheme: IdentityScheme,
     codec: &C,
     offset: super::types::WalOffset,
-) -> Result<(WalRootTransition, WalLength), WalError>
+) -> Result<WalRootTransition, WalError>
 where
     C: PrincipalCodec<P>,
 {
     let (principal, expected, replacement) = root_fields(body, scheme, codec, offset)?;
     let expected = expected.map(Into::into);
     let replacement = replacement.into();
-    let transition =
-        WalRootTransition::checked(body, scheme.into(), principal, expected, replacement).map_err(
-            |error| WalError::Corrupt {
-                offset,
-                detail: match error {
-                    InvalidRoot::Generation => "WAL root generation transition is invalid",
-                    InvalidRoot::Encoding => "WAL root canonical encoding failed",
-                    InvalidRoot::Noncanonical => "WAL root record is not canonical",
-                },
+    WalRootTransition::checked(body, scheme.into(), principal, expected, replacement).map_err(
+        |error| WalError::Corrupt {
+            offset,
+            detail: match error {
+                InvalidRoot::Generation => "WAL root generation transition is invalid",
+                InvalidRoot::Encoding => "WAL root canonical encoding failed",
+                InvalidRoot::Noncanonical => "WAL root record is not canonical",
             },
-        )?;
-    let length =
-        u64::try_from(body.len()).map_err(|_| WalError::Encoding("WAL root length overflow"))?;
-    Ok((transition, WalLength::new(length)))
+        },
+    )
 }
 
 /// Validate the prepared bytes at the live writer boundary. Return the owner

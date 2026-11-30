@@ -87,9 +87,10 @@ def defects():
             lambda source: replace_once(source, "seal(frame.as_mut_slice(),0,hash)", "seal(frame.as_mut_slice(),1,hash)"),
         ),
         (
-            "Commit reader skips the transaction root requirement",
+            "Commit reader loses the zero-root refusal",
             Path("verification/hosted_wal_model.rs"),
-            lambda source: replace_once(source, " || observed.roots == 0 { return None; }", " { return None; }"),
+            lambda source: replace_once(source, "ensures out.is_some()==(observed.sequence!=0 && observed.roots!=0 &&",
+                                       "ensures observed.roots!=0 ==> out.is_some()==(observed.sequence!=0 &&"),
         ),
         (
             "measured WAL reader ignores the supplied frame offset",

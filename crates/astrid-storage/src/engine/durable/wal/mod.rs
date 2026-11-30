@@ -17,6 +17,7 @@ mod physical_wire;
 mod read_buffer;
 mod record_wire;
 mod replay;
+mod root_descriptor;
 mod root_history;
 mod scan;
 mod scan_progress;

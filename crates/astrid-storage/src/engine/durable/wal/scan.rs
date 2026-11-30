@@ -282,7 +282,7 @@ where
             WalRecordKind::Object => {
                 self.consume_object(offset, physical_length, record.flags, body)
             },
-            WalRecordKind::Root => self.consume_root(offset, physical_length, body),
+            WalRecordKind::Root => self.consume_root(offset, body),
             WalRecordKind::Commit => self.consume_commit(offset, physical_length, body, sequence),
         }
     }
@@ -384,30 +384,29 @@ where
     fn consume_root(
         &mut self,
         offset: WalOffset,
-        physical_length: WalLength,
         body: &[u8],
     ) -> Result<Option<WalEvent>, WalError> {
         let active = self.active.as_mut().ok_or(WalError::InvalidTransaction(
             "WAL root has no active transaction",
         ))?;
         let scheme = active.scheme;
-        let previous = active.previous_principal.as_deref();
-        let (transition, _body_length) = decode_root_body(body, scheme, &self.codec, offset)?;
-        if !super::root_history::follows(previous, transition.principal()) {
-            return Err(WalError::OrderingViolation);
-        }
-        active
-            .progress
-            .append(DataKind::Root, body, update_digest(&mut active.digest))
-            .map_err(|error| WalError::CountOverflow {
+        let (descriptor, ()) = WalRootDescriptor::admit(
+            &mut active.progress,
+            offset.get(),
+            body,
+            active.previous_principal.as_deref(),
+            |stored, at| decode_root_body(stored, scheme, &self.codec, WalOffset::new(at)),
+            update_digest(&mut active.digest),
+        )
+        .map_err(|error| match error {
+            super::root_descriptor::RootError::Decode(error) => error,
+            super::root_descriptor::RootError::Order => WalError::OrderingViolation,
+            super::root_descriptor::RootError::Count(error) => WalError::CountOverflow {
                 field: error.field("ordinals"),
-            })?;
-        active.previous_principal = Some(transition.principal().to_vec());
-        Ok(Some(WalEvent::Root(WalRootDescriptor {
-            offset,
-            length: physical_length,
-            transition,
-        })))
+            },
+        })?;
+        active.previous_principal = Some(descriptor.transition().principal().to_vec());
+        Ok(Some(WalEvent::Root(descriptor)))
     }
 
     fn consume_commit(

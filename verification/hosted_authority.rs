@@ -357,6 +357,10 @@ use wal_measured_record as measured_record;
 use wal_transaction as transaction;
 #[path = "../crates/astrid-storage/src/engine/durable/wal/scan_progress.rs"]
 mod wal_scan_progress;
+use wal_scan_progress as scan_progress;
+#[path = "../crates/astrid-storage/src/engine/durable/wal/root_descriptor.rs"]
+mod wal_root_descriptor;
+mod hosted_wal_root_descriptor;
 #[path = "../crates/astrid-storage/src/engine/durable/wal/object_storage.rs"]
 mod wal_object_storage;
 #[path = "../crates/astrid-storage/src/engine/durable/wal/physical_wire.rs"]

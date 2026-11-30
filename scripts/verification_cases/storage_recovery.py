@@ -24,6 +24,23 @@ def consumer_defects():
             lambda s, a=old, b=new: replace_once(s, a, b), consumer,
         )
 
+    descriptor = Path("crates/astrid-storage/src/engine/durable/wal/root_descriptor.rs")
+    root_replay = Path("verification/hosted_wal_root_descriptor.rs")
+    for label, old, new, consumer in [
+        ("decoder body", "match decode(body,offset)", "match decode(&[],offset)", descriptor),
+        ("decoder offset", "match decode(body,offset)", "match decode(body,0)", descriptor),
+        ("owner order", "if !root_history::follows(previous,transition.principal())", "if false", descriptor),
+        ("measurement kind", "progress.append(DataKind::Root,body,update)", "progress.append(DataKind::Object(super::measured_record::ObjectEncoding::Plain),body,update)", descriptor),
+        ("measurement body", "progress.append(DataKind::Root,body,update)", "progress.append(DataKind::Root,&[],update)", descriptor),
+        ("retained transition", "at==offset && decode.ensures((body,offset),Ok(t))", "at==offset", root_replay),
+        ("replay position", "at==self.record().0 && (n,e,r)==self.record().1.fields()", "(n,e,r)==self.record().1.fields()", root_replay),
+        ("replay fields", "at==self.record().0 && (n,e,r)==self.record().1.fields()", "at==self.record().0", root_replay),
+    ]:
+        yield (
+            f"measured WAL root loses {label}", descriptor,
+            lambda s, a=old, b=new: replace_once(s, a, b), consumer,
+        )
+
     progress = Path("crates/astrid-storage/src/engine/durable/wal/scan_progress.rs")
     stream = Path("verification/hosted_wal_stream.rs")
     for label, old, new, consumer in [

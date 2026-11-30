@@ -258,25 +258,7 @@ impl WalObjectDescriptor {
     }
 }
 
-/// Descriptor for one root record; only the typed transition is retained.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct WalRootDescriptor {
-    pub(super) offset: WalOffset,
-    pub(super) length: WalLength,
-    pub(super) transition: WalRootTransition,
-}
-
-impl WalRootDescriptor {
-    /// Return the physical record offset.
-    pub(super) const fn offset(&self) -> WalOffset {
-        self.offset
-    }
-
-    /// Borrow the typed root transition.
-    pub(super) fn transition(&self) -> &WalRootTransition {
-        &self.transition
-    }
-}
+pub(crate) use super::root_descriptor::WalRootDescriptor;
 
 /// Descriptor emitted when one complete transaction commits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
