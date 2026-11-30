@@ -1,6 +1,5 @@
 use super::{
-    AuditEntry, AuditEntryId, AuditError, AuditResult, AuditStorage, KvAuditStorage,
-    NS_SESSION_ENTRIES,
+    AuditEntry, AuditEntryId, AuditError, AuditResult, KvAuditStorage, NS_SESSION_ENTRIES,
 };
 use astrid_core::{PrincipalId, SessionId};
 
@@ -39,7 +38,7 @@ impl KvAuditStorage {
                     uuid::Uuid::parse_str(encoded_id)
                         .map_err(|error| AuditError::StorageError(error.to_string()))?,
                 );
-                let entry = self.get(&id).await?.ok_or_else(|| {
+                let entry = self.session_entry(session_id, &id).await?.ok_or_else(|| {
                     AuditError::StorageError(format!("audit page points to missing entry {id}"))
                 })?;
                 if entry.principal.as_ref() == principal {
@@ -74,6 +73,13 @@ impl KvAuditStorage {
         {
             return Ok(None);
         }
-        self.get(&AuditEntryId(id)).await
+        let session = key
+            .split_once(':')
+            .and_then(|(prefix, _)| uuid::Uuid::parse_str(prefix).ok())
+            .ok_or_else(|| {
+                AuditError::StorageError("invalid stored audit session index key".into())
+            })?;
+        self.session_entry(&SessionId::from_uuid(session), &AuditEntryId(id))
+            .await
     }
 }

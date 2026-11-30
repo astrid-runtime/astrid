@@ -843,8 +843,13 @@ impl AuditStorage for KvAuditStorage {
 
         match data {
             Some(bytes) => {
-                let entry = serde_json::from_slice(&bytes)
+                let entry: AuditEntry = serde_json::from_slice(&bytes)
                     .map_err(|e| AuditError::SerializationError(e.to_string()))?;
+                if &entry.id != id {
+                    return Err(AuditError::StorageError(format!(
+                        "stored audit entry does not match lookup ID {id}"
+                    )));
+                }
                 Ok(Some(entry))
             },
             None => Ok(None),
@@ -890,14 +895,14 @@ impl AuditStorage for KvAuditStorage {
         let mut entries = Vec::with_capacity(legacy_ids.len());
         let mut seen = HashSet::with_capacity(legacy_ids.len());
         for id in legacy_ids {
-            if let Some(entry) = self.get(&id).await? {
+            if let Some(entry) = self.session_entry(session_id, &id).await? {
                 seen.insert(id);
                 entries.push(entry);
             }
         }
         for id in self.get_committed_session_entry_ids(session_id).await? {
             if seen.insert(id.clone())
-                && let Some(entry) = self.get(&id).await?
+                && let Some(entry) = self.session_entry(session_id, &id).await?
             {
                 entries.push(entry);
             }

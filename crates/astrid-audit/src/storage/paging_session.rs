@@ -5,6 +5,24 @@ use super::{
 use astrid_core::SessionId;
 
 impl KvAuditStorage {
+    /// Fetch an indexed record and verify its embedded session before returning it.
+    pub(super) async fn session_entry(
+        &self,
+        session_id: &SessionId,
+        id: &AuditEntryId,
+    ) -> AuditResult<Option<AuditEntry>> {
+        let entry = self.get(id).await?;
+        if entry
+            .as_ref()
+            .is_some_and(|record| &record.session_id != session_id)
+        {
+            return Err(AuditError::StorageError(format!(
+                "audit entry {id} does not belong to indexed session {session_id}"
+            )));
+        }
+        Ok(entry)
+    }
+
     pub(super) async fn load_session_entries_page(
         &self,
         session_id: &SessionId,
@@ -27,7 +45,7 @@ impl KvAuditStorage {
                 let id = uuid::Uuid::parse_str(encoded_id)
                     .map_err(|error| AuditError::StorageError(error.to_string()))?;
                 let id = AuditEntryId(id);
-                let entry = self.get(&id).await?.ok_or_else(|| {
+                let entry = self.session_entry(session_id, &id).await?.ok_or_else(|| {
                     AuditError::StorageError(format!("audit page points to missing entry {id}"))
                 })?;
                 page.push((key, entry));
@@ -43,7 +61,7 @@ impl KvAuditStorage {
         let ids = self.get_legacy_session_entry_ids(session_id).await?;
         let mut page = Vec::with_capacity(ids.len().min(limit));
         for (index, id) in ids.into_iter().enumerate().take(limit) {
-            if let Some(entry) = self.get(&id).await? {
+            if let Some(entry) = self.session_entry(session_id, &id).await? {
                 page.push((format!("legacy:{index:020}"), entry));
             }
         }

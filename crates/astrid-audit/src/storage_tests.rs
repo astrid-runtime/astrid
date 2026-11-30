@@ -910,3 +910,6 @@ async fn test_concurrent_stores_multi_thread() {
     let sessions = storage.list_sessions().await.unwrap();
     assert_eq!(sessions.len(), 8);
 }
+
+#[path = "storage/index_binding_tests.rs"]
+mod index_binding_tests;
