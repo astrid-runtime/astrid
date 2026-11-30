@@ -78,18 +78,7 @@ async fn direct_store_after_reopen_finishes_pending_append_before_reserving() {
             .unwrap(),
         Some(second.id.clone())
     );
-    let mut replacement = entry("later", second.content_hash());
-    replacement.id = first.id.clone();
-    assert!(reopened.store(&replacement).await.is_err());
-    assert_eq!(
-        reopened
-            .get(&first.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .content_hash(),
-        first.content_hash()
-    );
+    assert_existing_entry_preserved(&reopened, &first, entry("later", second.content_hash())).await;
     let (_, metadata) = reopened
         .load_chain_metadata(&session, second.principal.as_ref())
         .await
@@ -110,5 +99,23 @@ async fn direct_store_after_reopen_finishes_pending_append_before_reserving() {
     assert_eq!(
         rows.into_iter().map(|row| row.id).collect::<Vec<_>>(),
         [first.id, second.id]
+    );
+}
+
+async fn assert_existing_entry_preserved(
+    reopened: &KvAuditStorage,
+    first: &AuditEntry,
+    mut replacement: AuditEntry,
+) {
+    replacement.id = first.id.clone();
+    assert!(reopened.store(&replacement).await.is_err());
+    assert_eq!(
+        reopened
+            .get(&first.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .content_hash(),
+        first.content_hash()
     );
 }
