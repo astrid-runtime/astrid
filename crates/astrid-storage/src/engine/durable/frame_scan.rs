@@ -173,6 +173,7 @@ pub(super) fn scan<R:FrameReader,V:Visitor<R>,H:Fn([u8;8],u64,&[u8])->[u8;32]+Co
             return Err(Stop::Visitor(offset,f.body,e))
         }
         offset=f.end;
+        assert(offset == reader.position());
     }
     assert(visitor.calls().skip(old(visitor).calls().len() as int) =~= calls);
     Ok(())

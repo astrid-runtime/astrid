@@ -390,6 +390,7 @@ pub(crate) proof fn physical_start<P,H:Fn([u8;8],u64,&[u8])->[u8;32]>(first:Init
     ensures image.len()>=60,first.is_some()==(vstd::bytes::spec_u64_from_le_bytes(image.subrange(52,60))==crate::journal_snapshot::SENTINEL),
         first.is_some() ==> image.len()>=69 && image[60]==crate::journal_snapshot::RECORD,
 {
+    hide(crate::arena_frame::header_bytes);
     match first {
         Some(img)=>{
             snapshot::snapshot_tag(img@,image,scheme,limit,hash,names);

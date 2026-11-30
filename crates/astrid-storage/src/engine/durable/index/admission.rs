@@ -223,6 +223,7 @@ pub(super) fn accept<A:Arena>(map:&BTreeMap<ObjectId,ArenaLocation>, tail:Option
         decreases rows.len()-i,
     {
         let (id,loc) = rows[i];
+        assert((id,loc) == rows@[i as int]);
         assert(rows@.to_set().contains((id,loc)));
         let ghost gaps = arena.gaps(map@);
         if loc.offset != end && !arena.gap(map,end,loc.offset) {

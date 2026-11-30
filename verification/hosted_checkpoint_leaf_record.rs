@@ -45,6 +45,8 @@ fn read_leaf<F:Fn(&[u8])->Result<(),()>+Copy>(id:crate::ObjectId,object:&crate::
 fn cold_read(owner:&u64,id:crate::ObjectId,object:crate::ObjectRecord,version:crate::ObjectFormatVersion)
     requires vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
 {
+    hide(crate::checkpoint_record::parsed);
+    hide(crate::checkpoint_record::refusal);
     use crate::{checkpoint_cache::{Cache,Error},checkpoint_record};
     let mut cache = Cache::new(owner);
     let validate = |_:&[u8]| -> (r:Result<(),u8>) ensures r == Ok(()) {Ok(())};

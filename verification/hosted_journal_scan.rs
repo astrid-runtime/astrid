@@ -185,6 +185,7 @@ pub(crate) fn recover_live<R:FrameReader,M:crate::frame_repair::Medium,P:Ord,D,C
                 failure is Probe ==> final(media).bytes()==old(media).bytes() && final(media).durable()==old(media).durable()),
         out is Visitor ==> *final(media)==*old(media),
 {
+    hide(recovered);
     use crate::frame_repair::{FrameError,Outcome};
     match recover(reader,end,limit,scheme,decode,recode,hash) {
         Ok(table)=>Live::Complete(table),
@@ -270,6 +271,8 @@ pub(crate) fn recover_volume<R:FrameReader,M:crate::frame_repair::Medium,P:Ord,D
         out matches VolumeRecovery::Container(at,e) ==> protected<=at<end && final(media).bytes()==old(reader).image().take(at as int) &&
             container_failure::<V>(old(reader).target(),final(media).bytes(),e),
 {
+    hide(recovered);
+    hide(container_failure);
     match recover_live(reader,media,end,protected,limit,scheme,decode,recode,hash) {
         Live::Complete(t)=>VolumeRecovery::Unmodified(t),
         Live::Repaired(at,_,table)=>{

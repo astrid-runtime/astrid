@@ -156,6 +156,8 @@ fn rebuild<R:crate::frame_repair::FrameReader,H,I>(reader:&mut R,start:u64,end:u
             Err(e)=>rebuild_failure::<R>(&receipt,records,e),
         },
 {
+    hide(crate::hosted_record_roundtrip::same_fields);
+    hide(crate::recovered_record::encoding);
     use crate::arena_frame as frame;
     use super::recovered_arena::boundary;
     let ghost order=receipt.order@;
@@ -417,6 +419,7 @@ fn reopen_native<A:crate::arena_frame::ReplayArena,M:crate::positional_read::Med
                 journal::consecutive(rows,rows.len()) && authorized(journal::prefix(rows,rows.len()),&table,known@),
         },
 {
+    hide(crate::journal_closure::admitted);
     if let crate::frontier::JournalFlush::AwaitingContainer(())=flush {return ColdRead::AwaitingContainer;}
     let (mut reader,media,start,end)=open(arena);
     let index=match rebuild(&mut reader,start,end,scheme,limit,hash,identify,Ghost(receipt),Ghost(records)) {

@@ -526,6 +526,9 @@ fn replay_indexed_page<M,H,I,K,E>(media:&M,span:&mut [u8],start:u64,offset:u64,s
             crate::recovered_record::encoding(scheme,requested,a) == scanned@ && r.contents().1 == page_version.number()
     }),
 {
+    hide(crate::checkpoint_record::parsed);
+    hide(record::record_at);
+    hide(crate::recovered_record::encoding);
     let mut map = std::collections::BTreeMap::new();
     let name = |r:&crate::ObjectRecord| -> (id:crate::ObjectId)
         ensures id.digest() == identity(*r)@, { crate::ObjectId::new(identify(r)) };

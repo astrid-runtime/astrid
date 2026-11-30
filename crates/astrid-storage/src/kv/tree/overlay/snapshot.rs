@@ -36,6 +36,11 @@ impl OverlayMap {
                     Err((i,e)) => i<rows.len() && h.len()==i+1 && batch::transition(h.last(),tree,id,&rows@[i as int],lookup,value,Err(e)),
                 },
     {
+        hide(batch::after_rows);
+        hide(batch::history);
+        hide(batch::transition);
+        hide(batch::presence);
+        hide(super::traversal::ordered);
         let (c,root,n)=batch::run((initial.0,self.root,initial.1),tree,id,rows,lookup,value)?;
         Ok((c,Self {root},n))
     }
