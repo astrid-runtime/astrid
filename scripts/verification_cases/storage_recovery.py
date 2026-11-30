@@ -985,3 +985,18 @@ def audit_append_replay():
         ("reads another namespace", "Some(read(self.namespace, self.key))", "Some(read(self.key, self.key))"),
     ]:
         yield f"audit append replay {label}", replay, lambda s, a=old, b=new: replace_once(s, a, b), replay
+
+
+def audit_index_binding():
+    binding = Path("crates/astrid-audit/src/storage/binding.rs")
+    consumer = Path("verification/hosted_audit_index.rs")
+    exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
+    for label, weakened in [
+        ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),
+        ("may bypass the entry identity", f"(({exact}) || (self is Entry && out == Ok(row)))"),
+        ("may bypass the session identity", f"(({exact}) || (self is Session && out == Ok(row)))"),
+    ]:
+        yield (
+            f"audit index {label}", binding,
+            lambda text, replacement=weakened: replace_once(text, exact, replacement), consumer,
+        )

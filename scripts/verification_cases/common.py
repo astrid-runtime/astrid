@@ -51,6 +51,8 @@ INPUTS = [
     Path("verification/hosted_audit_buffer.rs"),
     Path("crates/astrid-audit/src/storage/replay.rs"),
     Path("verification/hosted_audit_replay.rs"),
+    Path("crates/astrid-audit/src/storage/binding.rs"),
+    Path("verification/hosted_audit_index.rs"),
     Path("crates/astrid-gateway/src/routes/audit/page.rs"),
     Path("crates/astrid-gateway/src/routes/audit/buffer.rs"),
     Path("crates/astrid-gateway/src/routes/audit/visit.rs"),

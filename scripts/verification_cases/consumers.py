@@ -225,6 +225,7 @@ def consumer_defects():
             lambda s, a=original, b=changed: replace_once(s, a, b), pool_trace,
         )
     yield from storage_recovery.audit_append_replay()
+    yield from storage_recovery.audit_index_binding()
     yield from http.defects()
     egress = Path("crates/astrid-capsule/src/engine/wasm/host/egress_reply.rs")
     egress_trace = Path("verification/hosted_egress_reply.rs")
