@@ -686,27 +686,43 @@ fn group_sampling_holds_the_profile_snapshot_on_cache_miss_and_hit() {
     }
 }
 
+thread_local! {
+    // Advance both policies at the first point the cache permits invalidation.
+    pub(super) static AFTER_SNAPSHOT_UNLOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 #[test]
-fn resolved_policy_keeps_the_sampled_versions_across_replacement() {
-    let (_dir, cache) = provisioned_fixture();
-    let alice = principal("alice");
-    let groups = arc_swap::ArcSwap::from_pointee(astrid_core::GroupConfig::builtin_only());
-    let (first_profile, first_groups) = cache.resolve_with_groups(&alice, &groups).unwrap();
-
-    let replacement = PrincipalProfile {
-        enabled: false,
-        ..PrincipalProfile::default()
-    };
-    replacement
-        .save_to_path(&cache.astrid_home.profile_path(&alice))
-        .unwrap();
-    cache.invalidate(&alice);
-    groups.store(Arc::new(astrid_core::GroupConfig::builtin_only()));
-
-    let (next_profile, next_groups) = cache.resolve_with_groups(&alice, &groups).unwrap();
-    assert!(first_profile.enabled);
-    assert!(!next_profile.enabled);
-    assert!(!Arc::ptr_eq(&first_groups, &next_groups));
-    assert!(Arc::ptr_eq(&groups.load_full(), &next_groups));
-    assert!(Arc::ptr_eq(&cache.resolve(&alice).unwrap(), &next_profile));
+fn public_pair_excludes_group_replacement_after_profile_unlock() {
+    for warm in [false, true] {
+        let (_dir, cache) = provisioned_fixture();
+        let cache = Arc::new(cache);
+        let alice = principal("alice");
+        if warm {
+            cache.resolve(&alice).unwrap();
+        }
+        let previous = Arc::new(astrid_core::GroupConfig::builtin_only());
+        let groups = Arc::new(arc_swap::ArcSwap::from(Arc::clone(&previous)));
+        AFTER_SNAPSHOT_UNLOCK.set(Some(Box::new({
+            let cache = Arc::clone(&cache);
+            let groups = Arc::clone(&groups);
+            let alice = alice.clone();
+            move || {
+                let replacement = PrincipalProfile {
+                    enabled: false,
+                    ..PrincipalProfile::default()
+                };
+                replacement
+                    .save_to_path(&cache.astrid_home.profile_path(&alice))
+                    .unwrap();
+                cache.invalidate(&alice);
+                groups.store(Arc::new(astrid_core::GroupConfig::builtin_only()));
+            }
+        })));
+        let (profile, sampled) = cache.resolve_with_groups(&alice, &groups).unwrap();
+        assert!(Arc::ptr_eq(&previous, &sampled));
+        assert!(!Arc::ptr_eq(&groups.load_full(), &sampled));
+        assert!(profile.enabled);
+        assert!(!cache.resolve(&alice).unwrap().enabled);
+    }
 }

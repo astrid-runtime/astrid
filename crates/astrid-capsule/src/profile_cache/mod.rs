@@ -155,21 +155,26 @@ impl PrincipalProfileCache {
         // principal is an isolation boundary: silently manufacturing the
         // permissive default profile for a deleted or half-provisioned alias
         // would restore authority after its profile fence was removed.
-        loop {
+        let result = loop {
             let state = self
                 .state
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(profile) = state.profiles.get(principal) {
-                return Ok(snapshot(profile));
+                break snapshot(profile);
             }
             drop(state);
             let load = self.begin_load(principal);
             let profile = Arc::new(self.load_profile(principal)?);
             if let Some(profile) = self.publish_loaded(profile, &load, &snapshot) {
-                return Ok(profile);
+                break profile;
             }
+        };
+        #[cfg(test)]
+        if let Some(after_unlock) = tests::AFTER_SNAPSHOT_UNLOCK.take() {
+            after_unlock();
         }
+        Ok(result)
     }
 
     fn publish_loaded<T>(

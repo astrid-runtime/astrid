@@ -20,16 +20,10 @@
 //! # Hot-path discipline
 //!
 //! Dispatch is the per-event hot path (cf. the #813 worker-starvation
-//! cliffs). Resolution must be cheap and lock-free under steady state:
-//! - The grant set + admin status come from the in-memory
-//!   [`PrincipalProfileCache`], whose [`resolve`](PrincipalProfileCache::resolve)
-//!   takes only an `RwLock` **read** after the first miss per principal —
-//!   the same machinery `authorize_request` uses kernel-side, and the same
-//!   no-hot-path-write rule the fuel/memory ledgers follow.
-//! - The group config is read through an [`ArcSwap`] load (lock-free), so a
-//!   runtime group mutation (e.g. adding a principal to `admin`) is observed
-//!   on the next event without a daemon restart, matching the kernel's own
-//!   `kernel.groups.load_full()` per-check read.
+//! cliffs). [`PrincipalProfileCache::resolve_with_groups`] samples the live
+//! group configuration through [`ArcSwap`] while the cache still protects the
+//! selected profile. A steady-state resolution takes a cache read lock. The
+//! caller evaluates its capability checks after that lock is released.
 //!
 //! Mirroring the ledger pattern, one resolver is built kernel-side and
 //! cloned (cheap `Arc` clones) into the dispatcher.
