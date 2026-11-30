@@ -2,6 +2,8 @@ use super::{AdminRequestKind, AdminResponseBody, AstridHome, full_device, handle
 
 const CHILD_HOME: &str = "ASTRID_DEVICE_REVOCATION_TEST_HOME";
 const ACKNOWLEDGED_EXIT: i32 = 75;
+const REMOVED_GENERATION: uuid::Uuid = uuid::Uuid::from_u128(1);
+const SURVIVING_GENERATION: uuid::Uuid = uuid::Uuid::from_u128(2);
 
 #[tokio::test]
 #[ignore = "subprocess for the paired-device restart test"]
@@ -9,10 +11,20 @@ async fn exit_after_revocation_acknowledgement() {
     let home = AstridHome::from_path(std::env::var_os(CHILD_HOME).expect("isolated test home"));
     let kernel = crate::test_kernel_with_home(home).await;
     let owner = pid("device_owner");
-    let device = full_device('a');
+    let mut device = full_device('a');
+    device.registration_id = Some(REMOVED_GENERATION.to_string().parse().unwrap());
+    let mut sibling = full_device('b');
+    sibling.registration_id = Some(SURVIVING_GENERATION.to_string().parse().unwrap());
     let removed = device.key_id.clone();
-    seed(&kernel, &owner, &["self:*"], vec![device, full_device('b')]);
+    seed(&kernel, &pid("other_owner"), &[], vec![device.clone()]);
+    seed(&kernel, &owner, &["self:*"], vec![device, sibling]);
     assert!(kernel.native_input_device_is_live(&owner, &removed));
+    assert!(crate::native_input::native_input_registration_is_live(
+        &kernel.profile_cache,
+        &owner,
+        &removed,
+        Some(REMOVED_GENERATION)
+    ));
     let response = handlers::dispatch(
         &kernel,
         &owner,
@@ -45,4 +57,29 @@ async fn acknowledged_device_removal_survives_process_exit_and_kernel_reopen() {
     let owner = pid("device_owner");
     assert!(!kernel.native_input_device_is_live(&owner, &full_device('a').key_id));
     assert!(kernel.native_input_device_is_live(&owner, &full_device('b').key_id));
+    let removed = full_device('a').key_id;
+    let sibling = full_device('b').key_id;
+    for generation in [None, Some(REMOVED_GENERATION), Some(SURVIVING_GENERATION)] {
+        assert!(!crate::native_input::native_input_registration_is_live(
+            &kernel.profile_cache,
+            &owner,
+            &removed,
+            generation,
+        ));
+        assert_eq!(
+            crate::native_input::native_input_registration_is_live(
+                &kernel.profile_cache,
+                &owner,
+                &sibling,
+                generation,
+            ),
+            generation == Some(SURVIVING_GENERATION)
+        );
+    }
+    assert!(crate::native_input::native_input_registration_is_live(
+        &kernel.profile_cache,
+        &pid("other_owner"),
+        &removed,
+        Some(REMOVED_GENERATION),
+    ));
 }

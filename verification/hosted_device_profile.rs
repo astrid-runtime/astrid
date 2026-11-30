@@ -50,6 +50,71 @@ fn resolve<'a>(enabled:bool, keypair:bool,rows:&'a [Registration],key:&str,expec
     result
 }
 
+/// A successful reopen delivers precisely the registration rows published for this
+/// owner. A failed reopen supplies no native-input admission. The disk adapter and
+/// ownership of the profile path remain assumptions at this boundary.
+fn reopen_after_removal<E,F>(rows:&mut Vec<Registration>, owner:&str, removed:&str, queried:&str,
+    generation:Option<u128>,enabled:bool,keypair:bool,reopen:F) -> (out:Result<Option<bool>,E>)
+    where F:FnOnce(&str,&Vec<Registration>)->Result<Vec<Registration>,E>,
+    requires forall|saved:&Vec<Registration>| #[trigger] reopen.requires((owner,saved)),
+        forall|saved:&Vec<Registration>,loaded:Vec<Registration>|
+            #[trigger] reopen.ensures((owner,saved),Ok(loaded)) ==> loaded@==saved@,
+    ensures ({
+        let prior=old(rows)@;
+        let saved=final(rows)@;
+        &&& if out matches Ok(None) {
+            saved==prior && !(exists|i:int| unique_at(prior,removed,fingerprint,i))
+        } else {
+            exists|i:int| unique_at(prior,removed,fingerprint,i) && saved==prior.remove(i)
+        }
+        &&& match out {
+            Ok(None)=>true,
+            Err(e)=>reopen.ensures((owner,&*final(rows)),Err(e)),
+            Ok(Some(admitted))=> {
+                &&& exists|loaded:Vec<Registration>| #[trigger] reopen.ensures((owner,&*final(rows)),Ok(loaded)) && loaded@==saved
+                &&& queried@==removed@ ==> !admitted
+                &&& admitted==(enabled && keypair && exists|j:int| eligible(saved,queried,generation,j))
+            },
+        }
+    }),
+{
+    let ghost before=rows@;
+    let deleted=device_registration::remove_unique(rows,removed,fingerprint);
+    let Some(record)=deleted else {
+        assert forall|i:int| !unique_at(before,removed,fingerprint,i) by {
+            if unique_at(before,removed,fingerprint,i) {
+                assert(observed(fingerprint,before[i],removed,true));
+                assert forall|j:int| 0<=j<before.len() implies
+                    (before[j].fingerprint@==removed@)==(j==i) by {
+                    assert(observed(fingerprint,before[j],removed,j==i));
+                }
+                assert forall|a:int,b:int| 0<=a<b<before.len() implies
+                    !(observed(fingerprint,before[a],removed,true) && observed(fingerprint,before[b],removed,true)) by {};
+            }
+        }
+        return Ok(None);
+    };
+    let ghost index=choose|i:int| 0<=i<before.len() && record==before[i] && rows@==before.remove(i) &&
+        forall|j:int| 0<=j<before.len() ==> observed(fingerprint,#[trigger] before[j],removed,j==i);
+    assert(unique_at(before,removed,fingerprint,index));
+    assert forall|j:int| 0<=j<rows.len() implies (#[trigger] rows@[j]).fingerprint@!=removed@ by {
+        let orig=if j<index {j} else {j+1};
+        assert(rows@[j]==before[orig]);
+        assert(observed(fingerprint,before[orig],removed,false));
+    }
+    let loaded=match reopen(owner,rows) {
+        Ok(loaded)=>loaded,
+        Err(e)=>{assert(reopen.ensures((owner,&*rows),Err(e))); return Err(e);}
+    };
+    assert(reopen.ensures((owner,&*rows),Ok(loaded)));
+    let admitted=resolve(enabled,keypair,loaded.as_slice(),queried,generation).is_some();
+    if queried==removed && admitted {
+        let ghost j=choose|j:int| eligible(loaded@,queried,generation,j);
+        assert(loaded@[j].fingerprint@==queried@);
+    }
+    Ok(Some(admitted))
+}
+
 /// Both signed parties must still occur in the single snapshot held by the
 /// update. A successful callback returns the very rows it was given to publish.
 struct CommandProfile<'a> { enabled:bool, keypair:bool, rows:&'a [Registration] }

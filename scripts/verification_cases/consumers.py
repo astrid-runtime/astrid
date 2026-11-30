@@ -337,6 +337,17 @@ def consumer_defects():
             f"device profile {name}", registration,
             lambda s, a=original, b=changed: replace_once(s, a, b), profile_trace,
         )
+    for name, source, original, changed in [
+        ("loses the survivor image", registration, "&& final(registrations)@ == old(registrations)@.remove(index)", "&& true"),
+        ("rechecks the removed device instead of the requested one", profile_trace, "resolve(enabled,keypair,loaded.as_slice(),queried,generation)", "resolve(enabled,keypair,loaded.as_slice(),removed,generation)"),
+        ("forgets the generation at reopen", profile_trace, "resolve(enabled,keypair,loaded.as_slice(),queried,generation)", "resolve(enabled,keypair,loaded.as_slice(),queried,None)"),
+        ("uses the queried fingerprint as the profile owner", profile_trace, "match reopen(owner,rows)", "match reopen(queried,rows)"),
+        ("reports admission after a reopen error", profile_trace, "assert(reopen.ensures((owner,&*rows),Err(e))); return Err(e);", "return Ok(Some(true));"),
+    ]:
+        yield (
+            f"device restart {name}", source,
+            lambda s, a=original, b=changed: replace_once(s, a, b), profile_trace,
+        )
     for name, original, changed, expected_file in [
         ("loses signed lookup rejection", "ensures r.is_ok() == self.permitted()", "ensures true", trace),
         ("ignores a retiring registry", "&& bind_after_lookup(Vec::new(),0,self.principal,self.fingerprint,self.retirement) { Ok(self.generation)", "{ Ok(self.generation)", profile_trace),
