@@ -226,6 +226,23 @@ pub(super) fn scan<I,T,V,E,R:Fn(Page<I,T>)->Result<Contents<I,T,V>,E>>(root:Opti
 {
     let start = encoding::composite(ns,&[]);
     let end = encoding::prefix_end(ns,&[]);
+    scan_interval(root, &start, &end, read)
+}
+
+/// Walk an exact physical prefix interval starting from an empty table.
+pub(super) fn scan_interval<I,T,V,E,R:Fn(Page<I,T>)->Result<Contents<I,T,V>,E>>(root:Option<I>,start:&[u8],end:&[u8],read:R)
+    -> (out:Result<Keys,E>)
+    requires start.len() > 0, encoding::exact_interval(start@,end@), readable(read),obeys_cmp::<Vec<u8>>(),obeys_cmp_deep_eq::<Vec<u8>>(),
+    ensures match out {
+        Ok(table) => {
+            &&& btree_map_inv(&table)
+            &&& forall|k:Seq<u8>| table.deep_view().get(k) == Some(true) ==> #[trigger] encoding::matches_prefix(k,start@)
+            &&& forall|k:Seq<u8>,h:spec_fn(Page<I,T>)->bool| #[trigger] image(read,h,k,start@,end@) ==>
+                (root matches Some(id) && h(Page::Root(id))) == (table.deep_view().get(k) == Some(true))
+        },
+        Err(e) => exists|p:Page<I,T>| #[trigger] read.ensures((p,),Err(e)),
+    },
+{
     let keys = BTreeMap::new();
     let ghost never = |_:Page<I,T>| false;
     proof {
@@ -235,11 +252,11 @@ pub(super) fn scan<I,T,V,E,R:Fn(Page<I,T>)->Result<Contents<I,T,V>,E>>(root:Opti
         assert(!encoding::range_contains(start@,end@,Seq::empty()));
         excluded(read,Seq::empty(),start@,end@);
     }
-    let out = enumerate(root,&start,&end,keys,read,Ghost(Seq::empty()),Ghost(never));
+    let out = enumerate(root,start,end,keys,read,Ghost(Seq::empty()),Ghost(never));
     proof {
         match &out {
             Ok(table) => {
-                assert forall|k:Seq<u8>| table.deep_view().get(k) == Some(true) implies #[trigger] encoding::matches_prefix(k,ns@ + seq![0u8]) by {
+                assert forall|k:Seq<u8>| table.deep_view().get(k) == Some(true) implies #[trigger] encoding::matches_prefix(k,start@) by {
                     if !encoding::matches_prefix(k,start@) {
                         assert(!encoding::range_contains(start@,end@,k));
                         assert(table.deep_view().get(k) == keys.deep_view().get(k));

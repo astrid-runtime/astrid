@@ -503,6 +503,13 @@ def key_projection_consumers():
             lambda text, a=before, b=after: replace_once(text, a, b), encoding,
         )
 
+    checkpoint = Path("verification/hosted_checkpoint_walk.rs")
+    clause = "(root matches Some(id) && h(Page::Root(id))) == (table.deep_view().get(k) == Some(true))"
+    yield (
+        "prefix scan loses checkpoint membership", checkpoint,
+        lambda text: replace_once(text, clause, "true"), consumer,
+    )
+
 
 def overlay_range_consumers():
     path = Path("crates/astrid-storage/src/kv/tree/overlay/range.rs")

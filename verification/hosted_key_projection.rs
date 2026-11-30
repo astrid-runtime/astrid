@@ -56,7 +56,7 @@ fn overlay_wins(keys: &mut BTreeMap<Vec<u8>,bool>, original: Vec<u8>, replacemen
 }
 
 /// A prefix scan over an ordered immutable overlay and a checkpoint table
-/// already confined to that range returns every surviving matching address.
+/// already confined to that range determines membership of any matching target.
 /// Output retains the logical prefix (for example, "principal/").
 fn prefix_snapshot(
     table: &mut BTreeMap<Vec<u8>,bool>,
@@ -68,7 +68,8 @@ fn prefix_snapshot(
         forall|k:Seq<u8>| old(table).deep_view().get(k) == Some(true) ==>
             #[trigger] encoding::matches_prefix(k, namespace@ + seq![0u8] + prefix@),
         encoding::matches_prefix(target@, prefix@),
-    ensures ({
+    ensures forall|i:int| 0 <= i < logical.len() ==> #[trigger] encoding::matches_prefix(logical@[i]@, prefix@),
+        ({
         let address = namespace@ + seq![0u8] + target@;
         let overlay = crate::traversal::lookup_spec(crate::traversal::deref_option(root), address);
         (exists|i:int| 0 <= i < logical.len() && #[trigger] logical@[i]@ == target@)
@@ -86,6 +87,7 @@ fn prefix_snapshot(
         if !encoding::matches_prefix(k@, start@) {
             assert(!encoding::range_contains(start@, end@, k@));
             assert(old(table).deep_view().get(k@) == Some(true));
+            assert(encoding::matches_prefix(k@, namespace@ + seq![0u8] + prefix@));
         }
         assert(encoding::matches_prefix(k@, start@));
         let ns = namespace@ + seq![0u8];
@@ -98,10 +100,93 @@ fn prefix_snapshot(
     assert(encoding::matches_prefix(address@, start@)) by {
         assert forall|i:int| 0 <= i < start.len() implies address@[i] == #[trigger] start@[i] by {
             if i >= strip { assert(target@[i-strip] == prefix@[i-strip]); }
+            else { assert(address@[i] == (namespace@ + seq![0u8])[i]); }
         }
     }
     assert(encoding::range_contains(start@, end@, address@));
-    namespace_keys(table, namespace, target)
+    let rows = namespace_keys(table, namespace, target);
+    assert forall|i:int| 0 <= i < rows.len() implies #[trigger] encoding::matches_prefix(rows@[i]@, prefix@) by {
+        let suffix = rows@[i]@;
+        let k = namespace@ + seq![0u8] + suffix;
+        assert(table.deep_view().get(k) == Some(true));
+        if !encoding::matches_prefix(k, start@) {
+            assert(!encoding::range_contains(start@,end@,k));
+            assert(old(table).deep_view().get(k) == Some(true));
+            assert(encoding::matches_prefix(k, namespace@ + seq![0u8] + prefix@));
+        }
+        assert(encoding::matches_prefix(k, start@));
+        assert forall|j:int| 0 <= j < prefix.len() implies suffix[j] == #[trigger] prefix@[j] by {
+            assert(k[strip + j] == start@[strip + j]);
+        }
+    }
+    rows
+}
+
+spec fn page_error<I,T,V,E,R:Fn(crate::checkpoint_range::Page<I,T>)->Result<crate::checkpoint_walk::Contents<I,T,V>,E>>(read:R,e:E) -> bool {
+    exists|p:crate::checkpoint_range::Page<I,T>| #[trigger] read.ensures((p,),Err(e))
+}
+
+spec fn snapshot_membership<I,T,V,E,R:Fn(crate::checkpoint_range::Page<I,T>)->Result<crate::checkpoint_walk::Contents<I,T,V>,E>>(
+    checkpoint:Option<I>,read:R,overlay:Option<std::sync::Arc<crate::traversal::Node>>,
+    namespace:Seq<u8>,prefix:Seq<u8>,target:Seq<u8>,end:Seq<u8>,rows:Seq<Vec<u8>>,
+) -> bool {
+    let start = namespace + seq![0u8] + prefix;
+    let addr = namespace + seq![0u8] + target;
+    let listed = exists|i:int| 0 <= i < rows.len() && #[trigger] rows[i]@ == target;
+    let delta = crate::traversal::lookup_spec(overlay,addr);
+    encoding::exact_interval(start,end) && match delta {
+        Some(value) => listed == value.is_some(),
+        None => forall|h:spec_fn(crate::checkpoint_range::Page<I,T>)->bool|
+            #[trigger] crate::hosted_checkpoint_walk::image(read,h,addr,start,end)
+            ==> listed == (checkpoint matches Some(id) && h(crate::checkpoint_range::Page::Root(id))),
+    }
+}
+
+/// Enumerate from decoded checkpoint pages and one immutable overlay. For a
+/// point whose page membership agrees with the decoder, deletion, replacement
+/// and checkpoint-only membership determine inclusion in the returned keys.
+fn scan_checkpoint_prefix<I,T,V,E,R>(
+    checkpoint: Option<I>, read: R, overlay: Option<&std::sync::Arc<crate::traversal::Node>>,
+    namespace: &[u8], prefix: &[u8], target: &[u8],
+) -> (out: Result<(Vec<u8>, Vec<Vec<u8>>), E>)
+    where R:Fn(crate::checkpoint_range::Page<I,T>)->Result<crate::checkpoint_walk::Contents<I,T,V>,E>,
+    requires crate::hosted_checkpoint_walk::readable(read),
+        crate::traversal::ordered(crate::traversal::deref_option(overlay)),
+        obeys_cmp::<Vec<u8>>(), obeys_cmp_deep_eq::<Vec<u8>>(), encoding::matches_prefix(target@,prefix@),
+    ensures
+        out matches Err(e) ==> page_error::<I,T,V,E,R>(read,e),
+        out matches Ok(pair) ==> snapshot_membership(checkpoint,read,crate::traversal::deref_option(overlay),namespace@,prefix@,target@,pair.0@,pair.1@),
+{
+    let (start,end,_) = encoding::projection_range(namespace,prefix);
+    let mut table = match crate::hosted_checkpoint_walk::scan_interval(checkpoint,&start,&end,read) {
+        Ok(table) => table,
+        Err(e) => {
+            proof {
+                let page = choose|p:crate::checkpoint_range::Page<I,T>| #[trigger] read.ensures((p,),Err(e));
+                assert(read.ensures((page,),Err(e)));
+                assert(page_error::<I,T,V,E,R>(read,e));
+            }
+            return Err(e);
+        },
+    };
+    let ghost addr = namespace@ + seq![0u8] + target@;
+    let ghost checkpoint_presence = table.deep_view().get(addr) == Some(true);
+    let rows = prefix_snapshot(&mut table,overlay,namespace,prefix,target);
+    let ghost listed = exists|i:int| 0 <= i < rows.len() && #[trigger] rows@[i]@ == target@;
+    let ghost delta = crate::traversal::lookup_spec(crate::traversal::deref_option(overlay),addr);
+    assert(listed == match delta { Some(value) => value.is_some(), None => checkpoint_presence });
+    assert forall|h:spec_fn(crate::checkpoint_range::Page<I,T>)->bool|
+        #[trigger] crate::hosted_checkpoint_walk::image(read,h,addr,start@,end@)
+        implies checkpoint_presence == (checkpoint matches Some(id) && h(crate::checkpoint_range::Page::Root(id))) by {}
+    assert(encoding::exact_interval(start@,end@));
+    assert(match delta {
+        Some(value) => listed == value.is_some(),
+        None => forall|h:spec_fn(crate::checkpoint_range::Page<I,T>)->bool|
+            #[trigger] crate::hosted_checkpoint_walk::image(read,h,addr,start@,end@)
+            ==> listed == (checkpoint matches Some(id) && h(crate::checkpoint_range::Page::Root(id))),
+    });
+    assert(snapshot_membership(checkpoint,read,crate::traversal::deref_option(overlay),namespace@,prefix@,target@,end@,rows@));
+    Ok((end,rows))
 }
 
 /// For a single namespace the projected suffix identifies exactly one

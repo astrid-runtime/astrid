@@ -709,8 +709,9 @@ async fn principal_fences_survive_closing_and_reopening_the_runtime_volume() {
         );
     }
     // The same logical key in an adjacent physical namespace must be excluded.
+    let neighbor_namespace = format!("{}-2", astrid_gateway::revocations::REVOCATION_NAMESPACE);
     store
-        .set("system:gateway:revocations-2", "principal/alice", vec![0])
+        .set(&neighbor_namespace, "principal/alice", vec![0])
         .await
         .expect("write neighboring row");
     store.close().await.expect("close volume");
