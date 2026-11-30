@@ -40,7 +40,7 @@ pub(super) fn visit<E, S, F: Fn(S, E) -> Step<S>>(items: Vec<E>, initial: S, app
 {
     let mut state = initial;
     let ghost mut states = seq![initial];
-    for item in iter: items.into_iter()
+    for item in iter: items
         invariant
             forall |s:S, e:E| #[trigger] apply.requires((s,e)),
             states.len() == iter.index + 1, states.last() == state,
@@ -51,7 +51,6 @@ pub(super) fn visit<E, S, F: Fn(S, E) -> Step<S>>(items: Vec<E>, initial: S, app
         assert(apply.ensures((states[index],items@[index]), step));
         match step {
             Step::Next(next) => {
-                state = next;
                 proof {
                     let before = states;
                     states = states.push(next);
@@ -60,6 +59,7 @@ pub(super) fn visit<E, S, F: Fn(S, E) -> Step<S>>(items: Vec<E>, initial: S, app
                         if i < index { assert(before[i+1] == states[i+1]); }
                     }
                 }
+                state = next;
             },
             Step::Stop(end) => {
                 assert(completed(items@, initial, apply, states, Some(end)));
