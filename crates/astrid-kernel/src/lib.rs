@@ -98,6 +98,7 @@ mod principal_distro_migration;
 mod principal_home_migration;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod principal_log_migration;
+mod runtime_policy;
 #[cfg(all(test, not(all(target_arch = "wasm32", target_os = "unknown"))))]
 mod runtime_policy_tests;
 #[cfg(not(target_family = "wasm"))]
@@ -2426,47 +2427,6 @@ impl Kernel {
                 astrid_capsule::readiness::agent_loop_readiness(&manifests)
             })
         })
-    }
-
-    /// Evaluate one capability against the current principal and device policy.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn runtime_capability_allows(
-        &self,
-        principal: &PrincipalId,
-        device_key_id: Option<&str>,
-        capability: &str,
-    ) -> bool {
-        let Ok(profile) = self.profile_cache.resolve(principal) else {
-            return false;
-        };
-        if !profile.enabled {
-            return false;
-        }
-
-        let device_scope = match device_key_id {
-            Some(key_id) => {
-                let Ok(key_id) = astrid_core::profile::DeviceKeyId::new(key_id) else {
-                    return false;
-                };
-                let Some(device) = profile.active_device(&key_id) else {
-                    return false;
-                };
-                Some(&device.scope)
-            },
-            None => None,
-        };
-
-        let groups = self.groups.load_full();
-        let mut check = astrid_capabilities::CapabilityCheck::new_borrowed(
-            profile.as_ref(),
-            groups.as_ref(),
-            principal,
-        );
-        if let Some(scope) = device_scope {
-            check = check.with_device_scope(scope);
-        }
-        check.has(capability)
     }
 
     /// In-process probe for "does a loaded capsule subscribe to this topic",

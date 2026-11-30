@@ -1,0 +1,104 @@
+use super::*;
+use astrid_events::{
+    AstridEvent, EventBus, EventMetadata,
+    ipc::{IpcMessage, IpcPayload, Topic},
+};
+use futures::{StreamExt, poll};
+use std::{task::Poll, time::Duration};
+
+fn live_state() -> (Arc<GatewayState>, Arc<EventBus>) {
+    let mut state = fresh_state_with_distro(None);
+    let bus = Arc::new(EventBus::new());
+    Arc::get_mut(&mut state).unwrap().event_bus = Some(Arc::clone(&bus));
+    (state, bus)
+}
+
+fn publish_own_entry(bus: &EventBus) {
+    let message = IpcMessage::new(
+        Topic::from_raw("astrid.v1.audit.entry"),
+        IpcPayload::RawJson(serde_json::json!({"principal": "alice"})),
+        uuid::Uuid::nil(),
+    )
+    .with_principal("alice".to_owned());
+    bus.publish(AstridEvent::Ipc {
+        metadata: EventMetadata::new("audit"),
+        message,
+    });
+}
+
+async fn open(state: Arc<GatewayState>, bearer: &str, route: &str) -> axum::body::BodyDataStream {
+    let request = Request::get(route)
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = routes::build(state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.into_body().into_data_stream()
+}
+
+#[tokio::test]
+async fn audit_waiting_on_a_record_stops_at_the_principal_fence() {
+    let (state, bus) = live_state();
+    let principal = PrincipalId::new("alice").unwrap();
+    let token = mint_bearer(&state.signing.signer, &principal, 3600);
+    let issued = verify_bearer(&state, &token).unwrap().issued_at_epoch;
+    let mut body = open(Arc::clone(&state), &token, "/api/events").await;
+    assert!(body.next().await.unwrap().is_ok());
+    publish_own_entry(&bus);
+    assert!(body.next().await.unwrap().is_ok());
+    let mut pending = Box::pin(body.next());
+    assert!(matches!(poll!(&mut pending), Poll::Pending));
+    state.revoked_at.write().unwrap().insert(principal, issued);
+    publish_own_entry(&bus);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), pending)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn device_revocation_before_first_agent_feed_poll_suppresses_ready() {
+    let (state, _) = live_state();
+    let principal = PrincipalId::new("alice").unwrap();
+    let key = "0123456789abcdef";
+    let token = mint_bearer_scoped(&state.signing.signer, &principal, key, 3600);
+    let issued = verify_bearer(&state, &token).unwrap().issued_at_epoch;
+    let mut body = open(Arc::clone(&state), &token, "/api/agent/stream").await;
+    state
+        .revoked_key_ids
+        .write()
+        .unwrap()
+        .insert(key.to_owned(), issued);
+    assert!(body.next().await.is_none());
+}
+
+#[tokio::test]
+async fn signed_expiry_stops_an_open_feed() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let (state, bus) = live_state();
+    let principal = PrincipalId::new("alice").unwrap();
+    let token = mint_bearer(&state.signing.signer, &principal, 5);
+    let expiry = verify_bearer(&state, &token).unwrap().expires_at_epoch;
+    let mut body = open(state, &token, "/api/events").await;
+    assert!(body.next().await.unwrap().is_ok());
+    publish_own_entry(&bus);
+    assert!(body.next().await.unwrap().is_ok());
+    let mut pending = Box::pin(body.next());
+    assert!(matches!(poll!(&mut pending), Poll::Pending));
+    let deadline = UNIX_EPOCH + Duration::from_secs(expiry);
+    tokio::time::sleep(
+        deadline
+            .duration_since(SystemTime::now())
+            .unwrap_or_default(),
+    )
+    .await;
+    publish_own_entry(&bus);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), pending)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

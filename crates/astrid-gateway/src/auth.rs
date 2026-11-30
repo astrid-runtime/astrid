@@ -221,10 +221,6 @@ pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, G
         return Err(GatewayError::Unauthorized);
     }
 
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-
     // Reconstruct the signed message for the bearer's generation. Current
     // tokens bind both the optional key id and request-owner nonce. Legacy
     // tokens retain their historical message shape.
@@ -247,56 +243,64 @@ pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, G
         .verify(msg.as_bytes(), &sig)
         .map_err(|_| GatewayError::Unauthorized)?;
 
-    // Now that signature is verified, surface expiry as the
-    // authoritative rejection.
-    if expires_at_epoch <= now {
-        return Err(GatewayError::Unauthorized);
-    }
-
     let principal = PrincipalId::new(principal_str).map_err(|_| GatewayError::Unauthorized)?;
-
-    // Revocation: a bearer minted before its principal was deleted is
-    // a dead session. The kernel's `AgentDelete` admin op publishes a
-    // success audit event; the gateway subscribes and stores
-    // `revoked_at[principal] = ts_epoch`. A bearer with
-    // `iat <= revoked_at` cannot be the one minted *after* a possible
-    // recreate, so reject it.
-    if let Some(&revoked_at) = state
-        .revoked_at
-        .read()
-        .expect("revocation map poisoned — fail-stop on the auth path")
-        .get(&principal)
-        && issued_at_epoch <= revoked_at
-    {
-        return Err(GatewayError::Unauthorized);
-    }
-
-    // Per-device revocation: a device-scoped bearer minted at-or-before the
-    // moment its `key_id` was revoked (`PairDeviceRevoke`) is a dead session —
-    // stop it immediately rather than waiting for its TTL. Defense in depth: the
-    // key is already gone from the principal's `public_keys`, so every kernel
-    // request would fail closed anyway, but this rejects the HTTP bearer at the
-    // edge. The `iat <= revoked_at` comparison (mirroring principal revocation)
-    // means a bearer minted *after* the same deterministic key was re-paired
-    // still authenticates — the map is not a permanent deny-list.
-    if let Some(key_id) = &device_key_id
-        && let Some(&revoked_at) = state
-            .revoked_key_ids
-            .read()
-            .expect("revoked-key-id map poisoned — fail-stop on the auth path")
-            .get(key_id)
-        && issued_at_epoch <= revoked_at
-    {
-        return Err(GatewayError::Unauthorized);
-    }
-
-    Ok(CallerContext {
+    let caller = CallerContext {
         principal,
         issued_at_epoch,
         expires_at_epoch,
         device_key_id,
         request_owner: request_owner.unwrap_or_else(|| request_owner_for_bearer(raw)),
-    })
+    };
+    caller.check_lifetime(state)?;
+    Ok(caller)
+}
+
+impl CallerContext {
+    fn check_lifetime(&self, state: &GatewayState) -> Result<(), GatewayError> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| GatewayError::Unauthorized)?
+            .as_secs();
+        if self.expires_at_epoch <= now {
+            return Err(GatewayError::Unauthorized);
+        }
+        // Revocation: a bearer minted before its principal was deleted is
+        // a dead session. The kernel's `AgentDelete` admin op publishes a
+        // success audit event; the gateway subscribes and stores
+        // `revoked_at[principal] = ts_epoch`. A bearer with
+        // `iat <= revoked_at` cannot be the one minted *after* a possible
+        // recreate, so reject it.
+        if let Some(&revoked_at) = state
+            .revoked_at
+            .read()
+            .expect("revocation map poisoned — fail-stop on the auth path")
+            .get(&self.principal)
+            && self.issued_at_epoch <= revoked_at
+        {
+            return Err(GatewayError::Unauthorized);
+        }
+
+        // Per-device revocation: a device-scoped bearer minted at-or-before the
+        // moment its `key_id` was revoked (`PairDeviceRevoke`) is a dead session —
+        // stop it immediately rather than waiting for its TTL. Defense in depth: the
+        // key is already gone from the principal's `public_keys`, so every kernel
+        // request would fail closed anyway, but this rejects the HTTP bearer at the
+        // edge. The `iat <= revoked_at` comparison (mirroring principal revocation)
+        // means a bearer minted *after* the same deterministic key was re-paired
+        // still authenticates — the map is not a permanent deny-list.
+        if let Some(key_id) = &self.device_key_id
+            && let Some(&revoked_at) = state
+                .revoked_key_ids
+                .read()
+                .expect("revoked-key-id map poisoned — fail-stop on the auth path")
+                .get(key_id)
+            && self.issued_at_epoch <= revoked_at
+        {
+            return Err(GatewayError::Unauthorized);
+        }
+
+        Ok(())
+    }
 }
 
 /// Axum middleware that extracts the bearer token, verifies it, and
@@ -315,8 +319,29 @@ pub async fn require_session(
         .strip_prefix("Bearer ")
         .ok_or(GatewayError::Unauthorized)?;
     let caller = verify_bearer(&state, raw)?;
-    req.extensions_mut().insert(caller);
-    Ok(next.run(req).await)
+    req.extensions_mut().insert(caller.clone());
+    let response = next.run(req).await;
+    let is_event_stream = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
+    if !is_event_stream {
+        return Ok(response);
+    }
+    Ok(response.map(|body| {
+        use futures::StreamExt;
+        let mut source = body.into_data_stream();
+        Body::from_stream(async_stream::stream! {
+            while caller.check_lifetime(&state).is_ok() {
+                let Some(frame) = source.next().await else { break };
+                // A fence may have advanced while the producer was pending.
+                if caller.check_lifetime(&state).is_err() { break; }
+                yield frame;
+            }
+        })
+    }))
 }
 
 /// Extract the caller from request extensions. Panics if the

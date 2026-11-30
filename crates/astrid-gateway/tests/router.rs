@@ -18,6 +18,8 @@
 
 #[path = "router/audit_scope.rs"]
 mod audit_scope;
+#[path = "router/sse_lifetime.rs"]
+mod sse_lifetime;
 
 use std::sync::{
     Arc,
