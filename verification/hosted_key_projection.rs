@@ -134,7 +134,9 @@ spec fn snapshot_membership<I,T,V,E,R:Fn(crate::checkpoint_range::Page<I,T>)->Re
     let addr = namespace + seq![0u8] + target;
     let listed = exists|i:int| 0 <= i < rows.len() && #[trigger] rows[i]@ == target;
     let delta = crate::traversal::lookup_spec(overlay,addr);
-    encoding::exact_interval(start,end) && match delta {
+    &&& encoding::exact_interval(start,end)
+    &&& forall|i:int| 0 <= i < rows.len() ==> #[trigger] encoding::matches_prefix(rows[i]@,prefix)
+    &&& match delta {
         Some(value) => listed == value.is_some(),
         None => forall|h:spec_fn(crate::checkpoint_range::Page<I,T>)->bool|
             #[trigger] crate::hosted_checkpoint_walk::image(read,h,addr,start,end)

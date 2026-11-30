@@ -507,7 +507,12 @@ def key_projection_consumers():
     clause = "(root matches Some(id) && h(Page::Root(id))) == (table.deep_view().get(k) == Some(true))"
     yield (
         "prefix scan loses checkpoint membership", checkpoint,
-        lambda text: replace_once(text, clause, "true"), consumer,
+        lambda text: replace_once(text, clause, f"(start@.last() == 0 ==> ({clause}))"), consumer,
+    )
+    prefix_rows = "forall|i:int| 0 <= i < logical.len() ==> #[trigger] encoding::matches_prefix(logical@[i]@, prefix@)"
+    yield (
+        "prefix scan loses output confinement", consumer,
+        lambda text: replace_once(text, prefix_rows, "true"), consumer,
     )
 
 
