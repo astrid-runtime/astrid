@@ -108,7 +108,7 @@ pub(super) fn registered_methods() -> BTreeMap<String, bool> {
 }
 
 #[tokio::test]
-async fn protected_methods_require_a_bearer_on_the_composed_router() {
+async fn composed_router_enforces_the_declared_admission_class() {
     use super::{Body, Request, ServiceExt, StatusCode, fresh_state_with_distro, routes};
     let router = routes::build(fresh_state_with_distro(None));
     let manifest: toml::Value =
@@ -121,7 +121,8 @@ async fn protected_methods_require_a_bearer_on_the_composed_router() {
                 .is_some_and(|s| !s.trim().is_empty()),
             "missing effect obligation: {operation}"
         );
-        let bearer = match entry["auth"].as_str().unwrap() {
+        let access = entry["auth"].as_str().unwrap();
+        let bearer = match access {
             "public" | "public_token" => false,
             "bearer" => true,
             other => panic!("unclassified admission {other} for {operation}"),
@@ -131,9 +132,6 @@ async fn protected_methods_require_a_bearer_on_the_composed_router() {
             Some(&bearer),
             "gateway access class for {operation}"
         );
-        if !bearer {
-            continue;
-        }
         let (verb, path) = operation.split_once(' ').unwrap();
         let uri = sample_path(path);
         // Axum dispatches HEAD through GET when no explicit HEAD handler exists.
@@ -141,14 +139,28 @@ async fn protected_methods_require_a_bearer_on_the_composed_router() {
             let request = Request::builder()
                 .method(method)
                 .uri(&uri)
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    12345,
+                ))))
                 .body(Body::empty())
                 .unwrap();
             let response = router.clone().oneshot(request).await.unwrap();
-            assert_eq!(
-                response.status(),
-                StatusCode::UNAUTHORIZED,
-                "{method} {path}"
-            );
+            let status = response.status();
+            match access {
+                "bearer" => assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}"),
+                // No content type or body: the request must reach the JSON extractor.
+                "public_token" => assert_eq!(
+                    status,
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "{method} {path}"
+                ),
+                "public" if path == "/healthz" => assert!(matches!(
+                    status,
+                    StatusCode::OK | StatusCode::SERVICE_UNAVAILABLE
+                )),
+                _ => assert_eq!(status, StatusCode::OK, "{method} {path}"),
+            }
         }
     }
 }
