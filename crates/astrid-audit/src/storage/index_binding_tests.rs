@@ -1,10 +1,7 @@
 use super::*;
 
-#[tokio::test]
-async fn indexed_reads_require_matching_record_identity_and_session() {
-    let storage = KvAuditStorage::in_memory();
-    let session = SessionId::new();
-    let entry = AuditEntry::create(
+fn test_entry(session: &SessionId) -> AuditEntry {
+    AuditEntry::create(
         session.clone(),
         AuditAction::ConfigReloaded,
         AuthorizationProof::System {
@@ -13,13 +10,39 @@ async fn indexed_reads_require_matching_record_identity_and_session() {
         AuditOutcome::success(),
         ContentHash::zero(),
         &test_keypair(),
-    );
+    )
+}
+
+#[tokio::test]
+async fn direct_and_paged_reads_bind_the_entry_id() {
+    let storage = KvAuditStorage::in_memory();
+    let session = SessionId::new();
+    let entry = test_entry(&session);
     storage.store(&entry).await.unwrap();
     assert_eq!(
         storage.get_session_entries(&session).await.unwrap()[0].id,
         entry.id
     );
 
+    let page = storage
+        .get_session_entries_page(&session, None, 1)
+        .await
+        .unwrap();
+    let (cursor, row) = &page[0];
+    assert_eq!(row.id, entry.id);
+    assert_eq!(
+        storage.indexed_entry(cursor).await.unwrap().unwrap().id,
+        entry.id
+    );
+    assert_eq!(
+        storage
+            .principal_entries_page(&session, entry.principal.as_ref(), None, 1)
+            .await
+            .unwrap()[0]
+            .1
+            .id,
+        entry.id
+    );
     let other_id = AuditEntryId::new();
     storage
         .store
@@ -34,7 +57,74 @@ async fn indexed_reads_require_matching_record_identity_and_session() {
         storage.get(&other_id).await,
         Err(AuditError::StorageError(_))
     ));
+}
 
+#[tokio::test]
+async fn legacy_page_loads_a_matching_record() {
+    let storage = KvAuditStorage::in_memory();
+    let legacy_session = SessionId::new();
+    let legacy = test_entry(&legacy_session);
+    storage
+        .store
+        .set(
+            NS_ENTRIES,
+            &legacy.id.0.to_string(),
+            serde_json::to_vec(&legacy).unwrap(),
+        )
+        .await
+        .unwrap();
+    storage
+        .store
+        .set(
+            NS_SESSION_INDEX,
+            &legacy_session.0.to_string(),
+            serde_json::to_vec(&[&legacy.id]).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        storage
+            .get_session_entries_page(&legacy_session, None, 1)
+            .await
+            .unwrap()[0]
+            .1
+            .id,
+        legacy.id
+    );
+}
+
+#[tokio::test]
+async fn chain_heads_require_matching_session_and_principal() {
+    let storage = KvAuditStorage::in_memory();
+    let session = SessionId::new();
+    let entry = test_entry(&session);
+    storage.store(&entry).await.unwrap();
+    let other_session = SessionId::new();
+    let foreign_principal = astrid_core::PrincipalId::new("other").unwrap();
+    for (index_session, index_principal) in
+        [(&other_session, None), (&session, Some(&foreign_principal))]
+    {
+        storage
+            .store
+            .set(
+                NS_CHAIN_HEADS,
+                &chain_head_key(index_session, index_principal),
+                entry.id.0.to_string().into_bytes(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            storage.get_chain_head(index_session, index_principal).await,
+            Err(AuditError::StorageError(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn indexed_reads_reject_a_foreign_session() {
+    let storage = KvAuditStorage::in_memory();
+    let entry = test_entry(&SessionId::new());
+    storage.store(&entry).await.unwrap();
     let other_session = SessionId::new();
     storage
         .store

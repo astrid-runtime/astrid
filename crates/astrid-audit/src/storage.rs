@@ -884,7 +884,18 @@ impl AuditStorage for KvAuditStorage {
                     .map_err(|e| AuditError::StorageError(e.to_string()))?;
                 let uuid = uuid::Uuid::parse_str(id_str)
                     .map_err(|e| AuditError::StorageError(e.to_string()))?;
-                Ok(Some(AuditEntryId(uuid)))
+                let id = AuditEntryId(uuid);
+                let entry = self.session_entry(session_id, &id).await?.ok_or_else(|| {
+                    AuditError::StorageError(format!(
+                        "audit chain head points to missing entry {id}"
+                    ))
+                })?;
+                if entry.principal.as_ref() != principal {
+                    return Err(AuditError::StorageError(format!(
+                        "audit chain head {id} does not belong to indexed principal"
+                    )));
+                }
+                Ok(Some(id))
             },
             None => Ok(None),
         }
