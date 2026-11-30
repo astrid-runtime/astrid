@@ -805,14 +805,43 @@ impl AuditStorage for KvAuditStorage {
     async fn store(&self, entry: &AuditEntry) -> AuditResult<()> {
         // Replay may still own the next sequence after a cancelled append.
         // Finish it under the same writer lock before reserving another slot.
-        let _guard = DURABLE_APPEND_LOCK.lock().await;
+        let guard = DURABLE_APPEND_LOCK.lock().await;
         self.recover_append_intents().await?;
         let entry_key = entry.id.0.to_string();
-        let session_key = entry.session_id.0.to_string();
 
         let entry_data =
             serde_json::to_vec(entry).map_err(|e| AuditError::SerializationError(e.to_string()))?;
 
+        if let (_, Some(metadata)) = self
+            .load_chain_metadata(&entry.session_id, entry.principal.as_ref())
+            .await?
+        {
+            if metadata.head.as_ref() == Some(&entry.id) {
+                let stored = self
+                    .store
+                    .get(NS_ENTRIES, &entry_key)
+                    .await
+                    .map_err(|error| AuditError::StorageError(error.to_string()))?;
+                return if stored.as_ref() == Some(&entry_data) {
+                    Ok(())
+                } else {
+                    Err(AuditError::StorageError(
+                        "direct audit write conflicts with the current head record".to_owned(),
+                    ))
+                };
+            }
+            if metadata.head_hash == entry.previous_hash
+                && self
+                    .append_if_head_durable_locked(&guard, entry, metadata.head.as_ref())
+                    .await?
+            {
+                return Ok(());
+            }
+            return Err(AuditError::StorageError(
+                "direct audit write does not extend the current chain".to_owned(),
+            ));
+        }
+        let session_key = entry.session_id.0.to_string();
         self.store
             .set(NS_ENTRIES, &entry_key, entry_data)
             .await

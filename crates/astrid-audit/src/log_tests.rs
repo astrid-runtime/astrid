@@ -225,7 +225,7 @@ async fn test_verify_detects_tampered_signature() {
     let mut bad_sig = *entry.signature.as_bytes();
     bad_sig[0] ^= 0xFF;
     entry.signature = astrid_crypto::Signature::from_bytes(bad_sig);
-    log.storage.store(&entry).await.unwrap();
+    log.storage.overwrite_entry_for_test(&entry).await;
 
     let result = log.verify_chain(&session_id).await.unwrap();
     assert!(!result.valid);
@@ -251,7 +251,7 @@ async fn test_verify_detects_broken_link() {
     let signer = KeyPair::from_secret_key(&secret).unwrap();
     let signing_data = entry.signing_data();
     entry.signature = signer.sign(&signing_data);
-    log.storage.store(&entry).await.unwrap();
+    log.storage.overwrite_entry_for_test(&entry).await;
 
     let result = log.verify_chain(&session_id).await.unwrap();
     assert!(!result.valid);
@@ -299,7 +299,7 @@ async fn test_verify_detects_invalid_genesis() {
     let signer = KeyPair::from_secret_key(&secret).unwrap();
     let signing_data = entry.signing_data();
     entry.signature = signer.sign(&signing_data);
-    log.storage.store(&entry).await.unwrap();
+    log.storage.overwrite_entry_for_test(&entry).await;
 
     let result = log.verify_chain(&session_id).await.unwrap();
     assert!(!result.valid);
@@ -336,7 +336,7 @@ async fn test_verify_all_detects_tampered_session() {
     let mut bad_sig = *entry.signature.as_bytes();
     bad_sig[0] ^= 0xFF;
     entry.signature = astrid_crypto::Signature::from_bytes(bad_sig);
-    log.storage.store(&entry).await.unwrap();
+    log.storage.overwrite_entry_for_test(&entry).await;
 
     let results = log.verify_all().await.unwrap();
     assert_eq!(results.len(), 2);

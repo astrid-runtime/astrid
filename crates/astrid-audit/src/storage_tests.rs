@@ -14,6 +14,8 @@ struct FailOneMutationStore {
 
 #[derive(Clone, Copy, Debug)]
 enum AppendFailureStage {
+    /// Intent durable, session counter still at its old value.
+    Sequence,
     /// The entry, session index, chain head, and commit marker are durable;
     /// the metadata stage is rejected before it can apply.
     EntryHead,
@@ -96,6 +98,12 @@ impl KvStore for FailAfterAppendStageStore {
     ) -> StorageResult<bool> {
         // Reject before the metadata write for the entry/head fault: all
         // earlier entry/head mutations have already completed.
+        if matches!(self.stage, AppendFailureStage::Sequence)
+            && namespace == NS_SESSION_SEQUENCE
+            && self.should_fire()
+        {
+            return Err(Self::injected(self.stage));
+        }
         if matches!(self.stage, AppendFailureStage::EntryHead)
             && namespace == NS_CHAIN_METADATA
             && self.should_fire()
@@ -114,7 +122,9 @@ impl KvStore for FailAfterAppendStageStore {
         let fail_after = match self.stage {
             AppendFailureStage::Metadata => namespace == NS_CHAIN_METADATA,
             AppendFailureStage::Global => namespace == NS_GLOBAL_METADATA && key == "current",
-            AppendFailureStage::EntryHead | AppendFailureStage::Segment => false,
+            AppendFailureStage::Sequence
+            | AppendFailureStage::EntryHead
+            | AppendFailureStage::Segment => false,
         };
         if fail_after && self.should_fire() {
             return Err(Self::injected(self.stage));
@@ -337,66 +347,23 @@ async fn failed_precommit_writes_remain_invisible_and_reopen_cleanly() {
     }
 }
 
-#[tokio::test]
-async fn direct_store_after_reopen_finishes_pending_append_before_reserving() {
-    let backing = Arc::new(MemoryKvStore::new());
-    let session = SessionId::new();
-    let keypair = KeyPair::generate();
-    let entry = |reason: &str| {
-        AuditEntry::create_with_principal(
-            session.clone(),
-            astrid_core::PrincipalId::new(reason).unwrap(),
-            AuditAction::ConfigReloaded,
-            AuthorizationProof::System {
-                reason: reason.to_owned(),
-            },
-            AuditOutcome::success(),
-            ContentHash::zero(),
-            &keypair,
-        )
-    };
-    let first = entry("intent");
-    let second = entry("direct");
-    let faulted = KvAuditStorage {
-        store: Arc::new(FailAfterAppendStageStore {
-            inner: Arc::clone(&backing),
-            stage: AppendFailureStage::EntryHead,
-            fired: AtomicBool::new(false),
-        }),
-    };
-    assert!(faulted.append_if_head(&first, None).await.is_err());
-    assert!(
-        backing
-            .get(NS_APPEND_INTENTS, "current")
-            .await
-            .unwrap()
-            .is_some()
-    );
-    drop(faulted);
+#[path = "storage_tests/session_sequence.rs"]
+mod session_sequence;
 
-    let reopened = KvAuditStorage {
-        store: backing.clone(),
-    };
-    reopened.store(&second).await.unwrap();
-    assert!(
-        backing
-            .get(NS_APPEND_INTENTS, "current")
-            .await
+impl dyn AuditStorage {
+    // Chain-verification tests inject damaged bytes beneath the append API.
+    pub(crate) async fn overwrite_entry_for_test(&self, entry: &AuditEntry) {
+        self.as_kv_audit_storage()
             .unwrap()
-            .is_none()
-    );
-    assert_eq!(
-        reopened
-            .get_chain_head(&session, second.principal.as_ref())
+            .store
+            .set(
+                NS_ENTRIES,
+                &entry.id.0.to_string(),
+                serde_json::to_vec(entry).unwrap(),
+            )
             .await
-            .unwrap(),
-        Some(second.id.clone())
-    );
-    let rows = reopened.get_session_entries(&session).await.unwrap();
-    assert_eq!(
-        rows.into_iter().map(|row| row.id).collect::<Vec<_>>(),
-        [first.id, second.id]
-    );
+            .unwrap();
+    }
 }
 
 #[tokio::test]
