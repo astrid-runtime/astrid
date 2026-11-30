@@ -267,7 +267,7 @@ pub async fn get_audit(
             None => None,
         }
     } else {
-        // Keep this response self-only even if the next probe observes a grant.
+        // Keep this query self-only even if the next probe observes a grant.
         Some(caller_principal.clone())
     };
     let access = AuditAccess {
