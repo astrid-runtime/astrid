@@ -7,7 +7,7 @@ use vstd::std_specs::btree::btree_map_inv;
 
 verus! {
 
-// Selection preserves the original logical ordinal even when objects precede the roots.
+// Filtering by kind retains the selected record from the original sequence.
 proof fn selected_row(rows:Seq<Record>, i:int)
     requires 0 <= i < selected(rows,WalRecordKind::Root).len(),
     ensures rows.contains(selected(rows,WalRecordKind::Root)[i]),
@@ -35,6 +35,14 @@ proof fn position(stream:Seq<u8>,start:usize,rows:Seq<Record>,limit:u64,
         let j = choose|j:int| 0<=j<rows.len() && rows[j]==r;
         assert(rows.drop_last()[j]==r);
         position(stream,start,rows.drop_last(),limit,checksum,r);
+        assert(rows[r.ordinal as int]==rows.drop_last()[r.ordinal as int]);
+        assert(rows[r.ordinal as int-1]==rows.drop_last()[r.ordinal as int-1]);
+    } else {
+        assert(rows.len()>1); // The first record is Begin.
+        assert(r.ordinal==rows.drop_last().len());
+        assert(rows[r.ordinal as int]==r);
+        assert(rows[r.ordinal as int-1]==rows.drop_last().last());
+        assert(at_record(stream,rows.drop_last().last().next as int,r,limit,checksum));
     }
 }
 
@@ -78,10 +86,13 @@ fn replay_member(history:&mut BTreeMap<u64,(RootState,u64)>, scan:&Scan, index:u
     let ghost rows=scan.trace@.0;
     proof {
         reveal(receipt);
+        assert(*r==selected(rows,WalRecordKind::Root)[index as int]);
         selected_row(rows,index as int);
         position(stream,start,rows,limit,checksum,*r);
         reveal(at_record);
         let at=rows[r.ordinal as int-1].next as int;
+        assert(r.flags==0);
+        assert(r.next as int==at+physical::WIDTH+logical::HEADER_LEN+r.body.len());
         let data=seq![tag(r.kind),r.flags,0u8,0u8] + vstd::bytes::spec_u64_to_le_bytes(r.sequence)
             + vstd::bytes::spec_u64_to_le_bytes(r.ordinal) + r.body@;
         vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
@@ -92,6 +103,7 @@ fn replay_member(history:&mut BTreeMap<u64,(RootState,u64)>, scan:&Scan, index:u
         assert(stream.subrange(at+physical::WIDTH+logical::HEADER_LEN,r.next as int) =~= r.body@);
     }
     let offset=r.next-r.body.len()-logical::HEADER_LEN-physical::WIDTH;
+    assert(offset==rows[r.ordinal as int-1].next);
     Some(resolve_and_fold(history,r.body,scheme,name,prior,next,offset as u64,decoded,encoded))
 }
 
