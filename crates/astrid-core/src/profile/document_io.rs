@@ -17,7 +17,7 @@ pub(super) fn save<P: ?Sized, T, E, Encode, Write>(
         || (out matches Err(e) && encode.ensures((profile,), Err(e))),
 {
     let text = encode(profile)?;
-    write(path, text.as_str().as_bytes())
+    write(path, str::as_bytes(text.as_str()))
 }
 
 pub(super) fn load<P: ?Sized, T, E, Read, Decode>(
