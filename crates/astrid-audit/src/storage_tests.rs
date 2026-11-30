@@ -338,6 +338,68 @@ async fn failed_precommit_writes_remain_invisible_and_reopen_cleanly() {
 }
 
 #[tokio::test]
+async fn direct_store_after_reopen_finishes_pending_append_before_reserving() {
+    let backing = Arc::new(MemoryKvStore::new());
+    let session = SessionId::new();
+    let keypair = KeyPair::generate();
+    let entry = |reason: &str| {
+        AuditEntry::create_with_principal(
+            session.clone(),
+            astrid_core::PrincipalId::new(reason).unwrap(),
+            AuditAction::ConfigReloaded,
+            AuthorizationProof::System {
+                reason: reason.to_owned(),
+            },
+            AuditOutcome::success(),
+            ContentHash::zero(),
+            &keypair,
+        )
+    };
+    let first = entry("intent");
+    let second = entry("direct");
+    let faulted = KvAuditStorage {
+        store: Arc::new(FailAfterAppendStageStore {
+            inner: Arc::clone(&backing),
+            stage: AppendFailureStage::EntryHead,
+            fired: AtomicBool::new(false),
+        }),
+    };
+    assert!(faulted.append_if_head(&first, None).await.is_err());
+    assert!(
+        backing
+            .get(NS_APPEND_INTENTS, "current")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    drop(faulted);
+
+    let reopened = KvAuditStorage {
+        store: backing.clone(),
+    };
+    reopened.store(&second).await.unwrap();
+    assert!(
+        backing
+            .get(NS_APPEND_INTENTS, "current")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        reopened
+            .get_chain_head(&session, second.principal.as_ref())
+            .await
+            .unwrap(),
+        Some(second.id.clone())
+    );
+    let rows = reopened.get_session_entries(&session).await.unwrap();
+    assert_eq!(
+        rows.into_iter().map(|row| row.id).collect::<Vec<_>>(),
+        [first.id, second.id]
+    );
+}
+
+#[tokio::test]
 async fn cancelled_before_commit_remains_invisible_and_reopens_cleanly() {
     let raw = Arc::new(FailOneMutationStore::blocking_commit());
     let store: Arc<dyn KvStore> = raw.clone();
