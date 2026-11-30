@@ -16,6 +16,9 @@
 //! 3. **The principal a client claims in the request body is
 //!    ignored** — the verified bearer is the only source of truth.
 
+#[path = "router/audit_scope.rs"]
+mod audit_scope;
+
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
