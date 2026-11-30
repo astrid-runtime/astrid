@@ -112,3 +112,56 @@ async fn request_context_keeps_retired_socket_distinct_from_new_grant_and_slot_b
         None
     );
 }
+
+#[tokio::test]
+async fn retirement_waits_for_the_admitted_request_identity_projection() {
+    use std::time::Duration;
+
+    let registry = DeviceSessions::default();
+    let principal = PrincipalId::new("alice").unwrap();
+    let key = DeviceKeyId::new("1".repeat(16)).unwrap();
+    let (socket, _peer) = connection(&registry, &principal, &key);
+    let expected_owner = socket.authority().identity.request_owner;
+    let reader = socket.clone();
+    let (entered, projecting) = oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let read = tokio::task::spawn_blocking(move || {
+        reader.read_identity(|identity| {
+            entered.send(()).unwrap();
+            released.recv_timeout(Duration::from_secs(15)).unwrap();
+            identity.request_owner.to_string()
+        })
+    });
+    projecting.await.unwrap();
+    let mut retire = std::pin::pin!(registry.retire_with_receipt(&principal, &key));
+    tokio::select! {
+        biased;
+        _ = &mut retire => panic!("retirement acknowledged an active projection"),
+        () = std::future::ready(()) => {}
+    }
+    // Let the serving task drop its LiveSocket. The projection now holds the
+    // only remaining strong reference, and its session still prevents a receipt.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while socket.socket.strong_count() > 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(socket.socket.strong_count(), 1);
+    assert!(socket.read_identity(|_| ()).is_none());
+    tokio::select! {
+        biased;
+        _ = &mut retire => panic!("the projection's receiver failed to hold retirement"),
+        () = std::future::ready(()) => {}
+    }
+    release.send(()).unwrap();
+    assert_eq!(read.await.unwrap(), Some(expected_owner.to_string()));
+    let receipt = tokio::time::timeout(Duration::from_secs(5), retire)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.principal(), principal.as_str());
+    assert_eq!(receipt.key_id(), key.as_str());
+    assert!(socket.read_identity(|_| ()).is_none());
+}

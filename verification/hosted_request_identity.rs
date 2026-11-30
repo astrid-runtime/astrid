@@ -47,4 +47,48 @@ fn read_field(borrowed:u32, typed_slot:u32, signed:bool, acquired:bool, retired:
     )
 }
 
+/// An open receiver retained by a projection bars acknowledgement exactly when
+/// its channel belongs to a matching serving slot in the registry snapshot.
+/// Channel identity and the native watch receiver count are adapter inputs.
+fn certify_registry<'a,F>(entries:&mut [crate::device_session_phase::Entry<u64>],
+    owner:&'a str,key:&'a str,closed:F,Ghost(open):Ghost<Set<u64>>)
+    -> (out:Option<crate::device_session_phase::DeviceRetirement<'a>>)
+    where F:Fn(&u64)->bool,
+    requires forall|j:int| 0<=j<old(entries).len() ==> old(entries)@[j].phase.consistent(),
+        forall|s:&u64| #[trigger] closed.requires((s,)),
+        forall|s:&u64,v:bool| #[trigger] closed.ensures((s,),v) ==> v == !open.contains(*s),
+    ensures out matches Some(r) ==> r.identity()==(owner,key),
+        out.is_none() == exists|j:usize| j<old(entries).len() &&
+            #[trigger] crate::device_session_phase::target(old(entries)@[j as int],owner,key) &&
+            open.contains(old(entries)@[j as int].signal),
+{
+    use crate::device_session_phase::{retire_and_capture,target};
+    let ghost original=entries@;
+    let capture=|s:&u64| -> (v:u64) ensures v==*s {*s};
+    let batch=retire_and_capture(entries,owner,key,capture);
+    let ghost handles=batch.handles();
+    let ghost slots=choose|slots:Seq<usize>| slots.len()==handles.len() && slots.no_duplicates()
+        && (forall|j:usize| #[trigger] slots.contains(j)==(j<original.len() && target(original[j as int],owner,key)))
+        && (forall|k:int| 0<=k<slots.len() ==> capture.ensures((&original[slots[k] as int].signal,),handles[k]));
+    let receipt=batch.certify(closed);
+    proof {
+        if receipt.is_some() {
+            assert forall|j:usize| j<original.len() && #[trigger] target(original[j as int],owner,key)
+                implies !open.contains(original[j as int].signal) by {
+                assert(slots.contains(j));
+                let k=choose|k:int| 0<=k<slots.len() && slots[k]==j;
+                assert(capture.ensures((&original[slots[k] as int].signal,),handles[k]));
+                assert(closed.ensures((&handles[k],),true));
+            }
+        } else {
+            let k=choose|k:int| 0<=k<handles.len() && closed.ensures((&handles[k],),false);
+            let j=slots[k];
+            assert(slots.contains(j));
+            assert(capture.ensures((&original[slots[k] as int].signal,),handles[k]));
+            assert(target(original[j as int],owner,key));
+        }
+    }
+    receipt
+}
+
 }

@@ -24,6 +24,16 @@ def consumer_defects():
             lambda source, clause=clause: replace_once(source, clause, "true"),
             Path("verification/hosted_request_identity.rs"),
         )
+    for label, clause in [
+        ("all selected channels closed", "receipt.is_some() ==> forall|j: int| 0 <= j < self.handles().len() ==>\n                closed.ensures((&self.handles()[j],), true)"),
+        ("an open channel on refusal", "receipt.is_none() ==> exists|j: int| 0 <= j < self.handles().len() &&\n                closed.ensures((&self.handles()[j],), false)"),
+    ]:
+        yield (
+            f"device receipt loses {label}",
+            Path("crates/astrid-core/src/profile/device_sessions/phase.rs"),
+            lambda source, clause=clause: replace_once(source, clause, "true"),
+            Path("verification/hosted_request_identity.rs"),
+        )
     yield from authority.live_token_consumers()
     for label, clause in [
         ("writer identity", "ensures spells(id@, text@),"),
