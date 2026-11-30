@@ -50,15 +50,21 @@ fn resolve<'a>(enabled:bool, keypair:bool,rows:&'a [Registration],key:&str,expec
     result
 }
 
+struct ReopenedProfile {
+    enabled: bool,
+    keypair: bool,
+    rows: Vec<Registration>,
+}
+
 /// A successful reopen delivers precisely the registration rows published for this
 /// owner. A failed reopen supplies no native-input admission. The disk adapter and
 /// ownership of the profile path remain assumptions at this boundary.
 fn reopen_after_removal<E,F>(rows:&mut Vec<Registration>, owner:&str, removed:&str, queried:&str,
-    generation:Option<u128>,enabled:bool,keypair:bool,reopen:F) -> (out:Result<Option<bool>,E>)
-    where F:FnOnce(&str,&Vec<Registration>)->Result<Vec<Registration>,E>,
+    generation:Option<u128>,reopen:F) -> (out:Result<Option<(bool,Ghost<ReopenedProfile>)>,E>)
+    where F:FnOnce(&str,&Vec<Registration>)->Result<ReopenedProfile,E>,
     requires forall|saved:&Vec<Registration>| #[trigger] reopen.requires((owner,saved)),
-        forall|saved:&Vec<Registration>,loaded:Vec<Registration>|
-            #[trigger] reopen.ensures((owner,saved),Ok(loaded)) ==> loaded@==saved@,
+        forall|saved:&Vec<Registration>,loaded:ReopenedProfile|
+            #[trigger] reopen.ensures((owner,saved),Ok(loaded)) ==> loaded.rows@==saved@,
     ensures ({
         let prior=old(rows)@;
         let saved=final(rows)@;
@@ -70,10 +76,11 @@ fn reopen_after_removal<E,F>(rows:&mut Vec<Registration>, owner:&str, removed:&s
         &&& match out {
             Ok(None)=>true,
             Err(e)=>reopen.ensures((owner,&*final(rows)),Err(e)),
-            Ok(Some(admitted))=> {
-                &&& exists|loaded:Vec<Registration>| #[trigger] reopen.ensures((owner,&*final(rows)),Ok(loaded)) && loaded@==saved
+            Ok(Some((admitted,image)))=> {
+                let loaded=image@;
+                &&& reopen.ensures((owner,&*final(rows)),Ok(loaded)) && loaded.rows@==saved
                 &&& queried@==removed@ ==> !admitted
-                &&& admitted==(enabled && keypair && exists|j:int| eligible(saved,queried,generation,j))
+                &&& admitted==(loaded.enabled && loaded.keypair && exists|j:int| eligible(saved,queried,generation,j))
             },
         }
     }),
@@ -107,12 +114,12 @@ fn reopen_after_removal<E,F>(rows:&mut Vec<Registration>, owner:&str, removed:&s
         Err(e)=>{assert(reopen.ensures((owner,&*rows),Err(e))); return Err(e);}
     };
     assert(reopen.ensures((owner,&*rows),Ok(loaded)));
-    let admitted=resolve(enabled,keypair,loaded.as_slice(),queried,generation).is_some();
+    let admitted=resolve(loaded.enabled,loaded.keypair,loaded.rows.as_slice(),queried,generation).is_some();
     if queried==removed && admitted {
-        let ghost j=choose|j:int| eligible(loaded@,queried,generation,j);
-        assert(loaded@[j].fingerprint@==queried@);
+        let ghost j=choose|j:int| eligible(loaded.rows@,queried,generation,j);
+        assert(loaded.rows@[j].fingerprint@==queried@);
     }
-    Ok(Some(admitted))
+    Ok(Some((admitted,Ghost(loaded))))
 }
 
 /// Both signed parties must still occur in the single snapshot held by the

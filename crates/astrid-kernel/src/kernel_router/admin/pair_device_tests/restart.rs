@@ -82,4 +82,33 @@ async fn acknowledged_device_removal_survives_process_exit_and_kernel_reopen() {
         &removed,
         Some(REMOVED_GENERATION),
     ));
+
+    // Keep the surviving registration intact while changing only the persisted
+    // policy. Each decision must use the flags from its own cold profile read.
+    let home = AstridHome::from_path(home.path());
+    let mut profile = super::PrincipalProfile::load_required(&home, &owner).unwrap();
+    for (enabled, keypair) in [(false, true), (true, false), (true, true)] {
+        profile.enabled = enabled;
+        profile
+            .auth
+            .methods
+            .retain(|method| *method != super::AuthMethod::Keypair);
+        if keypair {
+            profile.auth.methods.push(super::AuthMethod::Keypair);
+        }
+        profile.save(&home, &owner).unwrap();
+        let cache = astrid_capsule::profile_cache::PrincipalProfileCache::with_home(home.clone());
+        let reopened = cache.resolve(&owner).unwrap();
+        assert_eq!(reopened.auth.public_keys.len(), 1);
+        assert_eq!(reopened.auth.public_keys[0].key_id, sibling);
+        assert_eq!(
+            crate::native_input::native_input_registration_is_live(
+                &cache,
+                &owner,
+                &sibling,
+                Some(SURVIVING_GENERATION),
+            ),
+            enabled && keypair,
+        );
+    }
 }

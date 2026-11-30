@@ -355,10 +355,12 @@ def consumer_defects():
         )
     for name, source, original, changed in [
         ("loses the survivor image", registration, "&& final(registrations)@ == old(registrations)@.remove(index)", "&& true"),
-        ("rechecks the removed device instead of the requested one", profile_trace, "resolve(enabled,keypair,loaded.as_slice(),queried,generation)", "resolve(enabled,keypair,loaded.as_slice(),removed,generation)"),
-        ("forgets the generation at reopen", profile_trace, "resolve(enabled,keypair,loaded.as_slice(),queried,generation)", "resolve(enabled,keypair,loaded.as_slice(),queried,None)"),
+        ("rechecks the removed device instead of the requested one", profile_trace, "resolve(loaded.enabled,loaded.keypair,loaded.rows.as_slice(),queried,generation)", "resolve(loaded.enabled,loaded.keypair,loaded.rows.as_slice(),removed,generation)"),
+        ("ignores the reopened profile enable flag", profile_trace, "resolve(loaded.enabled,loaded.keypair,", "resolve(true,loaded.keypair,"),
+        ("ignores the reopened keypair policy", profile_trace, "resolve(loaded.enabled,loaded.keypair,", "resolve(loaded.enabled,true,"),
+        ("forgets the generation at reopen", profile_trace, "resolve(loaded.enabled,loaded.keypair,loaded.rows.as_slice(),queried,generation)", "resolve(loaded.enabled,loaded.keypair,loaded.rows.as_slice(),queried,None)"),
         ("uses the queried fingerprint as the profile owner", profile_trace, "match reopen(owner,rows)", "match reopen(queried,rows)"),
-        ("reports admission after a reopen error", profile_trace, "assert(reopen.ensures((owner,&*rows),Err(e))); return Err(e);", "return Ok(Some(true));"),
+        ("reports admission after a reopen error", profile_trace, "assert(reopen.ensures((owner,&*rows),Err(e))); return Err(e);", "return Ok(Some((true,Ghost(ReopenedProfile { enabled:false,keypair:false,rows:Vec::new() }))));"),
     ]:
         yield (
             f"device restart {name}", source,
