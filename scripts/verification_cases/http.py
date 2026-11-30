@@ -7,6 +7,7 @@ from .common import replace_once
 def defects():
     yield from event_frame_poll()
     yield from bearer_lifetime()
+    yield from recovered_bearer_epoch()
     page = Path("crates/astrid-gateway/src/routes/audit/page.rs")
     history = Path("verification/hosted_audit_page.rs")
     for name, old, new in [
@@ -234,4 +235,20 @@ def bearer_lifetime():
         yield (
             f"event stream may {label}", poll,
             lambda text, a=old, b=new: replace_once(text, a, b), consumer,
+        )
+
+
+def recovered_bearer_epoch():
+    epoch = Path("crates/astrid-gateway/src/revocations/epoch.rs")
+    consumer = Path("verification/hosted_event_frame.rs")
+    for name, clause, weaker in [
+        ("misreport an unchanged fence", "ensures out == match current", "ensures out is Keep || out == match current"),
+        ("write an unrelated epoch", "ensures out == match current", "ensures out is Compare || out == match current"),
+        ("encode a different fence", "out@ == vstd::bytes::spec_u64_to_le_bytes(epoch)", "out.len() == 8"),
+        ("accept malformed bytes", "else { None },", "else { out },"),
+        ("decode an unrelated epoch", "Some(vstd::bytes::spec_u64_from_le_bytes(bytes@))", "out"),
+    ]:
+        yield (
+            f"recovered bearer epoch may {name}", epoch,
+            lambda text, a=clause, b=weaker: replace_once(text, a, b), consumer,
         )

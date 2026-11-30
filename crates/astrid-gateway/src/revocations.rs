@@ -27,6 +27,9 @@
 //! (every authenticated request). Backed by `std::sync::RwLock`; the
 //! critical sections are non-`await`-blocking by construction.
 
+mod epoch;
+
+use epoch::encode as encode_epoch;
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::io::Read;
@@ -100,17 +103,12 @@ fn read_legacy_bytes(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
 }
 
 fn decode_epoch(bytes: &[u8], key: &str) -> anyhow::Result<u64> {
-    let raw: [u8; 8] = bytes.try_into().map_err(|_| {
+    epoch::decode(bytes).ok_or_else(|| {
         anyhow::anyhow!(
             "revocation KV value for {key:?} has {} bytes; expected 8",
             bytes.len()
         )
-    })?;
-    Ok(u64::from_le_bytes(raw))
-}
-
-fn encode_epoch(epoch: u64) -> Vec<u8> {
-    epoch.to_le_bytes().to_vec()
+    })
 }
 
 /// Record the maximum principal revocation epoch durably. The returned value
@@ -131,10 +129,10 @@ pub async fn record_principal_max(
             .as_deref()
             .map(|bytes| decode_epoch(bytes, &key))
             .transpose()?;
-        let wanted = current_epoch.map_or(epoch, |current| current.max(epoch));
-        if current_epoch == Some(wanted) {
-            return Ok(wanted);
-        }
+        let wanted = match epoch::update(current_epoch, epoch) {
+            epoch::Update::Keep(existing) => return Ok(existing),
+            epoch::Update::Compare(next) => next,
+        };
         match store
             .compare_and_swap(
                 REVOCATION_NAMESPACE,
@@ -197,10 +195,10 @@ pub async fn record_device_max(
             .as_deref()
             .map(|bytes| decode_epoch(bytes, &key))
             .transpose()?;
-        let wanted = current_epoch.map_or(epoch, |current| current.max(epoch));
-        if current_epoch == Some(wanted) {
-            return Ok(wanted);
-        }
+        let wanted = match epoch::update(current_epoch, epoch) {
+            epoch::Update::Keep(existing) => return Ok(existing),
+            epoch::Update::Compare(next) => next,
+        };
         match store
             .compare_and_swap(
                 REVOCATION_NAMESPACE,

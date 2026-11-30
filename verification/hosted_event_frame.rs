@@ -50,4 +50,39 @@ fn observed_poll<T>(bearer: &Lifetime<u128>, input: BodyStep<T>,
         || -> (polled: BodyStep<T>) ensures polled == input, { input },
         |b: &Lifetime<u128>| -> (live: bool) ensures live == last.allows(b), { last.observe(b) })
 }
+
+/// Observe the same prior bytes as the writer. On an unchanged fence the store
+/// retains those bytes; the other branch models a successful CAS of the encoded epoch.
+fn reopened_principal_poll<T>(bearer: &Lifetime<u128>, input: BodyStep<T>, requested: u64,
+    previous: Option<&[u8]>, now: u64) -> (out: Result<(u64, BodyStep<T>), ()>)
+    requires bearer.issued <= requested,
+    ensures
+        out.is_err() == (previous matches Some(raw) && raw.len() != 8),
+        out matches Ok((epoch, step)) ==> step is Closed && epoch == match previous {
+            Some(raw) if vstd::bytes::spec_u64_from_le_bytes(raw@) > requested
+                => vstd::bytes::spec_u64_from_le_bytes(raw@),
+            _ => requested,
+        },
+{
+    use crate::revocation_epoch::{self as epoch, Update};
+    let old = match previous {
+        Some(bytes) => Some(epoch::decode(bytes).ok_or(())?),
+        None => None,
+    };
+    let encoded;
+    let (acknowledged, durable) = match epoch::update(old, requested) {
+        Update::Keep(at) => (at, previous.ok_or(())?),
+        Update::Compare(next) => {
+            encoded = epoch::encode(next);
+            (next, encoded.as_slice())
+        },
+    };
+    proof { vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes(); }
+    let restored = epoch::decode(durable).ok_or(())?;
+    assert(restored == acknowledged);
+    let observation = Observation {
+        now, principal: *bearer.principal, principal_epoch: Some(restored), key: "", key_epoch: None,
+    };
+    Ok((restored, observed_poll(bearer, input, &observation, &observation)))
+}
 }

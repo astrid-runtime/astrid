@@ -11,6 +11,8 @@ mod hosted_audit_index;
 mod frame_poll;
 #[path = "../crates/astrid-gateway/src/auth/lifetime.rs"]
 mod bearer_lifetime;
+#[path = "../crates/astrid-gateway/src/revocations/epoch.rs"]
+mod revocation_epoch;
 mod hosted_event_frame;
 #[path = "../crates/astrid-gateway/src/routes/events/disclosure.rs"]
 mod audit_disclosure;
