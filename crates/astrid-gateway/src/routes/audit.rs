@@ -347,7 +347,7 @@ fn validate_scope_continuation(
     }
 }
 
-/// Walk the insertion-ordered snapshot from newest to oldest and assemble one page worth of
+/// Walk the session snapshot in reverse storage order and assemble one page worth of
 /// rendered views, honouring every stable filter plus the live
 /// principal restriction. Returns the page plus the next-page cursor
 /// (or `None` if the result is the last page), and rejects a live
