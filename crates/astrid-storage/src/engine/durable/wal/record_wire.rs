@@ -55,7 +55,44 @@ pub(super) struct Header {
 
 pub(super) enum HeaderError { UnknownKind, InvalidFeatures }
 
+pub(super) enum DispatchError { Header(HeaderError), ZeroSequence, Version }
+
+pub(super) struct Dispatch {
+    pub(super) kind: WalRecordKind,
+    pub(super) flags: u8,
+    pub(super) sequence: u64,
+    pub(super) ordinal: u64,
+}
+
 impl Header {
+    /// Admit logical dispatch only for the features carried by the enclosing physical frame.
+    pub(super) fn dispatch(&self, frame:super::physical_wire::Envelope) -> (out:Result<Dispatch,DispatchError>)
+        ensures ({
+            let known=1<=self.kind<=4;
+            let features=self.reserved@==seq![0u8,0u8] && (self.flags==0 || (self.kind==2 && self.flags==1));
+            let sequence=vstd::bytes::spec_u64_from_le_bytes(self.sequence@);
+            let compatible=(frame.version==1 && self.flags==0) || (frame.version==2 && self.kind==2 && self.flags==1);
+            &&& (out matches Err(DispatchError::Header(HeaderError::UnknownKind))) == !known
+            &&& (out matches Err(DispatchError::Header(HeaderError::InvalidFeatures))) == (known && !features)
+            &&& (out matches Err(DispatchError::ZeroSequence)) == (known && features && sequence==0)
+            &&& (out matches Err(DispatchError::Version)) == (known && features && sequence!=0 && !compatible)
+            &&& out.is_ok()==(known && features && sequence!=0 && compatible)
+            &&& out matches Ok(d) ==> {
+                &&& self.kind==match d.kind {WalRecordKind::Begin=>1u8,WalRecordKind::Object=>2,WalRecordKind::Root=>3,WalRecordKind::Commit=>4}
+                &&& d.sequence==sequence && d.ordinal==vstd::bytes::spec_u64_from_le_bytes(self.ordinal@)
+                &&& d.flags==self.flags
+            }
+        }),
+    {
+        let kind=match self.classify() {Ok(k)=>k,Err(e)=>return Err(DispatchError::Header(e))};
+        assert(self.reserved@ =~= seq![0u8,0u8]);
+        let sequence=u64::from_le_bytes(self.sequence);
+        if sequence==0 { return Err(DispatchError::ZeroSequence); }
+        if !frame.accepts(kind,self.flags) { return Err(DispatchError::Version); }
+        Ok(Dispatch {kind,flags:self.flags,sequence,ordinal:u64::from_le_bytes(self.ordinal)})
+    }
+
+
     /// Validate the kind, flags and reserved bytes before accepting a body.
     pub(super) fn classify(&self) -> (out:Result<WalRecordKind,HeaderError>)
         ensures out.is_ok() == (1 <= self.kind <= 4 && self.reserved@[0] == 0 && self.reserved@[1] == 0 &&

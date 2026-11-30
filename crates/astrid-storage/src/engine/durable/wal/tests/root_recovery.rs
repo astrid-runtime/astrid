@@ -85,27 +85,45 @@ fn length_probe_preserves_the_failed_seek_operation() {
 #[test]
 fn logical_header_reports_unknown_kind_before_feature_errors_at_original_offset() {
     let offset = WalOffset::new(731);
+    let physical = codec::PhysicalHeader {
+        version: 1,
+        size: codec::RECORD_HEADER_LEN as u64,
+        checksum: [0; 32],
+    };
     let mut header = [0_u8; codec::RECORD_HEADER_LEN];
     header[0] = WalRecordKind::Object.tag();
     header[4] = 1;
     for flag in [2, 0x80, 0xff] {
         header[1] = flag;
         assert!(matches!(
-            codec::decode_record(&header, offset),
+            codec::decode_record(physical, &header, offset),
             Err(WalError::Corrupt { offset: found, detail: "WAL record flags or reserved bytes are non-zero" })
                 if found == offset
         ));
     }
+    // Version one cannot dispatch a compressed object. A zero sequence
+    // still takes precedence over the otherwise well-formed version mismatch.
+    header[1] = 1;
+    assert!(matches!(
+        codec::decode_record(physical, &header, offset),
+        Err(WalError::Corrupt { offset: found, detail: "WAL record features do not match its physical version" }) if found == offset
+    ));
+    header[4] = 0;
+    assert!(matches!(
+        codec::decode_record(physical, &header, offset),
+        Err(WalError::Corrupt { offset: found, detail: "WAL record sequence is zero" }) if found == offset
+    ));
+    header[4] = 1;
     header[1] = 0;
     header[2] = 1;
     assert!(matches!(
-        codec::decode_record(&header, offset),
+        codec::decode_record(physical, &header, offset),
         Err(WalError::Corrupt {offset: found, detail: "WAL record flags or reserved bytes are non-zero"})
             if found == offset
     ));
     header[0] = 0xff;
     assert!(matches!(
-        codec::decode_record(&header, offset),
+        codec::decode_record(physical, &header, offset),
         Err(WalError::Corrupt { offset: found, detail: "WAL record kind is unknown" }) if found == offset
     ));
 }

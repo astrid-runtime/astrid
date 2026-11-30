@@ -6,8 +6,7 @@ use super::super::{PersistentObjectIdentity, PrincipalCodec};
 use super::codec::{
     PHYSICAL_HEADER_LEN, RecordHeader, WAL_MAGIC, checksum_valid, decode_begin_body,
     decode_object_body, decode_object_storage_body, decode_physical_header, decode_record,
-    decode_root_body, new_digest, update_digest, validate_logical_body, validate_record_version,
-    wal_physical_limit,
+    decode_root_body, new_digest, update_digest, validate_logical_body, wal_physical_limit,
 };
 use super::measured_record::{DataKind, Measured};
 use super::physical_wire::{Extent, extent};
@@ -214,8 +213,7 @@ where
         if matches!(integrity, super::read_buffer::Payload::BadChecksum) {
             return self.bad_physical(record_offset);
         }
-        let (record, body) = decode_record(&payload, record_offset)?;
-        validate_record_version(physical, record, record_offset)?;
+        let (record, body) = decode_record(physical, &payload, record_offset)?;
         validate_logical_body(body, self.limits, record_offset)?;
         self.consume_record(record_offset, payload_end, record, body)
     }

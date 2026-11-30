@@ -2,6 +2,7 @@ use super::super::format::{decode_object_frame, encode_object_frame, frame_check
 use super::super::root_wire::{self, BindingError, OwnerError, RootError, TailError};
 use super::super::{IdentityScheme, PersistentObjectIdentity, PrincipalCodec};
 use super::decoded_root::InvalidRoot;
+use super::record_wire::{DispatchError, HeaderError};
 use crate::storage_model::{ObjectId, ObjectRecord, RootState};
 use std::borrow::Cow;
 
@@ -175,24 +176,6 @@ pub(super) fn decode_physical_header(
     })
 }
 
-/// Ensure record features are paired with the physical version that defines
-/// them. Version one remains byte-for-byte readable for flags-zero WALs;
-/// compressed Object records are explicitly version two and are therefore a
-/// forward-only transient WAL extension for older binaries.
-pub(super) fn validate_record_version(
-    physical: PhysicalHeader,
-    record: RecordHeader,
-    offset: super::types::WalOffset,
-) -> Result<(), WalError> {
-    if !physical.accepts(record.kind, record.flags) {
-        return Err(WalError::Corrupt {
-            offset,
-            detail: "WAL record features do not match its physical version",
-        });
-    }
-    Ok(())
-}
-
 /// Verify a payload checksum.
 pub(super) fn checksum_valid(header: PhysicalHeader, payload: &[u8]) -> bool {
     header.validates(payload, frame_checksum)
@@ -200,6 +183,7 @@ pub(super) fn checksum_valid(header: PhysicalHeader, payload: &[u8]) -> bool {
 
 /// Parse the logical record header.
 pub(super) fn decode_record(
+    physical: PhysicalHeader,
     payload: &[u8],
     offset: super::types::WalOffset,
 ) -> Result<(RecordHeader, &[u8]), WalError> {
@@ -207,28 +191,29 @@ pub(super) fn decode_record(
         offset,
         detail: "WAL record header is truncated",
     })?;
-    let kind = header.classify().map_err(|error| WalError::Corrupt {
-        offset,
-        detail: match error {
-            super::record_wire::HeaderError::UnknownKind => "WAL record kind is unknown",
-            super::record_wire::HeaderError::InvalidFeatures => {
-                "WAL record flags or reserved bytes are non-zero"
-            },
-        },
-    })?;
-    let flags = header.flags;
-    let sequence =
-        WalSequence::new(u64::from_le_bytes(header.sequence)).ok_or(WalError::Corrupt {
+    let dispatch = header
+        .dispatch(physical)
+        .map_err(|error| WalError::Corrupt {
             offset,
-            detail: "WAL record sequence is zero",
+            detail: match error {
+                DispatchError::Header(HeaderError::UnknownKind) => "WAL record kind is unknown",
+                DispatchError::Header(HeaderError::InvalidFeatures) => {
+                    "WAL record flags or reserved bytes are non-zero"
+                },
+                DispatchError::ZeroSequence => "WAL record sequence is zero",
+                DispatchError::Version => "WAL record features do not match its physical version",
+            },
         })?;
-    let ordinal = WalOrdinal::new(u64::from_le_bytes(header.ordinal));
+    let sequence = WalSequence::new(dispatch.sequence).ok_or(WalError::Corrupt {
+        offset,
+        detail: "WAL record sequence is zero",
+    })?;
     Ok((
         RecordHeader {
-            kind,
-            flags,
+            kind: dispatch.kind,
+            flags: dispatch.flags,
             sequence,
-            ordinal,
+            ordinal: WalOrdinal::new(dispatch.ordinal),
         },
         body,
     ))

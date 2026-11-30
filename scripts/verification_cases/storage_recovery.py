@@ -24,6 +24,21 @@ def consumer_defects():
             lambda s, a=old, b=new: replace_once(s, a, b), consumer,
         )
 
+    dispatch = Path("crates/astrid-storage/src/engine/durable/wal/record_wire.rs")
+    for label, old, new in [
+        ("sequence binding", "d.sequence==sequence &&", "true &&"),
+        ("ordinal binding", "d.ordinal==vstd::bytes::spec_u64_from_le_bytes(self.ordinal@)", "true"),
+        ("flags binding", "d.flags==self.flags", "true"),
+        ("version rejection", "if !frame.accepts(kind,self.flags)", "if false"),
+        ("zero sequence rejection", "if sequence==0", "if false"),
+    ]:
+        contract = label.endswith("binding")
+        yield (
+            f"WAL header dispatch loses {label}", dispatch,
+            lambda s, a=old, b=new: replace_once(s, a, b),
+            Path("verification/hosted_wal_stream.rs") if contract else dispatch,
+        )
+
     member = Path("verification/hosted_committed_wal_root.rs")
     for label, old, new in [
         ("transaction cursor", "scan_transaction(stream,start,limit,chunk_size", "scan_transaction(stream,0,limit,chunk_size"),

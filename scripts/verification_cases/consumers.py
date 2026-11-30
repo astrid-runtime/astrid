@@ -769,13 +769,13 @@ def consumer_defects():
         "stream scan loses acceptance of valid logical headers",
         Path("crates/astrid-storage/src/engine/durable/wal/record_wire.rs"),
         lambda source: replace_once(source, "out.is_ok() == (1 <= self.kind <= 4", "out.is_ok() ==> (1 <= self.kind <= 4"),
-        Path("verification/hosted_wal_stream.rs"),
+        Path("crates/astrid-storage/src/engine/durable/wal/record_wire.rs"),
     )
     yield (
         "stream scan loses the exact header kind",
         Path("crates/astrid-storage/src/engine/durable/wal/record_wire.rs"),
         lambda source: replace_once(source, "out matches Ok(kind) ==> self.kind == match kind", "out matches Ok(kind) ==> true || self.kind == match kind"),
-        Path("verification/hosted_wal_stream.rs"),
+        Path("crates/astrid-storage/src/engine/durable/wal/record_wire.rs"),
     )
     yield (
         "Commit reader loses the physical marker binding",

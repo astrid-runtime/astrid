@@ -78,11 +78,8 @@ fn read_record<'a,H>(stream:&'a [u8],at:usize,limit:u64,chunk_size:usize,hash:H,
             vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
         }
     }
-    let kind = header.classify().ok()?;
-    let sequence = u64::from_le_bytes(header.sequence);
-    let ordinal = u64::from_le_bytes(header.ordinal);
-    if sequence == 0 || !envelope.accepts(kind,header.flags) { return None; }
-    let r = Record {next,kind,flags:header.flags,sequence,ordinal,body};
+    let logical::Dispatch {kind,flags,sequence,ordinal}=header.dispatch(envelope).ok()?;
+    let r = Record {next,kind,flags,sequence,ordinal,body};
     proof {
         vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
         assert(header.sequence@ =~= vstd::bytes::spec_u64_to_le_bytes(sequence));
