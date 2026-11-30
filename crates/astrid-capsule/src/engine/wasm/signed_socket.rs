@@ -96,11 +96,14 @@ impl SignedSocket {
         true
     }
 
-    pub(crate) fn live_identity(&self) -> Option<ConnectionIdentity> {
+    pub(crate) fn read_identity<T>(
+        &self,
+        project: impl FnOnce(&ConnectionIdentity) -> T,
+    ) -> Option<T> {
         super::super::request_identity::observe(
             self.socket.upgrade(),
             |socket| socket.session.is_retired(),
-            |socket| socket.identity.as_ref().clone(),
+            |socket| project(&socket.identity),
         )
     }
 
