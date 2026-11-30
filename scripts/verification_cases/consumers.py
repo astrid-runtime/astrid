@@ -227,10 +227,21 @@ def consumer_defects():
         ("loses replacement table", "fresh.ensures((), *final(table)) && final(responses)@ == Map::empty()", "final(responses)@ == Map::empty()"),
         ("loses retired HTTP responses", "fresh.ensures((), *final(table)) && final(responses)@ == Map::empty()", "fresh.ensures((), *final(table))"),
         ("loses preserved responses", "*final(table) == *old(table) && final(responses)@ == old(responses)@", "*final(table) == *old(table)"),
+        ("loses cleared connection identities", " && final(bindings).empty()", ""),
+        ("loses preserved connection identities", " && *final(bindings) == *old(bindings)", ""),
         ("loses cleanup on discard", "decision == Policy::Discard && clear.ensures((instance, true), clean)", "decision == Policy::Discard"),
     ]:
         yield (
             f"pool return {name}", pool,
+            lambda s, a=original, b=changed: replace_once(s, a, b), pool_trace,
+        )
+    for label, original, changed in [
+        ("loses warm binding history", "&&& after.bindings.slots@ == (if free { Map::empty() } else { store.bindings.slots@ })", "&&& true"),
+        ("serves a retired Store", "Returned::Retired(_)=>return None,", "Returned::Retired(after)=>after,"),
+        ("swaps identity fields", "Some(id)=>Some(if owner {id.owner} else {id.principal}),", "Some(id)=>Some(if owner {id.principal} else {id.owner}),"),
+    ]:
+        yield (
+            f"pool lookup {label}", pool_trace,
             lambda s, a=original, b=changed: replace_once(s, a, b), pool_trace,
         )
     yield from http.defects()

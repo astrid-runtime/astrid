@@ -44,21 +44,29 @@ pub(super) fn finish<T, F: FnOnce(T, bool) -> T>(decision: Policy, instance: T, 
     }
 }
 
-/// Rotate the host table and revoke all live HTTP response entries together.
-pub(super) fn reset_resources<T, V, F: FnOnce() -> T>(
-    table: &mut T, responses: &mut HashMap<u64, V>, reset: bool, fresh: F,
+/// Store-local bindings indexed by the Wasmtime resource representation.
+pub(super) trait ConnectionBindings: Sized {
+    spec fn empty(&self) -> bool;
+    fn clear_bindings(&mut self)
+        ensures final(self).empty();
+}
+
+/// Rotate the table together with the HTTP responses and connection identities.
+pub(super) fn reset_resources<T, V, B: ConnectionBindings, F: FnOnce() -> T>(
+    table: &mut T, responses: &mut HashMap<u64, V>, bindings: &mut B, reset: bool, fresh: F,
 )
     requires vstd::std_specs::hash::hash_map_inv(old(responses)), reset ==> fresh.requires(()),
     ensures vstd::std_specs::hash::hash_map_inv(final(responses)),
         if reset {
-            fresh.ensures((), *final(table)) && final(responses)@ == Map::empty()
+            fresh.ensures((), *final(table)) && final(responses)@ == Map::empty() && final(bindings).empty()
         } else {
-            *final(table) == *old(table) && final(responses)@ == old(responses)@
+            *final(table) == *old(table) && final(responses)@ == old(responses)@ && *final(bindings) == *old(bindings)
         },
 {
     if reset {
         *table = fresh();
         responses.clear();
+        bindings.clear_bindings();
     }
 }
 
