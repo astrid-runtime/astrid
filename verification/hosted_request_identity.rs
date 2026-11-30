@@ -91,4 +91,47 @@ fn certify_registry<'a,F>(entries:&mut [crate::device_session_phase::Entry<u64>]
     receipt
 }
 
+enum PublicationResult { WriteFailed, Pending, SyncFailed, Acknowledged(String) }
+
+/// Exercise the exact filename, updated profile, removed fingerprint, retired
+/// channels and directory-barrier argument on the successful management path.
+fn acknowledge_removal<F>(directory:u64,owner:&str,key:&str,profile:u64,write_ok:bool,sync_ok:bool,
+    entries:&mut [crate::device_session_phase::Entry<u64>],closed:F,Ghost(open):Ghost<Set<u64>>)
+    -> (out:PublicationResult)
+    where F:Fn(&u64)->bool,
+    requires forall|j:int| 0<=j<old(entries).len() ==> old(entries)@[j].phase.consistent(),
+        forall|s:&u64| #[trigger] closed.requires((s,)),
+        forall|s:&u64,v:bool| #[trigger] closed.ensures((s,),v) ==> v == !open.contains(*s),
+    ensures ({
+        let pending=exists|j:usize| j<old(entries).len() &&
+            #[trigger] crate::device_session_phase::target(old(entries)@[j as int],owner,key) &&
+            open.contains(old(entries)@[j as int].signal);
+        &&& (out is WriteFailed)==!write_ok
+        &&& (out is Pending)==(write_ok && pending)
+        &&& (out is SyncFailed)==(write_ok && !pending && !sync_ok)
+        &&& (out is Acknowledged)==(write_ok && !pending && sync_ok)
+        &&& out matches PublicationResult::Acknowledged(id) ==> id@==key@
+    }),
+{
+    let target=(directory,crate::profile_name::filename(owner));
+    let write=|at:&(u64,String),updated:&u64| -> (out:Result<(),()>)
+        requires at.0==directory, at.1@==owner@+".toml"@, *updated==profile,
+        ensures out.is_ok()==write_ok,
+        {if write_ok {Ok(())} else {Err(())}};
+    let published=match crate::published_removal::PublishedRemoval::publish(target,key,&profile,write) {
+        Ok(p)=>p,Err(())=>return PublicationResult::WriteFailed,
+    };
+    let receipt=match certify_registry(entries,owner,*published.key(),closed,Ghost(open)) {
+        Some(r)=>r,None=>return PublicationResult::Pending,
+    };
+    let sync=|at:&(u64,String)| -> (out:Result<(),()>)
+        requires at.0==directory, at.1@==owner@+".toml"@,
+        ensures out.is_ok()==sync_ok,
+        {if sync_ok {Ok(())} else {Err(())}};
+    match published.confirm(receipt,sync) {
+        Err(())=>PublicationResult::SyncFailed,
+        Ok(confirmed)=>PublicationResult::Acknowledged(confirmed.key_id().to_owned()),
+    }
+}
+
 }

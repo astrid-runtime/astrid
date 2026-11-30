@@ -23,7 +23,9 @@ use std::sync::{Arc, RwLock, Weak};
 
 mod command;
 mod load;
+mod published_removal;
 use load::{ProfileLoad, ProfileLoadToken};
+pub use published_removal::PublishedRemoval;
 
 use astrid_core::dirs::AstridHome;
 use astrid_core::principal::PrincipalId;
@@ -51,7 +53,7 @@ pub enum DeviceRemoval {
     /// The profile exists and has no matching key.
     DeviceMissing,
     /// The updated file is published and the cached principal invalidated.
-    Removed(DeviceKeyId),
+    Removed(PublishedRemoval<std::path::PathBuf, DeviceKeyId>),
 }
 
 /// Lazy, process-lifetime cache of resolved [`PrincipalProfile`] values.
@@ -225,7 +227,8 @@ impl PrincipalProfileCache {
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut profile = match PrincipalProfile::load_required(&self.astrid_home, principal) {
+        let path = self.astrid_home.profile_path(principal);
+        let mut profile = match PrincipalProfile::load_required_from_path(&path) {
             Err(ProfileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(DeviceRemoval::PrincipalMissing);
             },
@@ -234,9 +237,11 @@ impl PrincipalProfileCache {
         let Some(removed) = profile.auth.remove_device(key) else {
             return Ok(DeviceRemoval::DeviceMissing);
         };
-        profile.save(&self.astrid_home, principal)?;
+        let published = PublishedRemoval::publish(path, removed, &profile, |path, updated| {
+            updated.save_to_path(path)
+        })?;
         state.invalidate(principal);
-        Ok(DeviceRemoval::Removed(removed))
+        Ok(DeviceRemoval::Removed(published))
     }
 
     /// Persist an operator-consented local-egress endpoint to `principal`'s

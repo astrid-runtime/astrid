@@ -61,6 +61,7 @@ pub use projection_retirement::RetirementEntryKind;
 #[cfg(all(feature = "test-support", unix))]
 pub use projection_retirement::interrupt_retirement_before_unlink_once;
 pub use projection_retirement::retire_projection_root;
+mod profile_name;
 #[path = "dirs_run_dir.rs"]
 mod run_dir;
 mod stopped_key;
@@ -644,7 +645,8 @@ impl AstridHome {
     /// principal's home directory.
     #[must_use]
     pub fn profile_path(&self, id: &PrincipalId) -> PathBuf {
-        self.profiles_dir().join(format!("{id}.toml"))
+        self.profiles_dir()
+            .join(profile_name::filename(id.as_str()))
     }
 
     /// Persistent state directory (`var/`).

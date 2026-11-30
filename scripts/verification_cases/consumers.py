@@ -34,6 +34,19 @@ def consumer_defects():
             lambda source, clause=clause: replace_once(source, clause, "true"),
             Path("verification/hosted_request_identity.rs"),
         )
+    publication = Path("crates/astrid-capsule/src/profile_cache/published_removal.rs")
+    device_trace = Path("verification/hosted_request_identity.rs")
+    for label, source, original, changed in [
+        ("loses the lexical owner", Path("crates/astrid-core/src/dirs/profile_name.rs"), 'ensures name@ == owner@ + ".toml"@', 'ensures true'),
+        ("loses the published path and key", publication, "p.publication()==(target,key) && ", ""),
+        ("loses write success", publication, "&& write.ensures((&target,profile),Ok(()))", ""),
+        ("loses the drained receipt", publication, "r==receipt && ", ""),
+        ("loses barrier success", publication, "&& barrier.ensures((&self.publication().0,),Ok(()))", ""),
+    ]:
+        yield (
+            f"device publication {label}", source,
+            lambda s, a=original, b=changed: replace_once(s, a, b), device_trace,
+        )
     yield from authority.live_token_consumers()
     for label, clause in [
         ("writer identity", "ensures spells(id@, text@),"),

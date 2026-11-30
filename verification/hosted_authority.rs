@@ -577,6 +577,10 @@ mod hosted_http_hop;
 mod hosted_egress_reply;
 mod hosted_consent_reply;
 mod hosted_device_profile;
+#[path = "../crates/astrid-capsule/src/profile_cache/published_removal.rs"]
+mod published_removal;
+#[path = "../crates/astrid-core/src/dirs/profile_name.rs"]
+mod profile_name;
 
 #[path = "../crates/astrid-uplink/src/native/recipient.rs"]
 mod native_recipient;

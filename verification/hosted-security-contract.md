@@ -600,8 +600,7 @@ closure, the profile fingerprint projection, filesystem behavior and the OS
 transport. It does not yet prove the complete concurrent transition or the
 response serialization. Previously accepted OS bytes may arrive after local
 retirement. On Unix, profile replacement syncs the temporary file and renames it.
-After cache invalidation and session retirement, the acknowledgement path
-syncs the profile directory. A failed directory sync withholds success after
+The cache derives the profile path once from its own home and principal. It uses that path for the required read and passes it with the updated profile to the writer. Only a successful write produces a value retaining the path and removed fingerprint. After cache invalidation, session retirement uses that fingerprint. The checked confirmation releases its supplied retirement receipt only after the barrier succeeds on the retained path. On Unix the barrier syncs the parent directory. A composition theorem ties the selected directory and the exact principal spelling plus `.toml` to both callbacks, the selected session channels and the key in the successful reply. This is a lexical path guarantee. Native path joining, filesystem name equivalence, directory identity and the execution of the sync remain adapter assumptions. A failed directory sync withholds success after
 the live policy has changed. Persistence across power loss depends on the
 filesystem, the identity of that directory, and the storage device honoring
 those barriers. These assumptions and the recovery reader have yet to be

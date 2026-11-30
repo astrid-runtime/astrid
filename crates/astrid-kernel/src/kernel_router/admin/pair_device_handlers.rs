@@ -604,8 +604,7 @@ async fn revoke_with_publication_barrier(
         Err(e) => return err_bad_input(e),
     };
     let _guard = kernel.admin_write_lock.lock().await;
-    let profile_path = kernel.astrid_home.profile_path(principal);
-    let removed_key = match kernel
+    let published = match kernel
         .profile_cache
         .remove_paired_device(principal, &key_id)
     {
@@ -624,7 +623,7 @@ async fn revoke_with_publication_barrier(
     };
     let receipt = match kernel
         .device_sessions
-        .retire_with_receipt(principal, &removed_key)
+        .retire_with_receipt(principal, published.key())
         .await
     {
         Ok(receipt) => receipt,
@@ -634,11 +633,14 @@ async fn revoke_with_publication_barrier(
             ));
         },
     };
-    if let Err(error) = confirm(&profile_path) {
-        return err_internal(format!(
-            "device removed from live profile but persistence is unconfirmed: {error}"
-        ));
-    }
+    let receipt = match published.confirm(receipt, |path| confirm(path)) {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            return err_internal(format!(
+                "device removed from live profile but persistence is unconfirmed: {error}"
+            ));
+        },
+    };
 
     info!(
         principal = receipt.principal(),

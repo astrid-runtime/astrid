@@ -691,10 +691,18 @@ fn revocation_and_consent_updates_survive_a_fresh_profile_cache() {
     std::thread::scope(|scope| {
         scope.spawn(|| {
             start.wait();
-            assert_eq!(
-                cache.remove_paired_device(&alice, &key).unwrap(),
-                DeviceRemoval::Removed(key.clone())
-            );
+            let DeviceRemoval::Removed(published) =
+                cache.remove_paired_device(&alice, &key).unwrap()
+            else {
+                panic!("expected the matching registration to be removed");
+            };
+            assert_eq!(published.key(), &key);
+            published
+                .confirm((), |path| {
+                    assert_eq!(path, &cache.astrid_home.profile_path(&alice));
+                    Ok::<_, ()>(())
+                })
+                .unwrap();
         });
         scope.spawn(|| {
             start.wait();

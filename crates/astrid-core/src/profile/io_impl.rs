@@ -57,9 +57,16 @@ impl PrincipalProfile {
     /// [`ProfileError::Parse`] for malformed TOML, or [`ProfileError::Invalid`]
     /// when validation rejects the loaded profile.
     pub fn load_required(home: &AstridHome, principal: &PrincipalId) -> ProfileResult<Self> {
-        let path = Self::path_for(home, principal);
+        Self::load_required_from_path(&Self::path_for(home, principal))
+    }
+
+    /// Read and validate an existing profile at the selected path.
+    ///
+    /// # Errors
+    /// Returns the read, parse or validation error, including a missing file.
+    pub fn load_required_from_path(path: &Path) -> ProfileResult<Self> {
         let content =
-            crate::platform_fs::read_private_file_to_string(&path).map_err(ProfileError::Io)?;
+            crate::platform_fs::read_private_file_to_string(path).map_err(ProfileError::Io)?;
         let mut profile: Self = toml::from_str(&content)?;
         profile.quotas.coerce_legacy_zero_cpu_fuel();
         profile.validate()?;
