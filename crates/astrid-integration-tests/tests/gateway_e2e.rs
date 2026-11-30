@@ -18,8 +18,7 @@
 //! 4. Audit events the kernel publishes on
 //!    `astrid.v1.audit.entry` reach both a direct bus subscriber and
 //!    the gateway's live SSE response. Revoking the authenticating
-//!    device immediately narrows that open response to the caller's
-//!    own records through the kernel's live policy evaluator.
+//!    device closes the open stream once the gateway observes the fence.
 //! 5. Bearers minted by the gateway and verified by the gateway
 //!    round-trip correctly — i.e. `signed → token → verified
 //!    principal` matches against a real on-disk key.
@@ -291,15 +290,39 @@ async fn assert_live_audit_revocation(
         AdminResponseBody::PairDeviceRevoked { .. }
     ));
 
-    publish_audit_marker(&kernel.event_bus, "bob", "BobHiddenAfterRevocation");
-    assert_sse_marker_absent(&mut response, &mut observed, "BobHiddenAfterRevocation").await;
+    // The kernel reply and the gateway's audit watcher run independently.
+    // Synchronize on HTTP refusal before testing the already-open connection.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let auth = client
+                .get(format!("http://{address}/api/auth/me"))
+                .bearer_auth(bearer)
+                .send()
+                .await
+                .expect("read auth response");
+            match auth.status() {
+                reqwest::StatusCode::UNAUTHORIZED => break,
+                reqwest::StatusCode::OK => tokio::time::sleep(Duration::from_millis(10)).await,
+                status => panic!("unexpected bearer status: {status}"),
+            }
+        }
+    })
+    .await
+    .expect("gateway must observe device revocation");
+
     publish_audit_marker(
         &kernel.event_bus,
         principal.as_str(),
         "CallerOwnAfterRevocation",
     );
-    wait_for_sse_marker(&mut response, &mut observed, "CallerOwnAfterRevocation").await;
-    assert_sse_marker_absent(&mut response, &mut observed, "BobHiddenAfterRevocation").await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(chunk) = response.chunk().await.expect("read SSE response") {
+            observed.push_str(&String::from_utf8_lossy(&chunk));
+        }
+    })
+    .await
+    .expect("revoked stream must close");
+    assert!(!observed.contains("CallerOwnAfterRevocation"));
 }
 
 fn seed_audit_test_identity() -> (PrincipalId, String, String) {
