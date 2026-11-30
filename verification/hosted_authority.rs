@@ -9,6 +9,8 @@ mod audit_binding;
 mod hosted_audit_index;
 #[path = "../crates/astrid-gateway/src/auth/frame_poll.rs"]
 mod frame_poll;
+#[path = "../crates/astrid-gateway/src/auth/lifetime.rs"]
+mod bearer_lifetime;
 mod hosted_event_frame;
 #[path = "../crates/astrid-gateway/src/routes/events/disclosure.rs"]
 mod audit_disclosure;

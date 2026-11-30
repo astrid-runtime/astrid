@@ -6,6 +6,7 @@ from .common import replace_once
 
 def defects():
     yield from event_frame_poll()
+    yield from bearer_lifetime()
     page = Path("crates/astrid-gateway/src/routes/audit/page.rs")
     history = Path("verification/hosted_audit_page.rs")
     for name, old, new in [
@@ -210,3 +211,22 @@ def event_frame_poll():
             f"event stream may {label}", gate,
             lambda text, old=contract: replace_once(text, old, "true"), consumer,
         )
+
+
+def bearer_lifetime():
+    policy = Path("crates/astrid-gateway/src/auth/lifetime.rs")
+    consumer = Path("verification/hosted_event_frame.rs")
+    for label, old, new in [
+        ("admit an expired bearer", "now >= self.expires ==> !allowed", "true"),
+        ("ignore an observed principal fence", "                    !allowed", "                    true"),
+        ("ignore the device decision", "device_rejects.ensures((self.principal, key, self.issued), !allowed)", "true"),
+    ]:
+        yield (
+            f"event stream may {label}", policy,
+            lambda text, a=old, b=new: replace_once(text, a, b), consumer,
+        )
+    yield (
+        "event stream may replace the observed frame", consumer,
+        lambda text: replace_once(text, "out == (if live { received } else { None })",
+                                  "out.is_some() == live"), consumer,
+    )

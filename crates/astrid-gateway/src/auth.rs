@@ -47,6 +47,7 @@
 //! body.
 
 mod frame_poll;
+mod lifetime;
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -324,45 +325,33 @@ impl CallerContext {
             .duration_since(UNIX_EPOCH)
             .map_err(|_| GatewayError::Unauthorized)?
             .as_secs();
-        if self.expires_at_epoch <= now {
-            return Err(GatewayError::Unauthorized);
-        }
-        // Revocation: a bearer minted before its principal was deleted is
-        // a dead session. The kernel's `AgentDelete` admin op publishes a
-        // success audit event; the gateway subscribes and stores
-        // `revoked_at[principal] = ts_epoch`. A bearer with
-        // `iat <= revoked_at` cannot be the one minted *after* a possible
-        // recreate, so reject it.
-        if let Some(&revoked_at) = state
-            .revoked_at
-            .read()
-            .expect("revocation map poisoned — fail-stop on the auth path")
-            .get(&self.principal)
-            && self.issued_at_epoch <= revoked_at
-        {
-            return Err(GatewayError::Unauthorized);
-        }
-
-        // Per-device revocation: a device-scoped bearer minted at-or-before the
-        // moment its `key_id` was revoked (`PairDeviceRevoke`) is a dead session —
-        // stop it immediately rather than waiting for its TTL. Defense in depth: the
-        // key is already gone from the principal's `public_keys`, so every kernel
-        // request would fail closed anyway, but this rejects the HTTP bearer at the
-        // edge. The `iat <= revoked_at` comparison (mirroring principal revocation)
-        // means a bearer minted *after* the same deterministic key was re-paired
-        // still authenticates — the map is not a permanent deny-list.
-        if let Some(key_id) = &self.device_key_id
-            && let Some(&revoked_at) = state
-                .revoked_key_ids
-                .read()
-                .expect("revoked-key-id map poisoned — fail-stop on the auth path")
-                .get(key_id)
-            && self.issued_at_epoch <= revoked_at
-        {
-            return Err(GatewayError::Unauthorized);
-        }
-
-        Ok(())
+        // A token minted at the fence epoch predates a possible recreation or re-pair.
+        let bearer = lifetime::Lifetime {
+            principal: &self.principal,
+            device: self.device_key_id.as_deref(),
+            issued: self.issued_at_epoch,
+            expires: self.expires_at_epoch,
+        };
+        let live = bearer.live(
+            now,
+            |principal| {
+                state
+                    .revoked_at
+                    .read()
+                    .expect("revocation map poisoned — fail-stop on the auth path")
+                    .get(principal)
+                    .copied()
+            },
+            |_, key_id, issued| {
+                state
+                    .revoked_key_ids
+                    .read()
+                    .expect("revoked-key-id map poisoned — fail-stop on the auth path")
+                    .get(key_id)
+                    .is_some_and(|at| issued <= *at)
+            },
+        );
+        live.then_some(()).ok_or(GatewayError::Unauthorized)
     }
 }
 
