@@ -39,6 +39,9 @@ def consumer_defects():
     for label, source, original, changed in [
         ("loses the lexical owner", Path("crates/astrid-core/src/dirs/profile_name.rs"), 'ensures name@ == owner@ + ".toml"@', 'ensures true'),
         ("loses the published path and key", publication, "p.publication()==(target,key) && ", ""),
+        ("loses the retirement subject", publication, "*key==self.publication().1", "true"),
+        ("loses write failure", publication, "Err(e)=>write.ensures((&target,profile),Err(e))", "Err(_)=>true"),
+        ("loses barrier failure", publication, "Err(e)=>barrier.ensures((&self.publication().0,),Err(e))", "Err(_)=>true"),
         ("loses write success", publication, "&& write.ensures((&target,profile),Ok(()))", ""),
         ("loses the drained receipt", publication, "r==receipt && ", ""),
         ("loses barrier success", publication, "&& barrier.ensures((&self.publication().0,),Ok(()))", ""),

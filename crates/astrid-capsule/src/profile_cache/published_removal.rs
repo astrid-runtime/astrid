@@ -26,8 +26,8 @@ impl<P,K> PublishedRemoval<P,K> {
         Ok(Self {target,key})
     }
 
-    /// Fingerprint removed from the published profile.
-    pub fn key(&self) -> (key:&K)
+    /// Principal and fingerprint selected for retirement.
+    pub fn subject(&self) -> (key:&K)
         ensures *key==self.publication().1,
     { &self.key }
 

@@ -95,17 +95,28 @@ enum PublicationResult { WriteFailed, Pending, SyncFailed, Acknowledged(String) 
 
 /// Exercise the exact filename, updated profile, removed fingerprint, retired
 /// channels and directory-barrier argument on the successful management path.
-fn acknowledge_removal<F>(directory:u64,owner:&str,key:&str,profile:u64,write_ok:bool,sync_ok:bool,
+fn acknowledge_removal<F,W,S>(directory:u64,owner:&str,key:&str,profile:u64,write_ok:bool,sync_ok:bool,write:W,sync:S,
     entries:&mut [crate::device_session_phase::Entry<u64>],closed:F,Ghost(open):Ghost<Set<u64>>)
-    -> (out:PublicationResult)
-    where F:Fn(&u64)->bool,
+    -> (result:(PublicationResult,Ghost<(u64,String)>))
+    where F:Fn(&u64)->bool, W:FnOnce(&(u64,String),&u64)->Result<(),()>, S:FnOnce(&(u64,String))->Result<(),()>,
     requires forall|j:int| 0<=j<old(entries).len() ==> old(entries)@[j].phase.consistent(),
         forall|s:&u64| #[trigger] closed.requires((s,)),
         forall|s:&u64,v:bool| #[trigger] closed.ensures((s,),v) ==> v == !open.contains(*s),
+        forall|at:&(u64,String)| at.0==directory && at.1@==owner@+".toml"@ ==> #[trigger] write.requires((at,&profile)),
+        forall|at:&(u64,String),r:Result<(),()>| #[trigger] write.ensures((at,&profile),r) ==> r.is_ok()==write_ok,
+        forall|at:&(u64,String)| at.0==directory && at.1@==owner@+".toml"@ ==> #[trigger] sync.requires((at,)),
+        forall|at:&(u64,String),r:Result<(),()>| #[trigger] sync.ensures((at,),r) ==> r.is_ok()==sync_ok,
     ensures ({
+        let out=result.0;
+        let at=result.1@;
         let pending=exists|j:usize| j<old(entries).len() &&
             #[trigger] crate::device_session_phase::target(old(entries)@[j as int],owner,key) &&
             open.contains(old(entries)@[j as int].signal);
+        let write_result:Result<(),()>=if out is WriteFailed {Err(())} else {Ok(())};
+        &&& at.0==directory && at.1@==owner@+".toml"@
+            && write.ensures((&at,&profile),write_result)
+            && (out is SyncFailed ==> sync.ensures((&at,),Err(())))
+            && (out is Acknowledged ==> sync.ensures((&at,),Ok(())))
         &&& (out is WriteFailed)==!write_ok
         &&& (out is Pending)==(write_ok && pending)
         &&& (out is SyncFailed)==(write_ok && !pending && !sync_ok)
@@ -114,24 +125,19 @@ fn acknowledge_removal<F>(directory:u64,owner:&str,key:&str,profile:u64,write_ok
     }),
 {
     let target=(directory,crate::profile_name::filename(owner));
-    let write=|at:&(u64,String),updated:&u64| -> (out:Result<(),()>)
-        requires at.0==directory, at.1@==owner@+".toml"@, *updated==profile,
-        ensures out.is_ok()==write_ok,
-        {if write_ok {Ok(())} else {Err(())}};
-    let published=match crate::published_removal::PublishedRemoval::publish(target,key,&profile,write) {
-        Ok(p)=>p,Err(())=>return PublicationResult::WriteFailed,
+    let ghost at=target;
+    let published=match crate::published_removal::PublishedRemoval::publish(target,(owner,key),&profile,write) {
+        Ok(p)=>p,Err(())=>{ assert(write.ensures((&at,&profile),Err(()))); return (PublicationResult::WriteFailed,Ghost(at)); },
     };
-    let receipt=match certify_registry(entries,owner,*published.key(),closed,Ghost(open)) {
-        Some(r)=>r,None=>return PublicationResult::Pending,
+    let subject=published.subject();
+    let receipt=match certify_registry(entries,subject.0,subject.1,closed,Ghost(open)) {
+        Some(r)=>r,None=>return (PublicationResult::Pending,Ghost(at)),
     };
-    let sync=|at:&(u64,String)| -> (out:Result<(),()>)
-        requires at.0==directory, at.1@==owner@+".toml"@,
-        ensures out.is_ok()==sync_ok,
-        {if sync_ok {Ok(())} else {Err(())}};
-    match published.confirm(receipt,sync) {
+    let outcome=match published.confirm(receipt,sync) {
         Err(())=>PublicationResult::SyncFailed,
         Ok(confirmed)=>PublicationResult::Acknowledged(confirmed.key_id().to_owned()),
-    }
+    };
+    (outcome,Ghost(at))
 }
 
 }

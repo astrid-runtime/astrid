@@ -696,7 +696,9 @@ fn revocation_and_consent_updates_survive_a_fresh_profile_cache() {
             else {
                 panic!("expected the matching registration to be removed");
             };
-            assert_eq!(published.key(), &key);
+            let (owner, fingerprint) = published.subject();
+            assert_eq!(owner, &alice);
+            assert_eq!(fingerprint, &key);
             published
                 .confirm((), |path| {
                     assert_eq!(path, &cache.astrid_home.profile_path(&alice));

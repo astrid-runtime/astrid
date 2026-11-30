@@ -621,9 +621,10 @@ async fn revoke_with_publication_barrier(
         },
         Err(error) => return err_internal(format!("profile update failed: {error}")),
     };
+    let (owner, fingerprint) = published.subject();
     let receipt = match kernel
         .device_sessions
-        .retire_with_receipt(principal, published.key())
+        .retire_with_receipt(owner, fingerprint)
         .await
     {
         Ok(receipt) => receipt,

@@ -53,7 +53,7 @@ pub enum DeviceRemoval {
     /// The profile exists and has no matching key.
     DeviceMissing,
     /// The updated file is published and the cached principal invalidated.
-    Removed(PublishedRemoval<std::path::PathBuf, DeviceKeyId>),
+    Removed(PublishedRemoval<std::path::PathBuf, (PrincipalId, DeviceKeyId)>),
 }
 
 /// Lazy, process-lifetime cache of resolved [`PrincipalProfile`] values.
@@ -237,9 +237,12 @@ impl PrincipalProfileCache {
         let Some(removed) = profile.auth.remove_device(key) else {
             return Ok(DeviceRemoval::DeviceMissing);
         };
-        let published = PublishedRemoval::publish(path, removed, &profile, |path, updated| {
-            updated.save_to_path(path)
-        })?;
+        let published = PublishedRemoval::publish(
+            path,
+            (principal.clone(), removed),
+            &profile,
+            |path, updated| updated.save_to_path(path),
+        )?;
         state.invalidate(principal);
         Ok(DeviceRemoval::Removed(published))
     }
