@@ -15,7 +15,7 @@ pub(super) fn resolve_and_fold(history:&mut BTreeMap<u64,(RootState,u64)>,body:&
     name:&[u8],expected:Option<RootState>,replacement:RootState,offset:u64,
     decoded:Option<u64>,encoded:Vec<u8>) -> (out:Replay)
     requires btree_map_inv(old(history)),
-    ensures ({
+    ensures btree_map_inv(final(history)), ({
         let next=match expected {None=>0int,Some(r)=>r.generation.value() as int+1};
         let valid=replacement.generation.value()==next;
         let fits=name.len()<u64::MAX;

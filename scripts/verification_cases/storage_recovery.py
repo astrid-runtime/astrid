@@ -26,6 +26,8 @@ def consumer_defects():
 
     member = Path("verification/hosted_committed_wal_root.rs")
     for label, old, new in [
+        ("transaction cursor", "scan_transaction(stream,start,limit,chunk_size", "scan_transaction(stream,0,limit,chunk_size"),
+        ("released index", "replay_member(history,&scan,index,Ghost(stream@)", "replay_member(history,&scan,0,Ghost(stream@)"),
         ("start", "offset as u64,decoded,encoded", "r.next as u64,decoded,encoded"),
         ("bytes", "history,r.body,scheme", "history,&[],scheme"),
         ("application", "Some(resolve_and_fold(history,r.body,scheme,name,prior,next,offset as u64,decoded,encoded))",

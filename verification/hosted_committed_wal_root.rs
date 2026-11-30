@@ -48,7 +48,7 @@ fn replay_member(history:&mut BTreeMap<u64,(RootState,u64)>, scan:&Scan, index:u
     -> (out:Option<Replay>)
     requires btree_map_inv(old(history)), released(*scan,start),
         receipt(stream,start,limit,checksum,digest,scan.end,scan.marker,scan.trace@.0,scan.trace@.1),
-    ensures out.is_some()==(index<scan.batch.contents().roots.len()),
+    ensures btree_map_inv(final(history)), out.is_some()==(index<scan.batch.contents().roots.len()),
         index < scan.batch.contents().roots.len() ==> ({
             let body=scan.batch.contents().roots[index as int].body@;
             let successor=match prior {None=>0int,Some(old)=>old.generation.value() as int+1};
@@ -93,6 +93,53 @@ fn replay_member(history:&mut BTreeMap<u64,(RootState,u64)>, scan:&Scan, index:u
     }
     let offset=r.next-r.body.len()-logical::HEADER_LEN-physical::WIDTH;
     Some(resolve_and_fold(history,r.body,scheme,name,prior,next,offset as u64,decoded,encoded))
+}
+
+/// Starting at the transaction cursor, read through Commit before exposing a
+/// root to replay. The caller supplies neither a batch nor a commit receipt.
+fn scan_and_replay<'a,H,F>(stream:&'a [u8],start:usize,limit:u64,chunk_size:usize,hash:H,
+    checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,finish:F,digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
+    history:&mut BTreeMap<u64,(RootState,u64)>,index:usize,scheme:Scheme,name:&[u8],
+    prior:Option<RootState>,next:RootState,decoded:Option<u64>,encoded:Vec<u8>,witness:Ghost<Option<Layout<'a>>>)
+    -> (out:Option<Replay>)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,F:FnOnce(&[u8])->[u8;32],
+    requires btree_map_inv(old(history)),
+        forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] hash.ensures((physical::MAGIC,p.len() as u64,p),v) ==> v==(checksum@)(p@),
+        forall|p:&[u8]| #[trigger] finish.requires((p,)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
+        witness@ matches Some(w) ==> complete(w,stream@,start,limit,checksum@,digest@),
+    ensures btree_map_inv(final(history)),
+        witness@ matches Some(w) ==> ({
+            let roots=selected(w.rows,WalRecordKind::Root);
+            let successor=match prior {None=>0int,Some(old)=>old.generation.value() as int+1};
+            let actual=match decoded {Some(owner) if old(history)@.contains_key(owner)=>Some(old(history)@[owner].0), _=>None};
+            &&& out.is_some()==(index<roots.len())
+            &&& (out matches Some(Replay::Decided(Decision::Applied(_)))) ==
+                (index<roots.len() && next.generation.value()==successor && name.len()<u64::MAX &&
+                 roots[index as int].body@==crate::journal_transition::wire(name@,scheme,prior,next) &&
+                 decoded.is_some() && encoded@==name@ && actual==prior && actual!=Some(next))
+        }),
+        match out {
+            Some(Replay::Decided(Decision::Applied(bytes)))=>{
+                &&& decoded.is_some() && encoded@==name@
+                &&& bytes@==crate::journal_transition::wire(name@,scheme,prior,next)
+                &&& exists|s:Scan| #[trigger] receipt(stream@,start,limit,checksum@,digest@,s.end,
+                    s.marker,s.trace@.0,s.trace@.1) && released(s,start) && index<s.batch.contents().roots.len() && ({
+                    let r=s.batch.contents().roots[index as int];
+                    let at=s.trace@.0[r.ordinal as int-1].next;
+                    &&& final(history)@==old(history)@.insert(decoded.unwrap(),(next,at as u64))
+                    &&& bytes@==stream@.subrange(at as int+physical::WIDTH+logical::HEADER_LEN,r.next as int)
+                })
+            },
+            _=>final(history)@==old(history)@,
+        },
+{
+    let scan=scan_transaction(stream,start,limit,chunk_size,hash,checksum,finish,digest,witness)?;
+    let result=replay_member(history,&scan,index,Ghost(stream@),start,limit,checksum,digest,scheme,
+        name,prior,next,decoded,encoded);
+    assert(receipt(stream@,start,limit,checksum@,digest@,scan.end,scan.marker,scan.trace@.0,scan.trace@.1));
+    result
 }
 
 }
