@@ -695,6 +695,43 @@ async fn legacy_and_append_only_indexes_merge_without_duplicates_in_order() {
 }
 
 #[tokio::test]
+async fn damaged_legacy_session_index_is_not_an_empty_history() {
+    let storage = KvAuditStorage::in_memory();
+    let session = SessionId::new();
+    let key = session.0.to_string();
+    assert!(
+        storage
+            .get_session_entries(&session)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    storage
+        .store
+        .set(NS_SESSION_INDEX, &key, b"[]".to_vec())
+        .await
+        .unwrap();
+    assert_eq!(storage.count_session(&session).await.unwrap(), 0);
+    storage
+        .store
+        .set(NS_SESSION_INDEX, &key, b"[".to_vec())
+        .await
+        .unwrap();
+    assert!(matches!(
+        storage.get_session_entries(&session).await,
+        Err(AuditError::SerializationError(_))
+    ));
+    assert!(matches!(
+        storage.get_session_entries_page(&session, None, 1).await,
+        Err(AuditError::SerializationError(_))
+    ));
+    assert!(matches!(
+        storage.count_session(&session).await,
+        Err(AuditError::SerializationError(_))
+    ));
+}
+
+#[tokio::test]
 async fn list_and_count_cover_legacy_and_new_sessions() {
     let storage = KvAuditStorage::in_memory();
     let keypair = test_keypair();
