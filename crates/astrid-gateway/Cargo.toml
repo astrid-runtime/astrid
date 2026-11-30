@@ -86,6 +86,7 @@ tracing = { workspace = true }
 url = { workspace = true }
 utoipa = { workspace = true }
 uuid = { workspace = true }
+vstd = { workspace = true }
 
 [dev-dependencies]
 syn = { workspace = true }

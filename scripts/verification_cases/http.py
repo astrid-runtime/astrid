@@ -5,6 +5,18 @@ from .common import replace_once
 
 
 def defects():
+    source = Path("crates/astrid-gateway/src/routes/events/disclosure.rs")
+    trace = Path("verification/hosted_audit_disclosure.rs")
+    for label, old in [
+        ("can substitute another record", "selected == record"),
+        ("can omit a firehose entry", "firehose ==> out.is_some()"),
+        ("can disclose another owner's entry", "(out.is_some() <==> (field matches Some(value) && value@ == caller@))"),
+    ]:
+        yield (
+            f"audit SSE selector {label}", source,
+            lambda s, a=old: replace_once(s, a, "true"), trace,
+        )
+
     hop = Path("crates/astrid-capsule/src/engine/wasm/host/http/hop.rs")
     hop_trace = Path("verification/hosted_http_hop.rs")
     for name, original, changed in [

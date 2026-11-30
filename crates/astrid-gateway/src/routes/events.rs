@@ -14,6 +14,8 @@
 //! wants backfill should query the persistent log via a separate
 //! route (deferred).
 
+mod disclosure;
+
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -169,13 +171,10 @@ fn audit_event_stream(
                 device_key_id.as_deref(),
                 AUDIT_FIREHOSE_CAP,
             );
-            if !firehose {
-                let entry_principal = val.get("principal").and_then(serde_json::Value::as_str);
-                if entry_principal != Some(caller_principal.as_str()) {
-                    continue;
-                }
-            }
-            let Ok(payload) = serde_json::to_string(val) else { continue };
+            let Some(selected) = disclosure::select(val, caller_principal.as_str(), firehose, |entry| {
+                entry.get("principal").and_then(serde_json::Value::as_str)
+            }) else { continue };
+            let Ok(payload) = serde_json::to_string(selected) else { continue };
             yield Ok(Event::default().event("audit").data(payload));
         }
     }

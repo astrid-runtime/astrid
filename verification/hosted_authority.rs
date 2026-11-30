@@ -1,6 +1,9 @@
 // Verus entry point for transitions used by hosted Astrid.
 
 extern crate self as astrid_core;
+#[path = "../crates/astrid-gateway/src/routes/events/disclosure.rs"]
+mod audit_disclosure;
+mod hosted_audit_disclosure;
 #[path = "../crates/astrid-storage/src/content_dag/file_wire.rs"]
 mod file_wire;
 #[path = "../crates/astrid-storage/src/content_dag/chunk_range.rs"]
