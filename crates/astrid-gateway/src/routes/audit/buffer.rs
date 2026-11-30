@@ -26,12 +26,14 @@ pub(super) struct Coordinate {
     pub(super) offset: usize,
 }
 
+type Continuation<'a> = (Coordinate, Option<&'a str>);
+
 pub(super) struct Buffer<'a, R> {
     pub(super) boundary: Boundary,
     pub(super) previous_ts: Option<u64>,
     pub(super) position: usize,
     pub(super) rows: Vec<R>,
-    pub(super) last: Option<(Coordinate, Option<&'a str>)>,
+    pub(super) last: Option<Continuation<'a>>,
     pub(super) continuation: bool,
     pub(super) limit: usize,
     pub(super) scope: Option<&'a str>,
@@ -101,7 +103,7 @@ impl<'a, R> Buffer<'a, R> {
         Ok(false)
     }
 
-    pub(super) fn finish(self) -> (out: Option<(Vec<R>, Option<(Coordinate, Option<&'a str>)>)>)
+    pub(super) fn finish(self) -> (out: Option<(Vec<R>, Option<Continuation<'a>>)>)
         ensures
             out.is_none() == (self.boundary is Seeking),
             out matches Some(result) ==> (result.0 == self.rows && result.1 == if self.rows.len() == self.limit && self.continuation {
