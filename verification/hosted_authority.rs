@@ -8,6 +8,11 @@ mod audit_position;
 mod hosted_audit_cursor;
 #[path = "../crates/astrid-gateway/src/routes/audit/page.rs"]
 mod audit_page;
+use audit_page as page;
+use audit_position as position;
+#[path = "../crates/astrid-gateway/src/routes/audit/buffer.rs"]
+mod audit_buffer;
+mod hosted_audit_buffer;
 mod hosted_audit_page;
 mod hosted_audit_disclosure;
 #[path = "../crates/astrid-storage/src/content_dag/file_wire.rs"]

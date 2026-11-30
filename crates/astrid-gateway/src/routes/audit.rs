@@ -14,6 +14,7 @@
 //! * Anyone else → only entries whose `principal` matches the
 //!   caller's own principal.
 
+mod buffer;
 mod page;
 mod position;
 
@@ -127,13 +128,10 @@ struct AuditCursor {
 }
 
 impl CursorScope {
-    fn encode(&self) -> String {
-        match self {
-            Self::All => CURSOR_SCOPE_ALL.into(),
-            Self::Principal(principal) => format!(
-                "{CURSOR_SCOPE_PRINCIPAL_PREFIX}{}",
-                hex::encode(principal.as_str())
-            ),
+    fn encode(filter: Option<&str>) -> String {
+        match filter {
+            None => CURSOR_SCOPE_ALL.into(),
+            Some(principal) => format!("{CURSOR_SCOPE_PRINCIPAL_PREFIX}{}", hex::encode(principal)),
         }
     }
 
@@ -170,7 +168,10 @@ impl CursorScope {
     // principal B), records skipped above the raw boundary could
     // become newly visible and would otherwise be lost silently.
     fn accepts_continuation_from(&self, previous: &Self) -> bool {
-        matches!(previous, Self::All) || previous == self
+        buffer::continues(
+            previous.principal_filter().map(PrincipalId::as_str),
+            self.principal_filter().map(PrincipalId::as_str),
+        )
     }
 }
 
@@ -376,24 +377,22 @@ fn paginate_page(
         scope: cursor_scope,
         anchor_entry_id,
     } = cursor;
-    // Allocate as records are admitted, including for sparse queries.
-    let mut page: Vec<AuditEntryView> = Vec::new();
-    let mut raw_last_ts: Option<u64> = None;
-    let mut raw_ts_position: usize = 0;
-    let mut last_visible_ts: Option<u64> = None;
-    let mut last_visible_ts_position: usize = 0;
-    let mut last_visible_scope: Option<CursorScope> = None;
-    let mut last_visible_entry_id: Option<uuid::Uuid> = None;
-    let mut effective_scope = access.current_cursor_scope();
+    let initial_scope = access.current_principal_filter().map(PrincipalId::as_str);
+    let mut page = buffer::Buffer::new(limit, initial_scope);
+    let mut raw_last_ts = None;
+    let mut raw_ts_position = 0;
     let mut boundary = position::Boundary::new(
         anchor_entry_id.map(|id| id.as_u128()),
         cursor_ts,
         cursor_offset,
     );
-    let mut has_more = false;
-    let mut skipped_by_scope_before_limit = false;
-    if let Some(cursor_scope) = cursor_scope.as_ref() {
-        validate_scope_continuation(cursor_scope, &effective_scope)?;
+    if let Some(previous) = cursor_scope.as_ref()
+        && !buffer::continues(
+            previous.principal_filter().map(PrincipalId::as_str),
+            initial_scope,
+        )
+    {
+        return Err(GatewayError::BadRequest(CURSOR_SCOPE_CHANGED.into()));
     }
     for entry in entries {
         let Some(view) = render_entry(&entry) else {
@@ -413,52 +412,37 @@ fn paginate_page(
         raw_ts_position = position::run_position(raw_last_ts, raw_ts_position, view.ts_epoch);
         raw_last_ts = Some(view.ts_epoch);
 
-        let current_scope = access.current_cursor_scope();
-        validate_scope_continuation(&effective_scope, &current_scope)?;
-        effective_scope = current_scope;
+        let current_scope = access.current_principal_filter().map(PrincipalId::as_str);
 
-        if !boundary.consider(entry.id.0.as_u128(), view.ts_epoch, raw_ts_position) {
-            continue;
-        }
-
-        if page::full(&page, limit) {
-            has_more = true;
+        let at = buffer::Coordinate {
+            id: entry.id.0.as_u128(),
+            timestamp: view.ts_epoch,
+            offset: raw_ts_position,
+        };
+        if page
+            .consider(&mut boundary, at, view, current_scope, |record| {
+                record.principal.as_deref()
+            })
+            .map_err(|()| GatewayError::BadRequest(CURSOR_SCOPE_CHANGED.into()))?
+        {
             break;
         }
-
-        let timestamp = view.ts_epoch;
-        let filter = effective_scope.principal_filter().map(PrincipalId::as_str);
-        if !page::append(&mut page, view, filter, |record| {
-            record.principal.as_deref()
-        }) {
-            skipped_by_scope_before_limit = true;
-            continue;
-        }
-
-        last_visible_ts = Some(timestamp);
-        last_visible_ts_position = raw_ts_position;
-        last_visible_scope = Some(effective_scope.clone());
-        last_visible_entry_id = Some(entry.id.0);
     }
 
     if boundary.missing_anchor() {
         return Err(GatewayError::BadRequest(CURSOR_ANCHOR_MISSING.into()));
     }
 
-    let next_cursor = if page.len() == limit && (has_more || skipped_by_scope_before_limit) {
-        last_visible_ts
-            .zip(last_visible_scope)
-            .zip(last_visible_entry_id)
-            .map(|((t, scope), entry_id)| {
-                format!(
-                    "{t}_{last_visible_ts_position}_{}_{entry_id}",
-                    scope.encode()
-                )
-            })
-    } else {
-        None
-    };
-
+    let (page, cursor) = page.finish();
+    let next_cursor = cursor.map(|(at, scope)| {
+        format!(
+            "{}_{}_{}_{}",
+            at.timestamp,
+            at.offset,
+            CursorScope::encode(scope),
+            uuid::Uuid::from_u128(at.id)
+        )
+    });
     Ok((page, next_cursor))
 }
 

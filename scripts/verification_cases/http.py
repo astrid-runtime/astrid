@@ -25,6 +25,22 @@ def defects():
             lambda s, a=old, b=new: replace_once(s, a, b), history,
         )
 
+    buffer = Path("crates/astrid-gateway/src/routes/audit/buffer.rs")
+    scan = Path("verification/hosted_audit_buffer.rs")
+    for name, old, new in [
+        ("admits a wider scope", "result.is_err() == !narrows(old(self).scope, filter)", "result.is_err() ==> !narrows(old(self).scope, filter)"),
+        ("forgets the observed scope", "result.is_ok() ==> final(self).scope == filter", "true"),
+        ("substitutes the outgoing boundary", "final(self).last == Some((at, filter))", "final(self).last.is_some()"),
+        ("loses the earlier visible boundary", "!added ==> final(self).last == old(self).last", "true"),
+        ("drops the continuation signal", "final(self).continuation == (old(self).continuation || (after && !added))", "final(self).continuation ==> (old(self).continuation || (after && !added))"),
+        ("substitutes returned rows", "result.0 == self.rows", "result.0.len() == self.rows.len()"),
+        ("drops the emitted boundary", "result.1 == if self.rows.len()", "false ==> result.1 == if self.rows.len()"),
+    ]:
+        yield (
+            f"historical audit buffer {name}", buffer,
+            lambda s, a=old, b=new: replace_once(s, a, b), scan,
+        )
+
     position = Path("crates/astrid-gateway/src/routes/audit/position.rs")
     cursor = Path("verification/hosted_audit_cursor.rs")
     for name, old, new in [
