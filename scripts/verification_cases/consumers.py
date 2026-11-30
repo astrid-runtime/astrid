@@ -360,7 +360,7 @@ def consumer_defects():
         ("ignores the reopened keypair policy", profile_trace, "resolve(loaded.enabled,loaded.keypair,", "resolve(loaded.enabled,true,"),
         ("forgets the generation at reopen", profile_trace, "resolve(loaded.enabled,loaded.keypair,loaded.rows.as_slice(),queried,generation)", "resolve(loaded.enabled,loaded.keypair,loaded.rows.as_slice(),queried,None)"),
         ("uses the queried fingerprint as the profile owner", profile_trace, "match reopen(owner,rows)", "match reopen(queried,rows)"),
-        ("reports admission after a reopen error", profile_trace, "assert(reopen.ensures((owner,&*rows),Err(e))); return Err(e);", "return Ok(Some((true,Ghost(ReopenedProfile { enabled:false,keypair:false,rows:Vec::new() }))));"),
+        ("reports admission after a reopen error", profile_trace, "assert(reopen.ensures((owner,&*rows),Err(e))); return Err(e);", "let empty=ReopenedProfile { enabled:false,keypair:false,rows:Vec::new() }; return Ok(Some((true,Ghost(empty))));"),
     ]:
         yield (
             f"device restart {name}", source,
