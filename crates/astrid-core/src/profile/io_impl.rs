@@ -65,12 +65,11 @@ impl PrincipalProfile {
     /// # Errors
     /// Returns the read, parse or validation error, including a missing file.
     pub fn load_required_from_path(path: &Path) -> ProfileResult<Self> {
-        let content =
-            crate::platform_fs::read_private_file_to_string(path).map_err(ProfileError::Io)?;
-        let mut profile: Self = toml::from_str(&content)?;
-        profile.quotas.coerce_legacy_zero_cpu_fuel();
-        profile.validate()?;
-        Ok(profile)
+        super::document_io::load(
+            path,
+            |path| crate::platform_fs::read_private_file_to_string(path).map_err(ProfileError::Io),
+            Self::parse_document,
+        )
     }
 
     /// Load a profile from an explicit path. Exposed for tests and tools
@@ -87,7 +86,11 @@ impl PrincipalProfile {
             },
             Err(e) => return Err(ProfileError::Io(e)),
         };
-        let mut profile: Self = toml::from_str(&content)?;
+        Self::parse_document(&content)
+    }
+
+    fn parse_document(content: &str) -> ProfileResult<Self> {
+        let mut profile: Self = toml::from_str(content)?;
         profile.quotas.coerce_legacy_zero_cpu_fuel();
         profile.validate()?;
         Ok(profile)
@@ -116,9 +119,15 @@ impl PrincipalProfile {
     ///
     /// See [`Self::save`].
     pub fn save_to_path(&self, path: &Path) -> ProfileResult<()> {
-        self.validate()?;
-        let content = toml::to_string_pretty(self)?;
-        write_atomic(path, content.as_bytes())
+        super::document_io::save(
+            path,
+            self,
+            |profile| {
+                profile.validate()?;
+                Ok(toml::to_string_pretty(profile)?)
+            },
+            write_atomic,
+        )
     }
 }
 
@@ -397,8 +406,20 @@ mod tests {
         let mut p = PrincipalProfile::default();
         p.enabled = false;
         p.groups.push("admins".into());
+        p.auth.public_keys.push(crate::profile::DeviceKey::new(
+            "a".repeat(64),
+            crate::profile::DeviceScope::Full,
+            Some("Clé de Zoë \"東京\"".into()),
+            0,
+        ));
         p.save(&home, &principal).unwrap();
 
+        let path = PrincipalProfile::path_for(&home, &principal);
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            toml::to_string_pretty(&p).unwrap().as_bytes()
+        );
+        assert_eq!(PrincipalProfile::load_required_from_path(&path).unwrap(), p);
         let loaded = PrincipalProfile::load(&home, &principal).unwrap();
         assert_eq!(loaded, p);
     }

@@ -115,3 +115,17 @@ def consent_and_profile_defects():
             f"approval registry {name}", source,
             lambda s, a=original, b=changed: replace_once(s, a, b), expected_file,
         )
+
+
+def document_io_defects():
+    document = Path("crates/astrid-core/src/profile/document_io.rs")
+    trace = Path("verification/hosted_device_profile.rs")
+    for name, clause in [
+        ("disconnects the encoded UTF-8 from the writer", "data@ == vstd::utf8::encode_utf8(text@) && #[trigger] write.ensures"),
+        ("disconnects the recovered text from the decoder", "input@ == text@ && #[trigger] decode.ensures"),
+    ]:
+        yield (
+            name, document,
+            lambda source, clause=clause: replace_once(source, clause, clause.split(" && ", 1)[1]),
+            trace,
+        )

@@ -579,6 +579,8 @@ mod hosted_consent_reply;
 mod hosted_device_profile;
 #[path = "../crates/astrid-capsule/src/profile_cache/published_removal.rs"]
 mod published_removal;
+#[path = "../crates/astrid-core/src/profile/document_io.rs"]
+mod document_io;
 #[path = "../crates/astrid-core/src/dirs/profile_name.rs"]
 mod profile_name;
 

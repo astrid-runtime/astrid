@@ -954,3 +954,4 @@ def consumer_defects():
             f"callback contract omits {name}", LEASE_CALLBACK,
             lambda source, clause=clause: replace_once(source, clause, ""), consumer,
         )
+    yield from device_authority.document_io_defects()

@@ -50,6 +50,34 @@ fn resolve<'a>(enabled:bool, keypair:bool,rows:&'a [Registration],key:&str,expec
     result
 }
 
+/// Conditional round trip across the production profile I/O adapters. The codec
+/// relation and the filesystem returning the last written UTF-8 image are inputs.
+fn roundtrip_document<T, E, W, R, D>(
+    path: u64, profile: T, encode: E, write: W, read: R, decode: D,
+    Ghost(image): Ghost<Seq<u8>>, stages: (bool, bool, bool, bool),
+) -> (out: Result<T, ()>)
+    where E: FnOnce(&T) -> Result<String, ()>, W: FnOnce(&u64, &[u8]) -> Result<(), ()>,
+          R: FnOnce(&u64) -> Result<String, ()>, D: FnOnce(&str) -> Result<T, ()>,
+    requires
+        encode.requires((&profile,)),
+        forall|r: Result<String, ()>| #[trigger] encode.ensures((&profile,), r) ==>
+            r.is_ok() == stages.0 && (r matches Ok(t) ==> vstd::utf8::encode_utf8(t@) == image),
+        forall|data: &[u8]| data@ == image ==> #[trigger] write.requires((&path, data)),
+        forall|data: &[u8], r: Result<(), ()>| data@ == image && #[trigger] write.ensures((&path, data), r)
+            ==> r.is_ok() == stages.1,
+        read.requires((&path,)),
+        forall|r: Result<String, ()>| #[trigger] read.ensures((&path,), r) ==>
+            r.is_ok() == stages.2 && (r matches Ok(t) ==> vstd::utf8::encode_utf8(t@) == image),
+        forall|t: &str| vstd::utf8::encode_utf8(t@) == image ==> #[trigger] decode.requires((t,)),
+        forall|t: &str, r: Result<T, ()>| vstd::utf8::encode_utf8(t@) == image && #[trigger] decode.ensures((t,), r)
+            ==> r.is_ok() == stages.3 && (r matches Ok(p) ==> p == profile),
+    ensures out.is_ok() == (stages.0 && stages.1 && stages.2 && stages.3),
+            out matches Ok(p) ==> p == profile,
+{
+    crate::document_io::save(&path, &profile, encode, write)?;
+    crate::document_io::load(&path, read, decode)
+}
+
 struct ReopenedProfile {
     enabled: bool,
     keypair: bool,

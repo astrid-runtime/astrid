@@ -43,6 +43,7 @@ mod device_admission;
 pub(crate) mod device_challenge;
 mod device_registration;
 pub mod device_sessions;
+mod document_io;
 mod field;
 mod io_impl;
 mod validation;

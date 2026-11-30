@@ -217,6 +217,7 @@ INPUTS = [
     Path("verification/hosted_consent_reply.rs"),
     Path("verification/hosted_device_profile.rs"),
     Path("crates/astrid-capsule/src/profile_cache/published_removal.rs"),
+    Path("crates/astrid-core/src/profile/document_io.rs"),
     Path("crates/astrid-core/src/dirs/profile_name.rs"),
     DEVICE_ADMISSION,
     INGRESS_FRAME,
