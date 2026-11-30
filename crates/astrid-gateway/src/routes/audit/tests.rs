@@ -7,6 +7,13 @@ use astrid_core::{SessionId, Timestamp};
 use astrid_crypto::KeyPair;
 use chrono::TimeZone;
 
+fn audit_device() -> astrid_events::ipc::DeviceStamp<'static> {
+    astrid_events::ipc::DeviceStamp {
+        fingerprint: Some("0123456789abcdef"),
+        registration: Some(uuid::Uuid::from_u128(42)),
+    }
+}
+
 fn admin_action(method: &str, target: Option<&str>) -> AuditAction {
     AuditAction::AdminRequest {
         method: method.into(),
@@ -102,7 +109,7 @@ async fn pagination_narrows_live_without_hiding_the_callers_records() {
     let access = AuditAccess {
         capability_probe: &capability_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        device: audit_device(),
         requested_principal: None,
     };
 
@@ -174,13 +181,13 @@ async fn pagination_cursor_survives_live_narrowing_with_same_second_batch() {
     let firehose_access = AuditAccess {
         capability_probe: &firehose_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        device: audit_device(),
         requested_principal: None,
     };
     let self_only_access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        device: audit_device(),
         requested_principal: None,
     };
 
@@ -278,7 +285,7 @@ async fn identity_cursor_survives_same_second_append_between_pages() {
     let access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        device: audit_device(),
         requested_principal: None,
     };
 
@@ -353,7 +360,7 @@ async fn identity_cursor_missing_anchor_requires_restart() {
     let access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        device: audit_device(),
         requested_principal: None,
     };
     let cursor = AuditCursor {
@@ -397,13 +404,13 @@ async fn exact_limit_page_preserves_scope_cursor_after_hidden_row() {
     let access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        device: audit_device(),
         requested_principal: None,
     };
     let widened_access = AuditAccess {
         capability_probe: &firehose_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        device: audit_device(),
         requested_principal: None,
     };
 
@@ -452,7 +459,7 @@ async fn exact_limit_physical_eof_has_no_continuation_cursor() {
     let access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        device: audit_device(),
         requested_principal: None,
     };
 
@@ -556,13 +563,13 @@ async fn pagination_cursor_rejects_scope_widening_after_self_only_page() {
     let self_only_access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        device: audit_device(),
         requested_principal: None,
     };
     let firehose_access = AuditAccess {
         capability_probe: &firehose_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        device: audit_device(),
         requested_principal: None,
     };
 
@@ -627,7 +634,7 @@ async fn pagination_rejects_mid_page_scope_widening_after_visible_rows() {
     let access = AuditAccess {
         capability_probe: &capability_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        device: audit_device(),
         requested_principal: None,
     };
 
@@ -677,7 +684,7 @@ async fn pagination_rejects_scope_widening_before_first_visible_row() {
     let access = AuditAccess {
         capability_probe: &capability_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        device: audit_device(),
         requested_principal: None,
     };
 
@@ -737,7 +744,7 @@ async fn identity_cursor_rejects_widening_while_seeking_anchor() {
     let access = AuditAccess {
         capability_probe: &capability_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        device: audit_device(),
         requested_principal: None,
     };
     let mut cursor = AuditCursor {
@@ -769,7 +776,7 @@ fn legacy_cursor_self_view_stays_compatible() {
     let access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        device: audit_device(),
         requested_principal: None,
     };
     let cursor = parse_cursor(Some("1700000000_3")).expect("legacy cursor parses");
@@ -795,7 +802,7 @@ fn legacy_cursor_rejects_widening_between_validation_and_pagination() {
     let access = AuditAccess {
         capability_probe: &capability_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        device: audit_device(),
         requested_principal: None,
     };
     let mut cursor = parse_cursor(Some("1700000000_3")).expect("legacy cursor parses");
@@ -823,7 +830,7 @@ fn legacy_cursor_rejects_firehose_resume() {
     let access = AuditAccess {
         capability_probe: &firehose_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        device: audit_device(),
         requested_principal: None,
     };
     let cursor = parse_cursor(Some("1700000000_3")).expect("legacy cursor parses");
@@ -849,7 +856,7 @@ fn legacy_cursor_rejects_explicit_principal_resume() {
     let access = AuditAccess {
         capability_probe: &firehose_probe,
         caller_principal: &caller,
-        device_key_id: Some("0123456789abcdef"),
+        device: audit_device(),
         requested_principal: Some(&requested),
     };
     let cursor = parse_cursor(Some("1700000000_3")).expect("legacy cursor parses");

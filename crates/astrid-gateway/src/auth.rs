@@ -95,6 +95,13 @@ pub struct CallerContext {
 }
 
 impl CallerContext {
+    pub(crate) fn device_stamp(&self) -> astrid_events::ipc::DeviceStamp<'_> {
+        astrid_events::ipc::DeviceStamp {
+            fingerprint: self.device_key_id.as_deref(),
+            registration: self.registration_id.map(Into::into),
+        }
+    }
+
     /// Bind a gateway-originated publication to this authenticated bearer.
     /// Downstream capability checks use the device and transport origin, and
     /// interactive replies use the request owner to reach the issuing client.
@@ -158,7 +165,8 @@ pub fn mint_bearer_scoped(
 }
 
 /// Mint a bearer for the registration selected by pairing or by a verified refresh.
-pub(crate) fn mint_device_bearer(
+#[must_use]
+pub fn mint_device_bearer(
     signer: &SigningKey,
     principal: &PrincipalId,
     key_id: &str,

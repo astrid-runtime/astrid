@@ -145,7 +145,7 @@ where
         state,
         workspace_root,
         astrid_core::dirs::WorkspaceLayout::default(),
-        events::CapabilityProbe::new(capability_probe),
+        events::CapabilityProbe::legacy(capability_probe),
     )
 }
 
@@ -162,6 +162,28 @@ pub fn build_with_workspace_and_capability_probe<F>(
 ) -> Router
 where
     F: Fn(&astrid_core::PrincipalId, Option<&str>, &str) -> bool + Send + Sync + 'static,
+{
+    build_with_workspace_and_probe(
+        state,
+        workspace_root,
+        workspace_layout,
+        events::CapabilityProbe::legacy(capability_probe),
+    )
+}
+
+/// Build an embedded router whose audit evaluator receives the signed device stamp.
+/// The fingerprint-only builders restrict device bearers to their own-principal view.
+pub fn build_with_workspace_and_registration_probe<F>(
+    state: Arc<GatewayState>,
+    workspace_root: std::path::PathBuf,
+    workspace_layout: astrid_core::dirs::WorkspaceLayout,
+    capability_probe: F,
+) -> Router
+where
+    F: Fn(&astrid_core::PrincipalId, astrid_events::ipc::DeviceStamp<'_>, &str) -> bool
+        + Send
+        + Sync
+        + 'static,
 {
     build_with_workspace_and_probe(
         state,

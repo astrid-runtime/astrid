@@ -598,17 +598,15 @@ fn spawn_gateway(
         let shutdown = async move {
             let _ = shutdown_rx.wait_for(|requested| *requested).await;
         };
-        let capability_probe = move |principal: &astrid_core::PrincipalId,
-                                     device_key_id: Option<&str>,
-                                     capability: &str| {
-            capability_kernel.runtime_capability_allows(principal, device_key_id, capability)
-        };
-        if let Err(e) = astrid_gateway::run_with_workspace_and_capability_probe(
+        if let Err(e) = astrid_gateway::run_with_workspace_and_registration_probe(
             state,
             shutdown,
             workspace_root,
             workspace_layout,
-            capability_probe,
+            move |principal, device, capability| {
+                capability_kernel
+                    .runtime_registration_capability_allows(principal, device, capability)
+            },
         )
         .await
         {

@@ -5,6 +5,19 @@ from .common import replace_once
 
 
 def defects():
+    trace = Path("verification/hosted_audit_disclosure.rs")
+    profile = Path("verification/hosted_device_profile.rs")
+    for label, source, old, new in [
+        ("can select an unrelated credential", profile, "eligible(rows@,key,expected,i) && *record == rows@[i]", "eligible(rows@,key,expected,i)"),
+        ("can drop a live registration", profile, "result.is_some() == (enabled && keypair && exists|i:int| eligible(rows@,key,expected,i))", "result.is_some() ==> (enabled && keypair && exists|i:int| eligible(rows@,key,expected,i))"),
+        ("can authorize another capability", trace, 'policy(subscriber, record, "audit:read_all")', 'policy(subscriber, record, "self:agent:list")'),
+        ("can misbind the subscriber", trace, 'policy(subscriber, record, "audit:read_all")', 'policy(fingerprint, record, "audit:read_all")'),
+    ]:
+        yield (
+            f"registered audit {label}", source,
+            lambda s, a=old, b=new: replace_once(s, a, b), trace,
+        )
+
     source = Path("crates/astrid-gateway/src/routes/events/disclosure.rs")
     trace = Path("verification/hosted_audit_disclosure.rs")
     for label, old in [

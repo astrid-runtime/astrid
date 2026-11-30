@@ -205,3 +205,39 @@ async fn group_authority_is_live_and_principal_revoke_wins() {
 
     assert!(!kernel.runtime_capability_allows(&principal, None, AUDIT_FIREHOSE_CAP));
 }
+
+#[tokio::test]
+async fn audit_probe_follows_the_captured_device_registration() {
+    use astrid_events::ipc::DeviceStamp;
+
+    let (_dir, kernel, principal) = fixture().await;
+    let first = full_device('a');
+    let second = full_device('a');
+    let key = first.key_id.clone();
+    assert_eq!(second.key_id, key);
+    assert_ne!(first.registration_id, second.registration_id);
+    let captured = DeviceStamp {
+        fingerprint: Some(&key),
+        registration: first.registration_id.map(Into::into),
+    };
+    let replacement = DeviceStamp {
+        registration: second.registration_id.map(Into::into),
+        ..captured
+    };
+    let admits = |stamp| {
+        kernel.runtime_registration_capability_allows(&principal, stamp, AUDIT_FIREHOSE_CAP)
+    };
+    seed(&kernel, &principal, vec![first]);
+    assert!(admits(captured));
+    seed(&kernel, &principal, vec![second]);
+    assert!(!admits(captured));
+    assert!(admits(replacement));
+    assert!(!admits(DeviceStamp {
+        registration: None,
+        ..replacement
+    }));
+    assert!(!admits(DeviceStamp {
+        fingerprint: None,
+        ..replacement
+    }));
+}

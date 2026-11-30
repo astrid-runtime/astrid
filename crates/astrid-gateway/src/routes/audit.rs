@@ -256,7 +256,7 @@ pub async fn get_audit(
     let firehose_at_query_boundary = super::events::caller_holds(
         &capability_probe,
         &caller_principal,
-        caller.device_key_id.as_deref(),
+        caller.device_stamp(),
         AUDIT_FIREHOSE_CAP,
     );
     let requested_principal: Option<PrincipalId> = if firehose_at_query_boundary {
@@ -272,7 +272,7 @@ pub async fn get_audit(
     let access = AuditAccess {
         capability_probe: &capability_probe,
         caller_principal: &caller_principal,
-        device_key_id: caller.device_key_id.as_deref(),
+        device: caller.device_stamp(),
         requested_principal: requested_principal.as_ref(),
     };
 
@@ -295,7 +295,7 @@ pub async fn get_audit(
 struct AuditAccess<'a> {
     capability_probe: &'a super::events::CapabilityProbe,
     caller_principal: &'a PrincipalId,
-    device_key_id: Option<&'a str>,
+    device: astrid_events::ipc::DeviceStamp<'a>,
     requested_principal: Option<&'a PrincipalId>,
 }
 
@@ -304,7 +304,7 @@ impl AuditAccess<'_> {
         if super::events::caller_holds(
             self.capability_probe,
             self.caller_principal,
-            self.device_key_id,
+            self.device,
             AUDIT_FIREHOSE_CAP,
         ) {
             self.requested_principal

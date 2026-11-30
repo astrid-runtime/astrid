@@ -15,13 +15,13 @@ fn generation(record:&Registration) -> (g:Option<u128>)
     ensures g == record.generation,
 { record.generation }
 
-spec fn eligible(rows:Seq<Registration>,key:&str,expected:Option<u128>,i:int) -> bool {
+pub(super) closed spec fn eligible(rows:Seq<Registration>,key:&str,expected:Option<u128>,i:int) -> bool {
     &&& 0 <= i < rows.len()
     &&& rows[i].generation == expected
     &&& forall|j:int| 0 <= j < rows.len() ==> ((#[trigger] rows[j]).fingerprint@ == key@) == (i == j)
 }
 
-fn resolve<'a>(enabled:bool, keypair:bool,rows:&'a [Registration],key:&str,expected:Option<u128>)
+pub(super) fn resolve<'a>(enabled:bool, keypair:bool,rows:&'a [Registration],key:&str,expected:Option<u128>)
     -> (result:Option<&'a Registration>)
     ensures
         result.is_some() == (enabled && keypair && exists|i:int| eligible(rows@,key,expected,i)),

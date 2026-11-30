@@ -23,4 +23,34 @@ fn subscriber_view<'a>(entry: &'a Entry<'a>, subscriber: &str, firehose: bool)
         None => None,
     }
 }
+
+/// Compose exact device registration and policy with record selection. The
+/// profile belongs to the authenticated subscriber and the policy callback
+/// interprets its grants and device scope; both are adapter assumptions.
+fn registered_view<'a, F>(entry: &'a Entry<'a>, subscriber: &str,
+    enabled: bool, keypair: bool, rows: &[crate::hosted_device_profile::Registration],
+    fingerprint: &str, generation: Option<u128>, policy: F) -> (visible: Option<&'a [u8]>)
+    where F: FnOnce(&str, &crate::hosted_device_profile::Registration, &str) -> bool,
+    requires forall|record: &crate::hosted_device_profile::Registration|
+        #[trigger] policy.requires((subscriber, record, "audit:read_all")),
+    ensures
+        visible matches Some(bytes) ==> bytes@ == entry.payload@,
+        (entry.principal matches Some(owner) && owner@ == subscriber@) ==> visible.is_some(),
+        !(entry.principal matches Some(owner) && owner@ == subscriber@) && enabled && keypair &&
+            (exists|i:int| crate::hosted_device_profile::eligible(rows@, fingerprint, generation, i))
+            ==> exists|i:int| crate::hosted_device_profile::eligible(rows@, fingerprint, generation, i)
+                && policy.ensures((subscriber, &rows@[i], "audit:read_all"), visible.is_some()),
+        !(entry.principal matches Some(owner) && owner@ == subscriber@) && visible.is_some()
+            ==> enabled && keypair && exists|i:int|
+                crate::hosted_device_profile::eligible(rows@, fingerprint, generation, i)
+                && policy.ensures((subscriber, &rows@[i], "audit:read_all"), true),
+{
+    let selected = crate::hosted_device_profile::resolve(enabled, keypair, rows, fingerprint, generation);
+    let firehose = match selected {
+        Some(record) => policy(subscriber, record, "audit:read_all"),
+        None => false,
+    };
+    subscriber_view(entry, subscriber, firehose)
+}
+
 }

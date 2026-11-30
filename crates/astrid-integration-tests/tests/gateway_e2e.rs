@@ -203,6 +203,36 @@ async fn assert_scoped_admin_audit_history(
     assert!(!historical_methods.contains(&"BobHiddenFromScopedAdminHistory"));
 }
 
+async fn assert_registration_scopes_history(
+    client: &reqwest::Client,
+    address: std::net::SocketAddr,
+    bob: &PrincipalId,
+    current: &str,
+    different_generation: &str,
+) {
+    for (bearer, visible) in [(current, true), (different_generation, false)] {
+        let page: serde_json::Value = client
+            .get(format!("http://{address}/api/sys/audit"))
+            .query(&[("principal", bob.as_str())])
+            .bearer_auth(bearer)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let entries = page["entries"].as_array().unwrap();
+        assert_eq!(
+            entries
+                .iter()
+                .any(|entry| entry["method"] == "BobHiddenFromScopedAdminHistory"),
+            visible
+        );
+    }
+}
+
 async fn assert_scoped_admin_audit_stream(
     client: &reqwest::Client,
     address: std::net::SocketAddr,
@@ -302,7 +332,7 @@ async fn assert_live_audit_revocation(
     assert_sse_marker_absent(&mut response, &mut observed, "BobHiddenAfterRevocation").await;
 }
 
-fn seed_audit_test_identity() -> (PrincipalId, String, String) {
+fn seed_audit_test_identity() -> (PrincipalId, DeviceKey, DeviceKey) {
     let principal = PrincipalId::new("audit-e2e-principal").unwrap();
     let audit_device = DeviceKey::new(
         "a".repeat(64),
@@ -313,7 +343,6 @@ fn seed_audit_test_identity() -> (PrincipalId, String, String) {
         Some("gateway-e2e".into()),
         0,
     );
-    let audit_device_key_id = audit_device.key_id.clone();
     let self_list_device = DeviceKey::new(
         "b".repeat(64),
         DeviceScope::Scoped {
@@ -323,12 +352,11 @@ fn seed_audit_test_identity() -> (PrincipalId, String, String) {
         Some("gateway-e2e-self-list".into()),
         0,
     );
-    let self_list_device_key_id = self_list_device.key_id.clone();
     let profile = PrincipalProfile {
         groups: vec!["admin".into()],
         auth: astrid_core::AuthConfig {
             methods: vec![AuthMethod::Keypair],
-            public_keys: vec![audit_device, self_list_device],
+            public_keys: vec![audit_device.clone(), self_list_device.clone()],
         },
         ..PrincipalProfile::default()
     };
@@ -336,7 +364,7 @@ fn seed_audit_test_identity() -> (PrincipalId, String, String) {
     profile
         .save_to_path(&PrincipalProfile::path_for(&home, &principal))
         .expect("save SSE principal profile");
-    (principal, audit_device_key_id, self_list_device_key_id)
+    (principal, audit_device, self_list_device)
 }
 
 async fn check_live_audit_device_attenuation(
@@ -345,32 +373,38 @@ async fn check_live_audit_device_attenuation(
     listener: tokio::net::TcpListener,
 ) {
     let address = listener.local_addr().expect("gateway listener address");
-    let (principal, audit_device_key_id, self_list_device_key_id) = seed_audit_test_identity();
+    let (principal, audit_device, self_list_device) = seed_audit_test_identity();
 
-    let audit_bearer = astrid_gateway::auth::mint_bearer_scoped(
+    let audit_bearer = astrid_gateway::auth::mint_device_bearer(
         &state.signing.signer,
         &principal,
-        &audit_device_key_id,
+        &audit_device.key_id,
+        audit_device.registration_id,
         300,
     );
-    let self_list_bearer = astrid_gateway::auth::mint_bearer_scoped(
+    let self_list_bearer = astrid_gateway::auth::mint_device_bearer(
         &state.signing.signer,
         &principal,
-        &self_list_device_key_id,
+        &self_list_device.key_id,
+        self_list_device.registration_id,
         300,
     );
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let server_state = Arc::clone(state);
     let policy_kernel = Arc::clone(kernel);
     let mut server = tokio::spawn(async move {
-        astrid_gateway::run_with_capability_probe_on_listener(
+        astrid_gateway::run_with_registration_probe_on_listener(
             server_state,
             listener,
             async move {
                 let _ = shutdown_rx.await;
             },
             move |principal, device_key_id, capability| {
-                policy_kernel.runtime_capability_allows(principal, device_key_id, capability)
+                policy_kernel.runtime_registration_capability_allows(
+                    principal,
+                    device_key_id,
+                    capability,
+                )
             },
         )
         .await
@@ -385,6 +419,21 @@ async fn check_live_audit_device_attenuation(
         &principal,
         &bob,
         &self_list_bearer,
+    )
+    .await;
+    let different_generation = astrid_gateway::auth::mint_device_bearer(
+        &state.signing.signer,
+        &principal,
+        &audit_device.key_id,
+        self_list_device.registration_id,
+        300,
+    );
+    assert_registration_scopes_history(
+        &client,
+        address,
+        &bob,
+        &audit_bearer,
+        &different_generation,
     )
     .await;
     assert_scoped_admin_audit_stream(
@@ -402,7 +451,7 @@ async fn check_live_audit_device_attenuation(
         kernel,
         state,
         &principal,
-        audit_device_key_id,
+        audit_device.key_id,
         &audit_bearer,
     )
     .await;

@@ -92,6 +92,10 @@ pub async fn run(
 
 /// Run the gateway with a borrowed in-process capability evaluator.
 ///
+/// Fingerprint-only evaluators may grant firehose access to principal bearers.
+/// Device bearers retain their own-principal view. Use a registration-aware
+/// evaluator to grant broader access to a specific device registration.
+///
 /// # Errors
 /// Returns the same startup and server errors as [`run`].
 pub async fn run_with_capability_probe<F>(
@@ -108,7 +112,7 @@ where
         shutdown,
         workspace_root,
         astrid_core::dirs::WorkspaceLayout::default(),
-        routes::events::CapabilityProbe::new(capability_probe),
+        routes::events::CapabilityProbe::legacy(capability_probe),
     )
     .await
 }
@@ -142,6 +146,10 @@ pub async fn run_with_workspace(
 
 /// Run the gateway with explicit workspace inputs and an in-process capability evaluator.
 ///
+/// Fingerprint-only evaluators may grant firehose access to principal bearers.
+/// Device bearers retain their own-principal view. Use a registration-aware
+/// evaluator to grant broader access to a specific device registration.
+///
 /// # Errors
 /// Returns the same startup and server errors as [`run`].
 pub async fn run_with_workspace_and_capability_probe<F>(
@@ -159,12 +167,43 @@ where
         shutdown,
         workspace_root,
         workspace_layout,
+        routes::events::CapabilityProbe::legacy(capability_probe),
+    )
+    .await
+}
+
+/// Serve with the signed device registration available to the audit capability evaluator.
+///
+/// # Errors
+/// Returns the same startup and server errors as [`run`].
+pub async fn run_with_workspace_and_registration_probe<F>(
+    state: Arc<GatewayState>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    workspace_root: std::path::PathBuf,
+    workspace_layout: astrid_core::dirs::WorkspaceLayout,
+    capability_probe: F,
+) -> Result<()>
+where
+    F: Fn(&astrid_core::PrincipalId, astrid_events::ipc::DeviceStamp<'_>, &str) -> bool
+        + Send
+        + Sync
+        + 'static,
+{
+    run_inner(
+        state,
+        shutdown,
+        workspace_root,
+        workspace_layout,
         routes::events::CapabilityProbe::new(capability_probe),
     )
     .await
 }
 
 /// Run the gateway on an already-bound plain-HTTP listener.
+///
+/// Fingerprint-only evaluators may grant firehose access to principal bearers.
+/// Device bearers retain their own-principal view. Use a registration-aware
+/// evaluator to grant broader access to a specific device registration.
 ///
 /// # Errors
 /// Returns an error when native TLS is configured, the listener address is
@@ -179,6 +218,46 @@ pub async fn run_with_capability_probe_on_listener<F>(
 where
     F: Fn(&astrid_core::PrincipalId, Option<&str>, &str) -> bool + Send + Sync + 'static,
 {
+    run_with_audit_probe_on_listener(
+        state,
+        listener,
+        shutdown,
+        routes::events::CapabilityProbe::legacy(capability_probe),
+    )
+    .await
+}
+
+/// Serve with the signed device registration available to the audit capability evaluator.
+///
+/// # Errors
+/// Returns the same startup and server errors as [`run`].
+pub async fn run_with_registration_probe_on_listener<F>(
+    state: Arc<GatewayState>,
+    listener: TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    capability_probe: F,
+) -> Result<()>
+where
+    F: Fn(&astrid_core::PrincipalId, astrid_events::ipc::DeviceStamp<'_>, &str) -> bool
+        + Send
+        + Sync
+        + 'static,
+{
+    run_with_audit_probe_on_listener(
+        state,
+        listener,
+        shutdown,
+        routes::events::CapabilityProbe::new(capability_probe),
+    )
+    .await
+}
+
+async fn run_with_audit_probe_on_listener(
+    state: Arc<GatewayState>,
+    listener: TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    capability_probe: routes::events::CapabilityProbe,
+) -> Result<()> {
     if state.config.tls.is_some() {
         anyhow::bail!("an already-bound plain-HTTP listener cannot serve native TLS");
     }
@@ -194,7 +273,7 @@ where
         shutdown,
         workspace_root,
         astrid_core::dirs::WorkspaceLayout::default(),
-        routes::events::CapabilityProbe::new(capability_probe),
+        capability_probe,
     )
     .await
 }

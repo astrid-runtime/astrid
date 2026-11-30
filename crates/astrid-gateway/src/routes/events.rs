@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use astrid_core::PrincipalId;
 use astrid_events::AstridEvent;
-use astrid_events::ipc::IpcPayload;
+use astrid_events::ipc::{DeviceStamp, IpcPayload, OwnedDeviceStamp};
 use axum::extract::State;
 use axum::http::Request;
 use axum::response::Sse;
@@ -41,29 +41,35 @@ pub const AUDIT_TOPIC: &str = "astrid.v1.audit.entry";
 /// `GET /api/sys/audit` route in [`super::audit`].
 pub(super) const AUDIT_FIREHOSE_CAP: &str = "audit:read_all";
 
-type CapabilityEvaluator = dyn Fn(&PrincipalId, Option<&str>, &str) -> bool + Send + Sync + 'static;
+type CapabilityEvaluator =
+    dyn Fn(&PrincipalId, DeviceStamp<'_>, &str) -> bool + Send + Sync + 'static;
 
 #[derive(Clone)]
 pub(crate) struct CapabilityProbe(Arc<CapabilityEvaluator>);
 
 impl CapabilityProbe {
     pub(crate) fn new(
-        evaluator: impl Fn(&PrincipalId, Option<&str>, &str) -> bool + Send + Sync + 'static,
+        evaluator: impl Fn(&PrincipalId, DeviceStamp<'_>, &str) -> bool + Send + Sync + 'static,
     ) -> Self {
         Self(Arc::new(evaluator))
+    }
+
+    /// A fingerprint-only evaluator cannot compare a device registration. Limit
+    /// this compatibility entry point to bearers carrying principal authority.
+    pub(crate) fn legacy(
+        evaluator: impl Fn(&PrincipalId, Option<&str>, &str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self::new(move |principal, stamp, capability| {
+            stamp == DeviceStamp::default() && evaluator(principal, None, capability)
+        })
     }
 
     pub(crate) fn deny_all() -> Self {
         Self::new(|_, _, _| false)
     }
 
-    fn allows(
-        &self,
-        principal: &PrincipalId,
-        device_key_id: Option<&str>,
-        capability: &str,
-    ) -> bool {
-        (self.0)(principal, device_key_id, capability)
+    fn allows(&self, principal: &PrincipalId, device: DeviceStamp<'_>, capability: &str) -> bool {
+        (self.0)(principal, device, capability)
     }
 }
 
@@ -105,7 +111,7 @@ pub async fn get_events(
     let initial_firehose = caller_holds(
         &capability_probe,
         &caller.principal,
-        caller.device_key_id.as_deref(),
+        caller.device_stamp(),
         AUDIT_FIREHOSE_CAP,
     );
 
@@ -120,11 +126,12 @@ pub async fn get_events(
         "gateway",
         "gateway::audit_sse",
     );
+    let device = caller.device_stamp().into();
     let stream = audit_event_stream(
         receiver,
         capability_probe,
         caller.principal,
-        caller.device_key_id,
+        device,
         initial_firehose,
     );
 
@@ -141,7 +148,7 @@ fn audit_event_stream(
     mut receiver: astrid_events::RoutedEventReceiver,
     capability_probe: CapabilityProbe,
     caller_principal: PrincipalId,
-    device_key_id: Option<String>,
+    device: OwnedDeviceStamp,
     initial_firehose: bool,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
     async_stream::stream! {
@@ -168,7 +175,7 @@ fn audit_event_stream(
             let firehose = caller_holds(
                 &capability_probe,
                 &caller_principal,
-                device_key_id.as_deref(),
+                device.as_stamp(),
                 AUDIT_FIREHOSE_CAP,
             );
             let Some(selected) = disclosure::select(val, caller_principal.as_str(), firehose, |entry| {
@@ -184,10 +191,10 @@ fn audit_event_stream(
 pub(super) fn caller_holds(
     capability_probe: &CapabilityProbe,
     principal: &PrincipalId,
-    device_key_id: Option<&str>,
+    device: DeviceStamp<'_>,
     capability: &str,
 ) -> bool {
-    capability_probe.allows(principal, device_key_id, capability)
+    capability_probe.allows(principal, device, capability)
 }
 
 #[cfg(test)]
@@ -225,6 +232,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn fingerprint_only_probe_cannot_authorize_a_device_registration() {
+        let probe = CapabilityProbe::legacy(|_, _, _| true);
+        let principal = PrincipalId::default();
+        assert!(probe.allows(&principal, DeviceStamp::default(), AUDIT_FIREHOSE_CAP));
+        for registration in [None, Some(uuid::Uuid::from_u128(42))] {
+            let device = DeviceStamp {
+                fingerprint: Some("0123456789abcdef"),
+                registration,
+            };
+            assert!(!probe.allows(&principal, device, AUDIT_FIREHOSE_CAP));
+        }
+    }
+
     #[tokio::test]
     async fn live_stream_loses_firehose_and_keeps_own_visibility() {
         let bus = EventBus::new();
@@ -236,9 +257,10 @@ mod tests {
         );
         let firehose = Arc::new(AtomicBool::new(true));
         let firehose_for_probe = Arc::clone(&firehose);
-        let probe = CapabilityProbe::new(move |principal, device_key_id, capability| {
+        let probe = CapabilityProbe::new(move |principal, device, capability| {
             principal.as_str() == "alice"
-                && device_key_id == Some("0123456789abcdef")
+                && device.fingerprint == Some("0123456789abcdef")
+                && device.registration == Some(uuid::Uuid::from_u128(42))
                 && capability == AUDIT_FIREHOSE_CAP
                 && firehose_for_probe.load(Ordering::SeqCst)
         });
@@ -247,7 +269,11 @@ mod tests {
             receiver,
             probe,
             principal,
-            Some("0123456789abcdef".to_owned()),
+            DeviceStamp {
+                fingerprint: Some("0123456789abcdef"),
+                registration: Some(uuid::Uuid::from_u128(42)),
+            }
+            .into(),
             true,
         ));
 
