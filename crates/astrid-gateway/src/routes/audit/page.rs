@@ -13,12 +13,8 @@ pub(super) fn eligible(
         && (requested_method matches Some(m) ==> method matches Some(actual) && actual@ == m@)
     ),
 {
-    if let Some(s) = since {
-        if ts < s { return false; }
-    }
-    if let Some(u) = until {
-        if ts > u { return false; }
-    }
+    if matches!(since, Some(s) if ts < s) { return false; }
+    if matches!(until, Some(u) if ts > u) { return false; }
     match requested_method {
         Some(m) => match method { Some(actual) => actual == m, None => false },
         None => true,

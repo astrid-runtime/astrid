@@ -47,7 +47,9 @@ MOUNT = Path("crates/astrid-capsule/src/engine/wasm/mount_selection.rs")
 PAIR_RESULT = Path("crates/astrid-kernel/src/kernel_router/admin/pair_issue_result.rs")
 INPUTS = [
     Path("verification/hosted_audit_page.rs"),
+    Path("verification/hosted_audit_cursor.rs"),
     Path("crates/astrid-gateway/src/routes/audit/page.rs"),
+    Path("crates/astrid-gateway/src/routes/audit/position.rs"),
     Path("crates/astrid-gateway/src/routes/events/disclosure.rs"),
     Path("verification/hosted_audit_disclosure.rs"),
     Path("crates/astrid-mcp/src/server/peer_selection.rs"),

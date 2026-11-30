@@ -22,6 +22,20 @@ def defects():
             lambda s, a=old, b=new: replace_once(s, a, b), history,
         )
 
+    position = Path("crates/astrid-gateway/src/routes/audit/position.rs")
+    cursor = Path("verification/hosted_audit_cursor.rs")
+    for name, old, new in [
+        ("may ignore its initial boundary", "ensures b == match anchor", "ensures false ==> b == match anchor"),
+        ("may include the anchor itself", "after == match *old(self)", "after <== match *old(self)"),
+        ("may forget an observed anchor", "*final(self) == match *old(self)", "false ==> *final(self) == match *old(self)"),
+        ("may accept a missing anchor", "missing == (*self is Seeking)", "missing ==> (*self is Seeking)"),
+        ("may lose the timestamp run", "ensures next as int == if", "ensures next as int <= if"),
+    ]:
+        yield (
+            f"historical audit cursor {name}", position,
+            lambda s, a=old, b=new: replace_once(s, a, b), cursor,
+        )
+
     trace = Path("verification/hosted_audit_disclosure.rs")
     profile = Path("verification/hosted_device_profile.rs")
     for label, source, old, new in [

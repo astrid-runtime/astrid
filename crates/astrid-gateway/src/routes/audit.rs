@@ -15,6 +15,7 @@
 //!   caller's own principal.
 
 mod page;
+mod position;
 
 use std::sync::Arc;
 
@@ -394,7 +395,11 @@ fn paginate_page(
     let mut last_visible_scope: Option<CursorScope> = None;
     let mut last_visible_entry_id: Option<uuid::Uuid> = None;
     let mut effective_scope = access.current_cursor_scope();
-    let mut anchor_found = anchor_entry_id.is_none();
+    let mut boundary = position::Boundary::new(
+        anchor_entry_id.map(|id| id.as_u128()),
+        cursor_ts,
+        cursor_offset,
+    );
     let mut has_more = false;
     let mut skipped_by_scope_before_limit = false;
     if let Some(cursor_scope) = cursor_scope.as_ref() {
@@ -415,34 +420,15 @@ fn paginate_page(
             continue;
         }
 
-        raw_ts_position = match raw_last_ts {
-            Some(t) if t == view.ts_epoch => raw_ts_position.saturating_add(1),
-            _ => 1,
-        };
+        raw_ts_position = position::run_position(raw_last_ts, raw_ts_position, view.ts_epoch);
         raw_last_ts = Some(view.ts_epoch);
 
         let current_scope = access.current_cursor_scope();
         validate_scope_continuation(&effective_scope, &current_scope)?;
         effective_scope = current_scope;
 
-        // Identity-anchored cursors skip through the exact entry returned at
-        // the prior page boundary. Legacy cursors retain timestamp/offset
-        // positioning for compatibility.
-        if !anchor_found {
-            if anchor_entry_id.as_ref() == Some(&entry.id.0) {
-                anchor_found = true;
-            }
+        if !boundary.consider(entry.id.0.as_u128(), view.ts_epoch, raw_ts_position) {
             continue;
-        }
-        if anchor_entry_id.is_none()
-            && let Some(c_ts) = cursor_ts
-        {
-            if view.ts_epoch > c_ts {
-                continue;
-            }
-            if view.ts_epoch == c_ts && raw_ts_position <= cursor_offset {
-                continue;
-            }
         }
 
         if page.len() >= limit {
@@ -465,7 +451,7 @@ fn paginate_page(
         last_visible_entry_id = Some(entry.id.0);
     }
 
-    if !anchor_found {
+    if boundary.missing_anchor() {
         return Err(GatewayError::BadRequest(CURSOR_ANCHOR_MISSING.into()));
     }
 
