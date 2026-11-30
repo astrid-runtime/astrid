@@ -965,3 +965,23 @@ def consumer_defects():
             f"physical frame loses {label}", append,
             lambda s, a=clause, b=weaker: replace_once(s, a, b), readback,
         )
+
+
+def audit_append_replay():
+    replay = Path("crates/astrid-audit/src/storage/replay.rs")
+    consumer = Path("verification/hosted_audit_replay.rs")
+    for label, old, new in [
+        ("may substitute the write result", "ensures cas.ensures((self.namespace, self.key, self.expected, self.next), out)", "ensures true"),
+        ("may skip conflict readback", "out.is_none() == swapped", "swapped ==> out.is_none()"),
+        ("may substitute the conflict read result", "out matches Some(value) ==> read.ensures((self.namespace, self.key), value)", "true"),
+        ("may confirm different bytes", "matched == (current matches", "matched <== (current matches"),
+        ("may reject installed bytes", "matched == (current matches", "matched ==> (current matches"),
+    ]:
+        yield f"audit append replay {label}", replay, lambda s, a=old, b=new: replace_once(s, a, b), consumer
+
+    for label, old, new in [
+        ("writes another key", "cas(self.namespace, self.key, self.expected, self.next)", "cas(self.namespace, self.namespace, self.expected, self.next)"),
+        ("checks the replacement as prior state", "cas(self.namespace, self.key, self.expected, self.next)", "cas(self.namespace, self.key, Some(self.next), self.next)"),
+        ("reads another namespace", "Some(read(self.namespace, self.key))", "Some(read(self.key, self.key))"),
+    ]:
+        yield f"audit append replay {label}", replay, lambda s, a=old, b=new: replace_once(s, a, b), replay

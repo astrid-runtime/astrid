@@ -1,6 +1,9 @@
 // Verus entry point for transitions used by hosted Astrid.
 
 extern crate self as astrid_core;
+#[path = "../crates/astrid-audit/src/storage/replay.rs"]
+mod audit_replay;
+mod hosted_audit_replay;
 #[path = "../crates/astrid-gateway/src/routes/events/disclosure.rs"]
 mod audit_disclosure;
 #[path = "../crates/astrid-gateway/src/routes/audit/position.rs"]

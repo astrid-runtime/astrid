@@ -34,6 +34,7 @@ mod paging_session;
 mod prune_chain;
 mod prune_finish;
 mod receipt_history;
+mod replay;
 mod retention_hold;
 mod sealed_segments;
 mod system;
