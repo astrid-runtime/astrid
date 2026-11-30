@@ -405,19 +405,13 @@ fn paginate_page(
             continue;
         };
 
-        if let Some(s) = query.since
-            && view.ts_epoch < s
-        {
-            continue;
-        }
-        if let Some(u) = query.until
-            && view.ts_epoch > u
-        {
-            continue;
-        }
-        if let Some(m) = query.method.as_deref()
-            && view.method.as_deref() != Some(m)
-        {
+        if !page::eligible(
+            view.ts_epoch,
+            view.method.as_deref(),
+            query.since,
+            query.until,
+            query.method.as_deref(),
+        ) {
             continue;
         }
 
