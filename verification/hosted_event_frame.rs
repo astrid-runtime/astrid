@@ -53,7 +53,7 @@ fn observed_poll<T>(bearer: &Lifetime<u128>, input: BodyStep<T>,
 
 /// Observe the same prior bytes as the writer. On an unchanged fence the store
 /// retains those bytes; the other branch models a successful CAS of the encoded epoch.
-fn reopened_principal_poll<T>(bearer: &Lifetime<u128>, input: BodyStep<T>, requested: u64,
+fn reopened_principal_poll<T>(record: &crate::gateway_record::Record, bearer: &Lifetime<u128>, input: BodyStep<T>, requested: u64,
     previous: Option<&[u8]>, now: u64) -> (out: Result<(u64, BodyStep<T>), ()>)
     requires bearer.issued <= requested,
     ensures
@@ -65,6 +65,8 @@ fn reopened_principal_poll<T>(bearer: &Lifetime<u128>, input: BodyStep<T>, reque
         },
 {
     use crate::revocation_epoch::{self as epoch, Update};
+    let (ns, key) = record.read(|ns, key| -> (at: (&str, &str)) ensures at == (ns, key), { (ns, key) });
+    assert((ns, key) == (record.namespace, record.key));
     let old = match previous {
         Some(bytes) => Some(epoch::decode(bytes).ok_or(())?),
         None => None,
@@ -73,7 +75,11 @@ fn reopened_principal_poll<T>(bearer: &Lifetime<u128>, input: BodyStep<T>, reque
     let (acknowledged, durable) = match epoch::update(old, requested) {
         Update::Keep(at) => (at, previous.ok_or(())?),
         Update::Compare(next) => {
-            encoded = epoch::encode(next);
+            let (ns, key, expected, bytes) = record.replace(previous, next,
+                |ns, key, expected, bytes| -> (op: (&str, &str, Option<&[u8]>, Vec<u8>))
+                    ensures op == (ns, key, expected, bytes), { (ns, key, expected, bytes) });
+            assert((ns, key, expected) == (record.namespace, record.key, previous));
+            encoded = bytes;
             (next, encoded.as_slice())
         },
     };
@@ -84,5 +90,26 @@ fn reopened_principal_poll<T>(bearer: &Lifetime<u128>, input: BodyStep<T>, reque
         now, principal: *bearer.principal, principal_epoch: Some(restored), key: "", key_epoch: None,
     };
     Ok((restored, observed_poll(bearer, input, &observation, &observation)))
+}
+
+/// A successful fallback set carries MAX at the same record as the recovery
+/// read. Under that storage premise every issue epoch is fenced.
+fn reopened_tombstone<T>(record: &crate::gateway_record::Record, bearer: &Lifetime<u128>,
+    input: BodyStep<T>, now: u64) -> (out: BodyStep<T>)
+    ensures out is Closed,
+{
+    let (written_ns, written_key, bytes) = record.tombstone(
+        |ns, key, bytes| -> (op: (&str, &str, Vec<u8>))
+            ensures op == (ns, key, bytes), { (ns, key, bytes) });
+    let (read_ns, read_key) = record.read(|ns, key| -> (at: (&str, &str))
+        ensures at == (ns, key), { (ns, key) });
+    assert((written_ns, written_key) == (read_ns, read_key));
+    assert((read_ns, read_key) == (record.namespace, record.key));
+    proof { vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes(); }
+    let restored = crate::revocation_epoch::decode(&bytes);
+    let observation = Observation {
+        now, principal: *bearer.principal, principal_epoch: restored, key: "", key_epoch: None,
+    };
+    observed_poll(bearer, input, &observation, &observation)
 }
 }

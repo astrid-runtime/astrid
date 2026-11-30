@@ -1,0 +1,40 @@
+//! Bind epoch reads, CAS replacements, and fail-closed writes to one KV record.
+use super::epoch;
+use vstd::prelude::*;
+
+verus! {
+pub(crate) struct Record<'a> {
+    pub(crate) namespace: &'a str,
+    pub(crate) key: &'a str,
+}
+
+impl<'a> Record<'a> {
+    pub(crate) fn read<T, F>(&self, get: F) -> (out: T)
+        where F: FnOnce(&'a str, &'a str) -> T,
+        requires get.requires((self.namespace, self.key)),
+        ensures get.ensures((self.namespace, self.key), out),
+    {
+        get(self.namespace, self.key)
+    }
+
+    pub(crate) fn replace<'b, T, F>(&self, expected: Option<&'b [u8]>, next: u64, cas: F) -> (out: T)
+        where F: FnOnce(&'a str, &'a str, Option<&'b [u8]>, Vec<u8>) -> T,
+        requires forall|bytes: Vec<u8>| bytes@ == vstd::bytes::spec_u64_to_le_bytes(next)
+            ==> #[trigger] cas.requires((self.namespace, self.key, expected, bytes)),
+        ensures exists|bytes: Vec<u8>| bytes@ == vstd::bytes::spec_u64_to_le_bytes(next)
+            && #[trigger] cas.ensures((self.namespace, self.key, expected, bytes), out),
+    {
+        cas(self.namespace, self.key, expected, epoch::encode(next))
+    }
+
+    pub(crate) fn tombstone<T, F>(&self, set: F) -> (out: T)
+        where F: FnOnce(&'a str, &'a str, Vec<u8>) -> T,
+        requires forall|bytes: Vec<u8>| bytes@ == vstd::bytes::spec_u64_to_le_bytes(u64::MAX)
+            ==> #[trigger] set.requires((self.namespace, self.key, bytes)),
+        ensures exists|bytes: Vec<u8>| bytes@ == vstd::bytes::spec_u64_to_le_bytes(u64::MAX)
+            && #[trigger] set.ensures((self.namespace, self.key, bytes), out),
+    {
+        set(self.namespace, self.key, epoch::encode(u64::MAX))
+    }
+}
+}

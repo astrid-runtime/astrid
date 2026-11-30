@@ -8,6 +8,7 @@ def defects():
     yield from event_frame_poll()
     yield from bearer_lifetime()
     yield from recovered_bearer_epoch()
+    yield from principal_fence_record()
     page = Path("crates/astrid-gateway/src/routes/audit/page.rs")
     history = Path("verification/hosted_audit_page.rs")
     for name, old, new in [
@@ -250,5 +251,20 @@ def recovered_bearer_epoch():
     ]:
         yield (
             f"recovered bearer epoch may {name}", epoch,
-            lambda text, a=clause, b=weaker: replace_once(text, a, b), consumer,
+            lambda text, a=clause, b=weaker: replace_once(text, a, b),
+            Path("crates/astrid-gateway/src/revocations/record.rs") if name == "encode a different fence" else consumer,
+        )
+
+def principal_fence_record():
+    record = Path("crates/astrid-gateway/src/revocations/record.rs")
+    consumer = Path("verification/hosted_event_frame.rs")
+    for name, before, after in [
+        ("substitute a readback", "get.ensures((self.namespace, self.key), out)", "true"),
+        ("replace a different prior value", "#[trigger] cas.ensures((self.namespace, self.key, expected, bytes), out)", "(#[trigger] cas.ensures((self.namespace, self.key, expected, bytes), out) || true)"),
+        ("write a different fallback epoch", "exists|bytes: Vec<u8>| bytes@ == vstd::bytes::spec_u64_to_le_bytes(u64::MAX)", "exists|bytes: Vec<u8>| bytes.len() == 8"),
+        ("substitute the fallback target", "#[trigger] set.ensures((self.namespace, self.key, bytes), out)", "(#[trigger] set.ensures((self.namespace, self.key, bytes), out) || true)"),
+    ]:
+        yield (
+            f"principal fence record may {name}", record,
+            lambda s, a=before, b=after: replace_once(s, a, b), consumer,
         )

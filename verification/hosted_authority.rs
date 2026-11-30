@@ -13,6 +13,9 @@ mod frame_poll;
 mod bearer_lifetime;
 #[path = "../crates/astrid-gateway/src/revocations/epoch.rs"]
 mod revocation_epoch;
+use revocation_epoch as epoch;
+#[path = "../crates/astrid-gateway/src/revocations/record.rs"]
+mod gateway_record;
 mod hosted_event_frame;
 #[path = "../crates/astrid-gateway/src/routes/events/disclosure.rs"]
 mod audit_disclosure;

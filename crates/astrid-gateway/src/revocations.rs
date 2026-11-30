@@ -28,6 +28,7 @@
 //! critical sections are non-`await`-blocking by construction.
 
 mod epoch;
+mod record;
 
 use epoch::encode as encode_epoch;
 use std::collections::HashMap;
@@ -120,9 +121,13 @@ pub async fn record_principal_max(
     epoch: u64,
 ) -> anyhow::Result<u64> {
     let key = format!("{PRINCIPAL_PREFIX}{principal}");
+    let record = record::Record {
+        namespace: REVOCATION_NAMESPACE,
+        key: &key,
+    };
     loop {
-        let current = store
-            .get(REVOCATION_NAMESPACE, &key)
+        let current = record
+            .read(|ns, key| store.get(ns, key))
             .await
             .map_err(|error| anyhow::anyhow!("read principal revocation {principal}: {error}"))?;
         let current_epoch = current
@@ -133,13 +138,10 @@ pub async fn record_principal_max(
             epoch::Update::Keep(existing) => return Ok(existing),
             epoch::Update::Compare(next) => next,
         };
-        match store
-            .compare_and_swap(
-                REVOCATION_NAMESPACE,
-                &key,
-                current.as_deref(),
-                encode_epoch(wanted),
-            )
+        match record
+            .replace(current.as_deref(), wanted, |ns, key, expected, bytes| {
+                store.compare_and_swap(ns, key, expected, bytes)
+            })
             .await
         {
             Ok(true) => return Ok(wanted),
@@ -154,8 +156,7 @@ pub async fn record_principal_max(
                 // write also fails, no durable fence exists; propagate that
                 // loss so the caller can retain only a process-local fence and
                 // avoid claiming restart durability.
-                store
-                    .set(REVOCATION_NAMESPACE, &key, encode_epoch(u64::MAX))
+                record.tombstone(|ns, key, bytes| store.set(ns, key, bytes))
                     .await
                     .map_err(|fallback_error| {
                         anyhow::anyhow!(
@@ -316,8 +317,12 @@ pub async fn load_from_store(
         let principal = PrincipalId::new(alias).map_err(|error| {
             anyhow::anyhow!("invalid principal revocation key {key:?}: {error}")
         })?;
-        let value = store
-            .get(REVOCATION_NAMESPACE, &key)
+        let record = record::Record {
+            namespace: REVOCATION_NAMESPACE,
+            key: &key,
+        };
+        let value = record
+            .read(|ns, path| store.get(ns, path))
             .await
             .map_err(|error| anyhow::anyhow!("read principal revocation {key:?}: {error}"))?
             .ok_or_else(|| {
