@@ -46,6 +46,25 @@ pub(super) fn eligible(
     }
 }
 
+/// Preserve a rendered record exactly when its timestamp and method satisfy the query.
+pub(super) fn matching<R, F: Fn(&R) -> (u64, Option<&str>)>(
+    rendered: Option<R>, since: Option<u64>, until: Option<u64>, method: Option<&str>, fields: F,
+) -> (out: Option<R>)
+    requires rendered matches Some(row) ==> fields.requires((&row,)),
+    ensures
+        rendered.is_none() ==> out.is_none(),
+        rendered matches Some(row) ==> exists |ts:u64, m:Option<&str>|
+            fields.ensures((&row,), (ts,m)) && out == if
+                (since matches Some(s) ==> s <= ts) && (until matches Some(u) ==> ts <= u)
+                && (method matches Some(wanted) ==> m matches Some(actual) && actual@ == wanted@)
+            { Some(row) } else { None },
+{
+    let row = rendered?;
+    let (ts, m) = fields(&row);
+    assert(fields.ensures((&row,), (ts,m)));
+    if eligible(ts,m,since,until,method) { Some(row) } else { None }
+}
+
 /// A caller without firehose access may only select their own principal.
 pub(super) fn filter<'a, P: ?Sized>(subscriber: &'a P, requested: Option<&'a P>, firehose: bool)
     -> (scope: Option<&'a P>)

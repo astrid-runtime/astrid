@@ -44,6 +44,15 @@ def defects():
             lambda s, a=old, b=new: replace_once(s, a, b), scan,
         )
 
+    for name, old, new in [
+        ("may fabricate a non-renderable row", "rendered.is_none() ==> out.is_none()", "true"),
+        ("may substitute a rendered row", "&& out == if", "&& out.is_some() || out == if"),
+    ]:
+        yield (
+            f"historical audit query {name}", page,
+            lambda s, a=old, b=new: replace_once(s, a, b), scan,
+        )
+
     visit = Path("crates/astrid-gateway/src/routes/audit/visit.rs")
     for label, old, new in [
         ("loses starting authority", "states[0] == initial", "true"),

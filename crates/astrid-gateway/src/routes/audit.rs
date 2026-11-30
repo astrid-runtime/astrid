@@ -383,19 +383,15 @@ fn paginate_page(
         return Err(GatewayError::BadRequest(CURSOR_SCOPE_CHANGED.into()));
     }
     let page = visit::newest_first(entries, page, |mut page, entry| {
-        let Some(view) = render_entry(&entry) else {
-            return visit::Step::Next(page);
-        };
-
-        if !page::eligible(
-            view.ts_epoch,
-            view.method.as_deref(),
+        let Some(view) = page::matching(
+            render_entry(&entry),
             query.since,
             query.until,
             query.method.as_deref(),
-        ) {
+            |row| (row.ts_epoch, row.method.as_deref()),
+        ) else {
             return visit::Step::Next(page);
-        }
+        };
 
         let current_scope = access.current_principal_filter().map(PrincipalId::as_str);
 
