@@ -577,8 +577,11 @@ mod hosted_http_hop;
 mod hosted_egress_reply;
 mod hosted_consent_reply;
 mod hosted_device_profile;
+mod hosted_profile_replace;
 #[path = "../crates/astrid-capsule/src/profile_cache/published_removal.rs"]
 mod published_removal;
+#[path = "../crates/astrid-core/src/profile/staged_replace.rs"]
+mod staged_replace;
 #[path = "../crates/astrid-core/src/profile/document_io.rs"]
 mod document_io;
 #[path = "../crates/astrid-core/src/dirs/profile_name.rs"]

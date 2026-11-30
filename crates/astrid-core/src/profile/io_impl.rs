@@ -159,21 +159,26 @@ fn write_atomic(path: &Path, data: &[u8]) -> ProfileResult<()> {
         // across processes sharing the directory.
         let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let tmp_path = path.with_extension(format!("toml.tmp.{}.{seq}", std::process::id()));
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp_path)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-        drop(f);
-
-        if let Err(e) = fs::rename(&tmp_path, path) {
-            // Rename failed; don't leave a secret-adjacent temp file.
-            let _ = fs::remove_file(&tmp_path);
-            return Err(ProfileError::Io(e));
-        }
+        super::staged_replace::replace(
+            tmp_path.as_path(),
+            path,
+            data,
+            |stage| {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(stage)
+            },
+            |mut file, bytes| file.write_all(bytes),
+            |file| file.sync_all(),
+            |stage, target| {
+                fs::rename(stage, target).inspect_err(|_| {
+                    let _ = fs::remove_file(stage);
+                })
+            },
+        )?;
     }
 
     #[cfg(windows)]

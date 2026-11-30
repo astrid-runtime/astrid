@@ -129,3 +129,20 @@ def document_io_defects():
             lambda source, clause=clause: replace_once(source, clause, clause.split(" && ", 1)[1]),
             trace,
         )
+
+    staged = Path("crates/astrid-core/src/profile/staged_replace.rs")
+    publish = Path("verification/hosted_profile_replace.rs")
+    for label, clause in [
+        ("write success", "write.ensures((&f, data), Ok(())) && ("),
+        ("sync success", "sync.ensures((f,), Ok(())) && rename.ensures"),
+    ]:
+        yield (
+            f"profile replacement forgets {label}", staged,
+            lambda source, clause=clause: replace_once(source, clause, clause.split(" && ", 1)[1]),
+            publish,
+        )
+    yield (
+        "profile replacement reverses the rename endpoints", staged,
+        lambda source: replace_once(source, "    rename(stage, target)", "    rename(target, stage)"),
+        staged,
+    )

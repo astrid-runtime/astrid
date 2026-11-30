@@ -46,6 +46,8 @@ pub mod device_sessions;
 mod document_io;
 mod field;
 mod io_impl;
+#[cfg(unix)]
+mod staged_replace;
 mod validation;
 
 pub use device::{
