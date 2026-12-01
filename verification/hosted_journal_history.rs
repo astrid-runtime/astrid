@@ -958,7 +958,7 @@ pub(super) fn preload_closure<P:Ord,M:crate::positional_read::Media,H:Fn([u8;8],
                     }
                     assert(known@ =~= table@.dom());
                 }
-                    let Some(projected) = crate::journal_closure::project(history,candidate) else {
+                    let Some(projected) = crate::hosted_recovered_roots::project_recovered_roots(history,candidate) else {
                         assert(candidate@ != history@.map_values(|entry:(RootState,u64)| entry.0));
                         return None;
                     };

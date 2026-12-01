@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from . import authority, device_authority, file_descriptor, file_open, http, mcp, persistent_process, retirement, runtime_residency, storage, storage_journal_checkpoint, storage_recovery, workspace_commit
+from . import audit_recovery, authority, device_authority, file_descriptor, file_open, http, mcp, persistent_process, retirement, runtime_residency, storage, storage_journal_checkpoint, storage_recovery, workspace_commit
 from .common import (
     AUTHORITY,
     MODEL,
@@ -224,8 +224,8 @@ def consumer_defects():
             f"pool lookup {label}", pool_trace,
             lambda s, a=original, b=changed: replace_once(s, a, b), pool_trace,
         )
-    yield from storage_recovery.audit_append_replay()
-    yield from storage_recovery.audit_index_binding()
+    yield from audit_recovery.audit_append_replay()
+    yield from audit_recovery.audit_index_binding()
     yield from http.defects()
     egress = Path("crates/astrid-capsule/src/engine/wasm/host/egress_reply.rs")
     egress_trace = Path("verification/hosted_egress_reply.rs")
@@ -928,8 +928,13 @@ def consumer_defects():
             lambda source, clause=clause, weaker=weaker: replace_once(source, clause, weaker),
             Path("crates/astrid-storage/src/engine/durable/wal/measured_record.rs"),
         )
+    commit_wire = Path("crates/astrid-storage/src/engine/durable/wal/commit_wire.rs")
+    yield (
+        "checked WAL Commit loses the observed digest", commit_wire,
+        lambda source: replace_once(source, "&& finish_digest.ensures((),self.digest)", "&& true"),
+        commit_wire,
+    )
     for name, path, clause, weaker in [
-        ("checked WAL Commit loses the observed digest", "commit_wire.rs", "&& finish_digest.ensures((),self.digest)", "&& true"),
         ("committed prefix loses its ordered descriptors", "transaction.rs", "Ok(Step::Committed(b)) && b == p", "Ok(Step::Committed(b))"),
         ("WAL prefix loses its terminal tail guarantee", "transaction.rs", "Event::Tail => result matches Ok(Step::End)", "Event::Tail => true"),
     ]:

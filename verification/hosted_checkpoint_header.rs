@@ -99,6 +99,7 @@ fn malformed(bytes:&[u8],kind:Kind) -> (out:Result<(usize,Header),header::Error>
     }
     out
 }
+#[verifier::rlimit(30)]
 fn read_branch<F:Fn(&[u8])->Result<(),()>+Copy>(id:ObjectId,object:&crate::ObjectRecord,
     version:crate::ObjectFormatVersion,accept:F) -> (out:Result<Branch<ObjectId,NodeTotals>,header::RecordError<()>>)
     requires forall|k:&[u8]| #[trigger] accept.requires((k,)), object.contents().0 == crate::ObjectKind::KvBranch,

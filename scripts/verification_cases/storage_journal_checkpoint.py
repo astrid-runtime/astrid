@@ -354,7 +354,8 @@ def consumer_defects():
         ("frame cursor", reopen, "at=f.end;", "at=end;"),
         ("wire-derived index", reopen, "    Ok(index)\n}", "    Ok(BTreeMap::new())\n}"),
         ("frame magic", repair, "if !frame::magic_matches(&h,magic)", "if false && !frame::magic_matches(&h,magic)"),
-        ("current frame offset", reopen, "index_fresh(&mut index,at,body", "index_fresh(&mut index,start,body"),
+        ("current frame offset", Path("verification/hosted_record_roundtrip.rs"),
+         "scan::index(index,offset,frame", "scan::index(index,0,frame"),
         ("gapless extent", arena_batch, "index.insert(rows[i].0,loc);", "if i>0 {index.insert(rows[i].0,loc);}"),
     ]:
         yield (

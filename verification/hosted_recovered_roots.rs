@@ -5,6 +5,18 @@ use std::collections::{BTreeMap,BTreeSet};
 use vstd::{prelude::*,laws_cmp::{obeys_cmp,obeys_cmp_concrete_eq},std_specs::btree::btree_map_inv};
 
 verus! {
+pub(super) fn project_recovered_roots<P:Ord>(
+    history:&BTreeMap<P,(RootState,u64)>, candidate:BTreeMap<P,RootState>,
+) -> (out:Option<BTreeMap<P,RootState>>)
+    requires btree_map_inv(history),btree_map_inv(&candidate),obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
+    ensures match out {
+        Some(roots) => btree_map_inv(&roots) && roots@ == history@.map_values(|entry:(RootState,u64)| entry.0),
+        None => candidate@ != history@.map_values(|entry:(RootState,u64)| entry.0),
+    },
+{
+    crate::journal_closure::project(history,candidate)
+}
+
 pub(crate) struct Loaded<P> {
     pub(crate) roots:BTreeMap<P,RootState>,
     pub(crate) records:BTreeMap<ObjectId,ObjectRecord>,
