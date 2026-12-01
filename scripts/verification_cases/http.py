@@ -90,6 +90,12 @@ def defects():
         lambda text: replace_once(text, "out.0 == previous,", "true,"),
         event_frame,
     )
+    yield (
+        "replacement route handoff may lose its ready generation",
+        Path("crates/astrid-kernel/src/capsule_restart/route_handoff.rs"),
+        lambda text: replace_once(text, "out.1 == replacement,", "true,"),
+        event_frame,
+    )
     for phase, contract in (
         ("retirement", "            retire.ensures((&previous,), r)"),
         ("cancellation", "&& cancel.ensures((&previous, r), c)"),

@@ -169,6 +169,7 @@ async fn principal_replacement_holds_the_owner_binding_through_route_publication
 
     writer.join().unwrap();
     assert!(published.load(Ordering::Acquire));
+    assert_eq!(steps.lock().unwrap().len(), 4);
     assert_eq!(
         kernel.principal_directory.alias_for(uid).unwrap().as_str(),
         "moved-owner"
