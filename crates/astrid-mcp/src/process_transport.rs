@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::io;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap};
@@ -10,6 +11,7 @@ use rmcp::service::{RoleClient, RxJsonRpcMessage, TxJsonRpcMessage};
 use rmcp::transport::Transport;
 use rmcp::transport::async_rw::AsyncRwTransport;
 use tokio::process::{ChildStdin, ChildStdout};
+use tokio::sync::watch;
 use tracing::warn;
 
 /// RMCP's child transport waits this long for a cooperative child after
@@ -18,8 +20,9 @@ use tracing::warn;
 const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) struct OwnedProcessTransport {
-    child: Option<Box<dyn ChildWrapper>>,
+    cleanup: Option<ProcessCleanup>,
     transport: AsyncRwTransport<RoleClient, ChildStdout, ChildStdin>,
+    termination: ProcessTermination,
 }
 
 impl OwnedProcessTransport {
@@ -30,45 +33,106 @@ impl OwnedProcessTransport {
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
 
-        let child = command.spawn()?;
-        let (child, stdout, stdin) = take_stdio(child)?;
+        let mut child = command.spawn()?;
+        let (outcome, termination) = watch::channel(None);
+        let (stdout, stdin) = match take_stdio(child.as_mut()) {
+            Ok(pipes) => pipes,
+            Err(error) => {
+                finish_process(child, outcome, Shutdown::Force);
+                return Err(error);
+            },
+        };
         Ok(Self {
-            child: Some(child),
+            cleanup: Some(ProcessCleanup { child, outcome }),
             transport: AsyncRwTransport::new(stdout, stdin),
+            termination: ProcessTermination(termination),
         })
     }
 
-    async fn graceful_shutdown(&mut self) -> io::Result<()> {
-        self.transport.close().await?;
+    pub(crate) fn termination(&self) -> ProcessTermination {
+        self.termination.clone()
+    }
 
-        let Some(mut child) = self.child.take() else {
-            return Ok(());
-        };
-
-        let Ok(result) = tokio::time::timeout(GRACEFUL_SHUTDOWN_TIMEOUT, child.wait()).await else {
-            if let Err(error) = Box::into_pin(child.kill()).await {
-                warn!(error = %error, "Error killing MCP child process tree");
-                return Err(error);
-            }
-            return Ok(());
-        };
-
-        match result {
-            Ok(status) => {
-                tracing::info!(?status, "MCP child exited gracefully");
-                Ok(())
-            },
-            Err(error) => {
-                warn!(error = %error, "Error waiting for MCP child");
-                Err(error)
-            },
+    fn begin_shutdown(&mut self, shutdown: Shutdown) {
+        if let Some(ProcessCleanup { child, outcome }) = self.cleanup.take() {
+            finish_process(child, outcome, shutdown);
         }
+    }
+
+    async fn graceful_shutdown(&mut self) -> io::Result<()> {
+        let closed = self.transport.close().await;
+        let shutdown = if closed.is_ok() {
+            Shutdown::Graceful
+        } else {
+            Shutdown::Force
+        };
+        self.begin_shutdown(shutdown);
+        let exited = self.termination.wait().await;
+        closed.and(exited)
     }
 }
 
-fn take_stdio(
+type TerminationOutcome = Result<(), Arc<io::Error>>;
+
+struct ProcessCleanup {
+    child: Box<dyn ChildWrapper>,
+    outcome: watch::Sender<Option<TerminationOutcome>>,
+}
+
+/// Wait for the native cleanup task associated with one exact spawned transport.
+#[derive(Clone)]
+pub(crate) struct ProcessTermination(watch::Receiver<Option<TerminationOutcome>>);
+
+impl ProcessTermination {
+    pub(crate) async fn wait(&self) -> io::Result<()> {
+        let mut outcome = self.0.clone();
+        let result = outcome
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| io::Error::other("MCP cleanup ended without a termination result"))?
+            .clone();
+        result
+            .unwrap_or_else(|| Err(Arc::new(io::Error::other("missing MCP termination result"))))
+            .map_err(|error| io::Error::new(error.kind(), error))
+    }
+}
+
+enum Shutdown {
+    Graceful,
+    Force,
+}
+
+fn finish_process(
     mut child: Box<dyn ChildWrapper>,
-) -> io::Result<(Box<dyn ChildWrapper>, ChildStdout, ChildStdin)> {
+    outcome: watch::Sender<Option<TerminationOutcome>>,
+    shutdown: Shutdown,
+) {
+    tokio::spawn(async move {
+        let result = async {
+            if let Shutdown::Graceful = shutdown {
+                match tokio::time::timeout(GRACEFUL_SHUTDOWN_TIMEOUT, child.wait()).await {
+                    Ok(Ok(status)) => {
+                        tracing::info!(?status, "MCP child exited gracefully");
+                        return Ok(());
+                    },
+                    Ok(Err(error)) => {
+                        warn!(error = %error, "MCP child wait failed before forced cleanup");
+                    },
+                    Err(_) => {},
+                }
+            }
+            Box::into_pin(child.kill()).await
+        }
+        .await;
+        if let Err(error) = &result {
+            warn!(error = %error, "Could not confirm cleanup of MCP child process tree");
+        }
+        drop(child);
+        outcome.send_replace(Some(result.map_err(Arc::new)));
+    });
+}
+
+fn take_stdio(child: &mut dyn ChildWrapper) -> io::Result<(ChildStdout, ChildStdin)> {
     let stdin = child
         .stdin()
         .take()
@@ -77,18 +141,12 @@ fn take_stdio(
         .stdout()
         .take()
         .ok_or_else(|| io::Error::other("MCP child stdout was unavailable or already taken"))?;
-    Ok((child, stdout, stdin))
+    Ok((stdout, stdin))
 }
 
 impl Drop for OwnedProcessTransport {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            tokio::spawn(async move {
-                if let Err(error) = Box::into_pin(child.kill()).await {
-                    warn!(error = %error, "Error killing dropped MCP child process tree");
-                }
-            });
-        }
+        self.begin_shutdown(Shutdown::Force);
     }
 }
 
