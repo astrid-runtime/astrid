@@ -85,10 +85,39 @@ def defects():
         event_frame,
     )
     yield (
-        "replacement route handoff may lose its retired and ready handles",
+        "replacement route handoff may lose its retired generation",
         Path("crates/astrid-kernel/src/capsule_restart/route_handoff.rs"),
-        lambda text: replace_once(text, "out == (previous, replacement),", "true,"),
+        lambda text: replace_once(text, "out.0 == previous,", "true,"),
         event_frame,
+    )
+    for phase, contract in (
+        ("retirement", "            retire.ensures((&previous,), r)"),
+        ("cancellation", "&& cancel.ensures((&previous, r), c)"),
+        ("viewer resumption", "&& resume.ensures((&replacement, c), v)"),
+        ("publication", "&& publish.ensures((&replacement, v), out.2)"),
+    ):
+        yield (
+            f"replacement route handoff may forget {phase}",
+            Path("crates/astrid-kernel/src/capsule_restart/route_handoff.rs"),
+            lambda text, contract=contract: replace_once(
+                text, contract, "&& true" if contract.startswith("&&") else "            true",
+            ),
+            event_frame,
+        )
+    handoff = Path("crates/astrid-kernel/src/capsule_restart/route_handoff.rs")
+    yield (
+        "replacement route handoff may publish before resuming views",
+        handoff,
+        lambda text: replace_once(
+            text,
+            "    let resumed = resume(&replacement, cancelled);\n"
+            "    let ghost resume_result = resumed;\n"
+            "    let published = publish(&replacement, resumed);",
+            "    let published_before_resume = publish(&replacement, cancelled);\n"
+            "    let published = resume(&replacement, published_before_resume);\n"
+            "    let ghost resume_result = published;",
+        ),
+        handoff,
     )
     yield from recovered_bearer_epoch()
     yield from principal_fence_record()

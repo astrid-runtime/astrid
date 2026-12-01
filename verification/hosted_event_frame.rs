@@ -202,24 +202,60 @@ fn activation_environment(
     )
 }
 
-/// Move the routes only through the current owner, preserving both handles.
+enum RouteStep {
+    Unexpected,
+    Retired(u64),
+    Cancelled(u64),
+    Resumed(u64, u64),
+    Published(u64, u64),
+}
+
+/// Move the routes only through the current owner, preserving both generations
+/// through the native callback order.
 fn guarded_replacement_handoff(
     alias: &[u8], uid: &[u8; 32], forward: Option<&[u8; 32]>, reverse: Option<&[u8]>,
     previous: u64, next: u64,
-) -> (out: Result<(u64, u64), (u64, u64)>)
+) -> (out: Result<(u64, u64, RouteStep), (u64, u64)>)
     ensures out == if (forward matches Some(f) && f@ == uid@)
         && (reverse matches Some(r) && r@ == alias@)
-    { Ok((previous, next)) } else { Err((previous, next)) },
+    { Ok((previous, next, RouteStep::Published(previous, next))) } else { Err((previous, next)) },
 {
     crate::principal_binding::with_pair(alias, uid, forward, reverse, (previous, next),
-        |pair: (u64, u64)| -> (handles: (u64, u64)) ensures handles == pair,
+        |pair: (u64, u64)| -> (handles: (u64, u64, RouteStep))
+            ensures handles == (pair.0, pair.1, RouteStep::Published(pair.0, pair.1)),
         {
             crate::route_handoff::handoff(pair.0, pair.1,
-                |retiring: &u64| -> (closed: u64) ensures closed == *retiring,
-                { *retiring },
-                |opening: &u64, closed: u64|
-                    requires *opening == pair.1, closed == pair.0,
-                { },
+                |old: &u64| -> (out: RouteStep)
+                    ensures out == RouteStep::Retired(*old),
+                { RouteStep::Retired(*old) },
+                |old: &u64, retired: RouteStep| -> (out: RouteStep)
+                    ensures out == if retired == RouteStep::Retired(*old)
+                        { RouteStep::Cancelled(*old) } else { RouteStep::Unexpected },
+                {
+                    match retired {
+                        RouteStep::Retired(id) if id == *old => RouteStep::Cancelled(*old),
+                        _ => RouteStep::Unexpected,
+                    }
+                },
+                |new: &u64, cancelled: RouteStep| -> (out: RouteStep)
+                    ensures out == if cancelled == RouteStep::Cancelled(pair.0)
+                        { RouteStep::Resumed(pair.0, *new) } else { RouteStep::Unexpected },
+                {
+                    match cancelled {
+                        RouteStep::Cancelled(id) if id == pair.0 => RouteStep::Resumed(pair.0, *new),
+                        _ => RouteStep::Unexpected,
+                    }
+                },
+                |new: &u64, resumed: RouteStep| -> (out: RouteStep)
+                    ensures out == if resumed == RouteStep::Resumed(pair.0, *new)
+                        { RouteStep::Published(pair.0, *new) } else { RouteStep::Unexpected },
+                {
+                    match resumed {
+                        RouteStep::Resumed(old, current) if old == pair.0 && current == *new =>
+                            RouteStep::Published(pair.0, *new),
+                        _ => RouteStep::Unexpected,
+                    }
+                },
             )
         },
     )

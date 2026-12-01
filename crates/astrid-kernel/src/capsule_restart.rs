@@ -291,20 +291,19 @@ fn publish_replacement_routes(
     let replacement = replaced
         .installed(registry)
         .expect("the write guard still holds the newly installed generation");
-    route_handoff::handoff(
+    let (previous, replacement, ()) = route_handoff::handoff(
         replaced.previous,
         replacement,
-        |previous| {
-            previous.retire();
-            previous.request_cancel();
-        },
+        |previous| previous.retire(),
+        |previous, ()| previous.request_cancel(),
         |replacement, ()| {
             for viewer in registry.principals_viewing_runtime(&replaced.runtime_id) {
                 replacement.resume_for(&viewer);
             }
-            replacement.publish();
         },
-    )
+        |replacement, ()| replacement.publish(),
+    );
+    (previous, replacement)
 }
 
 /// Whether [`Kernel::restart_capsule`] fully tore the old instance down.
