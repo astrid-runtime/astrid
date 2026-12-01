@@ -26,6 +26,8 @@ use tempfile::TempDir;
 
 use crate::Kernel;
 
+mod pair_revoke_audit;
+
 async fn fixture() -> (TempDir, Arc<Kernel>) {
     let dir = tempfile::tempdir().expect("tempdir");
     let home = AstridHome::from_path(dir.path());
