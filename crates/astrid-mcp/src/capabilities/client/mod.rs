@@ -17,4 +17,4 @@ mod rmcp_impl;
 mod tests;
 
 pub(crate) use handler::AstridClientHandler;
-pub(crate) use notice::ServerNotice;
+pub(crate) use notice::{ConnectionIdentity, ServerNotice};
