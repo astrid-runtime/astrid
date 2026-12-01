@@ -27,6 +27,12 @@ def defects():
         lambda text: replace_once(text, "observe.ensures((caller,uid),accepted)", "true"),
         Path("verification/hosted_event_frame.rs"),
     )
+    yield (
+        "environment admission may substitute its captured target",
+        caller_uid,
+        lambda text: replace_once(text, "owner matches Some(selected) ==> selected == uid", "true"),
+        Path("verification/hosted_event_frame.rs"),
+    )
     yield from recovered_bearer_epoch()
     yield from principal_fence_record()
     yield from principal_fence_reply()

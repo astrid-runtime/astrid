@@ -225,6 +225,7 @@ async fn dispatch_policy(
         } => {
             env_set(
                 kernel,
+                authorization,
                 EnvSetRequest {
                     principal,
                     capsule,
@@ -244,9 +245,20 @@ async fn dispatch_policy(
             key,
             value,
             kind,
-        } => env_handlers::env_set_default(kernel, principal, capsule, key, value, kind).await,
+        } => {
+            env_handlers::env_set_default(
+                kernel,
+                authorization,
+                principal,
+                capsule,
+                key,
+                value,
+                kind,
+            )
+            .await
+        },
         AdminRequestKind::EnvList { principal, capsule } => {
-            env_list(kernel, principal, capsule).await
+            env_list(kernel, authorization, principal, capsule).await
         },
         AdminRequestKind::EnvDelete {
             principal,
@@ -254,7 +266,7 @@ async fn dispatch_policy(
             key,
             kind,
             scope,
-        } => env_delete(kernel, principal, capsule, key, kind, scope).await,
+        } => env_delete(kernel, authorization, principal, capsule, key, kind, scope).await,
         AdminRequestKind::GroupCreate {
             name,
             capabilities,

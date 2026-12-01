@@ -60,6 +60,13 @@ fn management_owner_at_admission(caller: &str, uid: u128, mapped_owner: Option<u
         { *observed == alias && mapped_owner == Some(signed) })
 }
 
+fn environment_owner(requested: &str, captured: &str, uid: u128) -> (owner: Option<u128>)
+    ensures owner == if requested@ == captured@ { Some(uid) } else { None },
+{
+    crate::management_caller_uid::target(&requested, &captured, uid,
+        |a: &&str,b: &&str| -> (same:bool) ensures same == ((*a)@ == (*b)@), { *a == *b })
+}
+
 struct Observation<'a> {
     now: u64,
     principal: &'a str,

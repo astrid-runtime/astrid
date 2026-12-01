@@ -15,4 +15,13 @@ pub(super) fn check<P,U,F>(caller:&P, expected:Option<U>, observe:F) -> (accepte
         None => true,
     }
 }
+/// Reuse the captured UID only for the target named at admission.
+pub(super) fn target<P,U,F>(requested:&P, captured:&P, uid:U, matches:F) -> (owner:Option<U>)
+    where F:FnOnce(&P,&P)->bool,
+    requires matches.requires((requested,captured)),
+    ensures matches.ensures((requested,captured),owner.is_some()),
+        owner matches Some(selected) ==> selected == uid,
+{
+    if matches(requested,captured) { Some(uid) } else { None }
+}
 }

@@ -90,7 +90,7 @@ pub(super) async fn authorize_admin_request(
     context: &AdminAuthorizationContext<'_>,
     kind: &AdminRequestKind,
 ) -> Result<AuthorizedRequest, String> {
-    let authorization = match admit_management_request(
+    let mut authorization = match admit_management_request(
         kernel,
         context.caller,
         context.expected_uid,
@@ -106,6 +106,26 @@ pub(super) async fn authorize_admin_request(
             return Err(error);
         },
     };
+
+    if let AdminRequestKind::EnvSet { principal, .. }
+    | AdminRequestKind::EnvSetIfAbsent { principal, .. }
+    | AdminRequestKind::EnvList { principal, .. }
+    | AdminRequestKind::EnvDelete { principal, .. } = kind
+    {
+        let expected = if principal == context.caller {
+            context.expected_uid
+        } else {
+            None
+        };
+        match kernel.principal_directory.bound_uid(principal, expected) {
+            Ok(uid) => authorization.env_target = Some((principal.clone(), uid)),
+            Err(error) => {
+                let error = format!("resolve environment target: {error}");
+                record_admin_authorization_failure(kernel, context, &error).await;
+                return Err(error);
+            },
+        }
+    }
 
     // Anchoring polls read the audit log itself. Denials above stay audited,
     // and the caller records the request if its handler fails.

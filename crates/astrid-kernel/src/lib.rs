@@ -500,7 +500,7 @@ pub struct Kernel {
     /// Durable env writes awaiting a live refresh. Process restart loads the
     /// durable values afresh; tickets prevent an older refresh clearing a newer one.
     pub(crate) env_refresh_pending:
-        DashMap<(PrincipalId, astrid_capsule_types::CapsuleId), Arc<()>>,
+        DashMap<(astrid_core::PrincipalUid, astrid_capsule_types::CapsuleId), Arc<()>>,
     /// Serializes canonical projection repair for one owner/capsule/digest.
     ///
     /// Inventory, warmup, and `agent.modify` all repair through
