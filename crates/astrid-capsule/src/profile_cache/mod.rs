@@ -30,7 +30,8 @@ pub use published_removal::PublishedRemoval;
 use astrid_core::dirs::AstridHome;
 use astrid_core::principal::PrincipalId;
 use astrid_core::profile::{
-    CommandAlwaysGrant, DeviceKeyId, PrincipalProfile, ProfileError, ProfileResult,
+    AuthConfig, CommandAlwaysGrant, DeviceKeyId, DeviceRevocationTarget, PrincipalProfile,
+    ProfileError, ProfileResult,
 };
 use astrid_events::ipc::DeviceStamp;
 
@@ -252,6 +253,27 @@ impl PrincipalProfileCache {
         principal: &PrincipalId,
         key: &DeviceKeyId<impl AsRef<str>>,
     ) -> ProfileResult<DeviceRemoval> {
+        self.remove_device_with(principal, |auth| auth.remove_device(key))
+    }
+
+    /// Remove only the selected registration under the profile write lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns a profile error if the existing file cannot be read, validated or saved.
+    pub fn remove_captured_device(
+        &self,
+        principal: &PrincipalId,
+        target: &DeviceRevocationTarget,
+    ) -> ProfileResult<DeviceRemoval> {
+        self.remove_device_with(principal, |auth| auth.remove_captured_device(target))
+    }
+
+    fn remove_device_with(
+        &self,
+        principal: &PrincipalId,
+        remove: impl FnOnce(&mut AuthConfig) -> Option<DeviceKeyId>,
+    ) -> ProfileResult<DeviceRemoval> {
         let mut state = self
             .state
             .write()
@@ -263,7 +285,7 @@ impl PrincipalProfileCache {
             },
             result => result?,
         };
-        let Some(removed) = profile.auth.remove_device(key) else {
+        let Some(removed) = remove(&mut profile.auth) else {
             return Ok(DeviceRemoval::DeviceMissing);
         };
         let published = PublishedRemoval::publish(

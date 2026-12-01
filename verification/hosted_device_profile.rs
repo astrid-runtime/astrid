@@ -50,6 +50,28 @@ pub(super) fn resolve<'a>(enabled:bool, keypair:bool,rows:&'a [Registration],key
     result
 }
 
+/// Generation mismatch leaves both the replacement and all unrelated rows intact.
+fn remove_admitted_registration(
+    rows:&mut Vec<Registration>, key:&str, expected:Option<u128>,
+) -> (removed:Option<Registration>)
+    ensures match removed {
+        Some(record) => exists|i:int| eligible(old(rows)@,key,expected,i)
+            && record == old(rows)@[i] && final(rows)@ == old(rows)@.remove(i),
+        None => final(rows)@ == old(rows)@,
+    },
+{
+    let ghost before = rows@;
+    let removed = device_registration::remove_at_generation(rows,key,expected,fingerprint,generation);
+    if let Some(record) = &removed {
+        assert forall|j:int,b:bool| 0 <= j < before.len() && #[trigger] observed(fingerprint,before[j],key,b)
+            implies (before[j].fingerprint@ == key@) == b by {};
+        let ghost i = choose|i:int| unique_at(before,key,fingerprint,i)
+            && *record == before[i] && record.generation == expected;
+        assert(eligible(before,key,expected,i));
+    }
+    removed
+}
+
 /// Conditional round trip across the production profile I/O adapters. The codec
 /// relation and the filesystem returning the last written UTF-8 image are inputs.
 fn roundtrip_document<T, E, W, R, D>(

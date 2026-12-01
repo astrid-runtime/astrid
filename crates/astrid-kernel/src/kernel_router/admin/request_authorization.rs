@@ -129,6 +129,21 @@ pub(super) async fn authorize_admin_request(
         }
     }
 
+    if let AdminRequestKind::PairDeviceRevoke { principal, key_id } = kind {
+        match super::pair_device_handlers::capture_revocation(
+            kernel,
+            &authorization,
+            principal,
+            key_id,
+        ) {
+            Ok(target) => authorization.device_revocation = Some(target),
+            Err(error) => {
+                record_admin_authorization_failure(kernel, context, &error).await;
+                return Err(error);
+            },
+        }
+    }
+
     // Anchoring polls read the audit log itself. Denials above stay audited,
     // and the caller records the request if its handler fails.
     // Quota changes and pairing recheck policy under the administration lock.

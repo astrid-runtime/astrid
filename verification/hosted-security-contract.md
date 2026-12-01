@@ -347,9 +347,16 @@ the synchronous profile read or removal. The checked composition returns the
 requested alias only when it is the captured alias and both directions of
 the binding match. A kernel regression rebinds the same alias to a different
 UID after admission and checks that listing and revocation both fail and the
-replacement registration remains on disk. Ordering the authenticating device
-decision and the target registration generation with the effect, and refining
-session retirement, crash recovery and terminal delivery, remain obligations.
+replacement registration remains on disk. Revocation also captures the unique
+fingerprint and its registration ID. Under the profile update lock the core
+removal transition checks the same identifier and generation before mutating
+the profile. Verus checks that success removes precisely that record and
+failure leaves the original rows intact. A same-key re-pairing regression
+checks that the previous request cannot remove its replacement and that a
+fresh request can. Legacy registrations match only while the record still
+has no registration ID. The native lock and publication adapters, ordering
+of the authenticating device decision with the effect, session retirement,
+crash recovery and terminal delivery remain refinement obligations.
 
 The production insertion transition releases the supplied pairing token only
 when the durable store reports a successful new insertion. A collision and

@@ -83,3 +83,63 @@ async fn device_list_and_revoke_reject_a_replaced_target() {
         replacement_registration
     );
 }
+
+#[tokio::test]
+async fn queued_revocation_cannot_remove_a_new_registration_of_the_same_key() {
+    let (_dir, kernel) = fixture().await;
+    let caller = pid("pair_admin");
+    let target = pid("pair_target");
+    let original = full_device('a');
+    let replacement = full_device('a');
+    assert_eq!(original.key_id, replacement.key_id);
+    assert_ne!(original.registration_id, replacement.registration_id);
+    seed(&kernel, &caller, &["auth:pair"], vec![]);
+    seed(&kernel, &target, &[], vec![original]);
+    let caller_uid = kernel.principal_directory.uid_for(&caller).unwrap();
+    let revoke = AdminRequestKind::PairDeviceRevoke {
+        principal: target.clone(),
+        key_id: replacement.key_id.clone(),
+    };
+    let context = AdminAuthorizationContext {
+        caller: &caller,
+        expected_uid: Some(caller_uid),
+        device: astrid_events::ipc::DeviceStamp {
+            fingerprint: None,
+            registration: None,
+        },
+        method: "admin.auth.pair.revoke",
+        required_cap: "auth:pair",
+        target_principal: Some(&target),
+        audit_params: None,
+    };
+    let captured = authorize_admin_request(&kernel, &context, &revoke)
+        .await
+        .unwrap();
+    let guard = kernel.admin_write_lock.lock().await;
+    let mut queued = std::pin::pin!(handlers::dispatch_authorized(
+        &kernel,
+        &captured,
+        revoke.clone(),
+    ));
+    tokio::select! {
+        biased;
+        _ = &mut queued => panic!("revocation completed before acquiring the admin lock"),
+        () = std::future::ready(()) => {}
+    }
+    let mut profile = load(&kernel, &target);
+    profile.auth.public_keys = vec![replacement.clone()];
+    profile.save(&kernel.astrid_home, &target).unwrap();
+    drop(guard);
+
+    assert!(matches!(queued.await, AdminResponseBody::Error(_)));
+    assert_eq!(load(&kernel, &target).auth.public_keys, [replacement]);
+
+    let current = authorize_admin_request(&kernel, &context, &revoke)
+        .await
+        .unwrap();
+    assert!(matches!(
+        handlers::dispatch_authorized(&kernel, &current, revoke).await,
+        AdminResponseBody::PairDeviceRevoked { .. }
+    ));
+    assert!(load(&kernel, &target).auth.public_keys.is_empty());
+}

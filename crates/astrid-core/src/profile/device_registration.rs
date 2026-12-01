@@ -153,4 +153,22 @@ pub(super) fn remove_unique<T, F: Fn(&T) -> &str>(
     Some(registrations.remove(index))
 }
 
+/// Remove the unique matching fingerprint only if its registration is unchanged.
+pub(super) fn remove_at_generation<T,F:Fn(&T)->&str,G:Fn(&T)->Option<u128>>(
+    rows:&mut Vec<T>, key:&str, expected:Option<u128>, identify:F, generation:G,
+) -> (removed:Option<T>)
+    requires forall|r:&T| #[trigger] identify.requires((r,)),
+        forall|r:&T| #[trigger] generation.requires((r,)),
+    ensures match removed {
+        Some(row) => exists|i:int| unique_at(old(rows)@,key,identify,i)
+            && row == old(rows)@[i] && generation.ensures((&row,),expected)
+            && final(rows)@ == old(rows)@.remove(i),
+        None => final(rows)@ == old(rows)@,
+    },
+{
+    let index = unique_index(rows.as_slice(),key,identify)?;
+    match_generation(Some(&rows[index]),expected,generation)?;
+    Some(rows.remove(index))
+}
+
 }

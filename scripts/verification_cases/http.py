@@ -50,6 +50,16 @@ def defects():
         ),
         event_frame,
     )
+    yield (
+        "paired device removal may discard its admitted registration",
+        Path("crates/astrid-core/src/profile/device_registration.rs"),
+        lambda text: replace_once(
+            text,
+            "row == old(rows)@[i] && generation.ensures((&row,),expected)",
+            "row == old(rows)@[i]",
+        ),
+        Path("verification/hosted_device_profile.rs"),
+    )
     yield from recovered_bearer_epoch()
     yield from principal_fence_record()
     yield from principal_fence_reply()

@@ -31,8 +31,8 @@ use astrid_core::kernel_api::{
     AdminResponseBody, DeviceKeyInfo, PairScopeArg, PairTokenIssued, PairTokenRedeemed,
 };
 use astrid_core::profile::{
-    AuthMethod, CapabilityPattern, DeviceKey, DeviceKeyId, DevicePubkey, DeviceScope,
-    PrincipalProfile, ProfileError,
+    AuthMethod, CapabilityPattern, DeviceKey, DeviceKeyId, DevicePubkey, DeviceRevocationTarget,
+    DeviceScope, PrincipalProfile, ProfileError,
 };
 use tracing::{info, warn};
 
@@ -533,29 +533,51 @@ fn with_pair_profile<R>(
     authorization: Option<&AuthorizedRequest>,
     requested: &PrincipalId,
     operation: impl FnOnce(&PrincipalId) -> R,
-) -> Result<R, AdminResponseBody> {
+) -> Result<R, String> {
     let Some(authorization) = authorization else {
         return Ok(operation(requested));
     };
     let Some((alias, uid)) = authorization.effect_target.as_ref() else {
-        return Err(err_unauthorized(
-            "device request has no authorized target".to_owned(),
-        ));
+        return Err("device request has no authorized target".to_owned());
     };
     let uid = super::super::caller_uid::target(requested, alias, *uid, PartialEq::eq)
-        .ok_or_else(|| err_unauthorized("device request names a different target".to_owned()))?;
+        .ok_or_else(|| "device request names a different target".to_owned())?;
     if let Some(caller_uid) = authorization.expected_uid {
         super::super::caller_uid::resolve(
             &authorization.principal,
             Some(caller_uid),
             |alias, expected| kernel.principal_directory.bound_uid(alias, expected),
         )
-        .map_err(|error| err_unauthorized(format!("device request caller changed: {error}")))?;
+        .map_err(|error| format!("device request caller changed: {error}"))?;
     }
     kernel
         .principal_directory
         .with_bound_input(requested, uid, requested, operation)
-        .map_err(|_| err_unauthorized("device request target changed".to_owned()))
+        .map_err(|_| "device request target changed".to_owned())
+}
+
+/// Capture the record inside the same alias/UID binding used by the effect.
+pub(super) fn capture_revocation(
+    kernel: &crate::Kernel,
+    authorization: &AuthorizedRequest,
+    principal: &PrincipalId,
+    key_id: &str,
+) -> Result<DeviceRevocationTarget, String> {
+    let key = DeviceKeyId::new(key_id.to_owned())?;
+    with_pair_profile(kernel, Some(authorization), principal, |target| {
+        let profile = PrincipalProfile::load_required(&kernel.astrid_home, target)
+            .map_err(|error| {
+                if matches!(&error, ProfileError::Io(io) if io.kind() == std::io::ErrorKind::NotFound) {
+                    format!("principal {target} does not exist (no profile.toml)")
+                } else {
+                    format!("profile load failed: {error}")
+                }
+            })?;
+        profile
+            .auth
+            .revocation_target(key)
+            .ok_or_else(|| format!("no paired device with key_id {key_id} on principal {target}"))
+    })?
 }
 
 /// List the paired devices on `principal`'s profile as fingerprint-level
@@ -573,7 +595,7 @@ pub(super) async fn pair_device_list(
     with_pair_profile(kernel, authorization, principal, |target| {
         list_profile_devices(kernel, target)
     })
-    .unwrap_or_else(|denial| denial)
+    .unwrap_or_else(err_unauthorized)
 }
 
 fn list_profile_devices(kernel: &crate::Kernel, principal: &PrincipalId) -> AdminResponseBody {
@@ -661,12 +683,25 @@ async fn revoke_with_publication_barrier(
         Ok(key_id) => key_id,
         Err(e) => return err_bad_input(e),
     };
+    let captured = match authorization {
+        Some(authorization) => match authorization.device_revocation.as_ref() {
+            Some(target) if target.key().as_str() == key_id.as_str() => Some(target),
+            _ => {
+                return err_unauthorized(
+                    "device request has no matching revocation target".to_owned(),
+                );
+            },
+        },
+        None => None,
+    };
     let _guard = kernel.admin_write_lock.lock().await;
-    let removal = match with_pair_profile(kernel, authorization, principal, |target| {
-        kernel.profile_cache.remove_paired_device(target, &key_id)
+    let removal = match with_pair_profile(kernel, authorization, principal, |target| match captured
+    {
+        Some(device) => kernel.profile_cache.remove_captured_device(target, device),
+        None => kernel.profile_cache.remove_paired_device(target, &key_id),
     }) {
         Ok(removal) => removal,
-        Err(denial) => return denial,
+        Err(denial) => return err_unauthorized(denial),
     };
     let published = match removal {
         Ok(DeviceRemoval::Removed(removed)) => removed,

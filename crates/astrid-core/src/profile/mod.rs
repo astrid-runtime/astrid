@@ -51,8 +51,8 @@ mod staged_replace;
 mod validation;
 
 pub use device::{
-    DEVICE_KEY_ID_HEX_LEN, DeviceKey, DeviceKeyId, DevicePubkey, DeviceRegistrationId, DeviceScope,
-    device_key_id_fingerprint,
+    DEVICE_KEY_ID_HEX_LEN, DeviceKey, DeviceKeyId, DevicePubkey, DeviceRegistrationId,
+    DeviceRevocationTarget, DeviceScope, device_key_id_fingerprint,
 };
 pub use field::{
     CapabilityPattern, CapsuleGrant, GroupName, ProfileFieldError, ValidatedProfileFields,

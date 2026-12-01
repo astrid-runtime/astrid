@@ -134,6 +134,7 @@ mod tests {
             principal: reader.clone(),
             expected_uid: None,
             effect_target: None,
+            device_revocation: None,
             profile: std::sync::Arc::new(PrincipalProfile {
                 grants: vec!["storage:mount:read".to_owned()],
                 ..PrincipalProfile::default()
