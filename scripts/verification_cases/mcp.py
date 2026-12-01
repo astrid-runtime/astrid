@@ -18,6 +18,13 @@ def defects():
         lambda text: replace_once(text, "RuntimeScope::Principal(uid) => principal(uid, start),", "RuntimeScope::Principal(_) => system(start),"),
         launch_scope,
     )
+    current_start = Path("verification/hosted_mcp_peer.rs")
+    yield (
+        "MCP native startup accepts a same-name replacement registration",
+        current_start,
+        lambda text: replace_once(text, "{ if row.0 == insertion { Some(*row) } else { None } },", "{ Some(*row) },"),
+        current_start,
+    )
     invocation = Path("crates/astrid-cli/src/commands/mcp/server/invocation.rs")
     for label, original, changed in [
         ("requested tool", "call.parts() == (name,arguments)", "call.parts().1 == arguments"),

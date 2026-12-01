@@ -6,7 +6,7 @@ use rmcp::{ClientCacheConfig, ClientServiceExt};
 use tokio::sync::mpsc;
 use tracing::info;
 
-use super::ServerManager;
+use super::{McpService, ServerManager};
 use crate::capabilities::{AstridClientHandler, CapabilitiesHandler, ServerNotice};
 use crate::config::ServerConfig;
 use crate::error::{McpError, McpResult};
@@ -90,12 +90,11 @@ impl<'a> StdioStart<'a> {
 
 impl ServerManager {
     pub(super) async fn handshake_stdio(
-        &self,
         name: &str,
         StartedStdio(transport): StartedStdio,
         handler: Arc<CapabilitiesHandler>,
         notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
-    ) -> McpResult<()> {
+    ) -> McpResult<(McpService, Option<ServerInfo>, Vec<ToolDefinition>)> {
         // Create the client handler and negotiate the newest lifecycle both
         // sides support, falling back only when the peer proves it is legacy.
         let mut client_handler = AstridClientHandler::new(name, handler);
@@ -139,17 +138,6 @@ impl ServerManager {
             "MCP connection established"
         );
 
-        // Store everything
-        {
-            let mut running = self.running.write().await;
-            if let Some(server) = running.get_mut(name) {
-                server.service = Some(service);
-                server.info = server_info;
-                server.tools = tools;
-                server.ready = true;
-            }
-        }
-
-        Ok(())
+        Ok((service, server_info, tools))
     }
 }

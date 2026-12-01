@@ -42,6 +42,41 @@ fn principal_stdio_start(
     )
 }
 
+/// A modeled registration carries its insertion identity and prepared target.
+/// Native code compares Arc identity and retains the live manager observation.
+fn start_current_principal_registration(
+    registrations: &HashMap<String, (u64, u64)>,
+    name: &str,
+    insertion: u64,
+    owner: u8,
+    alias: &[u8],
+    forward: Option<&[u8; 32]>,
+    reverse: Option<&[u8]>,
+) -> (out: Result<Result<(u64, (u64, u64)), (u64, u64)>, LookupError>)
+    requires hash_map_inv(registrations),
+    ensures match out {
+        Err(LookupError::Missing) =>
+            forall|k: String| #[trigger] registrations@.contains_key(k) ==> k@ != name@,
+        Err(LookupError::Disconnected) =>
+            exists|k: String| #[trigger] registrations@.contains_key(k)
+                && k@ == name@ && registrations@[k].0 != insertion,
+        Ok(authorized) =>
+            exists|k: String| #[trigger] registrations@.contains_key(k)
+                && k@ == name@ && registrations@[k].0 == insertion
+                && authorized == if (forward matches Some(uid)
+                    && uid@ == Seq::new(32, |_: int| owner))
+                    && (reverse matches Some(current) && current@ == alias@)
+                { Ok((owner as u64, registrations@[k])) } else { Err(registrations@[k]) },
+    },
+{
+    let registration = select(registrations, name,
+        |row: &(u64, u64)| -> (chosen: Option<(u64, u64)>)
+            ensures chosen == if row.0 == insertion { Some(*row) } else { None },
+        { if row.0 == insertion { Some(*row) } else { None } },
+    )?;
+    Ok(principal_stdio_start(owner, alias, forward, reverse, registration))
+}
+
 /// Compose manifest admission with the two authority fields read by stdio
 /// command preparation. The native ServerConfig assembly transfers the fields.
 fn native_capsule_command<D,P,C,T,E,B:crate::stdio_policy::Builder<C,T,E>>(

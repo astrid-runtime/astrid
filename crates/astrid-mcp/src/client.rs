@@ -119,15 +119,15 @@ impl McpClient {
     ///
     /// Returns an error if the server cannot be started or connected.
     pub async fn connect(&self, server_name: &str) -> McpResult<()> {
-        // Register the server if not already running
-        if !self.servers.is_running(server_name).await {
-            self.servers.start(server_name).await?;
-        }
+        let registration = match self.servers.registration(server_name).await {
+            Some(registration) => registration,
+            None => self.servers.start_registration(server_name).await?,
+        };
 
         // Establish the actual MCP connection
         self.servers
             .connect_server(
-                server_name,
+                &registration,
                 self.capabilities.clone(),
                 Some(self.notice_tx.clone()),
             )
@@ -156,11 +156,10 @@ impl McpClient {
         config: ServerConfig,
         start_stdio: impl FnOnce(StdioStart<'_>) -> McpResult<StartedStdio> + Send,
     ) -> McpResult<()> {
-        self.servers.add_server(name, config).await?;
-
+        let registration = self.servers.register(name, config).await?;
         self.servers
             .connect_server_with_stdio_start(
-                name,
+                &registration,
                 self.capabilities.clone(),
                 Some(self.notice_tx.clone()),
                 start_stdio,

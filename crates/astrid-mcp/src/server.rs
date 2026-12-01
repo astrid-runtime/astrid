@@ -15,7 +15,7 @@ use rmcp::service::{Peer, RoleClient, RunningService};
 
 use crate::capabilities::CapabilitiesHandler;
 use crate::capabilities::{AstridClientHandler, ServerNotice};
-use crate::config::{RestartPolicy, ServerConfig, ServersConfig, Transport};
+use crate::config::{RestartPolicy, ServerConfig, ServersConfig};
 use crate::error::{McpError, McpResult};
 mod command;
 mod stdio;
@@ -33,10 +33,14 @@ pub(crate) mod tool_call;
 /// Type alias for a running MCP client service.
 type McpService = RunningService<RoleClient, AstridClientHandler>;
 
+#[path = "server_registration.rs"]
+mod registration;
+
+use registration::Registration;
+
 /// A running MCP server instance.
 pub(crate) struct RunningServer {
-    /// Server configuration.
-    pub config: ServerConfig,
+    registration: Arc<Registration>,
     /// Running rmcp service (handles child process lifecycle).
     service: Option<McpService>,
     /// Server info after initialization.
@@ -49,19 +53,36 @@ pub(crate) struct RunningServer {
     pub restart_count: u32,
     /// When the last restart attempt was made (for backoff calculations).
     pub last_restart_attempt: Option<Instant>,
+    /// Test-only publication token. Production handshakes leave this at zero.
+    #[cfg(test)]
+    pub(crate) marker: u64,
 }
 
 impl RunningServer {
     /// Create a new (not-yet-connected) running server.
+    ///
+    /// Test helpers use this when the registry key and `config.name` match.
+    /// Production registration uses [`Self::with_key`] so a static map key is
+    /// preserved even when the stored record's name differs.
+    #[cfg(test)]
     fn new(config: ServerConfig) -> Self {
+        let key = config.name.clone();
+        Self::with_key(key, config)
+    }
+
+    /// `key` is the registry name. Static configuration uses the map key even
+    /// when `config.name` differs, and this does not rewrite the stored record.
+    fn with_key(key: impl Into<String>, config: ServerConfig) -> Self {
         Self {
-            config,
+            registration: Arc::new(Registration::new(key, config)),
             service: None,
             info: None,
             tools: Vec::new(),
             ready: false,
             restart_count: 0,
             last_restart_attempt: None,
+            #[cfg(test)]
+            marker: 0,
         }
     }
 
@@ -104,6 +125,9 @@ pub struct ServerManager {
     /// [`SandboxPolicy::Off`] so they don't depend on host `bwrap` /
     /// `AppArmor` state.
     sandbox_policy_override: Option<astrid_workspace::SandboxPolicy>,
+    /// Test-only pause after a restart detaches the old registration.
+    #[cfg(test)]
+    restart_gap: std::sync::Mutex<Option<registration::PauseGate>>,
 }
 
 impl ServerManager {
@@ -118,6 +142,8 @@ impl ServerManager {
             workspace_root: None,
             capsule_log_dir: None,
             sandbox_policy_override: None,
+            #[cfg(test)]
+            restart_gap: std::sync::Mutex::new(None),
         }
     }
 
@@ -197,42 +223,28 @@ impl ServerManager {
     /// - The server configuration is not found
     /// - Binary verification fails
     pub async fn start(&self, name: &str) -> McpResult<()> {
+        self.start_registration(name).await.map(drop)
+    }
+
+    pub(crate) async fn start_registration(&self, name: &str) -> McpResult<Arc<Registration>> {
         crate::config::validate_server_name(name)?;
-
-        // Check if already running
-        {
-            let running = self.running.read().await;
-            if running.contains_key(name) {
-                return Err(McpError::ServerAlreadyRunning {
-                    name: name.to_string(),
-                });
-            }
+        if self.is_running(name).await {
+            return Err(McpError::ServerAlreadyRunning {
+                name: name.to_owned(),
+            });
         }
-
-        // Get configuration
+        // Clone the static record. The map key is the registry identity and
+        // may differ from `config.name`; loading must not rewrite either.
         let config = self
             .configs
             .get(name)
             .ok_or_else(|| McpError::ServerNotFound {
-                name: name.to_string(),
+                name: name.to_owned(),
             })?
             .clone();
 
         info!(server = name, "Registering MCP server");
-
-        // Verify binary hash if configured
-        if let Err(e) = config.verify_binary() {
-            error!(server = name, error = %e, "Binary verification failed");
-            return Err(e);
-        }
-
-        // Store in running map (not yet connected)
-        {
-            let mut running = self.running.write().await;
-            running.insert(name.to_string(), RunningServer::new(config));
-        }
-
-        Ok(())
+        self.insert_registration(name, config).await
     }
 
     /// Add a server configuration dynamically and register it.
@@ -240,6 +252,14 @@ impl ServerManager {
     /// # Errors
     /// Returns an error if the server is already running.
     pub async fn add_server(&self, name: &str, config: ServerConfig) -> McpResult<()> {
+        self.register(name, config).await.map(drop)
+    }
+
+    pub(crate) async fn register(
+        &self,
+        name: &str,
+        config: ServerConfig,
+    ) -> McpResult<Arc<Registration>> {
         crate::config::validate_server_name(name)?;
         if name != config.name {
             return Err(McpError::ConfigError(format!(
@@ -247,91 +267,57 @@ impl ServerManager {
                 config.name
             )));
         }
-
-        let mut running = self.running.write().await;
-        if running.contains_key(name) {
-            return Err(McpError::ServerAlreadyRunning {
-                name: name.to_string(),
-            });
-        }
-
         info!(server = name, "Dynamically registering MCP server");
-
-        if let Err(e) = config.verify_binary() {
-            error!(server = name, error = %e, "Binary verification failed");
-            return Err(e);
-        }
-
-        running.insert(name.to_string(), RunningServer::new(config));
-        Ok(())
+        self.insert_registration(name, config).await
     }
 
-    /// Establish the actual MCP connection for a registered server.
-    ///
-    /// Spawns the child process, performs the MCP handshake, and fetches
-    /// the tool list from the server.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    /// - The server is not registered
-    /// - The transport cannot be created
-    /// - The MCP handshake fails
+    async fn insert_registration(
+        &self,
+        key: &str,
+        config: ServerConfig,
+    ) -> McpResult<Arc<Registration>> {
+        if let Err(error) = config.verify_binary() {
+            error!(server = key, error = %error, "Binary verification failed");
+            return Err(error);
+        }
+
+        let mut running = self.running.write().await;
+        let std::collections::hash_map::Entry::Vacant(slot) = running.entry(key.to_owned()) else {
+            return Err(McpError::ServerAlreadyRunning {
+                name: key.to_owned(),
+            });
+        };
+        let server = slot.insert(RunningServer::with_key(key, config));
+        Ok(Arc::clone(&server.registration))
+    }
+
+    pub(crate) async fn registration(&self, name: &str) -> Option<Arc<Registration>> {
+        self.running
+            .read()
+            .await
+            .get(name)
+            .map(|server| Arc::clone(&server.registration))
+    }
+
+    /// Finish the MCP handshake for one registration.
     pub(crate) async fn connect_server(
         &self,
-        name: &str,
+        registration: &Arc<Registration>,
         handler: Arc<CapabilitiesHandler>,
         notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
     ) -> McpResult<()> {
-        self.connect_server_with_stdio_start(name, handler, notice_tx, start_stdio)
+        self.connect_server_with_stdio_start(registration, handler, notice_tx, start_stdio)
             .await
     }
 
     pub(crate) async fn connect_server_with_stdio_start(
         &self,
-        name: &str,
+        target: &Arc<Registration>,
         handler: Arc<CapabilitiesHandler>,
         notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
-        start_stdio: impl FnOnce(StdioStart<'_>) -> McpResult<StartedStdio> + Send,
+        start: impl FnOnce(StdioStart<'_>) -> McpResult<StartedStdio> + Send,
     ) -> McpResult<()> {
-        let config = {
-            let running = self.running.read().await;
-            let server = running
-                .get(name)
-                .ok_or_else(|| McpError::ServerNotRunning {
-                    name: name.to_string(),
-                })?;
-            server.config.clone()
-        };
-
-        let connected = match config.transport {
-            Transport::Stdio => match start_stdio(StdioStart::new(self, name, &config)) {
-                Ok(started) => {
-                    self.handshake_stdio(name, started, handler, notice_tx)
-                        .await
-                },
-                Err(error) => Err(error),
-            },
-            Transport::Sse => Err(McpError::ConfigError(
-                "SSE transport not yet supported; enable `transport-streamable-http-client` \
-                     feature in rmcp"
-                    .to_string(),
-            )),
-        };
-
-        if let Err(error) = connected {
-            if let Err(cleanup_error) = self.stop(name).await {
-                error!(
-                    server = name,
-                    connection_error = %error,
-                    cleanup_error = %cleanup_error,
-                    "Failed to clean up partially connected MCP server"
-                );
-            }
-            return Err(error);
-        }
-
-        Ok(())
+        registration::connect_registered(self, target, handler, notice_tx, start).await
     }
 
     /// Build a sandboxed `tokio::process::Command` for an untrusted server.
@@ -658,29 +644,14 @@ impl ServerManager {
         handler: Arc<CapabilitiesHandler>,
         notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
     ) -> McpResult<()> {
-        // Remember the previous restart count.
-        let prev_count = {
-            let running = self.running.read().await;
-            running.get(name).map_or(0, |s| s.restart_count)
-        };
-
-        // Stop if running.
-        if self.is_running(name).await {
-            self.stop(name).await?;
+        let previous = self.running.write().await.remove(name);
+        let prev_count = previous.as_ref().map_or(0, |server| server.restart_count);
+        if let Some(server) = previous {
+            self.stop_owned(name, server).await?;
         }
-
-        // Register + connect.
-        self.start(name).await?;
-        self.connect_server(name, handler, notice_tx).await?;
-
-        // Restore and increment restart count.
+        let registration = registration::reregister(self, name, handler, notice_tx).await?;
         let new_count = prev_count.saturating_add(1);
-        {
-            let mut running = self.running.write().await;
-            if let Some(server) = running.get_mut(name) {
-                server.restart_count = new_count;
-            }
-        }
+        registration::note_restart(self, &registration, new_count, None).await;
 
         info!(server = name, restart_count = new_count, "Server restarted");
         Ok(())
@@ -881,29 +852,12 @@ impl ServerManager {
             (count, server)
         };
         self.stop_owned(name, previous_server).await?;
-        // Write lock released. The server entry is gone, so any concurrent
-        // caller will see restart_count = 0 (map_or default) but the server
-        // is absent, and `start()` will re-register it fresh.
-
-        // Re-register (validates config, verifies binary hash).
-        self.start(name).await?;
-
-        // Establish MCP connection (process spawn + handshake).
-        if let Err(e) = self.connect_server(name, handler, notice_tx).await {
-            // Clean up the registered-but-not-connected entry.
-            let _ = self.stop(name).await;
-            return Err(e);
-        }
-
-        // Set the incremented restart count and record the attempt timestamp.
+        // The removed registration is no longer the map entry. A replacement
+        // inserted before re-registration keeps the name; this attempt then
+        // stops without publishing over it or removing it.
+        let registration = registration::reregister(self, name, handler, notice_tx).await?;
         let new_count = prev_count.saturating_add(1);
-        {
-            let mut running = self.running.write().await;
-            if let Some(server) = running.get_mut(name) {
-                server.restart_count = new_count;
-                server.last_restart_attempt = Some(Instant::now());
-            }
-        }
+        registration::note_restart(self, &registration, new_count, Some(Instant::now())).await;
 
         info!(
             server = name,
@@ -933,6 +887,11 @@ impl ServerManager {
     pub fn configured_count(&self) -> usize {
         self.configs.servers.len()
     }
+
+    #[cfg(test)]
+    pub(crate) fn arm_restart_pause(&self) -> registration::PausePermit {
+        registration::arm_pause(&self.restart_gap)
+    }
 }
 
 impl std::fmt::Debug for ServerManager {
@@ -950,3 +909,7 @@ mod tests;
 #[cfg(test)]
 #[path = "server_security_tests.rs"]
 mod security_tests;
+
+#[cfg(test)]
+#[path = "server_registration_tests.rs"]
+mod registration_tests;

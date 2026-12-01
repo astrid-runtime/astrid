@@ -283,10 +283,12 @@ async fn modern_tool_call_drives_mrtr_through_astrid_elicitation() {
         .expect("server task should not panic");
 }
 
+/// Environment variable that selects the reluctant MCP subprocess fixture.
 #[cfg(unix)]
-const RELUCTANT_FIXTURE_ENV: &str = "ASTRID_MCP_RELUCTANT_FIXTURE";
+pub(super) const RELUCTANT_FIXTURE_ENV: &str = "ASTRID_MCP_RELUCTANT_FIXTURE";
+/// Environment variable whose value is the descendant pid file path.
 #[cfg(unix)]
-const RELUCTANT_DESCENDANT_PID_ENV: &str = "ASTRID_MCP_DESCENDANT_PID_FILE";
+pub(super) const RELUCTANT_DESCENDANT_PID_ENV: &str = "ASTRID_MCP_DESCENDANT_PID_FILE";
 
 #[cfg(unix)]
 struct ReluctantMcpServer;
@@ -323,8 +325,9 @@ async fn reluctant_mcp_server_fixture() {
     std::future::pending::<()>().await;
 }
 
+/// Asserts that `pid` has exited, or remains only as a non-executable zombie.
 #[cfg(unix)]
-fn assert_process_terminated(pid: nix::unistd::Pid) {
+pub(super) fn assert_process_terminated(pid: nix::unistd::Pid) {
     use nix::errno::Errno;
     use nix::sys::signal::kill;
 
@@ -368,8 +371,8 @@ async fn refused_stdio_start_creates_no_log_directory_or_live_registration() {
     let temp = tempfile::tempdir().expect("tempdir");
     let logs = temp.path().join("logs");
     let manager = ServerManager::new(ServersConfig::default()).with_capsule_log_dir(logs.clone());
-    manager
-        .add_server(
+    let registration = manager
+        .register(
             "refused",
             ServerConfig::stdio("refused", "unused").trusted(),
         )
@@ -377,7 +380,7 @@ async fn refused_stdio_start_creates_no_log_directory_or_live_registration() {
         .unwrap();
     let result = manager
         .connect_server_with_stdio_start(
-            "refused",
+            &registration,
             Arc::new(CapabilitiesHandler::new()),
             None,
             |_| {
@@ -430,7 +433,11 @@ async fn stop_awaits_rmcp_process_tree_termination() {
         .await
         .expect("register fixture server");
     manager
-        .connect_server("reluctant", Arc::new(CapabilitiesHandler::new()), None)
+        .connect_server(
+            &manager.registration("reluctant").await.unwrap(),
+            Arc::new(CapabilitiesHandler::new()),
+            None,
+        )
         .await
         .expect("connect real fixture MCP server");
 
