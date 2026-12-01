@@ -79,14 +79,16 @@ fn pair_token_owner(alias: &str, expected: Option<[u8; 32]>, observed: [u8; 32])
         { crate::principal_binding::select(pinned, observed) })
 }
 
-/// The alias passed to the profile operation is exactly the authorized target
-/// and both directions of its captured durable binding are still live.
+/// The profile operation preserves the admitted target and can enter only
+/// while all captured durable identity bindings are live.
 fn pair_profile_target<'a>(
     requested: &'a [u8], captured: &[u8], owner: [u8; 32],
+    caller: Option<crate::principal_binding::BindingView<'_>>,
     forward: Option<&[u8; 32]>, reverse: Option<&[u8]>,
 ) -> (target: Option<&'a [u8]>)
     ensures
         target.is_some() == (requested@ == captured@
+            && (match caller { Some(binding) => binding.live(), None => true })
             && (forward matches Some(uid) && uid@ == owner@)
             && (reverse matches Some(alias) && alias@ == requested@)),
         target matches Some(alias) ==> alias@ == requested@ && alias@ == captured@,
@@ -104,8 +106,11 @@ fn pair_profile_target<'a>(
     ) else {
         return None;
     };
-    let matched = crate::principal_binding::with_pair(
-        requested, &uid, forward, reverse, requested,
+    let target = crate::principal_binding::BindingView {
+        alias: requested, uid: &uid, forward, reverse,
+    };
+    let matched = crate::principal_binding::with_access(
+        caller, &target, requested,
         |alias: &'a [u8]| -> (target: &'a [u8]) ensures target == alias, { alias },
     );
     match matched {

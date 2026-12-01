@@ -542,18 +542,13 @@ fn with_pair_profile<R>(
     };
     let uid = super::super::caller_uid::target(requested, alias, *uid, PartialEq::eq)
         .ok_or_else(|| "device request names a different target".to_owned())?;
-    if let Some(caller_uid) = authorization.expected_uid {
-        super::super::caller_uid::resolve(
-            &authorization.principal,
-            Some(caller_uid),
-            |alias, expected| kernel.principal_directory.bound_uid(alias, expected),
-        )
-        .map_err(|error| format!("device request caller changed: {error}"))?;
-    }
+    let caller = authorization
+        .expected_uid
+        .map(|uid| (&authorization.principal, uid));
     kernel
         .principal_directory
-        .with_bound_input(requested, uid, requested, operation)
-        .map_err(|_| "device request target changed".to_owned())
+        .with_bound_access(caller, (requested, uid), requested, operation)
+        .map_err(|_| "device request caller or target changed".to_owned())
 }
 
 /// Capture the record inside the same alias/UID binding used by the effect.

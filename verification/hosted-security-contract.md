@@ -342,12 +342,16 @@ Pairing-token issuance preserves restrictions from the policy snapshot admitted 
 
 Device listing and revocation capture the target's durable UID at management
 admission. Under the administration lock, the effect boundary checks the
-request against the captured alias and holds a live directory binding through
-the synchronous profile read or removal. The checked composition returns the
-requested alias only when it is the captured alias and both directions of
-the binding match. A kernel regression rebinds the same alias to a different
-UID after admission and checks that listing and revocation both fail and the
-replacement registration remains on disk. Revocation also captures the unique
+request against the captured alias. One directory read guard covers both
+directions of the target binding and, when supplied by signed gateway
+admission, both directions of the caller binding. It stays held through the
+synchronous profile read or removal. The checked composition runs the
+profile operation only when every supplied binding matches and supplies
+the exact requested alias. Kernel regressions replace the caller or target
+alias owner separately and check that listing and revocation fail and the
+target registration remains on disk. A directory test checks rejection
+for an inconsistent reverse caller mapping and verifies that the callback
+holds the read guard. Revocation also captures the unique
 fingerprint and its registration ID. Under the profile update lock the core
 removal transition checks the same identifier and generation before mutating
 the profile. Verus checks that success removes precisely that record and

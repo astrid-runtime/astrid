@@ -270,3 +270,32 @@ fn recovery_observes_one_directory_across_reservations() {
     );
     assert!(directory.inner.try_write().is_some());
 }
+
+#[test]
+fn caller_and_target_bindings_share_the_operation_guard() {
+    let directory = PrincipalDirectory::default();
+    let caller = alias("caller");
+    let target = alias("target");
+    directory.register(caller.clone(), uid(1)).unwrap();
+    directory.register(target.clone(), uid(2)).unwrap();
+
+    let output = directory
+        .with_bound_access(Some((&caller, uid(1))), (&target, uid(2)), 42, |input| {
+            assert!(directory.inner.try_write().is_none());
+            input
+        })
+        .unwrap();
+    assert_eq!(output, 42);
+
+    directory.inner.write().principals.remove(&uid(1));
+    assert_eq!(
+        directory.with_bound_access(Some((&caller, uid(1))), (&target, uid(2)), output, |_| {
+            panic!("one-sided caller binding must reject the operation")
+        }),
+        Err(42),
+    );
+    assert_eq!(
+        directory.with_bound_access(None, (&target, uid(2)), output, |input| input),
+        Ok(42),
+    );
+}

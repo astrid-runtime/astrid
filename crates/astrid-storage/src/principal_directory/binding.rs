@@ -37,6 +37,47 @@ pub(super) fn matches_pair(
     true
 }
 
+/// Forward and reverse observations from a single directory read guard.
+pub(super) struct BindingView<'a> {
+    pub(super) alias: &'a [u8],
+    pub(super) uid: &'a [u8; 32],
+    pub(super) forward: Option<&'a [u8; 32]>,
+    pub(super) reverse: Option<&'a [u8]>,
+}
+
+impl BindingView<'_> {
+    pub(super) open spec fn live(&self) -> bool {
+        (self.forward matches Some(uid) && uid@ == self.uid@)
+            && (self.reverse matches Some(alias) && alias@ == self.alias@)
+    }
+
+    fn matches(self) -> (live: bool)
+        ensures live == self.live(),
+    {
+        matches_pair(self.alias, self.uid, self.forward, self.reverse)
+    }
+}
+
+/// Authorize the operation only when both admitted bindings are still live.
+pub(super) fn with_access<T,R,F:FnOnce(T)->R>(
+    caller: Option<BindingView<'_>>, target: &BindingView<'_>, input: T, operation: F,
+) -> (out: Result<R,T>)
+    requires operation.requires((input,)),
+    ensures
+        if (match caller { Some(binding) => binding.live(), None => true }) && target.live() {
+            out matches Ok(result) && operation.ensures((input,),result)
+        } else { out == Err(input) },
+{
+    let caller_live = match caller {
+        Some(binding) => binding.matches(),
+        None => true,
+    };
+    if !caller_live {
+        return Err(input);
+    }
+    with_pair(target.alias,target.uid,target.forward,target.reverse,input,operation)
+}
+
 /// Supply the original operand only under a matching forward and reverse binding.
 pub(super) fn with_pair<T,R,F:FnOnce(T)->R>(
     alias: &[u8], uid: &[u8; 32], forward: Option<&[u8; 32]>, reverse: Option<&[u8]>,

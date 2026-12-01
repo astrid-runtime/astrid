@@ -45,9 +45,15 @@ def defects():
         event_frame,
         lambda text: replace_once(
             text,
-            "requested, &uid, forward, reverse, requested,",
-            "requested, &uid, forward, Some(requested), requested,",
+            "alias: requested, uid: &uid, forward, reverse,",
+            "alias: requested, uid: &uid, forward, reverse: Some(requested),",
         ),
+        event_frame,
+    )
+    yield (
+        "pair profile access may discard a stale caller binding",
+        event_frame,
+        lambda text: replace_once(text, "caller, &target, requested,", "None, &target, requested,"),
         event_frame,
     )
     yield (

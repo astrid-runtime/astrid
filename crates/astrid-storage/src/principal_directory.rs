@@ -43,6 +43,22 @@ impl AdmittedPrincipals<'_> {
     }
 }
 
+impl PrincipalDirectoryState {
+    fn observe<'a>(
+        &'a self,
+        alias: &'a PrincipalId,
+        uid: &'a PrincipalUid,
+    ) -> binding::BindingView<'a> {
+        let (forward, reverse) = binding::observations(&self.aliases, &self.principals, alias, uid);
+        binding::BindingView {
+            alias: alias.as_str().as_bytes(),
+            uid: uid.as_bytes(),
+            forward: forward.map(PrincipalUid::as_bytes),
+            reverse: reverse.map(|id| id.as_str().as_bytes()),
+        }
+    }
+}
+
 impl PrincipalDirectory {
     /// Register one validated alias-to-UID binding.
     ///
@@ -179,6 +195,35 @@ impl PrincipalDirectory {
             uid.as_bytes(),
             forward.map(PrincipalUid::as_bytes),
             reverse.map(|id| id.as_str().as_bytes()),
+            input,
+            operation,
+        );
+        drop(state);
+        result
+    }
+
+    /// Run a synchronous operation through the captured caller and target bindings.
+    ///
+    /// Both bindings stay under one read guard throughout the callback. The
+    /// callback must not re-enter the directory or wait for a directory writer.
+    ///
+    /// # Errors
+    ///
+    /// Returns the original input if either supplied binding has changed.
+    pub fn with_bound_access<T, R>(
+        &self,
+        caller: Option<(&PrincipalId, PrincipalUid)>,
+        target: (&PrincipalId, PrincipalUid),
+        input: T,
+        operation: impl FnOnce(T) -> R,
+    ) -> Result<R, T> {
+        let state = self.inner.read();
+        let caller = caller
+            .as_ref()
+            .map(|(alias, uid)| state.observe(alias, uid));
+        let result = binding::with_access(
+            caller,
+            &state.observe(target.0, &target.1),
             input,
             operation,
         );

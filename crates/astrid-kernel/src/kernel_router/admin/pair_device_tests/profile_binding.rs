@@ -171,3 +171,71 @@ async fn queued_revocation_cannot_remove_a_new_registration_of_the_same_key() {
     assert!(!previous.is_retired());
     assert!(load(&kernel, &target).auth.public_keys.is_empty());
 }
+
+#[tokio::test]
+async fn queued_device_requests_reject_a_replaced_caller_with_the_same_target() {
+    let (_dir, kernel) = fixture().await;
+    let caller = pid("pair_admin");
+    let target = pid("pair_target");
+    let device = full_device('a');
+    let key = device.key_id.clone();
+    seed(&kernel, &caller, &["auth:pair"], vec![]);
+    seed(&kernel, &target, &[], vec![device.clone()]);
+    let caller_uid = kernel.principal_directory.uid_for(&caller).unwrap();
+    let context = AdminAuthorizationContext {
+        caller: &caller,
+        expected_uid: Some(caller_uid),
+        device: astrid_events::ipc::DeviceStamp {
+            fingerprint: None,
+            registration: None,
+        },
+        method: "admin.auth.pair.list",
+        required_cap: "auth:pair",
+        target_principal: Some(&target),
+        audit_params: None,
+    };
+    let list = AdminRequestKind::PairDeviceList {
+        principal: target.clone(),
+    };
+    let list_auth = authorize_admin_request(&kernel, &context, &list)
+        .await
+        .unwrap();
+    let revoke = AdminRequestKind::PairDeviceRevoke {
+        principal: target.clone(),
+        key_id: key,
+    };
+    let revoke_context = AdminAuthorizationContext {
+        method: "admin.auth.pair.revoke",
+        ..context
+    };
+    let revoke_auth = authorize_admin_request(&kernel, &revoke_context, &revoke)
+        .await
+        .unwrap();
+    let guard = kernel.admin_write_lock.lock().await;
+    let mut queued = std::pin::pin!(handlers::dispatch_authorized(&kernel, &revoke_auth, revoke));
+    tokio::select! {
+        biased;
+        _ = &mut queued => panic!("revocation completed before the admin lock was released"),
+        () = std::future::ready(()) => {}
+    }
+    kernel
+        .principal_directory
+        .rename(caller_uid, &caller, pid("previous_pair_caller"))
+        .unwrap();
+    kernel
+        .principal_directory
+        .register(caller, PrincipalUid::from_bytes([91; 32]))
+        .unwrap();
+    drop(guard);
+
+    for result in [
+        queued.await,
+        handlers::dispatch_authorized(&kernel, &list_auth, list).await,
+    ] {
+        assert!(
+            matches!(&result, AdminResponseBody::Error(error) if error.contains("caller or target changed")),
+            "{result:?}",
+        );
+    }
+    assert_eq!(load(&kernel, &target).auth.public_keys, [device]);
+}
