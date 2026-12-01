@@ -41,6 +41,9 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use tower::ServiceExt;
 
+#[path = "router/metrics_scrape.rs"]
+mod metrics_scrape;
+
 const SAMPLE_DISTRO: &str = r#"
 schema-version = 1
 
@@ -798,34 +801,48 @@ async fn metrics_endpoint_decomposes_request_by_status_and_records_latency() {
     // middleware and the `Metrics` type.
     let state = fresh_state_with_distro(Some(SAMPLE_DISTRO));
     let router = routes::build(Arc::clone(&state));
+    // The recorder is installed with the gateway state. These series are
+    // what make an isolated scrape cross the old 64 KiB reader.
+    metrics_scrape::record_bounded_reader_series();
 
-    // Drive one /api/distribution → expected 200.
-    let resp = router
+    let distribution = router
         .clone()
         .oneshot(
             Request::builder()
                 .uri("/api/distribution")
                 .body(Body::empty())
-                .unwrap(),
+                .expect("distribution request"),
         )
         .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+        .expect("distribution response");
+    assert_eq!(distribution.status(), StatusCode::OK);
 
-    // Scrape /metrics and verify shape.
-    let metrics_resp = router
+    let metrics = router
         .oneshot(
             Request::builder()
                 .uri("/metrics")
                 .body(Body::empty())
-                .unwrap(),
+                .expect("metrics request"),
         )
         .await
-        .unwrap();
-    assert_eq!(metrics_resp.status(), StatusCode::OK);
-    let body = to_bytes(metrics_resp.into_body(), 64 * 1024).await.unwrap();
+        .expect("metrics response");
+    assert_eq!(metrics.status(), StatusCode::OK);
+    let body = to_bytes(metrics.into_body(), metrics_scrape::METRICS_SCRAPE_CEILING)
+        .await
+        .expect("metrics exposition must fit the 1 MiB test reader");
+    assert!(
+        body.len() > metrics_scrape::FORMER_METRICS_SCRAPE_LIMIT,
+        "scrape was {} bytes; the bounded reader series must exceed the old 64 KiB reader",
+        body.len()
+    );
     let text = std::str::from_utf8(&body).expect("metrics must be UTF-8");
 
+    assert!(
+        text.matches("astrid_gateway_metrics_reader_regression")
+            .count()
+            >= metrics_scrape::REGRESSION_SERIES,
+        "bounded reader series were not all rendered"
+    );
     // Counter — at least one observation for the request we made.
     assert!(
         text.contains(
