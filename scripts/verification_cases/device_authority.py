@@ -27,6 +27,12 @@ def request_identity_defects():
             lambda source, clause=clause: replace_once(source, clause, "true"),
             Path("verification/hosted_request_identity.rs"),
         )
+    yield (
+        "device receipt loses the certified registration scope",
+        Path("crates/astrid-core/src/profile/device_sessions/phase.rs"),
+        lambda source: replace_once(source, " && r.scope() == self.scope()", ""),
+        Path("verification/hosted_request_identity.rs"),
+    )
     publication = Path("crates/astrid-capsule/src/profile_cache/published_removal.rs")
     device_trace = Path("verification/hosted_request_identity.rs")
     for label, source, original, changed in [

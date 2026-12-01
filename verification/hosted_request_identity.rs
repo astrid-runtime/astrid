@@ -51,29 +51,29 @@ fn read_field(borrowed:u32, typed_slot:u32, signed:bool, acquired:bool, retired:
 /// its channel belongs to a matching serving slot in the registry snapshot.
 /// Channel identity and the native watch receiver count are adapter inputs.
 fn certify_registry<'a,F>(entries:&mut [crate::device_session_phase::Entry<u64>],
-    owner:&'a str,key:&'a str,closed:F,Ghost(open):Ghost<Set<u64>>)
+    owner:&'a str,key:&'a str,scope:crate::device_session_phase::RetirementScope,closed:F,Ghost(open):Ghost<Set<u64>>)
     -> (out:Option<crate::device_session_phase::DeviceRetirement<'a>>)
     where F:Fn(&u64)->bool,
     requires forall|j:int| 0<=j<old(entries).len() ==> old(entries)@[j].phase.consistent(),
         forall|s:&u64| #[trigger] closed.requires((s,)),
         forall|s:&u64,v:bool| #[trigger] closed.ensures((s,),v) ==> v == !open.contains(*s),
-    ensures out matches Some(r) ==> r.identity()==(owner,key),
+    ensures out matches Some(r) ==> r.identity()==(owner,key) && r.scope()==scope,
         out.is_none() == exists|j:usize| j<old(entries).len() &&
-            #[trigger] crate::device_session_phase::target(old(entries)@[j as int],owner,key) &&
+            #[trigger] crate::device_session_phase::target(old(entries)@[j as int],owner,key,scope) &&
             open.contains(old(entries)@[j as int].signal),
 {
     use crate::device_session_phase::{retire_and_capture,target};
     let ghost original=entries@;
     let capture=|s:&u64| -> (v:u64) ensures v==*s {*s};
-    let batch=retire_and_capture(entries,owner,key,capture);
+    let batch=retire_and_capture(entries,owner,key,scope,capture);
     let ghost handles=batch.handles();
     let ghost slots=choose|slots:Seq<usize>| slots.len()==handles.len() && slots.no_duplicates()
-        && (forall|j:usize| #[trigger] slots.contains(j)==(j<original.len() && target(original[j as int],owner,key)))
+        && (forall|j:usize| #[trigger] slots.contains(j)==(j<original.len() && target(original[j as int],owner,key,scope)))
         && (forall|k:int| 0<=k<slots.len() ==> capture.ensures((&original[slots[k] as int].signal,),handles[k]));
     let receipt=batch.certify(closed);
     proof {
         if receipt.is_some() {
-            assert forall|j:usize| j<original.len() && #[trigger] target(original[j as int],owner,key)
+            assert forall|j:usize| j<original.len() && #[trigger] target(original[j as int],owner,key,scope)
                 implies !open.contains(original[j as int].signal) by {
                 assert(slots.contains(j));
                 let k=choose|k:int| 0<=k<slots.len() && slots[k]==j;
@@ -85,17 +85,17 @@ fn certify_registry<'a,F>(entries:&mut [crate::device_session_phase::Entry<u64>]
             let j=slots[k];
             assert(slots.contains(j));
             assert(capture.ensures((&original[slots[k] as int].signal,),handles[k]));
-            assert(target(original[j as int],owner,key));
+            assert(target(original[j as int],owner,key,scope));
         }
     }
     receipt
 }
 
-enum PublicationResult { WriteFailed, Pending, SyncFailed, Acknowledged(String) }
+enum PublicationResult { WriteFailed, Pending, SyncFailed, Acknowledged(String,Option<u128>) }
 
 /// Exercise the exact filename, updated profile, removed fingerprint, retired
 /// channels and directory-barrier argument on the successful management path.
-fn acknowledge_removal<F,W,S>(directory:u64,owner:&str,key:&str,profile:u64,write_ok:bool,sync_ok:bool,write:W,sync:S,
+fn acknowledge_removal<F,W,S>(directory:u64,owner:&str,key:&str,generation:Option<u128>,profile:u64,write_ok:bool,sync_ok:bool,write:W,sync:S,
     entries:&mut [crate::device_session_phase::Entry<u64>],closed:F,Ghost(open):Ghost<Set<u64>>)
     -> (result:(PublicationResult,Ghost<(u64,String)>))
     where F:Fn(&u64)->bool, W:FnOnce(&(u64,String),&u64)->Result<(),()>, S:FnOnce(&(u64,String))->Result<(),()>,
@@ -110,7 +110,7 @@ fn acknowledge_removal<F,W,S>(directory:u64,owner:&str,key:&str,profile:u64,writ
         let out=result.0;
         let at=result.1@;
         let pending=exists|j:usize| j<old(entries).len() &&
-            #[trigger] crate::device_session_phase::target(old(entries)@[j as int],owner,key) &&
+            #[trigger] crate::device_session_phase::target(old(entries)@[j as int],owner,key,crate::device_session_phase::RetirementScope::Registration(generation)) &&
             open.contains(old(entries)@[j as int].signal);
         let write_result:Result<(),()>=if out is WriteFailed {Err(())} else {Ok(())};
         &&& at.0==directory && at.1@==owner@+".toml"@
@@ -121,21 +121,26 @@ fn acknowledge_removal<F,W,S>(directory:u64,owner:&str,key:&str,profile:u64,writ
         &&& (out is Pending)==(write_ok && pending)
         &&& (out is SyncFailed)==(write_ok && !pending && !sync_ok)
         &&& (out is Acknowledged)==(write_ok && !pending && sync_ok)
-        &&& out matches PublicationResult::Acknowledged(id) ==> id@==key@
+        &&& out matches PublicationResult::Acknowledged(id,certified) ==> id@==key@ && certified==generation
     }),
 {
     let target=(directory,crate::profile_name::filename(owner));
     let ghost at=target;
-    let published=match crate::published_removal::PublishedRemoval::publish(target,(owner,key),&profile,write) {
+    let published=match crate::published_removal::PublishedRemoval::publish(target,(owner,key,generation),&profile,write) {
         Ok(p)=>p,Err(())=>{ assert(write.ensures((&at,&profile),Err(()))); return (PublicationResult::WriteFailed,Ghost(at)); },
     };
     let subject=published.subject();
-    let receipt=match certify_registry(entries,subject.0,subject.1,closed,Ghost(open)) {
+    let receipt=match certify_registry(entries,subject.0,subject.1,crate::device_session_phase::RetirementScope::Registration(subject.2),closed,Ghost(open)) {
         Some(r)=>r,None=>return (PublicationResult::Pending,Ghost(at)),
     };
     let outcome=match published.confirm(receipt,sync) {
         Err(())=>PublicationResult::SyncFailed,
-        Ok(confirmed)=>PublicationResult::Acknowledged(confirmed.key_id().to_owned()),
+        Ok(confirmed)=>{
+            assert(confirmed.scope()==crate::device_session_phase::RetirementScope::Registration(generation));
+            let certified = confirmed.certifies_generation(generation);
+            assert(certified);
+            PublicationResult::Acknowledged(confirmed.key_id().to_owned(),subject.2)
+        },
     };
     (outcome,Ghost(at))
 }

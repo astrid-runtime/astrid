@@ -162,6 +162,18 @@ impl DeviceRevocationTarget {
     pub fn key(&self) -> &DeviceKeyId {
         &self.key
     }
+
+    /// Persisted registration ID, absent only for a legacy record.
+    #[must_use]
+    pub fn registration(&self) -> Option<DeviceRegistrationId> {
+        self.registration
+    }
+    fn from_removed(device: DeviceKey) -> Self {
+        Self {
+            key: DeviceKeyId(device.key_id),
+            registration: device.registration_id,
+        }
+    }
 }
 
 impl super::AuthConfig {
@@ -184,7 +196,7 @@ impl super::AuthConfig {
     pub fn remove_captured_device(
         &mut self,
         target: &DeviceRevocationTarget,
-    ) -> Option<DeviceKeyId> {
+    ) -> Option<DeviceRevocationTarget> {
         let removed = super::device_registration::remove_at_generation(
             &mut self.public_keys,
             target.key.as_str(),
@@ -196,7 +208,8 @@ impl super::AuthConfig {
                     .map(|id| uuid::Uuid::from(id).as_u128())
             },
         )?;
-        Some(self.finish_device_removal(removed))
+        self.finish_device_removal();
+        Some(DeviceRevocationTarget::from_removed(removed))
     }
 
     /// Remove the unique registration matching a validated fingerprint.
@@ -204,21 +217,30 @@ impl super::AuthConfig {
     /// Removing the last key also disables the keypair method.
     #[must_use]
     pub fn remove_device<S: AsRef<str>>(&mut self, key: &DeviceKeyId<S>) -> Option<DeviceKeyId> {
+        self.remove_device_registration(key)
+            .map(|device| device.key)
+    }
+
+    /// Remove and return the exact registration currently matching the fingerprint.
+    #[must_use]
+    pub fn remove_device_registration<S: AsRef<str>>(
+        &mut self,
+        key: &DeviceKeyId<S>,
+    ) -> Option<DeviceRevocationTarget> {
         let removed = super::device_registration::remove_unique(
             &mut self.public_keys,
             key.as_str(),
             |device| device.key_id.as_str(),
         )?;
-        Some(self.finish_device_removal(removed))
+        self.finish_device_removal();
+        Some(DeviceRevocationTarget::from_removed(removed))
     }
 
-    fn finish_device_removal(&mut self, removed: DeviceKey) -> DeviceKeyId {
+    fn finish_device_removal(&mut self) {
         if self.public_keys.is_empty() {
             self.methods
                 .retain(|method| *method != super::AuthMethod::Keypair);
         }
-        // The removed record's fingerprint equals the validated selector.
-        DeviceKeyId(removed.key_id)
     }
 }
 

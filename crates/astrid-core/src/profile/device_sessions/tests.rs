@@ -147,3 +147,56 @@ async fn serving_work_drops_before_session_closure_on_every_exit() {
         assert!(channel.is_closed());
     }
 }
+
+#[tokio::test]
+async fn exact_retirement_waits_only_for_the_removed_registration() {
+    use crate::profile::{AuthConfig, DeviceKey, DeviceScope};
+
+    let sessions = DeviceSessions::default();
+    let owner = PrincipalId::new("alice").unwrap();
+    let removed = DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0);
+    let replacement = DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0);
+    assert_eq!(removed.key_id, replacement.key_id);
+    assert_ne!(removed.registration_id, replacement.registration_id);
+    let key = DeviceKeyId::new(removed.key_id.clone()).unwrap();
+    let target = AuthConfig {
+        public_keys: vec![removed.clone()],
+        ..AuthConfig::default()
+    }
+    .revocation_target(key.clone())
+    .unwrap();
+    let mut old_session = sessions
+        .challenge(owner.clone())
+        .unwrap()
+        .bind(key.clone(), removed.registration_id)
+        .unwrap();
+    let new_session = sessions
+        .challenge(owner.clone())
+        .unwrap()
+        .bind(key.clone(), replacement.registration_id)
+        .unwrap();
+    let legacy_session = sessions
+        .challenge(owner.clone())
+        .unwrap()
+        .bind(key.clone(), None)
+        .unwrap();
+    let pending = sessions.challenge(owner.clone()).unwrap();
+    let mut retirement = std::pin::pin!(sessions.retire_registration(&owner, &target));
+    tokio::select! {
+        biased;
+        _ = &mut retirement => panic!("retired before releasing the removed registration"),
+        () = old_session.retired() => {}
+    }
+    assert!(!new_session.signal.has_changed().unwrap());
+    assert!(!legacy_session.signal.has_changed().unwrap());
+    drop(old_session);
+    let receipt = tokio::time::timeout(std::time::Duration::from_secs(2), retirement)
+        .await
+        .expect("retirement must not wait for replacement or legacy sessions")
+        .unwrap();
+    assert!(receipt.certifies_registration(&target));
+    assert!(matches!(
+        pending.bind(key, removed.registration_id),
+        Err(DeviceSessionError::Retired)
+    ));
+}

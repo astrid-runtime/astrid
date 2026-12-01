@@ -54,7 +54,7 @@ pub enum DeviceRemoval {
     /// The profile exists and has no matching key.
     DeviceMissing,
     /// The updated file is published and the cached principal invalidated.
-    Removed(PublishedRemoval<std::path::PathBuf, (PrincipalId, DeviceKeyId)>),
+    Removed(PublishedRemoval<std::path::PathBuf, (PrincipalId, DeviceRevocationTarget)>),
 }
 
 /// Lazy, process-lifetime cache of resolved [`PrincipalProfile`] values.
@@ -253,7 +253,7 @@ impl PrincipalProfileCache {
         principal: &PrincipalId,
         key: &DeviceKeyId<impl AsRef<str>>,
     ) -> ProfileResult<DeviceRemoval> {
-        self.remove_device_with(principal, |auth| auth.remove_device(key))
+        self.remove_device_with(principal, |auth| auth.remove_device_registration(key))
     }
 
     /// Remove only the selected registration under the profile write lock.
@@ -272,7 +272,7 @@ impl PrincipalProfileCache {
     fn remove_device_with(
         &self,
         principal: &PrincipalId,
-        remove: impl FnOnce(&mut AuthConfig) -> Option<DeviceKeyId>,
+        remove: impl FnOnce(&mut AuthConfig) -> Option<DeviceRevocationTarget>,
     ) -> ProfileResult<DeviceRemoval> {
         let mut state = self
             .state

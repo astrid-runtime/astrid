@@ -5,22 +5,51 @@ use vstd::prelude::*;
 
 verus! {
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RetirementScope {
+    Fingerprint,
+    Registration(Option<u128>),
+}
+
+impl RetirementScope {
+    pub(super) open spec fn includes(self, live: Option<u128>) -> bool {
+        match self { Self::Fingerprint => true, Self::Registration(expected) => expected == live }
+    }
+
+    fn includes_generation(self, live: Option<u128>) -> (included: bool)
+        ensures included == self.includes(live),
+    {
+        match self {
+            Self::Fingerprint => true,
+            Self::Registration(expected) => match (expected, live) {
+                (Some(expected), Some(live)) => expected == live,
+                (None, None) => true,
+                _ => false,
+            },
+        }
+    }
+}
+
 pub(super) enum Phase {
     Challenge(StringHashSet),
-    Serving(String),
+    Serving(String, Option<u128>),
 }
 
 impl Phase {
     pub(super) closed spec fn excludes(&self, key: Seq<char>) -> bool {
-        match self { Self::Challenge(keys) => keys@.contains(key), Self::Serving(_) => false }
+        match self { Self::Challenge(keys) => keys@.contains(key), Self::Serving(..) => false }
     }
 
     pub(super) closed spec fn bound(&self) -> Option<Seq<char>> {
-        match self { Self::Serving(key) => Some(key@), Self::Challenge(_) => None }
+        match self { Self::Serving(key, _) => Some(key@), Self::Challenge(_) => None }
+    }
+
+    pub(super) closed spec fn generation(&self) -> Option<u128> {
+        match self { Self::Serving(_, generation) => *generation, Self::Challenge(_) => None }
     }
 
     pub(super) closed spec fn consistent(&self) -> bool {
-        match self { Self::Challenge(keys) => keys.well_formed(), Self::Serving(_) => true }
+        match self { Self::Challenge(keys) => keys.well_formed(), Self::Serving(..) => true }
     }
 
     pub(super) fn challenge() -> (phase: Self)
@@ -29,27 +58,29 @@ impl Phase {
         Self::Challenge(StringHashSet::new())
     }
 
-    pub(super) fn bind(&mut self, key: String) -> (ok: bool)
+    pub(super) fn bind(&mut self, key: String, generation: Option<u128>) -> (ok: bool)
         requires old(self).consistent(),
         ensures
             final(self).consistent(),
             ok == (old(self).bound().is_none() && !old(self).excludes(key@)),
-            ok ==> final(self).bound() == Some(key@),
+            ok ==> final(self).bound() == Some(key@) && final(self).generation() == generation,
             !ok ==> *final(self) == *old(self),
     {
         let Self::Challenge(retired) = self else { return false; };
         if retired.contains(&key) { return false; }
-        *self = Self::Serving(key);
+        *self = Self::Serving(key, generation);
         true
     }
 
     /// Return whether the caller must signal and drain this entry.
-    pub(super) fn retire(&mut self, owner: &str, requested: &str, key: &str) -> (drain: bool)
+    pub(super) fn retire(&mut self, owner: &str, requested: &str, key: &str, scope: RetirementScope) -> (drain: bool)
         requires old(self).consistent(),
         ensures
             final(self).consistent(),
-            drain == (owner@ == requested@ && old(self).bound() == Some(key@)),
+            drain == (owner@ == requested@ && old(self).bound() == Some(key@)
+                && scope.includes(old(self).generation())),
             final(self).bound() == old(self).bound(),
+            final(self).generation() == old(self).generation(),
             forall|other: Seq<char>| final(self).excludes(other) ==
                 (old(self).excludes(other) || (old(self).bound().is_none()
                     && owner@ == requested@ && other == key@)),
@@ -58,7 +89,7 @@ impl Phase {
         assert(owner@ =~= requested@);
         match self {
             Self::Challenge(keys) => { keys.insert(key.to_owned()); false }
-            Self::Serving(bound) => bound.as_str() == key,
+            Self::Serving(bound, generation) => bound.as_str() == key && scope.includes_generation(*generation),
         }
     }
 }
@@ -79,7 +110,7 @@ pub(super) enum Binding {
 /// Bind the registered challenge identified by its channel, preserving every
 /// other entry (including concurrent challenges for the same principal).
 pub(super) fn bind_registered<S, F: Fn(&S, &S) -> bool>(
-    entries: &mut [Entry<S>], challenge: &S, key: String, same_channel: F,
+    entries: &mut [Entry<S>], challenge: &S, key: String, generation: Option<u128>, same_channel: F,
 ) -> (result: Binding)
     requires
         forall|j: int| 0 <= j < old(entries).len() ==> old(entries)@[j].phase.consistent(),
@@ -102,6 +133,7 @@ pub(super) fn bind_registered<S, F: Fn(&S, &S) -> bool>(
                     Binding::Bound => old(entries)@[i].phase.bound().is_none()
                         && !old(entries)@[i].phase.excludes(key@)
                         && final(entries)@[i].phase.bound() == Some(key@)
+                        && final(entries)@[i].phase.generation() == generation
                         && final(entries)@[i].phase.consistent(),
                     _ => final(entries)@ == old(entries)@ && (old(entries)@[i].phase.bound().is_some()
                         || old(entries)@[i].phase.excludes(key@)),
@@ -117,7 +149,7 @@ pub(super) fn bind_registered<S, F: Fn(&S, &S) -> bool>(
         decreases entries.len() - i,
     {
         if same_channel(challenge, &entries[i].signal) {
-            if entries[i].phase.bind(key) {
+            if entries[i].phase.bind(key,generation) {
                 return Binding::Bound;
             }
             assert(entries@ =~= old(entries)@);
@@ -128,8 +160,8 @@ pub(super) fn bind_registered<S, F: Fn(&S, &S) -> bool>(
     Binding::Missing
 }
 
-pub(super) closed spec fn target<S>(entry: Entry<S>, owner: &str, key: &str) -> bool {
-    entry.owner@ == owner@ && entry.phase.bound() == Some(key@)
+pub(super) closed spec fn target<S>(entry: Entry<S>, owner: &str, key: &str, scope: RetirementScope) -> bool {
+    entry.owner@ == owner@ && entry.phase.bound() == Some(key@) && scope.includes(entry.phase.generation())
 }
 
 pub(super) open spec fn updated<S>(before: Entry<S>, after: Entry<S>, owner: &str, key: &str) -> bool {
@@ -137,6 +169,7 @@ pub(super) open spec fn updated<S>(before: Entry<S>, after: Entry<S>, owner: &st
     &&& before.signal == after.signal
     &&& after.phase.consistent()
     &&& after.phase.bound() == before.phase.bound()
+    &&& after.phase.generation() == before.phase.generation()
     &&& forall|other: Seq<char>| after.phase.excludes(other) ==
         (before.phase.excludes(other) || (before.phase.bound().is_none() &&
             before.owner@ == owner@ && other == key@))
@@ -144,7 +177,7 @@ pub(super) open spec fn updated<S>(before: Entry<S>, after: Entry<S>, owner: &st
 
 /// Update every outstanding challenge and collect precisely the serving
 /// slots whose channels the caller must signal and await under this snapshot.
-pub(super) fn retire_entries<S>(entries: &mut [Entry<S>], owner: &str, key: &str)
+pub(super) fn retire_entries<S>(entries: &mut [Entry<S>], owner: &str, key: &str, scope: RetirementScope)
     -> (drains: Vec<usize>)
     requires forall|j: int| 0 <= j < old(entries).len() ==> old(entries)@[j].phase.consistent(),
     ensures
@@ -152,7 +185,7 @@ pub(super) fn retire_entries<S>(entries: &mut [Entry<S>], owner: &str, key: &str
         forall|j: int| 0 <= j < old(entries).len() ==>
             updated(old(entries)@[j], final(entries)@[j], owner, key),
         forall|j: usize| #[trigger] drains@.contains(j) ==
-            (j < old(entries).len() && target(old(entries)@[j as int], owner, key)),
+            (j < old(entries).len() && target(old(entries)@[j as int], owner, key, scope)),
         drains@.no_duplicates(),
 {
     broadcast use vstd::seq_lib::lemma_seq_contains_after_push;
@@ -165,14 +198,14 @@ pub(super) fn retire_entries<S>(entries: &mut [Entry<S>], owner: &str, key: &str
             forall|j: int| 0 <= j < old(entries).len() ==> old(entries)@[j].phase.consistent(),
             forall|j: int| 0 <= j < i ==> updated(old(entries)@[j], entries@[j], owner, key),
             forall|j: usize| #[trigger] drains@.contains(j) ==
-                (j < i && target(old(entries)@[j as int], owner, key)),
+                (j < i && target(old(entries)@[j as int], owner, key, scope)),
             drains@.no_duplicates(),
         decreases entries.len() - i,
     {
         assert(!drains@.contains(i));
         let entry = &mut entries[i];
-        let drain = entry.phase.retire(entry.owner.as_str(), owner, key);
-        assert(drain == target(old(entries)@[i as int], owner, key));
+        let drain = entry.phase.retire(entry.owner.as_str(), owner, key, scope);
+        assert(drain == target(old(entries)@[i as int], owner, key, scope));
         let ghost previous = drains@;
         if drain {
             drains.push(i);
@@ -181,8 +214,8 @@ pub(super) fn retire_entries<S>(entries: &mut [Entry<S>], owner: &str, key: &str
             };
         }
         assert forall|j: usize| #[trigger] drains@.contains(j) ==
-            (j <= i && target(old(entries)@[j as int], owner, key)) by {
-            assert(previous.contains(j) == (j < i && target(old(entries)@[j as int], owner, key)));
+            (j <= i && target(old(entries)@[j as int], owner, key, scope)) by {
+            assert(previous.contains(j) == (j < i && target(old(entries)@[j as int], owner, key, scope)));
             if drain { vstd::seq_lib::lemma_seq_contains_after_push(previous, i, j); }
         }
         i = i.saturating_add(1);
@@ -193,7 +226,7 @@ pub(super) fn retire_entries<S>(entries: &mut [Entry<S>], owner: &str, key: &str
 /// Capture channel handles while the registry is still locked. The returned
 /// vector can be drained after the lock has been released.
 pub(super) fn retire_and_capture<'a, S, T, F: Fn(&S) -> T>(
-    entries: &mut [Entry<S>], owner: &'a str, key: &'a str, capture: F,
+    entries: &mut [Entry<S>], owner: &'a str, key: &'a str, scope: RetirementScope, capture: F,
 ) -> (batch: DrainBatch<'a, T>)
     requires
         forall|j: int| 0 <= j < old(entries).len() ==> old(entries)@[j].phase.consistent(),
@@ -203,20 +236,21 @@ pub(super) fn retire_and_capture<'a, S, T, F: Fn(&S) -> T>(
         forall|j: int| 0 <= j < old(entries).len() ==>
             updated(old(entries)@[j], final(entries)@[j], owner, key),
         batch.identity() == (owner, key),
+        batch.scope() == scope,
         exists|slots: Seq<usize>| slots.len() == batch.handles().len() && slots.no_duplicates()
             && (forall|j: usize| #[trigger] slots.contains(j) ==
-                (j < old(entries).len() && target(old(entries)@[j as int], owner, key)))
+                (j < old(entries).len() && target(old(entries)@[j as int], owner, key, scope)))
             && (forall|k: int| 0 <= k < slots.len() ==>
                 capture.ensures((&old(entries)@[slots[k] as int].signal,), batch.handles()[k])),
 {
-    let slots = retire_entries(entries, owner, key);
+    let slots = retire_entries(entries, owner, key, scope);
     let mut signals = Vec::with_capacity(slots.len());
     let mut i = 0usize;
     while i < slots.len()
         invariant
             i == signals.len() <= slots.len(),
             forall|j: usize| #[trigger] slots@.contains(j) ==
-                (j < old(entries).len() && target(old(entries)@[j as int], owner, key)),
+                (j < old(entries).len() && target(old(entries)@[j as int], owner, key, scope)),
             entries.len() == old(entries).len(),
             forall|j: int| 0 <= j < entries.len() ==>
                 updated(old(entries)@[j], entries@[j], owner, key),
@@ -231,7 +265,7 @@ pub(super) fn retire_and_capture<'a, S, T, F: Fn(&S) -> T>(
         i = i.saturating_add(1);
     }
     assert(slots@.no_duplicates());
-    DrainBatch { owner, key, signals }
+    DrainBatch { owner, key, scope, signals }
 }
 
 }
@@ -240,7 +274,7 @@ impl std::fmt::Debug for Phase {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Challenge(_) => f.write_str("Challenge"),
-            Self::Serving(key) => f.debug_tuple("Serving").field(key).finish(),
+            Self::Serving(key, generation) => f.debug_tuple("Serving").field(key).field(generation).finish(),
         }
     }
 }
@@ -251,6 +285,7 @@ verus! {
 pub(super) struct DrainBatch<'a, S> {
     owner: &'a str,
     key: &'a str,
+    scope: RetirementScope,
     signals: Vec<S>,
 }
 
@@ -259,9 +294,12 @@ pub(super) struct DrainBatch<'a, S> {
 pub struct DeviceRetirement<'a> {
     owner: &'a str,
     key: &'a str,
+    scope: RetirementScope,
 }
 
 impl<'a> DeviceRetirement<'a> {
+    pub(super) closed spec fn scope(&self) -> RetirementScope { self.scope }
+
     pub closed spec fn identity(&self) -> (&'a str, &'a str) { (self.owner, self.key) }
 
     /// Principal whose device sessions were retired.
@@ -275,10 +313,23 @@ impl<'a> DeviceRetirement<'a> {
     pub fn key_id(&self) -> (key: &'a str)
         ensures key == self.identity().1,
     { self.key }
+
+    /// Check that the receipt certifies this exact registration, including legacy rows.
+    #[must_use]
+    pub(super) fn certifies_generation(&self, generation: Option<u128>) -> (certified: bool)
+        ensures certified == (self.scope() == RetirementScope::Registration(generation)),
+    {
+        match self.scope {
+            RetirementScope::Fingerprint => false,
+            scope @ RetirementScope::Registration(_) => scope.includes_generation(generation),
+        }
+    }
 }
 
 impl<'a, S> DrainBatch<'a, S> {
     pub(super) closed spec fn identity(&self) -> (&'a str, &'a str) { (self.owner, self.key) }
+
+    pub(super) closed spec fn scope(&self) -> RetirementScope { self.scope }
 
     pub(super) closed spec fn handles(&self) -> Seq<S> { self.signals@ }
 
@@ -291,7 +342,7 @@ impl<'a, S> DrainBatch<'a, S> {
     pub(super) fn certify<F: Fn(&S) -> bool>(self, closed: F) -> (receipt: Option<DeviceRetirement<'a>>)
         requires forall|s: &S| #[trigger] closed.requires((s,)),
         ensures
-            receipt matches Some(r) ==> r.identity() == self.identity(),
+            receipt matches Some(r) ==> r.identity() == self.identity() && r.scope() == self.scope(),
             receipt.is_some() ==> forall|j: int| 0 <= j < self.handles().len() ==>
                 closed.ensures((&self.handles()[j],), true),
             receipt.is_none() ==> exists|j: int| 0 <= j < self.handles().len() &&
@@ -312,7 +363,7 @@ impl<'a, S> DrainBatch<'a, S> {
             }
             confirmed = confirmed.saturating_add(1);
         }
-        Some(DeviceRetirement { owner: self.owner, key: self.key })
+        Some(DeviceRetirement { owner: self.owner, key: self.key, scope: self.scope })
     }
 }
 

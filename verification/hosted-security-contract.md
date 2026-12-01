@@ -619,30 +619,33 @@ listener registers a challenge before sending the nonce and binds the key that
 verified the signature before sending success. Device removal saves the profile
 and invalidates its cache before retiring sessions. Registration, binding and
 selection of channels to drain use the same registry mutex. The checked
-binding scan compares the challenge channel with each entry using Tokio's
+binding scan retains the registration generation with the selected fingerprint
+and compares the challenge channel with each entry using Tokio's
 channel-identity callback. It changes only the first matching entry and
 preserves its owner and channel. A missing entry, an excluded key, or an
 already-bound entry leaves the registry unchanged and denies admission.
 Channel identity and mutex linearization are assumptions of this scan.
 
-For the actual registry slice supplied to `retire_and_capture`, Verus checks
-that each pending challenge owned by the removed principal excludes exactly
-the keys excluded before plus the removed key. A challenge for another
-principal retains its exclusions. Binding a previously excluded key fails.
-An established entry retains its owner, bound key and channel. The capture
-callback receives the channel of each established entry matching both
-principal and key, once per entry. The same verified routine binds the selected handles to the requested
-principal and key. After awaiting receiver closure, the adapter submits that
-batch for certification. A successful receipt requires an affirmative closure
-observation on every handle and carries exactly the batch's principal and key.
-Failure to certify requires a negative observation on at least one handle.
-The kernel builds the revocation response from the receipt's key.
+For the registry slice supplied to `retire_and_capture`, Verus checks that a
+pending challenge owned by the affected principal excludes exactly its prior
+fingerprints plus the removed fingerprint. A challenge for another principal
+retains its exclusions. The challenge may not yet know the registration, so
+this fence applies to the fingerprint. An established entry retains its
+principal, fingerprint, registration and channel. Exact retirement captures
+each established channel for the removed principal, fingerprint and
+registration, once per entry. It preserves established sessions for different
+registrations of the same key, including legacy sessions. A receipt requires
+an affirmative closure observation on every captured handle. It retains the
+batch's principal, fingerprint and registration. The kernel checks the
+receipt against the published removal before using its key in the reply.
 
-Profile removal scans the actual registered records using their fingerprint
-field. The checked routine removes the unique match and preserves the order
-and contents of every survivor. An absent or ambiguous match leaves the
-vector unchanged. The adapter disables the keypair method when the set becomes
-empty and uses the removed record's fingerprint for session retirement.
+Profile removal checks the unique fingerprint and the captured generation.
+An absent, ambiguous or different registration leaves all rows intact.
+The adapter disables the keypair method when the set becomes empty and
+preserves the removed registration as the subject of session retirement.
+Kernel and registry regressions check that retirement waits for the removed
+registration while leaving a different serving generation of the same key
+untouched.
 
 The signed native socket's serving future and its session receiver have a
 single owner. Its field order and the Tokio select scope release the work
@@ -653,7 +656,7 @@ closure, the profile fingerprint projection, filesystem behavior and the OS
 transport. It does not yet prove the complete concurrent transition or the
 response serialization. Previously accepted OS bytes may arrive after local
 retirement. On Unix, profile replacement syncs the temporary file and renames it.
-The cache derives the profile path once from its own home and principal. It uses that path for the required read and passes it with the updated profile to the writer. Only a successful write produces a value retaining the path, principal and removed fingerprint. After cache invalidation, session retirement uses that principal and fingerprint. The checked confirmation releases its supplied retirement receipt only after the barrier succeeds on the retained path. On Unix the barrier syncs the parent directory. A composition theorem ties the selected directory and the exact principal spelling plus `.toml` to both callbacks, the selected session channels and the key in the successful reply. This is a lexical path guarantee. The theorem quantifies over write and sync callbacks. Its success postcondition identifies a single directory and filename for which both callback contracts hold. The modeled profile is opaque. The correspondence between its value and the serialized registration rows, the native cache and asynchronous handler wiring, native path joining, filesystem name equivalence, directory identity and execution of the sync remain refinement obligations. A failed directory sync withholds success after
+The cache derives the profile path once from its own home and principal. It uses that path for the required read and passes it with the updated profile to the writer. Only a successful write produces a value retaining the path, principal and removed registration. After cache invalidation, session retirement uses that principal and registration. The checked confirmation releases its supplied retirement receipt only after the barrier succeeds on the retained path. On Unix the barrier syncs the parent directory. A composition theorem ties the selected directory and the exact principal spelling plus `.toml` to both callbacks, the exact registration selected for session retirement and the key in the successful reply. This is a lexical path guarantee. The theorem quantifies over write and sync callbacks. Its success postcondition identifies a single directory and filename for which both callback contracts hold. The modeled profile is opaque. The correspondence between its value and the serialized registration rows, the native cache and asynchronous handler wiring, native path joining, filesystem name equivalence, directory identity and execution of the sync remain refinement obligations. A failed directory sync withholds success after
 the live policy has changed. Persistence across power loss depends on the
 filesystem, the identity of that directory, and the storage device honoring
 those barriers. These assumptions and the recovery reader have yet to be

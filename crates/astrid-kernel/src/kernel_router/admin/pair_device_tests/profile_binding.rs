@@ -94,6 +94,7 @@ async fn queued_revocation_cannot_remove_a_new_registration_of_the_same_key() {
     assert_eq!(original.key_id, replacement.key_id);
     assert_ne!(original.registration_id, replacement.registration_id);
     seed(&kernel, &caller, &["auth:pair"], vec![]);
+    let previous_generation = original.registration_id;
     seed(&kernel, &target, &[], vec![original]);
     let caller_uid = kernel.principal_directory.uid_for(&caller).unwrap();
     let revoke = AdminRequestKind::PairDeviceRevoke {
@@ -131,15 +132,42 @@ async fn queued_revocation_cannot_remove_a_new_registration_of_the_same_key() {
     profile.save(&kernel.astrid_home, &target).unwrap();
     drop(guard);
 
-    assert!(matches!(queued.await, AdminResponseBody::Error(_)));
+    assert!(matches!(
+        queued.await,
+        AdminResponseBody::Error(reason) if reason.contains("no paired device")
+    ));
+    let live_generation = replacement.registration_id;
+    let key = astrid_core::profile::DeviceKeyId::new(replacement.key_id.clone()).unwrap();
     assert_eq!(load(&kernel, &target).auth.public_keys, [replacement]);
+
+    let previous = kernel
+        .device_sessions
+        .challenge(target.clone())
+        .unwrap()
+        .bind(key.clone(), previous_generation)
+        .unwrap();
+    let mut live = kernel
+        .device_sessions
+        .challenge(target.clone())
+        .unwrap()
+        .bind(key, live_generation)
+        .unwrap();
 
     let current = authorize_admin_request(&kernel, &context, &revoke)
         .await
         .unwrap();
-    assert!(matches!(
-        handlers::dispatch_authorized(&kernel, &current, revoke).await,
-        AdminResponseBody::PairDeviceRevoked { .. }
-    ));
+    let mut revoking = std::pin::pin!(handlers::dispatch_authorized(&kernel, &current, revoke));
+    tokio::select! {
+        biased;
+        result = &mut revoking => panic!("revocation acknowledged with a live session: {result:?}"),
+        () = live.retired() => {}
+    }
+    assert!(!previous.is_retired());
+    drop(live);
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(2), revoking)
+        .await
+        .expect("only the removed registration should be drained");
+    assert!(matches!(reply, AdminResponseBody::PairDeviceRevoked { .. }));
+    assert!(!previous.is_retired());
     assert!(load(&kernel, &target).auth.public_keys.is_empty());
 }

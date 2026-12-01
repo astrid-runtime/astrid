@@ -6,9 +6,9 @@ use tokio::sync::watch;
 
 mod phase;
 pub use phase::DeviceRetirement;
-use phase::{Entry, Phase};
+use phase::{Entry, Phase, RetirementScope};
 
-use super::{DeviceKeyId, DeviceRegistrationId};
+use super::{DeviceKeyId, DeviceRegistrationId, DeviceRevocationTarget};
 use crate::PrincipalId;
 
 /// Failure to establish or retire local device authority.
@@ -103,13 +103,47 @@ impl DeviceSessions {
         principal: &'a PrincipalId,
         key: &'a DeviceKeyId,
     ) -> Result<DeviceRetirement<'a>, DeviceSessionError> {
+        self.retire_selected(principal, key, RetirementScope::Fingerprint)
+            .await
+    }
+
+    /// Drain only sessions bound to the removed registration. Pending challenges
+    /// are fenced by fingerprint until they have selected a registration.
+    ///
+    /// # Errors
+    /// Fails if closure cannot be established for all selected channels.
+    pub async fn retire_registration<'a>(
+        &self,
+        principal: &'a PrincipalId,
+        target: &'a DeviceRevocationTarget,
+    ) -> Result<DeviceRetirement<'a>, DeviceSessionError> {
+        self.retire_selected(
+            principal,
+            target.key(),
+            RetirementScope::Registration(registration_generation(target.registration())),
+        )
+        .await
+    }
+
+    async fn retire_selected<'a>(
+        &self,
+        principal: &'a PrincipalId,
+        key: &'a DeviceKeyId,
+        scope: RetirementScope,
+    ) -> Result<DeviceRetirement<'a>, DeviceSessionError> {
         let batch = {
             let mut entries = self.0.lock().map_err(|_| DeviceSessionError::Unavailable)?;
             entries.retain(|entry| !entry.signal.is_closed());
-            phase::retire_and_capture(&mut entries, principal.as_str(), key.as_str(), |signal| {
-                signal.send_replace(true);
-                signal.clone()
-            })
+            phase::retire_and_capture(
+                &mut entries,
+                principal.as_str(),
+                key.as_str(),
+                scope,
+                |signal| {
+                    signal.send_replace(true);
+                    signal.clone()
+                },
+            )
         };
         for signal in batch.signals() {
             signal.closed().await;
@@ -117,6 +151,19 @@ impl DeviceSessions {
         batch
             .certify(watch::Sender::is_closed)
             .ok_or(DeviceSessionError::Unavailable)
+    }
+}
+
+fn registration_generation(registration: Option<DeviceRegistrationId>) -> Option<u128> {
+    registration.map(|id| uuid::Uuid::from(id).as_u128())
+}
+
+impl DeviceRetirement<'_> {
+    /// Check that this receipt covers the exact removed registration.
+    #[must_use]
+    pub fn certifies_registration(&self, target: &DeviceRevocationTarget) -> bool {
+        self.key_id() == target.key().as_str()
+            && self.certifies_generation(registration_generation(target.registration()))
     }
 }
 
@@ -140,6 +187,7 @@ impl DeviceChallenge {
             &mut entries,
             &self.signal,
             key.into_inner(),
+            registration_generation(registration),
             watch::Sender::same_channel,
         ) {
             phase::Binding::Bound => Ok(DeviceSession {

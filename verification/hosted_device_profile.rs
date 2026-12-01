@@ -220,7 +220,7 @@ fn bind_after_lookup(mut entries:Vec<Entry<u64>>, channel:u64, owner:&str, key:&
     entries.push(Entry { owner:owner.to_string(), phase:Phase::challenge(), signal:channel });
     let ghost before = entries@;
     if let Some((who,which)) = retire {
-        let _drains = registry::retire_entries(entries.as_mut_slice(),who,which);
+        let _drains = registry::retire_entries(entries.as_mut_slice(),who,which,registry::RetirementScope::Fingerprint);
         assert(registry::updated(before[n],entries@[n],who,which));
     }
     assert(entries@[n].phase.excludes(key@) == fenced(owner,key,retire));
@@ -230,7 +230,7 @@ fn bind_after_lookup(mut entries:Vec<Entry<u64>>, channel:u64, owner:&str, key:&
         }
     }
     let ghost prior = entries@;
-    let outcome = registry::bind_registered(entries.as_mut_slice(),&channel,key.to_string(),same_channel);
+    let outcome = registry::bind_registered(entries.as_mut_slice(),&channel,key.to_string(),None,same_channel);
     assert forall|i:int| 0 <= i < prior.len() && prior[i].signal == channel implies i == n by {};
     match outcome {Binding::Bound => true, _ => false}
 }

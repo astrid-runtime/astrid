@@ -717,10 +717,10 @@ async fn revoke_with_publication_barrier(
         },
         Err(error) => return err_internal(format!("profile update failed: {error}")),
     };
-    let (owner, fingerprint) = published.subject();
+    let (owner, registration) = published.subject();
     let receipt = match kernel
         .device_sessions
-        .retire_with_receipt(owner, fingerprint)
+        .retire_registration(owner, registration)
         .await
     {
         Ok(receipt) => receipt,
@@ -730,6 +730,11 @@ async fn revoke_with_publication_barrier(
             ));
         },
     };
+    if receipt.principal() != owner.as_str() || !receipt.certifies_registration(registration) {
+        return err_internal(
+            "device session retirement returned a different registration".to_owned(),
+        );
+    }
     let receipt = match published.confirm(receipt, |path| confirm(path)) {
         Ok(receipt) => receipt,
         Err(error) => {
