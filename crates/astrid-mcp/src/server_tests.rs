@@ -283,6 +283,98 @@ async fn modern_tool_call_drives_mrtr_through_astrid_elicitation() {
         .expect("server task should not panic");
 }
 
+async fn live_catalog_connection(name: &str) -> (McpService, tokio::task::JoinHandle<()>) {
+    let (server_transport, client_transport) = tokio::io::duplex(8192);
+    let server_task = tokio::spawn(async move {
+        let service = ModernLifecycleServer.serve(server_transport).await.unwrap();
+        let _ = service.waiting().await;
+    });
+    let service = AstridClientHandler::new(name, Arc::new(CapabilitiesHandler::new()))
+        .serve_with_lifecycle(client_transport, mcp_client_lifecycle())
+        .await
+        .unwrap();
+    assert!(service.list_all_tools().await.unwrap().is_empty());
+    (service, server_task)
+}
+
+#[tokio::test]
+async fn only_installed_connection_can_refresh_the_visible_tool_list() {
+    let name = "catalog";
+    let client = crate::McpClient::new(ServerManager::new(ServersConfig::default()));
+    let manager = client.server_manager();
+    let (first, first_task) = live_catalog_connection(name).await;
+    let first_identity = first.service().connection().clone();
+    let config = ServerConfig::stdio(name, "unused");
+    let mut initial = RunningServer::new(config.clone());
+    initial.service = Some(first);
+    manager
+        .running
+        .write()
+        .await
+        .insert(name.to_owned(), initial);
+    assert!(
+        manager
+            .apply_tool_notice(
+                name,
+                &first_identity,
+                vec![ToolDefinition::new("first", name)]
+            )
+            .await
+    );
+    assert!(client.get_tool(name, "first").await.unwrap().is_some());
+
+    let (second, second_task) = live_catalog_connection(name).await;
+    let second_identity = second.service().connection().clone();
+    assert!(
+        !manager
+            .apply_tool_notice(
+                name,
+                &second_identity,
+                vec![ToolDefinition::new("premature", name)]
+            )
+            .await
+    );
+    let mut replacement = RunningServer::new(config);
+    replacement.service = Some(second);
+    let previous = manager
+        .running
+        .write()
+        .await
+        .insert(name.to_owned(), replacement)
+        .unwrap();
+    assert!(
+        !manager
+            .apply_tool_notice(
+                name,
+                &first_identity,
+                vec![ToolDefinition::new("stale", name)]
+            )
+            .await
+    );
+    assert!(
+        manager
+            .apply_tool_notice(
+                name,
+                &second_identity,
+                vec![ToolDefinition::new("current", name)]
+            )
+            .await
+    );
+    let visible = client.list_tools().await.unwrap();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].name, "current");
+
+    manager.stop_owned(name, previous).await.unwrap();
+    manager.stop(name).await.unwrap();
+    assert!(client.list_tools().await.unwrap().is_empty());
+    for peer in [first_task, second_task] {
+        tokio::time::timeout(std::time::Duration::from_secs(2), peer)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
 /// Environment variable that selects the reluctant MCP subprocess fixture.
 #[cfg(unix)]
 pub(super) const RELUCTANT_FIXTURE_ENV: &str = "ASTRID_MCP_RELUCTANT_FIXTURE";
@@ -384,6 +476,10 @@ async fn refused_stdio_start_creates_no_log_directory_or_live_registration() {
             Arc::new(CapabilitiesHandler::new()),
             None,
             |_| {
+                assert!(
+                    manager.running.try_write().is_err(),
+                    "startup must retain the registry read guard"
+                );
                 Err(McpError::AuthorizationFailed {
                     reason: "owner changed".to_owned(),
                 })

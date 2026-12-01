@@ -77,6 +77,20 @@ fn start_current_principal_registration(
     Ok(principal_stdio_start(owner, alias, forward, reverse, registration))
 }
 
+/// A missing, unopened or replaced connection cannot change the installed tools.
+fn publish_installed_tool_list(
+    installed: Option<&u64>, origin: &u64, old_tools: u64, notice: u64,
+) -> (out: (bool, u64))
+    ensures out == if installed matches Some(connection) && *connection == *origin
+        { (true, notice) } else { (false, old_tools) },
+{
+    let mut visible = old_tools;
+    let accepted = crate::mcp_catalog_update::publish(installed, origin, &mut visible, notice,
+        |a: &u64, b: &u64| -> (same: bool) ensures same == (*a == *b), { *a == *b },
+    );
+    (accepted, visible)
+}
+
 /// Compose manifest admission with the two authority fields read by stdio
 /// command preparation. The native ServerConfig assembly transfers the fields.
 fn native_capsule_command<D,P,C,T,E,B:crate::stdio_policy::Builder<C,T,E>>(

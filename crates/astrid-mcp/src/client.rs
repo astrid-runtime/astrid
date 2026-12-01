@@ -5,7 +5,6 @@
 use rmcp::model::CallToolRequestParams;
 use serde_json::Value;
 use std::sync::Arc;
-use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 
 use crate::capabilities::{CapabilitiesHandler, ServerNotice};
@@ -21,8 +20,6 @@ use tokio::sync::mpsc;
 pub struct McpClient {
     /// Server manager.
     servers: Arc<ServerManager>,
-    /// Cached tools from all servers.
-    tools_cache: Arc<RwLock<Vec<ToolDefinition>>>,
     /// Capabilities handler for server-initiated requests.
     capabilities: Arc<CapabilitiesHandler>,
     /// Sender for server notifications (tools changed, etc.).
@@ -37,19 +34,17 @@ impl McpClient {
     #[must_use]
     pub fn new(servers: ServerManager) -> Self {
         let servers = Arc::new(servers);
-        let tools_cache = Arc::new(RwLock::new(Vec::new()));
 
         let (notice_tx, notice_rx) = mpsc::unbounded_channel();
 
         let client = Self {
             servers: Arc::clone(&servers),
-            tools_cache: Arc::clone(&tools_cache),
             capabilities: Arc::new(CapabilitiesHandler::new()),
             notice_tx,
         };
 
         // Spawn the background listener that processes server notifications.
-        Self::spawn_notice_listener(notice_rx, Arc::clone(&servers), tools_cache);
+        Self::spawn_notice_listener(notice_rx, Arc::clone(&servers));
 
         client
     }
@@ -72,33 +67,25 @@ impl McpClient {
     }
 
     /// Spawn a background task that listens for `ServerNotice` messages and
-    /// updates the server manager + tools cache accordingly.
+    /// updates the tool list of the notifying connection.
     fn spawn_notice_listener(
         mut rx: mpsc::UnboundedReceiver<ServerNotice>,
         servers: Arc<ServerManager>,
-        tools_cache: Arc<RwLock<Vec<ToolDefinition>>>,
     ) {
         tokio::spawn(async move {
             while let Some(notice) = rx.recv().await {
                 match notice {
-                    ServerNotice::ToolsRefreshed { server_name, tools } => {
-                        // Update the individual server's tool list.
-                        if let Err(e) = servers.set_server_tools(&server_name, tools).await {
-                            warn!(
-                                server = %server_name,
-                                error = %e,
-                                "Failed to update server tools from notification"
-                            );
-                            continue;
+                    ServerNotice::ToolsRefreshed {
+                        server_name,
+                        connection,
+                        tools,
+                    } => {
+                        if servers
+                            .apply_tool_notice(&server_name, &connection, tools)
+                            .await
+                        {
+                            info!(server = %server_name, "Refreshed tools for the installed connection");
                         }
-                        // Rebuild the global tools cache.
-                        let all = servers.all_tools().await;
-                        let mut cache = tools_cache.write().await;
-                        *cache = all;
-                        info!(
-                            server = %server_name,
-                            "Tools cache refreshed from server notification"
-                        );
                     },
                     ServerNotice::UplinksRegistered { server_name, .. } => {
                         // Uplink registrations are handled by McpPlugin
@@ -135,9 +122,6 @@ impl McpClient {
 
         info!(server = server_name, "MCP connection established");
 
-        // Refresh tools cache
-        self.refresh_tools_cache().await?;
-
         Ok(())
     }
 
@@ -168,8 +152,6 @@ impl McpClient {
 
         info!(server = name, "Dynamic MCP connection established");
 
-        self.refresh_tools_cache().await?;
-
         Ok(())
     }
 
@@ -180,7 +162,6 @@ impl McpClient {
     /// Returns an error if the server cannot be stopped.
     pub async fn disconnect(&self, server_name: &str) -> McpResult<()> {
         self.servers.stop(server_name).await?;
-        self.refresh_tools_cache().await?;
         Ok(())
     }
 
@@ -188,11 +169,7 @@ impl McpClient {
     ///
     /// Returns the number of servers successfully connected.
     ///
-    /// # Errors
-    ///
-    /// Returns an error only if refreshing the tools cache fails.
-    /// Individual server connection failures are logged but do not abort
-    /// the remaining servers.
+    /// Logs connection failures and continues with each remaining server.
     pub async fn connect_auto_servers(&self) -> McpResult<usize> {
         let names = self.servers.list_auto_start_names();
         let mut connected: usize = 0;
@@ -206,7 +183,6 @@ impl McpClient {
             }
         }
 
-        self.refresh_tools_cache().await?;
         Ok(connected)
     }
 
@@ -216,12 +192,7 @@ impl McpClient {
     ///
     /// Returns an error if servers cannot be stopped.
     pub async fn disconnect_all(&self) -> McpResult<()> {
-        self.servers.stop_all().await?;
-        {
-            let mut cache = self.tools_cache.write().await;
-            cache.clear();
-        }
-        Ok(())
+        self.servers.stop_all().await
     }
 
     /// Shut down the client, disconnecting from all servers.
@@ -239,8 +210,7 @@ impl McpClient {
     ///
     /// Returns an error if tools cannot be listed (currently infallible).
     pub async fn list_tools(&self) -> McpResult<Vec<ToolDefinition>> {
-        let cache = self.tools_cache.read().await;
-        Ok(cache.clone())
+        Ok(self.servers.all_tools().await)
     }
 
     /// Get a specific tool definition.
@@ -249,11 +219,7 @@ impl McpClient {
     ///
     /// Returns an error if the tool cannot be retrieved (currently infallible).
     pub async fn get_tool(&self, server: &str, tool: &str) -> McpResult<Option<ToolDefinition>> {
-        let cache = self.tools_cache.read().await;
-        Ok(cache
-            .iter()
-            .find(|t| t.server == server && t.name == tool)
-            .cloned())
+        Ok(self.servers.find_tool(server, tool).await)
     }
 
     /// Call a tool on a server.
@@ -321,14 +287,6 @@ impl McpClient {
         Ok(ToolResult::from(result))
     }
 
-    /// Refresh the tools cache from all running servers.
-    async fn refresh_tools_cache(&self) -> McpResult<()> {
-        let tools = self.servers.all_tools().await;
-        let mut cache = self.tools_cache.write().await;
-        *cache = tools;
-        Ok(())
-    }
-
     /// List running servers.
     pub async fn list_servers(&self) -> Vec<String> {
         self.servers.list_running().await
@@ -349,8 +307,7 @@ impl McpClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if the server fails to restart or the tools cache
-    /// cannot be refreshed.
+    /// Returns an error if the server fails to restart.
     pub async fn reconnect(&self, name: &str) -> McpResult<()> {
         self.servers
             .restart(
@@ -359,7 +316,6 @@ impl McpClient {
                 Some(self.notice_tx.clone()),
             )
             .await?;
-        self.refresh_tools_cache().await?;
         Ok(())
     }
 
@@ -383,9 +339,6 @@ impl McpClient {
                 Some(self.notice_tx.clone()),
             )
             .await?;
-        if restarted {
-            self.refresh_tools_cache().await?;
-        }
         Ok(restarted)
     }
 
@@ -428,12 +381,11 @@ impl McpClient {
 
 /// `McpClient` is cheaply cloneable — all fields are `Arc`-wrapped (or
 /// cloneable senders), so clones share the same underlying `ServerManager`,
-/// tools cache, capabilities handler, and notice channel.
+/// capabilities handler, and notice channel.
 impl Clone for McpClient {
     fn clone(&self) -> Self {
         Self {
             servers: Arc::clone(&self.servers),
-            tools_cache: Arc::clone(&self.tools_cache),
             capabilities: Arc::clone(&self.capabilities),
             notice_tx: self.notice_tx.clone(),
         }

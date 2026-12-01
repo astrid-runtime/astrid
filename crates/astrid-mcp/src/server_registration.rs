@@ -263,7 +263,9 @@ async fn dial(
                 }).map_err(|_| McpError::ServerNotRunning { name: name.to_owned() })?;
                 // Hold ownership through the synchronous native start. For a
                 // capsule that call also holds the principal-directory binding.
-                start(StdioStart::new(manager, selected.key(), selected.config()))?
+                let started = start(StdioStart::new(manager, selected.key(), selected.config()));
+                drop(running);
+                started?
             };
             let (service, info, tools) =
                 ServerManager::handshake_stdio(name, transport, handler, notice_tx).await?;

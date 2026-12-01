@@ -699,6 +699,8 @@ mod hosted_retirement_recovery;
 #[path = "../crates/astrid-kernel/src/authority_recovery/publication.rs"]
 mod retirement_publication;
 
+#[path = "../crates/astrid-mcp/src/server/catalog_update.rs"]
+mod mcp_catalog_update;
 #[path = "../crates/astrid-mcp/src/server/peer_selection.rs"]
 mod peer_selection;
 #[path = "../crates/astrid-mcp/src/server/tool_call.rs"]

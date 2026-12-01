@@ -25,6 +25,19 @@ def defects():
         lambda text: replace_once(text, "{ if row.0 == insertion { Some(*row) } else { None } },", "{ Some(*row) },"),
         current_start,
     )
+    catalog_update = Path("crates/astrid-mcp/src/server/catalog_update.rs")
+    yield (
+        "MCP tool-list publication ignores its origin connection",
+        catalog_update,
+        lambda text: replace_once(text, "Some(connection) => same.ensures((connection, origin), accepted),", "Some(_) => true,"),
+        current_start,
+    )
+    yield (
+        "MCP tool-list publication loses the visible catalog on refusal",
+        catalog_update,
+        lambda text: replace_once(text, "*final(tools) == if accepted { replacement } else { *old(tools) },", "accepted ==> *final(tools) == replacement,"),
+        current_start,
+    )
     invocation = Path("crates/astrid-cli/src/commands/mcp/server/invocation.rs")
     for label, original, changed in [
         ("requested tool", "call.parts() == (name,arguments)", "call.parts().1 == arguments"),
