@@ -50,7 +50,7 @@ async fn check_live_policy(update: impl FnOnce(&mut PrincipalProfile), reason: &
         .event_bus
         .subscribe_topic(astrid_events::ipc::Topic::audit_entry().as_str());
     let guard = kernel.admin_write_lock.lock().await;
-    let mut revoke = std::pin::pin!(pair_device_handlers::revoke_and_audit(
+    let mut revoke = Box::pin(pair_device_handlers::revoke_and_audit(
         &kernel,
         &admission,
         &target,
@@ -69,13 +69,13 @@ async fn check_live_policy(update: impl FnOnce(&mut PrincipalProfile), reason: &
     // Leave the admission profile cached to require a fresh policy observation.
     drop(guard);
 
-    let list = handlers::dispatch_authorized(
+    let list = Box::pin(handlers::dispatch_authorized(
         &kernel,
         &admission,
         AdminRequestKind::PairDeviceList {
             principal: target.clone(),
         },
-    );
+    ));
     let (listing, removal) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         tokio::join!(list, revoke)
     })
