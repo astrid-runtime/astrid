@@ -358,9 +358,10 @@ The checked transition permits the target operation only through both
 decisions and supplies that same target to each callback. A kernel regression
 replaces the authenticating registration after admission and confirms both
 operations deny access, preserve the target, and publish denied outcomes.
-Admission-time revocation selection, the native policy readers, and the
-lifecycle and transport adapters remain refinement boundaries.
-Revocation also captures the unique
+Admission-time revocation selection uses the same policy gate under the
+administration lock before reading the target profile. Native policy readers
+and the lifecycle and transport adapters remain refinement boundaries.
+Revocation captures the unique
 fingerprint and its registration ID. Under the profile update lock the core
 removal transition checks the same identifier and generation before mutating
 the profile. Verus checks that success removes precisely that record and

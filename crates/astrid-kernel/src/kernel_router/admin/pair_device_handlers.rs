@@ -603,27 +603,30 @@ fn run_pair_profile_effect<R>(
     .map_err(PairIssueError::Unauthorized)?
 }
 
-/// Capture the record inside the same alias/UID binding used by the effect.
-pub(super) fn capture_revocation(
-    kernel: &crate::Kernel,
+/// Revalidate before reading the target device at admission, then retain the
+/// selected registration for the later policy and removal checks.
+pub(super) async fn capture_revocation(
+    kernel: &Arc<crate::Kernel>,
     authorization: &AuthorizedRequest,
     principal: &PrincipalId,
     key_id: &str,
-) -> Result<DeviceRevocationTarget, String> {
-    let key = DeviceKeyId::new(key_id.to_owned())?;
-    with_pair_profile(kernel, Some(authorization), principal, |target| {
+) -> Result<DeviceRevocationTarget, PairIssueError> {
+    let key = DeviceKeyId::new(key_id.to_owned()).map_err(PairIssueError::BadInput)?;
+    let _guard = kernel.admin_write_lock.lock().await;
+    run_pair_profile_effect(kernel, Some(authorization), principal, |target| {
         let profile = PrincipalProfile::load_required(&kernel.astrid_home, target)
             .map_err(|error| {
                 if matches!(&error, ProfileError::Io(io) if io.kind() == std::io::ErrorKind::NotFound) {
-                    format!("principal {target} does not exist (no profile.toml)")
+                    PairIssueError::BadInput(format!("principal {target} does not exist (no profile.toml)"))
                 } else {
-                    format!("profile load failed: {error}")
+                    PairIssueError::Internal(format!("profile load failed: {error}"))
                 }
             })?;
-        profile
-            .auth
-            .revocation_target(key)
-            .ok_or_else(|| format!("no paired device with key_id {key_id} on principal {target}"))
+        profile.auth.revocation_target(key).ok_or_else(|| {
+            PairIssueError::BadInput(format!(
+                "no paired device with key_id {key_id} on principal {target}"
+            ))
+        })
     })?
 }
 

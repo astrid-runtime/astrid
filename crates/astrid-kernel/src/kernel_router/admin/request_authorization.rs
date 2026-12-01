@@ -135,11 +135,19 @@ pub(super) async fn authorize_admin_request(
             &authorization,
             principal,
             key_id,
-        ) {
+        )
+        .await
+        {
             Ok(target) => authorization.device_revocation = Some(target),
             Err(error) => {
-                record_admin_authorization_failure(kernel, context, &error).await;
-                return Err(error);
+                use super::pair_issue_result::PairIssueError;
+                let reason = match &error {
+                    PairIssueError::Unauthorized(reason)
+                    | PairIssueError::BadInput(reason)
+                    | PairIssueError::Internal(reason) => reason.clone(),
+                };
+                record_pair_profile_outcome(kernel, context, &Err(error)).await;
+                return Err(reason);
             },
         }
     }

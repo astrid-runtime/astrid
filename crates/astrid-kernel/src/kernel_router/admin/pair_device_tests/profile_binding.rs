@@ -368,3 +368,46 @@ async fn assert_denied_profile_audits(kernel: &Kernel, audit: &mut astrid_events
         ));
     }
 }
+
+#[tokio::test]
+async fn queued_revocation_admission_rechecks_policy_before_capturing_the_target() {
+    let (_dir, kernel) = fixture().await;
+    let caller = pid("queued_caller");
+    let target = pid("pair_target");
+    let target_device = full_device('a');
+    seed(&kernel, &caller, &["auth:pair"], vec![]);
+    seed(&kernel, &target, &[], vec![target_device.clone()]);
+    let context = AdminAuthorizationContext {
+        caller: &caller,
+        expected_uid: Some(kernel.principal_directory.uid_for(&caller).unwrap()),
+        device: astrid_events::ipc::DeviceStamp {
+            fingerprint: None,
+            registration: None,
+        },
+        method: "admin.auth.pair.revoke",
+        required_cap: "auth:pair",
+        target_principal: Some(&target),
+        audit_params: None,
+    };
+    let request = AdminRequestKind::PairDeviceRevoke {
+        principal: target.clone(),
+        key_id: full_device('b').key_id,
+    };
+    let guard = kernel.admin_write_lock.lock().await;
+    let mut admission = Box::pin(authorize_admin_request(&kernel, &context, &request));
+    tokio::select! {
+        biased;
+        result = &mut admission => panic!("admission inspected the profile while the writer lock was held: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    let mut profile = load(&kernel, &caller);
+    profile.enabled = false;
+    profile.save(&kernel.astrid_home, &caller).unwrap();
+    drop(guard);
+    let reason = tokio::time::timeout(std::time::Duration::from_secs(2), admission)
+        .await
+        .expect("admission after releasing the writer lock")
+        .unwrap_err();
+    assert!(reason.contains("is disabled"), "{reason}");
+    assert_eq!(load(&kernel, &target).auth.public_keys, [target_device]);
+}
