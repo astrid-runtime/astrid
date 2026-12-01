@@ -929,7 +929,14 @@ async fn handle_admin_request(
     let success_row_skipped = audit_handlers::omit_success_admin_audit(&req.kind);
     let body = match req.kind {
         AdminRequestKind::PairDeviceRevoke { principal, key_id } => {
-            pair_device_handlers::revoke_and_audit(kernel, &principal, &key_id, &context).await
+            pair_device_handlers::revoke_and_audit(
+                kernel,
+                &authorization,
+                &principal,
+                &key_id,
+                &context,
+            )
+            .await
         },
         kind => handlers::dispatch_authorized(kernel, &authorization, kind).await,
     };

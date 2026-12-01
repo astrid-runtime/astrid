@@ -447,10 +447,16 @@ async fn pair_device_dispatch(
             super::pair_device_handlers::pair_device_redeem(kernel, token, public_key).await
         },
         AdminRequestKind::PairDeviceList { principal } => {
-            super::pair_device_handlers::pair_device_list(kernel, &principal)
+            super::pair_device_handlers::pair_device_list(kernel, authorization, &principal).await
         },
         AdminRequestKind::PairDeviceRevoke { principal, key_id } => {
-            super::pair_device_handlers::pair_device_revoke(kernel, &principal, &key_id).await
+            super::pair_device_handlers::pair_device_revoke(
+                kernel,
+                authorization,
+                &principal,
+                &key_id,
+            )
+            .await
         },
         _ => AdminResponseBody::Error("not a pair-device request".to_string()),
     }

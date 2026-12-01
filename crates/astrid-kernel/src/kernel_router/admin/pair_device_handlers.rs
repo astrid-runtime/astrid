@@ -39,7 +39,7 @@ use crate::pair_token::{self, DurablePairToken, DurablePairTokenStore, MAX_EXPIR
 /// device to be close at hand.
 const DEFAULT_EXPIRY_SECS: u64 = 5 * 60;
 
-type PairIssuerAuthority = (PrincipalProfile, Arc<GroupConfig>, Option<DeviceScope>);
+type PairCallerAuthority = (PrincipalProfile, Arc<GroupConfig>, Option<DeviceScope>);
 
 fn pair_token_store(kernel: &Arc<crate::Kernel>) -> Result<DurablePairTokenStore, String> {
     let unavailable = || "pair-token durable storage is unavailable".to_owned();
@@ -47,12 +47,13 @@ fn pair_token_store(kernel: &Arc<crate::Kernel>) -> Result<DurablePairTokenStore
     DurablePairTokenStore::new(store.kv()).map_err(|_| unavailable())
 }
 
-fn current_pair_issuer_authority(
+fn current_pair_caller_authority(
     kernel: &Arc<crate::Kernel>,
     caller: &PrincipalId,
-    issuer_device_key_id: Option<&str>,
+    device_key_id: Option<&str>,
+    required_cap: &str,
     admitted: bool,
-) -> Result<PairIssuerAuthority, PairIssueError> {
+) -> Result<PairCallerAuthority, PairIssueError> {
     let profile =
         PrincipalProfile::load_required(&kernel.astrid_home, caller).map_err(|error| {
             if matches!(&error, ProfileError::Io(io) if io.kind() == std::io::ErrorKind::NotFound) {
@@ -63,7 +64,9 @@ fn current_pair_issuer_authority(
                     PairIssueError::BadInput(message)
                 }
             } else {
-                PairIssueError::Internal(format!("issuer profile resolution failed: {error}"))
+                PairIssueError::Internal(format!(
+                    "pairing caller profile resolution failed: {error}"
+                ))
             }
         })?;
     if !profile.enabled {
@@ -71,13 +74,9 @@ fn current_pair_issuer_authority(
             "caller principal {caller} is disabled"
         )));
     }
-    let issuer_scope = crate::kernel_router::resolve_device_scope(
-        &profile,
-        caller,
-        issuer_device_key_id,
-        "self:auth:pair",
-    )
-    .map_err(|error| PairIssueError::Unauthorized(error.to_string()))?;
+    let issuer_scope =
+        crate::kernel_router::resolve_device_scope(&profile, caller, device_key_id, required_cap)
+            .map_err(|error| PairIssueError::Unauthorized(error.to_string()))?;
     Ok((profile, kernel.groups.load_full(), issuer_scope))
 }
 
@@ -107,10 +106,11 @@ pub(super) async fn pair_device_issue(
     };
 
     let _guard = kernel.admin_write_lock.lock().await;
-    let (profile, groups, issuer_scope) = current_pair_issuer_authority(
+    let (profile, groups, issuer_scope) = current_pair_caller_authority(
         kernel,
         caller,
         issuer_device_key_id,
+        "self:auth:pair",
         authorization.is_some(),
     )?;
     let stored_scope = validate_pair_issue_authority(
@@ -507,16 +507,56 @@ async fn pair_device_redeem_reserved(
     }))
 }
 
+/// The caller must still hold the operation's capability under the admin lock.
+fn recheck_profile_action(
+    kernel: &Arc<crate::Kernel>,
+    authorization: Option<&AuthorizedRequest>,
+    target: &PrincipalId,
+) -> Result<(), PairIssueError> {
+    let Some(admitted) = authorization else {
+        return Ok(());
+    };
+    let caller = &admitted.principal;
+    let required_cap = if caller == target {
+        "self:auth:pair"
+    } else {
+        "auth:pair"
+    };
+    admitted
+        .capability_check()
+        .require(required_cap)
+        .map_err(|error| PairIssueError::Unauthorized(error.to_string()))?;
+    let (profile, groups, device_scope) = current_pair_caller_authority(
+        kernel,
+        caller,
+        admitted.device_key_id.as_ref().map(DeviceKeyId::as_str),
+        required_cap,
+        true,
+    )?;
+    let check = CapabilityCheck::new(&profile, &groups, caller.clone());
+    let check = match &device_scope {
+        Some(scope) => check.with_device_scope(scope),
+        None => check,
+    };
+    check
+        .require(required_cap)
+        .map_err(|error| PairIssueError::Unauthorized(error.to_string()))
+}
+
 /// List the paired devices on `principal`'s profile as fingerprint-level
 /// summaries. The raw ed25519 pubkey is never surfaced — only the
 /// deterministic `key_id`, label, scope, and pairing timestamp.
 ///
-/// Read-only: no write lock, no profile mutation. A missing profile is a
-/// not-found error (a phantom principal has no devices to list).
-pub(crate) fn pair_device_list(
+/// Hold the administration lock through the live policy check and read.
+pub(super) async fn pair_device_list(
     kernel: &Arc<crate::Kernel>,
+    authorization: Option<&AuthorizedRequest>,
     principal: &PrincipalId,
 ) -> AdminResponseBody {
+    let _guard = kernel.admin_write_lock.lock().await;
+    if let Err(error) = recheck_profile_action(kernel, authorization, principal) {
+        return error.into_body();
+    }
     let profile_path = kernel.astrid_home.profile_path(principal);
     if !profile_path.exists() {
         return err_bad_input(format!(
@@ -554,8 +594,9 @@ pub(crate) fn pair_device_list(
 /// saved atomically and the profile cache invalidated so the kernel cap-gate
 /// fails closed for that key immediately. A `key_id` that matches no device is
 /// a not-found error (fail-closed — never a silent success).
-pub(crate) async fn pair_device_revoke(
+pub(super) async fn pair_device_revoke(
     kernel: &Arc<crate::Kernel>,
+    authorization: Option<&AuthorizedRequest>,
     principal: &PrincipalId,
     key_id: &str,
 ) -> AdminResponseBody {
@@ -563,12 +604,13 @@ pub(crate) async fn pair_device_revoke(
     let confirm = confirm_profile_publication;
     #[cfg(not(unix))]
     let confirm = |_: &std::path::Path| Ok(());
-    revoke_with_publication_barrier(kernel, principal, key_id, confirm, None).await
+    revoke_with_publication_barrier(kernel, authorization, principal, key_id, confirm, None).await
 }
 
 /// Revoke and publish the terminal audit outcome before releasing the admin lock.
 pub(super) async fn revoke_and_audit(
     kernel: &Arc<crate::Kernel>,
+    authorization: &AuthorizedRequest,
     principal: &PrincipalId,
     key_id: &str,
     context: &super::request_authorization::AdminAuthorizationContext<'_>,
@@ -577,7 +619,15 @@ pub(super) async fn revoke_and_audit(
     let confirm = confirm_profile_publication;
     #[cfg(not(unix))]
     let confirm = |_: &std::path::Path| Ok(());
-    revoke_with_publication_barrier(kernel, principal, key_id, confirm, Some(context)).await
+    revoke_with_publication_barrier(
+        kernel,
+        Some(authorization),
+        principal,
+        key_id,
+        confirm,
+        Some(context),
+    )
+    .await
 }
 
 // The replacement file has already been synced. Unix filesystems also
@@ -598,6 +648,7 @@ pub(super) async fn revoke_with_failed_directory_sync(
 ) -> AdminResponseBody {
     revoke_with_publication_barrier(
         kernel,
+        None,
         principal,
         key_id,
         |path| {
@@ -611,6 +662,7 @@ pub(super) async fn revoke_with_failed_directory_sync(
 
 async fn revoke_with_publication_barrier(
     kernel: &Arc<crate::Kernel>,
+    authorization: Option<&AuthorizedRequest>,
     principal: &PrincipalId,
     key_id: &str,
     confirm: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
@@ -623,6 +675,13 @@ async fn revoke_with_publication_barrier(
         },
     };
     let _guard = kernel.admin_write_lock.lock().await;
+    if let Err(error) = recheck_profile_action(kernel, authorization, principal) {
+        let body = error.into_body();
+        if let Some(context) = audit {
+            super::request_authorization::record_pair_revoke_outcome(kernel, context, &body).await;
+        }
+        return body;
+    }
     let body = revoke_locked(kernel, principal, &key_id, confirm).await;
     if let Some(context) = audit {
         super::request_authorization::record_pair_revoke_outcome(kernel, context, &body).await;
