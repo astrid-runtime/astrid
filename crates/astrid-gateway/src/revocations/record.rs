@@ -5,6 +5,23 @@ use vstd::prelude::*;
 verus! {
 /// Fixed host-only namespace for gateway revocation state.
 pub const REVOCATION_NAMESPACE: &str = "system:gateway:revocations";
+/// Tie the recovery request to the same namespace as the point writers.
+pub(crate) fn scan<T,V,F>(visit: V, fetch: F) -> (out: T)
+    where F: FnOnce(&'static str, V) -> T,
+    requires fetch.requires((REVOCATION_NAMESPACE, visit)),
+    ensures fetch.ensures((REVOCATION_NAMESPACE, visit), out),
+{
+    fetch(REVOCATION_NAMESPACE, visit)
+}
+
+pub(crate) fn decode_row(namespace: &str, value: &[u8]) -> (out: Option<u64>)
+    ensures out == if namespace@ == REVOCATION_NAMESPACE@ && value.len() == 8 {
+        Some(vstd::bytes::spec_u64_from_le_bytes(value@))
+    } else { None },
+{
+    if namespace == REVOCATION_NAMESPACE { epoch::decode(value) } else { None }
+}
+
 pub(crate) struct Record<'a> {
     pub(crate) namespace: &'a str,
     pub(crate) key: &'a str,

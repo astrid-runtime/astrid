@@ -256,6 +256,26 @@ pub trait KvStore: Send + Sync {
         Ok(())
     }
 
+    /// Visit all entries in one namespace. Native range stores override this
+    /// to deliver keys and values from one captured projection.
+    ///
+    /// The compatibility implementation performs separate reads and fails if
+    /// an enumerated row disappears. Its caller must arrange write exclusion
+    /// if it requires a single snapshot.
+    async fn visit_namespace(
+        &self,
+        namespace: &str,
+        mut visit: KvEntryVisitor,
+    ) -> StorageResult<()> {
+        for key in self.list_keys(namespace).await? {
+            let value = self.get(namespace, &key).await?.ok_or_else(|| {
+                StorageError::NotFound(format!("KV row {key:?} disappeared during traversal"))
+            })?;
+            visit(namespace, &key, &value)?;
+        }
+        Ok(())
+    }
+
     /// List at most `limit` keys after an exclusive lexical cursor.
     ///
     /// Durable range backends override this to avoid materializing an entire

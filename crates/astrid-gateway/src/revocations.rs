@@ -37,11 +37,12 @@ use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::Context;
 use astrid_core::PrincipalId;
-use astrid_storage::KvStore;
+use astrid_storage::kv::KvEntryVisitor;
+use astrid_storage::{KvStore, StorageError, StorageResult};
 
 use principal_key::PREFIX as PRINCIPAL_PREFIX;
 pub use record::REVOCATION_NAMESPACE;
@@ -288,53 +289,77 @@ pub async fn apply_device_revocation<S: BuildHasher>(
     Ok(publish_device_epoch(revoked_key_ids, key_id, durable_epoch))
 }
 
-/// Load all durable principal and device epochs from the fixed control
-/// namespace. Every key/value is bounded and validated before publication.
+#[derive(Default)]
+struct RecoveredFences {
+    principals: HashMap<PrincipalId, u64>,
+    devices: HashMap<String, u64>,
+    count: usize,
+}
+
+impl RecoveredFences {
+    fn visit(&mut self, namespace: &str, key: &str, value: &[u8]) -> StorageResult<()> {
+        if namespace != REVOCATION_NAMESPACE {
+            return Err(StorageError::InvalidKey(format!(
+                "unexpected revocation namespace {namespace:?}"
+            )));
+        }
+        if !key.starts_with(PRINCIPAL_PREFIX) && !key.starts_with(DEVICE_PREFIX) {
+            return Ok(());
+        }
+        if self.count == MAX_REVOCATION_ENTRIES {
+            return Err(StorageError::InvalidKey(
+                "gateway revocation namespace exceeds entry cap".to_owned(),
+            ));
+        }
+        self.count = self.count.saturating_add(1);
+        let epoch = record::decode_row(namespace, value).ok_or_else(|| {
+            StorageError::Serialization(format!(
+                "revocation KV value for {key:?} has {} bytes; expected 8",
+                value.len()
+            ))
+        })?;
+        if let Some(id) = key.strip_prefix(DEVICE_PREFIX) {
+            if id.is_empty() || id.contains('/') {
+                return Err(StorageError::InvalidKey(format!(
+                    "invalid device revocation key {key:?}"
+                )));
+            }
+            fences::install_row(&mut self.devices, id.to_owned(), epoch);
+        } else {
+            let principal = principal_key::owner(key)
+                .and_then(|alias| PrincipalId::new(alias).ok())
+                .ok_or_else(|| {
+                    StorageError::InvalidKey(format!("invalid principal revocation key {key:?}"))
+                })?;
+            fences::install_row(&mut self.principals, principal, epoch);
+        }
+        Ok(())
+    }
+}
+
+/// Load the durable principal and device epochs together. In the native
+/// tree store both kinds of row come from the same captured projection.
 pub async fn load_from_store(
     store: &dyn KvStore,
 ) -> anyhow::Result<(HashMap<PrincipalId, u64>, HashMap<String, u64>)> {
-    let principal_keys = store
-        .list_keys_with_prefix(REVOCATION_NAMESPACE, PRINCIPAL_PREFIX)
-        .await
-        .map_err(|error| anyhow::anyhow!("list principal revocations: {error}"))?;
-    let device_keys = store
-        .list_keys_with_prefix(REVOCATION_NAMESPACE, DEVICE_PREFIX)
-        .await
-        .map_err(|error| anyhow::anyhow!("list device revocations: {error}"))?;
-    if principal_keys.len().saturating_add(device_keys.len()) > MAX_REVOCATION_ENTRIES {
-        anyhow::bail!("gateway revocation namespace exceeds entry cap");
-    }
-    let mut principals = HashMap::with_capacity(principal_keys.len());
-    for key in principal_keys {
-        let alias = principal_key::owner(&key)
-            .ok_or_else(|| anyhow::anyhow!("invalid principal revocation key {key:?}"))?;
-        let principal = PrincipalId::new(alias).map_err(|error| {
-            anyhow::anyhow!("invalid principal revocation key {key:?}: {error}")
-        })?;
-        let record = record::Record::at(&key);
-        let value = record
-            .read(|ns, path| store.get(ns, path))
-            .await
-            .map_err(|error| anyhow::anyhow!("read principal revocation {key:?}: {error}"))?
-            .ok_or_else(|| {
-                anyhow::anyhow!("principal revocation {key:?} disappeared during load")
-            })?;
-        fences::install_row(&mut principals, principal, decode_epoch(&value, &key)?);
-    }
-    let mut devices = HashMap::with_capacity(device_keys.len());
-    for key in device_keys {
-        let key_id = key
-            .strip_prefix(DEVICE_PREFIX)
-            .filter(|key_id| !key_id.is_empty() && !key_id.contains('/'))
-            .ok_or_else(|| anyhow::anyhow!("invalid device revocation key {key:?}"))?;
-        let value = store
-            .get(REVOCATION_NAMESPACE, &key)
-            .await
-            .map_err(|error| anyhow::anyhow!("read device revocation {key:?}: {error}"))?
-            .ok_or_else(|| anyhow::anyhow!("device revocation {key:?} disappeared during load"))?;
-        devices.insert(key_id.to_owned(), decode_epoch(&value, &key)?);
-    }
-    Ok((principals, devices))
+    let rows = Arc::new(Mutex::new(RecoveredFences::default()));
+    let staging = Arc::clone(&rows);
+    let visit: KvEntryVisitor = Box::new(move |namespace, key, value| {
+        staging
+            .lock()
+            .map_err(|error| StorageError::Internal(error.to_string()))?
+            .visit(namespace, key, value)
+    });
+    record::scan(visit, |namespace, visit| {
+        store.visit_namespace(namespace, visit)
+    })
+    .await
+    .context("read gateway revocation namespace")?;
+    let recovered = Arc::into_inner(rows)
+        .ok_or_else(|| anyhow::anyhow!("revocation backend retained its visitor"))?
+        .into_inner()
+        .map_err(|error| anyhow::anyhow!("revocation recovery staging failed: {error}"))?;
+    Ok((recovered.principals, recovered.devices))
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

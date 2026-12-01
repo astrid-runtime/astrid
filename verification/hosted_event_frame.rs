@@ -5,6 +5,25 @@ use vstd::prelude::*;
 use vstd::string::StringSliceAdditionalSpecFns;
 
 verus! {
+/// Use the checked recovery request and decode the exact bytes the reader
+/// supplies, refusing a row tagged with any other namespace.
+fn scan_fence(visited_namespace: &str, value: &[u8]) -> (out: (&'static str, Option<u64>))
+    ensures out.0 == crate::gateway_record::REVOCATION_NAMESPACE,
+        out.1 == if visited_namespace@ == crate::gateway_record::REVOCATION_NAMESPACE@ && value.len() == 8 {
+            Some(vstd::bytes::spec_u64_from_le_bytes(value@))
+        } else { None },
+{
+    let fetch = |requested: &'static str, _: ()| -> (row: (&'static str, Option<u64>))
+        ensures row.0 == requested,
+            row.1 == if visited_namespace@ == crate::gateway_record::REVOCATION_NAMESPACE@ && value.len() == 8 {
+                Some(vstd::bytes::spec_u64_from_le_bytes(value@))
+            } else { None },
+    {
+        (requested, crate::gateway_record::decode_row(visited_namespace, value))
+    };
+    crate::gateway_record::scan((), fetch)
+}
+
 struct Observation<'a> {
     now: u64,
     principal: &'a str,

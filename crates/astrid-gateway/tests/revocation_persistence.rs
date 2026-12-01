@@ -687,8 +687,8 @@ async fn invalid_recovered_fence_refuses_all_gateway_startup_paths() {
 }
 
 #[tokio::test]
-async fn principal_fences_survive_closing_and_reopening_the_runtime_volume() {
-    use astrid_gateway::revocations::{load_from_store, record_principal_max};
+async fn principal_and_device_fences_survive_reopening_the_runtime_volume() {
+    use astrid_gateway::revocations::{load_from_store, record_device_max, record_principal_max};
     use astrid_storage::{StateOwner, open_runtime_kv};
 
     let directory = tempfile::tempdir().expect("temporary runtime home");
@@ -708,6 +708,9 @@ async fn principal_fences_survive_closing_and_reopening_the_runtime_volume() {
             expected
         );
     }
+    record_device_max(&*store, "device-a", 42)
+        .await
+        .expect("record device epoch");
     // The same logical key in an adjacent physical namespace must be excluded.
     let neighbor_namespace = format!("{}-2", astrid_gateway::revocations::REVOCATION_NAMESPACE);
     store
@@ -724,6 +727,6 @@ async fn principal_fences_survive_closing_and_reopening_the_runtime_volume() {
         .await
         .expect("recover fences from disk");
     assert_eq!(principals, HashMap::from([(alice, 20), (neighbor, 7)]));
-    assert!(devices.is_empty());
+    assert_eq!(devices, HashMap::from([("device-a".to_owned(), 42)]));
     reopened.close().await.expect("close recovered volume");
 }

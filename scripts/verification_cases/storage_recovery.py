@@ -541,7 +541,7 @@ def consumer_defects():
     yield (
         "restart root projection loses refusal fidelity", Path("crates/astrid-storage/src/engine/durable/journal_closure.rs"),
         lambda s: replace_once(s, "None => roots@ != history@.map_values(|entry:(RootState,u64)| entry.0)", "None => true"),
-        Path("verification/hosted_journal_history.rs"),
+        Path("verification/hosted_recovered_roots.rs"),
     )
     for label, clause, weaker in [
         ("missing principal", "out.is_some() == roots@.contains_key(*owner)", "out.is_some() ==> roots@.contains_key(*owner)"),

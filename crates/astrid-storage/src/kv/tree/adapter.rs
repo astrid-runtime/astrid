@@ -234,6 +234,14 @@ where
         .await
     }
 
+    async fn visit_namespace(
+        &self,
+        namespace: &str,
+        visit: crate::kv::KvEntryVisitor,
+    ) -> StorageResult<()> {
+        self.visit_entries_with_prefix(namespace, "", visit).await
+    }
+
     async fn compare_and_swap(
         &self,
         namespace: &str,

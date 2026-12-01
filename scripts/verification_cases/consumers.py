@@ -931,8 +931,8 @@ def consumer_defects():
     commit_wire = Path("crates/astrid-storage/src/engine/durable/wal/commit_wire.rs")
     yield (
         "checked WAL Commit loses the observed digest", commit_wire,
-        lambda source: replace_once(source, "&& finish_digest.ensures((),self.digest)", "&& true"),
-        commit_wire,
+        lambda source: replace_once(source, "&& finish.ensures((),checked.marker().digest)", "&& true"),
+        Path("verification/hosted_wal_model.rs"),
     )
     for name, path, clause, weaker in [
         ("committed prefix loses its ordered descriptors", "transaction.rs", "Ok(Step::Committed(b)) && b == p", "Ok(Step::Committed(b))"),

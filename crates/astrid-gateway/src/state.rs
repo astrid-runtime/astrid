@@ -370,7 +370,7 @@ impl GatewayState {
     /// Hydrate principal and device revocation epochs from the authoritative
     /// kernel control KV before the HTTP listener is exposed. A legacy JSON
     /// index is imported exactly once when present and then retired after KV
-    /// receipt/read-back verification. Any list/get error or malformed value
+    /// receipt/read-back verification. Any traversal error or malformed value
     /// aborts startup before an unfenced listener can be exposed. Standalone
     /// route tests without a KV remain usable only when no legacy file exists;
     /// that no-KV mode is intentionally non-durable across restart.

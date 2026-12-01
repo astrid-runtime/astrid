@@ -207,3 +207,75 @@ async fn prefix_deletions_release_pages_and_reuse_observed_values() {
         })
         .unwrap();
 }
+
+#[tokio::test]
+async fn namespace_visit_keeps_one_header_across_a_concurrent_commit() {
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+    use tokio::sync::oneshot;
+
+    let engine = Arc::new(InMemoryEngine::new(TestIdentity));
+    let store =
+        Arc::new(TreeKvStore::<String, TestIdentity, Resolver, _>::from_engine(engine, Resolver));
+    let namespace = "alice:capsule:fences";
+    store.set(namespace, "device/key-a", vec![4]).await.unwrap();
+    store
+        .set(namespace, "principal/alice", vec![9])
+        .await
+        .unwrap();
+    store.checkpoint_for_test("alice".to_owned()).unwrap();
+
+    let (started, entered) = oneshot::channel();
+    let (resume, release) = mpsc::channel();
+    let observed = Arc::new(Mutex::new(BTreeMap::new()));
+    let scan = tokio::spawn({
+        let store = Arc::clone(&store);
+        let observed = Arc::clone(&observed);
+        async move {
+            let mut started = Some(started);
+            store
+                .visit_namespace(
+                    namespace,
+                    Box::new(move |actual, key, value| {
+                        assert_eq!(actual, namespace);
+                        if let Some(started) = started.take() {
+                            started.send(()).unwrap();
+                            release.recv_timeout(Duration::from_secs(10)).unwrap();
+                        }
+                        observed
+                            .lock()
+                            .unwrap()
+                            .insert(key.to_owned(), value.to_vec());
+                        Ok(())
+                    }),
+                )
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(10), entered)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .set(namespace, "principal/alice", vec![10])
+        .await
+        .unwrap();
+    store.set(namespace, "device/key-b", vec![5]).await.unwrap();
+    resume.send(()).unwrap();
+    scan.await.unwrap().unwrap();
+    assert_eq!(
+        *observed.lock().unwrap(),
+        BTreeMap::from([
+            ("device/key-a".to_owned(), vec![4]),
+            ("principal/alice".to_owned(), vec![9]),
+        ])
+    );
+    assert_eq!(
+        store.get(namespace, "principal/alice").await.unwrap(),
+        Some(vec![10])
+    );
+    assert_eq!(
+        store.get(namespace, "device/key-b").await.unwrap(),
+        Some(vec![5])
+    );
+}
