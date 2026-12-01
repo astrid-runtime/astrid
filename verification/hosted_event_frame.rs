@@ -67,6 +67,18 @@ fn environment_owner(requested: &str, captured: &str, uid: u128) -> (owner: Opti
         |a: &&str,b: &&str| -> (same:bool) ensures same == ((*a)@ == (*b)@), { *a == *b })
 }
 
+fn pair_token_owner(alias: &str, expected: Option<[u8; 32]>, observed: [u8; 32])
+    -> (owner: Option<[u8; 32]>)
+    ensures owner.is_some() == (match expected { None => true, Some(uid) => uid@ == observed@ }),
+        owner matches Some(uid) ==> uid@ == observed@,
+{
+    crate::management_caller_uid::resolve(&alias, expected,
+        |_: &&str, pinned: Option<[u8; 32]>| -> (selected: Option<[u8; 32]>)
+            ensures selected.is_some() == (match pinned { None => true, Some(uid) => uid@ == observed@ }),
+                selected matches Some(uid) ==> uid@ == observed@,
+        { crate::principal_binding::select(pinned, observed) })
+}
+
 struct Observation<'a> {
     now: u64,
     principal: &'a str,

@@ -169,7 +169,7 @@ async fn record_admin_success(
 /// Record the terminal decision after pairing has rechecked policy and attempted the mint.
 pub(super) async fn record_pair_issue_outcome(
     kernel: &Arc<crate::Kernel>,
-    caller: &PrincipalId,
+    authorization: &AuthorizedRequest,
     device: astrid_events::ipc::DeviceStamp<'_>,
     request: &AdminRequestKind,
     result: &Result<
@@ -178,10 +178,11 @@ pub(super) async fn record_pair_issue_outcome(
     >,
 ) {
     use super::pair_issue_result::{self, Audit};
+    let caller = &authorization.principal;
     let params = super::sanitize_admin_audit_params(request);
     let context = AdminAuthorizationContext {
         caller,
-        expected_uid: None,
+        expected_uid: authorization.expected_uid,
         device,
         method: super::admin_request_method(request),
         required_cap: super::required_capability_for_admin_request(

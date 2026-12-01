@@ -421,7 +421,7 @@ async fn pair_device_dispatch(
                     registration: auth.device_registration.map(Into::into),
                 };
                 super::request_authorization::record_pair_issue_outcome(
-                    kernel, caller, device, request, &result,
+                    kernel, auth, device, request, &result,
                 )
                 .await;
             }

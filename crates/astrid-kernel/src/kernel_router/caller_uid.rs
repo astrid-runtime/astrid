@@ -24,4 +24,12 @@ pub(super) fn target<P,U,F>(requested:&P, captured:&P, uid:U, matches:F) -> (own
 {
     if matches(requested,captured) { Some(uid) } else { None }
 }
+/// Resolve a durable effect owner without dropping its captured constraint.
+pub(super) fn resolve<P,U,T,F>(caller:&P, expected:Option<U>, lookup:F) -> (owner:T)
+    where F:FnOnce(&P,Option<U>)->T,
+    requires lookup.requires((caller,expected)),
+    ensures lookup.ensures((caller,expected),owner),
+{
+    lookup(caller,expected)
+}
 }

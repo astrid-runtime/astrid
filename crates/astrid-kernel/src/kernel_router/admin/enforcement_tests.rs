@@ -601,12 +601,12 @@ fn seed_principal_with_devices(kernel: &Arc<Kernel>, principal: &PrincipalId) ->
 
 #[tokio::test]
 async fn queued_pair_refusal_has_one_denied_audit_row_and_no_token() {
-    queued_pair_refusal(false).await;
+    queued_pair_refusal(QueuedPairChange::Disable).await;
 }
 
 #[tokio::test]
 async fn queued_pair_profile_removal_has_one_denied_audit_row_and_no_token() {
-    queued_pair_refusal(true).await;
+    queued_pair_refusal(QueuedPairChange::RemoveProfile).await;
 }
 
 #[tokio::test]
@@ -652,7 +652,18 @@ async fn pair_storage_error_is_a_failed_authorized_operation() {
     .await;
 }
 
-async fn queued_pair_refusal(remove_profile: bool) {
+#[tokio::test]
+async fn queued_pair_refuses_replaced_signed_owner() {
+    queued_pair_refusal(QueuedPairChange::ReplaceOwner).await;
+}
+
+enum QueuedPairChange {
+    Disable,
+    RemoveProfile,
+    ReplaceOwner,
+}
+
+async fn queued_pair_refusal(change: QueuedPairChange) {
     let (_dir, kernel) = fixture().await;
     let caller = pid("queued_pair_audit");
     let mut profile = PrincipalProfile {
@@ -660,6 +671,16 @@ async fn queued_pair_refusal(remove_profile: bool) {
         ..Default::default()
     };
     seed_profile(&kernel, &caller, &profile);
+    let original = astrid_core::PrincipalUid::from_bytes([71; 32]);
+    let expected_uid = if matches!(change, QueuedPairChange::ReplaceOwner) {
+        kernel
+            .principal_directory
+            .register(caller.clone(), original)
+            .unwrap();
+        Some(original)
+    } else {
+        None
+    };
     let guard = kernel.admin_write_lock.lock().await;
     let request = AdminRequestKind::PairDeviceIssue {
         expires_secs: Some(300),
@@ -672,7 +693,10 @@ async fn queued_pair_refusal(remove_profile: bool) {
     let mut queued = Box::pin(super::handle_admin_request(
         &kernel,
         Topic::from_raw("astrid.v1.admin.auth.pair.issue"),
-        caller.clone().into(),
+        crate::kernel_router::ManagementCaller {
+            principal: caller.clone(),
+            expected_uid,
+        },
         astrid_events::ipc::DeviceStamp::default(),
         request.into(),
     ));
@@ -681,11 +705,27 @@ async fn queued_pair_refusal(remove_profile: bool) {
         () = &mut queued => panic!("pair issue finished under another writer"),
         () = std::future::ready(()) => {}
     }
-    if remove_profile {
-        std::fs::remove_file(kernel.astrid_home.profile_path(&caller)).unwrap();
-    } else {
-        profile.enabled = false;
-        seed_profile(&kernel, &caller, &profile);
+    match change {
+        QueuedPairChange::RemoveProfile => {
+            std::fs::remove_file(kernel.astrid_home.profile_path(&caller)).unwrap();
+        },
+        QueuedPairChange::Disable => {
+            profile.enabled = false;
+            seed_profile(&kernel, &caller, &profile);
+        },
+        QueuedPairChange::ReplaceOwner => {
+            kernel
+                .principal_directory
+                .rename(original, &caller, pid("previous_pair_issuer"))
+                .unwrap();
+            kernel
+                .principal_directory
+                .register(
+                    caller.clone(),
+                    astrid_core::PrincipalUid::from_bytes([72; 32]),
+                )
+                .unwrap();
+        },
     }
     drop(guard);
     queued.await;

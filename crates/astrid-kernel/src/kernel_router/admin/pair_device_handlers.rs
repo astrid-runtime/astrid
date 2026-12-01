@@ -103,6 +103,23 @@ fn current_pair_issuer_authority(
     Ok((profile, kernel.groups.load_full(), issuer_scope))
 }
 
+fn pair_issuer_owner(
+    kernel: &crate::Kernel,
+    caller: &PrincipalId,
+    expected_uid: Option<astrid_core::PrincipalUid>,
+) -> Result<astrid_core::PrincipalUid, PairIssueError> {
+    super::super::caller_uid::resolve(caller, expected_uid, |alias, expected| {
+        kernel.principal_directory.bound_uid(alias, expected)
+    })
+    .map_err(|error| {
+        if expected_uid.is_some() {
+            PairIssueError::Unauthorized(format!("pair-token issuer identity changed: {error}"))
+        } else {
+            PairIssueError::Internal(format!("caller has no durable principal identity: {error}"))
+        }
+    })
+}
+
 pub(super) async fn pair_device_issue(
     kernel: &Arc<crate::Kernel>,
     caller: &PrincipalId,
@@ -129,6 +146,10 @@ pub(super) async fn pair_device_issue(
     };
 
     let _guard = kernel.admin_write_lock.lock().await;
+    let expected_uid = authorization.and_then(|request| request.expected_uid);
+    if expected_uid.is_some() {
+        pair_issuer_owner(kernel, caller, expected_uid)?;
+    }
     let (profile, groups, issuer_scope) =
         current_pair_issuer_authority(kernel, caller, authorization, issuer_device_key_id)?;
     let stored_scope = validate_pair_issue_authority(
@@ -154,12 +175,7 @@ pub(super) async fn pair_device_issue(
             "pair-token durable storage could not be pruned".into(),
         ));
     }
-    let Ok(principal_uid) = kernel.principal_directory.uid_for(caller) else {
-        return Err(PairIssueError::Internal(
-            "caller has no durable principal identity".into(),
-        ));
-    };
-
+    let principal_uid = pair_issuer_owner(kernel, caller, expected_uid)?;
     let now = pair_token::now_epoch();
     let expires_at_epoch = now.saturating_add(lifetime);
     let token = pair_token::generate_token();
