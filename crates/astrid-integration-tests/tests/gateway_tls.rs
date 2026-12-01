@@ -192,17 +192,25 @@ async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, 
         let message = IpcMessage::new(
             Topic::from_raw(astrid_gateway::routes::events::AUDIT_TOPIC),
             IpcPayload::RawJson(record),
-            uuid::Uuid::nil(),
+            uuid::Uuid::new_v4(),
         )
         .with_principal("admin".to_owned());
-        bus.publish(AstridEvent::Ipc {
+        let delivered = bus.publish(AstridEvent::Ipc {
             metadata: EventMetadata::new("gateway-tls-test"),
             message,
         });
+        assert!(delivered > 0, "audit event must reach a subscription");
     }
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while verify_bearer(state, &bearer).is_ok() || verify_bearer(state, &device).is_ok() {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        loop {
+            let principal_epoch = state.revoked_at.read().unwrap().get(&alice).copied();
+            let device_epoch = state.revoked_key_ids.read().unwrap().get(key).copied();
+            if principal_epoch.is_some_and(|epoch| epoch >= issued)
+                && device_epoch.is_some_and(|epoch| epoch >= paired)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     })
     .await
