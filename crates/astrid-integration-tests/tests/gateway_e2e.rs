@@ -56,6 +56,7 @@ use astrid_core::{AuthMethod, DeviceKey, DeviceScope, PrincipalId, PrincipalProf
 use astrid_events::AstridEvent;
 use astrid_events::ipc::{IpcMessage, IpcPayload, Topic};
 use astrid_gateway::{GatewayConfig, GatewayState, routes};
+use astrid_storage::{IdentityStore, KvIdentityStore, ScopedKvStore};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
@@ -315,10 +316,10 @@ async fn assert_live_audit_revocation(
         })
         .await
         .expect("revoke device");
-    assert!(matches!(
-        revoke,
-        AdminResponseBody::PairDeviceRevoked { .. }
-    ));
+    assert!(
+        matches!(revoke, AdminResponseBody::PairDeviceRevoked { .. }),
+        "device revocation returned {revoke:?}"
+    );
 
     // The kernel reply and the gateway's audit watcher run independently.
     // Synchronize on HTTP refusal before testing the already-open connection.
@@ -355,8 +356,20 @@ async fn assert_live_audit_revocation(
     assert!(!observed.contains("CallerOwnAfterRevocation"));
 }
 
-fn seed_audit_test_identity() -> (PrincipalId, DeviceKey, DeviceKey) {
+async fn seed_audit_test_identity(
+    kernel: &astrid_kernel::Kernel,
+) -> (PrincipalId, DeviceKey, DeviceKey) {
     let principal = PrincipalId::new("audit-e2e-principal").unwrap();
+    let identity_kv =
+        ScopedKvStore::new(Arc::clone(&kernel.kv), "system:identity").expect("scope identity KV");
+    let identities = KvIdentityStore::with_principal_directory(
+        identity_kv,
+        kernel.principal_directory().clone(),
+    );
+    identities
+        .create_principal(principal.clone(), [0xa; 32])
+        .await
+        .expect("register durable SSE principal identity");
     let audit_device = DeviceKey::new(
         "a".repeat(64),
         DeviceScope::Scoped {
@@ -396,7 +409,7 @@ async fn check_live_audit_device_attenuation(
     listener: tokio::net::TcpListener,
 ) {
     let address = listener.local_addr().expect("gateway listener address");
-    let (principal, audit_device, self_list_device) = seed_audit_test_identity();
+    let (principal, audit_device, self_list_device) = seed_audit_test_identity(kernel).await;
 
     let audit_bearer = astrid_gateway::auth::mint_device_bearer(
         &state.signing.signer,
