@@ -730,3 +730,43 @@ async fn principal_and_device_fences_survive_reopening_the_runtime_volume() {
     assert_eq!(devices, HashMap::from([("device-a".to_owned(), 42)]));
     reopened.close().await.expect("close recovered volume");
 }
+
+#[tokio::test]
+async fn hydration_joins_recovered_epochs_with_live_fences() {
+    use astrid_gateway::revocations::{record_device_max, record_principal_max};
+
+    let store = Arc::new(FailingCasStore::default());
+    let alice = PrincipalId::new("alice").unwrap();
+    let bob = PrincipalId::new("bob").unwrap();
+    let carol = PrincipalId::new("carol").unwrap();
+    record_principal_max(&*store, &alice, 5).await.unwrap();
+    record_principal_max(&*store, &bob, 20).await.unwrap();
+    record_device_max(&*store, "alice-device", 5).await.unwrap();
+    record_device_max(&*store, "bob-device", 20).await.unwrap();
+
+    let state = state_with(
+        SigningMaterial::fresh(),
+        store,
+        Arc::new(RwLock::new(HashMap::from([
+            (alice.clone(), 10),
+            (carol.clone(), 30),
+        ]))),
+        Arc::new(RwLock::new(HashMap::from([
+            ("alice-device".to_owned(), 10),
+            ("carol-device".to_owned(), 30),
+        ]))),
+    );
+    state.hydrate_revocations().await.unwrap();
+    assert_eq!(
+        *state.revoked_at.read().unwrap(),
+        HashMap::from([(alice, 10), (bob, 20), (carol, 30)]),
+    );
+    assert_eq!(
+        *state.revoked_key_ids.read().unwrap(),
+        HashMap::from([
+            ("alice-device".to_owned(), 10),
+            ("bob-device".to_owned(), 20),
+            ("carol-device".to_owned(), 30),
+        ]),
+    );
+}

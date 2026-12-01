@@ -397,10 +397,13 @@ impl GatewayState {
                 .expect("revocation map poisoned during startup hydration"),
             principals,
         );
-        *self
-            .revoked_key_ids
-            .write()
-            .expect("device revocation map poisoned during startup hydration") = devices;
+        crate::revocations::fences::publish(
+            &mut self
+                .revoked_key_ids
+                .write()
+                .expect("device revocation map poisoned during startup hydration"),
+            devices,
+        );
         Ok(())
     }
 

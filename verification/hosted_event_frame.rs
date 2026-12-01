@@ -174,22 +174,23 @@ fn principal_write_reply<E>(next: u64, cas: Result<bool, E>, set: Result<(), E>)
     }
 }
 
-/// Complete recovery of an independently built table, then authenticate against
-/// that replacement. The previous live table may have unrelated stale entries.
+/// Merge the recovered observations with live fences before authentication.
 fn publish_and_check<K: Eq + std::hash::Hash>(
     live: &mut std::collections::HashMap<K,u64>, mut recovered: std::collections::HashMap<K,u64>,
     row: K, epoch: u64, bearer: &Lifetime<K>, now: u64,
 ) -> (allowed: bool)
-    requires vstd::std_specs::hash::hash_map_inv(&recovered),
+    requires vstd::std_specs::hash::hash_map_inv(old(live)), vstd::std_specs::hash::hash_map_inv(&recovered),
         vstd::std_specs::hash::obeys_key_model::<K>(), vstd::laws_eq::obeys_concrete_eq::<K>(),
         bearer.device.is_none(),
-    ensures final(live)@ == recovered@.insert(row,epoch),
+    ensures forall|key:K| #[trigger] final(live)@.get(key) == crate::gateway_fences::merged(old(live)@.get(key), recovered@.insert(row,epoch).get(key)),
+        old(live)@.contains_key(*bearer.principal) && bearer.issued <= old(live)@[*bearer.principal] ==> !allowed,
         allowed == (now < bearer.expires && !(final(live)@.contains_key(*bearer.principal)
             && bearer.issued <= final(live)@[*bearer.principal])),
 {
     use crate::gateway_fences::{install_row, publish, lookup};
     install_row(&mut recovered, row, epoch);
     publish(live, recovered);
+    assert(live@.get(*bearer.principal) == crate::gateway_fences::merged(old(live)@.get(*bearer.principal),recovered@.get(*bearer.principal)));
     bearer.live(now, |principal: &K| -> (at: Option<u64>)
         ensures at == if live@.contains_key(*principal) { Some(live@[*principal]) } else { None },
     { lookup(live,principal) }, |_: &K, _: &str, _: u64| false)

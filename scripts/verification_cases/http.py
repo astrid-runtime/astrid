@@ -311,9 +311,14 @@ def principal_fence_identity():
 def principal_fence_table():
     table = Path("crates/astrid-gateway/src/revocations/fences.rs")
     consumer = Path("verification/hosted_event_frame.rs")
+    yield (
+        "recovered fence table may replace a newer live epoch", table,
+        lambda text: replace_once(text, "Some(prior) if prior >= epoch => prior", "Some(_) => epoch"),
+        table,
+    )
     for label, old, new in [
         ("modify a neighboring row", "final(rows)@ == old(rows)@.insert(principal, epoch)", "final(rows)@.contains_key(principal)"),
-        ("keep a stale serving table", "*final(live) == recovered", "true"),
+        ("keep a stale serving table", "#[trigger] final(live)@.get(key) == merged(old(live)@.get(key), recovered@.get(key))", "#[trigger] final(live)@.get(key) == final(live)@.get(key)"),
         ("look up another principal", "ensures epoch == if live@.contains_key(*principal)", "ensures epoch.is_none() || epoch == if live@.contains_key(*principal)"),
     ]:
         yield (
