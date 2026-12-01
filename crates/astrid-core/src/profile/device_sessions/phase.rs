@@ -149,7 +149,9 @@ pub(super) fn bind_registered<S, F: Fn(&S, &S) -> bool>(
         decreases entries.len() - i,
     {
         if same_channel(challenge, &entries[i].signal) {
+            let ghost expected_key = key@;
             if entries[i].phase.bind(key,generation) {
+                assert(entries@[i as int].phase.bound() == Some(expected_key));
                 return Binding::Bound;
             }
             assert(entries@ =~= old(entries)@);
