@@ -91,6 +91,41 @@ async fn publish_marks_only_the_registration_that_started_it() {
 }
 
 #[tokio::test]
+async fn superseded_registration_never_starts_its_process() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let logs = temp.path().join("logs");
+    let manager =
+        Arc::new(ServerManager::new(ServersConfig::default()).with_capsule_log_dir(logs.clone()));
+    let old = manager
+        .register("alias", ServerConfig::stdio("alias", "unused").trusted())
+        .await
+        .expect("register original");
+    let mut pause = old.arm_start_pause();
+    let connecting = tokio::spawn({
+        let manager = Arc::clone(&manager);
+        let old = Arc::clone(&old);
+        async move { manager.connect_server(&old, handler(), None).await }
+    });
+    tokio::time::timeout(Duration::from_secs(2), pause.wait_until_reached())
+        .await
+        .expect("connection passed the initial observation");
+    let replacement = replace_alias(&manager).await;
+    pause.resume();
+    let result = tokio::time::timeout(Duration::from_secs(2), connecting)
+        .await
+        .expect("connection finishes")
+        .expect("connection task");
+
+    assert!(matches!(result, Err(McpError::ServerNotRunning { .. })));
+    assert!(!logs.exists());
+    let current = manager
+        .registration("alias")
+        .await
+        .expect("replacement remains");
+    assert!(Arc::ptr_eq(&current, &replacement));
+}
+
+#[tokio::test]
 async fn publish_does_not_install_into_a_replacement() {
     let manager = Arc::new(ServerManager::new(manual_configs()));
     let registration = manager.start_registration("alias").await.expect("register");

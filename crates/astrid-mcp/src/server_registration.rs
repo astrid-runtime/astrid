@@ -25,6 +25,8 @@ pub(crate) struct Registration {
     fabricated_marker: std::sync::Mutex<Option<u64>>,
     #[cfg(test)]
     publish_gap: std::sync::Mutex<Option<PauseGate>>,
+    #[cfg(test)]
+    start_gap: std::sync::Mutex<Option<PauseGate>>,
 }
 
 /// Pauses one registration attempt so a test can insert a replacement.
@@ -63,6 +65,8 @@ impl Registration {
             fabricated_marker: std::sync::Mutex::new(None),
             #[cfg(test)]
             publish_gap: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            start_gap: std::sync::Mutex::new(None),
         }
     }
 
@@ -87,6 +91,11 @@ impl Registration {
     #[cfg(test)]
     pub(crate) fn arm_publish_pause(&self) -> PausePermit {
         arm_pause(&self.publish_gap)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn arm_start_pause(&self) -> PausePermit {
+        arm_pause(&self.start_gap)
     }
 
     #[cfg(test)]
@@ -175,6 +184,8 @@ pub(super) async fn connect_registered(
     if current_is_alive(manager, registration).await? {
         return Ok(());
     }
+    #[cfg(test)]
+    wait_pause(&registration.start_gap).await;
     let dialed = dial(manager, registration, handler, notice_tx).await;
     // Test builds can stop here, after dial and before the slot is claimed.
     #[cfg(test)]
@@ -242,9 +253,17 @@ async fn dial(
     let name = registration.key();
     match config.transport {
         Transport::Stdio => {
-            let (service, info, tools) = manager
-                .connect_stdio_server(name, config, handler, notice_tx)
-                .await?;
+            let transport = {
+                let running = manager.running.read().await;
+                let server = running.get(name).filter(|server| {
+                    Arc::ptr_eq(&server.registration, registration)
+                }).ok_or_else(|| McpError::ServerNotRunning { name: name.to_owned() })?;
+                // Replacement and removal wait for command, log and process creation.
+                // Negotiation proceeds after this short read guard is released.
+                manager.start_stdio_server(name, server.registration.config())?
+            };
+            let (service, info, tools) =
+                ServerManager::handshake_stdio_server(name, transport, handler, notice_tx).await?;
             Ok(DialedSession::Live(Box::new(LiveSession {
                 service,
                 info,

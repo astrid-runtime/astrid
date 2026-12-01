@@ -309,14 +309,12 @@ impl ServerManager {
         registration::connect_registered(self, registration, handler, notice_tx).await
     }
 
-    /// Connect to a stdio server via `TokioChildProcess`.
-    async fn connect_stdio_server(
+    /// Prepare and create the native transport for a live registration.
+    fn start_stdio_server(
         &self,
         name: &str,
         config: &ServerConfig,
-        handler: Arc<CapabilitiesHandler>,
-        notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
-    ) -> McpResult<(McpService, Option<ServerInfo>, Vec<ToolDefinition>)> {
+    ) -> McpResult<OwnedProcessTransport> {
         let command = config.command.as_ref().ok_or_else(|| {
             McpError::ConfigError(format!("No command specified for stdio server {name}"))
         })?;
@@ -345,13 +343,20 @@ impl ServerManager {
         }
 
         // Create transport (spawns the child process)
-        let transport = OwnedProcessTransport::new(wrap_process_tree(cmd)).map_err(|e| {
+        OwnedProcessTransport::new(wrap_process_tree(cmd)).map_err(|e| {
             McpError::ServerStartFailed {
                 name: name.to_string(),
                 reason: e.to_string(),
             }
-        })?;
+        })
+    }
 
+    async fn handshake_stdio_server(
+        name: &str,
+        transport: OwnedProcessTransport,
+        handler: Arc<CapabilitiesHandler>,
+        notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
+    ) -> McpResult<(McpService, Option<ServerInfo>, Vec<ToolDefinition>)> {
         // Create the client handler and negotiate the newest lifecycle both
         // sides support, falling back only when the peer proves it is legacy.
         let mut client_handler = AstridClientHandler::new(name, handler);
