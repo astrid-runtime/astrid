@@ -239,3 +239,132 @@ async fn queued_device_requests_reject_a_replaced_caller_with_the_same_target() 
     }
     assert_eq!(load(&kernel, &target).auth.public_keys, [device]);
 }
+
+#[tokio::test]
+async fn queued_profile_operations_reject_a_replaced_authenticating_registration() {
+    let (_dir, kernel) = fixture().await;
+    let caller = pid("pair_admin");
+    let target = pid("pair_target");
+    let old_caller = full_device('a');
+    let new_caller = full_device('a');
+    assert_eq!(old_caller.key_id, new_caller.key_id);
+    assert_ne!(old_caller.registration_id, new_caller.registration_id);
+    let signed_key = old_caller.key_id.clone();
+    let generation = old_caller.registration_id.map(Into::into);
+    let target_device = full_device('b');
+    seed(&kernel, &caller, &["auth:pair"], vec![old_caller]);
+    seed(&kernel, &target, &[], vec![target_device.clone()]);
+
+    let context = AdminAuthorizationContext {
+        caller: &caller,
+        expected_uid: Some(kernel.principal_directory.uid_for(&caller).unwrap()),
+        device: astrid_events::ipc::DeviceStamp {
+            fingerprint: Some(&signed_key),
+            registration: generation,
+        },
+        method: "admin.auth.pair.revoke",
+        required_cap: "auth:pair",
+        target_principal: Some(&target),
+        audit_params: None,
+    };
+    let revoking = AdminRequestKind::PairDeviceRevoke {
+        principal: target.clone(),
+        key_id: target_device.key_id.clone(),
+    };
+    let listing = AdminRequestKind::PairDeviceList {
+        principal: target.clone(),
+    };
+    let revoke_auth = authorize_admin_request(&kernel, &context, &revoking)
+        .await
+        .unwrap();
+    let list_context = AdminAuthorizationContext {
+        method: "admin.auth.pair.list",
+        ..context
+    };
+    let list_auth = authorize_admin_request(&kernel, &list_context, &listing)
+        .await
+        .unwrap();
+    let mut audit = kernel
+        .event_bus
+        .subscribe_topic(astrid_events::ipc::Topic::audit_entry().as_str());
+    let guard = kernel.admin_write_lock.lock().await;
+    let mut revoking = Box::pin(super::super::pair_device_handlers::pair_device_revoke(
+        &kernel,
+        Some(&revoke_auth),
+        &target,
+        &target_device.key_id,
+        Some(&context),
+    ));
+    tokio::select! {
+        biased;
+        response = &mut revoking => panic!("revocation passed the held administration lock: {response:?}"),
+        () = std::future::ready(()) => {}
+    }
+    let mut profile = load(&kernel, &caller);
+    profile.auth.public_keys = vec![new_caller];
+    profile.save(&kernel.astrid_home, &caller).unwrap();
+    drop(guard);
+
+    let listing = Box::pin(super::super::pair_device_handlers::pair_device_list(
+        &kernel,
+        Some(&list_auth),
+        &target,
+        Some(&list_context),
+    ));
+    let (list, revoke) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        tokio::join!(listing, revoking)
+    })
+    .await
+    .expect("profile operations must finish after releasing the admin lock");
+    for body in [list, revoke] {
+        assert!(
+            matches!(&body, AdminResponseBody::Error(reason) if reason.contains("authenticating device")),
+            "{body:?}",
+        );
+    }
+
+    assert_denied_profile_audits(&kernel, &mut audit).await;
+    assert_eq!(
+        load(&kernel, &target).auth.public_keys.as_slice(),
+        std::slice::from_ref(&target_device),
+    );
+}
+
+async fn assert_denied_profile_audits(kernel: &Kernel, audit: &mut astrid_events::EventReceiver) {
+    let mut methods = Vec::new();
+    for _ in 0..2 {
+        let audit = tokio::time::timeout(std::time::Duration::from_secs(2), audit.recv())
+            .await
+            .expect("device profile outcome audit")
+            .expect("audit subscription remains open");
+        let astrid_events::AstridEvent::Ipc { message, .. } = &*audit else {
+            panic!("expected an audit IPC event");
+        };
+        let astrid_events::ipc::IpcPayload::RawJson(row) = &message.payload else {
+            panic!("expected a JSON audit row");
+        };
+        assert_eq!(row["outcome"], "failure");
+        methods.push(row["method"].as_str().unwrap().to_owned());
+    }
+    methods.sort();
+    assert_eq!(methods, ["admin.auth.pair.list", "admin.auth.pair.revoke"]);
+    let entries = kernel
+        .audit_log
+        .get_session_entries(&kernel.session_id)
+        .await
+        .unwrap();
+    let relevant = entries
+        .iter()
+        .filter(|entry| {
+            matches!(&entry.action, astrid_audit::AuditAction::AdminRequest { method, .. }
+            if methods.contains(method))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(relevant.len(), 2);
+    for entry in relevant {
+        assert!(matches!(
+            entry.authorization,
+            astrid_audit::AuthorizationProof::Denied { .. }
+        ));
+    }
+}

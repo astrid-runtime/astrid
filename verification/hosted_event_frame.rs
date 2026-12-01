@@ -119,6 +119,39 @@ fn pair_profile_target<'a>(
     }
 }
 
+/// Compose target selection with both policy decisions and the actual effect operand.
+fn pair_profile_policy_effect<'a>(
+    requested: &'a [u8], captured: &[u8], owner: [u8; 32],
+    caller: Option<crate::principal_binding::BindingView<'_>>,
+    forward: Option<&[u8; 32]>, reverse: Option<&[u8]>,
+    admitted: bool, live: bool,
+) -> (effect: Option<&'a [u8]>)
+    ensures
+        effect.is_some() == (admitted && live && requested@ == captured@
+            && (match caller { Some(binding) => binding.live(), None => true })
+            && (forward matches Some(uid) && uid@ == owner@)
+            && (reverse matches Some(alias) && alias@ == requested@)),
+        effect matches Some(alias) ==> alias@ == requested@ && alias@ == captured@,
+{
+    let alias = pair_profile_target(requested, captured, owner, caller, forward, reverse)?;
+    let effect = crate::pair_profile_effect::run(
+        &alias,
+        |_: &&[u8]| -> (decision: Result<(), u8>)
+            ensures decision == if admitted { Ok(()) } else { Err(1) },
+        { if admitted { Ok(()) } else { Err(1) } },
+        |_: &&[u8]| -> (decision: Result<(), u8>)
+            ensures decision == if live { Ok(()) } else { Err(2) },
+        { if live { Ok(()) } else { Err(2) } },
+        |target: &&'a [u8]| -> (actual: &'a [u8])
+            ensures actual == *target,
+        { *target },
+    );
+    match effect {
+        Ok(target) => Some(target),
+        Err(_) => None,
+    }
+}
+
 struct Observation<'a> {
     now: u64,
     principal: &'a str,

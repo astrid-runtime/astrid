@@ -57,6 +57,12 @@ def defects():
         event_frame,
     )
     yield (
+        "pair profile effect may ignore the live caller policy",
+        Path("crates/astrid-kernel/src/kernel_router/admin/pair_profile_effect.rs"),
+        lambda text: replace_once(text, " && live.ensures((target,), Ok(()))", ""),
+        event_frame,
+    )
+    yield (
         "paired device removal may discard its admitted registration",
         Path("crates/astrid-core/src/profile/device_registration.rs"),
         lambda text: replace_once(

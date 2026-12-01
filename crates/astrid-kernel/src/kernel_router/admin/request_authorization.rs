@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use astrid_audit::{AuditOutcome, AuthorizationProof};
 use astrid_core::principal::PrincipalId;
-use astrid_events::kernel_api::AdminRequestKind;
+use astrid_events::kernel_api::{AdminRequestKind, AdminResponseBody};
 use tracing::warn;
 
 use super::audit_handlers;
@@ -154,6 +154,8 @@ pub(super) async fn authorize_admin_request(
             AdminRequestKind::QuotaSet { .. }
                 | AdminRequestKind::QuotaAssignUser { .. }
                 | AdminRequestKind::PairDeviceIssue { .. }
+                | AdminRequestKind::PairDeviceList { .. }
+                | AdminRequestKind::PairDeviceRevoke { .. }
         )
     {
         return Ok(authorization);
@@ -181,6 +183,33 @@ async fn record_admin_success(
         },
     )
     .await;
+}
+
+/// Publish the terminal outcome after the live policy and profile operation.
+pub(super) async fn record_pair_profile_outcome(
+    kernel: &Arc<crate::Kernel>,
+    context: &AdminAuthorizationContext<'_>,
+    body: &Result<AdminResponseBody, super::pair_issue_result::PairIssueError>,
+) {
+    use super::pair_issue_result::PairIssueError;
+    match body {
+        Ok(
+            AdminResponseBody::PairDeviceListed(_) | AdminResponseBody::PairDeviceRevoked { .. },
+        ) => {
+            record_admin_success(kernel, context).await;
+        },
+        Err(PairIssueError::Unauthorized(error)) => {
+            record_admin_authorization_failure(kernel, context, error).await;
+        },
+        Ok(AdminResponseBody::Error(error))
+        | Err(PairIssueError::BadInput(error) | PairIssueError::Internal(error)) => {
+            record_admin_request_failure(kernel, context, error).await;
+        },
+        Ok(_) => {
+            record_admin_request_failure(kernel, context, "unexpected device profile response")
+                .await;
+        },
+    }
 }
 
 /// Record the terminal decision after pairing has rechecked policy and attempted the mint.

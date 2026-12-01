@@ -351,7 +351,16 @@ the exact requested alias. Kernel regressions replace the caller or target
 alias owner separately and check that listing and revocation fail and the
 target registration remains on disk. A directory test checks rejection
 for an inconsistent reverse caller mapping and verifies that the callback
-holds the read guard. Revocation also captures the unique
+holds the read guard. Inside that guard the profile operation requires both
+the admission capability and a current capability from the durable caller
+profile, current group policy and the exact authenticating registration.
+The checked transition permits the target operation only through both
+decisions and supplies that same target to each callback. A kernel regression
+replaces the authenticating registration after admission and confirms both
+operations deny access, preserve the target, and publish denied outcomes.
+Admission-time revocation selection, the native policy readers, and the
+lifecycle and transport adapters remain refinement boundaries.
+Revocation also captures the unique
 fingerprint and its registration ID. Under the profile update lock the core
 removal transition checks the same identifier and generation before mutating
 the profile. Verus checks that success removes precisely that record and
@@ -359,8 +368,8 @@ failure leaves the original rows intact. A same-key re-pairing regression
 checks that the previous request cannot remove its replacement and that a
 fresh request can. Legacy registrations match only while the record still
 has no registration ID. The native lock and publication adapters, ordering
-of the authenticating device decision with the effect, session retirement,
-crash recovery and terminal delivery remain refinement obligations.
+of the policy callbacks with lifecycle retirement, crash recovery and
+terminal delivery remain refinement obligations.
 
 The production insertion transition releases the supplied pairing token only
 when the durable store reports a successful new insertion. A collision and

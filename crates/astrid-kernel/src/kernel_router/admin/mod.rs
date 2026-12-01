@@ -42,6 +42,7 @@ mod pair_device_handlers;
 #[cfg(test)]
 mod pair_device_tests;
 mod pair_issue_result;
+mod pair_profile_effect;
 #[cfg(test)]
 mod principal_ownership;
 mod quota;
@@ -904,7 +905,28 @@ async fn handle_admin_request(
     };
 
     let success_row_skipped = audit_handlers::omit_success_admin_audit(&req.kind);
-    let body = handlers::dispatch_authorized(kernel, &authorization, req.kind).await;
+    let body = match req.kind {
+        AdminRequestKind::PairDeviceRevoke { principal, key_id } => {
+            pair_device_handlers::pair_device_revoke(
+                kernel,
+                Some(&authorization),
+                &principal,
+                &key_id,
+                Some(&context),
+            )
+            .await
+        },
+        AdminRequestKind::PairDeviceList { principal } => {
+            pair_device_handlers::pair_device_list(
+                kernel,
+                Some(&authorization),
+                &principal,
+                Some(&context),
+            )
+            .await
+        },
+        kind => handlers::dispatch_authorized(kernel, &authorization, kind).await,
+    };
     if success_row_skipped && let Some(error) = audit_handlers::skipped_row_failure(&body) {
         record_admin_request_failure(kernel, &context, &error).await;
     }

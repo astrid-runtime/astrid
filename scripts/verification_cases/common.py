@@ -45,6 +45,7 @@ LEASE_REQUESTER = Path("crates/astrid-kernel/src/storage_mount/lease_authority/r
 INVOCATION_OWNER = Path("crates/astrid-capsule/src/engine/wasm/invocation_owner/admission.rs")
 MOUNT = Path("crates/astrid-capsule/src/engine/wasm/mount_selection.rs")
 PAIR_RESULT = Path("crates/astrid-kernel/src/kernel_router/admin/pair_issue_result.rs")
+PAIR_PROFILE_EFFECT = Path("crates/astrid-kernel/src/kernel_router/admin/pair_profile_effect.rs")
 INPUTS = [
     Path("crates/astrid-kernel/src/kernel_router/caller_uid.rs"),
     Path("crates/astrid-gateway/src/startup.rs"),
@@ -137,6 +138,7 @@ INPUTS = [
     STORAGE_HANDLES,
     STORAGE_FILE,
     PAIR_RESULT,
+    PAIR_PROFILE_EFFECT,
     LEASE_CALLBACK,
     Path("crates/astrid-capsule/src/engine/wasm/guest_kv.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/guest_uplink.rs"),
