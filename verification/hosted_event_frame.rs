@@ -79,6 +79,41 @@ fn pair_token_owner(alias: &str, expected: Option<[u8; 32]>, observed: [u8; 32])
         { crate::principal_binding::select(pinned, observed) })
 }
 
+/// The alias passed to the profile operation is exactly the authorized target
+/// and both directions of its captured durable binding are still live.
+fn pair_profile_target<'a>(
+    requested: &'a [u8], captured: &[u8], owner: [u8; 32],
+    forward: Option<&[u8; 32]>, reverse: Option<&[u8]>,
+) -> (target: Option<&'a [u8]>)
+    ensures
+        target.is_some() == (requested@ == captured@
+            && (forward matches Some(uid) && uid@ == owner@)
+            && (reverse matches Some(alias) && alias@ == requested@)),
+        target matches Some(alias) ==> alias@ == requested@ && alias@ == captured@,
+{
+    let Some(uid) = crate::management_caller_uid::target(&requested, &captured, owner,
+        |a: &&[u8], b: &&[u8]| -> (equal: bool)
+            ensures equal == ((*a)@ == (*b)@),
+        {
+            if *a != *b {
+                return false;
+            }
+            assert((*a)@ =~= (*b)@);
+            true
+        },
+    ) else {
+        return None;
+    };
+    let matched = crate::principal_binding::with_pair(
+        requested, &uid, forward, reverse, requested,
+        |alias: &'a [u8]| -> (target: &'a [u8]) ensures target == alias, { alias },
+    );
+    match matched {
+        Ok(target) => Some(target),
+        Err(_) => None,
+    }
+}
+
 struct Observation<'a> {
     now: u64,
     principal: &'a str,

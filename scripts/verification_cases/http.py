@@ -39,6 +39,17 @@ def defects():
         lambda text: replace_once(text, "lookup.ensures((caller,expected),owner)", "true"),
         Path("verification/hosted_event_frame.rs"),
     )
+    event_frame = Path("verification/hosted_event_frame.rs")
+    yield (
+        "pair profile access may ignore the observed reverse binding",
+        event_frame,
+        lambda text: replace_once(
+            text,
+            "requested, &uid, forward, reverse, requested,",
+            "requested, &uid, forward, Some(requested), requested,",
+        ),
+        event_frame,
+    )
     yield from recovered_bearer_epoch()
     yield from principal_fence_record()
     yield from principal_fence_reply()

@@ -42,7 +42,7 @@ fn target_owner(
                     .map_err(|error| format!("environment caller changed: {error}"))?;
             }
             let (alias, uid) = authorization
-                .env_target
+                .effect_target
                 .as_ref()
                 .ok_or_else(|| "environment authorization has no target".to_owned())?;
             Some(

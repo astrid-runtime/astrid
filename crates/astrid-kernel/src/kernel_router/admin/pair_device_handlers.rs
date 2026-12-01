@@ -527,16 +527,56 @@ async fn pair_device_redeem_reserved(
     }))
 }
 
+/// Use the admitted principal binding for alias-addressed profile access.
+fn with_pair_profile<R>(
+    kernel: &crate::Kernel,
+    authorization: Option<&AuthorizedRequest>,
+    requested: &PrincipalId,
+    operation: impl FnOnce(&PrincipalId) -> R,
+) -> Result<R, AdminResponseBody> {
+    let Some(authorization) = authorization else {
+        return Ok(operation(requested));
+    };
+    let Some((alias, uid)) = authorization.effect_target.as_ref() else {
+        return Err(err_unauthorized(
+            "device request has no authorized target".to_owned(),
+        ));
+    };
+    let uid = super::super::caller_uid::target(requested, alias, *uid, PartialEq::eq)
+        .ok_or_else(|| err_unauthorized("device request names a different target".to_owned()))?;
+    if let Some(caller_uid) = authorization.expected_uid {
+        super::super::caller_uid::resolve(
+            &authorization.principal,
+            Some(caller_uid),
+            |alias, expected| kernel.principal_directory.bound_uid(alias, expected),
+        )
+        .map_err(|error| err_unauthorized(format!("device request caller changed: {error}")))?;
+    }
+    kernel
+        .principal_directory
+        .with_bound_input(requested, uid, requested, operation)
+        .map_err(|_| err_unauthorized("device request target changed".to_owned()))
+}
+
 /// List the paired devices on `principal`'s profile as fingerprint-level
 /// summaries. The raw ed25519 pubkey is never surfaced — only the
 /// deterministic `key_id`, label, scope, and pairing timestamp.
 ///
-/// Read-only: no write lock, no profile mutation. A missing profile is a
-/// not-found error (a phantom principal has no devices to list).
-pub(crate) fn pair_device_list(
+/// Serialize the read with device and principal lifecycle updates. A missing
+/// profile is a not-found error (a phantom principal has no devices to list).
+pub(super) async fn pair_device_list(
     kernel: &Arc<crate::Kernel>,
+    authorization: Option<&AuthorizedRequest>,
     principal: &PrincipalId,
 ) -> AdminResponseBody {
+    let _guard = kernel.admin_write_lock.lock().await;
+    with_pair_profile(kernel, authorization, principal, |target| {
+        list_profile_devices(kernel, target)
+    })
+    .unwrap_or_else(|denial| denial)
+}
+
+fn list_profile_devices(kernel: &crate::Kernel, principal: &PrincipalId) -> AdminResponseBody {
     let profile_path = kernel.astrid_home.profile_path(principal);
     if !profile_path.exists() {
         return err_bad_input(format!(
@@ -574,8 +614,9 @@ pub(crate) fn pair_device_list(
 /// saved atomically and the profile cache invalidated so the kernel cap-gate
 /// fails closed for that key immediately. A `key_id` that matches no device is
 /// a not-found error (fail-closed — never a silent success).
-pub(crate) async fn pair_device_revoke(
+pub(super) async fn pair_device_revoke(
     kernel: &Arc<crate::Kernel>,
+    authorization: Option<&AuthorizedRequest>,
     principal: &PrincipalId,
     key_id: &str,
 ) -> AdminResponseBody {
@@ -583,7 +624,7 @@ pub(crate) async fn pair_device_revoke(
     let confirm = confirm_profile_publication;
     #[cfg(not(unix))]
     let confirm = |_: &std::path::Path| Ok(());
-    revoke_with_publication_barrier(kernel, principal, key_id, confirm).await
+    revoke_with_publication_barrier(kernel, authorization, principal, key_id, confirm).await
 }
 
 // The replacement file has already been synced. Unix filesystems also
@@ -602,7 +643,7 @@ pub(super) async fn revoke_with_failed_directory_sync(
     principal: &PrincipalId,
     key_id: &str,
 ) -> AdminResponseBody {
-    revoke_with_publication_barrier(kernel, principal, key_id, |path| {
+    revoke_with_publication_barrier(kernel, None, principal, key_id, |path| {
         assert_eq!(path, kernel.astrid_home.profile_path(principal));
         Err(std::io::Error::other("test directory sync failure"))
     })
@@ -611,6 +652,7 @@ pub(super) async fn revoke_with_failed_directory_sync(
 
 async fn revoke_with_publication_barrier(
     kernel: &Arc<crate::Kernel>,
+    authorization: Option<&AuthorizedRequest>,
     principal: &PrincipalId,
     key_id: &str,
     confirm: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
@@ -620,10 +662,13 @@ async fn revoke_with_publication_barrier(
         Err(e) => return err_bad_input(e),
     };
     let _guard = kernel.admin_write_lock.lock().await;
-    let published = match kernel
-        .profile_cache
-        .remove_paired_device(principal, &key_id)
-    {
+    let removal = match with_pair_profile(kernel, authorization, principal, |target| {
+        kernel.profile_cache.remove_paired_device(target, &key_id)
+    }) {
+        Ok(removal) => removal,
+        Err(denial) => return denial,
+    };
+    let published = match removal {
         Ok(DeviceRemoval::Removed(removed)) => removed,
         Ok(DeviceRemoval::DeviceMissing) => {
             return err_bad_input(format!(

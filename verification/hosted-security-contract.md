@@ -340,6 +340,17 @@ Ordinary requests, typed admin requests subject to capability admission, agent d
 
 Pairing-token issuance preserves restrictions from the policy snapshot admitted by the router, then checks the issuer again while holding the administration write lock through durable token creation. On the device-authenticated route the second lookup uses the registration recorded in the admitted snapshot. Kernel regressions queue issuance behind a writer and exercise both removal and replacement by the same key. Both deny issuance and leave the token store empty. A policy-only change on the same registration retains restrictions from both snapshots. The production deny-list fold proves exact union membership, retention of the original ordered prefix, and that each newly appended pattern was absent from all earlier entries. This binds the inherited pattern strings. Their interpretation depends on the capability matcher. The lock interval and durable store operation are runtime-tested refinement obligations.
 
+Device listing and revocation capture the target's durable UID at management
+admission. Under the administration lock, the effect boundary checks the
+request against the captured alias and holds a live directory binding through
+the synchronous profile read or removal. The checked composition returns the
+requested alias only when it is the captured alias and both directions of
+the binding match. A kernel regression rebinds the same alias to a different
+UID after admission and checks that listing and revocation both fail and the
+replacement registration remains on disk. Ordering the authenticating device
+decision and the target registration generation with the effect, and refining
+session retirement, crash recovery and terminal delivery, remain obligations.
+
 The production insertion transition releases the supplied pairing token only
 when the durable store reports a successful new insertion. A collision and
 a store error have distinct outcomes. The checked audit classifier maps

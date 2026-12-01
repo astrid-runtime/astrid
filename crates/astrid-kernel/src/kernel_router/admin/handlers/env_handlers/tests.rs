@@ -486,7 +486,7 @@ async fn parked_environment_write_keeps_the_admitted_target_owner() {
         "env:write",
     )
     .unwrap();
-    authority.env_target = Some((principal.clone(), first));
+    authority.effect_target = Some((principal.clone(), first));
     let mut change = request(
         "OWNED_KEY",
         "private",

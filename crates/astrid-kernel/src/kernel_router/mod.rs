@@ -707,7 +707,7 @@ async fn unregister_failed_capsules(kernel: &crate::Kernel) {
 struct AuthorizedRequest {
     principal: PrincipalId,
     expected_uid: Option<astrid_core::identity::PrincipalUid>,
-    env_target: Option<(PrincipalId, astrid_core::PrincipalUid)>,
+    effect_target: Option<(PrincipalId, astrid_core::PrincipalUid)>,
     profile: Arc<PrincipalProfile>,
     groups: Arc<GroupConfig>,
     device_scope: Option<DeviceScope>,
@@ -828,7 +828,7 @@ fn authorize_with(
     Ok(AuthorizedRequest {
         principal: caller.clone(),
         expected_uid: None,
-        env_target: None,
+        effect_target: None,
         profile,
         groups,
         device_scope,

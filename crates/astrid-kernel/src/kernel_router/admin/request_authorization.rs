@@ -110,7 +110,9 @@ pub(super) async fn authorize_admin_request(
     if let AdminRequestKind::EnvSet { principal, .. }
     | AdminRequestKind::EnvSetIfAbsent { principal, .. }
     | AdminRequestKind::EnvList { principal, .. }
-    | AdminRequestKind::EnvDelete { principal, .. } = kind
+    | AdminRequestKind::EnvDelete { principal, .. }
+    | AdminRequestKind::PairDeviceList { principal }
+    | AdminRequestKind::PairDeviceRevoke { principal, .. } = kind
     {
         let expected = if principal == context.caller {
             context.expected_uid
@@ -118,9 +120,9 @@ pub(super) async fn authorize_admin_request(
             None
         };
         match kernel.principal_directory.bound_uid(principal, expected) {
-            Ok(uid) => authorization.env_target = Some((principal.clone(), uid)),
+            Ok(uid) => authorization.effect_target = Some((principal.clone(), uid)),
             Err(error) => {
-                let error = format!("resolve environment target: {error}");
+                let error = format!("resolve authorized effect target: {error}");
                 record_admin_authorization_failure(kernel, context, &error).await;
                 return Err(error);
             },
