@@ -1,6 +1,8 @@
 use astrid_core::principal::PrincipalId;
 use astrid_events::ipc::IpcMessage;
 
+use super::{AuthorizedRequest, PermissionError};
+
 /// Stable outward denial for a management request with no authenticated caller.
 pub(super) const MANAGEMENT_CALLER_REQUIRED: &str =
     "management request denied: missing or invalid principal";
@@ -9,6 +11,7 @@ pub(super) const MANAGEMENT_CALLER_REQUIRED: &str =
 pub(super) enum CallerResolutionError {
     Missing,
     Invalid,
+    InvalidGatewayBinding,
 }
 
 impl CallerResolutionError {
@@ -16,6 +19,7 @@ impl CallerResolutionError {
         match self {
             Self::Missing => "missing principal",
             Self::Invalid => "invalid principal",
+            Self::InvalidGatewayBinding => "invalid gateway identity binding",
         }
     }
 }
@@ -34,6 +38,39 @@ pub(super) fn resolve_caller(message: &IpcMessage) -> Result<PrincipalId, Caller
     PrincipalId::new(raw).map_err(|_| CallerResolutionError::Invalid)
 }
 
+/// Carry the exact gateway UID across the queue and recheck it at admission.
+pub(super) struct ManagementCaller {
+    pub(super) principal: PrincipalId,
+    pub(super) expected_uid: Option<astrid_core::identity::PrincipalUid>,
+}
+
+#[cfg(test)]
+impl From<PrincipalId> for ManagementCaller {
+    fn from(principal: PrincipalId) -> Self {
+        Self {
+            principal,
+            expected_uid: None,
+        }
+    }
+}
+
+pub(super) fn resolve_management_caller(
+    message: &IpcMessage,
+) -> Result<ManagementCaller, CallerResolutionError> {
+    let principal = resolve_caller(message)?;
+    if message.gateway_principal_uid.is_some()
+        && message.origin != astrid_events::ipc::MessageOrigin::RemoteGateway
+    {
+        return Err(CallerResolutionError::InvalidGatewayBinding);
+    }
+    Ok(ManagementCaller {
+        principal,
+        expected_uid: message
+            .gateway_principal_uid
+            .map(astrid_core::identity::PrincipalUid::from_bytes),
+    })
+}
+
 /// Resolve one connection-tracking identity without granting bootstrap authority.
 ///
 /// A missing identity is the explicit no-capability `anonymous` principal used by
@@ -46,4 +83,63 @@ pub(super) fn resolve_connection_principal(
         Some(raw) => PrincipalId::new(raw).map_err(|_| CallerResolutionError::Invalid),
         None => Ok(PrincipalId::anonymous()),
     }
+}
+
+#[derive(Debug)]
+pub(super) enum ManagementAdmissionError {
+    Policy(PermissionError),
+    Retiring(PrincipalId),
+    Replaced(PrincipalId),
+}
+
+impl std::fmt::Display for ManagementAdmissionError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Policy(error) => error.fmt(formatter),
+            Self::Replaced(principal) => write!(
+                formatter,
+                "permission denied for principal {principal}: identity changed"
+            ),
+            Self::Retiring(principal) => {
+                write!(
+                    formatter,
+                    "permission denied for principal {principal}: agent is retiring"
+                )
+            },
+        }
+    }
+}
+
+/// Admit through the same retirement fence restored before daemon startup.
+/// A successful decision is bound to the caller and checked policy snapshot.
+pub(super) async fn admit_management_request(
+    kernel: &crate::Kernel,
+    caller: &PrincipalId,
+    expected_uid: Option<astrid_core::identity::PrincipalUid>,
+    device: astrid_events::ipc::DeviceStamp<'_>,
+    required_cap: &str,
+) -> Result<AuthorizedRequest, ManagementAdmissionError> {
+    let identity_matches = || {
+        super::caller_uid::check(caller, expected_uid, |alias, uid| {
+            kernel
+                .principal_directory
+                .bound_uid(alias, Some(uid))
+                .is_ok()
+        })
+    };
+    if !identity_matches() {
+        return Err(ManagementAdmissionError::Replaced(caller.clone()));
+    }
+    let mut authorization = super::authorize_with(kernel, caller, required_cap, |profile| {
+        super::device_scope::resolve_stamp(profile, caller, device, required_cap)
+    })
+    .map_err(ManagementAdmissionError::Policy)?;
+    if kernel.capabilities.is_principal_retiring(caller).await {
+        return Err(ManagementAdmissionError::Retiring(caller.clone()));
+    }
+    if !identity_matches() {
+        return Err(ManagementAdmissionError::Replaced(caller.clone()));
+    }
+    authorization.expected_uid = expected_uid;
+    Ok(authorization)
 }

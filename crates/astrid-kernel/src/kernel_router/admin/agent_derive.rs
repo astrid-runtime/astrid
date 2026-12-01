@@ -31,7 +31,7 @@ pub(super) fn try_dispatch(
     };
     let response_topic = super::admin_response_topic(&message.topic);
     let device = astrid_events::ipc::OwnedDeviceStamp::from(message.device_stamp());
-    match super::resolve_caller(message) {
+    match super::super::resolve_management_caller(message) {
         Ok(caller) => {
             let kernel = Arc::clone(kernel);
             astrid_runtime::spawn(async move {
@@ -99,10 +99,14 @@ async fn reject_without_caller(
 async fn handle_request(
     kernel: &Arc<crate::Kernel>,
     response_topic: Topic,
-    caller: PrincipalId,
+    caller: super::super::ManagementCaller,
     device: astrid_events::ipc::DeviceStamp<'_>,
     request: AgentDeriveKernelRequest,
 ) {
+    let super::super::ManagementCaller {
+        principal: caller,
+        expected_uid,
+    } = caller;
     let Some(_work) = kernel.runtime_work.admit() else {
         publish(
             kernel,
@@ -119,51 +123,56 @@ async fn handle_request(
     // after obtaining it so a queued request cannot carry stale authority
     // into provisioning.
     let guard = kernel.admin_write_lock.lock().await;
-    let body =
-        match super::super::admit_management_request(kernel, &caller, device, REQUIRED_CAPABILITY)
-            .await
-        {
-            Ok(_) => {
-                super::record_admin_audit(
-                    kernel,
-                    AdminAuditEntry {
-                        caller: &caller,
-                        method: METHOD,
-                        required_cap: REQUIRED_CAPABILITY,
-                        device_key_id: device.fingerprint,
-                        target_principal: None,
-                        params,
-                        authorization: AuthorizationProof::System {
-                            reason: format!("policy allow: {caller} holds {REQUIRED_CAPABILITY}"),
-                        },
-                        outcome: AuditOutcome::success(),
+    let body = match super::super::admit_management_request(
+        kernel,
+        &caller,
+        expected_uid,
+        device,
+        REQUIRED_CAPABILITY,
+    )
+    .await
+    {
+        Ok(_) => {
+            super::record_admin_audit(
+                kernel,
+                AdminAuditEntry {
+                    caller: &caller,
+                    method: METHOD,
+                    required_cap: REQUIRED_CAPABILITY,
+                    device_key_id: device.fingerprint,
+                    target_principal: None,
+                    params,
+                    authorization: AuthorizationProof::System {
+                        reason: format!("policy allow: {caller} holds {REQUIRED_CAPABILITY}"),
                     },
-                )
-                .await;
-                derive_under_admin_lock(kernel, &caller, request.request, guard).await
-            },
-            Err(error) => {
-                drop(guard);
-                let error = error.to_string();
-                super::record_admin_audit(
-                    kernel,
-                    AdminAuditEntry {
-                        caller: &caller,
-                        method: METHOD,
-                        required_cap: REQUIRED_CAPABILITY,
-                        device_key_id: device.fingerprint,
-                        target_principal: None,
-                        params,
-                        authorization: AuthorizationProof::Denied {
-                            reason: error.clone(),
-                        },
-                        outcome: AuditOutcome::failure(&error),
+                    outcome: AuditOutcome::success(),
+                },
+            )
+            .await;
+            derive_under_admin_lock(kernel, &caller, request.request, guard).await
+        },
+        Err(error) => {
+            drop(guard);
+            let error = error.to_string();
+            super::record_admin_audit(
+                kernel,
+                AdminAuditEntry {
+                    caller: &caller,
+                    method: METHOD,
+                    required_cap: REQUIRED_CAPABILITY,
+                    device_key_id: device.fingerprint,
+                    target_principal: None,
+                    params,
+                    authorization: AuthorizationProof::Denied {
+                        reason: error.clone(),
                     },
-                )
-                .await;
-                AdminResponseBody::Error(error)
-            },
-        };
+                    outcome: AuditOutcome::failure(&error),
+                },
+            )
+            .await;
+            AdminResponseBody::Error(error)
+        },
+    };
     publish(
         kernel,
         response_topic,

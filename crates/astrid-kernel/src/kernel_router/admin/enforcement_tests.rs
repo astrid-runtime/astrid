@@ -672,7 +672,7 @@ async fn queued_pair_refusal(remove_profile: bool) {
     let mut queued = Box::pin(super::handle_admin_request(
         &kernel,
         Topic::from_raw("astrid.v1.admin.auth.pair.issue"),
-        caller.clone(),
+        caller.clone().into(),
         astrid_events::ipc::DeviceStamp::default(),
         request.into(),
     ));

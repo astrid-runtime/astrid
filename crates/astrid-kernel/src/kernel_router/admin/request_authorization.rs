@@ -15,6 +15,7 @@ use crate::kernel_router::{
 
 pub(super) struct AdminAuthorizationContext<'a> {
     pub(super) caller: &'a PrincipalId,
+    pub(super) expected_uid: Option<astrid_core::identity::PrincipalUid>,
     pub(super) device: astrid_events::ipc::DeviceStamp<'a>,
     pub(super) method: &'static str,
     pub(super) required_cap: &'static str,
@@ -92,6 +93,7 @@ pub(super) async fn authorize_admin_request(
     let authorization = match admit_management_request(
         kernel,
         context.caller,
+        context.expected_uid,
         context.device,
         context.required_cap,
     )
@@ -159,6 +161,7 @@ pub(super) async fn record_pair_issue_outcome(
     let params = super::sanitize_admin_audit_params(request);
     let context = AdminAuthorizationContext {
         caller,
+        expected_uid: None,
         device,
         method: super::admin_request_method(request),
         required_cap: super::required_capability_for_admin_request(

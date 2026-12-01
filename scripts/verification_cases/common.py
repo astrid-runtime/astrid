@@ -46,6 +46,7 @@ INVOCATION_OWNER = Path("crates/astrid-capsule/src/engine/wasm/invocation_owner/
 MOUNT = Path("crates/astrid-capsule/src/engine/wasm/mount_selection.rs")
 PAIR_RESULT = Path("crates/astrid-kernel/src/kernel_router/admin/pair_issue_result.rs")
 INPUTS = [
+    Path("crates/astrid-kernel/src/kernel_router/caller_uid.rs"),
     Path("crates/astrid-gateway/src/startup.rs"),
     Path("crates/astrid-gateway/src/revocations/fences.rs"),
     Path("crates/astrid-gateway/src/revocations/principal_key.rs"),

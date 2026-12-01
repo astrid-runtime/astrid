@@ -49,6 +49,17 @@ fn check_principal_owner(
         { *requested == observed_alias && observed_uid == Some(expected) })
 }
 
+/// Recheck the same gateway owner before management can use its authorization.
+fn management_owner_at_admission(caller: &str, uid: u128, mapped_owner: Option<u128>, alias: &str)
+    -> (allowed: bool)
+    ensures allowed == (caller@ == alias@ && mapped_owner == Some(uid)),
+{
+    crate::management_caller_uid::check(&caller, Some(uid),
+        |observed: &&str, signed: u128| -> (accept: bool)
+            ensures accept == ((*observed)@ == alias@ && mapped_owner == Some(signed)),
+        { *observed == alias && mapped_owner == Some(signed) })
+}
+
 struct Observation<'a> {
     now: u64,
     principal: &'a str,

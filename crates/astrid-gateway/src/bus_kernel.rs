@@ -41,6 +41,7 @@ const MAX_TOTAL: Duration = Duration::from_mins(10);
 pub struct BusKernelClient {
     bus: Arc<EventBus>,
     caller: PrincipalId,
+    principal_uid: Option<[u8; 32]>,
     device_key_id: Option<String>,
     registration: Option<Uuid>,
     expected_source_id: Uuid,
@@ -54,6 +55,7 @@ impl BusKernelClient {
         Self {
             bus,
             caller,
+            principal_uid: None,
             device_key_id: None,
             registration: None,
             expected_source_id,
@@ -69,7 +71,8 @@ impl BusKernelClient {
         self
     }
 
-    pub(crate) fn with_caller_device(mut self, caller: &crate::auth::CallerContext) -> Self {
+    pub(crate) fn with_authenticated_caller(mut self, caller: &crate::auth::CallerContext) -> Self {
+        self.principal_uid = caller.principal_uid.map(|uid| *uid.as_bytes());
         self.device_key_id.clone_from(&caller.device_key_id);
         self.registration = caller.registration_id.map(Into::into);
         self
@@ -104,13 +107,14 @@ impl BusKernelClient {
         &self,
         req: KernelRequest,
     ) -> std::result::Result<KernelResponse, KernelClientError> {
-        let (msg, want_response) = build_request_message(
+        let (mut msg, want_response) = build_request_message(
             &self.caller,
             self.device_key_id.as_deref(),
             self.registration,
             &req,
         )
         .map_err(|source| KernelClientError::Build { source })?;
+        msg.gateway_principal_uid = self.principal_uid;
         let topic = want_response.as_str().to_string();
 
         let mut receiver = self.bus.subscribe_topic(want_response.as_str());

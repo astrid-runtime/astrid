@@ -61,6 +61,7 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct BusAdminClient {
     bus: Arc<EventBus>,
     caller: PrincipalId,
+    principal_uid: Option<[u8; 32]>,
     expected_source_id: Uuid,
     /// The device `key_id` the inbound bearer was scoped to, if any. Stamped
     /// onto every outbound admin request so the kernel cap-gate can apply this
@@ -83,6 +84,7 @@ impl BusAdminClient {
         Self {
             bus,
             caller,
+            principal_uid: None,
             expected_source_id,
             device_key_id: None,
             registration: None,
@@ -100,7 +102,8 @@ impl BusAdminClient {
         self
     }
 
-    pub(crate) fn with_caller_device(mut self, caller: &crate::auth::CallerContext) -> Self {
+    pub(crate) fn with_authenticated_caller(mut self, caller: &crate::auth::CallerContext) -> Self {
+        self.principal_uid = caller.principal_uid.map(|uid| *uid.as_bytes());
         self.device_key_id.clone_from(&caller.device_key_id);
         self.registration = caller.registration_id.map(Into::into);
         self
@@ -144,6 +147,7 @@ impl BusAdminClient {
             msg = msg.with_device_key_id(key_id.clone());
         }
         msg.device_registration_id = self.registration;
+        msg.gateway_principal_uid = self.principal_uid;
         self.bus.publish(AstridEvent::Ipc {
             metadata: EventMetadata::new("astrid-gateway::bus_admin"),
             message: msg,

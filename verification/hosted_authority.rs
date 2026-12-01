@@ -22,6 +22,8 @@ mod gateway_principal_key;
 mod gateway_fences;
 #[path = "../crates/astrid-gateway/src/startup.rs"]
 mod gateway_startup;
+#[path = "../crates/astrid-kernel/src/kernel_router/caller_uid.rs"]
+mod management_caller_uid;
 mod hosted_event_frame;
 #[path = "../crates/astrid-gateway/src/routes/events/disclosure.rs"]
 mod audit_disclosure;

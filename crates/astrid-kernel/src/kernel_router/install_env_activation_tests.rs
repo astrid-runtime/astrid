@@ -226,7 +226,7 @@ async fn check_install_authority(grants: &[&str], allowed: bool, secret: Option<
         &mut super::ManagementRateLimiter::new(),
         &mut super::install_batch::InstallBatchRegistry::default(),
         topic,
-        caller,
+        caller.into(),
         astrid_events::ipc::DeviceStamp::default(),
         request,
     )

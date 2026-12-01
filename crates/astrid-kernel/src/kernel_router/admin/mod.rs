@@ -91,9 +91,7 @@ use astrid_events::kernel_api::{
 use tracing::warn;
 
 use super::caller::{CallerResolutionError, MANAGEMENT_CALLER_REQUIRED};
-use super::{
-    AdminAuditEntry, AuthorityScope, publish_response, record_admin_audit, resolve_caller,
-};
+use super::{AdminAuditEntry, AuthorityScope, publish_response, record_admin_audit};
 use request_authorization::{
     AdminAuthorizationContext, authorize_admin_request, record_admin_request_failure,
 };
@@ -144,7 +142,7 @@ pub(crate) fn spawn_admin_router(kernel: Arc<crate::Kernel>) -> astrid_runtime::
                     // pure-read endpoints. (For an HTTP front that
                     // hosts thousands of agents the serial loop is
                     // unworkable.)
-                    let caller = match resolve_caller(message) {
+                    let caller = match super::resolve_management_caller(message) {
                         Ok(caller) => caller,
                         Err(error) => {
                             warn!(
@@ -838,10 +836,14 @@ async fn handle_redeem_admin_request(
 async fn handle_admin_request(
     kernel: &Arc<crate::Kernel>,
     topic: Topic,
-    caller: PrincipalId,
+    caller: super::ManagementCaller,
     device: astrid_events::ipc::DeviceStamp<'_>,
     req: AdminKernelRequest,
 ) {
+    let super::ManagementCaller {
+        principal: caller,
+        expected_uid,
+    } = caller;
     let response_topic = admin_response_topic(&topic);
     let request_id = req.request_id.clone();
     let Some(_work) = kernel.runtime_work.admit() else {
@@ -880,6 +882,7 @@ async fn handle_admin_request(
     let audit_params = sanitize_admin_audit_params(&req.kind);
     let context = AdminAuthorizationContext {
         caller: &caller,
+        expected_uid,
         device,
         method,
         required_cap,

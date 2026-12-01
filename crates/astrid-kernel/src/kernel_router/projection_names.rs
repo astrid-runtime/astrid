@@ -15,7 +15,7 @@ use astrid_events::kernel_api::{
 };
 use tracing::warn;
 
-use super::caller::{MANAGEMENT_CALLER_REQUIRED, resolve_caller};
+use super::caller::MANAGEMENT_CALLER_REQUIRED;
 use super::{
     AdminAuditEntry, admit_management_request, publish_response, record_admin_audit,
     response_topic_for,
@@ -62,7 +62,7 @@ pub(super) async fn try_handle(
             return true;
         },
     };
-    let caller = match resolve_caller(message) {
+    let caller = match super::resolve_management_caller(message) {
         Ok(caller) => caller,
         Err(error) => {
             warn!(
@@ -96,13 +96,18 @@ pub(super) async fn try_handle(
 async fn handle(
     kernel: &Arc<crate::Kernel>,
     topic: Topic,
-    caller: astrid_core::principal::PrincipalId,
+    caller: super::ManagementCaller,
     device: astrid_events::ipc::DeviceStamp<'_>,
     policy: ProjectionNamePolicyPreset,
 ) {
+    let super::ManagementCaller {
+        principal: caller,
+        expected_uid,
+    } = caller;
     let audit_params = Some(serde_json::json!({ "policy": policy }));
     let response_topic = response_topic_for(&topic);
-    if let Err(error) = admit_management_request(kernel, &caller, device, REQUIRED_CAPABILITY).await
+    if let Err(error) =
+        admit_management_request(kernel, &caller, expected_uid, device, REQUIRED_CAPABILITY).await
     {
         let reason = error.to_string();
         record_admin_audit(

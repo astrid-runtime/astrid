@@ -113,7 +113,7 @@ async fn production_assignment_audits_the_final_result_once() {
         super::super::super::handle_admin_request(
             &kernel,
             Topic::from_raw("astrid.v1.admin.quota.assign_user"),
-            caller.clone(),
+            caller.clone().into(),
             astrid_events::ipc::DeviceStamp::default(),
             AdminKernelRequest {
                 request_id: Some("assign-audit".into()),

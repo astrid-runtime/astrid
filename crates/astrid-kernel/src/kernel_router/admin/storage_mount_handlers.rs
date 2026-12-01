@@ -132,6 +132,7 @@ mod tests {
         let reader = PrincipalId::new("reader").unwrap();
         let authorization = AuthorizedRequest {
             principal: reader.clone(),
+            expected_uid: None,
             profile: std::sync::Arc::new(PrincipalProfile {
                 grants: vec!["storage:mount:read".to_owned()],
                 ..PrincipalProfile::default()

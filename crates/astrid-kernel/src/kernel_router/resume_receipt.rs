@@ -4,8 +4,8 @@ mod validation;
 
 use std::sync::Arc;
 
-use astrid_core::PrincipalId;
 use astrid_core::kernel_api::{CapsuleInstallResumeReceipt, KernelResponse};
+use astrid_core::{PrincipalId, PrincipalUid};
 use astrid_storage::ScopedKvStore;
 
 use crate::Kernel;
@@ -17,12 +17,17 @@ const NAMESPACE: &str = "capsule-install-resume";
 const MAX_BYTES: usize = 16 * 1024;
 
 /// Read one authenticated caller's resume receipt.
-pub(super) async fn get(kernel: &Arc<Kernel>, caller: &PrincipalId, id: &str) -> KernelResponse {
+pub(super) async fn get(
+    kernel: &Arc<Kernel>,
+    caller: &PrincipalId,
+    expected_uid: Option<PrincipalUid>,
+    id: &str,
+) -> KernelResponse {
     let key = match capsule_id(id) {
         Ok(key) => key,
         Err(error) => return KernelResponse::Error(error),
     };
-    let store = match principal_store(kernel, caller) {
+    let store = match principal_store(kernel, caller, expected_uid) {
         Ok(store) => store,
         Err(error) => return KernelResponse::Error(error),
     };
@@ -52,6 +57,7 @@ pub(super) async fn get(kernel: &Arc<Kernel>, caller: &PrincipalId, id: &str) ->
 pub(super) async fn put(
     kernel: &Arc<Kernel>,
     caller: &PrincipalId,
+    expected_uid: Option<PrincipalUid>,
     receipt: CapsuleInstallResumeReceipt,
 ) -> KernelResponse {
     let key = match capsule_id(&receipt.id) {
@@ -74,7 +80,7 @@ pub(super) async fn put(
             ));
         },
     };
-    let store = match principal_store(kernel, caller) {
+    let store = match principal_store(kernel, caller, expected_uid) {
         Ok(store) => store,
         Err(error) => return KernelResponse::Error(error),
     };
@@ -116,14 +122,18 @@ fn capsule_id(id: &str) -> Result<&str, String> {
         .map_err(|error| format!("invalid capsule id '{id}': {error}"))
 }
 
-fn principal_store(kernel: &Arc<Kernel>, caller: &PrincipalId) -> Result<ScopedKvStore, String> {
+fn principal_store(
+    kernel: &Arc<Kernel>,
+    caller: &PrincipalId,
+    expected_uid: Option<PrincipalUid>,
+) -> Result<ScopedKvStore, String> {
     let store = kernel
         .principal_store
         .as_ref()
         .ok_or_else(|| "authoritative principal store is unavailable".to_owned())?;
     let uid = kernel
         .principal_directory
-        .uid_for(caller)
+        .bound_uid(caller, expected_uid)
         .map_err(|error| format!("resolve caller principal UID: {error}"))?;
     store
         .principal_control_kv(uid, NAMESPACE)
@@ -165,7 +175,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queued_receipt_requests_use_policy_after_the_owner_change() {
+    async fn queued_receipt_requests_refuse_a_replaced_gateway_owner() {
         use crate::kernel_router::{
             ManagementRateLimiter, handle_request, install_batch::InstallBatchRegistry,
         };
@@ -208,13 +218,26 @@ mod tests {
             let mut rx = kernel
                 .event_bus
                 .subscribe_topic(Topic::kernel_response(alias).as_str());
+            let mut envelope = astrid_events::ipc::IpcMessage::new(
+                Topic::kernel_request(alias),
+                IpcPayload::RawJson(serde_json::to_value(&request).unwrap()),
+                uuid::Uuid::nil(),
+            )
+            .with_principal(owner.to_string())
+            .with_origin(astrid_events::ipc::MessageOrigin::RemoteGateway);
+            envelope.gateway_principal_uid = Some(*old_uid.as_bytes());
+            let wire_copy: astrid_events::ipc::IpcMessage =
+                serde_json::from_value(serde_json::to_value(&envelope).unwrap()).unwrap();
+            assert_eq!(wire_copy.gateway_principal_uid, None);
+            let caller = crate::kernel_router::resolve_management_caller(&envelope).unwrap();
+            assert_eq!(caller.expected_uid, Some(old_uid));
             let guard = kernel.admin_write_lock.lock().await;
             let mut pending = std::pin::pin!(handle_request(
                 &kernel,
                 &mut limits,
                 &mut batches,
                 Topic::kernel_request(alias),
-                owner.clone(),
+                caller,
                 astrid_events::ipc::DeviceStamp::default(),
                 request
             ));
@@ -225,11 +248,6 @@ mod tests {
             }
             directory.rename(old_uid, &owner, new_alias).unwrap();
             directory.register(owner.clone(), new_uid).unwrap();
-            let disabled = PrincipalProfile {
-                enabled: false,
-                ..profile
-            };
-            disabled.save(&kernel.astrid_home, &owner).unwrap();
             kernel.profile_cache.invalidate(&owner);
             drop(guard);
             pending.await;
@@ -245,11 +263,11 @@ mod tests {
             };
             let response: KernelResponse = serde_json::from_value(value.clone()).unwrap();
             assert!(
-                matches!(&response, KernelResponse::Error(reason) if reason.contains("disabled")),
+                matches!(&response, KernelResponse::Error(reason) if reason.contains("identity changed")),
                 "{response:?}"
             );
             assert!(
-                principal_store(&kernel, &owner)
+                principal_store(&kernel, &owner, None)
                     .unwrap()
                     .get("capsule")
                     .await
@@ -263,7 +281,7 @@ mod tests {
     async fn missing_receipt_is_explicit_absence() {
         let directory = tempfile::tempdir().expect("test home");
         let kernel = crate::test_kernel_with_home(AstridHome::from_path(directory.path())).await;
-        let response = get(&kernel, &PrincipalId::default(), "missing-capsule").await;
+        let response = get(&kernel, &PrincipalId::default(), None, "missing-capsule").await;
         assert!(matches!(
             response,
             KernelResponse::CapsuleInstallResumeReceipt(None)
@@ -277,13 +295,13 @@ mod tests {
         let kernel = crate::test_kernel_with_home(home).await;
         let caller = PrincipalId::default();
         let value = receipt("scoped-capsule", 'a');
-        let response = put(&kernel, &caller, value.clone()).await;
+        let response = put(&kernel, &caller, None, value.clone()).await;
         assert!(
             matches!(response, KernelResponse::Success(_)),
             "{response:?}"
         );
         assert!(matches!(
-            get(&kernel, &caller, "scoped-capsule").await,
+            get(&kernel, &caller, None, "scoped-capsule").await,
             KernelResponse::CapsuleInstallResumeReceipt(Some(found)) if found == value
         ));
     }
@@ -293,18 +311,18 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let kernel = crate::test_kernel_with_home(AstridHome::from_path(directory.path())).await;
         let caller = PrincipalId::default();
-        let store = principal_store(&kernel, &caller).unwrap();
+        let store = principal_store(&kernel, &caller, None).unwrap();
         let other = serde_json::to_vec(&receipt("other", 'a')).unwrap();
         store.set("target", other.clone()).await.unwrap();
         assert!(matches!(
-            get(&kernel, &caller, "target").await,
+            get(&kernel, &caller, None, "target").await,
             KernelResponse::CapsuleInstallResumeReceipt(None)
         ));
 
         let mut malformed = receipt("target", 'b');
         malformed.generation.authority.replace_range(63.., "G");
         assert!(matches!(
-            put(&kernel, &caller, malformed).await,
+            put(&kernel, &caller, None, malformed).await,
             KernelResponse::Error(_)
         ));
         assert_eq!(store.get("target").await.unwrap(), Some(other));
@@ -316,13 +334,13 @@ mod tests {
         let home = AstridHome::from_path(directory.path());
         let kernel = crate::test_kernel_with_home(home).await;
         let caller = PrincipalId::default();
-        let store = principal_store(&kernel, &caller).expect("receipt store");
+        let store = principal_store(&kernel, &caller, None).expect("receipt store");
         store
             .set("bad-capsule", b"not-json".to_vec())
             .await
             .expect("write malformed receipt");
         assert!(matches!(
-            get(&kernel, &caller, "bad-capsule").await,
+            get(&kernel, &caller, None, "bad-capsule").await,
             KernelResponse::CapsuleInstallResumeReceipt(None)
         ));
         store
@@ -330,7 +348,7 @@ mod tests {
             .await
             .expect("write oversized receipt");
         assert!(matches!(
-            get(&kernel, &caller, "large-capsule").await,
+            get(&kernel, &caller, None, "large-capsule").await,
             KernelResponse::CapsuleInstallResumeReceipt(None)
         ));
     }

@@ -1,6 +1,7 @@
 //! Tests for `kernel_router/mod.rs`. Split out to keep `mod.rs` under the
 //! 1000-line CI threshold. Included as a `tests` submodule of `kernel_router`.
 
+use super::caller::resolve_caller;
 use super::*;
 
 use astrid_capsule::capsule::{Capsule, CapsuleId, CapsuleState};
@@ -1951,6 +1952,7 @@ async fn retiring_principal_cannot_admit_management_with_a_live_profile() {
         super::admit_management_request(
             &kernel,
             &caller,
+            None,
             astrid_events::ipc::DeviceStamp::default(),
             "system:status"
         )
@@ -1962,7 +1964,7 @@ async fn retiring_principal_cannot_admit_management_with_a_live_profile() {
         .begin_principal_retirement(caller.clone())
         .await;
     assert!(matches!(
-        super::admit_management_request(&kernel, &caller, astrid_events::ipc::DeviceStamp::default(), "system:status").await,
+        super::admit_management_request(&kernel, &caller, None, astrid_events::ipc::DeviceStamp::default(), "system:status").await,
         Err(super::ManagementAdmissionError::Retiring(principal)) if principal == caller,
     ));
 }

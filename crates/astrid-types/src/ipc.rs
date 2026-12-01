@@ -179,6 +179,9 @@ pub struct IpcMessage {
     /// kernel boundary. `None` for system events (boot, lifecycle).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub principal: Option<String>,
+    /// Exact principal identity bound by the co-located gateway.
+    #[serde(skip)]
+    pub gateway_principal_uid: Option<[u8; 32]>,
 
     /// The device key that authenticated this message, if any.
     ///
@@ -275,6 +278,7 @@ impl IpcMessage {
             timestamp: Utc::now(),
             seq: 0,
             principal: None,
+            gateway_principal_uid: None,
             device_key_id: None,
             device_registration_id: None,
             request_owner: None,

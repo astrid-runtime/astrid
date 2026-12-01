@@ -1,6 +1,7 @@
 /// Admin management API dispatcher (issue #672, Layer 6).
 pub mod admin;
 mod caller;
+mod caller_uid;
 mod connection_tracker;
 mod device_scope;
 /// `KernelRequest::InstallCapsule` handler — delegates to the
@@ -47,7 +48,8 @@ use tracing::{debug, info, warn};
 
 #[cfg(test)]
 use caller::{CallerResolutionError, resolve_connection_principal};
-use caller::{MANAGEMENT_CALLER_REQUIRED, resolve_caller};
+use caller::{MANAGEMENT_CALLER_REQUIRED, ManagementCaller, resolve_management_caller};
+use caller::{ManagementAdmissionError, admit_management_request};
 use connection_tracker::register_connection_tracker;
 #[cfg(test)]
 use connection_tracker::{ConnectionSignal, connection_signal};
@@ -114,7 +116,7 @@ pub(crate) fn spawn_kernel_router(kernel: Arc<crate::Kernel>) -> astrid_runtime:
 
             match serde_json::from_value::<KernelRequest>(val.clone()) {
                 Ok(req) => {
-                    let caller = match resolve_caller(message) {
+                    let caller = match resolve_management_caller(message) {
                         Ok(caller) => caller,
                         Err(error) => {
                             warn!(
@@ -181,10 +183,14 @@ async fn handle_request(
     rate_limiter: &mut ManagementRateLimiter,
     install_batches: &mut install_batch::InstallBatchRegistry,
     topic: Topic,
-    caller: PrincipalId,
+    caller: ManagementCaller,
     device: astrid_events::ipc::DeviceStamp<'_>,
     req: KernelRequest,
 ) {
+    let ManagementCaller {
+        principal: caller,
+        expected_uid,
+    } = caller;
     let device_key_id = device.fingerprint;
     let response_topic = response_topic_for(&topic);
     let Some(_work) = kernel.runtime_work.admit() else {
@@ -218,7 +224,7 @@ async fn handle_request(
         .filter(|_| scope == AuthorityScope::Global);
     let required_cap = required_capability(&req, scope);
     let install_authorization =
-        admit_management_request(kernel, &caller, device, required_cap).await;
+        admit_management_request(kernel, &caller, expected_uid, device, required_cap).await;
     // Install secrets are staged in the host-wide Shared namespace, not the
     // target principal's namespace. Install permission must never substitute
     // for the same global env authority required by an explicit Shared write.
@@ -466,8 +472,8 @@ async fn handle_request(
         KernelRequest::GetInstalledCapsuleIdentity { id } => {
             installed_identity::handle(kernel, &caller, &id)
         },
-        G { id } => rg(kernel, &caller, &id).await,
-        P { receipt } => rp(kernel, &caller, receipt).await,
+        G { id } => rg(kernel, &caller, authorization.expected_uid, &id).await,
+        P { receipt } => rp(kernel, &caller, authorization.expected_uid, receipt).await,
         KernelRequest::ApproveCapability {
             request_id,
             signature: _,
@@ -700,6 +706,7 @@ async fn unregister_failed_capsules(kernel: &crate::Kernel) {
 #[derive(Debug)]
 struct AuthorizedRequest {
     principal: PrincipalId,
+    expected_uid: Option<astrid_core::identity::PrincipalUid>,
     profile: Arc<PrincipalProfile>,
     groups: Arc<GroupConfig>,
     device_scope: Option<DeviceScope>,
@@ -727,44 +734,6 @@ impl AuthorizedRequest {
             None => check,
         }
     }
-}
-
-#[derive(Debug)]
-enum ManagementAdmissionError {
-    Policy(PermissionError),
-    Retiring(PrincipalId),
-}
-
-impl std::fmt::Display for ManagementAdmissionError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Policy(error) => error.fmt(formatter),
-            Self::Retiring(principal) => {
-                write!(
-                    formatter,
-                    "permission denied for principal {principal}: agent is retiring"
-                )
-            },
-        }
-    }
-}
-
-/// Admit through the same retirement fence restored before daemon startup.
-/// A successful decision is bound to the caller and checked policy snapshot.
-async fn admit_management_request(
-    kernel: &crate::Kernel,
-    caller: &PrincipalId,
-    device: astrid_events::ipc::DeviceStamp<'_>,
-    required_cap: &str,
-) -> Result<AuthorizedRequest, ManagementAdmissionError> {
-    let authorization = authorize_with(kernel, caller, required_cap, |profile| {
-        device_scope::resolve_stamp(profile, caller, device, required_cap)
-    })
-    .map_err(ManagementAdmissionError::Policy)?;
-    if kernel.capabilities.is_principal_retiring(caller).await {
-        return Err(ManagementAdmissionError::Retiring(caller.clone()));
-    }
-    Ok(authorization)
 }
 
 /// Evaluate the capability check for `caller` against the kernel's resolved
@@ -857,6 +826,7 @@ fn authorize_with(
     let device_registration = device.and_then(|record| record.registration_id);
     Ok(AuthorizedRequest {
         principal: caller.clone(),
+        expected_uid: None,
         profile,
         groups,
         device_scope,
