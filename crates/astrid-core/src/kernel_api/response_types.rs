@@ -323,6 +323,9 @@ pub struct InviteRedeemed {
     /// alongside its keypair so subsequent gateway sessions can verify
     /// the binding.
     pub principal: PrincipalId,
+    /// Durable identity captured by the successful invite transaction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal_uid: Option<crate::identity::PrincipalUid>,
     /// Group the new principal is now a member of.
     pub group: String,
     /// Domain-separated `blake3:<hex>` fingerprint of the registered Ed25519 public key.

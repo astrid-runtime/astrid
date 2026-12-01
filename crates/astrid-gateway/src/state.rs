@@ -236,6 +236,8 @@ pub struct GatewayState {
     /// Authoritative registration lookup supplied by the co-located kernel.
     /// Standalone gateways may omit it and use their local fence maps.
     pub active_registration: Option<ActiveRegistrationProbe>,
+    /// The same durable alias directory used by the co-located kernel.
+    pub principal_directory: Option<astrid_storage::PrincipalDirectory>,
     /// Live audit-log handle backing `GET /api/sys/audit`. `Some`
     /// when the gateway is spawned by `astrid-daemon` (which holds
     /// the kernel's `Arc<AuditLog>`); `None` for the standalone-
@@ -305,6 +307,7 @@ impl std::fmt::Debug for GatewayState {
             .field("revoked_at", &self.revoked_at)
             .field("revoked_key_ids", &self.revoked_key_ids)
             .field("active_registration", &self.active_registration.as_ref().map(|_| "<probe>"))
+            .field("principal_directory", &self.principal_directory.is_some())
             .field("audit_log", &self.audit_log)
             .field("session_id", &self.session_id)
             .field("gateway_route_uuid", &self.gateway_route_uuid)
@@ -370,6 +373,7 @@ impl GatewayState {
             audit_log,
             session_id,
             active_registration: None,
+            principal_directory: None,
             gateway_route_uuid: Uuid::new_v4(),
             readiness_probe,
             topic_probe,

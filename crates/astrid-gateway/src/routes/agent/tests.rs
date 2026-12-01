@@ -13,6 +13,7 @@ use super::*;
 fn device_caller() -> CallerContext {
     CallerContext {
         principal: astrid_core::PrincipalId::new("agent-alice").unwrap(),
+        principal_uid: None,
         issued_at_epoch: 1,
         expires_at_epoch: 60,
         registration_id: None,

@@ -19,7 +19,7 @@ use axum::http::Request;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::auth::{CallerContext, mint_bearer, mint_device_bearer};
+use crate::auth::{CallerContext, mint_device_bearer, mint_principal_bearer};
 use crate::error::{ErrorBody, GatewayError, GatewayResult};
 use crate::state::GatewayState;
 
@@ -145,9 +145,19 @@ pub async fn post_redeem(
         },
     };
 
-    let session_token = mint_bearer(
+    let principal_uid = if state.principal_directory.is_some() {
+        Some(redeemed.principal_uid.ok_or_else(|| {
+            GatewayError::Internal(anyhow::anyhow!(
+                "invite response omitted the enrolled principal identity"
+            ))
+        })?)
+    } else {
+        None
+    };
+    let session_token = mint_principal_bearer(
         &state.signing.signer,
         &redeemed.principal,
+        principal_uid,
         state.config.session_lifetime_secs,
     );
     let session_expires_at_epoch = std::time::SystemTime::now()
@@ -478,9 +488,10 @@ pub async fn post_refresh(
             caller.registration_id,
             state.config.session_lifetime_secs,
         ),
-        None => mint_bearer(
+        None => mint_principal_bearer(
             &state.signing.signer,
             &caller.principal,
+            caller.principal_uid,
             state.config.session_lifetime_secs,
         ),
     };

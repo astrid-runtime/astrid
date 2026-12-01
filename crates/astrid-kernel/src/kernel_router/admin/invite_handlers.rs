@@ -203,7 +203,7 @@ pub(crate) async fn invite_redeem(
     // because the redeem path needs the pre-built `AuthConfig`, but
     // the responsibility split is identical: identity store first,
     // profile second, home tree third — with rollback at every step.
-    let provisioned =
+    let (provisioned, uid) =
         match provision_invited_principal(kernel, &principal, &normalised_key, &profile).await {
             Ok(provisioned) => provisioned,
             Err(error) => return err_internal(error),
@@ -214,10 +214,6 @@ pub(crate) async fn invite_redeem(
     // definite commit loss, so only then is this attempt's exact UID rolled
     // back. A storage error leaves the provisioned identity in place because
     // the commit may have succeeded and deleting it could invalidate a winner.
-    let uid = match kernel.principal_directory.uid_for(&principal) {
-        Ok(uid) => uid,
-        Err(error) => return err_internal(format!("enrolled principal UID unavailable: {error}")),
-    };
     match store
         .consume_with_ownership(&chosen, &kernel.ownership_store, uid)
         .await
@@ -244,6 +240,7 @@ pub(crate) async fn invite_redeem(
 
     AdminResponseBody::InviteRedeemed(InviteRedeemed {
         principal,
+        principal_uid: Some(uid),
         group: chosen.group,
         public_key_fingerprint: fingerprint,
     })
@@ -254,7 +251,7 @@ async fn provision_invited_principal(
     principal: &PrincipalId,
     normalised_key: &str,
     profile: &PrincipalProfile,
-) -> Result<uuid::Uuid, String> {
+) -> Result<(uuid::Uuid, astrid_core::identity::PrincipalUid), String> {
     let initial_public_key = astrid_crypto::PublicKey::from_hex(normalised_key)
         .map(<[u8; 32]>::from)
         .map_err(|error| format!("validated invite key decode failed: {error}"))?;
@@ -284,7 +281,17 @@ async fn provision_invited_principal(
     // Principal state is UID-bound in the runtime store and is provisioned
     // lazily on first durable write. The released native home tree is only a
     // migration source and must not be recreated by invite redemption.
-    Ok(user.id)
+    let identity = kernel
+        .identity_store
+        .get_principal_identity(user.id)
+        .await
+        .map_err(|error| format!("enrolled principal identity unavailable: {error}"))?
+        .ok_or_else(|| "enrolled principal identity is missing".to_owned())?;
+    let uid = kernel
+        .principal_directory
+        .bound_uid(principal, Some(identity.uid))
+        .map_err(|error| format!("enrolled principal binding unavailable: {error}"))?;
+    Ok((user.id, uid))
 }
 
 async fn rollback_invited_principal(
@@ -661,7 +668,18 @@ mod tests {
 
         let response =
             invite_redeem(&kernel, token, "ab".repeat(32), Some("BLAKE3 Test".into())).await;
-        assert!(matches!(response, AdminResponseBody::InviteRedeemed(_)));
+        let AdminResponseBody::InviteRedeemed(redeemed) = response else {
+            panic!("expected successful invite redemption, got {response:?}");
+        };
+        assert_eq!(
+            redeemed.principal_uid,
+            Some(
+                kernel
+                    .principal_directory
+                    .uid_for(&redeemed.principal)
+                    .unwrap()
+            )
+        );
         assert!(
             !kernel
                 .astrid_home

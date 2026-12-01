@@ -9,6 +9,21 @@ pub(super) struct Lifetime<'a, P> {
     pub(super) expires: u64,
 }
 
+/// Check the signed owner against the exact alias carried in the bearer.
+pub(super) fn principal_is_live<P,U,F>(principal: &P, expected: Option<U>, bound: F) -> (allowed: bool)
+    where F: FnOnce(&P,U)->bool,
+    requires expected matches Some(uid) ==> bound.requires((principal,uid)),
+    ensures match expected {
+        Some(uid) => bound.ensures((principal,uid),allowed),
+        None => allowed,
+    },
+{
+    match expected {
+        Some(uid) => bound(principal,uid),
+        None => true,
+    }
+}
+
 /// A signed registration must be checked with its own principal and key.
 pub(super) fn registration_is_live<P,R,F>(
     principal: &P, fingerprint: Option<&str>, registration: Option<R>, active: F,

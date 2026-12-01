@@ -7,6 +7,7 @@ fn session_caller(principal: &PrincipalId) -> crate::auth::CallerContext {
         registration_id: None,
         device_key_id: Some("0123456789abcdef".to_owned()),
         request_owner: astrid_events::ipc::RequestOwnerId::generate(),
+        principal_uid: None,
         issued_at_epoch: 1,
         expires_at_epoch: 60,
     }
@@ -322,6 +323,7 @@ async fn session_mgmt_gate_warms_caller_session_before_501() {
         audit_log: None,
         session_id: None,
         active_registration: None,
+        principal_directory: None,
         gateway_route_uuid: Uuid::new_v4(),
         readiness_probe: None,
         topic_probe: Some(CapsuleTopicProbe::new_with_ensure(

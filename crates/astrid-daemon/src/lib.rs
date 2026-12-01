@@ -592,9 +592,10 @@ fn spawn_gateway(
     )
     .context("build gateway state")?;
     let registration_kernel = std::sync::Arc::clone(kernel);
-    std::sync::Arc::get_mut(&mut state)
-        .context("gateway state shared before registration lookup was installed")?
-        .active_registration = Some(std::sync::Arc::new(
+    let unshared = std::sync::Arc::get_mut(&mut state)
+        .context("gateway state shared before identity lookup was installed")?;
+    unshared.principal_directory = Some(kernel.principal_directory().clone());
+    unshared.active_registration = Some(std::sync::Arc::new(
         move |principal, fingerprint, registration| {
             registration_kernel.runtime_registration_is_active(principal, fingerprint, registration)
         },

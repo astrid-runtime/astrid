@@ -53,6 +53,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use astrid_core::PrincipalId;
+use astrid_core::identity::PrincipalUid;
 use astrid_core::profile::{DeviceKeyId, DeviceRegistrationId};
 use astrid_core::session_token::registration_transcript;
 use astrid_events::ipc::{IpcMessage, MessageOrigin, RequestOwnerId};
@@ -73,6 +74,8 @@ use crate::state::GatewayState;
 pub struct CallerContext {
     /// The verified principal id from the bearer token.
     pub principal: PrincipalId,
+    /// Immutable principal identity carried by a principal-bound bearer.
+    pub principal_uid: Option<PrincipalUid>,
     /// Wall-clock epoch the bearer was minted (`iat`). Used by
     /// revocation: if the principal was deleted at time `T`, every
     /// bearer with `iat <= T` is rejected.
@@ -134,19 +137,35 @@ fn request_owner_for_bearer(raw: &str) -> RequestOwnerId {
 /// Mint a fresh session bearer for `principal`.
 #[must_use]
 pub fn mint_bearer(signer: &SigningKey, principal: &PrincipalId, lifetime_secs: u64) -> String {
+    mint_principal_bearer(signer, principal, None, lifetime_secs)
+}
+
+pub(crate) fn mint_principal_bearer(
+    signer: &SigningKey,
+    principal: &PrincipalId,
+    uid: Option<PrincipalUid>,
+    lifetime_secs: u64,
+) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let expires = now.saturating_add(lifetime_secs);
     let request_owner = RequestOwnerId::generate();
-    let msg = format!("{principal}:{now}:{expires}:~:{request_owner}");
-    let sig: Signature = signer.sign(msg.as_bytes());
-
     let p_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(principal.as_str());
     let i_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(now.to_string());
     let e_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(expires.to_string());
-    let s_hex = hex::encode(sig.to_bytes());
-    format!("{p_b64}.{i_b64}.{e_b64}.~.{request_owner}.{s_hex}")
+    let mut unsigned = format!("{p_b64}.{i_b64}.{e_b64}.~.{request_owner}");
+    let transcript = if let Some(uid) = uid {
+        let uid = uid.to_string();
+        let transcript = registration_transcript(&unsigned, &uid);
+        unsigned.push('.');
+        unsigned.push_str(&uid);
+        transcript
+    } else {
+        format!("{principal}:{now}:{expires}:~:{request_owner}")
+    };
+    let sig: Signature = signer.sign(transcript.as_bytes());
+    format!("{unsigned}.{}", hex::encode(sig.to_bytes()))
 }
 
 /// Mint a device-scoped session bearer for `principal` bound to the registered
@@ -258,10 +277,22 @@ pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, G
     let e_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(parts[2])
         .map_err(|_| GatewayError::Unauthorized)?;
+    // The signed no-device marker selects a principal UID in the extended form.
+    // With a device key the same field carries the pairing generation.
+    let principal_uid = if key_id_seg.is_some_and(|idx| parts[idx] == "~") {
+        registration_seg
+            .map(|idx| parts[idx].parse::<PrincipalUid>())
+            .transpose()
+            .map_err(|_| GatewayError::Unauthorized)?
+    } else {
+        None
+    };
     let (device_key_id, registration_id) = decode_device(
         key_id_seg.map(|idx| parts[idx]),
         owner_seg.is_some(),
-        registration_seg.map(|idx| parts[idx]),
+        registration_seg
+            .filter(|_| principal_uid.is_none())
+            .map(|idx| parts[idx]),
     )?;
     let request_owner = owner_seg
         .map(|idx| parts[idx].parse::<RequestOwnerId>())
@@ -286,16 +317,19 @@ pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, G
     // Reconstruct the signed message for the bearer's generation. Current
     // tokens bind both the optional key id and request-owner nonce. Legacy
     // tokens retain their historical message shape.
-    let msg = match (registration_id, &request_owner, &device_key_id) {
-        (Some(_), _, _) => registration_transcript(&parts[..5].join("."), parts[5]),
-        (None, Some(owner), key_id) => format!(
-            "{principal_str}:{issued_at_epoch}:{expires_at_epoch}:{}:{owner}",
-            key_id.as_deref().unwrap_or("~")
-        ),
-        (None, None, Some(key_id)) => {
-            format!("{principal_str}:{issued_at_epoch}:{expires_at_epoch}:{key_id}")
-        },
-        (None, None, None) => format!("{principal_str}:{issued_at_epoch}:{expires_at_epoch}"),
+    let msg = if let Some(idx) = registration_seg {
+        registration_transcript(&parts[..idx].join("."), parts[idx])
+    } else {
+        match (&request_owner, &device_key_id) {
+            (Some(owner), key_id) => format!(
+                "{principal_str}:{issued_at_epoch}:{expires_at_epoch}:{}:{owner}",
+                key_id.as_deref().unwrap_or("~")
+            ),
+            (None, Some(key_id)) => {
+                format!("{principal_str}:{issued_at_epoch}:{expires_at_epoch}:{key_id}")
+            },
+            (None, None) => format!("{principal_str}:{issued_at_epoch}:{expires_at_epoch}"),
+        }
     };
     let mut sig_arr = [0u8; ed25519_dalek::SIGNATURE_LENGTH];
     sig_arr.copy_from_slice(&s_bytes);
@@ -309,6 +343,7 @@ pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, G
     let principal = PrincipalId::new(principal_str).map_err(|_| GatewayError::Unauthorized)?;
     let caller = CallerContext {
         principal,
+        principal_uid,
         issued_at_epoch,
         expires_at_epoch,
         device_key_id,
@@ -321,6 +356,14 @@ pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, G
 
 impl CallerContext {
     fn check_lifetime(&self, state: &GatewayState) -> Result<(), GatewayError> {
+        if !lifetime::principal_is_live(&self.principal, self.principal_uid, |alias, uid| {
+            state
+                .principal_directory
+                .as_ref()
+                .is_some_and(|directory| directory.bound_uid(alias, Some(uid)).is_ok())
+        }) {
+            return Err(GatewayError::Unauthorized);
+        }
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| GatewayError::Unauthorized)?
@@ -492,6 +535,7 @@ mod tests {
             audit_log: None,
             session_id: None,
             active_registration: None,
+            principal_directory: None,
             gateway_route_uuid: uuid::Uuid::new_v4(),
             readiness_probe: None,
             topic_probe: None,
@@ -532,6 +576,57 @@ mod tests {
         assert_eq!(raw.split('.').count(), 6);
         let caller = verify_bearer(&state, &raw).expect("verify");
         assert_eq!(caller.device_key_id, None);
+    }
+
+    #[tokio::test]
+    async fn refresh_keeps_the_invited_identity_when_an_alias_changes_owners() {
+        use tower::ServiceExt;
+
+        let directory = astrid_storage::PrincipalDirectory::default();
+        let alias = PrincipalId::new("alice").unwrap();
+        let first = PrincipalUid::from_bytes([1; 32]);
+        let next = PrincipalUid::from_bytes([2; 32]);
+        directory.register(alias.clone(), first).unwrap();
+        let mut gateway = test_state();
+        let old_token = mint_principal_bearer(&gateway.signing.signer, &alias, Some(first), 600);
+        assert!(verify_bearer(&gateway, &old_token).is_err());
+        Arc::get_mut(&mut gateway).unwrap().principal_directory = Some(directory.clone());
+        assert_eq!(
+            verify_bearer(&gateway, &old_token).unwrap().principal_uid,
+            Some(first)
+        );
+
+        let response = crate::routes::build(Arc::clone(&gateway))
+            .oneshot(
+                axum::http::Request::post("/api/auth/refresh")
+                    .header(header::AUTHORIZATION, format!("Bearer {old_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let refreshed = json["session_token"].as_str().unwrap();
+        assert_eq!(
+            verify_bearer(&gateway, refreshed).unwrap().principal_uid,
+            Some(first)
+        );
+
+        directory
+            .rename(first, &alias, PrincipalId::new("renamed").unwrap())
+            .unwrap();
+        directory.register(alias.clone(), next).unwrap();
+        assert!(verify_bearer(&gateway, &old_token).is_err());
+        assert!(verify_bearer(&gateway, refreshed).is_err());
+        let new_token = mint_principal_bearer(&gateway.signing.signer, &alias, Some(next), 600);
+        assert_eq!(
+            verify_bearer(&gateway, &new_token).unwrap().principal_uid,
+            Some(next)
+        );
     }
 
     #[test]

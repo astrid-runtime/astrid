@@ -37,6 +37,18 @@ fn check_registered_bearer(
         { *owner == registered_principal && fingerprint == registered_key && generation == registered_id })
 }
 
+/// The issued alias and owner remain bound to the live observation.
+fn check_principal_owner(
+    alias: &str, uid: u128, observed_alias: &str, observed_uid: Option<u128>,
+) -> (allowed: bool)
+    ensures allowed == (alias@ == observed_alias@ && observed_uid == Some(uid)),
+{
+    crate::bearer_lifetime::principal_is_live(&alias,Some(uid),
+        |requested: &&str, expected: u128| -> (found: bool)
+            ensures found == ((*requested)@ == observed_alias@ && observed_uid == Some(expected)),
+        { *requested == observed_alias && observed_uid == Some(expected) })
+}
+
 struct Observation<'a> {
     now: u64,
     principal: &'a str,
