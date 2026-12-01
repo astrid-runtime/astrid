@@ -152,6 +152,27 @@ fn pair_profile_policy_effect<'a>(
     }
 }
 
+/// A failure preserves its error. Success can settle only the current ticket
+/// at the key supplied by the write.
+fn settle_environment_refresh(
+    key: (u128, u64), ticket: u64, current: Option<u64>, reload: Result<(), u8>,
+) -> (result: Result<Option<(u128, u64)>, u8>)
+    ensures result == match reload {
+        Err(error) => Err(error),
+        Ok(()) => Ok(if current == Some(ticket) { Some(key) } else { None }),
+    },
+{
+    crate::env_refresh_ticket::finish(&key, &ticket, reload,
+        |saved: &(u128, u64), expected: &u64| -> (cleared: Option<(u128, u64)>)
+            ensures cleared == if current == Some(*expected) { Some(*saved) } else { None },
+        {
+            match current {
+                Some(id) if id == *expected => Some(*saved),
+                _ => None,
+            }
+        })
+}
+
 struct Observation<'a> {
     now: u64,
     principal: &'a str,

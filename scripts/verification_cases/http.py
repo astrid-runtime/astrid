@@ -72,6 +72,12 @@ def defects():
         ),
         Path("verification/hosted_device_profile.rs"),
     )
+    yield (
+        "environment refresh may forget which ticket was settled",
+        Path("crates/astrid-kernel/src/kernel_router/admin/handlers/env_handlers/refresh_ticket.rs"),
+        lambda text: replace_once(text, " && clear.ensures((key, ticket), result)", ""),
+        event_frame,
+    )
     yield from recovered_bearer_epoch()
     yield from principal_fence_record()
     yield from principal_fence_reply()

@@ -6,6 +6,12 @@ use astrid_capsule_types::error::CapsuleError;
 use astrid_core::PrincipalId;
 use std::sync::Arc;
 
+/// Outcome observed by the owner-aware reload operation.
+pub(crate) enum ReloadDisposition {
+    Ready,
+    Absent,
+}
+
 impl Kernel {
     /// Reload a single capsule by id without a daemon restart.
     ///
@@ -30,18 +36,37 @@ impl Kernel {
         principal: &PrincipalId,
         admitted_uid: Option<astrid_core::PrincipalUid>,
     ) -> Result<(), anyhow::Error> {
+        match self
+            .reload_if_present_for_owner(id, principal, admitted_uid)
+            .await?
+        {
+            ReloadDisposition::Ready => Ok(()),
+            ReloadDisposition::Absent => anyhow::bail!(
+                "capsule '{id}' was not found in the install directories or failed to load"
+            ),
+        }
+    }
+
+    /// Discover or refresh the requested generation. Only an observed absence
+    /// can return `Absent`; startup, ownership and replacement errors propagate.
+    pub(crate) async fn reload_if_present_for_owner(
+        &self,
+        id: &astrid_capsule_types::CapsuleId,
+        principal: &PrincipalId,
+        admitted_uid: Option<astrid_core::PrincipalUid>,
+    ) -> Result<ReloadDisposition, anyhow::Error> {
         let view_guard = self.lock_capsule_view(principal, id).await;
         let registered = self.capsules.read().await.runtime_id_for(principal, id);
         if let Some(expected) = admitted_uid {
             self.principal_directory
                 .bound_uid(principal, Some(expected))?;
         }
+        if self.capabilities.is_principal_retiring(principal).await {
+            anyhow::bail!("cannot reload capsule '{id}' for retiring principal '{principal}'");
+        }
         if let Some(runtime) = registered {
             if admitted_uid.is_some_and(|uid| !runtime.key().scope().matches_view_owner(uid)) {
                 anyhow::bail!("capsule '{id}' belongs to a different principal UID");
-            }
-            if self.capabilities.is_principal_retiring(principal).await {
-                anyhow::bail!("cannot reload capsule '{id}' for retiring principal '{principal}'");
             }
             match self.restart_capsule(id, principal, Some(&runtime)).await? {
                 RestartOutcome::Clean | RestartOutcome::OldInstanceLingering => {},
@@ -69,23 +94,28 @@ impl Kernel {
                     .await
                     .map_err(|error| anyhow::anyhow!("capsule '{id}' failed to load: {error:#}"))?;
             }
+            // Discovery takes this lock itself. Reacquire it for the final
+            // observation so a concurrent activation finishes before absence
+            // can acknowledge the environment write.
+            let _view_guard = self.lock_capsule_view(principal, id).await;
+            if self.capabilities.is_principal_retiring(principal).await {
+                anyhow::bail!("cannot reload capsule '{id}' for retiring principal '{principal}'");
+            }
             {
                 let registry = self.capsules.read().await;
-                let runtime = registry.runtime_id_for(principal, id).ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "capsule '{id}' was not found in the install directories or failed to load"
-                    )
-                })?;
                 if let Some(uid) = admitted_uid {
                     self.principal_directory.bound_uid(principal, Some(uid))?;
-                    if !runtime.key().scope().matches_view_owner(uid) {
-                        anyhow::bail!("capsule '{id}' belongs to a different principal UID");
-                    }
+                }
+                let Some(runtime) = registry.runtime_id_for(principal, id) else {
+                    return Ok(ReloadDisposition::Absent);
+                };
+                if admitted_uid.is_some_and(|uid| !runtime.key().scope().matches_view_owner(uid)) {
+                    anyhow::bail!("capsule '{id}' belongs to a different principal UID");
                 }
             }
             self.publish_capsules_loaded().await;
         }
-        Ok(())
+        Ok(ReloadDisposition::Ready)
     }
 
     /// Restart the exact runtime generation visible to `principal`. Principal

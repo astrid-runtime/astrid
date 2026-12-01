@@ -9,6 +9,8 @@ use crate::{Kernel, kernel_router::AuthorizedRequest};
 const MAX_ENV_VALUE_BYTES: usize = 1 << 20;
 const MAX_SECRET_VALUE_BYTES: usize = 64 * 1024;
 
+mod refresh_ticket;
+
 #[cfg(test)]
 mod tests;
 
@@ -114,30 +116,14 @@ async fn reload_after_env_change(
 ) -> Result<(), String> {
     let id = CapsuleId::new(capsule.to_owned())
         .map_err(|error| format!("invalid capsule id: {error}"))?;
-    let was_loaded = kernel
-        .capsules
-        .read()
-        .await
-        .get_for(principal, &id)
-        .is_some();
     match kernel
-        .reload_capsule_for_owner(&id, principal, Some(uid))
+        .reload_if_present_for_owner(&id, principal, Some(uid))
         .await
     {
-        Ok(()) => Ok(()),
-        Err(error) if !was_loaded => {
-            kernel
-                .principal_directory
-                .bound_uid(principal, Some(uid))
-                .map_err(|error| error.to_string())?;
-            tracing::debug!(
-                %principal,
-                capsule = %id,
-                error = %error,
-                "environment changed before capsule was loaded; next load will use the new value"
-            );
-            Ok(())
-        },
+        Ok(
+            crate::capsule_restart::ReloadDisposition::Ready
+            | crate::capsule_restart::ReloadDisposition::Absent,
+        ) => Ok(()),
         Err(error) => Err(format!(
             "reload of capsule '{id}' for principal '{principal}' failed: {error:#}"
         )),
@@ -221,14 +207,25 @@ async fn env_set_with_refresh(
     drop(install_guard);
     drop(write_guard);
     if let Some(ticket) = ticket {
-        if let Err(error) = refresh(kernel, &request.principal, &request.capsule, uid).await {
+        let result = refresh(kernel, &request.principal, &request.capsule, uid).await;
+        if let Err(error) = finish_refresh(kernel, &refresh_key, &ticket, result) {
             return AdminResponseBody::Error(error);
         }
-        kernel
-            .env_refresh_pending
-            .remove_if(&refresh_key, |_, current| Arc::ptr_eq(current, &ticket));
     }
     env_write_success(request.only_if_absent)
+}
+
+fn finish_refresh(
+    kernel: &Kernel,
+    key: &(PrincipalUid, CapsuleId),
+    ticket: &Arc<()>,
+    result: Result<(), String>,
+) -> Result<(), String> {
+    refresh_ticket::finish(key, ticket, result, |key, ticket| {
+        kernel
+            .env_refresh_pending
+            .remove_if(key, |_, current| Arc::ptr_eq(current, ticket));
+    })
 }
 
 /// Called under the admin lock and (for defaults) the install fence.
@@ -386,13 +383,9 @@ pub(super) async fn env_delete(
         .env_refresh_pending
         .insert(refresh_key.clone(), Arc::clone(&ticket));
     drop(write_guard);
-    match reload_after_env_change(kernel, &principal, &capsule, uid).await {
-        Ok(()) => {
-            kernel
-                .env_refresh_pending
-                .remove_if(&refresh_key, |_, current| Arc::ptr_eq(current, &ticket));
-            AdminResponseBody::Success(serde_json::json!({"deleted": deleted}))
-        },
+    let result = reload_after_env_change(kernel, &principal, &capsule, uid).await;
+    match finish_refresh(kernel, &refresh_key, &ticket, result) {
+        Ok(()) => AdminResponseBody::Success(serde_json::json!({"deleted": deleted})),
         Err(error) => AdminResponseBody::Error(error),
     }
 }

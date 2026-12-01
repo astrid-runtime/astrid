@@ -177,6 +177,8 @@ mod invocation_owner_admission;
 mod pair_issue_result;
 #[path = "../crates/astrid-kernel/src/kernel_router/admin/pair_profile_effect.rs"]
 mod pair_profile_effect;
+#[path = "../crates/astrid-kernel/src/kernel_router/admin/handlers/env_handlers/refresh_ticket.rs"]
+mod env_refresh_ticket;
 
 #[path = "../crates/astrid-capsule/src/engine/wasm/storage_file.rs"]
 mod storage_file;
