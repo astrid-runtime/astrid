@@ -181,6 +181,8 @@ mod pair_profile_effect;
 mod env_refresh_ticket;
 #[path = "../crates/astrid-capsule/src/engine/env_owner.rs"]
 mod activation_env_owner;
+#[path = "../crates/astrid-kernel/src/capsule_restart/route_handoff.rs"]
+mod route_handoff;
 
 #[path = "../crates/astrid-capsule/src/engine/wasm/storage_file.rs"]
 mod storage_file;

@@ -6,6 +6,10 @@ use astrid_capsule_types::error::CapsuleError;
 use astrid_core::PrincipalId;
 use std::sync::Arc;
 
+mod route_handoff;
+#[cfg(test)]
+mod route_handoff_tests;
+
 /// Outcome observed by the owner-aware reload operation.
 pub(crate) enum ReloadDisposition {
     Ready,
@@ -206,13 +210,13 @@ impl Kernel {
                 prepared.capsule.unload().await?;
                 return Ok(RestartOutcome::Superseded);
             }
-            let replaced = if prepared.system_runtime {
+            if prepared.system_runtime {
                 match registry.try_replace_system_runtime_reserved(
                     &current_runtime,
                     prepared.capsule,
                     prepared.runtime_id,
                 ) {
-                    Ok(replaced) => replaced,
+                    Ok(replaced) => publish_replacement_routes(&registry, replaced),
                     Err(rejected) => {
                         drop(registry);
                         drop(load_guard);
@@ -230,13 +234,15 @@ impl Kernel {
                     uid,
                     prepared,
                     |candidate| {
-                        registry.replace_principal_runtime_reserved(
-                            &current_runtime,
-                            candidate.capsule,
-                            candidate.runtime_id,
-                            principal,
-                            uid,
-                        )
+                        registry
+                            .replace_principal_runtime_reserved(
+                                &current_runtime,
+                                candidate.capsule,
+                                candidate.runtime_id,
+                                principal,
+                                uid,
+                            )
+                            .map(|replaced| publish_replacement_routes(&registry, replaced))
                     },
                 );
                 match publication {
@@ -252,21 +258,7 @@ impl Kernel {
                         );
                     },
                 }
-            };
-            let replacement = replaced
-                .installed(&registry)
-                .expect("the write guard still holds the newly installed generation");
-
-            // Close the old generation before publishing the candidate's
-            // already-ready routes. Dispatcher lookups already resolve the new
-            // view, so no interval admits fresh work to both generations.
-            replaced.previous.retire();
-            replaced.previous.request_cancel();
-            for viewer in registry.principals_viewing_runtime(&replaced.runtime_id) {
-                replacement.resume_for(&viewer);
             }
-            replacement.publish();
-            (replaced.previous, replacement)
         };
         drop(load_guard);
         capsule_audit::record_capsule_loaded(self, principal, identity, "replace").await;
@@ -285,6 +277,34 @@ impl Kernel {
 
         Ok(outcome)
     }
+}
+
+/// The registry write guard is held throughout. Principal replacement also
+/// holds the directory read guard until its route handoff has completed.
+fn publish_replacement_routes(
+    registry: &astrid_capsule::registry::CapsuleRegistry,
+    replaced: astrid_capsule::registry::ReplacedRuntime,
+) -> (
+    Arc<dyn astrid_capsule::capsule::Capsule>,
+    Arc<dyn astrid_capsule::capsule::Capsule>,
+) {
+    let replacement = replaced
+        .installed(registry)
+        .expect("the write guard still holds the newly installed generation");
+    route_handoff::handoff(
+        replaced.previous,
+        replacement,
+        |previous| {
+            previous.retire();
+            previous.request_cancel();
+        },
+        |replacement, ()| {
+            for viewer in registry.principals_viewing_runtime(&replaced.runtime_id) {
+                replacement.resume_for(&viewer);
+            }
+            replacement.publish();
+        },
+    )
 }
 
 /// Whether [`Kernel::restart_capsule`] fully tore the old instance down.

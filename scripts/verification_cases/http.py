@@ -84,6 +84,12 @@ def defects():
         lambda text: replace_once(text, "live.ensures((self.owner(),), out.is_some())", "true"),
         event_frame,
     )
+    yield (
+        "replacement route handoff may lose its retired and ready handles",
+        Path("crates/astrid-kernel/src/capsule_restart/route_handoff.rs"),
+        lambda text: replace_once(text, "out == (previous, replacement),", "true,"),
+        event_frame,
+    )
     yield from recovered_bearer_epoch()
     yield from principal_fence_record()
     yield from principal_fence_reply()

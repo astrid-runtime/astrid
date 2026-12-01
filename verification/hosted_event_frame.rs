@@ -202,6 +202,29 @@ fn activation_environment(
     )
 }
 
+/// Move the routes only through the current owner, preserving both handles.
+fn guarded_replacement_handoff(
+    alias: &[u8], uid: &[u8; 32], forward: Option<&[u8; 32]>, reverse: Option<&[u8]>,
+    previous: u64, next: u64,
+) -> (out: Result<(u64, u64), (u64, u64)>)
+    ensures out == if (forward matches Some(f) && f@ == uid@)
+        && (reverse matches Some(r) && r@ == alias@)
+    { Ok((previous, next)) } else { Err((previous, next)) },
+{
+    crate::principal_binding::with_pair(alias, uid, forward, reverse, (previous, next),
+        |pair: (u64, u64)| -> (handles: (u64, u64)) ensures handles == pair,
+        {
+            crate::route_handoff::handoff(pair.0, pair.1,
+                |retiring: &u64| -> (closed: u64) ensures closed == *retiring,
+                { *retiring },
+                |opening: &u64, closed: u64|
+                    requires *opening == pair.1, closed == pair.0,
+                { },
+            )
+        },
+    )
+}
+
 struct Observation<'a> {
     now: u64,
     principal: &'a str,

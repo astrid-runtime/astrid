@@ -48,6 +48,7 @@ PAIR_RESULT = Path("crates/astrid-kernel/src/kernel_router/admin/pair_issue_resu
 PAIR_PROFILE_EFFECT = Path("crates/astrid-kernel/src/kernel_router/admin/pair_profile_effect.rs")
 ENV_REFRESH_TICKET = Path("crates/astrid-kernel/src/kernel_router/admin/handlers/env_handlers/refresh_ticket.rs")
 ACTIVATION_ENV_OWNER = Path("crates/astrid-capsule/src/engine/env_owner.rs")
+ROUTE_HANDOFF = Path("crates/astrid-kernel/src/capsule_restart/route_handoff.rs")
 INPUTS = [
     Path("crates/astrid-kernel/src/kernel_router/caller_uid.rs"),
     Path("crates/astrid-gateway/src/startup.rs"),
@@ -143,6 +144,7 @@ INPUTS = [
     PAIR_PROFILE_EFFECT,
     ENV_REFRESH_TICKET,
     ACTIVATION_ENV_OWNER,
+    ROUTE_HANDOFF,
     LEASE_CALLBACK,
     Path("crates/astrid-capsule/src/engine/wasm/guest_kv.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/guest_uplink.rs"),
