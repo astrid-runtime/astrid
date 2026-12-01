@@ -5,6 +5,19 @@ from .common import replace_once
 
 
 def defects():
+    launch_scope = Path("crates/astrid-capsule/src/engine/mcp/launch_scope.rs")
+    yield (
+        "MCP native startup loses the reserved owner and prepared start",
+        launch_scope,
+        lambda text: replace_once(text, "principal.ensures((uid, start), result)", "true"),
+        Path("verification/hosted_mcp_peer.rs"),
+    )
+    yield (
+        "MCP native startup uses system admission for a principal runtime",
+        launch_scope,
+        lambda text: replace_once(text, "RuntimeScope::Principal(uid) => principal(uid, start),", "RuntimeScope::Principal(_) => system(start),"),
+        launch_scope,
+    )
     invocation = Path("crates/astrid-cli/src/commands/mcp/server/invocation.rs")
     for label, original, changed in [
         ("requested tool", "call.parts() == (name,arguments)", "call.parts().1 == arguments"),

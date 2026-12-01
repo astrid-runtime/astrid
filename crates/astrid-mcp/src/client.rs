@@ -11,8 +11,8 @@ use tracing::{debug, info, warn};
 use crate::capabilities::{CapabilitiesHandler, ServerNotice};
 use crate::config::{ServerConfig, ServersConfig};
 use crate::error::{McpError, McpResult};
-use crate::server::ServerManager;
 use crate::server::tool_call::ToolCall;
+use crate::server::{ServerManager, StartedStdio, StdioStart, start_stdio};
 use crate::types::{ToolDefinition, ToolResult};
 
 use tokio::sync::mpsc;
@@ -146,13 +146,24 @@ impl McpClient {
     /// # Errors
     /// Returns an error if the server is already running or cannot be started.
     pub async fn connect_dynamic(&self, name: &str, config: ServerConfig) -> McpResult<()> {
+        self.connect_dynamic_with_stdio_start(name, config, start_stdio)
+            .await
+    }
+
+    pub(crate) async fn connect_dynamic_with_stdio_start(
+        &self,
+        name: &str,
+        config: ServerConfig,
+        start_stdio: impl FnOnce(StdioStart<'_>) -> McpResult<StartedStdio> + Send,
+    ) -> McpResult<()> {
         self.servers.add_server(name, config).await?;
 
         self.servers
-            .connect_server(
+            .connect_server_with_stdio_start(
                 name,
                 self.capabilities.clone(),
                 Some(self.notice_tx.clone()),
+                start_stdio,
             )
             .await?;
 

@@ -1,3 +1,4 @@
+mod launch_scope;
 mod network;
 
 use async_trait::async_trait;
@@ -12,7 +13,10 @@ use crate::context::CapsuleContext;
 use crate::error::{CapsuleError, CapsuleResult};
 use crate::manifest::{CapsuleManifest, McpServerDef};
 
-use astrid_mcp::SecureMcpClient;
+use astrid_core::{PrincipalId, PrincipalUid};
+use astrid_mcp::{McpError, SecureMcpClient, StdioStart};
+
+use crate::registry::RuntimeScope;
 
 use crate::registry::generation::RuntimeId as RegistryId;
 
@@ -50,9 +54,16 @@ pub struct McpHostEngine {
     /// capsule name alone, which would let one principal replace another's
     /// process in the global MCP manager.
     teardown: McpTeardown,
-    pending_config: Option<astrid_mcp::ServerConfig>,
+    pending: Option<PreparedMcpStart>,
     cancelled: CancellationToken,
     runtime_id: Option<crate::registry::RuntimeId>,
+}
+
+struct PreparedMcpStart {
+    config: astrid_mcp::ServerConfig,
+    scope: RuntimeScope,
+    principal: PrincipalId,
+    directory: astrid_storage::PrincipalDirectory,
 }
 
 impl McpHostEngine {
@@ -78,7 +89,7 @@ impl McpHostEngine {
             capsule_dir,
             teardown: McpTeardown::new(mcp_client.clone()),
             mcp_client,
-            pending_config: None,
+            pending: None,
             cancelled: CancellationToken::new(),
             runtime_id: None,
         }
@@ -86,7 +97,7 @@ impl McpHostEngine {
 
     #[cfg(test)]
     pub(super) fn prepared_config(&self) -> Option<&astrid_mcp::ServerConfig> {
-        self.pending_config.as_ref()
+        self.pending.as_ref().map(|pending| &pending.config)
     }
 
     #[must_use]
@@ -236,13 +247,23 @@ impl ExecutionEngine for McpHostEngine {
         // Loading validates and prepares the process definition. The process is
         // started only when the candidate generation is activated, so a failed
         // replacement never runs alongside the current generation.
-        self.pending_config = Some(config);
+        self.pending = Some(PreparedMcpStart {
+            config,
+            scope: runtime_id.key().scope(),
+            principal: ctx.principal.clone(),
+            directory: ctx.principal_directory.clone(),
+        });
 
         Ok(())
     }
 
     async fn activate(&mut self) -> CapsuleResult<()> {
-        let config = self.pending_config.take().ok_or_else(|| {
+        let PreparedMcpStart {
+            config,
+            scope,
+            principal,
+            directory,
+        } = self.pending.take().ok_or_else(|| {
             CapsuleError::ExecutionFailed("MCP server has not been prepared".to_string())
         })?;
         let server_id = config.name.clone();
@@ -255,7 +276,17 @@ impl ExecutionEngine for McpHostEngine {
             ));
         }
         self.mcp_client
-            .connect_dynamic(&server_id, config)
+            .connect_dynamic_with_stdio_start(&server_id, config, |start| {
+                launch_scope::dispatch(scope, start, StdioStart::run, |uid, start| {
+                    directory
+                        .with_bound_input(&principal, uid, start, StdioStart::run)
+                        .map_err(|_| McpError::AuthorizationFailed {
+                            reason: format!(
+                                "MCP process owner for {principal} changed before native start"
+                            ),
+                        })?
+                })
+            })
             .await
             .map_err(|e| {
                 CapsuleError::UnsupportedEntryPoint(format!(

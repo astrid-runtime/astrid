@@ -342,8 +342,25 @@ impl SecureMcpClient {
     ///
     /// Returns an error if the server is already running or cannot be started.
     pub async fn connect_dynamic(&self, name: &str, config: ServerConfig) -> McpResult<()> {
+        self.connect_dynamic_with_stdio_start(name, config, crate::server::start_stdio)
+            .await
+    }
+
+    /// Dynamically connect a server with caller-owned admission around native startup.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if admission, process startup, or negotiation fails.
+    pub async fn connect_dynamic_with_stdio_start(
+        &self,
+        name: &str,
+        config: ServerConfig,
+        start_stdio: impl FnOnce(crate::StdioStart<'_>) -> McpResult<crate::StartedStdio> + Send,
+    ) -> McpResult<()> {
         let transport = config.transport.to_string();
-        self.client.connect_dynamic(name, config).await?;
+        self.client
+            .connect_dynamic_with_stdio_start(name, config, start_stdio)
+            .await?;
 
         if let Err(e) = self
             .audit

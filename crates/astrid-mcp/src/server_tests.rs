@@ -1,5 +1,8 @@
 use super::*;
-use rmcp::ServiceExt as _;
+use rmcp::{ClientServiceExt as _, ServiceExt as _};
+
+use crate::process_transport::OwnedProcessTransport;
+use crate::server_process::{mcp_client_lifecycle, wrap_process_tree};
 use rmcp::model::ProtocolVersion;
 
 #[derive(Clone, Default)]
@@ -358,6 +361,35 @@ fn assert_process_terminated(pid: nix::unistd::Pid) {
         Some('Z'),
         "stop returned while descendant {pid} remained executable"
     );
+}
+
+#[tokio::test]
+async fn refused_stdio_start_creates_no_log_directory_or_live_registration() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let logs = temp.path().join("logs");
+    let manager = ServerManager::new(ServersConfig::default()).with_capsule_log_dir(logs.clone());
+    manager
+        .add_server(
+            "refused",
+            ServerConfig::stdio("refused", "unused").trusted(),
+        )
+        .await
+        .unwrap();
+    let result = manager
+        .connect_server_with_stdio_start(
+            "refused",
+            Arc::new(CapabilitiesHandler::new()),
+            None,
+            |_| {
+                Err(McpError::AuthorizationFailed {
+                    reason: "owner changed".to_owned(),
+                })
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(McpError::AuthorizationFailed { .. })));
+    assert!(!logs.exists());
+    assert!(!manager.is_running("refused").await);
 }
 
 #[cfg(unix)]

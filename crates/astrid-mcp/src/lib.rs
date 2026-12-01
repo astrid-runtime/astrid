@@ -78,7 +78,7 @@ pub use client::McpClient;
 pub use config::{RestartPolicy, ServerConfig, ServersConfig, Transport, validate_server_name};
 pub use error::{McpError, McpResult};
 pub use secure::{SecureMcpClient, ToolAuthorization};
-pub use server::ServerManager;
+pub use server::{ServerManager, StartedStdio, StdioStart};
 pub use types::{ToolContent, ToolDefinition, ToolResult};
 
 // Re-export canonical elicitation types from astrid-core for convenience.

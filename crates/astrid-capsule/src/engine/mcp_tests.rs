@@ -334,17 +334,35 @@ mod tests {
             .expect_err("prepare must reject an unbound principal runtime");
         assert!(error.to_string().contains("changed owners"), "{error}");
         assert!(mcp_probe.inner().list_servers().await.is_empty());
+        let owner = astrid_core::PrincipalUid::from_bytes([1; 32]);
         ctx.principal_directory
-            .register(
-                ctx.principal.clone(),
-                astrid_core::PrincipalUid::from_bytes([1; 32]),
-            )
+            .register(ctx.principal.clone(), owner)
             .unwrap();
         engine.load(&ctx).await.expect("preparation should succeed");
         assert!(
             mcp_probe.inner().list_servers().await.is_empty(),
             "load must not start the stdio child before generation activation"
         );
+        let moved = astrid_core::PrincipalId::new("moved-mcp-owner").unwrap();
+        ctx.principal_directory
+            .rename(owner, &ctx.principal, moved.clone())
+            .unwrap();
+        let denial = engine
+            .activate()
+            .await
+            .expect_err("stale owner must not start MCP");
+        assert!(
+            denial.to_string().contains("changed before native start"),
+            "{denial}"
+        );
+        assert!(mcp_probe.inner().list_servers().await.is_empty());
+        ctx.principal_directory
+            .rename(owner, &moved, ctx.principal.clone())
+            .unwrap();
+        engine
+            .load(&ctx)
+            .await
+            .expect("reprepare with current owner");
         let result =
             tokio::time::timeout(std::time::Duration::from_secs(1), engine.activate()).await;
         let _ = engine.unload().await;

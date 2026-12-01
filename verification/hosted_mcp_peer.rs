@@ -8,6 +8,40 @@ use vstd::std_specs::hash::hash_map_inv;
 use vstd::string::StringSliceAdditionalSpecFns;
 
 verus! {
+/// Route the same prepared operation through the reserved owner at native start.
+fn principal_stdio_start(
+    owner: u8,
+    alias: &[u8],
+    forward: Option<&[u8; 32]>,
+    reverse: Option<&[u8]>,
+    start: (u64, u64),
+) -> (out: Result<(u64, (u64, u64)), (u64, u64)>)
+    ensures out == if (forward matches Some(uid) && uid@ == Seq::new(32, |_: int| owner))
+        && (reverse matches Some(current) && current@ == alias@)
+    { Ok((owner as u64, start)) } else { Err(start) },
+{
+    crate::mcp_launch_scope::dispatch(
+        crate::RuntimeScope::Principal(owner as u64), start,
+        |system: (u64, u64)| -> (out: Result<(u64, (u64, u64)), (u64, u64)>)
+            ensures out == Err(system),
+        { Err(system) },
+        |uid: u64, prepared: (u64, u64)| -> (out: Result<(u64, (u64, u64)), (u64, u64)>)
+            requires uid <= u8::MAX,
+            ensures out == if (forward matches Some(selected) && selected@ == Seq::new(32, |_: int| uid as u8))
+                && (reverse matches Some(current) && current@ == alias@)
+            { Ok((uid, prepared)) } else { Err(prepared) },
+        {
+            let encoded = [uid as u8; 32];
+            assert(encoded@ =~= Seq::new(32, |_: int| uid as u8));
+            crate::principal_binding::with_pair(alias, &encoded, forward, reverse, prepared,
+                |native_start: (u64, u64)| -> (out: (u64, (u64, u64)))
+                    ensures out == (uid, native_start),
+                { (uid, native_start) },
+            )
+        },
+    )
+}
+
 /// Compose manifest admission with the two authority fields read by stdio
 /// command preparation. The native ServerConfig assembly transfers the fields.
 fn native_capsule_command<D,P,C,T,E,B:crate::stdio_policy::Builder<C,T,E>>(
