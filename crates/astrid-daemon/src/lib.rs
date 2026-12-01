@@ -581,7 +581,7 @@ fn spawn_gateway(
     let topic_probe = kernel.capsule_topic_probe_with_warm();
     let workspace_root = kernel.workspace_root.clone();
     let workspace_layout = kernel.workspace_layout().clone();
-    let state = astrid_gateway::GatewayState::new(
+    let mut state = astrid_gateway::GatewayState::new(
         cfg,
         Some(storage_kv),
         Some(bus),
@@ -591,6 +591,14 @@ fn spawn_gateway(
         Some(topic_probe),
     )
     .context("build gateway state")?;
+    let registration_kernel = std::sync::Arc::clone(kernel);
+    std::sync::Arc::get_mut(&mut state)
+        .context("gateway state shared before registration lookup was installed")?
+        .active_registration = Some(std::sync::Arc::new(
+        move |principal, fingerprint, registration| {
+            registration_kernel.runtime_registration_is_active(principal, fingerprint, registration)
+        },
+    ));
     // Reuse the sticky kernel shutdown watch. A Notify published before the
     // gateway task parks can be lost; watch retains the shutdown value.
     let mut shutdown_rx = kernel.shutdown_tx.subscribe();

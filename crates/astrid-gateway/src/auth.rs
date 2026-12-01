@@ -352,7 +352,20 @@ impl CallerContext {
                     .is_some_and(|at| issued <= *at)
             },
         );
-        live.then_some(()).ok_or(GatewayError::Unauthorized)
+        let registration_is_live = live
+            && state.active_registration.as_ref().is_none_or(|active| {
+                lifetime::registration_is_live(
+                    &self.principal,
+                    self.device_key_id.as_deref(),
+                    self.registration_id,
+                    |principal, fingerprint, registration| {
+                        active(principal, fingerprint, registration)
+                    },
+                )
+            });
+        registration_is_live
+            .then_some(())
+            .ok_or(GatewayError::Unauthorized)
     }
 }
 
@@ -478,6 +491,7 @@ mod tests {
             )),
             audit_log: None,
             session_id: None,
+            active_registration: None,
             gateway_route_uuid: uuid::Uuid::new_v4(),
             readiness_probe: None,
             topic_probe: None,
@@ -518,6 +532,31 @@ mod tests {
         assert_eq!(raw.split('.').count(), 6);
         let caller = verify_bearer(&state, &raw).expect("verify");
         assert_eq!(caller.device_key_id, None);
+    }
+
+    #[test]
+    fn registered_bearer_uses_current_registration_without_audit_events() {
+        let mut state = test_state();
+        let principal = PrincipalId::new("paired").unwrap();
+        let key = "0123456789abcdef";
+        let first: DeviceRegistrationId = uuid::Uuid::new_v4().to_string().parse().unwrap();
+        let next: DeviceRegistrationId = uuid::Uuid::new_v4().to_string().parse().unwrap();
+        let current = Arc::new(std::sync::RwLock::new(first));
+        let observed = Arc::clone(&current);
+        let owner = principal.clone();
+        Arc::get_mut(&mut state).unwrap().active_registration = Some(Arc::new(move |p, k, id| {
+            p == &owner && k == key && id == *observed.read().unwrap()
+        }));
+        let old_token =
+            mint_device_bearer(&state.signing.signer, &principal, key, Some(first), 600);
+        let replacement =
+            mint_device_bearer(&state.signing.signer, &principal, key, Some(next), 600);
+        let admitted = verify_bearer(&state, &old_token).unwrap();
+        assert!(verify_bearer(&state, &replacement).is_err());
+        *current.write().unwrap() = next;
+        assert!(verify_bearer(&state, &old_token).is_err());
+        assert!(admitted.check_lifetime(&state).is_err());
+        assert!(verify_bearer(&state, &replacement).is_ok());
     }
 
     #[tokio::test]

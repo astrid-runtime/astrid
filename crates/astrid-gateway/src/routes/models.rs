@@ -641,6 +641,7 @@ mod tests {
             revoked_key_ids: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
             audit_log: None,
             session_id: None,
+            active_registration: None,
             gateway_route_uuid: Uuid::new_v4(),
             readiness_probe: None,
             topic_probe: Some(CapsuleTopicProbe::new_with_ensure_and_sources(

@@ -214,6 +214,8 @@ async fn audit_probe_follows_the_captured_device_registration() {
     let first = full_device('a');
     let second = full_device('a');
     let key = first.key_id.clone();
+    let first_id = first.registration_id.unwrap();
+    let second_id = second.registration_id.unwrap();
     assert_eq!(second.key_id, key);
     assert_ne!(first.registration_id, second.registration_id);
     let captured = DeviceStamp {
@@ -229,9 +231,13 @@ async fn audit_probe_follows_the_captured_device_registration() {
     };
     seed(&kernel, &principal, vec![first]);
     assert!(admits(captured));
+    assert!(kernel.runtime_registration_is_active(&principal, &key, first_id));
+    assert!(!kernel.runtime_registration_is_active(&principal, &key, second_id));
     seed(&kernel, &principal, vec![second]);
     assert!(!admits(captured));
     assert!(admits(replacement));
+    assert!(!kernel.runtime_registration_is_active(&principal, &key, first_id));
+    assert!(kernel.runtime_registration_is_active(&principal, &key, second_id));
     assert!(!admits(DeviceStamp {
         registration: None,
         ..replacement

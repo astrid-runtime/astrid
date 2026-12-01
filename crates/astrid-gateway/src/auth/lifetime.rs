@@ -9,6 +9,25 @@ pub(super) struct Lifetime<'a, P> {
     pub(super) expires: u64,
 }
 
+/// A signed registration must be checked with its own principal and key.
+pub(super) fn registration_is_live<P,R,F>(
+    principal: &P, fingerprint: Option<&str>, registration: Option<R>, active: F,
+) -> (allowed: bool)
+    where F: FnOnce(&P, &str, R) -> bool,
+    requires fingerprint matches Some(key) && registration matches Some(id) ==> active.requires((principal,key,id)),
+    ensures match (fingerprint, registration) {
+        (Some(key), Some(id)) => active.ensures((principal,key,id), allowed),
+        (_, None) => allowed,
+        (None, Some(_)) => !allowed,
+    },
+{
+    match (fingerprint, registration) {
+        (Some(key), Some(id)) => active(principal,key,id),
+        (_, None) => true,
+        (None, Some(_)) => false,
+    }
+}
+
 impl<P> Lifetime<'_, P> {
     pub(super) fn live<F, D>(&self, now: u64, principal_fence: F, device_rejects: D) -> (allowed: bool)
         where F: FnOnce(&P) -> Option<u64>, D: FnOnce(&P, &str, u64) -> bool,

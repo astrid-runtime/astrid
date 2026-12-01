@@ -7,6 +7,13 @@ from .common import replace_once
 def defects():
     yield from event_frame_poll()
     yield from bearer_lifetime()
+    lifetime = Path("crates/astrid-gateway/src/auth/lifetime.rs")
+    yield (
+        "gateway registration admission may bypass the observed lookup",
+        lifetime,
+        lambda text: replace_once(text, "active.ensures((principal,key,id), allowed)", "true"),
+        Path("verification/hosted_event_frame.rs"),
+    )
     yield from recovered_bearer_epoch()
     yield from principal_fence_record()
     yield from principal_fence_reply()

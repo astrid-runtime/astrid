@@ -37,6 +37,24 @@ impl Kernel {
         })
     }
 
+    /// Observe the exact registration in the current principal profile.
+    #[must_use]
+    pub fn runtime_registration_is_active(
+        &self,
+        principal: &PrincipalId,
+        fingerprint: &str,
+        registration: astrid_core::profile::DeviceRegistrationId,
+    ) -> bool {
+        let Ok(key) = DeviceKeyId::new(fingerprint) else {
+            return false;
+        };
+        self.profile_cache.resolve(principal).is_ok_and(|profile| {
+            profile
+                .active_registration(&key, Some(registration.into()))
+                .is_some()
+        })
+    }
+
     fn runtime_device_policy(
         &self,
         principal: &PrincipalId,

@@ -24,6 +24,19 @@ fn scan_fence(visited_namespace: &str, value: &[u8]) -> (out: (&'static str, Opt
     crate::gateway_record::scan((), fetch)
 }
 
+/// A different owner, fingerprint or registration cannot admit this bearer.
+fn check_registered_bearer(
+    principal: &str, key: &str, id: u128,
+    registered_principal: &str, registered_key: &str, registered_id: u128,
+) -> (allowed: bool)
+    ensures allowed == (principal@ == registered_principal@ && key@ == registered_key@ && id == registered_id),
+{
+    crate::bearer_lifetime::registration_is_live(&principal,Some(key),Some(id),
+        |owner: &&str, fingerprint: &str, generation: u128| -> (found: bool)
+            ensures found == ((*owner)@ == registered_principal@ && fingerprint@ == registered_key@ && generation == registered_id),
+        { *owner == registered_principal && fingerprint == registered_key && generation == registered_id })
+}
+
 struct Observation<'a> {
     now: u64,
     principal: &'a str,

@@ -158,6 +158,11 @@ impl RedeemRateLimiter {
     }
 }
 
+/// Observe a device registration in its owning principal profile.
+pub type ActiveRegistrationProbe = Arc<
+    dyn Fn(&PrincipalId, &str, astrid_core::profile::DeviceRegistrationId) -> bool + Send + Sync,
+>;
+
 /// State shared across every HTTP handler.
 pub struct GatewayState {
     /// Configuration loaded at boot.
@@ -228,6 +233,9 @@ pub struct GatewayState {
     /// cannot reconstruct the lost fence. With `storage_kv = None`, this map
     /// is intentionally non-durable and carries no restart guarantee.
     pub revoked_key_ids: Arc<RwLock<HashMap<String, u64>>>,
+    /// Authoritative registration lookup supplied by the co-located kernel.
+    /// Standalone gateways may omit it and use their local fence maps.
+    pub active_registration: Option<ActiveRegistrationProbe>,
     /// Live audit-log handle backing `GET /api/sys/audit`. `Some`
     /// when the gateway is spawned by `astrid-daemon` (which holds
     /// the kernel's `Arc<AuditLog>`); `None` for the standalone-
@@ -296,6 +304,7 @@ impl std::fmt::Debug for GatewayState {
             .field("metrics_handle", &self.metrics_handle)
             .field("revoked_at", &self.revoked_at)
             .field("revoked_key_ids", &self.revoked_key_ids)
+            .field("active_registration", &self.active_registration.as_ref().map(|_| "<probe>"))
             .field("audit_log", &self.audit_log)
             .field("session_id", &self.session_id)
             .field("gateway_route_uuid", &self.gateway_route_uuid)
@@ -360,6 +369,7 @@ impl GatewayState {
             revoked_key_ids: Arc::new(RwLock::new(HashMap::new())),
             audit_log,
             session_id,
+            active_registration: None,
             gateway_route_uuid: Uuid::new_v4(),
             readiness_probe,
             topic_probe,
