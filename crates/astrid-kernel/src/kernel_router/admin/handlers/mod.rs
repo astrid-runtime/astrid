@@ -447,7 +447,8 @@ async fn pair_device_dispatch(
             super::pair_device_handlers::pair_device_redeem(kernel, token, public_key).await
         },
         AdminRequestKind::PairDeviceList { principal } => {
-            super::pair_device_handlers::pair_device_list(kernel, authorization, &principal).await
+            super::pair_device_handlers::pair_device_list(kernel, authorization, &principal, None)
+                .await
         },
         AdminRequestKind::PairDeviceRevoke { principal, key_id } => {
             super::pair_device_handlers::pair_device_revoke(

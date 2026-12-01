@@ -552,11 +552,18 @@ pub(super) async fn pair_device_list(
     kernel: &Arc<crate::Kernel>,
     authorization: Option<&AuthorizedRequest>,
     principal: &PrincipalId,
+    context: Option<&super::request_authorization::AdminAuthorizationContext<'_>>,
 ) -> AdminResponseBody {
     let _guard = kernel.admin_write_lock.lock().await;
-    if let Err(error) = recheck_profile_action(kernel, authorization, principal) {
-        return error.into_body();
+    let result = recheck_profile_action(kernel, authorization, principal)
+        .map(|()| list_profile_devices(kernel, principal));
+    if let Some(context) = context {
+        super::request_authorization::record_pair_profile_outcome(kernel, context, &result).await;
     }
+    result.unwrap_or_else(PairIssueError::into_body)
+}
+
+fn list_profile_devices(kernel: &crate::Kernel, principal: &PrincipalId) -> AdminResponseBody {
     let profile_path = kernel.astrid_home.profile_path(principal);
     if !profile_path.exists() {
         return err_bad_input(format!(
@@ -671,34 +678,38 @@ async fn revoke_with_publication_barrier(
     let key_id = match DeviceKeyId::new(key_id.to_owned()) {
         Ok(key_id) => key_id,
         Err(error) => {
-            return finish_revoke(kernel, audit, err_bad_input(error)).await;
+            return finish_revoke(kernel, audit, Err(PairIssueError::BadInput(error))).await;
         },
     };
     let _guard = kernel.admin_write_lock.lock().await;
-    if let Err(error) = recheck_profile_action(kernel, authorization, principal) {
-        let body = error.into_body();
-        if let Some(context) = audit {
-            super::request_authorization::record_pair_revoke_outcome(kernel, context, &body).await;
-        }
-        return body;
-    }
-    let body = revoke_locked(kernel, principal, &key_id, confirm).await;
+    let result = match recheck_profile_action(kernel, authorization, principal) {
+        Ok(()) => Ok(revoke_locked(kernel, principal, &key_id, confirm).await),
+        Err(error) => Err(error),
+    };
+    record_profile_result(kernel, audit, &result).await;
+    result.unwrap_or_else(PairIssueError::into_body)
+}
+
+async fn record_profile_result(
+    kernel: &Arc<crate::Kernel>,
+    audit: Option<&super::request_authorization::AdminAuthorizationContext<'_>>,
+    result: &Result<AdminResponseBody, PairIssueError>,
+) {
     if let Some(context) = audit {
-        super::request_authorization::record_pair_revoke_outcome(kernel, context, &body).await;
+        super::request_authorization::record_pair_profile_outcome(kernel, context, result).await;
     }
-    body
 }
 
 async fn finish_revoke(
     kernel: &Arc<crate::Kernel>,
     audit: Option<&super::request_authorization::AdminAuthorizationContext<'_>>,
-    body: AdminResponseBody,
+    result: Result<AdminResponseBody, PairIssueError>,
 ) -> AdminResponseBody {
-    if let Some(context) = audit {
+    if audit.is_some() {
         let _guard = kernel.admin_write_lock.lock().await;
-        super::request_authorization::record_pair_revoke_outcome(kernel, context, &body).await;
+        record_profile_result(kernel, audit, &result).await;
     }
-    body
+    result.unwrap_or_else(PairIssueError::into_body)
 }
 
 async fn revoke_locked(

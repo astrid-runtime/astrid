@@ -938,6 +938,15 @@ async fn handle_admin_request(
             )
             .await
         },
+        AdminRequestKind::PairDeviceList { principal } => {
+            pair_device_handlers::pair_device_list(
+                kernel,
+                Some(&authorization),
+                &principal,
+                Some(&context),
+            )
+            .await
+        },
         kind => handlers::dispatch_authorized(kernel, &authorization, kind).await,
     };
     if success_row_skipped && let Some(error) = audit_handlers::skipped_row_failure(&body) {
