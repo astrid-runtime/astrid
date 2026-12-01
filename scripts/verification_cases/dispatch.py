@@ -434,7 +434,7 @@ def defects():
         (
             "registration binds the first entry instead of the matched channel",
             DEVICE_SESSIONS,
-            lambda text: replace_once(text, "if entries[i].phase.bind(key)", "if entries[0].phase.bind(key)"),
+            lambda text: replace_once(text, "if entries[i].phase.bind(key,generation)", "if entries[0].phase.bind(key,generation)"),
         ),
         (
             "registration reports success after a rejected binding",

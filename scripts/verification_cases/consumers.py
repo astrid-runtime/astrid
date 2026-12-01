@@ -105,7 +105,7 @@ def consumer_defects():
     binding = Path("crates/astrid-storage/src/principal_directory/binding.rs")
     for name, original, changed in [
         ("loses allowed operands", "out matches Ok(value) && operation.ensures((input,),value)", "out.is_ok()"),
-        ("loses refused operands", "else { out == Err(input) }", "else { out.is_err() }"),
+        ("loses refused operands", "\n    } else { out == Err(input) },", "\n    } else { out.is_err() },"),
     ]:
         yield (
             f"I/O splice {name}", binding,
