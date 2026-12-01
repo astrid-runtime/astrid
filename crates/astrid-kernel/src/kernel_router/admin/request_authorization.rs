@@ -154,11 +154,11 @@ pub(super) async fn record_pair_revoke_outcome(
     match body {
         AdminResponseBody::PairDeviceRevoked { .. } => record_admin_success(kernel, context).await,
         AdminResponseBody::Error(error) => {
-            record_admin_request_failure(kernel, context, error).await
+            record_admin_request_failure(kernel, context, error).await;
         },
         _ => {
             record_admin_request_failure(kernel, context, "unexpected device revocation response")
-                .await
+                .await;
         },
     }
 }
