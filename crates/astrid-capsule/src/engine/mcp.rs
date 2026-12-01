@@ -205,14 +205,19 @@ impl ExecutionEngine for McpHostEngine {
             "Registering legacy MCP host process dynamically (Airlock Override)"
         );
 
-        // Resolve [env] from KV store / defaults / onboarding before spawning.
-        let resolved_env = super::resolve_env(&self.manifest, ctx, &[], "mcp_host_engine").await?;
-
         let runtime_id = self.runtime_id.as_ref().ok_or_else(|| {
             CapsuleError::ExecutionFailed(
                 "MCP host engine requires a preallocated runtime generation".to_string(),
             )
         })?;
+        let resolved_env = super::resolve_env(
+            &self.manifest,
+            ctx,
+            &[],
+            "mcp_host_engine",
+            Some(runtime_id.key().scope()),
+        )
+        .await?;
         let server_id = runtime_server_id(&self.server_def.id, runtime_id);
 
         let config = astrid_mcp::ServerConfig {

@@ -78,6 +78,12 @@ def defects():
         lambda text: replace_once(text, " && clear.ensures((key, ticket), result)", ""),
         event_frame,
     )
+    yield (
+        "runtime activation may release environment after losing its owner",
+        Path("crates/astrid-capsule/src/engine/env_owner.rs"),
+        lambda text: replace_once(text, "live.ensures((self.owner(),), out.is_some())", "true"),
+        event_frame,
+    )
     yield from recovered_bearer_epoch()
     yield from principal_fence_record()
     yield from principal_fence_reply()

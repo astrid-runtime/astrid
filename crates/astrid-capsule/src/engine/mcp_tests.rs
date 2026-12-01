@@ -119,6 +119,13 @@ mod tests {
             std::sync::Arc::new(astrid_events::EventBus::new()),
             None,
         );
+        context
+            .principal_directory
+            .register(
+                context.principal.clone(),
+                astrid_core::PrincipalUid::from_bytes([1; 32]),
+            )
+            .unwrap();
         for (domain, tcp) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut manifest = dummy_manifest("test-command", vec!["test-command"]);
             manifest.capabilities.uplink = true;
@@ -321,6 +328,18 @@ mod tests {
             audit_sink: None,
         };
 
+        let error = engine
+            .load(&ctx)
+            .await
+            .expect_err("prepare must reject an unbound principal runtime");
+        assert!(error.to_string().contains("changed owners"), "{error}");
+        assert!(mcp_probe.inner().list_servers().await.is_empty());
+        ctx.principal_directory
+            .register(
+                ctx.principal.clone(),
+                astrid_core::PrincipalUid::from_bytes([1; 32]),
+            )
+            .unwrap();
         engine.load(&ctx).await.expect("preparation should succeed");
         assert!(
             mcp_probe.inner().list_servers().await.is_empty(),

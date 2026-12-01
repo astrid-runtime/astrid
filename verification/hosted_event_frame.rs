@@ -173,6 +173,35 @@ fn settle_environment_refresh(
         })
 }
 
+/// The reserved owner selects the configuration, and both observations must
+/// match that UID and alias in both directions before release.
+fn activation_environment(
+    uid: [u8; 32], alias: &[u8], capsule: u64,
+    before: (Option<&[u8; 32]>, Option<&[u8]>),
+    after: (Option<&[u8; 32]>, Option<&[u8]>),
+) -> (out: Option<([u8; 32], u64)>)
+    ensures out == if (before.0 matches Some(forward) && forward@ == uid@)
+        && (before.1 matches Some(reverse) && reverse@ == alias@)
+        && (after.0 matches Some(forward) && forward@ == uid@)
+        && (after.1 matches Some(reverse) && reverse@ == alias@)
+    { Some((uid, capsule)) } else { None },
+{
+    let owner = crate::activation_env_owner::ActivationOwner::admit(
+        uid, |selected: [u8; 32]| -> (live: bool)
+            ensures live == ((before.0 matches Some(forward) && forward@ == selected@)
+                && (before.1 matches Some(reverse) && reverse@ == alias@)),
+        { crate::principal_binding::matches_pair(alias, &selected, before.0, before.1) },
+    )?;
+    let scoped_configuration = (owner.uid(), capsule);
+    owner.finish(
+        scoped_configuration,
+        |selected: [u8; 32]| -> (live: bool)
+            ensures live == ((after.0 matches Some(forward) && forward@ == selected@)
+                && (after.1 matches Some(reverse) && reverse@ == alias@)),
+        { crate::principal_binding::matches_pair(alias, &selected, after.0, after.1) },
+    )
+}
+
 struct Observation<'a> {
     now: u64,
     principal: &'a str,

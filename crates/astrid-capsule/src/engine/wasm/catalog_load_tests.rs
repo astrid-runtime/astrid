@@ -164,6 +164,6 @@ async fn load_refuses_a_component_reserved_for_a_different_storage_owner() {
         .unwrap();
     let result = engine.load(&ctx).await;
     assert!(
-        matches!(result, Err(CapsuleError::UnsupportedEntryPoint(reason)) if reason == "principal runtime owner changed before mount setup")
+        matches!(result, Err(CapsuleError::ExecutionFailed(reason)) if reason.contains("changed owners"))
     );
 }

@@ -47,6 +47,7 @@ MOUNT = Path("crates/astrid-capsule/src/engine/wasm/mount_selection.rs")
 PAIR_RESULT = Path("crates/astrid-kernel/src/kernel_router/admin/pair_issue_result.rs")
 PAIR_PROFILE_EFFECT = Path("crates/astrid-kernel/src/kernel_router/admin/pair_profile_effect.rs")
 ENV_REFRESH_TICKET = Path("crates/astrid-kernel/src/kernel_router/admin/handlers/env_handlers/refresh_ticket.rs")
+ACTIVATION_ENV_OWNER = Path("crates/astrid-capsule/src/engine/env_owner.rs")
 INPUTS = [
     Path("crates/astrid-kernel/src/kernel_router/caller_uid.rs"),
     Path("crates/astrid-gateway/src/startup.rs"),
@@ -141,6 +142,7 @@ INPUTS = [
     PAIR_RESULT,
     PAIR_PROFILE_EFFECT,
     ENV_REFRESH_TICKET,
+    ACTIVATION_ENV_OWNER,
     LEASE_CALLBACK,
     Path("crates/astrid-capsule/src/engine/wasm/guest_kv.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/guest_uplink.rs"),
