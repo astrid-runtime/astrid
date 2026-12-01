@@ -1655,8 +1655,14 @@ impl ExecutionEngine for WasmEngine {
         }
 
         let reserved_keys: Vec<String> = wasm_config.keys().cloned().collect();
-        let resolved_env =
-            super::resolve_env(&self.manifest, ctx, &reserved_keys, "wasm_engine").await?;
+        let resolved_env = super::resolve_env(
+            &self.manifest,
+            ctx,
+            &reserved_keys,
+            "wasm_engine",
+            self.runtime_id.as_ref().map(|id| id.key().scope()),
+        )
+        .await?;
 
         for (key, val) in resolved_env {
             wasm_config.insert(key, serde_json::Value::String(val));
