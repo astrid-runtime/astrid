@@ -831,6 +831,9 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
                 Backend::SystemProjection(operation) => {
                     admin_projection::execute(&backing.home, store, operation)
                 },
+                Backend::InvalidPath => {
+                    return failure("invalid-path", "storage mount path must be canonical");
+                },
                 Backend::ReadOnlyPublication => {
                     return failure(
                         "read-only",

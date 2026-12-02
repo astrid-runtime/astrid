@@ -566,6 +566,32 @@ async fn principal_owner_mount_preserves_capsule_publications() {
                 if code == "read-only"
         ));
     }
+    for operation in [
+        Write {
+            path: "/capsules/fixture/package.capsule".into(),
+            offset: 0,
+            data: vec![0],
+        },
+        Remove {
+            path: "folder/../capsules/fixture/package.capsule".into(),
+        },
+        Rename {
+            from: ordinary.into(),
+            to: "./capsule-publications/fixture".into(),
+            replace: true,
+        },
+        Rename {
+            from: "capsules//fixture/package.capsule".into(),
+            to: ordinary.into(),
+            replace: true,
+        },
+    ] {
+        assert!(matches!(
+            request(operation).await,
+            StorageFilesystemOutcomeV1::Failure(StorageFilesystemFailureV1 { code, .. })
+                if code == "invalid-path"
+        ));
+    }
     assert_eq!(registry.get_snapshot(&owner, "fixture").unwrap(), before);
     revoke_lease(&kernel, &caller, false, lease.mount_id)
         .await

@@ -36,6 +36,7 @@ PAIR_DENIES = Path("crates/astrid-kernel/src/kernel_router/admin/pair_device_han
 RECEIPT = Path("crates/astrid-kernel/src/kernel_router/resume_receipt/validation.rs")
 UID_TEXT = Path("crates/astrid-core/src/identity/principal/text.rs")
 FILESYSTEM_PATH = Path("crates/astrid-storage/src/filesystem/path_validation.rs")
+RELATIVE_FILESYSTEM_PATH = Path("crates/astrid-core/src/storage_filesystem/relative_path.rs")
 STORAGE_HANDLES = Path("crates/astrid-capsule/src/engine/wasm/storage_handles.rs")
 STORAGE_FILE = Path("crates/astrid-capsule/src/engine/wasm/storage_file.rs")
 LEASE_RESERVATION = Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs")
@@ -157,6 +158,7 @@ INPUTS = [
     Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
     UID_TEXT,
     FILESYSTEM_PATH,
+    RELATIVE_FILESYSTEM_PATH,
     Path("crates/astrid-storage/src/filesystem/replacement.rs"),
     Path("crates/astrid-storage/src/content/name.rs"),
     STORAGE_HANDLES,

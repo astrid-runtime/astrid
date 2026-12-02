@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 use std::sync::{Arc, OnceLock};
 
+use astrid_core::storage_filesystem::relative_path;
 use parking_lot::Mutex;
 
 use crate::content::{ContentName, PrincipalContentError, PrincipalContentStore};
@@ -38,7 +39,7 @@ impl FilesystemPath {
     /// on host path normalization for authority.
     pub fn new(value: impl Into<String>) -> Result<Self, FilesystemError> {
         let value = value.into();
-        if !path_validation::is_canonical(value.as_bytes()) {
+        if !relative_path::is_canonical(value.as_bytes()) {
             return Err(FilesystemError::InvalidPath(value));
         }
         Ok(Self(value))

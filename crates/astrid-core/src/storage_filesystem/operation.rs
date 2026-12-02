@@ -1,4 +1,7 @@
 //! Native mount callback operation and entry kind shared with the verifier.
+#[path = "relative_path.rs"]
+pub mod relative_path;
+
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::string::StringSliceAdditionalSpecFns;
@@ -132,6 +135,37 @@ pub enum StorageFilesystemOperationV1 {
 }
 
 impl StorageFilesystemOperationV1 {
+    /// Whether every supplied path already has canonical owner-relative spelling.
+    pub open spec fn canonical_paths(self) -> bool {
+        match self {
+            Self::Create { path, .. } | Self::Remove { path } | Self::SetLength { path, .. }
+                | Self::Write { path, .. } | Self::Read { path, .. }
+                | Self::ReadDirectory { path } | Self::Stat { path } => {
+                    relative_path::canonical(vstd::utf8::encode_utf8(path@))
+                },
+            Self::Rename { from, to, .. } => relative_path::canonical(vstd::utf8::encode_utf8(from@))
+                && relative_path::canonical(vstd::utf8::encode_utf8(to@)),
+            Self::Sync | Self::VolumeInfo => true,
+        }
+    }
+
+    /// Admit only original paths that the filesystem will accept without rewriting.
+    #[must_use]
+    pub fn has_canonical_paths(&self) -> (valid: bool)
+        ensures valid == self.canonical_paths(),
+    {
+        match self {
+            Self::Create { path, .. } | Self::Remove { path } | Self::SetLength { path, .. }
+                | Self::Write { path, .. } | Self::Read { path, .. }
+                | Self::ReadDirectory { path } | Self::Stat { path } => {
+                    relative_path::is_canonical(path.as_str().as_bytes())
+                },
+            Self::Rename { from, to, .. } => relative_path::is_canonical(from.as_str().as_bytes())
+                && relative_path::is_canonical(to.as_str().as_bytes()),
+            Self::Sync | Self::VolumeInfo => true,
+        }
+    }
+
     /// Whether this operation mutates the durable capsule publication namespace.
     pub open spec fn publication_mutation(self) -> bool {
         match self {

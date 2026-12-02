@@ -15,6 +15,7 @@ pub(crate) enum Target<P, F, W> {
 
 pub(crate) enum Backend<P, F, W> {
     SystemProjection(Operation),
+    InvalidPath,
     ReadOnlyPublication,
     Filesystem(Target<P,F,W>, Operation),
 }
@@ -24,13 +25,21 @@ impl<P, F, W> Target<P,F,W> {
         ensures
             (result is SystemProjection) ==
                 ((self matches Self::OwnerRoot(Owner::System)) && super::callback::access_class(operation) == OperationClass::Write),
+            (result is InvalidPath) ==
+                ((self matches Self::OwnerRoot(Owner::Principal(_))) && !operation.canonical_paths()),
             (result is ReadOnlyPublication) ==
-                ((self matches Self::OwnerRoot(Owner::Principal(_))) && operation.publication_mutation()),
+                ((self matches Self::OwnerRoot(Owner::Principal(_)))
+                    && operation.canonical_paths() && operation.publication_mutation()),
+            result matches Backend::Filesystem(Target::OwnerRoot(Owner::Principal(_)), request) ==>
+                request.canonical_paths() && !request.publication_mutation(),
             result matches Backend::SystemProjection(request) ==> request == operation,
             result matches Backend::Filesystem(target, request) ==> target == self && request == operation,
     {
         match (&self, operation_class(&operation)) {
             (Self::OwnerRoot(Owner::System), OperationClass::Write) => Backend::SystemProjection(operation),
+            (Self::OwnerRoot(Owner::Principal(_)), _) if !operation.has_canonical_paths() => {
+                Backend::InvalidPath
+            },
             (Self::OwnerRoot(Owner::Principal(_)), _) if operation.mutates_capsule_publication() => {
                 Backend::ReadOnlyPublication
             },

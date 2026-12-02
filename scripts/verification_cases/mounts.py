@@ -3,6 +3,7 @@
 from pathlib import Path
 from .common import (
     FILESYSTEM_PATH,
+    RELATIVE_FILESYSTEM_PATH,
     LEASE_CALLBACK,
     LEASE_REQUESTER,
     LEASE_RESERVATION,
@@ -46,6 +47,24 @@ def defects():
             ),
         ),
         (
+            "a capsule publication callback forwards an invalid path",
+            destination,
+            lambda text: replace_once(
+                text,
+                "if !operation.has_canonical_paths() =>",
+                "if false =>",
+            ),
+        ),
+        (
+            "a capsule publication path validation ignores the rename destination",
+            operation,
+            lambda text: replace_once(
+                text,
+                "Self::Rename { from, to, .. } => relative_path::is_canonical(from.as_str().as_bytes())\n                && relative_path::is_canonical(to.as_str().as_bytes()),",
+                "Self::Rename { from, .. } => relative_path::is_canonical(from.as_str().as_bytes()),",
+            ),
+        ),
+        (
             "a capsule publication callback forwards a different admitted operation",
             destination,
             lambda text: replace_once(
@@ -56,7 +75,7 @@ def defects():
         ),
         (
             "a content name admits a terminal parent component",
-            FILESYSTEM_PATH,
+            RELATIVE_FILESYSTEM_PATH,
             lambda text: replace_once(text, "after < path.len() && path[after] != b'/'", "after == path.len() || path[after] != b'/'"),
         ),
         (
