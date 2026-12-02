@@ -63,6 +63,15 @@ impl LinuxProcessView {
     /// Returns an error if the two PIDs cannot be bound to the expected live
     /// monitor and namespace reaper.
     pub fn capture(self, monitor_pid: u32, reaper_pid: u32) -> io::Result<LinuxContainmentScope> {
+        self.capture_reaper(monitor_pid, reaper_pid)
+            .map(|(scope, _)| scope)
+    }
+
+    pub(crate) fn capture_reaper(
+        self,
+        monitor_pid: u32,
+        reaper_pid: u32,
+    ) -> io::Result<(LinuxContainmentScope, ReaperExit)> {
         let reaper = parse_pid(reaper_pid)?;
         let observed = pidfd_open(reaper, PidfdFlags::empty())?;
         let start_ticks = read_start_ticks(reaper)?;
@@ -75,11 +84,33 @@ impl LinuxProcessView {
                 "could not bind the live namespace reaper to its monitor",
             ));
         }
-        Ok(LinuxContainmentScope {
-            view: self,
-            reaper,
-            start_ticks,
-        })
+        Ok((
+            LinuxContainmentScope {
+                view: self,
+                reaper,
+                start_ticks,
+            },
+            ReaperExit(observed),
+        ))
+    }
+}
+
+pub(crate) struct ReaperExit(OwnedFd);
+
+impl ReaperExit {
+    pub(crate) async fn wait(self) -> io::Result<()> {
+        use tokio::io::{Interest, unix::AsyncFd};
+
+        let process = AsyncFd::with_interest(self.0, Interest::READABLE)?;
+        process
+            .async_io(Interest::READABLE, |fd| {
+                if exited(fd)? {
+                    Ok(())
+                } else {
+                    Err(io::ErrorKind::WouldBlock.into())
+                }
+            })
+            .await
     }
 }
 
@@ -212,6 +243,53 @@ mod tests {
         assert!(LinuxContainmentScope::decode(&bad).is_err());
         bad[36..40].fill(255);
         assert!(LinuxContainmentScope::decode(&bad).is_err());
+    }
+
+    #[tokio::test]
+    async fn cleanup_receipt_waits_for_bound_reaper_after_wrapper_exit() {
+        use crate::process_transport::OwnedProcessTransport;
+        use crate::server_process::wrap_process_tree;
+        use std::cell::RefCell;
+        use std::time::Duration;
+
+        let mut reaper = tokio::process::Command::new("/bin/sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let reaper_fd = pidfd_open(
+            parse_pid(reaper.id().unwrap()).unwrap(),
+            PidfdFlags::empty(),
+        )
+        .unwrap();
+        let wrapper = RefCell::new(None);
+        let transport = OwnedProcessTransport::new_observed_with_admission(
+            wrap_process_tree(tokio::process::Command::new("/bin/cat")),
+            |_| {},
+            |pid, _, admission| {
+                let wrapper_fd = pidfd_open(parse_pid(pid.unwrap())?, PidfdFlags::empty())?;
+                wrapper.replace(Some(ReaperExit(wrapper_fd)));
+                admission.bind_reaper(ReaperExit(reaper_fd))
+            },
+        )
+        .unwrap();
+        let receipt = transport.termination();
+        drop(transport);
+        tokio::time::timeout(Duration::from_secs(6), wrapper.into_inner().unwrap().wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), receipt.wait())
+                .await
+                .is_err(),
+            "wrapper exit acknowledged cleanup of a live reaper"
+        );
+        reaper.kill().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(6), receipt.wait())
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[test]

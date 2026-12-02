@@ -116,6 +116,12 @@ def defects():
         lambda text: replace_once(text, "launch.publish(scope)?;", "let _ = launch.publish(scope);"),
         release,
     )
+    yield (
+        "Native containment may publish without binding the reaper receipt",
+        release,
+        lambda text: replace_once(text, "bind(scope)?;", "let _ = bind(scope);"),
+        release,
+    )
     scope_wire = Path("crates/astrid-mcp/src/process_transport/linux_scope_wire.rs")
     yield (
         "Native containment may encode a different namespace device",

@@ -79,7 +79,7 @@ impl<'a> StdioStart<'a> {
             let transport = OwnedProcessTransport::new_observed_with_admission(
                 command,
                 |receipt| self.record_termination(receipt),
-                |pid, stdin| launch.admit(report, pid, stdin),
+                |pid, stdin, admission| launch.admit(report, pid, stdin, admission),
             )
             .map_err(|error| self.start_error(&error))?;
             return Ok(StartedStdio(transport));

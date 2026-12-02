@@ -93,6 +93,11 @@ jobs:
           cargo test --locked -p astrid-daemon --test admitted_boot \
             reported_native_mcp_ -- --ignored --nocapture
 
+      - name: Check acknowledgement waits for the recorded reaper
+        run: |
+          cargo test --locked -p astrid-mcp --lib \
+            cleanup_receipt_waits_for_bound_reaper_after_wrapper_exit
+
   fuel-ledger:
     name: Verify hosted authority transitions
     needs: [defects, linux-native-containment]

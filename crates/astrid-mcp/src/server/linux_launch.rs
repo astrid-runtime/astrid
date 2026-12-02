@@ -13,6 +13,7 @@ use tokio::process::ChildStdin;
 
 use super::ServerManager;
 use crate::LinuxProcessView;
+use crate::process_transport::ProcessAdmission;
 use crate::process_transport::launch_release_policy::{self, Launch};
 
 /// Internal dispatch argument for the trusted daemon payload gate.
@@ -66,10 +67,12 @@ impl LinuxLaunch {
         report: LinuxSandboxLaunchReport,
         monitor: Option<u32>,
         stdin: &mut ChildStdin,
+        admission: ProcessAdmission,
     ) -> io::Result<()> {
         let monitor = monitor.ok_or_else(|| io::Error::other("missing Bubblewrap monitor PID"))?;
         let reaper = report.reaper_pid(REPORT_DEADLINE)?.get();
-        let scope = LinuxProcessView::current()?.capture(monitor, reaper)?;
+        let (scope, observed_reaper) =
+            LinuxProcessView::current()?.capture_reaper(monitor, reaper)?;
         let record = NativeContainmentRecord::from_bytes(scope.encode());
         launch_release_policy::publish_then_release(
             &mut JournalRelease {
@@ -77,6 +80,7 @@ impl LinuxLaunch {
                 stdin,
             },
             &record,
+            |_| admission.bind_reaper(observed_reaper),
         )
     }
 }

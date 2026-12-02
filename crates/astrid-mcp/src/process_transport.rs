@@ -43,13 +43,13 @@ impl OwnedProcessTransport {
         command: CommandWrap,
         observe: impl FnOnce(ProcessTermination),
     ) -> io::Result<Self> {
-        Self::new_observed_with_admission(command, observe, |_, _| Ok(()))
+        Self::new_observed_with_admission(command, observe, |_, _, _| Ok(()))
     }
 
     pub(crate) fn new_observed_with_admission(
         mut command: CommandWrap,
         observe: impl FnOnce(ProcessTermination),
-        admit: impl FnOnce(Option<u32>, &mut ChildStdin) -> io::Result<()>,
+        admit: impl FnOnce(Option<u32>, &mut ChildStdin, ProcessAdmission) -> io::Result<()>,
     ) -> io::Result<Self> {
         command
             .command_mut()
@@ -72,10 +72,25 @@ impl OwnedProcessTransport {
         let pipes = take_stdio(child.as_mut());
         // The actor owns this child even while negotiation or an independent
         // retirement caller owns the transport and its pipe endpoints.
-        tokio::spawn(finish_process(child, outcome, requested));
+        #[cfg(target_os = "linux")]
+        let (reaper, observed_reaper) = tokio::sync::oneshot::channel();
+        tokio::spawn(finish_process(
+            child,
+            outcome,
+            requested,
+            #[cfg(target_os = "linux")]
+            observed_reaper,
+        ));
         let (stdout, mut stdin) = pipes.inspect_err(|_| termination.force())?;
         let mut pending = PendingAdmission(Some(&termination));
-        admit(pid, &mut stdin)?;
+        admit(
+            pid,
+            &mut stdin,
+            ProcessAdmission {
+                #[cfg(target_os = "linux")]
+                reaper,
+            },
+        )?;
         pending.0 = None;
         drop(pending);
         Ok(Self {
@@ -110,6 +125,21 @@ impl Drop for PendingAdmission<'_> {
         if let Some(receipt) = self.0 {
             receipt.force();
         }
+    }
+}
+
+/// Admission transfers reaper observation to the exact cleanup actor.
+pub(crate) struct ProcessAdmission {
+    #[cfg(target_os = "linux")]
+    reaper: tokio::sync::oneshot::Sender<linux_scope::ReaperExit>,
+}
+
+#[cfg(target_os = "linux")]
+impl ProcessAdmission {
+    pub(crate) fn bind_reaper(self, reaper: linux_scope::ReaperExit) -> io::Result<()> {
+        self.reaper
+            .send(reaper)
+            .map_err(|_| io::Error::other("native cleanup ended before reaper binding"))
     }
 }
 
@@ -160,6 +190,7 @@ async fn finish_process(
     mut child: Box<dyn ChildWrapper>,
     outcome: watch::Sender<Option<TerminationOutcome>>,
     mut requests: watch::Receiver<Option<Shutdown>>,
+    #[cfg(target_os = "linux")] reaper: tokio::sync::oneshot::Receiver<linux_scope::ReaperExit>,
 ) {
     let shutdown = requests
         .wait_for(Option::is_some)
@@ -183,6 +214,14 @@ async fn finish_process(
         Box::into_pin(child.kill()).await
     }
     .await;
+    #[cfg(target_os = "linux")]
+    let result = match result {
+        Ok(()) => match reaper.await {
+            Ok(reaper) => reaper.wait().await,
+            Err(_) => Ok(()),
+        },
+        Err(error) => Err(error),
+    };
     if let Err(error) = &result {
         warn!(error = %error, "Could not confirm cleanup of MCP child process tree");
     }

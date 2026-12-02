@@ -20,16 +20,22 @@ pub(crate) trait Launch<S, E> {
         ensures final(self).history() == old(self).history().push(Step::Release(*scope, out));
 }
 
-pub(crate) fn publish_then_release<S, E, L: Launch<S, E>>(
+pub(crate) fn publish_then_release<S, E, L: Launch<S, E>, B: FnOnce(&S) -> Result<(), E>>(
     launch: &mut L,
     scope: &S,
+    bind: B,
 ) -> (out: Result<(), E>)
-    ensures
-        final(launch).history() == old(launch).history().push(Step::Publish(*scope, out))
-            && out.is_err()
-        || final(launch).history() == old(launch).history()
-            .push(Step::Publish(*scope, Ok(()))).push(Step::Release(*scope, out)),
+    requires bind.requires((scope,)),
+    ensures exists|bound: Result<(), E>| #[trigger] bind.ensures((scope,), bound)
+        && match bound {
+            Err(error) => out == Err(error) && final(launch).history() == old(launch).history(),
+            Ok(()) => final(launch).history() == old(launch).history().push(Step::Publish(*scope, out))
+                && out.is_err()
+                || final(launch).history() == old(launch).history()
+                    .push(Step::Publish(*scope, Ok(()))).push(Step::Release(*scope, out)),
+        },
 {
+    bind(scope)?;
     launch.publish(scope)?;
     launch.release(scope)
 }
