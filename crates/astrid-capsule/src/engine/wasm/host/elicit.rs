@@ -179,15 +179,16 @@ impl elicit::Host for HostState {
     /// and publishes an `ElicitResponse` on the response topic.
     ///
     fn elicit(&mut self, request: ElicitRequest) -> Result<ElicitResponse, ErrorCode> {
-        let _operation = self
+        let operation = self
             .begin_host_operation()
             .map_err(|()| ErrorCode::Cancelled)?;
         let field = map_to_onboarding_field(&request)?;
         if let Some(registry) = self.secret_elicits.clone()
             && registry.routes_principal(&self.effective_principal())
         {
-            return private_secret::collect(self, &request, field, registry);
+            return private_secret::collect(self, &request, field, registry, operation);
         }
+        let _operation = operation;
         let request_id = Uuid::new_v4();
         let response_topic = Topic::elicit_response(request_id);
 

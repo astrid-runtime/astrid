@@ -796,3 +796,6 @@ mod invocation;
 #[path = "../crates/astrid-kernel/src/runtime_work/state.rs"]
 mod runtime_work_state;
 mod hosted_runtime_work;
+
+#[path = "../crates/astrid-capsule/src/engine/wasm/private_reply/frame.rs"]
+mod private_reply_frame;

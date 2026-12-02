@@ -651,7 +651,7 @@ async fn replacing_the_responder_while_waiting_cancels_guest_delivery() {
 async fn hosted_answer_release_requires_scope_after_the_reply_arrives() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let (_dir, state, standalone, _) = setup();
+    let (_dir, mut state, standalone, _) = setup();
     let principal = state.effective_principal();
     let owner = PrincipalUid::from_bytes([7; 32]);
     let responder = standalone.bound_device(&principal).unwrap().clone();
@@ -677,10 +677,13 @@ async fn hosted_answer_release_requires_scope_after_the_reply_arrives() {
         )
     };
     let host = Arc::new(new_host());
-    let select = |registry: &Arc<PendingSecretElicits>, reply, req: &ElicitRequest| {
+    let select = |state: &mut HostState,
+                  registry: &Arc<PendingSecretElicits>,
+                  reply,
+                  req: &ElicitRequest| {
         let field = super::super::map_to_onboarding_field(req).unwrap();
         finish_reply(
-            &state,
+            state,
             registry,
             ResultTarget {
                 principal: principal.clone(),
@@ -690,11 +693,17 @@ async fn hosted_answer_release_requires_scope_after_the_reply_arrives() {
             },
             &field,
             reply,
+            None,
         )
     };
     let req = text_request();
     assert!(matches!(
-        select(&host, SecretElicitReply::Value("answer".into()), &req),
+        select(
+            &mut state,
+            &host,
+            SecretElicitReply::Value("answer".into()),
+            &req
+        ),
         Err(ErrorCode::Cancelled)
     ));
     let budget = Arc::new(AtomicUsize::new(0));
@@ -718,38 +727,52 @@ async fn hosted_answer_release_requires_scope_after_the_reply_arrives() {
     ));
     let secret_req = request();
     assert!(matches!(
-        select(&registry, SecretElicitReply::Value("answer".into()), &req),
+        select(
+            &mut state,
+            &registry,
+            SecretElicitReply::Value("answer".into()),
+            &req
+        ),
         Err(ErrorCode::Cancelled)
     ));
+    let secret_identity = identity_for(&state, &secret_req.key).with_owner_uid(owner);
     let secret_reply = || async {
-        let waiter = registry
-            .register(identity_for(&state, &secret_req.key).with_owner_uid(owner))
-            .unwrap();
+        let waiter = registry.register(secret_identity.clone()).unwrap();
         registry
             .complete(waiter.id(), waiter.identity(), "secret".into())
             .unwrap();
         waiter.recv().await
     };
     assert!(matches!(
-        select(&registry, secret_reply().await, &secret_req),
+        select(&mut state, &registry, secret_reply().await, &secret_req),
         Err(ErrorCode::Cancelled)
     ));
     assert!(!state.secret_store.exists(&secret_req.key).unwrap());
+    state
+        .private_reply
+        .transition(wasmtime::CallHook::CallingHost)
+        .unwrap();
     budget.store(1, Ordering::SeqCst);
     assert!(matches!(
-        select(&registry, SecretElicitReply::Value("answer".into()), &req),
+        select(&mut state, &registry, SecretElicitReply::Value("answer".into()), &req),
         Ok(ElicitResponse::Value(value)) if value == "answer"
     ));
+    assert!(state.private_reply.permit().is_some());
+    state
+        .private_reply
+        .transition(wasmtime::CallHook::ReturningFromHost)
+        .unwrap();
+    assert!(state.private_reply.permit().is_none());
     // Initial selection succeeds, then the worker sees a retired scope.
     budget.store(1, Ordering::SeqCst);
     assert!(matches!(
-        select(&registry, secret_reply().await, &secret_req),
+        select(&mut state, &registry, secret_reply().await, &secret_req),
         Err(ErrorCode::Cancelled)
     ));
     assert!(!state.secret_store.exists(&secret_req.key).unwrap());
     budget.store(2, Ordering::SeqCst);
     assert!(matches!(
-        select(&registry, secret_reply().await, &secret_req),
+        select(&mut state, &registry, secret_reply().await, &secret_req),
         Ok(ElicitResponse::SecretStored)
     ));
     assert_eq!(
@@ -757,3 +780,6 @@ async fn hosted_answer_release_requires_scope_after_the_reply_arrives() {
         Some("secret")
     );
 }
+
+#[path = "tests/lowering.rs"]
+mod lowering;

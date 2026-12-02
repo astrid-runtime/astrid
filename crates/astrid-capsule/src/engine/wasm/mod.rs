@@ -87,6 +87,7 @@ mod invocation_owner;
 mod mount_selection;
 mod native_logs;
 mod principal_tracker;
+mod private_reply;
 mod request_identity;
 pub use native_logs::NativeLogRoot;
 #[cfg(test)]
@@ -1055,6 +1056,9 @@ fn configure_run_store(store: &mut Store<HostState>, run_budget: &RunLoopBudget)
 
 /// One watchdog policy for both personal and user-accounted run loops.
 fn run_epoch_action(state: &mut HostState, window: Option<u64>) -> EpochAction {
+    if state.private_reply.is_retired() {
+        return EpochAction::Interrupt;
+    }
     if let Some(window) = window {
         let (action, recv_yielded, no_yield_windows) = epoch_decision(
             state.recv_yielded,
@@ -2326,6 +2330,7 @@ impl ExecutionEngine for WasmEngine {
                 ready_tx: None,
                 blocking_semaphore: blocking_semaphore.clone(),
                 secret_elicits: st_secret_elicits.clone(),
+                private_reply: Default::default(),
                 io_semaphore: io_semaphore.clone(),
                 cancel_token: cancel_token_for_state.clone(),
                 principal_cancel_tokens: principal_cancel_tokens_for_state.clone(),
@@ -2813,7 +2818,7 @@ impl ExecutionEngine for WasmEngine {
                                 "WASM background loop stopped (cancellation requested)"
                             );
                         }
-                        result = typed.call_async(&mut *s, ()) => {
+                        result = s.call_component(&typed, ()) => {
                             if let Err(e) = result {
                                 tracing::error!(
                                     capsule = %capsule_name,
@@ -2824,6 +2829,10 @@ impl ExecutionEngine for WasmEngine {
                             }
                         }
                     }
+                    // This worker owns the only Store handle. A stopped or
+                    // failed run ends the worker and disposes of its guest.
+                    drop(s);
+                    drop(run_store);
                 }));
             }
             // Held so the kernel can release every worker at once when this
@@ -3408,8 +3417,8 @@ impl ExecutionEngine for WasmEngine {
                             "principal capsule view retired during invocation".to_string()
                         ))
                     },
-                    called = func.call_async(
-                        &mut *s,
+                    called = s.call_component(
+                        &func,
                         (action.to_string(), payload.to_vec())
                     ) => called.map(|(cr,)| cr).map_err(|e| {
                         interruption_reason = Some(invocation_failure::reason(&e));
@@ -3770,6 +3779,7 @@ async fn build_lifecycle_host_state(
         ready_tx: None,
         blocking_semaphore: HostState::default_blocking_semaphore(),
         secret_elicits: None,
+        private_reply: Default::default(),
         io_semaphore: HostState::default_io_semaphore(),
         cancel_token: tokio_util::sync::CancellationToken::new(),
         // Lifecycle hooks run a ONE-SHOT, single-principal instance: no

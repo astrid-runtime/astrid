@@ -98,6 +98,7 @@ impl HostState {
             kv,
             event_bus,
             secret_elicits: None,
+            private_reply: Default::default(),
             route_admission_gate: astrid_events::RouteAdmissionGate::default(),
             ipc_limiter: Arc::new(astrid_events::ipc::IpcRateLimiter::new()),
             config: HashMap::new(),

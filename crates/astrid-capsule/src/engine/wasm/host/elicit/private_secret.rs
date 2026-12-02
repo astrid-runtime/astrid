@@ -15,12 +15,14 @@ use crate::elicitation::{
     ElicitAnswerKind, PendingSecretElicits, SecretElicitError, SecretElicitIdentity,
     SecretElicitKey, SecretElicitReply, SecretValue,
 };
+use crate::engine::wasm::{PrincipalInvocationGuard, private_reply::Permit};
 
 pub(super) fn collect(
     state: &mut HostState,
     request: &ElicitRequest,
     field: OnboardingField,
     registry: Arc<PendingSecretElicits>,
+    operation: Option<PrincipalInvocationGuard>,
 ) -> Result<ElicitResponse, ErrorCode> {
     let principal = state.effective_principal();
     // Stamp the operator-configured responder device, never the in-flight
@@ -127,6 +129,7 @@ pub(super) fn collect(
         },
         &field,
         reply,
+        operation,
     )
 }
 
@@ -138,11 +141,12 @@ struct ResultTarget<'a> {
 }
 
 fn finish_reply(
-    state: &HostState,
+    state: &mut HostState,
     registry: &Arc<PendingSecretElicits>,
     target: ResultTarget<'_>,
     field: &OnboardingField,
     reply: SecretElicitReply,
+    operation: Option<PrincipalInvocationGuard>,
 ) -> Result<ElicitResponse, ErrorCode> {
     // Hold both device lifetimes through settlement. The kernel must be able
     // to revalidate both against one current profile and durable fence view.
@@ -178,7 +182,17 @@ fn finish_reply(
         .flatten()
         .ok_or(ErrorCode::Cancelled)??;
     match answer {
-        GuestAnswer::Disclose(response) => Ok(response),
+        GuestAnswer::Disclose(response) => {
+            if registry.requires_hosted_result_scope() {
+                let permit =
+                    Permit::new(caller, responder, state.effective_cancel_token(), operation);
+                state
+                    .private_reply
+                    .hold(permit)
+                    .map_err(|()| ErrorCode::Cancelled)?;
+            }
+            Ok(response)
+        },
         GuestAnswer::Persist(write) => {
             if registry.requires_hosted_result_scope() {
                 let registry = Arc::clone(registry);
@@ -202,7 +216,7 @@ fn finish_reply(
                         )
                         .flatten()
                         .flatten()?;
-                    Some(Box::new((caller, responder)) as Box<dyn Send>)
+                    Some(Box::new((caller, responder, operation)) as Box<dyn Send>)
                 });
                 let stored = write
                     .store

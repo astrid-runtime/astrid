@@ -76,8 +76,12 @@ impl InstantiationEpochPolicy {
             Self::Exempt { rearm_ticks } => {
                 debug_assert!(rearm_ticks > 0, "exempt epoch window must be non-zero");
                 store.set_epoch_deadline(rearm_ticks);
-                store.epoch_deadline_callback(move |_store| {
-                    Ok(wasmtime::UpdateDeadline::Continue(rearm_ticks))
+                store.epoch_deadline_callback(move |store| {
+                    Ok(if store.data().private_reply.is_retired() {
+                        wasmtime::UpdateDeadline::Interrupt
+                    } else {
+                        wasmtime::UpdateDeadline::Continue(rearm_ticks)
+                    })
                 });
             },
         }
@@ -422,7 +426,7 @@ impl Drop for PoolCheckout {
         if let Some(pooled) = self.pooled.take() {
             let state = pooled.store.data();
             let decision = return_policy::policy(
-                self.reusable,
+                self.reusable && pooled.store.can_reuse(),
                 self.reset_resources_on_return,
                 &state.active_http_streams,
                 || state.resource_table.is_empty(),

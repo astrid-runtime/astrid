@@ -448,6 +448,7 @@ pub struct HostState {
     pub event_bus: astrid_events::EventBus,
     /// Private secret replies; unset until an authenticated responder is bound.
     pub secret_elicits: Option<Arc<crate::elicitation::PendingSecretElicits>>,
+    pub(super) private_reply: super::private_reply::ReplyFrame,
     /// Shared generation-publication fence for every routed subscription this
     /// Store creates. Prepared runtimes keep it staged until registry publish.
     pub route_admission_gate: astrid_events::RouteAdmissionGate,

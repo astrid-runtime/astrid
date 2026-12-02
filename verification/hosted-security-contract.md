@@ -744,6 +744,59 @@ of work already published before retirement needs its own generation fence.
 | Queue a bus event and write a client frame | `Registry::install`, `forward_outbound`, `write_message` | Authenticated socket identity, mutex ordering, device revocation during buffering, wire serialization and partial writes |
 | Return handshake, refusal and completion frames directly | `handshake`, `route_connection_message`, `write_ingress_refusal`, `input` | Binding each response to its accepted socket, including partial writes and canceled requests |
 
+## Hosted native private reply settlement
+
+The configured native path consumes the reply under the pending request's
+captured owner UID, responder fingerprint and registration. At settlement the
+kernel samples the live owner, profile and durable device fences for both the
+caller and responder. The capsule checks the invocation before selecting the
+typed result. It returns the exact selected text, selection or array from the
+current import. For a secret it carries the selected store, the request's key
+and the value to the KV worker, which repeats settlement admission before
+entering the tree mutation. The worker owns both device sessions and the
+principal operation through root publication and retries, including if its
+waiter is cancelled. A denial enters no write. The reopen regression observes
+the original UID's prefixed key and an empty second owner's scope. It does not
+simulate loss of power midway through publication.
+
+For a value returned to the guest, the Store owns the principal operation and
+both device sessions until Wasmtime returns from the same host import that
+selected it. The production frame verifier checks that binding requires an
+open frame, nested returns preserve the outer permit, and only the owning
+return transfers it out. This refinement relies on the pinned Wasmtime
+component trampoline surrounding canonical lowering in that frame and on
+Wasmtime's isolation of each Store and its result memory. In a component
+regression, a guest allocator grows memory twice before the guest reads the
+reply. The lifetime remains held at both growths, including on the metered
+path. In Wasmtime 48.0.10, Cranelift's `translate_memory_grow` enters the
+Result-returning `memory_grow` host libcall. Its trampoline emits the nested
+`ReturningFromHost` after the memory limiter runs in both metering modes.
+The test checks that cancellation or retirement in the first limiter traps
+at that nested return before the guest allocator can attempt a second growth.
+The allocator failure case traps after both growths. Each path releases the
+outstanding authority. The tests
+exercise the normal Store hooks with a test component import calling production
+settlement. The checked frame rules do not verify Wasmtime or the canonical
+ABI implementation.
+
+If retirement interrupts a metered epoch wait inside lowering, the wait wakes
+the owner of that Store and stays pending. The owner discards the Wasmtime call
+future before it can resume guest execution, then clears the held frame even
+if Wasmtime skipped its return hook. The aborted Store stays poisoned. A pooled
+Store can be reused only after a successful invocation with a root frame and
+no interrupt. A run-loop worker drops its Store when its call ends. The
+epoch regression parks a guest allocator in a metered wait, retires its exact
+responder registration, and verifies that the call ends before the allocator
+can return the reply.
+
+Bytes already written to guest memory were released during the admitted
+operation. Retirement acknowledgement drains the exact device sessions.
+Wasmtime execution, epoch and scheduling behavior, and Rust destruction of
+interrupted Stores are inside the trusted refinement boundary. The hosted
+gateway fallback when native routing is absent or does not cover the principal
+still needs responder authority bound through consumption, durable writes
+and canonical lowering.
+
 ## Remembered local egress consent
 
 A local egress consent reply must carry the expected principal bytes and full
