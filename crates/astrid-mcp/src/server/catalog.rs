@@ -31,15 +31,26 @@ impl ServerManager {
                 name: name.to_string(),
             })?;
 
-        server.tools = tools;
-
-        Ok(())
+        server
+            .registration
+            .while_live(tools, |tools| server.tools = tools)
+            .map_err(|_| McpError::ServerNotRunning {
+                name: name.to_string(),
+            })
     }
 
     /// Get all tools from all running servers.
     pub async fn all_tools(&self) -> Vec<ToolDefinition> {
         let running = self.running.read().await;
-        running.values().flat_map(|s| s.tools.clone()).collect()
+        running
+            .values()
+            .flat_map(|server| {
+                server
+                    .registration
+                    .while_live((), |()| server.tools.clone())
+                    .unwrap_or_default()
+            })
+            .collect()
     }
 
     /// Apply a peer notification only to the installed session that issued it.
@@ -58,22 +69,33 @@ impl ServerManager {
             .as_ref()
             .filter(|service| !service.is_closed())
             .map(|service| service.service().connection());
-        super::catalog_update::publish(
-            installed,
-            connection,
-            &mut server.tools,
-            tools,
-            ConnectionIdentity::matches,
-        )
+        server
+            .registration
+            .while_live(tools, |tools| {
+                super::catalog_update::publish(
+                    installed,
+                    connection,
+                    &mut server.tools,
+                    tools,
+                    ConnectionIdentity::matches,
+                )
+            })
+            .unwrap_or(false)
     }
 
     pub(crate) async fn find_tool(&self, server: &str, tool: &str) -> Option<ToolDefinition> {
         let running = self.running.read().await;
-        running
-            .get(server)?
-            .tools
-            .iter()
-            .find(|entry| entry.server == server && entry.name == tool)
-            .cloned()
+        let installed = running.get(server)?;
+        installed
+            .registration
+            .while_live((), |()| {
+                installed
+                    .tools
+                    .iter()
+                    .find(|entry| entry.server == server && entry.name == tool)
+                    .cloned()
+            })
+            .ok()
+            .flatten()
     }
 }

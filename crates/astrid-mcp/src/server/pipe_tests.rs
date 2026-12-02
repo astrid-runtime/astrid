@@ -4,6 +4,7 @@ use crate::server_process::wrap_process_tree;
 use rmcp::model::ErrorData;
 use rmcp::service::{RoleClient, TxJsonRpcMessage};
 use rmcp::transport::Transport as _;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[tokio::test]
@@ -101,4 +102,41 @@ async fn closing_a_sealed_transport_delivers_eof() {
         .unwrap()
         .unwrap();
     assert_eq!(std::fs::read(marker).unwrap(), b"eof");
+}
+
+#[tokio::test]
+async fn completed_negotiation_cannot_publish_after_retirement() {
+    let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+    let registration = manager
+        .register("fixture", ServerConfig::stdio("fixture", "/bin/cat"))
+        .await
+        .unwrap();
+    registration.fabricate_success(12);
+    let mut pause = registration.arm_publish_pause();
+    let connecting = tokio::spawn({
+        let manager = manager.clone();
+        let registration = registration.clone();
+        async move {
+            manager
+                .connect_server(
+                    &registration,
+                    Arc::new(crate::capabilities::CapabilitiesHandler::new()),
+                    None,
+                )
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(2), pause.wait_until_reached())
+        .await
+        .unwrap();
+    registration.cancel_negotiation();
+    pause.resume();
+    assert!(matches!(
+        connecting.await.unwrap(),
+        Err(crate::McpError::ServerNotRunning { .. })
+    ));
+    let running = manager.running.read().await;
+    assert!(Arc::ptr_eq(&running["fixture"].registration, &registration));
+    assert!(!running["fixture"].ready);
+    assert_eq!(running["fixture"].marker, 0);
 }

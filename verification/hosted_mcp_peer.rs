@@ -139,6 +139,25 @@ fn publish_installed_tool_list(
     (accepted, visible)
 }
 
+fn publish_live_tool_list(
+    retired: bool, installed: Option<&u64>, origin: &u64, old_tools: u64, notice: u64,
+) -> (out: (bool, u64))
+    ensures out == if !retired && (installed matches Some(connection) && *connection == *origin)
+        { (true, notice) } else { (false, old_tools) },
+{
+    let mut slot = crate::mcp_receipt_slot::ReceiptSlot::<u64>::new();
+    if retired {
+        slot.retire(|_: &u64| {});
+    }
+    match slot.while_live(notice, |incoming: u64| -> (result: (bool, u64))
+        ensures result == if installed matches Some(connection) && *connection == *origin
+            { (true, incoming) } else { (false, old_tools) }
+        { publish_installed_tool_list(installed, origin, old_tools, incoming) }) {
+        Ok(result) => result,
+        Err(_) => (false, old_tools),
+    }
+}
+
 /// A directly requested stop and transport drop share one sticky request.
 fn owned_child_cleanup_request(graceful: bool) -> (out: (Option<bool>, bool, bool))
     ensures out == (Some(graceful), true, false),

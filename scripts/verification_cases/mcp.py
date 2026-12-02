@@ -7,6 +7,7 @@ from .common import replace_once
 def defects():
     receipt = Path("crates/astrid-mcp/src/server/receipt_slot.rs")
     for label, original, weakened in [
+        ("commit a catalog effect after retirement", "if self.retired { Err(input) } else { Ok(effect(input)) }", "Ok(effect(input))"),
         ("publish a late receipt without sealing it", "if self.retired {\n            seal(&receipt);\n        }", ""),
         ("replace a receipt without sealing the old writer", "if let Some(prior) = &self.receipt {\n            seal(prior);\n        }", ""),
         ("forget the retirement state", "self.retired = true;", "self.retired = false;"),

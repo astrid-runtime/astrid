@@ -103,6 +103,14 @@ impl Registration {
         self.stopping.send_replace(true);
     }
 
+    /// Run a synchronous effect under the same gate as receipt retirement.
+    pub(super) fn while_live<T, O>(&self, input: T, effect: impl FnOnce(T) -> O) -> Result<O, T> {
+        let Ok(slot) = self.termination.lock() else {
+            return Err(input);
+        };
+        slot.while_live(input, effect)
+    }
+
     pub(super) async fn wait_for_termination(&self) -> McpResult<()> {
         let termination = self
             .termination
@@ -448,16 +456,21 @@ async fn publish_session(
     registration: &Arc<Registration>,
     session: DialedSession,
 ) -> McpResult<()> {
-    {
+    let orphan = {
         let mut running = manager.running.write().await;
-        if let Some(server) = matching_slot(&mut running, registration) {
-            install_session(server, session);
-            return Ok(());
+        match matching_slot(&mut running, registration) {
+            Some(server) => {
+                match registration.while_live(session, |owned| install_session(server, owned)) {
+                    Ok(()) => return Ok(()),
+                    Err(orphan) => orphan,
+                }
+            },
+            None => session,
         }
-    }
+    };
 
-    // The name now belongs to a replacement. Close the orphan outside the lock.
-    let close = close_orphaned_session(session).await;
+    // The registration retired or lost its slot. Close the orphan outside the lock.
+    let close = close_orphaned_session(orphan).await;
     registration.wait_for_termination().await?;
     close?;
     Err(McpError::ServerNotRunning {

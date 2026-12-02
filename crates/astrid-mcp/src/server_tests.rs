@@ -375,6 +375,22 @@ async fn only_installed_connection_can_refresh_the_visible_tool_list() {
     assert_eq!(visible.len(), 1);
     assert_eq!(visible[0].name, "current");
 
+    let registration = manager.registration(name).await.unwrap();
+    registration.cancel_negotiation();
+    assert!(manager.is_running(name).await);
+    assert!(
+        !manager
+            .apply_tool_notice(
+                name,
+                &second_identity,
+                vec![ToolDefinition::new("late", name)]
+            )
+            .await
+    );
+    assert!(client.get_tool(name, "current").await.unwrap().is_none());
+    assert!(client.list_tools().await.unwrap().is_empty());
+    assert_eq!(manager.running.read().await[name].tools[0].name, "current");
+
     manager.stop_owned(name, previous).await.unwrap();
     manager.stop(name).await.unwrap();
     assert!(client.list_tools().await.unwrap().is_empty());

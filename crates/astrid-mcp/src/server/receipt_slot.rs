@@ -26,6 +26,20 @@ impl<R> ReceiptSlot<R> {
         self.receipt.as_ref()
     }
 
+    pub(super) fn while_live<T, O, F: FnOnce(T) -> O>(&self, input: T, effect: F)
+        -> (result: Result<O, T>)
+        requires !self.state().0 ==> effect.requires((input,)),
+        ensures
+            if self.state().0 {
+                result == Err(input)
+            } else {
+                exists|value: O| #[trigger] effect.ensures((input,), value)
+                    && result == Ok(value)
+            },
+    {
+        if self.retired { Err(input) } else { Ok(effect(input)) }
+    }
+
     pub(super) fn attach<F: Fn(&R)>(&mut self, receipt: R, seal: F)
         requires
             old(self).state().0 ==> seal.requires((&receipt,)),
