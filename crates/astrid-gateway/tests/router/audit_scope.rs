@@ -54,7 +54,7 @@ async fn firehose_grant_after_initial_probe_preserves_self_only_page() {
 #[tokio::test]
 async fn buffered_foreign_page_requires_firehose_when_the_body_is_polled() {
     let (state, audit_log, session) = fresh_state_with_audit_log();
-    for actor in ["alice", "bob"] {
+    for actor in ["bob", "alice"] {
         audit_log
             .append_with_principal(
                 session.clone(),
@@ -93,6 +93,22 @@ async fn buffered_foreign_page_requires_firehose_when_the_body_is_polled() {
         .oneshot(request("/api/sys/audit?principal=bob"))
         .await
         .unwrap();
+    // The newest row belongs to the caller, but the unrestricted cursor
+    // carries broader scope. Verify the fixture before dropping the grant.
+    let cursor_page = router
+        .clone()
+        .oneshot(request("/api/sys/audit?limit=1"))
+        .await
+        .unwrap();
+    let bytes = to_bytes(cursor_page.into_body(), 4096).await.unwrap();
+    let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(page["entries"][0]["principal"], "alice");
+    assert!(page["next_cursor"].as_str().unwrap().contains("_all_"));
+    let cursor_page = router
+        .clone()
+        .oneshot(request("/api/sys/audit?limit=1"))
+        .await
+        .unwrap();
     let own = router
         .oneshot(request("/api/sys/audit?principal=alice"))
         .await
@@ -101,6 +117,7 @@ async fn buffered_foreign_page_requires_firehose_when_the_body_is_polled() {
     assert_eq!(own.status(), StatusCode::OK);
     active.store(false, Ordering::SeqCst);
     assert!(to_bytes(foreign.into_body(), 4096).await.is_err());
+    assert!(to_bytes(cursor_page.into_body(), 4096).await.is_err());
     let own = to_bytes(own.into_body(), 4096).await.unwrap();
     let body: serde_json::Value = serde_json::from_slice(&own).unwrap();
     assert_eq!(body["entries"][0]["principal"], "alice");
