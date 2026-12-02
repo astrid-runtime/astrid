@@ -7,6 +7,9 @@ use astrid_core::profile::{CapsuleGrant, NetworkConfig, PrincipalProfile};
 use astrid_events::kernel_api::AdminResponseBody;
 use tracing::info;
 
+use crate::principal_install_gate::PrincipalInstallGuard;
+
+use super::super::agent_delete::reserve_install_exclusion;
 use super::super::handlers::{
     AGENT_IDENTITY_PLATFORM, err_bad_input, err_internal, err_profile, principal_profile_path,
     require_principal_exists, success_json,
@@ -50,8 +53,12 @@ pub(crate) async fn provision_derived_principal(
         ownership,
     } = target;
 
+    let install_guard = match reserve_install_exclusion(kernel, &principal) {
+        Ok(guard) => guard,
+        Err(response) => return response,
+    };
     let (mut profile, initialization) =
-        match register_derived_principal(kernel, &principal, &profile_path, &ownership).await {
+        match register_derived_principal(kernel, &install_guard, &profile_path, &ownership).await {
             Ok(registered) => registered,
             Err(response) => return response,
         };
@@ -62,7 +69,7 @@ pub(crate) async fn provision_derived_principal(
     if let Err(e) = profile.validate() {
         return rollback_failed_initialization(
             kernel,
-            &principal,
+            &install_guard,
             &initialization,
             err_bad_input(format!("derived profile rejected: {e}")),
         )
@@ -77,7 +84,7 @@ pub(crate) async fn provision_derived_principal(
             Err(error) => {
                 return rollback_failed_initialization(
                     kernel,
-                    &principal,
+                    &install_guard,
                     &initialization,
                     err_internal(error),
                 )
@@ -87,7 +94,7 @@ pub(crate) async fn provision_derived_principal(
     if let Err(e) = profile.save_to_path(&profile_path) {
         return super::rollback::rollback_failed_initialization_with_views(
             kernel,
-            &principal,
+            &install_guard,
             &initialization,
             views,
             err_profile(&principal, &e),
@@ -109,7 +116,7 @@ pub(crate) async fn provision_derived_principal(
     {
         return super::rollback::rollback_failed_initialization_with_views(
             kernel,
-            &principal,
+            &install_guard,
             &initialization,
             views,
             response,
@@ -119,7 +126,7 @@ pub(crate) async fn provision_derived_principal(
     drop(views);
     finish_derived_principal(
         kernel,
-        principal,
+        &install_guard,
         source,
         load_capsules,
         profile,
@@ -130,7 +137,7 @@ pub(crate) async fn provision_derived_principal(
 
 async fn register_derived_principal(
     kernel: &Arc<crate::Kernel>,
-    principal: &PrincipalId,
+    install_guard: &Arc<PrincipalInstallGuard>,
     profile_path: &Path,
     ownership: &astrid_storage::ownership::DerivedPrincipalOwnership,
 ) -> Result<
@@ -140,6 +147,7 @@ async fn register_derived_principal(
     ),
     AdminResponseBody,
 > {
+    let principal = install_guard.principal();
     let RegisteredPrincipal { profile, .. } = register_new_principal(
         kernel,
         principal.clone(),
@@ -153,9 +161,12 @@ async fn register_derived_principal(
     let uid = match kernel.principal_directory.uid_for(principal) {
         Ok(uid) => uid,
         Err(error) => {
-            return Err(
-                rollback_after_failure(kernel, principal, err_internal(error.to_string())).await,
-            );
+            return Err(rollback_after_failure(
+                kernel,
+                install_guard,
+                err_internal(error.to_string()),
+            )
+            .await);
         },
     };
     let initialization = match kernel
@@ -167,7 +178,7 @@ async fn register_derived_principal(
         Err(error) => {
             return Err(rollback_after_failure(
                 kernel,
-                principal,
+                install_guard,
                 err_internal(format!("spawn ownership assignment failed: {error}")),
             )
             .await);
@@ -227,25 +238,26 @@ async fn initialize_derived_capsule_state(
 
 async fn finish_derived_principal(
     kernel: &Arc<crate::Kernel>,
-    principal: PrincipalId,
+    install_guard: &Arc<PrincipalInstallGuard>,
     source: PrincipalId,
     load_capsules: Vec<String>,
     profile: PrincipalProfile,
     initialization: &astrid_storage::ownership::PrincipalInitialization,
 ) -> AdminResponseBody {
+    let principal = install_guard.principal();
     if let Err(error) = kernel
-        .ensure_principal_capsules_ready(&principal, &load_capsules)
+        .ensure_principal_capsules_ready(principal, &load_capsules)
         .await
     {
         return rollback_failed_initialization(
             kernel,
-            &principal,
+            install_guard,
             initialization,
             err_internal(format!("derived capsule readiness failed: {error}")),
         )
         .await;
     }
-    kernel.publish_capsules_loaded_for(&principal).await;
+    kernel.publish_capsules_loaded_for(principal).await;
     info!(%principal, %source, ?load_capsules, "Layer 6 agent.derive");
     success_json(serde_json::json!({
         "principal": principal.as_str(),

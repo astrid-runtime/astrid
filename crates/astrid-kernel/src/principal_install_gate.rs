@@ -1,4 +1,4 @@
-//! Exclude install workers and identity reclamation for the same principal alias.
+//! Serialize hosted installs with provisioning and retirement for one principal alias.
 
 use std::sync::Arc;
 
@@ -25,6 +25,12 @@ impl PrincipalInstallGate {
 pub(crate) struct PrincipalInstallGuard {
     active: Arc<DashSet<PrincipalId>>,
     principal: PrincipalId,
+}
+
+impl PrincipalInstallGuard {
+    pub(crate) const fn principal(&self) -> &PrincipalId {
+        &self.principal
+    }
 }
 
 impl Drop for PrincipalInstallGuard {

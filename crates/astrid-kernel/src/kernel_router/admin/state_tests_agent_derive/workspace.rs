@@ -197,6 +197,13 @@ async fn concurrent_profile_loader_binds_assigned_owner(derived: bool) {
     )
     .await
     .unwrap();
+    assert!(kernel.principal_directory.uid_for(&principal).is_ok());
+    let while_provisioning = super::super::super::install::admit_install(&kernel, &principal).await;
+    assert!(
+        matches!(while_provisioning, Err(ref error) if error.contains("provisioning")),
+        "published identity must remain unavailable to hosted installs"
+    );
+
     // This is the same principal load used by reload and background warm.
     // Bind through the same resolver the engine constructor uses, before any
     // later install/inheritance work can conceal an unassigned published UID.
@@ -215,6 +222,12 @@ async fn concurrent_profile_loader_binds_assigned_owner(derived: bool) {
     assert!(
         matches!(response, AdminResponseBody::Success(_)),
         "{response:?}"
+    );
+    assert!(
+        super::super::super::install::admit_install(&kernel, &principal)
+            .await
+            .is_ok(),
+        "successful provisioning must release install exclusion"
     );
     let initial = initial.expect("published principal must resolve its workspace owner");
     kernel.ensure_principal_loaded(&principal).await;

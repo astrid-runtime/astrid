@@ -6,6 +6,7 @@ use astrid_core::profile::{CapabilityPattern, GroupName, PrincipalProfile};
 use astrid_events::kernel_api::AdminResponseBody;
 use tracing::info;
 
+use super::super::agent_delete::reserve_install_exclusion;
 use super::super::handlers::{
     AGENT_IDENTITY_PLATFORM, err_bad_input, err_internal, err_profile, principal_profile_path,
     require_principal_exists, success_json,
@@ -31,6 +32,10 @@ pub(crate) async fn provision_new_principal(
     allow_admin_clone: bool,
     ownership: &super::super::handlers::creation_authority::CreationAuthority,
 ) -> AdminResponseBody {
+    let install_guard = match reserve_install_exclusion(kernel, &principal) {
+        Ok(guard) => guard,
+        Err(response) => return response,
+    };
     let install_fence = match reserve_clone_installs(kernel, clone_from.as_ref()) {
         Ok(fence) => fence,
         Err(response) => return response,
@@ -74,7 +79,7 @@ pub(crate) async fn provision_new_principal(
         Err(ProfilePublicationFailure { message, views }) => {
             return super::rollback::rollback_failed_initialization_with_views(
                 kernel,
-                &principal,
+                &install_guard,
                 &initialization,
                 views,
                 err_internal(message),

@@ -174,9 +174,10 @@ async fn changed_assignment_cannot_retire_the_new_owner() {
 
     let view_id = astrid_capsule_types::CapsuleId::new("provider").unwrap();
     let views = vec![kernel.lock_capsule_view(&child, &view_id).await];
+    let install_guard = kernel.principal_install_gate.try_enter(&child).unwrap();
     let response = super::rollback::rollback_failed_initialization_with_views(
         &kernel,
-        &child,
+        &install_guard,
         &receipt,
         views,
         super::super::handlers::err_internal("injected initialization failure".into()),

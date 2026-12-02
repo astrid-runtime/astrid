@@ -19,6 +19,8 @@ use tracing::{info, warn};
 
 pub(super) mod ownership;
 
+use super::agent_delete::reserve_install_exclusion;
+
 use crate::invite::{self, DurableInviteStore, Invite, MAX_EXPIRY_SECS};
 
 /// Domain-separated BLAKE3 fingerprint of an Ed25519 public key. Surfaced as
@@ -197,6 +199,11 @@ pub(crate) async fn invite_redeem(
     if let Err(e) = profile.validate() {
         return err_internal(format!("profile rejected: {e}"));
     }
+
+    let _install_guard = match reserve_install_exclusion(kernel, &principal) {
+        Ok(guard) => guard,
+        Err(response) => return response,
+    };
 
     // Reuse the existing identity-store + profile-save flow used by
     // the regular agent.create. We can't call `agent_create` directly

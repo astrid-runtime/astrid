@@ -71,7 +71,7 @@ async fn filtered_refresh_preserves_env_and_fail_closes_stale_generation() {
     let retiring = kernel.principal_install_gate.try_enter(&caller).unwrap();
     let while_retiring = install(&kernel, &caller, source, None).await;
     assert!(
-        matches!(while_retiring, KernelResponse::Error(ref message) if message.contains("install or retirement in progress")),
+        matches!(while_retiring, KernelResponse::Error(ref message) if message.contains("install, provisioning, or retirement in progress")),
         "{while_retiring:?}"
     );
     assert!(matches!(

@@ -191,7 +191,7 @@ pub(super) async fn handle_install_capsule(
     }
 }
 
-async fn admit_install(
+pub(super) async fn admit_install(
     kernel: &crate::Kernel,
     target: &astrid_core::PrincipalId,
 ) -> Result<Arc<PrincipalInstallGuard>, String> {
@@ -199,7 +199,9 @@ async fn admit_install(
         .principal_install_gate
         .try_enter(target)
         .ok_or_else(|| {
-            format!("principal {target} has an install or retirement in progress; retry")
+            format!(
+                "principal {target} has an install, provisioning, or retirement in progress; retry"
+            )
         })?;
     // Exclude a new deletion reservation while checking for one retained
     // by an interrupted deletion, including after daemon restart.
