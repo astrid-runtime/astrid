@@ -60,6 +60,7 @@ mimalloc = { workspace = true }
 astrid-mcp = { workspace = true, features = ["test-support"] }
 
 [dev-dependencies]
+astrid-uplink = { workspace = true, features = ["test-support"] }
 astrid-crypto = { workspace = true }
 astrid-events = { workspace = true }
 serde_json = { workspace = true }
