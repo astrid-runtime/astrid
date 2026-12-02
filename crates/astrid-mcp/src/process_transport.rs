@@ -149,6 +149,14 @@ impl ParkedProcess {
         self.stdout.as_fd()
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn cleanup_receipt(&self) -> io::Result<ProcessTermination> {
+        self.pending
+            .0
+            .clone()
+            .ok_or_else(|| io::Error::other("parked process is missing its cleanup receipt"))
+    }
+
     pub(crate) fn admit<A>(
         self,
         admit: impl FnOnce(Option<u32>, &mut ChildStdin, ProcessAdmission) -> io::Result<A>,

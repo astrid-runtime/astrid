@@ -84,6 +84,8 @@ pub use error::{McpError, McpResult};
 pub use process_transport::linux_scope::{LinuxContainmentScope, LinuxProcessView};
 pub use secure::{SecureMcpClient, ToolAuthorization};
 #[cfg(target_os = "linux")]
+pub use server::NativeLaunchLifetime;
+#[cfg(target_os = "linux")]
 pub use server::{
     LINUX_LAUNCH_GATE_ARGUMENT, LINUX_LAUNCH_READY, LINUX_LAUNCH_RELEASE,
     LINUX_SEALED_LAUNCH_GATE_ARGUMENT,

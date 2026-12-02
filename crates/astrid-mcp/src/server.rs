@@ -27,7 +27,11 @@ pub use crate::process_transport::launch_release_policy::{
 #[cfg(target_os = "linux")]
 pub use linux_launch::{LINUX_LAUNCH_GATE_ARGUMENT, LINUX_SEALED_LAUNCH_GATE_ARGUMENT};
 #[cfg(target_os = "linux")]
+mod launch_lifetime;
+#[cfg(target_os = "linux")]
 mod parked_launch;
+#[cfg(target_os = "linux")]
+pub use launch_lifetime::NativeLaunchLifetime;
 #[cfg(all(test, unix))]
 mod pipe_tests;
 mod receipt_slot;

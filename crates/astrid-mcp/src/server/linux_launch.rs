@@ -12,15 +12,17 @@ use astrid_storage::principal_state::{NativeContainmentJournal, NativeContainmen
 use astrid_workspace::sandbox::LinuxSandboxLaunchReport;
 use tokio::process::ChildStdin;
 
-use super::ServerManager;
+use super::{NativeLaunchLifetime, ServerManager};
 use crate::process_transport::launch_release_policy::{
     self, GateReady, Launch, ReleaseError, ReleaseSink, WriteAttempt,
 };
 use crate::process_transport::linux_scope::ReaperExit;
-use crate::process_transport::{ProcessAdmission, ProcessTermination};
+use crate::process_transport::{OwnedProcessTransport, ParkedProcess, ProcessTermination};
 use crate::{LinuxContainmentScope, LinuxProcessView};
 
 mod ready;
+#[cfg(test)]
+mod tests;
 
 /// Internal dispatch argument for the trusted daemon payload gate.
 pub const LINUX_LAUNCH_GATE_ARGUMENT: &str = "--astrid-internal-native-launch-v3";
@@ -100,34 +102,39 @@ impl LinuxLaunch {
         })
     }
 
-    pub(super) fn release(
+    pub(super) fn admit(
         &self,
+        process: ParkedProcess,
         observed: ObservedLaunch,
-        stdin: &mut ChildStdin,
-        admission: ProcessAdmission,
-    ) -> io::Result<NativeContainmentRecord> {
+        lifetime: &NativeLaunchLifetime,
+    ) -> io::Result<OwnedProcessTransport> {
         let ObservedLaunch {
             record,
             reaper,
             ready,
         } = observed;
-        launch_release_policy::publish_then_release(
-            &mut JournalRelease {
-                journal: &self.journal,
-                stdin,
-            },
-            &record,
-            ready,
-            |_| admission.bind_reaper(reaper),
-        )?;
-        Ok(record)
+        let cleanup = process.cleanup_receipt()?;
+        let mut published = false;
+        let result = process.admit(|_, stdin, admission| {
+            launch_release_policy::publish_then_release(
+                &mut JournalRelease {
+                    journal: &self.journal,
+                    stdin,
+                    lifetime,
+                    published: &mut published,
+                },
+                &record,
+                ready,
+                |_| admission.bind_reaper(reaper),
+            )
+        });
+        if published {
+            self.retire_after_cleanup(record, cleanup);
+        }
+        result.map(|(transport, ())| transport)
     }
 
-    pub(super) fn retire_after_cleanup(
-        &self,
-        record: NativeContainmentRecord,
-        receipt: ProcessTermination,
-    ) {
+    fn retire_after_cleanup(&self, record: NativeContainmentRecord, receipt: ProcessTermination) {
         let journal = Arc::clone(&self.journal);
         tokio::spawn(async move {
             if receipt.wait().await.is_ok() {
@@ -148,20 +155,27 @@ impl LinuxLaunch {
 struct JournalRelease<'a> {
     journal: &'a NativeContainmentJournal,
     stdin: &'a mut ChildStdin,
+    lifetime: &'a NativeLaunchLifetime,
+    published: &'a mut bool,
 }
 
 impl Launch<NativeContainmentRecord, io::Error> for JournalRelease<'_> {
     fn publish(&mut self, record: &NativeContainmentRecord) -> io::Result<()> {
-        self.journal.publish(*record)
+        self.journal.publish(*record)?;
+        *self.published = true;
+        Ok(())
     }
 
     fn release(&mut self, _record: &NativeContainmentRecord) -> io::Result<()> {
-        launch_release_policy::write_release(self).map_err(|error| match error {
-            ReleaseError::Incomplete => io::Error::new(
-                io::ErrorKind::WriteZero,
-                "native launch gate was not released",
-            ),
-            ReleaseError::Io(error) => error.into(),
+        let lifetime = self.lifetime;
+        lifetime.while_live(|()| {
+            launch_release_policy::write_release(self).map_err(|error| match error {
+                ReleaseError::Incomplete => io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "native launch gate was not released",
+                ),
+                ReleaseError::Io(error) => error.into(),
+            })
         })
     }
 }

@@ -6,6 +6,8 @@ use rmcp::{ClientCacheConfig, ClientServiceExt};
 use tracing::info;
 
 #[cfg(target_os = "linux")]
+use super::NativeLaunchLifetime;
+#[cfg(target_os = "linux")]
 use super::command::GatedStdio;
 #[cfg(target_os = "linux")]
 use super::parked_launch::{DeferredRelease, ParkedLaunch, ReleaseAuthority};
@@ -61,7 +63,7 @@ pub(crate) fn start_stdio(start: StdioStart<'_>) -> McpResult<StartedStdio> {
         });
     }
     cfg_select! {
-        target_os = "linux" => start.park_system(|| true),
+        target_os = "linux" => start.park_system(NativeLaunchLifetime::default()),
         _ => start.run(),
     }
 }
@@ -94,13 +96,10 @@ impl<'a> StdioStart<'a> {
     /// # Errors
     /// Returns an error if command preparation or wrapper creation fails.
     #[cfg(target_os = "linux")]
-    pub fn park_system(
-        self,
-        is_live: impl FnOnce() -> bool + Send + 'static,
-    ) -> McpResult<StartedStdio> {
+    pub fn park_system(self, lifetime: NativeLaunchLifetime) -> McpResult<StartedStdio> {
         self.start(Some(DeferredRelease {
             authority: ReleaseAuthority::System,
-            is_live: Box::new(is_live),
+            lifetime,
         }))
     }
 
@@ -114,7 +113,7 @@ impl<'a> StdioStart<'a> {
         directory: &astrid_storage::PrincipalDirectory,
         principal: &astrid_core::principal::PrincipalId,
         uid: astrid_core::identity::PrincipalUid,
-        is_live: impl FnOnce() -> bool + Send + 'static,
+        lifetime: NativeLaunchLifetime,
     ) -> McpResult<StartedStdio> {
         self.start(Some(DeferredRelease {
             authority: ReleaseAuthority::Principal {
@@ -122,7 +121,7 @@ impl<'a> StdioStart<'a> {
                 principal: principal.clone(),
                 uid,
             },
-            is_live: Box::new(is_live),
+            lifetime,
         }))
     }
 
@@ -195,10 +194,9 @@ impl<'a> StdioStart<'a> {
             .map_err(|error| start_error(self.registration, &error))?;
             // The gate holds the file from now on.
             drop(payload_pin);
-            let (transport, record) = process
-                .admit(|_, stdin, admission| launch.release(observed, stdin, admission))
+            let transport = launch
+                .admit(process, observed, &NativeLaunchLifetime::default())
                 .map_err(|error| start_error(self.registration, &error))?;
-            launch.retire_after_cleanup(record, transport.termination());
             return Ok(StartedStdio(NativeStart::Ready(transport)));
         }
         self.spawn(command)

@@ -101,6 +101,8 @@ jobs:
         run: |
           cargo test --locked -p astrid-mcp --lib \
             cleanup_receipt_waits_for_bound_reaper_after_wrapper_exit
+          cargo test --locked -p astrid-mcp --lib \
+            cancellation_after_durable_publication_withholds_the_release_byte
 
   fuel-ledger:
     name: Verify hosted authority transitions

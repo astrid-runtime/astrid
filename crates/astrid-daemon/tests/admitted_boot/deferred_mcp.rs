@@ -3,12 +3,9 @@ use astrid_core::{
     PrincipalId, PrincipalUid,
     native_executable::{ExecutableContent, PackageDirectory},
 };
-use astrid_mcp::{McpError, ServerConfig, testing::test_secure_mcp_client};
+use astrid_mcp::{McpError, NativeLaunchLifetime, ServerConfig, testing::test_secure_mcp_client};
 use astrid_storage::{PrincipalDirectory, principal_state::RuntimeLifecycleGuard};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 enum Invalidation {
@@ -93,7 +90,12 @@ cat "$(dirname "$1")/sibling" > sibling-ran"#,
                     |start| {
                         directory
                             .with_bound_input(&principal, uid, start, |start| {
-                                start.park_principal(&directory, &principal, uid, || true)
+                                start.park_principal(
+                                    &directory,
+                                    &principal,
+                                    uid,
+                                    NativeLaunchLifetime::default(),
+                                )
                             })
                             .unwrap_or_else(|_| panic!("initial owner should match"))
                     },
@@ -229,7 +231,7 @@ fn assert_release_refused(invalidate: Invalidation) {
     let principal = PrincipalId::new("original-owner").unwrap();
     let uid = PrincipalUid::from_bytes([17; 32]);
     directory.register(principal.clone(), uid).unwrap();
-    let live = Arc::new(AtomicBool::new(true));
+    let live = NativeLaunchLifetime::default();
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let error = runtime.block_on(async {
@@ -263,12 +265,9 @@ fn assert_release_refused(invalidate: Invalidation) {
                 config,
                 executable,
                 |start| {
-                    let is_live = Arc::clone(&live);
                     let parked = directory
                         .with_bound_input(&principal, uid, start, |start| {
-                            start.park_principal(&directory, &principal, uid, move || {
-                                is_live.load(Ordering::Acquire)
-                            })
+                            start.park_principal(&directory, &principal, uid, live.clone())
                         })
                         .unwrap_or_else(|_| panic!("initial owner should match"))?;
                     match invalidate {
@@ -276,7 +275,7 @@ fn assert_release_refused(invalidate: Invalidation) {
                         Invalidation::Owner => directory
                             .rename(uid, &principal, PrincipalId::new("renamed-owner").unwrap())
                             .unwrap(),
-                        Invalidation::Lifetime => live.store(false, Ordering::Release),
+                        Invalidation::Lifetime => live.cancel(),
                     }
                     Ok(parked)
                 },

@@ -9,7 +9,9 @@ use astrid_storage::PrincipalDirectory;
 use astrid_workspace::sandbox::LinuxSandboxLaunchReport;
 
 use super::linux_launch::LinuxLaunch;
-use super::{Registration, ServerManager, peer_selection, stdio};
+use super::{
+    NativeLaunchLifetime, Registration, ServerManager, launch_lifetime, peer_selection, stdio,
+};
 use crate::error::{McpError, McpResult};
 use crate::process_transport::{OwnedProcessTransport, ParkedProcess, launch_release_policy};
 
@@ -31,7 +33,7 @@ pub(super) struct ParkedLaunch {
 
 pub(super) struct DeferredRelease {
     pub(super) authority: ReleaseAuthority,
-    pub(super) is_live: Box<dyn FnOnce() -> bool + Send>,
+    pub(super) lifetime: NativeLaunchLifetime,
 }
 
 impl ParkedLaunch {
@@ -44,7 +46,11 @@ impl ParkedLaunch {
             process,
             report,
             payload_pin,
-            release: DeferredRelease { authority, is_live },
+            release:
+                DeferredRelease {
+                    authority,
+                    lifetime,
+                },
         } = self;
         let pid = process.monitor_pid();
         let stdout = process
@@ -72,21 +78,25 @@ impl ParkedLaunch {
         let launch = manager.linux_launch.get().ok_or_else(|| {
             McpError::ConfigError("native containment authority missing at launch".to_owned())
         })?;
-        // Sample the lifetime with the exact registry and owner guards held.
+        let cancelled = || McpError::AuthorizationFailed {
+            reason: format!(
+                "MCP process {} was cancelled before payload release",
+                registration.key()
+            ),
+        };
         let release = |process: ParkedProcess| {
             launch_release_policy::release_if_live(
                 process,
-                is_live(),
-                McpError::AuthorizationFailed {
-                    reason: format!(
-                        "MCP process {} was cancelled before payload release",
-                        registration.key()
-                    ),
-                },
+                lifetime.is_live(),
+                cancelled(),
                 |process| {
-                    process
-                        .admit(|_, stdin, admission| launch.release(observed, stdin, admission))
-                        .map_err(|error| stdio::start_error(registration, &error))
+                    launch.admit(process, observed, &lifetime).map_err(|error| {
+                        if launch_lifetime::is_cancellation(&error) {
+                            cancelled()
+                        } else {
+                            stdio::start_error(registration, &error)
+                        }
+                    })
                 },
             )
         };
@@ -105,8 +115,6 @@ impl ParkedLaunch {
                 })?,
         };
         drop(running);
-        let (transport, record) = released?;
-        launch.retire_after_cleanup(record, transport.termination());
-        Ok(transport)
+        released
     }
 }

@@ -62,6 +62,8 @@ pub struct McpHostEngine {
     teardown: McpTeardown,
     pending: Option<PreparedMcpStart>,
     cancelled: CancellationToken,
+    #[cfg(target_os = "linux")]
+    native_lifetime: astrid_mcp::NativeLaunchLifetime,
     runtime_id: Option<crate::registry::RuntimeId>,
 }
 
@@ -101,6 +103,8 @@ impl McpHostEngine {
             mcp_client,
             pending: None,
             cancelled: CancellationToken::new(),
+            #[cfg(target_os = "linux")]
+            native_lifetime: astrid_mcp::NativeLaunchLifetime::default(),
             runtime_id: None,
         }
     }
@@ -112,6 +116,12 @@ impl McpHostEngine {
     ) -> Self {
         self.archive = archive;
         self
+    }
+
+    fn close_lifetime(&self) {
+        #[cfg(target_os = "linux")]
+        self.native_lifetime.cancel();
+        self.cancelled.cancel();
     }
 
     #[cfg(test)]
@@ -254,10 +264,8 @@ impl ExecutionEngine for McpHostEngine {
         };
         let start = |start: StdioStart<'_>| {
             #[cfg(target_os = "linux")]
-            let system_start = |start: StdioStart<'_>| {
-                let cancelled = self.cancelled.clone();
-                start.park_system(move || !cancelled.is_cancelled())
-            };
+            let system_start =
+                |start: StdioStart<'_>| start.park_system(self.native_lifetime.clone());
             #[cfg(not(target_os = "linux"))]
             let system_start = StdioStart::run;
             launch_scope::dispatch(scope, start, system_start, |uid, start| {
@@ -265,8 +273,7 @@ impl ExecutionEngine for McpHostEngine {
                             .with_bound_input(&principal, uid, start, |start| {
                                 cfg_select! {
                                     target_os = "linux" => {
-                                        let cancelled = self.cancelled.clone();
-                                        start.park_principal(&directory, &principal, uid, move || !cancelled.is_cancelled())
+                                        start.park_principal(&directory, &principal, uid, self.native_lifetime.clone())
                                     },
                                     _ => start.run(),
                                 }
@@ -322,7 +329,7 @@ impl ExecutionEngine for McpHostEngine {
             capsule = %self.manifest.package.name,
             "Shutting down MCP host process"
         );
-        self.cancelled.cancel();
+        self.close_lifetime();
         self.teardown
             .wait()
             .await
@@ -333,7 +340,7 @@ impl ExecutionEngine for McpHostEngine {
     }
 
     fn request_cancel(&self) {
-        self.cancelled.cancel();
+        self.close_lifetime();
         self.teardown.start();
     }
 
