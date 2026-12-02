@@ -37,6 +37,10 @@ use astrid_core::kernel_api::{
 use astrid_events::kernel_api::KernelResponse;
 use astrid_storage::{KvBatchCondition, KvBatchMutation, KvEntryKey, KvMutationBatch};
 
+mod env_edit;
+
+use env_edit::EnvEdit;
+
 #[derive(Clone)]
 struct EnvSnapshot {
     kind: EnvValueKind,
@@ -524,13 +528,13 @@ async fn stage_env_values(
         });
     }
     let (agent, shared) = partition_env_snapshots(snapshots);
-    if !apply_env_snapshot_group(kernel, uid, &capsule, &agent, false).await? {
+    if !apply_env_snapshot_group(kernel, uid, &capsule, &agent, EnvEdit::Stage).await? {
         return Err(
             "stage install environment values lost a concurrent update; retry the install"
                 .to_owned(),
         );
     }
-    match apply_env_snapshot_group(kernel, uid, &capsule, &shared, false).await {
+    match apply_env_snapshot_group(kernel, uid, &capsule, &shared, EnvEdit::Stage).await {
         Ok(true) => {},
         Ok(false) => {
             rollback_env_snapshot_group(kernel, uid, &capsule, agent.clone()).await;
@@ -650,7 +654,7 @@ async fn apply_env_snapshot_group(
     uid: astrid_core::identity::PrincipalUid,
     capsule: &str,
     snapshots: &[EnvSnapshot],
-    rollback: bool,
+    edit: EnvEdit,
 ) -> Result<bool, String> {
     if snapshots.is_empty() {
         return Ok(true);
@@ -661,11 +665,8 @@ async fn apply_env_snapshot_group(
         let namespace = env_namespace(uid, capsule, snapshot.kind, snapshot.scope);
         let key = KvEntryKey::new(namespace, snapshot.key.clone())
             .map_err(|error| format!("create environment batch key: {error}"))?;
-        let (expected, replacement) = if rollback {
-            (snapshot.staged.clone(), snapshot.previous.clone())
-        } else {
-            (snapshot.previous.clone(), snapshot.staged.clone())
-        };
+        let (expected, replacement) =
+            edit.operands(snapshot.previous.clone(), snapshot.staged.clone());
         conditions.push(KvBatchCondition::ValueEquals {
             key: key.clone(),
             expected,
@@ -695,8 +696,14 @@ async fn rollback_env_snapshot_group(
     // independently. One changed key must not strand unrelated staged values.
     // Each single-key batch still atomically compares and restores its snapshot.
     for snapshot in snapshots {
-        match apply_env_snapshot_group(kernel, uid, capsule, std::slice::from_ref(&snapshot), true)
-            .await
+        match apply_env_snapshot_group(
+            kernel,
+            uid,
+            capsule,
+            std::slice::from_ref(&snapshot),
+            EnvEdit::Restore,
+        )
+        .await
         {
             Ok(true) => {},
             Ok(false) => tracing::warn!(

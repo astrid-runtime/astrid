@@ -797,6 +797,10 @@ mod invocation;
 mod runtime_work_state;
 mod hosted_runtime_work;
 
+#[path = "../crates/astrid-kernel/src/kernel_router/install/env_edit.rs"]
+mod install_env_edit;
+mod hosted_install_env;
+
 #[path = "../crates/astrid-capsule/src/engine/wasm/private_reply/frame.rs"]
 mod private_reply_frame;
 
