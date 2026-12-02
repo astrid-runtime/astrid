@@ -1,6 +1,7 @@
 //! Exercise actual daemon restore, CLI precedence and public native shutdown.
 #![cfg(unix)]
 
+use astrid_capsule::{CapsuleRuntimeLimits, HttpLimits};
 use astrid_core::dirs::AstridHome;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -475,7 +476,7 @@ fn explicit_boot_home_child() {
             workspace.clone(),
             std::collections::HashMap::new(),
             layout.clone(),
-            |_| Ok((Default::default(), Default::default())),
+            |_| Ok((CapsuleRuntimeLimits::default(), HttpLimits::default())),
         )
         .await
         .unwrap();
