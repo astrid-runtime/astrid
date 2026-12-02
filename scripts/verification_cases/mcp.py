@@ -77,6 +77,19 @@ def defects():
         lambda text: replace_once(text, "reported == if !held", "reported.is_some() == if !held").replace("{ Some(result) } else { None },", "{ true } else { false },"),
         current_start,
     )
+    supervision = Path("crates/astrid-mcp/src/server/supervision_policy.rs")
+    yield (
+        "MCP supervisor may admit insertion after sealing",
+        supervision,
+        lambda text: replace_once(text, "ensures *final(closed),", "ensures true,"),
+        current_start,
+    )
+    yield (
+        "MCP supervisor may remember a different child receipt",
+        supervision,
+        lambda text: replace_once(text, "final(receipts)@ == old(receipts)@.push(observed)", "final(receipts)@.len() == old(receipts)@.len() + 1"),
+        current_start,
+    )
     invocation = Path("crates/astrid-cli/src/commands/mcp/server/invocation.rs")
     for label, original, changed in [
         ("requested tool", "call.parts() == (name,arguments)", "call.parts().1 == arguments"),

@@ -78,6 +78,11 @@ impl<'a> StdioStart<'a> {
         command: process_wrap::tokio::CommandWrap,
     ) -> McpResult<StartedStdio> {
         let transport = OwnedProcessTransport::new_observed(command, |receipt| {
+            self.manager
+                .supervision
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .record(self.registration.key(), receipt.clone());
             self.registration.record_termination(receipt);
         })
         .map_err(|error| McpError::ServerStartFailed {

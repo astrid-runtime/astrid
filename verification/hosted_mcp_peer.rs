@@ -126,6 +126,23 @@ fn retained_launch_observation(child: u64, receipt: u64, pipes_ready: bool)
     (configured, recorded)
 }
 
+/// Once the supervisor seals admission it cannot run another insertion.
+fn sealed_mcp_supervisor(prior: bool, child: u64) -> (result: Option<u64>)
+    ensures result.is_none(),
+{
+    let mut closed = prior;
+    crate::mcp_supervision_policy::seal(&mut closed);
+    crate::mcp_supervision_policy::admit(!closed, || -> (out: u64) ensures out == child, { child })
+}
+
+/// The observed child receipt joins the existing pending receipts.
+fn supervise_mcp_child(mut pending: Vec<u64>, receipt: u64) -> (out: Vec<u64>)
+    ensures out@ == pending@.push(receipt),
+{
+    crate::mcp_supervision_policy::remember(&mut pending, receipt);
+    pending
+}
+
 /// Compose manifest admission with the two authority fields read by stdio
 /// command preparation. The native ServerConfig assembly transfers the fields.
 fn native_capsule_command<D,P,C,T,E,B:crate::stdio_policy::Builder<C,T,E>>(

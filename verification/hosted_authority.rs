@@ -699,6 +699,8 @@ mod hosted_retirement_recovery;
 #[path = "../crates/astrid-kernel/src/authority_recovery/publication.rs"]
 mod retirement_publication;
 
+#[path = "../crates/astrid-mcp/src/server/supervision_policy.rs"]
+mod mcp_supervision_policy;
 #[path = "../crates/astrid-mcp/src/process_transport/registration_receipt.rs"]
 mod mcp_registration_receipt;
 #[path = "../crates/astrid-mcp/src/process_transport/cleanup_handoff.rs"]

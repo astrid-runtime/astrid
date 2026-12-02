@@ -243,7 +243,7 @@ impl McpClient {
     ///
     /// Returns an error if disconnection fails.
     pub async fn shutdown(&self) -> McpResult<()> {
-        self.disconnect_all().await
+        self.servers.shutdown().await
     }
 
     /// List all available tools.

@@ -100,6 +100,10 @@ struct ProcessCleanup {
 pub(crate) struct ProcessTermination(watch::Receiver<Option<TerminationOutcome>>);
 
 impl ProcessTermination {
+    pub(crate) fn finished_successfully(&self) -> bool {
+        matches!(&*self.0.borrow(), Some(Ok(())))
+    }
+
     pub(crate) async fn wait(&self) -> io::Result<()> {
         let mut outcome = self.0.clone();
         let observed = outcome

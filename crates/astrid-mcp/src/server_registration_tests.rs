@@ -242,6 +242,7 @@ mod pipe_setup_failure {
         pid: Arc<AtomicU32>,
         entered: Option<oneshot::Sender<()>>,
         release: Option<oneshot::Receiver<()>>,
+        report_success: bool,
     }
 
     #[derive(Debug)]
@@ -249,6 +250,7 @@ mod pipe_setup_failure {
         child: Box<dyn ChildWrapper>,
         entered: Option<oneshot::Sender<()>>,
         release: Option<oneshot::Receiver<()>>,
+        report_success: bool,
     }
 
     impl ChildWrapper for HeldCleanup {
@@ -270,7 +272,12 @@ mod pipe_setup_failure {
                 if let Some(release) = self.release.take() {
                     let _ = release.await;
                 }
-                Box::into_pin(self.child.kill()).await
+                Box::into_pin(self.child.kill()).await?;
+                if self.report_success {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("fixture cleanup confirmation missing"))
+                }
             })
         }
     }
@@ -298,13 +305,18 @@ mod pipe_setup_failure {
                 child,
                 entered: self.entered.take(),
                 release: self.release.take(),
+                report_success: self.report_success,
             }))
         }
     }
 
-    #[tokio::test]
-    async fn start_failure_waits_for_the_child_whose_pipe_setup_failed() {
-        let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+    struct PendingChild {
+        connecting: tokio::task::JoinHandle<McpResult<()>>,
+        release: oneshot::Sender<()>,
+        pid: Pid,
+    }
+
+    async fn fail_before_pipes(manager: &Arc<ServerManager>, report_success: bool) -> PendingChild {
         let name = "pipe-failure";
         let registration = manager
             .register(name, ServerConfig::stdio(name, "/bin/sh").trusted())
@@ -317,9 +329,10 @@ mod pipe_setup_failure {
             pid: Arc::clone(&child_pid),
             entered: Some(entered),
             release: Some(blocked_cleanup),
+            report_success,
         };
-        let mut connecting = tokio::spawn({
-            let manager = Arc::clone(&manager);
+        let connecting = tokio::spawn({
+            let manager = Arc::clone(manager);
             async move {
                 manager
                     .connect_server_with_stdio_start(&registration, handler(), None, move |start| {
@@ -336,6 +349,24 @@ mod pipe_setup_failure {
             .await
             .unwrap()
             .unwrap();
+        let pid = i32::try_from(child_pid.load(Ordering::Acquire)).unwrap();
+        assert!(pid > 1);
+        PendingChild {
+            connecting,
+            release,
+            pid: Pid::from_raw(pid),
+        }
+    }
+
+    #[tokio::test]
+    async fn start_failure_waits_for_the_child_whose_pipe_setup_failed() {
+        let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+        let name = "pipe-failure";
+        let PendingChild {
+            mut connecting,
+            release,
+            pid,
+        } = fail_before_pipes(&manager, true).await;
         let previous = manager.running.write().await.remove(name).unwrap();
         let replacement = manager
             .register(name, ServerConfig::stdio(name, "unused"))
@@ -360,9 +391,71 @@ mod pipe_setup_failure {
             &replacement
         ));
         drop(previous);
-        let pid = i32::try_from(child_pid.load(Ordering::Acquire)).unwrap();
-        assert!(pid > 1);
-        assert_process_terminated(Pid::from_raw(pid));
+        assert_process_terminated(pid);
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_cleanup_after_the_registration_is_detached() {
+        let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+        let PendingChild {
+            connecting,
+            release,
+            pid,
+        } = fail_before_pipes(&manager, true).await;
+        let detached = manager
+            .running
+            .write()
+            .await
+            .remove("pipe-failure")
+            .unwrap();
+        let mut shutdown = Box::pin(manager.shutdown());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut shutdown)
+                .await
+                .is_err()
+        );
+        assert!(
+            manager
+                .register("late", ServerConfig::stdio("late", "unused"))
+                .await
+                .is_err()
+        );
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(6), shutdown)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_process_terminated(pid);
+        assert!(connecting.await.unwrap().is_err());
+        drop(detached);
+    }
+    #[tokio::test]
+    async fn shutdown_reports_an_unconfirmed_detached_child() {
+        let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+        let PendingChild {
+            connecting,
+            release,
+            pid,
+        } = fail_before_pipes(&manager, false).await;
+        let detached = manager
+            .running
+            .write()
+            .await
+            .remove("pipe-failure")
+            .unwrap();
+        release.send(()).unwrap();
+        let error = tokio::time::timeout(Duration::from_secs(6), manager.shutdown())
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("fixture cleanup confirmation missing")
+        );
+        assert!(connecting.await.unwrap().is_err());
+        assert_process_terminated(pid);
+        drop(detached);
     }
 }
 

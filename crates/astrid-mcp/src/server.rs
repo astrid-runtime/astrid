@@ -20,6 +20,8 @@ use crate::error::{McpError, McpResult};
 mod command;
 mod stdio;
 mod stdio_policy;
+mod supervision;
+mod supervision_policy;
 use crate::server_process::build_unsandboxed_command;
 use crate::types::{ServerInfo, ToolDefinition};
 pub(crate) use stdio::start_stdio;
@@ -108,6 +110,7 @@ pub struct ServerManager {
     configs: ServersConfig,
     /// Running servers.
     running: Arc<RwLock<HashMap<String, RunningServer>>>,
+    supervision: std::sync::Mutex<supervision::Supervision>,
     /// Warning threshold for a graceful shutdown that remains owned until done.
     shutdown_timeout: std::time::Duration,
     /// Workspace root for sandbox writable directory.
@@ -140,6 +143,7 @@ impl ServerManager {
         Self {
             configs,
             running: Arc::new(RwLock::new(HashMap::new())),
+            supervision: std::sync::Mutex::default(),
             shutdown_timeout,
             workspace_root: None,
             capsule_log_dir: None,
@@ -270,15 +274,27 @@ impl ServerManager {
             error!(server = key, error = %error, "Binary verification failed");
             return Err(error);
         }
-
         let mut running = self.running.write().await;
-        let std::collections::hash_map::Entry::Vacant(slot) = running.entry(key.to_owned()) else {
-            return Err(McpError::ServerAlreadyRunning {
-                name: key.to_owned(),
-            });
-        };
-        let server = slot.insert(RunningServer::with_key(key, config));
-        Ok(Arc::clone(&server.registration))
+        let accepting = self
+            .supervision
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .accepting();
+        supervision_policy::admit(accepting, || {
+            let std::collections::hash_map::Entry::Vacant(slot) = running.entry(key.to_owned())
+            else {
+                return Err(McpError::ServerAlreadyRunning {
+                    name: key.to_owned(),
+                });
+            };
+            let server = slot.insert(RunningServer::with_key(key, config));
+            Ok(Arc::clone(&server.registration))
+        })
+        .unwrap_or_else(|| {
+            Err(McpError::ConnectionFailed(
+                "MCP manager is shutting down".to_owned(),
+            ))
+        })
     }
 
     pub(crate) async fn registration(&self, name: &str) -> Option<Arc<Registration>> {
