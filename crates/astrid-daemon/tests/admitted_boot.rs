@@ -567,7 +567,10 @@ fn shipped_native_launch_gate_preserves_protocol_input_after_release() {
 }
 
 #[cfg(target_os = "linux")]
-fn run_native_marker(home: &AstridHome, workspace: &Path) -> astrid_mcp::McpError {
+const WRITE_NATIVE_MARKER: &str = "printf started > payload-ran";
+
+#[cfg(target_os = "linux")]
+fn run_reported_native(home: &AstridHome, workspace: &Path, script: &str) -> astrid_mcp::McpError {
     use astrid_mcp::{McpClient, ServerConfig, ServerManager, ServersConfig};
     use astrid_storage::principal_state::RuntimeLifecycleGuard;
 
@@ -587,7 +590,7 @@ fn run_native_marker(home: &AstridHome, workspace: &Path) -> astrid_mcp::McpErro
         let mut config = ServerConfig::stdio("reported-fixture", "/bin/sh");
         config.cwd = Some(workspace.to_owned());
         config.allow_network = false;
-        config.args = vec!["-c".to_owned(), "printf started > payload-ran".to_owned()];
+        config.args = vec!["-c".to_owned(), script.to_owned()];
         let error = client
             .connect_dynamic("reported-fixture", config)
             .await
@@ -636,7 +639,7 @@ fn reported_native_mcp_process_is_reconciled_by_shipped_daemon() {
     let home = AstridHome::from_path(fixture.path().join("home"));
     let workspace = fixture.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
-    let launch_error = run_native_marker(&home, &workspace);
+    let launch_error = run_reported_native(&home, &workspace, WRITE_NATIVE_MARKER);
     assert_eq!(
         std::fs::read(workspace.join("payload-ran")).unwrap_or_else(|error| {
             panic!("gated payload did not run after publication: {error}; {launch_error:?}")
@@ -686,7 +689,7 @@ fn reported_native_mcp_process_refuses_release_when_journal_cannot_publish() {
         let blocked_staging_name = lock.parent().unwrap().join(".native-containment.pending");
         std::fs::create_dir(blocked_staging_name).unwrap();
     }
-    let error = run_native_marker(&home, &workspace);
+    let error = run_reported_native(&home, &workspace, WRITE_NATIVE_MARKER);
     let astrid_mcp::McpError::ServerStartFailed { reason, .. } = error else {
         panic!("expected launch admission failure: {error:?}");
     };
@@ -782,5 +785,122 @@ fn reported_native_mcp_reaper_fences_boot_until_namespace_exit() {
 
     drop(monitor.0.stdin.take().expect("parked payload stdin"));
     assert!(wait_for_native_fixture(&mut monitor).success());
+    assert_shipped_daemon_clears_journal(&home, &workspace, &fixture.path().join("recovered.log"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "subprocess fixture for abrupt launcher loss"]
+fn abrupt_mcp_launcher_fixture() {
+    let Some(home) = std::env::var_os("ASTRID_TEST_NATIVE_LAUNCHER_HOME") else {
+        return;
+    };
+    let workspace = std::env::current_dir().unwrap();
+    // Ordinary payload exit must take longer than the parent's recovery wait.
+    let script = format!("{WRITE_NATIVE_MARKER}; exec /bin/sleep 90");
+    let error = run_reported_native(&AstridHome::from_path(home), &workspace, &script);
+    panic!("native fixture exited before the parent killed its launcher: {error:?}");
+}
+
+#[cfg(target_os = "linux")]
+fn fixture_parent_pid(pid: u32) -> u32 {
+    std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .unwrap()
+        .lines()
+        .find_map(|row| row.strip_prefix("PPid:"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a Linux host with packaged Bubblewrap and working namespaces"]
+fn reported_native_mcp_parent_loss_preserves_scope_for_shipped_restart() {
+    use astrid_mcp::{LinuxContainmentScope, LinuxProcessView};
+    use astrid_storage::principal_state::RuntimeLifecycleGuard;
+    use std::os::unix::process::ExitStatusExt as _;
+
+    assert!(astrid_workspace::sandbox::probe_native_process_sandbox());
+    let fixture = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(fixture.path().join("home"));
+    let workspace = fixture.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let launcher_log = fixture.path().join("launcher.log");
+    let mut launcher = OwnedDaemon(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "abrupt_mcp_launcher_fixture",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("ASTRID_TEST_NATIVE_LAUNCHER_HOME", home.root())
+            .current_dir(&workspace)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&launcher_log).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let started = Instant::now();
+    let marker = workspace.join("payload-ran");
+    while !marker.exists() {
+        assert!(
+            launcher.0.try_wait().unwrap().is_none() && started.elapsed() < Duration::from_mins(1),
+            "gated payload did not start: {}",
+            std::fs::read_to_string(&launcher_log).unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The launcher still holds the lifecycle lock. Read the immutable
+    // committed generation directly, then compare the record through the
+    // native journal API after the abrupt owner exit.
+    let lock = home.lifecycle_lock_path().unwrap();
+    let journal_bytes =
+        std::fs::read(lock.parent().unwrap().join("native-containment.v1")).unwrap();
+    let expected: [u8; 48] = journal_bytes
+        .strip_prefix(b"ANCJ0001")
+        .expect("containment journal header")
+        .try_into()
+        .expect("one exact published scope");
+    let recorded = LinuxContainmentScope::decode(&expected).unwrap();
+    let reaper = u32::from_be_bytes(expected[36..40].try_into().unwrap());
+    let monitor = fixture_parent_pid(reaper);
+    assert_eq!(fixture_parent_pid(monitor), launcher.0.id());
+    let view = LinuxProcessView::current().unwrap();
+    assert_eq!(view.capture(monitor, reaper).unwrap().encode(), expected);
+    assert!(
+        !recorded.quiescent(view).unwrap(),
+        "scope ended before SIGKILL"
+    );
+
+    launcher.0.kill().unwrap();
+    let status = wait_for_native_fixture(&mut launcher);
+    assert_eq!(status.signal(), Some(nix::libc::SIGKILL));
+
+    let scope = {
+        let guard = RuntimeLifecycleGuard::acquire(&home).unwrap();
+        let journal = guard.native_containment_journal().unwrap();
+        let mut scope = None;
+        let error = journal
+            .reconcile(|record| {
+                assert_eq!(record.as_bytes(), &expected);
+                scope = Some(LinuxContainmentScope::decode(record.as_bytes())?);
+                Ok(false)
+            })
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+        scope.expect("abrupt exit preserves the launched process's exact scope")
+    };
+    let started = Instant::now();
+    while !scope.quiescent(view).unwrap() {
+        assert!(
+            started.elapsed() < Duration::from_mins(1),
+            "native scope survived launcher loss"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert_shipped_daemon_clears_journal(&home, &workspace, &fixture.path().join("recovered.log"));
 }
