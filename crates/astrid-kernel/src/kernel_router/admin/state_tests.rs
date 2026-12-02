@@ -124,7 +124,8 @@ fn assert_success(res: &AdminResponseBody) {
         | AdminResponseBody::AuditAnchorMarked(_)
         | AdminResponseBody::AuditAnchorStatus(_)
         | AdminResponseBody::DistroLock(_)
-        | AdminResponseBody::PairDeviceRevoked { .. } => {},
+        | AdminResponseBody::PairDeviceRevoked { .. }
+        | AdminResponseBody::PairDeviceActivationCancelled { .. } => {},
         AdminResponseBody::Error(msg) => panic!("expected success, got Error: {msg}"),
     }
 }

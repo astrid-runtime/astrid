@@ -216,6 +216,14 @@ async fn run_revoke(args: RevokeArgs) -> Result<ExitCode> {
             println!("{} device {}", Theme::success("revoked"), key_id.bold());
             Ok(ExitCode::SUCCESS)
         },
+        AdminResponseBody::PairDeviceActivationCancelled { key_id } => {
+            println!(
+                "{} pending pairing for device {}",
+                Theme::success("cancelled"),
+                key_id.bold()
+            );
+            Ok(ExitCode::SUCCESS)
+        },
         other => anyhow::bail!("unexpected response shape: {other:?}"),
     }
 }

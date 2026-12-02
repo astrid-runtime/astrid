@@ -702,13 +702,19 @@ async fn unregister_failed_capsules(kernel: &crate::Kernel) {
     }
 }
 
+#[derive(Debug)]
+enum DeviceRevocation {
+    Registered(astrid_core::profile::DeviceRevocationTarget),
+    Unpublished(crate::pair_token::PendingPairCancellation),
+}
+
 /// Authorization inputs pinned at the request's policy decision point.
 #[derive(Debug)]
 struct AuthorizedRequest {
     principal: PrincipalId,
     expected_uid: Option<astrid_core::identity::PrincipalUid>,
     effect_target: Option<(PrincipalId, astrid_core::PrincipalUid)>,
-    device_revocation: Option<astrid_core::profile::DeviceRevocationTarget>,
+    device_revocation: Option<DeviceRevocation>,
     profile: Arc<PrincipalProfile>,
     groups: Arc<GroupConfig>,
     device_scope: Option<DeviceScope>,

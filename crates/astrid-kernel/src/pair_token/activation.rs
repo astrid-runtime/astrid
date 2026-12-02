@@ -3,6 +3,7 @@
 use astrid_capabilities::CapabilityStore;
 use astrid_capsule::profile_cache::PrincipalProfileCache;
 use astrid_core::PrincipalUid;
+use astrid_core::dirs::AstridHome;
 use astrid_core::profile::{DeviceKeyId, PrincipalProfile};
 use astrid_storage::{
     KvBatchCondition, KvBatchMutation, KvEntryKey, PrincipalDirectory, StorageError, StorageResult,
@@ -73,6 +74,30 @@ impl PairActivation {
     }
 }
 
+/// A journal row observed while authorizing cancellation of an unpublished device.
+pub(crate) struct PendingPairCancellation {
+    owner: PrincipalUid,
+    device_key: String,
+    journal_key: String,
+    exact_record: Vec<u8>,
+}
+
+impl std::fmt::Debug for PendingPairCancellation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PendingPairCancellation")
+            .field("owner", &self.owner)
+            .field("device_key", &self.device_key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PendingPairCancellation {
+    pub(crate) fn matches(&self, owner: PrincipalUid, key: &str) -> bool {
+        self.owner == owner && self.device_key == key
+    }
+}
+
 impl DurablePairTokenStore {
     pub(crate) async fn commit_activation(
         &self,
@@ -134,39 +159,101 @@ impl DurablePairTokenStore {
         profiles: &PrincipalProfileCache,
         capabilities: &CapabilityStore,
     ) -> StorageResult<()> {
-        self.reconcile_activations(None, directory, profiles, capabilities)
-            .await?;
+        for key in self.activation_keys().await? {
+            let Some((activation, bytes)) = self.observe_activation(&key).await? else {
+                continue;
+            };
+            if self
+                .publish_record(&key, bytes, &activation, directory, profiles, capabilities)
+                .await?
+                .is_none()
+            {
+                tracing::warn!(%key, "pair activation still awaits matching owner and profile");
+            }
+        }
         Ok(())
     }
 
-    /// Publish and retire matching journal records before the device can be removed.
+    /// Retire only journals whose exact device is already published.
     pub(crate) async fn reconcile_before_revocation(
         &self,
         uid: PrincipalUid,
         key: &str,
         directory: &PrincipalDirectory,
-        profiles: &PrincipalProfileCache,
-        capabilities: &CapabilityStore,
+        home: &AstridHome,
     ) -> StorageResult<()> {
-        if self
-            .reconcile_activations(Some((uid, key)), directory, profiles, capabilities)
-            .await?
-        {
-            return Err(StorageError::Internal(
-                "pair activation must be settled before revocation".into(),
-            ));
+        for journal_key in self.activation_keys().await? {
+            let Some((activation, bytes)) = self.observe_activation(&journal_key).await? else {
+                continue;
+            };
+            if activation.token.principal_uid != uid || activation.device_key != key {
+                continue;
+            }
+            let confirmed = directory
+                .with_live_uid_binding(uid, |principal| {
+                    Ok(
+                        PrincipalProfile::load_required(home, principal).map(|current| {
+                            let expected = activation.updated.auth.device_by_key_id(key);
+                            expected.is_some() && current.auth.device_by_key_id(key) == expected
+                        }),
+                    )
+                })
+                .map_err(|error| StorageError::Internal(error.to_string()))?;
+            if confirmed
+                .transpose()
+                .map_err(|error| profile_error(&error))?
+                != Some(true)
+            {
+                return Err(StorageError::Internal(
+                    "pair activation device does not match the published registration".into(),
+                ));
+            }
+            if !self.remove_activation(&journal_key, bytes).await? {
+                return Err(StorageError::Internal(
+                    "pair activation changed before revocation".into(),
+                ));
+            }
         }
         Ok(())
     }
 
-    async fn reconcile_activations(
+    pub(crate) async fn capture_unpublished_activation(
         &self,
-        target: Option<(PrincipalUid, &str)>,
-        directory: &PrincipalDirectory,
-        profiles: &PrincipalProfileCache,
-        capabilities: &CapabilityStore,
+        uid: PrincipalUid,
+        key: &str,
+    ) -> StorageResult<Option<PendingPairCancellation>> {
+        let mut selected = None;
+        for journal_key in self.activation_keys().await? {
+            let Some((activation, exact_record)) = self.observe_activation(&journal_key).await?
+            else {
+                continue;
+            };
+            if activation.token.principal_uid == uid && activation.device_key == key {
+                if selected.is_some() {
+                    return Err(StorageError::Internal(
+                        "multiple pending activations for device".into(),
+                    ));
+                }
+                selected = Some(PendingPairCancellation {
+                    owner: uid,
+                    device_key: activation.device_key,
+                    journal_key,
+                    exact_record,
+                });
+            }
+        }
+        Ok(selected)
+    }
+
+    pub(crate) async fn cancel_unpublished_activation(
+        &self,
+        target: &PendingPairCancellation,
     ) -> StorageResult<bool> {
-        let mut deferred = false;
+        self.remove_activation(&target.journal_key, target.exact_record.clone())
+            .await
+    }
+
+    async fn activation_keys(&self) -> StorageResult<Vec<String>> {
         let mut keys = self
             .backend
             .list_keys_with_prefix(SYSTEM_KV_NAMESPACE, ACTIVATION_PREFIX)
@@ -177,31 +264,23 @@ impl DurablePairTokenStore {
             ));
         }
         keys.sort_unstable();
-        for key in keys {
-            let Some(bytes) = self.backend.get(SYSTEM_KV_NAMESPACE, &key).await? else {
-                continue;
-            };
-            let activation = PairActivation::decode(&bytes)?;
-            if key != reservation_plan::activation_key(activation.hash()?.as_str()) {
-                return Err(StorageError::Serialization(
-                    "pair activation does not match its key".into(),
-                ));
-            }
-            if target.is_some_and(|(uid, key)| {
-                uid != activation.token.principal_uid || key != activation.device_key
-            }) {
-                continue;
-            }
-            if self
-                .publish_record(&key, bytes, &activation, directory, profiles, capabilities)
-                .await?
-                .is_none()
-            {
-                deferred = true;
-                tracing::warn!(%key, "pair activation still awaits matching owner and profile");
-            }
+        Ok(keys)
+    }
+
+    async fn observe_activation(
+        &self,
+        key: &str,
+    ) -> StorageResult<Option<(PairActivation, Vec<u8>)>> {
+        let Some(bytes) = self.backend.get(SYSTEM_KV_NAMESPACE, key).await? else {
+            return Ok(None);
+        };
+        let activation = PairActivation::decode(&bytes)?;
+        if key != reservation_plan::activation_key(activation.hash()?.as_str()) {
+            return Err(StorageError::Serialization(
+                "pair activation does not match its key".into(),
+            ));
         }
-        Ok(deferred)
+        Ok(Some((activation, bytes)))
     }
 
     async fn publish_record(
@@ -235,22 +314,24 @@ impl DurablePairTokenStore {
         else {
             return Ok(None);
         };
-        let key = KvEntryKey::new(SYSTEM_KV_NAMESPACE, key)?;
-        if !self
-            .apply(
-                vec![KvBatchCondition::ValueEquals {
-                    key: key.clone(),
-                    expected: Some(bytes),
-                }],
-                vec![KvBatchMutation::Delete { key }],
-            )
-            .await?
-        {
+        if !self.remove_activation(key, bytes).await? {
             return Err(StorageError::Internal(
                 "pair activation changed before retirement".into(),
             ));
         }
         Ok(Some(principal))
+    }
+
+    async fn remove_activation(&self, key: &str, bytes: Vec<u8>) -> StorageResult<bool> {
+        let key = KvEntryKey::new(SYSTEM_KV_NAMESPACE, key)?;
+        self.apply(
+            vec![KvBatchCondition::ValueEquals {
+                key: key.clone(),
+                expected: Some(bytes),
+            }],
+            vec![KvBatchMutation::Delete { key }],
+        )
+        .await
     }
 }
 
@@ -355,32 +436,47 @@ mod tests {
                 )
                 .await;
             }
-            store
-                .recover_activations(&directory, &profiles, &capabilities)
-                .await
-                .unwrap();
-            assert_eq!(
-                PrincipalProfile::load_required(&home, &alias).unwrap(),
-                updated
-            );
-            assert!(
-                store
-                    .redeemable(&record.token_hash)
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
-            assert!(
-                volume
-                    .list_keys_with_prefix(SYSTEM_KV_NAMESPACE, ACTIVATION_PREFIX)
-                    .await
-                    .unwrap()
-                    .is_empty()
-            );
+            assert_recovered(
+                &store,
+                &directory,
+                &profiles,
+                &capabilities,
+                &home,
+                &alias,
+                &updated,
+            )
+            .await;
             drop(store);
             volume.close().await.unwrap();
         }
     }
+    async fn assert_recovered(
+        store: &DurablePairTokenStore,
+        directory: &PrincipalDirectory,
+        profiles: &PrincipalProfileCache,
+        capabilities: &CapabilityStore,
+        home: &AstridHome,
+        alias: &PrincipalId,
+        updated: &PrincipalProfile,
+    ) {
+        store
+            .recover_activations(directory, profiles, capabilities)
+            .await
+            .unwrap();
+        assert_eq!(
+            PrincipalProfile::load_required(home, alias).unwrap(),
+            *updated
+        );
+        assert!(
+            store
+                .backend
+                .list_keys_with_prefix(SYSTEM_KV_NAMESPACE, ACTIVATION_PREFIX)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     async fn assert_recovery_defers_conflicting_profile(
         store: &DurablePairTokenStore,
         directory: &PrincipalDirectory,

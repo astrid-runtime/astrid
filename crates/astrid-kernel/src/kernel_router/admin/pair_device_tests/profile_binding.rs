@@ -456,3 +456,70 @@ async fn confirmed_revocation_identifies_the_calling_registration() {
     ));
     assert!(load(&kernel, &caller).auth.public_keys.is_empty());
 }
+
+#[tokio::test]
+async fn authorized_revoke_cancels_an_unpublished_device_without_installing_it() {
+    use crate::pair_token::{DurablePairToken, PairActivation, hash_token, now_epoch};
+
+    let (_dir, kernel) = fixture().await;
+    let principal = pid("unpublished_pairing_owner");
+    seed(&kernel, &principal, &["self:auth:pair"], vec![]);
+    let previous = load(&kernel, &principal);
+    let device = full_device('d');
+    let key_id = device.key_id.clone();
+    let mut updated = previous.clone();
+    updated.auth.methods.push(AuthMethod::Keypair);
+    updated.add_device(device);
+    let uid = kernel.principal_directory.uid_for(&principal).unwrap();
+    let row = DurablePairToken {
+        token_hash: hash_token("pending device to cancel"),
+        principal_uid: uid,
+        expires_at_epoch: now_epoch().saturating_add(300),
+        issued_at_epoch: now_epoch(),
+        label: None,
+        scope: DeviceScope::Full,
+    };
+    let activation = PairActivation::new(row.clone(), key_id.clone(), previous.clone(), updated);
+    let store = DurablePairTokenStore::new(kernel.principal_store.as_ref().unwrap().kv()).unwrap();
+    assert!(store.issue(&row).await.unwrap());
+    assert!(store.reserve_if_unchanged(&row).await.unwrap());
+    assert!(store.commit_activation(&activation).await.unwrap());
+
+    let context = AdminAuthorizationContext {
+        caller: &principal,
+        expected_uid: Some(uid),
+        device: astrid_events::ipc::DeviceStamp {
+            fingerprint: None,
+            registration: None,
+        },
+        method: "admin.auth.pair.revoke",
+        required_cap: "self:auth:pair",
+        target_principal: Some(&principal),
+        audit_params: None,
+    };
+    let revoke = AdminRequestKind::PairDeviceRevoke {
+        principal: principal.clone(),
+        key_id: key_id.clone(),
+    };
+    let admitted = authorize_admin_request(&kernel, &context, &revoke)
+        .await
+        .unwrap();
+    let response = handlers::dispatch_authorized(&kernel, &admitted, revoke.clone()).await;
+    assert!(matches!(
+        response,
+        AdminResponseBody::PairDeviceActivationCancelled { key_id: cancelled } if cancelled == key_id
+    ));
+    assert!(matches!(
+        handlers::dispatch_authorized(&kernel, &admitted, revoke).await,
+        AdminResponseBody::Error(_)
+    ));
+    store
+        .recover_activations(
+            &kernel.principal_directory,
+            &kernel.profile_cache,
+            &kernel.capabilities,
+        )
+        .await
+        .unwrap();
+    assert_eq!(load(&kernel, &principal), previous);
+}

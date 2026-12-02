@@ -122,6 +122,11 @@ pub enum AdminResponseBody {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         retired_calling_device: bool,
     },
+    /// A committed pairing activation was cancelled before publishing the device.
+    PairDeviceActivationCancelled {
+        /// Device fingerprint associated with the cancelled journal entry.
+        key_id: String,
+    },
     /// O(1) system-wide audit accounting and retention state.
     AuditStats(AuditStats),
     /// Signed archive receipt summary produced by `AuditPrune`.

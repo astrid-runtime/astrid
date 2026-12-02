@@ -40,7 +40,7 @@ use subtle::ConstantTimeEq;
 use tracing::warn;
 
 mod activation;
-pub(crate) use activation::PairActivation;
+pub(crate) use activation::{PairActivation, PendingPairCancellation};
 mod durable_reservation;
 mod reservation_plan;
 use reservation_plan::{RECORD_PREFIX, ReservationState};

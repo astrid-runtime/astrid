@@ -206,6 +206,13 @@ pub(super) async fn record_pair_profile_outcome(
         ) => {
             record_admin_success(kernel, context).await;
         },
+        Ok(AdminResponseBody::PairDeviceActivationCancelled { .. }) => {
+            let cancellation = AdminAuthorizationContext {
+                method: "admin.auth.pair.activation.cancel",
+                ..*context
+            };
+            record_admin_success(kernel, &cancellation).await;
+        },
         Err(PairIssueError::Unauthorized(error)) => {
             record_admin_authorization_failure(kernel, context, error).await;
         },

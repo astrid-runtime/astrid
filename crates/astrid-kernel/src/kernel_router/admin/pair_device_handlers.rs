@@ -31,12 +31,12 @@ use astrid_core::kernel_api::{
     AdminResponseBody, DeviceKeyInfo, PairScopeArg, PairTokenIssued, PairTokenRedeemed,
 };
 use astrid_core::profile::{
-    AuthMethod, CapabilityPattern, DeviceKey, DeviceKeyId, DevicePubkey, DeviceRevocationTarget,
-    DeviceScope, PrincipalProfile, ProfileError,
+    AuthMethod, CapabilityPattern, DeviceKey, DeviceKeyId, DevicePubkey, DeviceScope,
+    PrincipalProfile, ProfileError,
 };
 use tracing::{info, warn};
 
-use crate::kernel_router::AuthorizedRequest;
+use crate::kernel_router::{AuthorizedRequest, DeviceRevocation};
 use crate::pair_token::{
     self, DurablePairToken, DurablePairTokenStore, MAX_EXPIRY_SECS, PairActivation,
 };
@@ -600,10 +600,10 @@ pub(super) async fn capture_revocation(
     authorization: &AuthorizedRequest,
     principal: &PrincipalId,
     key_id: &str,
-) -> Result<DeviceRevocationTarget, PairIssueError> {
+) -> Result<DeviceRevocation, PairIssueError> {
     let key = DeviceKeyId::new(key_id.to_owned()).map_err(PairIssueError::BadInput)?;
     let _guard = kernel.admin_write_lock.lock().await;
-    run_pair_profile_effect(kernel, Some(authorization), principal, |target| {
+    let registered = run_pair_profile_effect(kernel, Some(authorization), principal, |target| {
         let profile = PrincipalProfile::load_required(&kernel.astrid_home, target)
             .map_err(|error| {
                 if matches!(&error, ProfileError::Io(io) if io.kind() == std::io::ErrorKind::NotFound) {
@@ -612,12 +612,30 @@ pub(super) async fn capture_revocation(
                     PairIssueError::Internal(format!("profile load failed: {error}"))
                 }
             })?;
-        profile.auth.revocation_target(key).ok_or_else(|| {
-            PairIssueError::BadInput(format!(
-                "no paired device with key_id {key_id} on principal {target}"
-            ))
-        })
-    })?
+        Ok::<_, PairIssueError>(profile.auth.revocation_target(key))
+    })??;
+    if let Some(registered) = registered {
+        return Ok(DeviceRevocation::Registered(registered));
+    }
+    let uid = authorization
+        .effect_target
+        .as_ref()
+        .map(|(_, uid)| *uid)
+        .ok_or_else(|| {
+            PairIssueError::Unauthorized("device request has no authorized target".into())
+        })?;
+    if kernel.principal_store.is_some()
+        && let Some(pending) = pair_token_store(kernel)
+            .map_err(PairIssueError::Internal)?
+            .capture_unpublished_activation(uid, key_id)
+            .await
+            .map_err(|error| PairIssueError::Internal(error.to_string()))?
+    {
+        return Ok(DeviceRevocation::Unpublished(pending));
+    }
+    Err(PairIssueError::BadInput(format!(
+        "no paired device with key_id {key_id} on principal {principal}"
+    )))
 }
 
 /// List the paired devices on `principal`'s profile as fingerprint-level
@@ -732,13 +750,24 @@ async fn revoke_with_publication_barrier(
     key_id: &str,
     confirm: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
 ) -> Result<AdminResponseBody, PairIssueError> {
-    let key_id = match DeviceKeyId::new(key_id) {
-        Ok(key_id) => key_id,
-        Err(e) => return Err(PairIssueError::BadInput(e)),
-    };
+    let key_id = DeviceKeyId::new(key_id).map_err(PairIssueError::BadInput)?;
     let captured = match authorization {
         Some(authorization) => match authorization.device_revocation.as_ref() {
-            Some(target) if target.key().as_str() == key_id.as_str() => Some(target),
+            Some(DeviceRevocation::Registered(target))
+                if target.key().as_str() == key_id.as_str() =>
+            {
+                Some(target)
+            },
+            Some(DeviceRevocation::Unpublished(target)) => {
+                return cancel_unpublished_pairing(
+                    kernel,
+                    authorization,
+                    principal,
+                    key_id.as_str(),
+                    target,
+                )
+                .await;
+            },
             _ => {
                 return Err(PairIssueError::Unauthorized(
                     "device request has no matching revocation target".to_owned(),
@@ -794,14 +823,13 @@ async fn revoke_with_publication_barrier(
             "device session retirement returned a different registration".to_owned(),
         ));
     }
-    let receipt = match published.confirm(receipt, |path| confirm(path)) {
-        Ok(receipt) => receipt,
-        Err(error) => {
-            return Err(PairIssueError::Internal(format!(
+    let receipt = published
+        .confirm(receipt, |path| confirm(path))
+        .map_err(|error| {
+            PairIssueError::Internal(format!(
                 "device removed from live profile but persistence is unconfirmed: {error}"
-            )));
-        },
-    };
+            ))
+        })?;
 
     info!(
         principal = receipt.principal(),
@@ -821,6 +849,48 @@ async fn revoke_with_publication_barrier(
     Ok(AdminResponseBody::PairDeviceRevoked {
         key_id: receipt.key_id().to_owned(),
         retired_calling_device,
+    })
+}
+
+async fn cancel_unpublished_pairing(
+    kernel: &Arc<crate::Kernel>,
+    authorization: &AuthorizedRequest,
+    principal: &PrincipalId,
+    key_id: &str,
+    target: &crate::pair_token::PendingPairCancellation,
+) -> Result<AdminResponseBody, PairIssueError> {
+    if !authorization
+        .effect_target
+        .as_ref()
+        .is_some_and(|(alias, uid)| alias == principal && target.matches(*uid, key_id))
+    {
+        return Err(PairIssueError::Unauthorized(
+            "device request has no matching cancellation target".into(),
+        ));
+    }
+    let registered =
+        run_pair_profile_effect(kernel, Some(authorization), principal, |principal| {
+            PrincipalProfile::load_required(&kernel.astrid_home, principal)
+                .map(|profile| profile.auth.device_by_key_id(key_id).is_some())
+        })?
+        .map_err(|error| PairIssueError::Internal(error.to_string()))?;
+    if registered {
+        return Err(PairIssueError::Unauthorized(
+            "device was published before cancellation".into(),
+        ));
+    }
+    let cancelled = pair_token_store(kernel)
+        .map_err(PairIssueError::Internal)?
+        .cancel_unpublished_activation(target)
+        .await
+        .map_err(|error| PairIssueError::Internal(error.to_string()))?;
+    if !cancelled {
+        return Err(PairIssueError::BadInput(
+            "pending device activation changed before cancellation".into(),
+        ));
+    }
+    Ok(AdminResponseBody::PairDeviceActivationCancelled {
+        key_id: key_id.to_owned(),
     })
 }
 
@@ -859,8 +929,7 @@ async fn settle_pair_activation_before_revocation(
             uid,
             key_id,
             &kernel.principal_directory,
-            &kernel.profile_cache,
-            &kernel.capabilities,
+            &kernel.astrid_home,
         )
         .await
         .map_err(|error| PairIssueError::Internal(error.to_string()))

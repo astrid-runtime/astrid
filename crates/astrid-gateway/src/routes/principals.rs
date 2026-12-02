@@ -553,6 +553,9 @@ pub async fn delete_principal_device(
                 Ok(status.into_response())
             }
         },
+        AdminResponseBody::PairDeviceActivationCancelled {
+            key_id: cancelled_key,
+        } if cancelled_key == key_id => Ok(StatusCode::NO_CONTENT.into_response()),
         // The kernel returns a bad-input error for an unknown key_id or a
         // missing principal — both surface to the client as 404.
         AdminResponseBody::Error(msg)
