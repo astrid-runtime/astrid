@@ -289,6 +289,12 @@ impl Kernel {
         let _repair_guard = repair.lock();
         let verified =
             self.verified_publication(uid, &discovery_manifest.package.name, snapshot)?;
+        // Retain the runtime parser's validation and capability merge while
+        // deriving the loaded manifest from the captured publication bytes.
+        let bound_manifest = astrid_capsule::discovery::parse_manifest(
+            &target.join("Capsule.toml"),
+            std::str::from_utf8(verified.manifest_bytes())?,
+        )?;
         let target_metadata = match std::fs::symlink_metadata(target) {
             Ok(metadata) => Some(metadata),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -298,10 +304,7 @@ impl Kernel {
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
                 anyhow::bail!("capsule materialization target is redirected or not a directory");
             }
-            if let Ok(bound_manifest) =
-                astrid_capsule::discovery::load_manifest(&target.join("Capsule.toml"))
-                && Self::verify_projection_files(target, &bound_manifest, &verified).is_ok()
-            {
+            if Self::verify_projection_files(target, &bound_manifest, &verified).is_ok() {
                 return Ok(bound_manifest);
             }
             astrid_core::platform_fs::verify_no_redirects(target).map_err(|error| {
@@ -313,8 +316,6 @@ impl Kernel {
         }
         astrid_capsule_install::materialize_capsule_package(snapshot.package(), target)
             .map_err(|error| anyhow::anyhow!("materialize durable capsule package: {error:#}"))?;
-        let bound_manifest = astrid_capsule::discovery::load_manifest(&target.join("Capsule.toml"))
-            .map_err(|error| anyhow::anyhow!(error))?;
         self.verify_published_materialization(target, uid, &bound_manifest, snapshot)?;
         Ok(bound_manifest)
     }
