@@ -428,3 +428,72 @@ fn configured_identity_link_survives_public_stop_and_packed_restart() {
     );
     stop(&home, &mut daemon);
 }
+
+#[test]
+fn explicit_boot_home_owns_pid_token_and_readiness() {
+    let root = tempfile::tempdir().unwrap();
+    let selected = root.path().join("selected");
+    let ambient = root.path().join("ambient");
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "explicit_boot_home_child", "--nocapture"])
+        .env("ASTRID_TEST_BOUND_BOOT_HOME", &selected)
+        .env("ASTRID_HOME", &ambient)
+        .env_remove("ASTRID_RUN_DIR")
+        .current_dir(&workspace)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!ambient.exists(), "boot touched the ambient home");
+}
+
+#[test]
+fn explicit_boot_home_child() {
+    let Some(selected) = std::env::var_os("ASTRID_TEST_BOUND_BOOT_HOME") else {
+        return;
+    };
+    let home = AstridHome::from_path(selected).bind_runtime_dir().unwrap();
+    let _lifecycle =
+        astrid_storage::principal_state::RuntimeLifecycleGuard::acquire(&home).unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let workspace = std::env::current_dir().unwrap();
+        let layout = astrid_core::dirs::WorkspaceLayout::default();
+        let (kernel, _) = astrid_kernel::Kernel::boot_configured_in_home(
+            home.clone(),
+            astrid_core::SessionId::from_uuid(uuid::Uuid::new_v4()),
+            workspace.clone(),
+            std::collections::HashMap::new(),
+            layout.clone(),
+            |_| Ok((Default::default(), Default::default())),
+        )
+        .await
+        .unwrap();
+        astrid_kernel::socket::write_readiness_file_in(&home, &workspace, &layout).unwrap();
+
+        assert!(home.socket_path().exists());
+        assert!(home.token_path().is_file());
+        assert!(home.ready_path().is_file());
+        assert_eq!(
+            std::fs::read_to_string(home.pid_path())
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap()
+                .parse::<u32>()
+                .unwrap(),
+            std::process::id()
+        );
+        kernel.shutdown(None).await;
+    });
+}
