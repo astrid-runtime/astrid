@@ -54,6 +54,8 @@ mod format_migration_tests;
 mod guest_authority;
 mod lifecycle;
 mod owner_codec;
+#[cfg(unix)]
+pub use lifecycle::{NativeContainmentJournal, NativeContainmentRecord};
 pub use lifecycle::{PendingRuntimeFinalization, RuntimeFinalization, RuntimeLifecycleGuard};
 #[cfg(test)]
 mod hosted_volume_tests;

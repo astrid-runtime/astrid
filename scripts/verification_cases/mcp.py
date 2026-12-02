@@ -77,6 +77,13 @@ def defects():
         lambda text: replace_once(text, "reported == if !held", "reported.is_some() == if !held").replace("{ Some(result) } else { None },", "{ true } else { false },"),
         current_start,
     )
+    journal = Path("crates/astrid-storage/src/principal_state/lifecycle/native_containment/policy.rs")
+    yield (
+        "Native containment recovery may clear after a failed scan",
+        journal,
+        lambda text: replace_once(text, "if scanned? {", "if scanned.unwrap_or(true) {"),
+        journal,
+    )
     supervision = Path("crates/astrid-mcp/src/server/supervision_policy.rs")
     yield (
         "MCP supervisor may admit insertion after sealing",
