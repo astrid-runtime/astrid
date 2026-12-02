@@ -43,6 +43,13 @@ def defects():
         self_device,
         lambda text: replace_once(text, "(Some(admitted), Some(retired)) => admitted == retired,", "(Some(_), Some(_)) => true,"),
     )
+    ack = Path("crates/astrid-gateway/src/auth/revocation_ack/selection.rs")
+    yield (
+        "HTTP self-revocation may release a different request's completion",
+        ack,
+        lambda text: replace_once(text, "if same_request(expected, &ticket) { Some(empty()) } else { None }",
+                                  "Some(empty())"),
+    )
     lifetime = Path("crates/astrid-gateway/src/auth/lifetime.rs")
     yield (
         "HTTP release scope may lose its original handoff",

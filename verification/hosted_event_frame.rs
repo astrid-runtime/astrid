@@ -455,3 +455,16 @@ fn listener_handoff<'a, S, O: Copy, E>(gateway: &'a S, observers: O, observed: R
     ))
 }
 }
+
+verus! {
+/// A completion can release only this request's fixed empty acknowledgement.
+fn self_revocation_ack(request: u64, completed: Option<u64>) -> (out: Option<(u16, usize)>)
+    ensures out == if completed == Some(request) { Some((204, 0)) } else { None },
+{
+    crate::gateway_revocation_ack::select(&request, completed,
+        |expected: &u64, actual: &u64| -> (matches: bool)
+            ensures matches == (*expected == *actual),
+        { *expected == *actual },
+        || -> (empty: (u16, usize)) ensures empty == (204u16, 0usize) { (204, 0) })
+}
+}
