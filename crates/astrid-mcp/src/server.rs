@@ -30,7 +30,6 @@ use tokio::sync::mpsc;
 mod catalog;
 mod catalog_update;
 mod peer_selection;
-mod registration_receipt;
 pub(crate) mod tool_call;
 
 /// Type alias for a running MCP client service.

@@ -112,15 +112,18 @@ fn owned_child_cleanup_handoff(
     (first, later_drop)
 }
 
-/// The transport sent to negotiation is the one observed for cleanup.
-fn retained_launch_observation(child: u64, receipt: u64) -> (out: ((u64, u64), u64))
-    ensures out == ((child, receipt), receipt),
+/// The spawned child and its recorded receipt stay paired when pipe setup starts.
+fn retained_launch_observation(child: u64, receipt: u64, pipes_ready: bool)
+    -> (out: (Result<u64, u64>, u64))
+    ensures out == ((if pipes_ready { Ok(child) } else { Err(child) }), receipt),
 {
-    crate::mcp_registration_receipt::retain((child, receipt),
-        |transport: &(u64, u64)| -> (observed: u64)
-            ensures observed == transport.1,
-        { transport.1 },
-    )
+    let (spawned, recorded) = crate::mcp_registration_receipt::retain((child, receipt),
+        |spawned: &(u64, u64)| -> (observed: u64)
+            ensures observed == spawned.1,
+        { spawned.1 },
+    );
+    let configured = if pipes_ready { Ok(spawned.0) } else { Err(spawned.0) };
+    (configured, recorded)
 }
 
 /// Compose manifest admission with the two authority fields read by stdio

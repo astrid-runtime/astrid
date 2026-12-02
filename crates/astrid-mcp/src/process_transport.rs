@@ -15,6 +15,7 @@ use tokio::sync::watch;
 use tracing::warn;
 
 mod cleanup_handoff;
+mod registration_receipt;
 
 /// RMCP's child transport waits this long for a cooperative child after
 /// closing protocol writes before forcing tree termination. Preserve the
@@ -28,15 +29,27 @@ pub(crate) struct OwnedProcessTransport {
 }
 
 impl OwnedProcessTransport {
-    pub(crate) fn new(mut command: CommandWrap) -> io::Result<Self> {
+    #[cfg(test)]
+    pub(crate) fn new(command: CommandWrap) -> io::Result<Self> {
+        Self::new_observed(command, |_| {})
+    }
+
+    pub(crate) fn new_observed(
+        mut command: CommandWrap,
+        observe: impl FnOnce(ProcessTermination),
+    ) -> io::Result<Self> {
         command
             .command_mut()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
 
-        let mut child = command.spawn()?;
+        let child = command.spawn()?;
         let (outcome, termination) = watch::channel(None);
+        let ((mut child, termination), ()) =
+            registration_receipt::retain((child, ProcessTermination(termination)), |launched| {
+                observe(launched.1.clone());
+            });
         let (stdout, stdin) = match take_stdio(child.as_mut()) {
             Ok(pipes) => pipes,
             Err(error) => {
@@ -47,7 +60,7 @@ impl OwnedProcessTransport {
         Ok(Self {
             cleanup: Some(ProcessCleanup { child, outcome }),
             transport: AsyncRwTransport::new(stdout, stdin),
-            termination: ProcessTermination(termination),
+            termination,
         })
     }
 

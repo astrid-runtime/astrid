@@ -87,7 +87,7 @@ impl Registration {
         &self.config
     }
 
-    fn record_termination(&self, termination: ProcessTermination) {
+    pub(super) fn record_termination(&self, termination: ProcessTermination) {
         *self
             .termination
             .lock()
@@ -303,20 +303,29 @@ async fn dial(
     let name = registration.key();
     match config.transport {
         Transport::Stdio => {
-            let transport = {
+            let started = {
                 let running = manager.running.read().await;
                 let selected = peer_selection::select(&running, name, |server| {
                     Arc::ptr_eq(&server.registration, registration)
                         .then(|| Arc::clone(&server.registration))
                 }).map_err(|_| McpError::ServerNotRunning { name: name.to_owned() })?;
-                // Hold ownership through the synchronous native start. For a
-                // capsule that call also holds the principal-directory binding.
-                let started = start(StdioStart::new(manager, selected.key(), selected.config()))?;
-                let (started, receipt) =
-                    super::registration_receipt::retain(started, StartedStdio::termination);
-                selected.record_termination(receipt);
+                // Record the child even if configuring its pipes fails. A
+                // competing stop can observe it once this lock is released.
+                let started = start(StdioStart::new(manager, &selected));
                 drop(running);
                 started
+            };
+            let transport = match started {
+                Ok(transport) => transport,
+                Err(error) => {
+                    if let Err(cleanup) = registration.wait_for_termination().await {
+                        return Err(McpError::ServerStartFailed {
+                            name: name.to_owned(),
+                            reason: format!("{error}; {cleanup}"),
+                        });
+                    }
+                    return Err(error);
+                },
             };
             let mut stopping = registration.stopping.subscribe();
             let negotiated = tokio::select! {

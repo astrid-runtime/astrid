@@ -227,6 +227,145 @@ async fn exact_stop_reaps_unpublished_child_after_name_reuse() {
     ));
 }
 
+#[cfg(unix)]
+mod pipe_setup_failure {
+    use super::*;
+    use process_wrap::tokio::{ChildWrapper, CommandWrap, CommandWrapper};
+    use std::future::Future;
+    use std::io;
+    use std::process::Stdio;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use tokio::sync::oneshot;
+
+    #[derive(Debug)]
+    struct MissingStdout {
+        pid: Arc<AtomicU32>,
+        entered: Option<oneshot::Sender<()>>,
+        release: Option<oneshot::Receiver<()>>,
+    }
+
+    #[derive(Debug)]
+    struct HeldCleanup {
+        child: Box<dyn ChildWrapper>,
+        entered: Option<oneshot::Sender<()>>,
+        release: Option<oneshot::Receiver<()>>,
+    }
+
+    impl ChildWrapper for HeldCleanup {
+        fn inner(&self) -> &dyn ChildWrapper {
+            self.child.as_ref()
+        }
+        fn inner_mut(&mut self) -> &mut dyn ChildWrapper {
+            self.child.as_mut()
+        }
+        fn into_inner(self: Box<Self>) -> Box<dyn ChildWrapper> {
+            self.child
+        }
+
+        fn kill(&mut self) -> Box<dyn Future<Output = io::Result<()>> + Send + '_> {
+            Box::new(async {
+                if let Some(entered) = self.entered.take() {
+                    let _ = entered.send(());
+                }
+                if let Some(release) = self.release.take() {
+                    let _ = release.await;
+                }
+                Box::into_pin(self.child.kill()).await
+            })
+        }
+    }
+
+    impl CommandWrapper for MissingStdout {
+        fn pre_spawn(
+            &mut self,
+            command: &mut tokio::process::Command,
+            _: &CommandWrap,
+        ) -> io::Result<()> {
+            command.stdout(Stdio::null());
+            Ok(())
+        }
+
+        fn wrap_child(
+            &mut self,
+            child: Box<dyn ChildWrapper>,
+            _: &CommandWrap,
+        ) -> io::Result<Box<dyn ChildWrapper>> {
+            self.pid.store(
+                child.id().expect("spawned child has a PID"),
+                Ordering::Release,
+            );
+            Ok(Box::new(HeldCleanup {
+                child,
+                entered: self.entered.take(),
+                release: self.release.take(),
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn start_failure_waits_for_the_child_whose_pipe_setup_failed() {
+        let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+        let name = "pipe-failure";
+        let registration = manager
+            .register(name, ServerConfig::stdio(name, "/bin/sh").trusted())
+            .await
+            .unwrap();
+        let child_pid = Arc::new(AtomicU32::new(0));
+        let (entered, started_cleanup) = oneshot::channel();
+        let (release, blocked_cleanup) = oneshot::channel();
+        let missing_pipe = MissingStdout {
+            pid: Arc::clone(&child_pid),
+            entered: Some(entered),
+            release: Some(blocked_cleanup),
+        };
+        let mut connecting = tokio::spawn({
+            let manager = Arc::clone(&manager);
+            async move {
+                manager
+                    .connect_server_with_stdio_start(&registration, handler(), None, move |start| {
+                        let mut command = tokio::process::Command::new("/bin/sh");
+                        command.args(["-c", "while :; do sleep 1; done"]);
+                        let mut wrapped = crate::server_process::wrap_process_tree(command);
+                        wrapped.wrap(missing_pipe);
+                        start.spawn(wrapped)
+                    })
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(2), started_cleanup)
+            .await
+            .unwrap()
+            .unwrap();
+        let previous = manager.running.write().await.remove(name).unwrap();
+        let replacement = manager
+            .register(name, ServerConfig::stdio(name, "unused"))
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut connecting)
+                .await
+                .is_err()
+        );
+        release.send(()).unwrap();
+
+        let error = tokio::time::timeout(Duration::from_secs(6), connecting)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(error, McpError::ServerStartFailed { .. }));
+        assert!(error.to_string().contains("child stdout was unavailable"));
+        assert!(Arc::ptr_eq(
+            &manager.registration(name).await.unwrap(),
+            &replacement
+        ));
+        drop(previous);
+        let pid = i32::try_from(child_pid.load(Ordering::Acquire)).unwrap();
+        assert!(pid > 1);
+        assert_process_terminated(Pid::from_raw(pid));
+    }
+}
+
 #[tokio::test]
 async fn publish_does_not_install_into_a_replacement() {
     let manager = Arc::new(ServerManager::new(manual_configs()));

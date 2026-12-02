@@ -6,9 +6,8 @@ use rmcp::{ClientCacheConfig, ClientServiceExt};
 use tokio::sync::mpsc;
 use tracing::info;
 
-use super::{McpService, ServerManager};
+use super::{McpService, Registration, ServerManager};
 use crate::capabilities::{AstridClientHandler, CapabilitiesHandler, ServerNotice};
-use crate::config::ServerConfig;
 use crate::error::{McpError, McpResult};
 use crate::process_transport::{OwnedProcessTransport, ProcessTermination};
 use crate::server_process::{mcp_client_lifecycle, today_date_string, wrap_process_tree};
@@ -18,30 +17,22 @@ use crate::types::{ServerInfo, ToolDefinition};
 #[must_use]
 pub struct StdioStart<'a> {
     manager: &'a ServerManager,
-    name: &'a str,
-    config: &'a ServerConfig,
+    registration: &'a Registration,
 }
 
 /// The process transport from a completed native start, before negotiation.
 #[must_use]
 pub struct StartedStdio(OwnedProcessTransport);
 
-impl StartedStdio {
-    pub(super) fn termination(&self) -> ProcessTermination {
-        self.0.termination()
-    }
-}
-
 pub(crate) fn start_stdio(start: StdioStart<'_>) -> McpResult<StartedStdio> {
     start.run()
 }
 
 impl<'a> StdioStart<'a> {
-    pub(super) fn new(manager: &'a ServerManager, name: &'a str, config: &'a ServerConfig) -> Self {
+    pub(super) fn new(manager: &'a ServerManager, registration: &'a Registration) -> Self {
         Self {
             manager,
-            name,
-            config,
+            registration,
         }
     }
 
@@ -54,19 +45,16 @@ impl<'a> StdioStart<'a> {
     ///
     /// Returns an error when command preparation or native process creation fails.
     pub fn run(self) -> McpResult<StartedStdio> {
-        let Self {
-            manager,
-            name,
-            config,
-        } = self;
+        let name = self.registration.key();
+        let config = self.registration.config();
         let command = config.command.as_ref().ok_or_else(|| {
             McpError::ConfigError(format!("No command specified for stdio server {name}"))
         })?;
 
-        let mut cmd = manager.prepare_stdio_command(name, command, config)?;
+        let mut cmd = self.manager.prepare_stdio_command(name, command, config)?;
 
         // Redirect capsule stderr to a per-capsule daily log file if configured.
-        if let Some(ref log_dir) = manager.capsule_log_dir {
+        if let Some(ref log_dir) = self.manager.capsule_log_dir {
             let capsule_name = name.strip_prefix("capsule:").unwrap_or(name);
             let capsule_log_dir = log_dir.join(capsule_name);
             let _ = std::fs::create_dir_all(&capsule_log_dir);
@@ -82,14 +70,20 @@ impl<'a> StdioStart<'a> {
             }
         }
 
-        // Create transport (spawns the child process)
-        let transport = OwnedProcessTransport::new(wrap_process_tree(cmd)).map_err(|e| {
-            McpError::ServerStartFailed {
-                name: name.to_string(),
-                reason: e.to_string(),
-            }
-        })?;
+        self.spawn(wrap_process_tree(cmd))
+    }
 
+    pub(super) fn spawn(
+        self,
+        command: process_wrap::tokio::CommandWrap,
+    ) -> McpResult<StartedStdio> {
+        let transport = OwnedProcessTransport::new_observed(command, |receipt| {
+            self.registration.record_termination(receipt);
+        })
+        .map_err(|error| McpError::ServerStartFailed {
+            name: self.registration.key().to_owned(),
+            reason: error.to_string(),
+        })?;
         Ok(StartedStdio(transport))
     }
 }

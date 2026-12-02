@@ -64,7 +64,7 @@ def defects():
         lambda text: replace_once(text, "ensures !*final(held),", "ensures true,"),
         current_start,
     )
-    launch_observation = Path("crates/astrid-mcp/src/server/registration_receipt.rs")
+    launch_observation = Path("crates/astrid-mcp/src/process_transport/registration_receipt.rs")
     yield (
         "MCP startup may record the receipt of a different transport",
         launch_observation,
