@@ -289,6 +289,7 @@ impl AstridHome {
         {
             Ok(Self {
                 root: crate::platform_fs::default_astrid_home_root()?,
+                run_dir: RunDirectory::Ambient,
             })
         }
 
