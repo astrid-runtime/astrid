@@ -70,13 +70,16 @@ fn sealed<R>() -> Poll<io::Result<R>> {
 }
 
 pub(super) struct PipeWriter<W> {
-    inner: W,
+    inner: Option<W>,
     gate: PipeGate,
 }
 
 impl<W> PipeWriter<W> {
     pub(super) fn new(inner: W, gate: PipeGate) -> Self {
-        Self { inner, gate }
+        Self {
+            inner: Some(inner),
+            gate,
+        }
     }
 }
 
@@ -87,17 +90,27 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for PipeWriter<W> {
         input: &[u8],
     ) -> Poll<io::Result<usize>> {
         let Self { inner, gate } = self.get_mut();
+        let Some(inner) = inner.as_mut() else {
+            return sealed();
+        };
         gate.poll(input, cx, |bytes, cx| Pin::new(inner).poll_write(cx, bytes))
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let Self { inner, gate } = self.get_mut();
+        let Some(inner) = inner.as_mut() else {
+            return sealed();
+        };
         gate.poll((), cx, |(), cx| Pin::new(inner).poll_flush(cx))
     }
 
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let Self { inner, gate } = self.get_mut();
-        gate.poll((), cx, |(), cx| Pin::new(inner).poll_shutdown(cx))
+        // Closing the owned stdin is not a protocol write. Discard the
+        // endpoint without allowing a sealed writer to flush more bytes.
+        gate.seal();
+        drop(inner.take());
+        Poll::Ready(Ok(()))
     }
 }
 
@@ -158,9 +171,13 @@ mod tests {
             writer.write_all(b"after").await.unwrap_err().kind(),
             io::ErrorKind::BrokenPipe
         );
-        drop(writer);
+        writer.shutdown().await.unwrap();
         let output = child.wait_with_output().await.unwrap();
         assert!(output.status.success());
         assert_eq!(output.stdout, b"before");
+        assert_eq!(
+            writer.write_all(b"closed").await.unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
     }
 }

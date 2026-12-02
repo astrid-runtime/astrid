@@ -28,6 +28,7 @@ pub use linux_launch::LINUX_LAUNCH_GATE_ARGUMENT;
 mod parked_launch;
 #[cfg(all(test, unix))]
 mod pipe_tests;
+mod receipt_slot;
 mod stdio;
 mod stdio_policy;
 mod supervision;

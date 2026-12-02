@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use tokio::sync::{mpsc, watch};
 
+use super::receipt_slot::ReceiptSlot;
 use super::{McpService, RunningServer, ServerManager, StartedStdio, StdioStart, peer_selection};
 use crate::capabilities::{CapabilitiesHandler, ServerNotice};
 use crate::config::{ServerConfig, Transport};
@@ -23,7 +24,7 @@ pub(crate) struct Registration {
     config: ServerConfig,
     handshake: tokio::sync::Mutex<()>,
     stopping: watch::Sender<bool>,
-    termination: Mutex<Option<ProcessTermination>>,
+    termination: Mutex<ReceiptSlot<ProcessTermination>>,
     #[cfg(test)]
     fabricated_marker: std::sync::Mutex<Option<u64>>,
     #[cfg(test)]
@@ -67,7 +68,7 @@ impl Registration {
             config,
             handshake: tokio::sync::Mutex::new(()),
             stopping: watch::Sender::new(false),
-            termination: Mutex::new(None),
+            termination: Mutex::new(ReceiptSlot::new()),
             #[cfg(test)]
             fabricated_marker: std::sync::Mutex::new(None),
             #[cfg(test)]
@@ -88,26 +89,18 @@ impl Registration {
     }
 
     pub(super) fn record_termination(&self, termination: ProcessTermination) {
-        let mut current = self
-            .termination
+        self.termination
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *self.stopping.borrow() {
-            termination.seal_writes();
-        }
-        *current = Some(termination);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .attach(termination, ProcessTermination::seal_writes);
     }
 
     pub(crate) fn cancel_negotiation(&self) {
-        self.stopping.send_replace(true);
-        if let Some(receipt) = self
-            .termination
+        self.termination
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
-            receipt.seal_writes();
-        }
+            .retire(ProcessTermination::seal_writes);
+        self.stopping.send_replace(true);
     }
 
     pub(super) async fn wait_for_termination(&self) -> McpResult<()> {
@@ -115,7 +108,8 @@ impl Registration {
             .termination
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+            .receipt()
+            .cloned();
         if let Some(termination) = termination {
             termination.wait().await.map_err(|error| {
                 McpError::ConnectionFailed(format!(

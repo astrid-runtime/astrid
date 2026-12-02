@@ -80,6 +80,7 @@ INPUTS = [
     Path("crates/astrid-storage/src/principal_state/lifecycle/native_containment/policy.rs"),
     Path("crates/astrid-mcp/src/process_transport/registration_receipt.rs"),
     Path("crates/astrid-mcp/src/process_transport/pipe_policy.rs"),
+    Path("crates/astrid-mcp/src/server/receipt_slot.rs"),
     Path("crates/astrid-mcp/src/process_transport/cleanup_handoff.rs"),
     Path("crates/astrid-mcp/src/server/catalog_update.rs"),
     Path("crates/astrid-mcp/src/server/peer_selection.rs"),

@@ -715,6 +715,8 @@ mod native_launch_gate_policy;
 mod mcp_registration_receipt;
 #[path = "../crates/astrid-mcp/src/process_transport/pipe_policy.rs"]
 mod mcp_pipe_policy;
+#[path = "../crates/astrid-mcp/src/server/receipt_slot.rs"]
+mod mcp_receipt_slot;
 #[path = "../crates/astrid-mcp/src/process_transport/cleanup_handoff.rs"]
 mod mcp_cleanup_handoff;
 #[path = "../crates/astrid-mcp/src/server/catalog_update.rs"]

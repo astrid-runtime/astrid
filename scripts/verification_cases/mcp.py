@@ -5,6 +5,19 @@ from .common import replace_once
 
 
 def defects():
+    receipt = Path("crates/astrid-mcp/src/server/receipt_slot.rs")
+    for label, original, weakened in [
+        ("publish a late receipt without sealing it", "if self.retired {\n            seal(&receipt);\n        }", ""),
+        ("replace a receipt without sealing the old writer", "if let Some(prior) = &self.receipt {\n            seal(prior);\n        }", ""),
+        ("forget the retirement state", "self.retired = true;", "self.retired = false;"),
+        ("leave an attached receipt unsealed", "if let Some(receipt) = &self.receipt {\n            seal(receipt);\n        }", ""),
+    ]:
+        yield (
+            f"Native MCP registration may {label}",
+            receipt,
+            lambda text, original=original, weakened=weakened: replace_once(text, original, weakened),
+            receipt,
+        )
     pipe = Path("crates/astrid-mcp/src/process_transport/pipe_policy.rs")
     for label, original, weakened in [
         ("leave the writer open after retirement", "*self = Self::Sealed;", "*self = Self::Open;"),
