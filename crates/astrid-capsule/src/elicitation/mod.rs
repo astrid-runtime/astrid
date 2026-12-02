@@ -22,8 +22,8 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use astrid_core::principal::PrincipalId;
 use astrid_core::profile::DeviceKeyId;
+use astrid_core::{PrincipalId, PrincipalUid};
 use astrid_events::ipc::DeviceStamp;
 
 mod responder;
@@ -95,6 +95,7 @@ impl SecretElicitKey {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SecretElicitIdentity {
     principal: PrincipalId,
+    owner_uid: Option<PrincipalUid>,
     capsule: CapsuleId,
     key: SecretElicitKey,
 }
@@ -105,9 +106,17 @@ impl SecretElicitIdentity {
     pub fn new(principal: PrincipalId, capsule: CapsuleId, key: SecretElicitKey) -> Self {
         Self {
             principal,
+            owner_uid: None,
             capsule,
             key,
         }
+    }
+
+    /// Bind this slot to the immutable owner of the hosted invocation.
+    #[must_use]
+    pub fn with_owner_uid(mut self, uid: PrincipalUid) -> Self {
+        self.owner_uid = Some(uid);
+        self
     }
 
     /// Principal that must complete or cancel this slot.
@@ -227,6 +236,7 @@ pub struct PendingSecretElicits {
     capacity: usize,
     principals: Option<HashSet<PrincipalId>>,
     devices: HashMap<PrincipalId, DeviceKeyId>,
+    require_owner_uid: bool,
 }
 
 struct Slot {
@@ -255,6 +265,7 @@ impl PendingSecretElicits {
             capacity: capacity.get(),
             principals: None,
             devices: HashMap::new(),
+            require_owner_uid: false,
         }
     }
 
@@ -277,6 +288,18 @@ impl PendingSecretElicits {
             principals: Some(bindings.keys().cloned().collect()),
             devices: bindings,
             ..Self::new(capacity)
+        }
+    }
+
+    /// Restrict hosted routing to bindings and require an immutable owner for every slot.
+    #[must_use]
+    pub fn for_hosted_bindings(
+        capacity: NonZeroUsize,
+        bindings: HashMap<PrincipalId, DeviceKeyId>,
+    ) -> Self {
+        Self {
+            require_owner_uid: true,
+            ..Self::for_bindings(capacity, bindings)
         }
     }
 
@@ -345,7 +368,9 @@ impl PendingSecretElicits {
         expected: ElicitAnswerKind,
         responder: Option<(DeviceKeyId, Option<Uuid>)>,
     ) -> Result<SecretElicitWait, SecretElicitError> {
-        if !self.routes_principal(identity.principal()) {
+        if !self.routes_principal(identity.principal())
+            || (self.require_owner_uid && identity.owner_uid.is_none())
+        {
             return Err(SecretElicitError::IdentityMismatch);
         }
         let (tx, rx) = oneshot::channel();
@@ -482,6 +507,22 @@ impl PendingSecretElicits {
         value: Option<String>,
         values: Option<Vec<String>>,
     ) -> Result<(), SecretElicitError> {
+        self.reply_for_owner(id, principal, None, device, value, values)
+    }
+
+    /// Consume the original request after authentication by a scoped transport.
+    ///
+    /// # Errors
+    /// Rejects an owner, device, registration, or answer that differs from the slot.
+    pub fn reply_for_owner(
+        &self,
+        id: SecretElicitId,
+        principal: &PrincipalId,
+        uid: Option<PrincipalUid>,
+        device: DeviceStamp<'_>,
+        value: Option<String>,
+        values: Option<Vec<String>>,
+    ) -> Result<(), SecretElicitError> {
         let presented = device
             .fingerprint
             .map(|key| (key, device.registration.map(|id| id.as_u128())));
@@ -499,6 +540,8 @@ impl PendingSecretElicits {
             if !responder::admits(
                 slot.identity.principal().as_str(),
                 principal.as_str(),
+                slot.identity.owner_uid.map(|owner| *owner.as_bytes()),
+                uid.map(|caller| *caller.as_bytes()),
                 expected,
                 presented,
             ) {

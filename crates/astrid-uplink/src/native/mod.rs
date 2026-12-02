@@ -789,7 +789,7 @@ async fn route_connection_message(
     message: IpcMessage,
 ) -> std::io::Result<()> {
     if message.topic.as_str() == private_elicit::REPLY_TOPIC {
-        let result = private_elicit::respond(identity, private_elicits, message);
+        let result = private_elicit::respond(identity, None, private_elicits, message);
         return write_message(writer, &result).await;
     }
     let chat_session = input_chat_session(&message);

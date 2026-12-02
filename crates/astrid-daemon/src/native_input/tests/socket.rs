@@ -391,3 +391,91 @@ async fn signed_private_reply_requires_the_original_pairing_of_the_key() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn hosted_private_reply_requires_scope_and_the_waiters_immutable_owner() {
+    use astrid_core::kernel_api::CapsuleTopicProbe;
+    use astrid_core::profile::device_sessions::DeviceSessions;
+    use astrid_uplink::native::PrincipalAuthority;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let native = signed_native();
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let principal = native.identity.principal().clone();
+    let device = DeviceKeyId::new(native.device.key_id.clone()).unwrap();
+    let bindings = [(principal.clone(), device)].into();
+    let registry = Arc::new(PendingSecretElicits::for_hosted_bindings(
+        NonZeroUsize::new(2).unwrap(),
+        bindings,
+    ));
+    let current = registry
+        .register(native.identity.clone().with_owner_uid(uid))
+        .unwrap();
+    let stale = registry
+        .register(
+            native
+                .identity
+                .clone()
+                .with_owner_uid(PrincipalUid::from_bytes([2; 32])),
+        )
+        .unwrap();
+    let allow = Arc::new(AtomicBool::new(false));
+    let socket_allow = Arc::clone(&allow);
+    let fingerprint = native.device.key_id.clone();
+    let registration = native.device.registration_id.map(Into::into);
+    let responder = NativeSecretResponder::from_bindings(
+        registry,
+        [(
+            principal.clone(),
+            DeviceKeyId::new(native.device.key_id.clone()).unwrap(),
+        )]
+        .into(),
+        ReplyAuthority::Hosted(Arc::new(move |actor, observed_uid, stamp, consume| {
+            assert_eq!(actor, &principal);
+            assert_eq!(observed_uid, uid);
+            assert_eq!(stamp.fingerprint, Some(fingerprint.as_str()));
+            assert_eq!(stamp.registration, registration);
+            if socket_allow.load(Ordering::Relaxed) {
+                consume();
+            }
+        })),
+    );
+    let token = Arc::new(SessionToken::generate());
+    let (shutdown, rx) = tokio::sync::watch::channel(false);
+    let server = NativeUplink {
+        listener: Arc::new(tokio::sync::Mutex::new(
+            local_transport::bind(&native.home.socket_path()).unwrap(),
+        )),
+        session_token: token.clone(),
+        home: native.home.clone(),
+        event_bus: Arc::new(EventBus::new()),
+        shutdown: rx,
+    }
+    .spawn_with_principal_binding(
+        CapsuleTopicProbe::new(|_| Box::pin(async { false })),
+        Some(Arc::new(responder)),
+        DeviceSessions::default(),
+        PrincipalAuthority::new(
+            Arc::new(move |_| Some(uid)),
+            Arc::new(|_, _, write| write()),
+        ),
+    );
+    let mut stream = connect_signed(&native, &token).await;
+    let frame = secret_frame(current.id().as_uuid());
+    assert_eq!(status(&exchange(&mut stream, &frame).await), "forbidden");
+    allow.store(true, Ordering::Relaxed);
+    assert_eq!(
+        status(&exchange(&mut stream, &secret_frame(stale.id().as_uuid())).await),
+        "forbidden"
+    );
+    assert_eq!(status(&exchange(&mut stream, &frame).await), "delivered");
+    assert!(matches!(
+        current.recv().await,
+        SecretElicitReply::Provided(_)
+    ));
+    shutdown.send_replace(true);
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+}

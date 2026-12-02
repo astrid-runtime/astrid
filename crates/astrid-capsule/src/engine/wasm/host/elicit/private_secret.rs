@@ -7,8 +7,8 @@ use astrid_events::ipc::OnboardingFieldType;
 
 use super::{ElicitRequest, ElicitResponse, ErrorCode, HostState, OnboardingField};
 use crate::elicitation::{
-    ElicitAnswerKind, PendingSecretElicits, SecretElicitIdentity, SecretElicitKey,
-    SecretElicitReply,
+    ElicitAnswerKind, PendingSecretElicits, SecretElicitError, SecretElicitIdentity,
+    SecretElicitKey, SecretElicitReply,
 };
 
 pub(super) fn collect(
@@ -34,18 +34,45 @@ pub(super) fn collect(
     let responder = profile
         .active_device(device)
         .ok_or_else(|| ErrorCode::Unknown("private responder device is inactive".into()))?;
-    let identity = SecretElicitIdentity::new(
+    let mut identity = SecretElicitIdentity::new(
         principal.clone(),
         state.capsule_id.clone(),
         SecretElicitKey::new(request.key.clone()).map_err(|_| ErrorCode::InvalidInput)?,
     );
+    // A caller-scoped request must inherit its invocation's UID. Looking
+    // up the alias afresh could attach a stale invocation to a replacement.
+    let owner_uid = match state.caller_context.as_ref() {
+        Some(caller) if caller.principal.is_some() => {
+            if let Some(stamped) = caller.transport_principal_uid
+                && state.invocation_storage_uid
+                    != Some(astrid_core::PrincipalUid::from_bytes(stamped))
+            {
+                return Err(ErrorCode::Cancelled);
+            }
+            state.invocation_storage_uid
+        },
+        _ => state.runtime_owner_uid,
+    };
+    if let Some(uid) = owner_uid {
+        if state
+            .principal_directory
+            .try_guard_binding(&principal, uid)
+            .is_none()
+        {
+            return Err(ErrorCode::Cancelled);
+        }
+        identity = identity.with_owner_uid(uid);
+    }
     let responder_stamp = astrid_events::ipc::DeviceStamp {
         fingerprint: Some(device.as_str()),
         registration: responder.registration_id.map(Into::into),
     };
     let waiter = registry
         .register_for_device(identity, expected_kind(&field), responder_stamp)
-        .map_err(|_| ErrorCode::Unknown("secret input request capacity unavailable".into()))?;
+        .map_err(|error| match error {
+            SecretElicitError::IdentityMismatch => ErrorCode::Cancelled,
+            _ => ErrorCode::Unknown("secret input request capacity unavailable".into()),
+        })?;
     let event = super::elicit_request_event(
         astrid_events::ipc::Topic::private_elicit_request(),
         waiter.id().as_uuid(),

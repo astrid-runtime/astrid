@@ -119,7 +119,12 @@ pub(super) async fn handle_connection_input<'a>(
         settle_ready_input(writer, identity, pending).await?;
     }
     if message.topic.as_str() == private_elicit::REPLY_TOPIC {
-        let response = private_elicit::respond(identity, services.private_elicits, message);
+        let response = private_elicit::respond(
+            identity,
+            services.device_session,
+            services.private_elicits,
+            message,
+        );
         write_message(writer, &response).await
     } else if message.topic.as_str() == routing::CHAT_REQUEST_TOPIC
         && routing::is_cancel_turn(&message.payload)

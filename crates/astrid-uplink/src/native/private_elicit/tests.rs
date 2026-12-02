@@ -68,6 +68,7 @@ fn uses_verified_identity_and_never_echoes_secret() {
     let id = Uuid::new_v4();
     let response = respond(
         &identity(true),
+        None,
         Some(&handler),
         message(id, Some("synthetic-secret"), None),
     );
@@ -89,6 +90,7 @@ fn missing_handler_and_unverified_identity_fail_closed() {
         status(&respond(
             &identity(true),
             None,
+            None,
             message(id, Some("s"), None)
         )),
         "unavailable"
@@ -96,6 +98,7 @@ fn missing_handler_and_unverified_identity_fail_closed() {
     assert_eq!(
         status(&respond(
             &identity(false),
+            None,
             Some(&handler),
             message(id, Some("s"), None)
         )),
@@ -111,6 +114,7 @@ fn empty_text_and_list_are_delivered_both_present_is_invalid() {
     assert_eq!(
         status(&respond(
             &identity(true),
+            None,
             Some(&handler),
             message(id, Some("s"), Some(vec!["x".into()]))
         )),
@@ -120,6 +124,7 @@ fn empty_text_and_list_are_delivered_both_present_is_invalid() {
     assert_eq!(
         status(&respond(
             &identity(true),
+            None,
             Some(&handler),
             message(id, Some(""), None)
         )),
@@ -128,6 +133,7 @@ fn empty_text_and_list_are_delivered_both_present_is_invalid() {
     assert_eq!(
         status(&respond(
             &identity(true),
+            None,
             Some(&handler),
             message(id, None, Some(Vec::new()))
         )),
@@ -136,6 +142,7 @@ fn empty_text_and_list_are_delivered_both_present_is_invalid() {
     assert_eq!(
         status(&respond(
             &identity(true),
+            None,
             Some(&handler),
             message(id, None, None)
         )),
@@ -285,6 +292,7 @@ fn oversized_empty_array_is_invalid_without_invoking_handler() {
     assert_eq!(
         status(&respond(
             &identity(true),
+            None,
             Some(&handler),
             message(id, None, Some(values))
         )),
@@ -301,6 +309,7 @@ fn encoded_envelope_over_payload_ceiling_is_invalid() {
     assert_eq!(
         status(&respond(
             &identity(true),
+            None,
             Some(&handler),
             message(id, Some(&value), None)
         )),

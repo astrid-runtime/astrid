@@ -1,8 +1,8 @@
 //! Direct local secret replies. Never forward these frames onto the event bus.
 
-use astrid_core::PrincipalId;
+use astrid_core::{PrincipalId, PrincipalUid, profile::device_sessions::DeviceSession};
 use astrid_types::Topic;
-use astrid_types::ipc::{IpcMessage, IpcPayload};
+use astrid_types::ipc::{DeviceStamp, IpcMessage, IpcPayload};
 use uuid::Uuid;
 
 use super::handshake::AuthenticatedIdentity;
@@ -10,6 +10,42 @@ use super::handshake::AuthenticatedIdentity;
 /// Separate from legacy bus replies so stale or unsupported requests cannot
 /// fall back to public IPC. The request UUID is carried in the typed payload.
 pub const REPLY_TOPIC: &str = "astrid.v1.private.elicit.reply";
+
+/// Host-captured authority of the socket that submitted a private answer.
+pub struct PrivateElicitSource<'a> {
+    identity: &'a AuthenticatedIdentity,
+    session: Option<&'a DeviceSession>,
+}
+
+impl PrivateElicitSource<'_> {
+    /// The principal alias authenticated by the transport.
+    #[must_use]
+    pub fn principal(&self) -> &PrincipalId {
+        &self.identity.principal
+    }
+
+    /// The immutable owner captured at hosted handshake.
+    #[must_use]
+    pub fn owner_uid(&self) -> Option<PrincipalUid> {
+        self.identity.principal_uid
+    }
+
+    /// The fingerprint and registration authenticated by the transport.
+    #[must_use]
+    pub fn device(&self) -> DeviceStamp<'_> {
+        self.identity.device_stamp()
+    }
+
+    /// Run one synchronous consumption while holding the exact live session.
+    /// The operation must neither suspend nor re-enter session management.
+    pub fn with_live_session<T>(&self, consume: impl FnOnce() -> T) -> Option<T> {
+        let session = self.session?;
+        if !super::write_authority::matches_session(self.principal(), self.device(), session) {
+            return None;
+        }
+        session.with_live_poll(consume)
+    }
+}
 
 /// Runtime-owned destination for replies received over an authenticated local
 /// connection. Implementations must resolve the request's captured owner and
@@ -51,6 +87,26 @@ pub trait PrivateElicitResponder: Send + Sync {
             return Err(PrivateElicitRejection::Forbidden);
         }
         self.reply(principal, key, request_id, value, values)
+    }
+
+    /// Deliver an answer through the socket's captured identity and session.
+    ///
+    /// # Errors
+    /// Return a typed denial when the source cannot consume the original request.
+    fn reply_from_socket(
+        &self,
+        source: &PrivateElicitSource<'_>,
+        request_id: Uuid,
+        value: Option<String>,
+        values: Option<Vec<String>>,
+    ) -> Result<(), PrivateElicitRejection> {
+        self.reply_for_registration(
+            source.principal(),
+            source.device(),
+            request_id,
+            value,
+            values,
+        )
     }
 }
 
@@ -102,6 +158,7 @@ fn payload_too_large(payload: &IpcPayload) -> bool {
 
 pub(super) fn respond(
     identity: &AuthenticatedIdentity,
+    session: Option<&DeviceSession>,
     handler: Option<&dyn PrivateElicitResponder>,
     message: IpcMessage,
 ) -> IpcMessage {
@@ -125,9 +182,8 @@ pub(super) fn respond(
                     match payload {
                         IpcPayload::ElicitResponse { value, values, .. } => {
                             handler.map_or(Err(PrivateElicitRejection::Unavailable), |handler| {
-                                handler.reply_for_registration(
-                                    &identity.principal,
-                                    identity.device_stamp(),
+                                handler.reply_from_socket(
+                                    &PrivateElicitSource { identity, session },
                                     request_id,
                                     value,
                                     values,
