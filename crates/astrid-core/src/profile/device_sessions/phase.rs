@@ -276,7 +276,11 @@ impl std::fmt::Debug for Phase {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Challenge(_) => f.write_str("Challenge"),
-            Self::Serving(key, generation) => f.debug_tuple("Serving").field(key).field(generation).finish(),
+            Self::Serving(key, generation) => f
+                .debug_tuple("Serving")
+                .field(key)
+                .field(generation)
+                .finish(),
         }
     }
 }
