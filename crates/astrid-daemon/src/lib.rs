@@ -45,14 +45,17 @@ fn run_to_completion_with_args(args: Args) -> Result<()> {
         );
         return Ok(());
     }
-    let home = astrid_core::dirs::AstridHome::resolve()?;
+    let home = astrid_core::dirs::AstridHome::resolve()?.bind_runtime_dir()?;
     let lifecycle = astrid_storage::principal_state::RuntimeLifecycleGuard::acquire(&home)?;
     let pending = {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?;
-        let pending =
-            runtime.block_on(run_with_args(args, StoreShutdown::RetainForFinalization))?;
+        let pending = runtime.block_on(run_with_args(
+            args,
+            home,
+            StoreShutdown::RetainForFinalization,
+        ))?;
         // Runtime drop joins blocking work (including gateway KV commits) and
         // cancels remaining async tasks. Handoff must happen after this join.
         drop(runtime);
@@ -257,7 +260,13 @@ fn write_readiness_then_arm_ephemeral<T, E>(
 /// Returns an error if the kernel fails to boot, the native local uplink cannot
 /// claim its listener, or the readiness file cannot be written.
 pub async fn run() -> Result<()> {
-    run_with_args(Args::parse(), StoreShutdown::Close)
+    let args = Args::parse();
+    let home = astrid_core::dirs::AstridHome::resolve()
+        .context("Failed to resolve Astrid home")?
+        .bind_runtime_dir()?;
+    #[cfg(unix)]
+    let _lifecycle = astrid_storage::principal_state::RuntimeLifecycleGuard::acquire(&home)?;
+    run_with_args(args, home, StoreShutdown::Close)
         .await
         .map(|_| ())
 }
@@ -269,6 +278,7 @@ pub async fn run() -> Result<()> {
 )]
 async fn run_with_args(
     args: Args,
+    astrid_home: astrid_core::dirs::AstridHome,
     shutdown: StoreShutdown,
 ) -> Result<Option<astrid_storage::principal_state::PendingRuntimeFinalization>> {
     let workspace_layout = match std::env::var("ASTRID_WORKSPACE_STATE_DIR") {
@@ -279,9 +289,6 @@ async fn run_with_args(
             anyhow::bail!("ASTRID_WORKSPACE_STATE_DIR must be valid UTF-8")
         },
     };
-    let astrid_home =
-        astrid_core::dirs::AstridHome::resolve().context("Failed to resolve Astrid home")?;
-
     let workspace_root = args.workspace.clone().unwrap_or_else(|| {
         std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
     });
@@ -298,7 +305,8 @@ async fn run_with_args(
         uuid::Uuid::parse_str(&args.session)
             .map_err(|e| anyhow::anyhow!("Invalid UUID format: {e}"))?,
     );
-    let (kernel, unified_cfg) = astrid_kernel::Kernel::new_configured_with_workspace_layout(
+    let (kernel, unified_cfg) = astrid_kernel::Kernel::boot_configured_in_home(
+        astrid_home.clone(),
         session_id.clone(),
         workspace_root,
         std::collections::HashMap::new(),
@@ -401,7 +409,8 @@ async fn run_with_args(
     write_readiness_then_arm_ephemeral(
         args.ephemeral,
         || {
-            astrid_kernel::socket::write_readiness_file_for_workspace(
+            astrid_kernel::socket::write_readiness_file_in(
+                &astrid_home,
                 &kernel.workspace_root,
                 kernel.workspace_layout(),
             )
@@ -424,7 +433,7 @@ async fn run_with_args(
     // Optionally spawn the HTTP gateway (issue #756). The gateway
     // reads `etc/gateway-http.toml`; missing file or `enabled = false`
     // → no-op so single-tenant deployments keep their old shape.
-    let gateway_shutdown = match load_gateway_config().await {
+    let gateway_shutdown = match load_gateway_config(&astrid_home).await {
         Ok(Some(cfg)) if cfg.enabled => Some(spawn_gateway(cfg, &kernel)?),
         Ok(Some(_)) => {
             tracing::debug!("astrid-gateway config present but disabled — skipping");
@@ -527,6 +536,7 @@ async fn run_with_args(
 )]
 async fn run_with_args(
     _args: Args,
+    _home: astrid_core::dirs::AstridHome,
     _shutdown: StoreShutdown,
 ) -> Result<Option<astrid_storage::principal_state::PendingRuntimeFinalization>> {
     anyhow::bail!("native Astrid daemon startup is not yet supported on this platform")
@@ -535,9 +545,9 @@ async fn run_with_args(
 /// Load `etc/gateway-http.toml`. Returns `Ok(None)` when the file
 /// doesn't exist (single-tenant default).
 #[cfg(unix)]
-async fn load_gateway_config() -> Result<Option<astrid_gateway::GatewayConfig>> {
-    let home = astrid_core::dirs::AstridHome::resolve()
-        .map_err(|e| anyhow::anyhow!("resolve AstridHome: {e}"))?;
+async fn load_gateway_config(
+    home: &astrid_core::dirs::AstridHome,
+) -> Result<Option<astrid_gateway::GatewayConfig>> {
     let path = home.etc_dir().join("gateway-http.toml");
     let text = match tokio::fs::read_to_string(&path).await {
         Ok(b) => b,
