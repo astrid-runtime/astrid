@@ -225,10 +225,10 @@ mod tests {
             )
             .with_principal(owner.to_string())
             .with_origin(astrid_events::ipc::MessageOrigin::RemoteGateway);
-            envelope.gateway_principal_uid = Some(*old_uid.as_bytes());
+            envelope.transport_principal_uid = Some(*old_uid.as_bytes());
             let wire_copy: astrid_events::ipc::IpcMessage =
                 serde_json::from_value(serde_json::to_value(&envelope).unwrap()).unwrap();
-            assert_eq!(wire_copy.gateway_principal_uid, None);
+            assert_eq!(wire_copy.transport_principal_uid, None);
             let caller = crate::kernel_router::resolve_management_caller(&envelope).unwrap();
             assert_eq!(caller.expected_uid, Some(old_uid));
             let guard = kernel.admin_write_lock.lock().await;

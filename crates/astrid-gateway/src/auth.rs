@@ -112,7 +112,7 @@ impl CallerContext {
     /// Downstream capability checks use the device and transport origin, and
     /// interactive replies use the request owner to reach the issuing client.
     pub(crate) fn stamp_ipc(&self, mut message: IpcMessage) -> IpcMessage {
-        message.gateway_principal_uid = self.principal_uid.map(|uid| *uid.as_bytes());
+        message.transport_principal_uid = self.principal_uid.map(|uid| *uid.as_bytes());
         message.device_key_id.clone_from(&self.device_key_id);
         message.device_registration_id = self.registration_id.map(Into::into);
         message

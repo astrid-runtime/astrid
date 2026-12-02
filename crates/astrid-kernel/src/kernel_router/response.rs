@@ -47,6 +47,7 @@ pub(crate) fn publish_response_value(
         principal,
         device,
         None,
+        None,
         val,
     ));
 }
@@ -57,6 +58,7 @@ pub(super) fn response_event(
     principal: &str,
     device: DeviceStamp<'_>,
     request_owner: Option<astrid_events::ipc::RequestOwnerId>,
+    principal_uid: Option<astrid_core::PrincipalUid>,
     val: serde_json::Value,
 ) -> astrid_events::AstridEvent {
     let mut msg = IpcMessage::new(
@@ -68,6 +70,7 @@ pub(super) fn response_event(
     msg.device_key_id = device.fingerprint.map(str::to_owned);
     msg.device_registration_id = device.registration;
     msg.request_owner = request_owner;
+    msg.transport_principal_uid = principal_uid.map(|uid| *uid.as_bytes());
     astrid_events::AstridEvent::Ipc {
         metadata: astrid_events::EventMetadata::new("kernel_router"),
         message: msg,

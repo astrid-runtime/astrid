@@ -217,6 +217,7 @@ fn publish_bound_reply(
         caller.as_str(),
         device,
         request_owner,
+        authorization.expected_uid,
         value,
     );
     if kernel
@@ -276,6 +277,7 @@ fn publish_notice(
             principal,
             device,
             request_owner,
+            None,
             value,
         ));
     }

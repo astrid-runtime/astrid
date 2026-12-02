@@ -147,7 +147,7 @@ impl BusAdminClient {
             msg = msg.with_device_key_id(key_id.clone());
         }
         msg.device_registration_id = self.registration;
-        msg.gateway_principal_uid = self.principal_uid;
+        msg.transport_principal_uid = self.principal_uid;
         self.bus.publish(AstridEvent::Ipc {
             metadata: EventMetadata::new("astrid-gateway::bus_admin"),
             message: msg,

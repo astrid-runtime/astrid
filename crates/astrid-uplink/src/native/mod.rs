@@ -20,6 +20,7 @@ mod routing;
 #[cfg(all(test, unix))]
 mod tests;
 mod topic_policy;
+mod transport_identity;
 mod turn_correlation;
 
 use std::collections::HashMap;
@@ -30,6 +31,7 @@ use astrid_core::kernel_api::{KernelRequest, KernelResponse};
 use astrid_core::local_transport::{self, LocalListener, LocalStream, LocalWriteHalf};
 use astrid_core::profile::device_sessions::DeviceSessions;
 use astrid_core::session_token::SessionToken;
+use astrid_core::{PrincipalId, PrincipalUid};
 use astrid_events::{AstridEvent, EventBus, EventMetadata};
 use astrid_types::Topic;
 use astrid_types::ipc::{IpcMessage, IpcPayload, MessageOrigin};
@@ -59,6 +61,9 @@ const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 // draining. This bounds best-effort forwarding, not ordinary input admission.
 const CANCEL_FORWARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 const EVENT_SOURCE: &str = "native_local_uplink";
+
+/// Lookup of the current two-way principal binding owned by the host.
+pub type PrincipalBindingProbe = Arc<dyn Fn(&PrincipalId) -> Option<PrincipalUid> + Send + Sync>;
 
 struct ReservedResponse {
     topic: String,
@@ -96,7 +101,13 @@ impl ConnectionRuntime {
                 }
                 return;
             },
-            result = handshake::authenticate(&mut stream, &self.session_token, &self.home, &self.device_sessions) => {
+            result = handshake::authenticate(
+                &mut stream,
+                &self.session_token,
+                &self.home,
+                &self.device_sessions,
+                self.services.principal_binding.as_ref(),
+            ) => {
                 match result {
                     Ok(identity) => identity,
                     Err(reason) => {
@@ -248,6 +259,26 @@ impl NativeUplink {
             ConnectionServices {
                 private_elicits,
                 topic_probe: Some(probe),
+                principal_binding: None,
+            },
+            device_sessions,
+        ))
+    }
+
+    /// Start the hosted listener with the daemon's durable identity lookup.
+    #[must_use]
+    pub fn spawn_with_principal_binding(
+        self,
+        probe: astrid_core::kernel_api::CapsuleTopicProbe,
+        private_elicits: Option<Arc<dyn private_elicit::PrivateElicitResponder>>,
+        device_sessions: DeviceSessions,
+        principal_binding: PrincipalBindingProbe,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(self.run(
+            ConnectionServices {
+                private_elicits,
+                topic_probe: Some(probe),
+                principal_binding: Some(principal_binding),
             },
             device_sessions,
         ))
@@ -333,15 +364,15 @@ fn event_topic(event: &AstridEvent) -> Option<&str> {
 async fn publish_trusted_ingress(
     event_bus: &EventBus,
     identity: &AuthenticatedIdentity,
-    principal: &str,
     request_owner: astrid_types::ipc::RequestOwnerId,
     message: IpcMessage,
 ) -> Result<(), &'static str> {
     // Rebuild the envelope so every provenance field is host-derived. The
     // client controls only the allowlisted topic and payload.
     let mut trusted = IpcMessage::new(message.topic, message.payload, uuid::Uuid::nil())
-        .with_principal(principal)
+        .with_principal(identity.principal.as_str())
         .with_request_owner(request_owner);
+    trusted.transport_principal_uid = identity.principal_uid.map(|uid| *uid.as_bytes());
     trusted.device_key_id.clone_from(&identity.device_key_id);
     trusted.device_registration_id = identity.registration.map(Into::into);
     trusted.origin = if identity.is_principal_verified() {
@@ -472,8 +503,7 @@ async fn process_validated_inbound(
     } else {
         identity.request_owner
     };
-    let forwarding =
-        publish_trusted_ingress(event_bus, identity, principal, request_owner, message);
+    let forwarding = publish_trusted_ingress(event_bus, identity, request_owner, message);
     let forwarding = if cancelled_session.is_some() {
         tokio::time::timeout(CANCEL_FORWARD_TIMEOUT, forwarding)
             .await
@@ -551,6 +581,52 @@ impl Drop for ConnectedClient<'_> {
     }
 }
 
+struct NativeDeliveryBinding<'a> {
+    identity: &'a AuthenticatedIdentity,
+    lookup: Option<&'a PrincipalBindingProbe>,
+}
+
+impl<'a> NativeDeliveryBinding<'a> {
+    fn open(
+        identity: &'a AuthenticatedIdentity,
+        lookup: Option<&'a PrincipalBindingProbe>,
+        receiver: &egress::Subscription,
+    ) -> Option<(Self, Arc<egress::EgressQueue>)> {
+        let binding = Self { identity, lookup };
+        if !binding.principal_is_current() {
+            return None;
+        }
+        let queue = receiver.egress_queue(
+            identity.request_owner,
+            identity.principal.as_str(),
+            identity.device_stamp(),
+        )?;
+        Some((binding, queue))
+    }
+
+    fn principal_is_current(&self) -> bool {
+        self.permits_uid(None)
+    }
+
+    fn permits_uid(&self, reply: Option<&[u8; 32]>) -> bool {
+        let captured = self
+            .identity
+            .principal_uid
+            .as_ref()
+            .map(PrincipalUid::as_bytes);
+        let live = captured.and_then(|_| {
+            self.lookup
+                .and_then(|lookup| lookup(&self.identity.principal))
+        });
+        transport_identity::allows(
+            captured,
+            live.as_ref().map(PrincipalUid::as_bytes),
+            reply,
+            self.lookup.is_some() && self.identity.is_principal_verified(),
+        )
+    }
+}
+
 async fn serve_connection(
     stream: LocalStream,
     identity: AuthenticatedIdentity,
@@ -562,11 +638,9 @@ async fn serve_connection(
 ) {
     let services = services.into();
     let principal = identity.principal.to_string();
-    let Some(egress) = receiver.egress_queue(
-        identity.request_owner,
-        identity.principal.as_str(),
-        identity.device_stamp(),
-    ) else {
+    let Some((binding, egress)) =
+        NativeDeliveryBinding::open(&identity, services.principal_binding.as_ref(), &receiver)
+    else {
         tracing::error!(security_event = true, %principal, "socket handshake owner does not match the registered delivery queue");
         return;
     };
@@ -612,7 +686,7 @@ async fn serve_connection(
                     drain_outbound_on_shutdown(
                         &mut writer,
                         &egress,
-                        &principal,
+                        &binding,
                         &mut stream_accumulators,
                     ).await;
                     break;
@@ -636,6 +710,9 @@ async fn serve_connection(
             },
             inbound = reader.read_message() => match inbound {
                 Ok(Some(message)) => {
+                    if !binding.principal_is_current() {
+                        break;
+                    }
                     if reserved_admin {
                         tracing::warn!(%principal, "reserved admin connection attempted multiple requests");
                         break;
@@ -655,7 +732,7 @@ async fn serve_connection(
             },
             outbound = egress.recv() => {
                 let Some(event) = forward_connection_egress(&mut writer, outbound,
-                    &principal, &mut stream_accumulators).await else {
+                    &binding, &mut stream_accumulators).await else {
                     break;
                 };
                 if admission
@@ -673,14 +750,15 @@ async fn serve_connection(
 async fn forward_connection_egress(
     writer: &mut LocalWriteHalf,
     outbound: Result<Arc<AstridEvent>, egress::RecvError>,
-    principal: &str,
+    binding: &NativeDeliveryBinding<'_>,
     accumulators: &mut HashMap<String, Option<String>>,
 ) -> Option<Arc<AstridEvent>> {
+    let principal = binding.identity.principal.as_str();
     let Ok(event) = outbound else {
         tracing::error!(security_event = true, %principal, "closing lagged local uplink connection");
         return None;
     };
-    if let Err(error) = forward_outbound(writer, &event, accumulators).await {
+    if let Err(error) = forward_outbound(writer, &event, binding, accumulators).await {
         tracing::warn!(%principal, %error, "local uplink write failed");
         return None;
     }
@@ -764,9 +842,10 @@ async fn write_ingress_refusal(
 async fn drain_outbound_on_shutdown(
     writer: &mut LocalWriteHalf,
     receiver: &egress::EgressQueue,
-    principal: &str,
+    binding: &NativeDeliveryBinding<'_>,
     stream_accumulators: &mut HashMap<String, Option<String>>,
 ) {
+    let principal = binding.identity.principal.as_str();
     loop {
         let event = match receiver.try_recv() {
             Ok(event) => event,
@@ -780,7 +859,7 @@ async fn drain_outbound_on_shutdown(
                 break;
             },
         };
-        if let Err(error) = forward_outbound(writer, &event, stream_accumulators).await {
+        if let Err(error) = forward_outbound(writer, &event, binding, stream_accumulators).await {
             tracing::warn!(
                 %principal,
                 %error,
@@ -794,11 +873,18 @@ async fn drain_outbound_on_shutdown(
 async fn forward_outbound(
     writer: &mut LocalWriteHalf,
     event: &AstridEvent,
+    binding: &NativeDeliveryBinding<'_>,
     stream_accumulators: &mut HashMap<String, Option<String>>,
 ) -> std::io::Result<()> {
     let AstridEvent::Ipc { message, .. } = event else {
         return Ok(());
     };
+    if !binding.permits_uid(message.transport_principal_uid.as_ref()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "native transport principal binding changed",
+        ));
+    }
     // The per-subscription queue admitted this event synchronously at
     // publication time using immutable principal/device identity and the
     // then-current turn owner. Do not re-check mutable session state here:

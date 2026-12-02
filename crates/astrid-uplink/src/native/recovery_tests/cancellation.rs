@@ -5,6 +5,7 @@ async fn repeated_cancel_does_not_acknowledge_an_unretired_turn_twice() {
     let bus = Arc::new(EventBus::new());
     let registry = egress::Registry::install(&bus);
     let identity = AuthenticatedIdentity {
+        principal_uid: None,
         principal: PrincipalId::new("alice").unwrap(),
         device_key_id: None,
         registration: None,

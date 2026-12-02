@@ -609,6 +609,8 @@ mod device_session_phase;
 mod device_challenge;
 #[path = "../crates/astrid-core/src/profile/device_admission.rs"]
 mod device_admission;
+#[path = "../crates/astrid-uplink/src/native/transport_identity.rs"]
+mod native_transport_identity;
 
 #[path = "../crates/astrid-capsule/src/engine/wasm/request_identity.rs"]
 mod request_identity;

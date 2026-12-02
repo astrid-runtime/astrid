@@ -11,7 +11,7 @@ pub(super) const MANAGEMENT_CALLER_REQUIRED: &str =
 pub(super) enum CallerResolutionError {
     Missing,
     Invalid,
-    InvalidGatewayBinding,
+    InvalidTransportBinding,
 }
 
 impl CallerResolutionError {
@@ -19,7 +19,7 @@ impl CallerResolutionError {
         match self {
             Self::Missing => "missing principal",
             Self::Invalid => "invalid principal",
-            Self::InvalidGatewayBinding => "invalid gateway identity binding",
+            Self::InvalidTransportBinding => "invalid transport identity binding",
         }
     }
 }
@@ -38,7 +38,7 @@ pub(super) fn resolve_caller(message: &IpcMessage) -> Result<PrincipalId, Caller
     PrincipalId::new(raw).map_err(|_| CallerResolutionError::Invalid)
 }
 
-/// Carry the exact gateway UID across the queue and recheck it at admission.
+/// Carry the exact authenticated UID across the queue and recheck it at admission.
 pub(super) struct ManagementCaller {
     pub(super) principal: PrincipalId,
     pub(super) expected_uid: Option<astrid_core::identity::PrincipalUid>,
@@ -58,15 +58,19 @@ pub(super) fn resolve_management_caller(
     message: &IpcMessage,
 ) -> Result<ManagementCaller, CallerResolutionError> {
     let principal = resolve_caller(message)?;
-    if message.gateway_principal_uid.is_some()
-        && message.origin != astrid_events::ipc::MessageOrigin::RemoteGateway
+    if message.transport_principal_uid.is_some()
+        && !matches!(
+            message.origin,
+            astrid_events::ipc::MessageOrigin::RemoteGateway
+                | astrid_events::ipc::MessageOrigin::LocalSocket
+        )
     {
-        return Err(CallerResolutionError::InvalidGatewayBinding);
+        return Err(CallerResolutionError::InvalidTransportBinding);
     }
     Ok(ManagementCaller {
         principal,
         expected_uid: message
-            .gateway_principal_uid
+            .transport_principal_uid
             .map(astrid_core::identity::PrincipalUid::from_bytes),
     })
 }

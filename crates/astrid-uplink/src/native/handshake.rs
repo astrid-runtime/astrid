@@ -1,6 +1,5 @@
 //! Server side of the local-transport authentication protocol.
 
-use astrid_core::PrincipalId;
 use astrid_core::dirs::AstridHome;
 use astrid_core::local_transport::{self, LocalStream};
 use astrid_core::profile::device_sessions::{DeviceSession, DeviceSessions};
@@ -8,9 +7,12 @@ use astrid_core::profile::{DeviceKey, DeviceKeyId, DeviceRegistrationId};
 use astrid_core::session_token::{
     HandshakeRequest, HandshakeResponse, PRINCIPAL_AUTH_NONCE_LEN, PROTOCOL_VERSION, SessionToken,
 };
+use astrid_core::{PrincipalId, PrincipalUid};
 use astrid_events::ipc::DeviceStamp;
 use astrid_types::ipc::RequestOwnerId;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+
+use super::{PrincipalBindingProbe, transport_identity};
 
 const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const MAX_HANDSHAKE_SIZE: usize = 4096;
@@ -21,6 +23,8 @@ pub struct AuthenticatedIdentity {
     /// Cryptographically verified principal, or `anonymous` for the legacy
     /// token-only handshake.
     pub principal: PrincipalId,
+    /// Immutable owner selected by the hosted identity directory.
+    pub(super) principal_uid: Option<PrincipalUid>,
     /// Fingerprint of the device key that signed the challenge.
     pub device_key_id: Option<String>,
     /// Registration captured by this socket challenge.
@@ -45,6 +49,14 @@ impl AuthenticatedIdentity {
     }
 }
 
+#[derive(Debug)]
+struct VerifiedHandshake {
+    principal: PrincipalId,
+    principal_uid: Option<PrincipalUid>,
+    key: String,
+    session: DeviceSession,
+}
+
 /// Authenticate an accepted host-local stream.
 ///
 /// Same-user peer credentials are mandatory. The session token is checked in
@@ -56,16 +68,23 @@ pub async fn authenticate(
     expected_token: &SessionToken,
     home: &AstridHome,
     sessions: &DeviceSessions,
+    binding: Option<&PrincipalBindingProbe>,
 ) -> Result<(AuthenticatedIdentity, Option<DeviceSession>), String> {
     verify_peer_credentials(stream)?;
-    let verified = validate_handshake(stream, expected_token, home, sessions).await?;
-    let (principal, device_key_id, session) = match verified {
-        Some((principal, key, session)) => (principal, Some(key), Some(session)),
-        None => (PrincipalId::anonymous(), None, None),
+    let verified = validate_handshake(stream, expected_token, home, sessions, binding).await?;
+    let (principal, principal_uid, device_key_id, session) = match verified {
+        Some(verified) => (
+            verified.principal,
+            verified.principal_uid,
+            Some(verified.key),
+            Some(verified.session),
+        ),
+        None => (PrincipalId::anonymous(), None, None, None),
     };
     Ok((
         AuthenticatedIdentity {
             principal,
+            principal_uid,
             device_key_id,
             registration: session.as_ref().and_then(DeviceSession::registration),
             request_owner: RequestOwnerId::generate(),
@@ -79,7 +98,8 @@ async fn validate_handshake<S>(
     expected_token: &SessionToken,
     home: &AstridHome,
     sessions: &DeviceSessions,
-) -> Result<Option<(PrincipalId, String, DeviceSession)>, String>
+    binding: Option<&PrincipalBindingProbe>,
+) -> Result<Option<VerifiedHandshake>, String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -103,7 +123,9 @@ where
     }
 
     let verified = match request.claimed_principal.as_deref() {
-        Some(claimed) => Some(run_principal_challenge(stream, claimed, home, sessions).await?),
+        Some(claimed) => {
+            Some(run_principal_challenge(stream, claimed, home, sessions, binding).await?)
+        },
         None => None,
     };
     send_response(stream, &HandshakeResponse::ok())
@@ -144,7 +166,8 @@ async fn run_principal_challenge<S>(
     claimed: &str,
     home: &AstridHome,
     sessions: &DeviceSessions,
-) -> Result<(PrincipalId, String, DeviceSession), String>
+    binding: Option<&PrincipalBindingProbe>,
+) -> Result<VerifiedHandshake, String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -158,6 +181,11 @@ where
     let mut admission = sessions
         .challenge(principal.clone())
         .map_err(|e| e.to_string())?;
+    let principal_uid = binding.and_then(|lookup| lookup(&principal));
+    if binding.is_some() && principal_uid.is_none() {
+        send_auth_failed(stream).await;
+        return Err("principal has no live identity binding".to_owned());
+    }
     let nonce_hex = generate_nonce_hex()?;
     send_response(stream, &HandshakeResponse::challenge(nonce_hex.clone()))
         .await
@@ -183,6 +211,16 @@ where
     };
     match verify_signature(&principal, &nonce_hex, &signature_hex, home) {
         Ok((key_id, registration)) => {
+            if let Some(expected) = principal_uid {
+                let observed = binding.and_then(|lookup| lookup(&principal));
+                if !transport_identity::same_uid(
+                    expected.as_bytes(),
+                    observed.as_ref().map(PrincipalUid::as_bytes),
+                ) {
+                    send_auth_failed(stream).await;
+                    return Err("principal identity changed during handshake".to_owned());
+                }
+            }
             let key = DeviceKeyId::new(key_id.clone())?;
             let session = match admission.bind(key, registration) {
                 Ok(session) => session,
@@ -191,7 +229,12 @@ where
                     return Err(error.to_string());
                 },
             };
-            Ok((principal, key_id, session))
+            Ok(VerifiedHandshake {
+                principal,
+                principal_uid,
+                key: key_id,
+                session,
+            })
         },
         Err(reason) => {
             send_auth_failed(stream).await;
@@ -337,12 +380,12 @@ mod tests {
 
     #[tokio::test]
     async fn signed_handshake_returns_principal_and_device() {
-        signed_handshake(false).await;
+        signed_handshake(None).await;
     }
 
     #[tokio::test]
     async fn retirement_during_signed_challenge_refuses_the_old_nonce() {
-        signed_handshake(true).await;
+        signed_handshake(Some(ChallengeChange::DeviceRetired)).await;
     }
 
     #[tokio::test]
@@ -362,7 +405,7 @@ mod tests {
         let sessions = DeviceSessions::default();
         let server_sessions = sessions.clone();
         let task = tokio::spawn(async move {
-            validate_handshake(&mut server, &token, &home, &server_sessions).await
+            validate_handshake(&mut server, &token, &home, &server_sessions, None).await
         });
         assert!(exchange(&mut client, &request).await.challenge.is_some());
 
@@ -380,7 +423,17 @@ mod tests {
         );
     }
 
-    async fn signed_handshake(retire_during_challenge: bool) {
+    enum ChallengeChange {
+        DeviceRetired,
+        PrincipalReplaced,
+    }
+
+    #[tokio::test]
+    async fn hosted_handshake_refuses_a_replaced_principal_uid() {
+        signed_handshake(Some(ChallengeChange::PrincipalReplaced)).await;
+    }
+
+    async fn signed_handshake(change: Option<ChallengeChange>) {
         let principal = PrincipalId::new("alice").expect("principal");
         let keypair = astrid_crypto::KeyPair::generate();
         let (_temp, home) = home_with_key(&principal, &keypair);
@@ -392,8 +445,20 @@ mod tests {
         let (mut server, mut client) = tokio::io::duplex(16 * 1024);
         let sessions = DeviceSessions::default();
         let listener_sessions = sessions.clone();
+        let uid = PrincipalUid::from_bytes([1; 32]);
+        let current = std::sync::Arc::new(std::sync::Mutex::new(uid));
+        let live = std::sync::Arc::clone(&current);
+        let binding: PrincipalBindingProbe =
+            std::sync::Arc::new(move |_| Some(*live.lock().unwrap()));
         let task = tokio::spawn(async move {
-            validate_handshake(&mut server, &token, &home, &listener_sessions).await
+            validate_handshake(
+                &mut server,
+                &token,
+                &home,
+                &listener_sessions,
+                Some(&binding),
+            )
+            .await
         });
 
         let first = HandshakeRequest {
@@ -407,12 +472,19 @@ mod tests {
             .await
             .challenge
             .expect("challenge");
-        if retire_during_challenge {
-            // Leave the profile key present to model re-pairing before the
-            // signed response arrives; this nonce belongs to the earlier grant.
-            let key = DeviceKeyId::new(full_device(&keypair).key_id).unwrap();
-            sessions.retire(&principal, &key).await.unwrap();
-        }
+        let refusal = match change {
+            Some(ChallengeChange::DeviceRetired) => {
+                // The profile still contains the key from the original challenge.
+                let key = DeviceKeyId::new(full_device(&keypair).key_id).unwrap();
+                sessions.retire(&principal, &key).await.unwrap();
+                Some("device retired during handshake")
+            },
+            Some(ChallengeChange::PrincipalReplaced) => {
+                *current.lock().unwrap() = PrincipalUid::from_bytes([2; 32]);
+                Some("principal identity changed during handshake")
+            },
+            None => None,
+        };
         let signed_message = principal_auth_challenge_message(principal.as_str(), &challenge);
         let second = HandshakeRequest {
             token: token_hex,
@@ -422,19 +494,26 @@ mod tests {
             signature: Some(keypair.sign(signed_message.as_bytes()).to_hex()),
         };
         let response = exchange(&mut client, &second).await;
-        if retire_during_challenge {
+        if let Some(reason) = refusal {
             assert!(!response.is_ok());
-            assert_eq!(
-                task.await.unwrap().unwrap_err(),
-                "device retired during handshake"
-            );
+            assert_eq!(task.await.unwrap().unwrap_err(), reason);
             return;
         }
         assert!(response.is_ok());
         let identity = task.await.expect("server task").expect("valid handshake");
         assert_eq!(
-            identity.map(|(p, k, session)| (p, k, session.registration())),
-            Some((principal, expected.key_id.clone(), expected.registration_id))
+            identity.map(|verified| (
+                verified.principal,
+                verified.principal_uid,
+                verified.key,
+                verified.session.registration()
+            )),
+            Some((
+                principal,
+                Some(uid),
+                expected.key_id.clone(),
+                expected.registration_id
+            ))
         );
     }
 
@@ -447,7 +526,7 @@ mod tests {
         let token_hex = token.to_hex();
         let (mut server, mut client) = tokio::io::duplex(16 * 1024);
         let task = tokio::spawn(async move {
-            validate_handshake(&mut server, &token, &home, &DeviceSessions::default()).await
+            validate_handshake(&mut server, &token, &home, &DeviceSessions::default(), None).await
         });
         let first = HandshakeRequest {
             token: token_hex.clone(),

@@ -33,6 +33,7 @@ impl PrivateElicitResponder for Recorder {
 
 fn identity(verified: bool) -> AuthenticatedIdentity {
     AuthenticatedIdentity {
+        principal_uid: None,
         principal: PrincipalId::new("alice").unwrap(),
         device_key_id: verified.then(|| "verified-device".into()),
         registration: None,

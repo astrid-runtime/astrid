@@ -114,7 +114,7 @@ impl BusKernelClient {
             &req,
         )
         .map_err(|source| KernelClientError::Build { source })?;
-        msg.gateway_principal_uid = self.principal_uid;
+        msg.transport_principal_uid = self.principal_uid;
         let topic = want_response.as_str().to_string();
 
         let mut receiver = self.bus.subscribe_topic(want_response.as_str());

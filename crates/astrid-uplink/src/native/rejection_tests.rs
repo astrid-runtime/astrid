@@ -23,6 +23,7 @@ fn prompt(session: &str) -> IpcMessage {
 
 fn identity() -> AuthenticatedIdentity {
     AuthenticatedIdentity {
+        principal_uid: None,
         principal: PrincipalId::new("alice").expect("principal"),
         device_key_id: None,
         registration: None,

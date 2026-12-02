@@ -155,6 +155,7 @@ async fn elicitation_reply_retains_completed_turn_owner() {
     let connection_owner = astrid_types::ipc::RequestOwnerId::generate();
     let receiver = registry.subscribe_principal("alice".to_owned(), connection_owner);
     let identity = AuthenticatedIdentity {
+        principal_uid: None,
         principal: PrincipalId::new("alice").expect("principal"),
         device_key_id: None,
         registration: None,
@@ -221,6 +222,7 @@ async fn management_approval_reply_preserves_request_owner_during_chat() {
         astrid_types::ipc::RequestOwnerId::generate(),
     );
     let identity = AuthenticatedIdentity {
+        principal_uid: None,
         principal: PrincipalId::new("alice").expect("principal"),
         device_key_id: None,
         registration: None,
@@ -293,6 +295,7 @@ async fn legacy_kernel_elicitation_gets_connection_reply_ownership_outside_chat(
     let bus = Arc::new(EventBus::new());
     let registry = egress::Registry::install(&bus);
     let identity = AuthenticatedIdentity {
+        principal_uid: None,
         principal: PrincipalId::new("alice").unwrap(),
         device_key_id: None,
         registration: None,
@@ -358,6 +361,7 @@ async fn selection_reply_keeps_picker_owner_and_standalone_selection_stays_conne
     let bus = Arc::new(EventBus::new());
     let registry = egress::Registry::install(&bus);
     let identity = AuthenticatedIdentity {
+        principal_uid: None,
         principal: PrincipalId::new("alice").unwrap(),
         device_key_id: None,
         registration: None,
@@ -459,6 +463,7 @@ async fn cancel_turn_is_forwarded_only_by_the_active_connection() {
     let owner = registry.subscribe_principal("alice".to_owned(), owner_id);
     let other = registry.subscribe_principal("alice".to_owned(), other_owner_id);
     let identity = AuthenticatedIdentity {
+        principal_uid: None,
         principal: PrincipalId::new("alice").expect("valid principal"),
         device_key_id: None,
         registration: None,
@@ -798,4 +803,118 @@ async fn established_connections_release_handshake_capacity() {
         .await
         .expect("server shutdown timeout")
         .expect("server task");
+}
+
+#[tokio::test]
+async fn native_socket_write_requires_the_live_captured_principal_uid() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    let captured = PrincipalUid::from_bytes([1; 32]);
+    let identity = AuthenticatedIdentity {
+        principal: PrincipalId::new("alice").expect("principal"),
+        principal_uid: Some(captured),
+        device_key_id: Some("verified-device".to_owned()),
+        registration: None,
+        request_owner: astrid_types::ipc::RequestOwnerId::generate(),
+    };
+    let current = Arc::new(AtomicU8::new(1));
+    let observed = Arc::clone(&current);
+    let lookup: PrincipalBindingProbe = Arc::new(move |_| {
+        Some(PrincipalUid::from_bytes(
+            [observed.load(Ordering::SeqCst); 32],
+        ))
+    });
+    let binding = NativeDeliveryBinding {
+        identity: &identity,
+        lookup: Some(&lookup),
+    };
+    let (local, mut peer) = LocalStream::pair().expect("socket pair");
+    let (_reader, mut writer) = local_transport::split(local);
+    let mut accumulators = HashMap::new();
+    let make_event = |uid| {
+        let mut event = egress_event("alice", 1);
+        if let AstridEvent::Ipc { message, .. } = &mut event {
+            message.transport_principal_uid = Some(uid);
+        }
+        event
+    };
+    let mismatched = forward_outbound(
+        &mut writer,
+        &make_event([2; 32]),
+        &binding,
+        &mut accumulators,
+    )
+    .await
+    .expect_err("reply for a different principal incarnation");
+    assert_eq!(mismatched.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        peer.try_read(&mut [0]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    forward_outbound(
+        &mut writer,
+        &make_event([1; 32]),
+        &binding,
+        &mut accumulators,
+    )
+    .await
+    .expect("matching live connection receives its frame");
+    let frame = tokio::time::timeout(Duration::from_secs(2), async {
+        use tokio::io::AsyncReadExt;
+
+        let bytes = peer.read_u32().await.expect("frame length");
+        let mut frame = vec![0; bytes as usize];
+        peer.read_exact(&mut frame).await.expect("frame bytes");
+        serde_json::from_slice::<serde_json::Value>(&frame).expect("frame JSON")
+    })
+    .await
+    .expect("matching reply arrives");
+    assert_eq!(frame["payload"], serde_json::json!("x"));
+    assert!(frame.get("transport_principal_uid").is_none());
+
+    current.store(2, Ordering::SeqCst);
+    let stale = forward_outbound(
+        &mut writer,
+        &make_event([1; 32]),
+        &binding,
+        &mut accumulators,
+    )
+    .await
+    .expect_err("the connection predates the current principal");
+    assert_eq!(stale.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        peer.try_read(&mut [0]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[tokio::test]
+async fn native_ingress_uses_the_uid_captured_by_the_signed_connection() {
+    let bus = EventBus::new();
+    let mut events = bus.subscribe_topic("astrid.v1.request.status.identity");
+    let captured = PrincipalUid::from_bytes([1; 32]);
+    let identity = AuthenticatedIdentity {
+        principal: PrincipalId::new("alice").expect("principal"),
+        principal_uid: Some(captured),
+        device_key_id: Some("verified-device".to_owned()),
+        registration: None,
+        request_owner: astrid_types::ipc::RequestOwnerId::generate(),
+    };
+    let mut input = IpcMessage::new(
+        Topic::from_raw("astrid.v1.request.status.identity"),
+        IpcPayload::RawJson(serde_json::json!({"method": "get_status"})),
+        Uuid::new_v4(),
+    );
+    input.transport_principal_uid = Some([2; 32]);
+    publish_trusted_ingress(&bus, &identity, identity.request_owner, input)
+        .await
+        .expect("publish trusted ingress");
+    let event = events.try_recv().expect("authenticated IPC event");
+    let AstridEvent::Ipc { message, .. } = &*event else {
+        panic!("expected IPC message");
+    };
+    assert_eq!(message.origin, MessageOrigin::LocalSocket);
+    assert_eq!(message.principal.as_deref(), Some("alice"));
+    assert_eq!(message.transport_principal_uid, Some(*captured.as_bytes()));
 }

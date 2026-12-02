@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 fn identity() -> AuthenticatedIdentity {
     AuthenticatedIdentity {
+        principal_uid: None,
         principal: PrincipalId::new("alice").unwrap(),
         device_key_id: Some("verified-key".into()),
         registration: Some(Uuid::new_v4().to_string().parse().unwrap()),

@@ -430,10 +430,12 @@ async fn run_with_args(
         event_bus: std::sync::Arc::clone(&kernel.event_bus),
         shutdown: kernel.shutdown_tx.subscribe(),
     };
-    let native_uplink_task = native_uplink.spawn_with_device_sessions(
+    let principal_directory = kernel.principal_directory().clone();
+    let native_uplink_task = native_uplink.spawn_with_principal_binding(
         kernel.capsule_ingress_readiness(),
         private_inputs,
         kernel.device_sessions(),
+        std::sync::Arc::new(move |principal| principal_directory.bound_uid(principal, None).ok()),
     );
 
     // Load the boot-critical default view. Non-default profile principals warm

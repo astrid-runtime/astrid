@@ -38,6 +38,27 @@ def defects():
         ),
         publication,
     )
+    native_identity = Path("crates/astrid-uplink/src/native/transport_identity.rs")
+    yield (
+        "native transport may admit a different principal UID",
+        native_identity,
+        lambda source: replace_once(
+            source,
+            "if uid.as_slice() != expected.as_slice() { return false; }",
+            "if uid.as_slice() != expected.as_slice() { return true; }",
+        ),
+        native_identity,
+    )
+    yield (
+        "native transport may disregard the bound reply recipient",
+        native_identity,
+        lambda source: replace_once(
+            source,
+            "Some(target) => same_uid(target, Some(uid)),",
+            "Some(_target) => true,",
+        ),
+        native_identity,
+    )
     device_sessions = Path("crates/astrid-core/src/profile/device_sessions/phase.rs")
     yield (
         "principal session retirement may omit the selected alias",

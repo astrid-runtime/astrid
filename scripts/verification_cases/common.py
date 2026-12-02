@@ -238,6 +238,7 @@ INPUTS = [
     Path("crates/astrid-kernel/src/runtime_work/state.rs"),
     Path("verification/hosted_runtime_work.rs"),
     Path("verification/hosted_projection_diagnostic.rs"),
+    Path("crates/astrid-uplink/src/native/transport_identity.rs"),
     Path("crates/astrid-events/src/bus/publication.rs"),
     Path("crates/astrid-storage/src/storage_model/object_record.rs"),
     Path("verification/hosted_uplink_model.rs"),
