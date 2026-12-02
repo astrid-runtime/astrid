@@ -1,4 +1,4 @@
-use super::{AstridHome, WRITE_NATIVE_MARKER, install_native_launch_script};
+use super::{AstridHome, WRITE_NATIVE_MARKER, install_native_launch_script, native_gate_command};
 use astrid_core::{PrincipalId, PrincipalUid, native_executable::PackageDirectory};
 use astrid_mcp::{McpError, ServerConfig, testing::test_secure_mcp_client};
 use astrid_storage::{PrincipalDirectory, principal_state::RuntimeLifecycleGuard};
@@ -30,6 +30,32 @@ fn reported_native_mcp_release_refuses_a_cancelled_lifetime() {
 #[ignore = "requires a Linux host with packaged Bubblewrap and working namespaces"]
 fn reported_native_mcp_package_gate_refuses_a_replaced_operand() {
     assert_release_refused(Invalidation::Executable);
+}
+
+#[test]
+fn shipped_native_launch_gate_reports_the_replaced_package_identity() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = PackageDirectory::open(fixture.path()).unwrap();
+    let program = root.path().join("payload.sh");
+    install_native_launch_script(&program, WRITE_NATIVE_MARKER);
+    let package = root.executable(&program).unwrap();
+    let (_held, identity) = package.gate_pin().unwrap();
+    let (device, inode) = identity.components();
+
+    std::fs::rename(&program, root.path().join("original.sh")).unwrap();
+    install_native_launch_script(&program, WRITE_NATIVE_MARKER);
+    let output = native_gate_command(package.path(), device, inode)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        output.stdout.is_empty(),
+        "the gate must not acknowledge a replacement"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("native MCP payload identity changed"),
+        "{output:?}"
+    );
 }
 
 fn assert_release_refused(invalidate: Invalidation) {
@@ -114,6 +140,8 @@ fn assert_release_refused(invalidate: Invalidation) {
                 "{reason}"
             );
         },
+        // The wrapper can exit during scope observation or readiness polling.
+        // The shipped-gate test checks the precise error before acknowledgement.
         (Invalidation::Executable, McpError::ServerStartFailed { .. }) => {},
         (_, error) => panic!("expected payload release refusal: {error:?}"),
     }

@@ -159,6 +159,24 @@ mod tests {
         assert!(resolve("tool-from-path", &root.join("missing-root")).is_err());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hosted_resolution_returns_the_held_file_name_and_identity() {
+        use std::os::fd::AsRawFd as _;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let program = root.join("fixture");
+        fs::write(&program, b"fixture").unwrap();
+        let (operand, pin) = resolve_hosted("./fixture", &root).unwrap();
+        let (file, identity) = pin.unwrap().gate_pin().unwrap();
+        let descriptor_name = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).unwrap();
+        assert_eq!(Path::new(&operand), descriptor_name);
+        assert_eq!(descriptor_name, program);
+        let (_, expected) = astrid_core::native_executable::open_executable(&program).unwrap();
+        assert!(identity.same_file(expected));
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_dangling_local_entry_cannot_select_path_lookup() {

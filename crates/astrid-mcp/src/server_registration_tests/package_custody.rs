@@ -10,7 +10,15 @@ async fn name_based_restart_preserves_the_pinned_insertion() {
     let program = root.path().join("fixture");
     std::fs::write(&program, b"fixture").unwrap();
     let package = root.executable(&program).unwrap();
-    let manager = ServerManager::new(manual_configs());
+    let missing_command = root.path().join("missing-static-program");
+    let mut configs = ServersConfig::default();
+    configs.servers.insert(
+        "alias".to_owned(),
+        ServerConfig::stdio("alias", missing_command.to_str().unwrap())
+            .trusted()
+            .with_restart_policy(RestartPolicy::Always),
+    );
+    let manager = ServerManager::new(configs.clone());
     let registration = manager
         .register_with_package(
             "alias",
@@ -22,7 +30,8 @@ async fn name_based_restart_preserves_the_pinned_insertion() {
 
     assert!(matches!(
         manager.restart("alias", handler(), None).await,
-        Err(McpError::AuthorizationFailed { .. })
+        Err(McpError::AuthorizationFailed { reason })
+            if reason == "native MCP package restart requires its capsule owner"
     ));
     assert!(
         !manager
@@ -33,4 +42,23 @@ async fn name_based_restart_preserves_the_pinned_insertion() {
     let current = manager.registration("alias").await.unwrap();
     assert!(Arc::ptr_eq(&registration, &current));
     assert_eq!(current.package().unwrap().path(), program);
+
+    let ordinary = ServerManager::new(configs);
+    ordinary
+        .register(
+            "alias",
+            ServerConfig::stdio("alias", program.to_str().unwrap()),
+        )
+        .await
+        .unwrap();
+    assert!(ordinary.should_restart("alias").await);
+    let error = ordinary
+        .restart("alias", handler(), None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, McpError::ServerStartFailed { .. }),
+        "{error:?}"
+    );
+    assert!(ordinary.registration("alias").await.is_none());
 }

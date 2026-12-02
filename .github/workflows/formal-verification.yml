@@ -92,6 +92,8 @@ jobs:
         run: |
           cargo test --locked -p astrid-daemon --test admitted_boot \
             reported_native_mcp_ -- --ignored --nocapture
+          cargo test --locked -p astrid-daemon --test admitted_boot \
+            shipped_native_launch_gate_reports_the_replaced_package_identity
 
       - name: Check acknowledgement waits for the recorded reaper
         run: |
