@@ -39,6 +39,7 @@ pub mod principal;
 pub mod profile;
 pub mod retry;
 mod runtime_scratch;
+pub use runtime_scratch::clear_resolved_runtime_principal_scratch;
 pub mod session_token;
 pub mod storage_filesystem;
 pub mod storage_provider;

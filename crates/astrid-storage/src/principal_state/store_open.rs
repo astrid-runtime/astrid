@@ -472,6 +472,18 @@ pub(super) fn runtime_read_cache_config() -> KvReadCacheConfig<StateOwner> {
     )
 }
 
+fn clear_and_capture_principal_scratch(
+    home: &AstridHome,
+) -> Result<std::path::PathBuf, StorageError> {
+    let principal_scratch_root = home.runtime_principal_scratch_root();
+    astrid_core::clear_resolved_runtime_principal_scratch(&principal_scratch_root).map_err(
+        |error| {
+            StorageError::Connection(format!("clear captured runtime principal scratch: {error}"))
+        },
+    )?;
+    Ok(principal_scratch_root)
+}
+
 async fn assemble_runtime_store(
     home: &AstridHome,
     quota: Arc<dyn KvQuotaResolver<StateOwner>>,
@@ -542,8 +554,9 @@ async fn assemble_runtime_store(
         ),
     );
     let staging = Arc::new(OnceLock::new());
+    let principal_scratch_root = clear_and_capture_principal_scratch(home)?;
     let store = RuntimePrincipalStore {
-        principal_scratch_root: home.runtime_principal_scratch_root().into(),
+        principal_scratch_root: principal_scratch_root.into(),
         quota,
         volume_binding: Arc::downgrade(&volume),
         engine,

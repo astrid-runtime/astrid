@@ -30,8 +30,22 @@ impl crate::dirs::AstridHome {
     /// Returns an error and leaves the subtree untouched when a redirect,
     /// mount boundary, or special entry is present.
     pub fn clear_runtime_principal_scratch(&self) -> io::Result<()> {
-        clear_principal_scratch(&self.runtime_principal_scratch_root())
+        clear_resolved_runtime_principal_scratch(&self.runtime_principal_scratch_root())
     }
+}
+
+/// Clear an already resolved principal-scratch root.
+///
+/// `path` is the exact `run/principals` directory a runtime has captured.
+/// This does not read `ASTRID_RUN_DIR` or resolve the home's run directory
+/// again. Redirects, mount boundaries, and special files fail closed before
+/// any child is removed. The root directory itself is retained.
+///
+/// # Errors
+///
+/// Returns an error and leaves the subtree untouched when validation fails.
+pub fn clear_resolved_runtime_principal_scratch(path: &Path) -> io::Result<()> {
+    clear_principal_scratch(path)
 }
 
 /// Clear all stale children beneath `run/principals`, retaining its root.

@@ -791,6 +791,31 @@ fn runtime_principal_scratch_is_cleared_on_restart() {
     assert!(!stale.parent().unwrap().exists());
 }
 
+#[test]
+fn resolved_principal_scratch_clear_does_not_follow_the_live_run_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(test_home_root(&dir));
+    home.ensure().unwrap();
+    let live = home
+        .runtime_principal_scratch_root()
+        .join("uid-live")
+        .join("tmp");
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::write(live.join("keep"), b"live").unwrap();
+
+    let captured = tempfile::tempdir().unwrap();
+    let captured_root = captured.path().join("principals");
+    let stale = captured_root.join("uid-a").join("tmp");
+    std::fs::create_dir_all(&stale).unwrap();
+    std::fs::write(stale.join("leftover"), b"ephemeral").unwrap();
+
+    crate::clear_resolved_runtime_principal_scratch(&captured_root).unwrap();
+
+    assert!(captured_root.is_dir());
+    assert!(!stale.exists());
+    assert_eq!(std::fs::read(live.join("keep")).unwrap(), b"live");
+}
+
 #[cfg(unix)]
 #[test]
 fn runtime_principal_scratch_rejects_redirects_without_following_or_deleting() {
