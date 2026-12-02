@@ -9,17 +9,18 @@ struct Entry<'a> {
 }
 
 fn subscriber_view<'a>(entry: &'a Entry<'a>, subscriber: &str, firehose: bool)
-    -> (visible: Option<&'a [u8]>)
+    -> (visible: Option<(&'a [u8], bool)>)
     ensures
         visible.is_some() <==> firehose ||
             (entry.principal matches Some(owner) && owner@ == subscriber@),
-        visible matches Some(bytes) ==> bytes@ == entry.payload@,
+        visible matches Some((bytes, required)) ==> bytes@ == entry.payload@
+            && required == !(entry.principal matches Some(owner) && owner@ == subscriber@),
 {
     let chosen = select(entry, subscriber, firehose, |record: &'a Entry<'a>| -> (field: Option<&'a str>)
         ensures field == record.principal,
     { record.principal });
     match chosen {
-        Some(record) => Some(record.payload),
+        Some((record, required)) => Some((record.payload, required)),
         None => None,
     }
 }
@@ -29,12 +30,13 @@ fn subscriber_view<'a>(entry: &'a Entry<'a>, subscriber: &str, firehose: bool)
 /// interprets its grants and device scope; both are adapter assumptions.
 fn registered_view<'a, F>(entry: &'a Entry<'a>, subscriber: &str,
     enabled: bool, keypair: bool, rows: &[crate::hosted_device_profile::Registration],
-    fingerprint: &str, generation: Option<u128>, policy: F) -> (visible: Option<&'a [u8]>)
+    fingerprint: &str, generation: Option<u128>, policy: F) -> (visible: Option<(&'a [u8], bool)>)
     where F: FnOnce(&str, &crate::hosted_device_profile::Registration, &str) -> bool,
     requires forall|record: &crate::hosted_device_profile::Registration|
         #[trigger] policy.requires((subscriber, record, "audit:read_all")),
     ensures
-        visible matches Some(bytes) ==> bytes@ == entry.payload@,
+        visible matches Some((bytes, required)) ==> bytes@ == entry.payload@
+            && required == !(entry.principal matches Some(owner) && owner@ == subscriber@),
         (entry.principal matches Some(owner) && owner@ == subscriber@) ==> visible.is_some(),
         !(entry.principal matches Some(owner) && owner@ == subscriber@) && enabled && keypair &&
             (exists|i:int| crate::hosted_device_profile::eligible(rows@, fingerprint, generation, i))

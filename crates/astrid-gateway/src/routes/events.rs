@@ -185,17 +185,15 @@ fn audit_event_stream(
                 device.as_stamp(),
                 AUDIT_FIREHOSE_CAP,
             );
-            let Some(selected) = disclosure::select(val, caller_principal.as_str(), firehose, |entry| {
+            let Some((selected, requires_firehose)) = disclosure::select(val, caller_principal.as_str(), firehose, |entry| {
                 entry.get("principal").and_then(serde_json::Value::as_str)
             }) else { continue };
-            let actor = selected.get("principal").and_then(serde_json::Value::as_str);
-            let scoped = disclosure::requires_firehose(caller_principal.as_str(), actor);
             // JSON serialization escapes line breaks, so each payload uses
             // one data line and cannot alter the fixed event framing.
             let Ok(payload) = serde_json::to_string(selected) else { continue; };
             yield ScopedFrame {
                 bytes: Bytes::from(format!("event: audit\ndata: {payload}\n\n")),
-                capability: scoped.then(|| requirement.clone()),
+                capability: requires_firehose.then(|| requirement.clone()),
             };
         }
     }

@@ -2,26 +2,22 @@
 use vstd::prelude::*;
 
 verus! {
-/// The principal projection and the returned reference belong to the same record.
+/// Select a record and retain the disclosure requirement derived from its actor.
 pub(crate) fn select<'a, R, F>(record: &'a R, caller: &str, firehose: bool, owner: F)
-    -> (out: Option<&'a R>)
+    -> (out: Option<(&'a R, bool)>)
     where F: FnOnce(&'a R) -> Option<&'a str>,
-    requires !firehose ==> owner.requires((record,)),
+    requires owner.requires((record,)),
     ensures
-        out matches Some(selected) ==> selected == record,
-        firehose ==> out.is_some(),
-        !firehose ==> exists |field: Option<&str>| owner.ensures((record,), field)
-            && (out.is_some() <==> (field matches Some(value) && value@ == caller@)),
+        exists |field: Option<&str>| owner.ensures((record,), field)
+            && {
+                let required = !(field matches Some(value) && value@ == caller@);
+                out == if firehose || !required { Some((record, required)) } else { None }
+            },
 {
-    if firehose {
-        return Some(record);
-    }
     let projected = owner(record);
     assert(owner.ensures((record,), projected));
-    match projected {
-        Some(field) if field == caller => Some(record),
-        _ => None,
-    }
+    let required = requires_firehose(caller, projected);
+    if firehose || !required { Some((record, required)) } else { None }
 }
 /// Carry firehose for the same actor projection into output release.
 pub(crate) fn requires_firehose(caller: &str, actor: Option<&str>) -> (required: bool)
