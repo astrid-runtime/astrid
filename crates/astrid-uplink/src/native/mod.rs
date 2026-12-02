@@ -32,7 +32,7 @@ use astrid_core::kernel_api::{KernelRequest, KernelResponse};
 #[cfg(all(test, unix))]
 use astrid_core::local_transport::LocalWriteHalf;
 use astrid_core::local_transport::{self, LocalListener, LocalStream};
-use astrid_core::profile::device_sessions::DeviceSessions;
+use astrid_core::profile::device_sessions::{DeviceSession, DeviceSessions};
 use astrid_core::session_token::SessionToken;
 use astrid_core::{PrincipalId, PrincipalUid};
 use astrid_events::{AstridEvent, EventBus, EventMetadata};
@@ -94,7 +94,8 @@ struct ReservedResponse {
     topic: String,
 }
 
-struct ConnectionAdmission {
+struct ConnectionAdmission<'a> {
+    device_session: Option<&'a DeviceSession>,
     _permit: tokio::sync::OwnedSemaphorePermit,
     initial_message: Option<IpcMessage>,
     reserved_response: Option<ReservedResponse>,
@@ -146,11 +147,19 @@ impl ConnectionRuntime {
                 }
             },
         };
-        let serve = || self.serve_authenticated(stream, handshake_permit, identity, shutdown);
-        if let Some(session) = session {
-            session.serve(serve).await;
+        let serve = self.serve_authenticated(
+            stream,
+            handshake_permit,
+            identity,
+            shutdown,
+            session.as_ref(),
+        );
+        if let Some(session) = &session {
+            // The serving future borrows the exact session, so the transport
+            // and pending effects are dropped before its receiver can close.
+            let _ = session.while_live(Box::pin(serve)).await;
         } else {
-            serve().await;
+            serve.await;
         }
     }
 
@@ -160,16 +169,19 @@ impl ConnectionRuntime {
         handshake_permit: tokio::sync::OwnedSemaphorePermit,
         identity: AuthenticatedIdentity,
         shutdown: tokio::sync::watch::Receiver<bool>,
+        device_session: Option<&DeviceSession>,
     ) {
         let admission =
             if let Ok(permit) = Arc::clone(&self.established_permits).try_acquire_owned() {
                 ConnectionAdmission {
+                    device_session,
                     _permit: permit,
                     initial_message: None,
                     reserved_response: None,
                 }
             } else {
-                let Some(admission) = self.admit_reserved_admin(&mut stream).await else {
+                let Some(admission) = self.admit_reserved_admin(&mut stream, device_session).await
+                else {
                     return;
                 };
                 admission
@@ -192,7 +204,11 @@ impl ConnectionRuntime {
         .await;
     }
 
-    async fn admit_reserved_admin(&self, stream: &mut LocalStream) -> Option<ConnectionAdmission> {
+    async fn admit_reserved_admin<'a>(
+        &self,
+        stream: &mut LocalStream,
+        device_session: Option<&'a DeviceSession>,
+    ) -> Option<ConnectionAdmission<'a>> {
         let mut reader = FramedReader::new(stream);
         let message =
             match tokio::time::timeout(RESERVED_ADMIN_ADMISSION_TIMEOUT, reader.read_message())
@@ -222,6 +238,7 @@ impl ConnectionRuntime {
             return None;
         };
         Some(ConnectionAdmission {
+            device_session,
             _permit: permit,
             initial_message: Some(message),
             reserved_response: Some(reserved_response),
@@ -612,7 +629,7 @@ async fn serve_connection(
     event_bus: Arc<EventBus>,
     receiver: egress::Subscription,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
-    mut admission: ConnectionAdmission,
+    mut admission: ConnectionAdmission<'_>,
     services: impl Into<ConnectionServices>,
 ) {
     let services = services.into();
@@ -627,7 +644,8 @@ async fn serve_connection(
         return;
     };
     let (reader, writer) = local_transport::split(stream);
-    let mut writer = write_authority::ScopedWriter::new(writer, &identity, authority);
+    let mut writer =
+        write_authority::ScopedWriter::new(writer, &identity, authority, admission.device_session);
     let mut reader = FramedReader::new(reader);
     let mut stream_accumulators = HashMap::new();
     let reserved_admin = admission.reserved_response.is_some();

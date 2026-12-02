@@ -310,8 +310,9 @@ async fn overlapping_human_replies_claim_once_and_abandoned_wait_allows_retry() 
     );
 }
 
-async fn socket_admission(permits: Arc<tokio::sync::Semaphore>) -> ConnectionAdmission {
+async fn socket_admission(permits: Arc<tokio::sync::Semaphore>) -> ConnectionAdmission<'static> {
     ConnectionAdmission {
+        device_session: None,
         _permit: permits.acquire_owned().await.unwrap(),
         initial_message: None,
         reserved_response: None,
@@ -535,6 +536,7 @@ async fn pending_socket_admission_drains_egress_and_releases_on_eof_or_shutdown(
         let (shutdown, watch) = tokio::sync::watch::channel(false);
         let permits = Arc::new(tokio::sync::Semaphore::new(1));
         let admission = ConnectionAdmission {
+            device_session: None,
             _permit: permits.clone().acquire_owned().await.unwrap(),
             initial_message: None,
             reserved_response: None,

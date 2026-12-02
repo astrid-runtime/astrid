@@ -5,6 +5,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use astrid_core::profile::device_sessions::DeviceSession;
 use astrid_core::{PrincipalId, PrincipalUid};
 use tokio::io::AsyncWrite;
 
@@ -71,12 +72,13 @@ impl<'a> NativeDeliveryBinding<'a> {
 }
 
 enum WriteAuthority<'a> {
-    Unscoped,
+    Standalone(Option<&'a DeviceSession>),
     Refused,
     Bound {
         principal: &'a PrincipalId,
         uid: PrincipalUid,
         scope: &'a PrincipalWriteScope,
+        device_session: &'a DeviceSession,
     },
 }
 
@@ -90,15 +92,19 @@ impl<'a, W> ScopedWriter<'a, W> {
         writer: W,
         identity: &'a AuthenticatedIdentity,
         authority: Option<&'a PrincipalAuthority>,
+        device_session: Option<&'a DeviceSession>,
     ) -> Self {
-        let authority = match (authority, identity.principal_uid) {
-            (Some(authority), Some(uid)) => WriteAuthority::Bound {
+        let authority = match (authority, identity.principal_uid, device_session) {
+            (Some(authority), Some(uid), Some(device_session)) => WriteAuthority::Bound {
                 principal: &identity.principal,
                 uid,
                 scope: &authority.write,
+                device_session,
             },
-            (None, None) => WriteAuthority::Unscoped,
-            (Some(_), None) if !identity.is_principal_verified() => WriteAuthority::Unscoped,
+            (None, None, session) => WriteAuthority::Standalone(session),
+            (Some(_), None, None) if !identity.is_principal_verified() => {
+                WriteAuthority::Standalone(None)
+            },
             _ => WriteAuthority::Refused,
         };
         Self { writer, authority }
@@ -109,18 +115,22 @@ impl<'a, W> ScopedWriter<'a, W> {
         operation: impl FnOnce(&mut W) -> Poll<io::Result<T>>,
     ) -> Poll<io::Result<T>> {
         match &self.authority {
-            WriteAuthority::Unscoped => operation(&mut self.writer),
+            WriteAuthority::Standalone(None) => operation(&mut self.writer),
+            WriteAuthority::Standalone(Some(session)) => session
+                .with_live_poll(|| operation(&mut self.writer))
+                .unwrap_or_else(refused),
             WriteAuthority::Refused => refused(),
             WriteAuthority::Bound {
                 principal,
                 uid,
                 scope,
+                device_session,
             } => {
                 let mut operation = Some(operation);
                 let mut outcome = None;
                 scope(principal, *uid, &mut || {
                     if let Some(operation) = transport_identity::take_poll(&mut operation) {
-                        outcome = Some(operation(&mut self.writer));
+                        outcome = device_session.with_live_poll(|| operation(&mut self.writer));
                     }
                 });
                 outcome.unwrap_or_else(refused)
@@ -153,7 +163,7 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for ScopedWriter<'_, W> {
 fn refused<T>() -> Poll<io::Result<T>> {
     Poll::Ready(Err(io::Error::new(
         io::ErrorKind::PermissionDenied,
-        "native socket principal authority unavailable",
+        "native socket write authority unavailable",
     )))
 }
 

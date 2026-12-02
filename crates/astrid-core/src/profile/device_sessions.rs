@@ -333,6 +333,13 @@ impl DeviceSession {
         *self.signal.borrow()
     }
 
+    /// Poll one synchronous effect while holding this session's retirement signal.
+    /// The effect must not call back into session management or suspend.
+    pub fn with_live_poll<T>(&self, effect: impl FnOnce() -> T) -> Option<T> {
+        let signal = self.signal.borrow();
+        phase::poll_live(*signal, effect)
+    }
+
     /// Run one operation under this session. Retirement cancels the operation,
     /// and the receiver stays live until its future has been dropped.
     pub async fn while_live<F: Future>(&self, operation: F) -> Option<F::Output> {

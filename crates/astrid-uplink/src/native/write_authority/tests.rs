@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::task::{Context, Poll, Waker};
 
 use super::*;
+use astrid_core::profile::{DeviceKeyId, device_sessions::DeviceSessions};
 use astrid_events::ipc::RequestOwnerId;
 
 struct RecordingSocket {
@@ -71,10 +72,20 @@ fn identity(uid: PrincipalUid) -> AuthenticatedIdentity {
     AuthenticatedIdentity {
         principal: PrincipalId::new("alice").expect("principal"),
         principal_uid: Some(uid),
-        device_key_id: Some("verified-device".to_owned()),
+        device_key_id: Some("a".repeat(16)),
         registration: None,
         request_owner: RequestOwnerId::generate(),
     }
+}
+
+fn session_for(sessions: &DeviceSessions, identity: &AuthenticatedIdentity) -> DeviceSession {
+    let key = DeviceKeyId::new(identity.device_key_id.clone().expect("signed identity"))
+        .expect("valid device key");
+    sessions
+        .challenge(identity.principal.clone())
+        .expect("admitted device challenge")
+        .bind(key, identity.registration)
+        .expect("live device")
 }
 
 #[test]
@@ -91,7 +102,8 @@ fn frame_cannot_resume_writing_after_its_principal_loses_authority() {
         suspend_body: true,
     };
     let authority = authority(&live, uid);
-    let mut writer = ScopedWriter::new(socket, &identity, Some(&authority));
+    let session = session_for(&DeviceSessions::default(), &identity);
+    let mut writer = ScopedWriter::new(socket, &identity, Some(&authority), Some(&session));
     let mut frame = pin!(crate::native::framing::write_frame(&mut writer, b"reply"));
     let mut cx = Context::from_waker(Waker::noop());
 
@@ -122,7 +134,8 @@ fn flush_and_shutdown_also_require_authority_and_poll_once() {
         suspend_body: false,
     };
     let authority = authority(&live, uid);
-    let mut writer = ScopedWriter::new(socket, &identity, Some(&authority));
+    let session = session_for(&DeviceSessions::default(), &identity);
+    let mut writer = ScopedWriter::new(socket, &identity, Some(&authority), Some(&session));
     let mut cx = Context::from_waker(Waker::noop());
 
     assert!(matches!(
@@ -156,7 +169,7 @@ fn hosted_socket_requires_a_captured_uid_for_signed_output() {
     identity.principal_uid = None;
     let mut cx = Context::from_waker(Waker::noop());
 
-    let mut signed = ScopedWriter::new(tokio::io::sink(), &identity, Some(&authority));
+    let mut signed = ScopedWriter::new(tokio::io::sink(), &identity, Some(&authority), None);
     let Poll::Ready(Err(error)) = Pin::new(&mut signed).poll_write(&mut cx, b"reply") else {
         panic!("signed output without its captured UID must be refused");
     };
@@ -164,9 +177,47 @@ fn hosted_socket_requires_a_captured_uid_for_signed_output() {
 
     identity.device_key_id = None;
     identity.principal = PrincipalId::anonymous();
-    let mut legacy = ScopedWriter::new(tokio::io::sink(), &identity, Some(&authority));
+    let mut legacy = ScopedWriter::new(tokio::io::sink(), &identity, Some(&authority), None);
     assert!(matches!(
         Pin::new(&mut legacy).poll_write(&mut cx, b"reply"),
         Poll::Ready(Ok(5))
     ));
+}
+
+#[test]
+fn partial_frame_cannot_resume_after_the_exact_device_session_retires() {
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let identity = identity(uid);
+    let principals_live = Arc::new(Mutex::new(true));
+    let authority = authority(&principals_live, uid);
+    let sessions = DeviceSessions::default();
+    let session = session_for(&sessions, &identity);
+    let key = DeviceKeyId::new(identity.device_key_id.clone().expect("signed identity"))
+        .expect("valid device key");
+    let backend_polls = Arc::new(AtomicUsize::new(0));
+    let socket = RecordingSocket {
+        live: Arc::clone(&principals_live),
+        writes: Arc::clone(&backend_polls),
+        flushes: Arc::new(AtomicUsize::new(0)),
+        shutdowns: Arc::new(AtomicUsize::new(0)),
+        suspend_body: true,
+    };
+    let mut retire = pin!(sessions.retire(&identity.principal, &key));
+    let mut cx = Context::from_waker(Waker::noop());
+    {
+        let mut writer = ScopedWriter::new(socket, &identity, Some(&authority), Some(&session));
+        let mut frame = pin!(crate::native::framing::write_frame(&mut writer, b"reply"));
+        assert!(frame.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(backend_polls.load(Ordering::Relaxed), 2);
+        assert!(retire.as_mut().poll(&mut cx).is_pending());
+        assert!(session.is_retired());
+        assert!(*principals_live.try_lock().expect("no guard across Pending"));
+        let Poll::Ready(Err(error)) = frame.as_mut().poll(&mut cx) else {
+            panic!("the retired device must not continue writing");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(backend_polls.load(Ordering::Relaxed), 2);
+    }
+    drop(session);
+    assert!(matches!(retire.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
 }

@@ -5,6 +5,17 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Invoke the synchronous effect only while its observed session is live.
+pub(super) fn poll_live<T, F: FnOnce() -> T>(retired: bool, effect: F) -> (result: Option<T>)
+    requires !retired ==> effect.requires(()),
+    ensures
+        retired ==> result.is_none(),
+        !retired ==> (result matches Some(value) && effect.ensures((), value)),
+{
+    if retired { None } else { Some(effect()) }
+}
+
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RetirementScope {
     Fingerprint,
