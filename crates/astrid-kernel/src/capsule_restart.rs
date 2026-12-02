@@ -78,9 +78,10 @@ impl Kernel {
                     tracing::warn!(capsule_id = %id, %principal, %error,
                         "Capsule reloaded but the old runtime failed to unload");
                 },
-                RestartOutcome::Superseded => {
-                    anyhow::bail!("capsule '{id}' changed generation during reload")
-                },
+                RestartOutcome::Superseded => anyhow::bail!(
+                    "capsule '{id}' for principal '{principal}' observed generation {generation} was superseded during reload",
+                    generation = runtime.generation()
+                ),
             }
             self.publish_capsules_loaded().await;
         } else {
