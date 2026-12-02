@@ -229,17 +229,17 @@ fn supervise_mcp_child(mut pending: Vec<u64>, receipt: u64) -> (out: Vec<u64>)
 
 /// Compose manifest admission with the two authority fields read by stdio
 /// command preparation. The native ServerConfig assembly transfers the fields.
-fn native_capsule_command<D,P,C,T,E,B:crate::stdio_policy::Builder<C,T,E>>(
-    builder:&mut B, domains:&[D], peers:&[P], program:&str, config:&C,
+fn native_capsule_command<D,L,P,C,T,E,B:crate::stdio_policy::Builder<C,T,E>>(
+    builder:&mut B, domains:&[D], listeners:&[L], peers:&[P], program:&str, config:&C,
 ) -> (out:Option<Result<T,E>>)
-    ensures if domains.len() > 0 || peers.len() > 0 {
+    ensures if domains.len() > 0 || listeners.len() > 0 || peers.len() > 0 {
         out.is_none() && final(builder).calls() == old(builder).calls()
     } else {
         out matches Some(result) && final(builder).calls() == old(builder).calls().push(
             crate::stdio_policy::Build::Sandboxed(program@,*config,false,result))
     },
 {
-    let settings = crate::capsule_stdio_network::admit(domains,peers)?;
+    let settings = crate::capsule_stdio_network::admit(domains,listeners,peers)?;
     Some(crate::stdio_policy::prepare(builder,program,config,settings.trusted,settings.allow_network))
 }
 
@@ -346,16 +346,16 @@ fn platform_network<C:crate::seatbelt_profile::Components>(network:bool, rules:&
     (profile,mounts)
 }
 
-fn capsule_platform_network<D,P,C:crate::seatbelt_profile::Components>(domains:&[D], peers:&[P], rules:&crate::seatbelt_profile::Rules, mounts:Vec<&'static str>)
+fn capsule_platform_network<D,L,P,C:crate::seatbelt_profile::Components>(domains:&[D], listeners:&[L], peers:&[P], rules:&crate::seatbelt_profile::Rules, mounts:Vec<&'static str>)
     -> (out:Option<(String,Vec<&'static str>)>)
     ensures match out {
-        None => domains.len() > 0 || peers.len() > 0,
-        Some((profile,args)) => domains.len() == 0 && peers.len() == 0 &&
+        None => domains.len() > 0 || listeners.len() > 0 || peers.len() > 0,
+        Some((profile,args)) => domains.len() == 0 && listeners.len() == 0 && peers.len() == 0 &&
             profile@ == "(version 1)\n(deny default)\n(allow process-exec*)\n(allow process-fork)\n"@ + seatbelt_file_policy::<C>(rules) &&
             args@ == mounts@ + seq!["--unshare-all","--die-with-parent","--"],
     },
 {
-    let settings = crate::capsule_stdio_network::admit(domains,peers)?;
+    let settings = crate::capsule_stdio_network::admit(domains,listeners,peers)?;
     Some(platform_network::<C>(settings.allow_network,rules,mounts))
 }
 

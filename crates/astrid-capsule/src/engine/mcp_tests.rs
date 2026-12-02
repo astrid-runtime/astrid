@@ -126,9 +126,21 @@ mod tests {
                 astrid_core::PrincipalUid::from_bytes([1; 32]),
             )
             .unwrap();
-        for (domain, tcp) in [(false, false), (true, false), (false, true), (true, true)] {
+        let cases = [
+            // Uplink, domain, bind address, outbound peer.
+            (false, false, false, false),
+            (true, false, false, false),
+            (true, true, false, false),
+            (true, false, true, false),
+            (true, false, false, true),
+            (true, true, true, true),
+        ];
+        for (uplink, domain, listener, tcp) in cases {
             let mut manifest = dummy_manifest("test-command", vec!["test-command"]);
-            manifest.capabilities.uplink = true;
+            manifest.capabilities.uplink = uplink;
+            if listener {
+                manifest.capabilities.net_bind.push("127.0.0.1:9".into());
+            }
             if tcp {
                 manifest
                     .capabilities
@@ -149,7 +161,7 @@ mod tests {
                 crate::capsule::CapsuleId::from_static("test-capsule"),
                 1,
             )));
-            if !domain && !tcp {
+            if !domain && !listener && !tcp {
                 engine.load(&context).await.unwrap();
                 let config = engine.prepared_config().unwrap();
                 assert_eq!(config.transport, astrid_mcp::Transport::Stdio);
@@ -165,6 +177,7 @@ mod tests {
                     .to_string()
                     .contains("cannot enforce destination-scoped network access")
             );
+            assert!(engine.prepared_config().is_none());
             assert!(
                 engine
                     .activate()

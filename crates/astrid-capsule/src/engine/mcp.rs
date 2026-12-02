@@ -169,6 +169,7 @@ impl ExecutionEngine for McpHostEngine {
         // destination grant must never be widened to that switch.
         let Some(settings) = network::admit(
             &self.manifest.capabilities.net,
+            &self.manifest.capabilities.net_bind,
             &self.manifest.capabilities.net_connect,
         ) else {
             return Err(CapsuleError::UnsupportedEntryPoint(

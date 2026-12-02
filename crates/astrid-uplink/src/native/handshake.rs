@@ -148,7 +148,7 @@ where
     } else {
         send_response(&mut stream, &response)
             .await
-            .map_err(acknowledgement_error)?;
+            .map_err(|error| format!("failed to send handshake response: {error}"))?;
         (stream, None)
     };
     let safe_version: String = request.client_version.chars().take(64).collect();
@@ -180,12 +180,8 @@ impl<S: AsyncWrite + Unpin> PendingAcknowledgement<S> {
             .while_live(send_response(&mut writer, response))
             .await
             .ok_or_else(|| "device retired before handshake acknowledgement".to_owned())?
-            .map_err(acknowledgement_error)
+            .map_err(|error| format!("failed to send handshake response: {error}"))
     }
-}
-
-fn acknowledgement_error(error: std::io::Error) -> String {
-    format!("failed to send handshake response: {error}")
 }
 
 async fn read_request<S>(stream: &mut S) -> Result<HandshakeRequest, String>
