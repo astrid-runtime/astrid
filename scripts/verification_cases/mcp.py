@@ -128,6 +128,21 @@ def defects():
         lambda text: replace_once(text, "bind(scope)?;", "let _ = bind(scope);"),
         release,
     )
+    yield (
+        "Native MCP may release a parked payload after lifetime cancellation",
+        release,
+        lambda text: replace_once(text, "    if live {\n        release(process)",
+                                  "    if true {\n        release(process)"),
+        release,
+    )
+    deferred = Path("verification/hosted_mcp_peer.rs")
+    yield (
+        "Native MCP deferred release may use a replaced registration",
+        deferred,
+        lambda text: replace_once(text, "        if *row == insertion { Some(()) } else { None }",
+                                  "        Some(())"),
+        deferred,
+    )
     scope_wire = Path("crates/astrid-mcp/src/process_transport/linux_scope_wire.rs")
     yield (
         "Native containment may encode a different namespace device",

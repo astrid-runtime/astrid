@@ -915,3 +915,7 @@ fn reported_native_mcp_parent_loss_preserves_scope_for_shipped_restart() {
     }
     assert_shipped_daemon_clears_journal(&home, &workspace, &fixture.path().join("recovered.log"));
 }
+
+#[cfg(target_os = "linux")]
+#[path = "admitted_boot/deferred_mcp.rs"]
+mod deferred_mcp;

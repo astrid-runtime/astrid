@@ -55,6 +55,9 @@ astrid-mcp = { workspace = true }
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+astrid-mcp = { workspace = true, features = ["test-support"] }
+
 [dev-dependencies]
 astrid-crypto = { workspace = true }
 astrid-events = { workspace = true }

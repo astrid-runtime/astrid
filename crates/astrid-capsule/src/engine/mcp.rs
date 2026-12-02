@@ -281,9 +281,24 @@ impl ExecutionEngine for McpHostEngine {
                 &server_id,
                 config,
                 |start| {
-                    launch_scope::dispatch(scope, start, StdioStart::run, |uid, start| {
+                    #[cfg(target_os = "linux")]
+                    let system_start = |start: StdioStart<'_>| {
+                        let cancelled = self.cancelled.clone();
+                        start.park_system(move || !cancelled.is_cancelled())
+                    };
+                    #[cfg(not(target_os = "linux"))]
+                    let system_start = StdioStart::run;
+                    launch_scope::dispatch(scope, start, system_start, |uid, start| {
                         directory
-                            .with_bound_input(&principal, uid, start, StdioStart::run)
+                            .with_bound_input(&principal, uid, start, |start| {
+                                cfg_select! {
+                                    target_os = "linux" => {
+                                        let cancelled = self.cancelled.clone();
+                                        start.park_principal(&directory, &principal, uid, move || !cancelled.is_cancelled())
+                                    },
+                                    _ => start.run(),
+                                }
+                            })
                             .map_err(|_| McpError::AuthorizationFailed {
                                 reason: format!(
                                     "MCP process owner for {principal} changed before native start"

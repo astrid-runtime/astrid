@@ -77,6 +77,54 @@ fn start_current_principal_registration(
     Ok(principal_stdio_start(owner, alias, forward, reverse, registration))
 }
 
+/// Compose the current insertion and owner decisions at deferred payload release.
+fn release_parked_principal_registration<R, F: FnOnce((u64, u64)) -> Result<R, ()>>(
+    registrations: &HashMap<String, u64>,
+    name: &str,
+    insertion: u64,
+    alias: &[u8],
+    uid: &[u8; 32],
+    forward: Option<&[u8; 32]>,
+    reverse: Option<&[u8]>,
+    live: bool,
+    parked: (u64, u64),
+    release: F,
+) -> (out: Result<Result<R, ()>, LookupError>)
+    requires hash_map_inv(registrations), live ==> release.requires((parked,)),
+    ensures match out {
+        Err(LookupError::Missing) =>
+            forall|k: String| #[trigger] registrations@.contains_key(k) ==> k@ != name@,
+        Err(LookupError::Disconnected) =>
+            exists|k: String| #[trigger] registrations@.contains_key(k)
+                && k@ == name@ && registrations@[k] != insertion,
+        Ok(decision) =>
+            (exists|k: String| #[trigger] registrations@.contains_key(k)
+                && k@ == name@ && registrations@[k] == insertion)
+                && if live && (forward matches Some(current) && current@ == uid@)
+                    && (reverse matches Some(current) && current@ == alias@)
+                { release.ensures((parked,), decision) } else { decision == Err(()) },
+    },
+{
+    select(registrations, name, |row: &u64| -> (chosen: Option<()>)
+        ensures chosen == if *row == insertion { Some(()) } else { None },
+    {
+        if *row == insertion { Some(()) } else { None }
+    })?;
+    let authorized = crate::principal_binding::with_pair(
+        alias, uid, forward, reverse, parked,
+        |process: (u64, u64)| -> (result: Result<R, ()>)
+            requires process == parked,
+            ensures if live { release.ensures((process,), result) } else { result == Err(()) },
+        {
+            crate::launch_release_policy::release_if_live(process, live, (), release)
+        },
+    );
+    Ok(match authorized {
+        Ok(released) => released,
+        Err(_) => Err(()),
+    })
+}
+
 /// A missing, unopened or replaced connection cannot change the installed tools.
 fn publish_installed_tool_list(
     installed: Option<&u64>, origin: &u64, old_tools: u64, notice: u64,

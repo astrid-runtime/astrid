@@ -48,10 +48,17 @@ impl OwnedProcessTransport {
     }
 
     pub(crate) fn new_observed_with_admission<A>(
-        mut command: CommandWrap,
+        command: CommandWrap,
         observe: impl FnOnce(ProcessTermination),
         admit: impl FnOnce(Option<u32>, &mut ChildStdin, ProcessAdmission) -> io::Result<A>,
     ) -> io::Result<(Self, A)> {
+        Self::park_observed(command, observe)?.admit(admit)
+    }
+
+    pub(crate) fn park_observed(
+        mut command: CommandWrap,
+        observe: impl FnOnce(ProcessTermination),
+    ) -> io::Result<ParkedProcess> {
         command
             .command_mut()
             .stdin(Stdio::piped())
@@ -82,25 +89,17 @@ impl OwnedProcessTransport {
             #[cfg(target_os = "linux")]
             observed_reaper,
         ));
-        let (stdout, mut stdin) = pipes.inspect_err(|_| termination.force())?;
-        let mut pending = PendingAdmission(Some(&termination));
-        let admitted = admit(
+        let (stdout, stdin) = pipes.inspect_err(|_| termination.force())?;
+        Ok(ParkedProcess {
             pid,
-            &mut stdin,
-            ProcessAdmission {
+            stdout,
+            stdin,
+            pending: PendingAdmission(Some(termination)),
+            admission: ProcessAdmission {
                 #[cfg(target_os = "linux")]
                 reaper,
             },
-        )?;
-        pending.0 = None;
-        drop(pending);
-        Ok((
-            Self {
-                transport: AsyncRwTransport::new(stdout, stdin),
-                termination,
-            },
-            admitted,
-        ))
+        })
     }
 
     pub(crate) fn termination(&self) -> ProcessTermination {
@@ -120,13 +119,54 @@ impl OwnedProcessTransport {
     }
 }
 
-// Receipt observers may outlive this call. They cannot be left waiting for a
-// parked child if the admission callback exits before transferring the pipes.
-struct PendingAdmission<'a>(Option<&'a ProcessTermination>);
+/// A spawned process with retained cleanup and its protocol pipes still owned.
+pub(crate) struct ParkedProcess {
+    pid: Option<u32>,
+    stdout: ChildStdout,
+    stdin: ChildStdin,
+    pending: PendingAdmission,
+    admission: ProcessAdmission,
+}
 
-impl Drop for PendingAdmission<'_> {
+impl ParkedProcess {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn monitor_pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    pub(crate) fn admit<A>(
+        self,
+        admit: impl FnOnce(Option<u32>, &mut ChildStdin, ProcessAdmission) -> io::Result<A>,
+    ) -> io::Result<(OwnedProcessTransport, A)> {
+        let Self {
+            pid,
+            stdout,
+            mut stdin,
+            mut pending,
+            admission,
+        } = self;
+        let admitted = admit(pid, &mut stdin, admission)?;
+        let termination = pending
+            .0
+            .take()
+            .ok_or_else(|| io::Error::other("parked process is missing its cleanup receipt"))?;
+        Ok((
+            OwnedProcessTransport {
+                transport: AsyncRwTransport::new(stdout, stdin),
+                termination,
+            },
+            admitted,
+        ))
+    }
+}
+
+// Receipt observers may outlive admission. Always force a parked child if
+// its owner is cancelled before transferring the pipes.
+struct PendingAdmission(Option<ProcessTermination>);
+
+impl Drop for PendingAdmission {
     fn drop(&mut self) {
-        if let Some(receipt) = self.0 {
+        if let Some(receipt) = &self.0 {
             receipt.force();
         }
     }

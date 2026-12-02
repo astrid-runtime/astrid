@@ -40,4 +40,21 @@ pub(crate) fn publish_then_release<S, E, L: Launch<S, E>, B: FnOnce(&S) -> Resul
     launch.release(scope)
 }
 
+/// Admit the exact parked process only at a live lifetime observation.
+pub(crate) fn release_if_live<P, R, E, F: FnOnce(P) -> Result<R, E>>(
+    process: P,
+    live: bool,
+    stopped: E,
+    release: F,
+) -> (out: Result<R, E>)
+    requires live ==> release.requires((process,)),
+    ensures if live { release.ensures((process,), out) } else { out == Err(stopped) },
+{
+    if live {
+        release(process)
+    } else {
+        Err(stopped)
+    }
+}
+
 }

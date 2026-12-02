@@ -6,6 +6,8 @@ use rmcp::{ClientCacheConfig, ClientServiceExt};
 use tokio::sync::mpsc;
 use tracing::info;
 
+#[cfg(target_os = "linux")]
+use super::parked_launch::{DeferredRelease, ParkedLaunch, ReleaseAuthority};
 use super::{McpService, Registration, ServerManager};
 use crate::capabilities::{AstridClientHandler, CapabilitiesHandler, ServerNotice};
 use crate::error::{McpError, McpResult};
@@ -22,10 +24,39 @@ pub struct StdioStart<'a> {
 
 /// The process transport from a completed native start, before negotiation.
 #[must_use]
-pub struct StartedStdio(OwnedProcessTransport);
+pub struct StartedStdio(NativeStart);
+
+enum NativeStart {
+    Ready(OwnedProcessTransport),
+    #[cfg(target_os = "linux")]
+    Parked(ParkedLaunch),
+}
+
+impl StartedStdio {
+    #[cfg(target_os = "linux")]
+    pub(super) async fn finish(
+        self,
+        manager: &ServerManager,
+        registration: &Arc<Registration>,
+    ) -> McpResult<OwnedProcessTransport> {
+        match self.0 {
+            NativeStart::Ready(transport) => Ok(transport),
+            NativeStart::Parked(launch) => launch.finish(manager, registration).await,
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn into_transport(self) -> OwnedProcessTransport {
+        let NativeStart::Ready(transport) = self.0;
+        transport
+    }
+}
 
 pub(crate) fn start_stdio(start: StdioStart<'_>) -> McpResult<StartedStdio> {
-    start.run()
+    cfg_select! {
+        target_os = "linux" => start.park_system(|| true),
+        _ => start.run(),
+    }
 }
 
 impl<'a> StdioStart<'a> {
@@ -45,6 +76,53 @@ impl<'a> StdioStart<'a> {
     ///
     /// Returns an error when command preparation or native process creation fails.
     pub fn run(self) -> McpResult<StartedStdio> {
+        self.start(
+            #[cfg(target_os = "linux")]
+            None,
+        )
+    }
+
+    /// Start the wrapper for a system-owned registration before awaiting its report.
+    ///
+    /// # Errors
+    /// Returns an error if command preparation or wrapper creation fails.
+    #[cfg(target_os = "linux")]
+    pub fn park_system(
+        self,
+        is_live: impl FnOnce() -> bool + Send + 'static,
+    ) -> McpResult<StartedStdio> {
+        self.start(Some(DeferredRelease {
+            authority: ReleaseAuthority::System,
+            is_live: Box::new(is_live),
+        }))
+    }
+
+    /// Start a wrapper whose payload release must recheck this admitted principal.
+    ///
+    /// # Errors
+    /// Returns an error if command preparation or wrapper creation fails.
+    #[cfg(target_os = "linux")]
+    pub fn park_principal(
+        self,
+        directory: &astrid_storage::PrincipalDirectory,
+        principal: &astrid_core::principal::PrincipalId,
+        uid: astrid_core::identity::PrincipalUid,
+        is_live: impl FnOnce() -> bool + Send + 'static,
+    ) -> McpResult<StartedStdio> {
+        self.start(Some(DeferredRelease {
+            authority: ReleaseAuthority::Principal {
+                directory: directory.clone(),
+                principal: principal.clone(),
+                uid,
+            },
+            is_live: Box::new(is_live),
+        }))
+    }
+
+    fn start(
+        self,
+        #[cfg(target_os = "linux")] deferred: Option<DeferredRelease>,
+    ) -> McpResult<StartedStdio> {
         let name = self.registration.key();
         let config = self.registration.config();
         let command = config.command.as_ref().ok_or_else(|| {
@@ -73,6 +151,17 @@ impl<'a> StdioStart<'a> {
         let command = wrap_process_tree(prepared.command);
         #[cfg(target_os = "linux")]
         if let Some(report) = prepared.report {
+            if let Some(release) = deferred {
+                let process = OwnedProcessTransport::park_observed(command, |receipt| {
+                    self.record_termination(receipt);
+                })
+                .map_err(|error| start_error(self.registration, &error))?;
+                return Ok(StartedStdio(NativeStart::Parked(ParkedLaunch {
+                    process,
+                    report,
+                    release,
+                })));
+            }
             let launch = self.manager.linux_launch.get().ok_or_else(|| {
                 McpError::ConfigError("native containment authority missing at launch".to_owned())
             })?;
@@ -81,9 +170,9 @@ impl<'a> StdioStart<'a> {
                 |receipt| self.record_termination(receipt),
                 |pid, stdin, admission| launch.admit(report, pid, stdin, admission),
             )
-            .map_err(|error| self.start_error(&error))?;
+            .map_err(|error| start_error(self.registration, &error))?;
             launch.retire_after_cleanup(record, transport.termination());
-            return Ok(StartedStdio(transport));
+            return Ok(StartedStdio(NativeStart::Ready(transport)));
         }
         self.spawn(command)
     }
@@ -95,8 +184,8 @@ impl<'a> StdioStart<'a> {
         let transport = OwnedProcessTransport::new_observed(command, |receipt| {
             self.record_termination(receipt);
         })
-        .map_err(|error| self.start_error(&error))?;
-        Ok(StartedStdio(transport))
+        .map_err(|error| start_error(self.registration, &error))?;
+        Ok(StartedStdio(NativeStart::Ready(transport)))
     }
 
     fn record_termination(&self, receipt: ProcessTermination) {
@@ -107,19 +196,19 @@ impl<'a> StdioStart<'a> {
             .record(self.registration, receipt.clone());
         self.registration.record_termination(receipt);
     }
+}
 
-    fn start_error(&self, error: &std::io::Error) -> McpError {
-        McpError::ServerStartFailed {
-            name: self.registration.key().to_owned(),
-            reason: error.to_string(),
-        }
+pub(super) fn start_error(registration: &Registration, error: &std::io::Error) -> McpError {
+    McpError::ServerStartFailed {
+        name: registration.key().to_owned(),
+        reason: error.to_string(),
     }
 }
 
 impl ServerManager {
     pub(super) async fn handshake_stdio(
         name: &str,
-        StartedStdio(transport): StartedStdio,
+        transport: OwnedProcessTransport,
         handler: Arc<CapabilitiesHandler>,
         notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
     ) -> McpResult<(McpService, Option<ServerInfo>, Vec<ToolDefinition>)> {

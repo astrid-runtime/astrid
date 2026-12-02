@@ -22,6 +22,8 @@ mod command;
 mod linux_launch;
 #[cfg(target_os = "linux")]
 pub use linux_launch::{LINUX_LAUNCH_GATE_ARGUMENT, LINUX_LAUNCH_RELEASE};
+#[cfg(target_os = "linux")]
+mod parked_launch;
 mod stdio;
 mod stdio_policy;
 mod supervision;

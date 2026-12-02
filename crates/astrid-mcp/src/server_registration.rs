@@ -315,6 +315,22 @@ async fn dial(
                 drop(running);
                 started
             };
+            #[cfg(target_os = "linux")]
+            let started = match started {
+                Ok(transport) => {
+                    let mut stopping = registration.stopping.subscribe();
+                    tokio::select! {
+                        biased;
+                        _ = stopping.wait_for(|stopped| *stopped) => {
+                            Err(McpError::ServerNotRunning { name: name.to_owned() })
+                        },
+                        result = transport.finish(manager, registration) => result,
+                    }
+                },
+                Err(error) => Err(error),
+            };
+            #[cfg(not(target_os = "linux"))]
+            let started = started.map(StartedStdio::into_transport);
             let transport = match started {
                 Ok(transport) => transport,
                 Err(error) => {

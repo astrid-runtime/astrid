@@ -13,6 +13,7 @@ use tokio::process::ChildStdin;
 
 use super::ServerManager;
 use crate::process_transport::launch_release_policy::{self, Launch};
+use crate::process_transport::linux_scope::ReaperExit;
 use crate::process_transport::{ProcessAdmission, ProcessTermination};
 use crate::{LinuxContainmentScope, LinuxProcessView};
 
@@ -61,6 +62,11 @@ impl ServerManager {
     }
 }
 
+pub(super) struct ObservedLaunch {
+    record: NativeContainmentRecord,
+    reaper: ReaperExit,
+}
+
 impl LinuxLaunch {
     pub(super) fn admit(
         &self,
@@ -69,18 +75,34 @@ impl LinuxLaunch {
         stdin: &mut ChildStdin,
         admission: ProcessAdmission,
     ) -> io::Result<NativeContainmentRecord> {
+        self.release(Self::observe(report, monitor)?, stdin, admission)
+    }
+
+    pub(super) fn observe(
+        report: LinuxSandboxLaunchReport,
+        monitor: Option<u32>,
+    ) -> io::Result<ObservedLaunch> {
         let monitor = monitor.ok_or_else(|| io::Error::other("missing Bubblewrap monitor PID"))?;
         let reaper = report.reaper_pid(REPORT_DEADLINE)?.get();
-        let (scope, observed_reaper) =
-            LinuxProcessView::current()?.capture_reaper(monitor, reaper)?;
+        let (scope, reaper) = LinuxProcessView::current()?.capture_reaper(monitor, reaper)?;
         let record = NativeContainmentRecord::from_bytes(scope.encode());
+        Ok(ObservedLaunch { record, reaper })
+    }
+
+    pub(super) fn release(
+        &self,
+        observed: ObservedLaunch,
+        stdin: &mut ChildStdin,
+        admission: ProcessAdmission,
+    ) -> io::Result<NativeContainmentRecord> {
+        let ObservedLaunch { record, reaper } = observed;
         launch_release_policy::publish_then_release(
             &mut JournalRelease {
                 journal: &self.journal,
                 stdin,
             },
             &record,
-            |_| admission.bind_reaper(observed_reaper),
+            |_| admission.bind_reaper(reaper),
         )?;
         Ok(record)
     }
