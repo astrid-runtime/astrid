@@ -8,7 +8,7 @@ use crate::StateOwner;
 use crate::principal_state::{NativePrincipalContentStore, RuntimePrincipalStore};
 use crate::storage_model::ObjectId;
 
-use super::{CapsulePackageGeneration, CapsuleRegistryError, ContentName, package_names};
+use super::{CapsulePackageSnapshot, CapsuleRegistryError, ContentName, publication_names};
 
 /// Owner and exact installed package entries required at native payload release.
 #[derive(Clone)]
@@ -17,8 +17,8 @@ pub struct PackageLaunchAuthority(Arc<PackageBinding>);
 struct PackageBinding {
     content: Arc<NativePrincipalContentStore>,
     owner: PrincipalUid,
-    names: [ContentName; 3],
-    entries: [ObjectId; 3],
+    names: [ContentName; 4],
+    entries: [Option<ObjectId>; 4],
 }
 
 impl RuntimePrincipalStore {
@@ -29,16 +29,18 @@ impl RuntimePrincipalStore {
         &self,
         owner: PrincipalUid,
         id: &str,
-        generation: CapsulePackageGeneration,
+        snapshot: &CapsulePackageSnapshot,
     ) -> Result<PackageLaunchAuthority, CapsuleRegistryError> {
+        let generation = snapshot.generation();
         Ok(PackageLaunchAuthority(Arc::new(PackageBinding {
             content: self.capsules().content,
             owner,
-            names: package_names(id)?,
+            names: publication_names(id)?,
             entries: [
-                generation.archive(),
-                generation.metadata(),
-                generation.authority(),
+                Some(generation.archive()),
+                Some(generation.metadata()),
+                Some(generation.authority()),
+                snapshot.installation,
             ],
         })))
     }

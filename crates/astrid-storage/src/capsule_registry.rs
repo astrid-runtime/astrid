@@ -5,8 +5,9 @@
 //! install metadata bytes, and the exact authority receipt bytes. The package
 //! archive remains opaque to storage; capsule-install validates and interprets
 //! it. Publishing those names in one content batch makes an install/update a
-//! single owner-root transition. Removal uses the matching atomic batch delete
-//! primitive, so a partial package is never intentionally published.
+//! single owner-root transition. A private installation identity is written and
+//! removed in the same batches. Its catalog prefix keeps older package listing
+//! and the three existing package-file names compatible.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -24,6 +25,7 @@ pub const CAPSULES_PREFIX: &str = "capsules";
 const ARCHIVE_BASENAME: &str = "package.capsule";
 const META_BASENAME: &str = "meta.json";
 const AUTHORITY_BASENAME: &str = "authority.json";
+const PUBLICATIONS_PREFIX: &str = "capsule-publications";
 
 #[cfg(target_os = "linux")]
 mod launch_authority;
@@ -111,11 +113,12 @@ impl CapsulePackageGeneration {
     }
 }
 
-/// Package bytes and the exact owner-root generation they came from.
+/// Package bytes and installation identity captured from one owner root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CapsulePackageSnapshot {
     package: CapsulePackage,
     generation: CapsulePackageGeneration,
+    installation: Option<crate::storage_model::ObjectId>,
 }
 
 impl CapsulePackageSnapshot {
@@ -297,11 +300,31 @@ where
         id: &str,
     ) -> Result<Option<CapsulePackageSnapshot>, CapsuleRegistryError> {
         validate_id(id)?;
-        let names = package_names(id)?;
+        let names = publication_names(id)?;
         let files = self.content.read_batch(owner, &names)?;
         match files.as_slice() {
-            [None, None, None] => Ok(None),
-            [Some(archive), Some(metadata), Some(authority)] => {
+            // A downgrade can remove the three known files and leave the
+            // private marker. The next install replaces that retired marker.
+            [None, None, None, _] => Ok(None),
+            [Some(archive), Some(metadata), Some(authority), installation] => {
+                let installation = installation
+                    .as_ref()
+                    .map(|marker| {
+                        let identity = uuid::Uuid::from_slice(marker.bytes()).map_err(|_| {
+                            CapsuleRegistryError::InvalidPackage(format!(
+                                "package {id} has an invalid installation identity"
+                            ))
+                        })?;
+                        if identity.get_version() != Some(uuid::Version::Random)
+                            || identity.get_variant() != uuid::Variant::RFC4122
+                        {
+                            return Err(CapsuleRegistryError::InvalidPackage(format!(
+                                "package {id} has an invalid installation identity version"
+                            )));
+                        }
+                        Ok(marker.descriptor().file())
+                    })
+                    .transpose()?;
                 let package = CapsulePackage::new(
                     archive.bytes().to_vec(),
                     metadata.bytes().to_vec(),
@@ -319,6 +342,7 @@ where
                         metadata: metadata.descriptor().file(),
                         authority: authority.descriptor().file(),
                     },
+                    installation,
                 }))
             },
             _ => Err(CapsuleRegistryError::InvalidPackage(format!(
@@ -380,7 +404,7 @@ where
         {
             return Ok(summary_for(id, package));
         }
-        let names = package_names(id)?;
+        let names = publication_names(id)?;
         let expected_entries = expected_entries(id, expectation, existing.as_ref())?;
         self.content.put_streaming_batch_with_expectation(
             owner,
@@ -388,6 +412,10 @@ where
                 ContentIngest::new(names[0].clone(), Cursor::new(package.archive.clone())),
                 ContentIngest::new(names[1].clone(), Cursor::new(package.metadata.clone())),
                 ContentIngest::new(names[2].clone(), Cursor::new(package.authority.clone())),
+                ContentIngest::new(
+                    names[3].clone(),
+                    Cursor::new(uuid::Uuid::new_v4().as_bytes().to_vec()),
+                ),
             ],
             &ContentBatchExpectation::exact(expected_entries),
         )?;
@@ -418,7 +446,7 @@ where
         expectation: CapsuleInstallExpectation,
     ) -> Result<bool, CapsuleRegistryError> {
         validate_id(id)?;
-        let names = package_names(id)?;
+        let names = publication_names(id)?;
         let existing = self.get_snapshot(owner, id)?;
         if matches!(expectation, CapsuleInstallExpectation::Absent) && existing.is_some() {
             return Err(CapsuleRegistryError::Conflict { id: id.to_owned() });
@@ -438,6 +466,9 @@ where
             if current.generation != expected {
                 return Err(CapsuleRegistryError::Conflict { id: id.to_owned() });
             }
+        }
+        if existing.is_none() {
+            return Ok(false);
         }
         let expected_entries = expected_entries(id, expectation, existing.as_ref())?;
         self.content
@@ -486,12 +517,14 @@ fn expected_entries(
     expectation: CapsuleInstallExpectation,
     existing: Option<&CapsulePackageSnapshot>,
 ) -> Result<Vec<(ContentName, Option<crate::storage_model::ObjectId>)>, CapsuleRegistryError> {
-    let names = package_names(id)?;
+    let names = publication_names(id)?;
     if matches!(expectation, CapsuleInstallExpectation::Any) {
         return Ok(Vec::new());
     }
     if matches!(expectation, CapsuleInstallExpectation::Absent) {
-        return Ok(names.into_iter().map(|name| (name, None)).collect());
+        // Older runtimes only delete the original package names. A new
+        // installation may replace a marker left by such a removal.
+        return Ok(names.into_iter().take(3).map(|name| (name, None)).collect());
     }
     let Some(existing) = existing else {
         return Err(CapsuleRegistryError::Conflict { id: id.to_owned() });
@@ -501,22 +534,15 @@ fn expected_entries(
     {
         return Err(CapsuleRegistryError::Conflict { id: id.to_owned() });
     }
-    names
+    Ok(names
         .into_iter()
-        .map(|name| {
-            let index = match name.as_str().rsplit('/').next() {
-                Some("package.capsule") => existing.generation.archive,
-                Some("meta.json") => existing.generation.metadata,
-                Some("authority.json") => existing.generation.authority,
-                _ => {
-                    return Err(CapsuleRegistryError::InvalidPackage(format!(
-                        "package {id} has an unknown fixed name"
-                    )));
-                },
-            };
-            Ok((name, Some(index)))
-        })
-        .collect()
+        .zip([
+            Some(existing.generation.archive),
+            Some(existing.generation.metadata),
+            Some(existing.generation.authority),
+            existing.installation,
+        ])
+        .collect())
 }
 
 fn validate_id(id: &str) -> Result<(), CapsuleRegistryError> {
@@ -538,6 +564,12 @@ fn package_names(id: &str) -> Result<[ContentName; 3], CapsuleRegistryError> {
         ContentName::new(format!("{prefix}/{META_BASENAME}"))?,
         ContentName::new(format!("{prefix}/{AUTHORITY_BASENAME}"))?,
     ])
+}
+
+fn publication_names(id: &str) -> Result<[ContentName; 4], CapsuleRegistryError> {
+    let [archive, metadata, authority] = package_names(id)?;
+    let installation = ContentName::new(format!("{PUBLICATIONS_PREFIX}/{id}"))?;
+    Ok([archive, metadata, authority, installation])
 }
 
 fn parse_reserved_name(name: &str) -> Result<Option<String>, CapsuleRegistryError> {
@@ -649,6 +681,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_removal_then_reinstall_creates_an_installation_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = AstridHome::from_path(directory.path());
+        let store = open_runtime_principal_store(&home, unlimited_quota())
+            .await
+            .unwrap();
+        let registry = store.capsules();
+        let alice = owner(1);
+        let original = package(4);
+        let names = package_names("legacy-cap").unwrap();
+        for (name, value) in names.iter().zip([
+            original.archive.as_slice(),
+            original.metadata.as_slice(),
+            original.authority.as_slice(),
+        ]) {
+            store.content().put(&alice, name, value).unwrap();
+        }
+        let legacy = registry
+            .get_snapshot(&alice, "legacy-cap")
+            .unwrap()
+            .unwrap();
+        assert_eq!(legacy.installation, None);
+        assert!(registry.remove(&alice, "legacy-cap").unwrap());
+        registry
+            .install(
+                &alice,
+                "legacy-cap",
+                &original,
+                CapsuleInstallExpectation::Absent,
+            )
+            .unwrap();
+
+        let reinstalled = registry
+            .get_snapshot(&alice, "legacy-cap")
+            .unwrap()
+            .unwrap();
+        assert_eq!(reinstalled.generation(), legacy.generation());
+        assert!(reinstalled.installation.is_some());
+    }
+
+    #[tokio::test]
     async fn package_is_idempotent_reopenable_and_uid_isolated() {
         let directory = tempfile::tempdir().unwrap();
         let home = AstridHome::from_path(directory.path());
@@ -681,6 +754,8 @@ mod tests {
                 .iter()
                 .all(|entry| entry.name().as_str().starts_with("capsules/"))
         );
+        let original = registry.get_snapshot(&alice, "demo-cap").unwrap().unwrap();
+        assert!(original.installation.is_some());
         let retry = registry
             .install(
                 &alice,
@@ -690,6 +765,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(first, retry);
+        assert_eq!(
+            registry.get_snapshot(&alice, "demo-cap").unwrap(),
+            Some(original.clone())
+        );
         assert_eq!(registry.get(&bob, "demo-cap").unwrap(), None);
         drop(registry);
         drop(store);
@@ -703,6 +782,10 @@ mod tests {
             Some(package(7))
         );
         assert_eq!(reopened_registry.list(&alice).unwrap().len(), 1);
+        assert_eq!(
+            reopened_registry.get_snapshot(&alice, "demo-cap").unwrap(),
+            Some(original)
+        );
         assert!(reopened_registry.remove(&alice, "demo-cap").unwrap());
         assert!(!reopened_registry.remove(&alice, "demo-cap").unwrap());
     }

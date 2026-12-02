@@ -60,8 +60,8 @@ impl crate::principal_state::NativePrincipalContentStore {
     pub(crate) fn while_entries_current<T>(
         &self,
         owner: &crate::StateOwner,
-        names: &[ContentName; 3],
-        expected: &[crate::storage_model::ObjectId; 3],
+        names: &[ContentName; 4],
+        expected: &[Option<crate::storage_model::ObjectId>; 4],
         effect: impl FnOnce() -> T,
     ) -> Result<Option<T>, PrincipalContentError> {
         let header = self.header(owner)?;
@@ -76,6 +76,7 @@ impl crate::principal_state::NativePrincipalContentStore {
             observe(&names[0])?,
             observe(&names[1])?,
             observe(&names[2])?,
+            observe(&names[3])?,
         ];
         if !crate::storage_model::RootState::matches_entries(expected, &observed) {
             return Ok(None);

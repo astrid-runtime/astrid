@@ -54,7 +54,13 @@ def defects():
     yield (
         "Native package publication may ignore the authority entry",
         root,
-        lambda text: replace_once(text, "                && expected[2].same(&authority);", "                ;"),
+        lambda text: replace_once(text, "            && same_entry(expected[2], observed[2])", ""),
+        root,
+    )
+    yield (
+        "Native package publication may ignore the installation identity",
+        root,
+        lambda text: replace_once(text, "            && same_entry(expected[3], observed[3])", ""),
         root,
     )
     package_bind = Path("crates/astrid-core/src/native_executable/package/binding.rs")

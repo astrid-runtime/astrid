@@ -40,6 +40,17 @@ impl RootGeneration {
     }
 }
 
+#[cfg(any(target_os = "linux", verus_keep_ghost))]
+fn same_entry(expected: Option<ObjectId>, observed: Option<ObjectId>) -> (equal: bool)
+    ensures equal == (expected == observed),
+{
+    match (expected, observed) {
+        (Some(left), Some(right)) => left.same(&right),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// Current committed root of a principal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RootState {
@@ -51,21 +62,22 @@ pub struct RootState {
 
 impl RootState {
     #[cfg(any(target_os = "linux", verus_keep_ghost))]
-    /// Compare all three fixed package entries by their complete identities.
-    pub(crate) fn matches_entries(expected: &[ObjectId; 3], observed: &[Option<ObjectId>; 3])
-        -> (matched:bool)
+    /// Compare all package entries, including the recorded installation identity.
+    pub(crate) fn matches_entries(
+        expected: &[Option<ObjectId>; 4],
+        observed: &[Option<ObjectId>; 4],
+    ) -> (matched: bool)
         ensures matched == (
-            observed[0] == Some(expected[0]) &&
-            observed[1] == Some(expected[1]) &&
-            observed[2] == Some(expected[2])
+            observed[0] == expected[0] &&
+            observed[1] == expected[1] &&
+            observed[2] == expected[2] &&
+            observed[3] == expected[3]
         ),
     {
-        if let [Some(archive), Some(metadata), Some(authority)] = *observed {
-            return expected[0].same(&archive)
-                && expected[1].same(&metadata)
-                && expected[2].same(&authority);
-        }
-        false
+        same_entry(expected[0], observed[0])
+            && same_entry(expected[1], observed[1])
+            && same_entry(expected[2], observed[2])
+            && same_entry(expected[3], observed[3])
     }
 
     #[cfg(any(target_os = "linux", verus_keep_ghost))]

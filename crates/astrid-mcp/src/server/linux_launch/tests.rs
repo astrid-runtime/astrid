@@ -48,7 +48,7 @@ async fn cancellation_after_durable_publication_withholds_the_release_byte() {
 }
 
 #[tokio::test]
-async fn removed_package_withholds_release_after_journal_publication() {
+async fn reinstalled_package_withholds_release_from_the_previous_installation() {
     use astrid_storage::{CapsuleInstallExpectation, CapsulePackage, StateOwner};
 
     let fixture = tempfile::tempdir().unwrap();
@@ -85,7 +85,7 @@ async fn removed_package_withholds_release_after_journal_publication() {
     let snapshot = registry.get_snapshot(&owner, "selected").unwrap().unwrap();
     let lifetime = NativeLaunchLifetime::default().with_publication(
         store
-            .package_launch_authority(uid, "selected", snapshot.generation())
+            .package_launch_authority(uid, "selected", &snapshot)
             .unwrap(),
     );
     registry
@@ -110,6 +110,23 @@ async fn removed_package_withholds_release_after_journal_publication() {
         };
         launch.publish(&record).unwrap();
         assert!(registry.remove(&owner, "selected").unwrap());
+        registry
+            .install(
+                &owner,
+                "selected",
+                &package,
+                CapsuleInstallExpectation::Absent,
+            )
+            .unwrap();
+        let current = registry.get_snapshot(&owner, "selected").unwrap().unwrap();
+        assert_eq!(current.generation(), snapshot.generation());
+        assert_ne!(current, snapshot);
+        let new_lifetime = NativeLaunchLifetime::default().with_publication(
+            store
+                .package_launch_authority(uid, "selected", &current)
+                .unwrap(),
+        );
+        assert!(new_lifetime.while_live(|()| Ok(true)).unwrap());
         assert_eq!(
             launch.release(&record).unwrap_err().kind(),
             io::ErrorKind::PermissionDenied

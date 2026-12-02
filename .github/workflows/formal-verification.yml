@@ -104,7 +104,7 @@ jobs:
           cargo test --locked -p astrid-mcp --lib \
             cancellation_after_durable_publication_withholds_the_release_byte
           cargo test --locked -p astrid-mcp --lib \
-            removed_package_withholds_release_after_journal_publication
+            reinstalled_package_withholds_release_from_the_previous_installation
 
   fuel-ledger:
     name: Verify hosted authority transitions

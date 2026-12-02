@@ -55,7 +55,7 @@ impl Kernel {
             .principal_store
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("native package release requires the durable store"))?
-            .package_launch_authority(bound.uid, package.id(), package.snapshot().generation())?;
+            .package_launch_authority(bound.uid, package.id(), package.snapshot())?;
         let entries = NativePackageEntries::from_archive(
             package.archive_entries().chain(sidecars),
             package.archive_directories(),
