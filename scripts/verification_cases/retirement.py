@@ -6,6 +6,17 @@ from .common import replace_once
 
 
 def defects():
+    projection = Path("verification/hosted_projection_diagnostic.rs")
+    yield (
+        "projection diagnostic may select another catalog",
+        projection,
+        lambda source: replace_once(
+            source,
+            "(*owner, policy), read)",
+            "([0u8; 32], policy), read)",
+        ),
+        projection,
+    )
     runtime = Path("crates/astrid-kernel/src/runtime_work/state.rs")
     for label, original, changed in [
         ("admit after closing", "if self.closing {", "if false {"),

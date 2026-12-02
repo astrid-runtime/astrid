@@ -97,4 +97,26 @@ async fn projection_diagnostic_reads_only_the_selected_owner_catalog() {
             .flat_map(|collision| &collision.sources)
             .all(|source| source != "private-to-bob")
     );
+
+    let (StateOwner::Principal(alice_uid), StateOwner::Principal(bob_uid)) = (alice, bob) else {
+        panic!("test owners must be principals");
+    };
+    let alice_alias = PrincipalId::new("alice").unwrap();
+    let preset = ProjectionNamePolicyPreset::UnicodeCanonicalCaselessV1;
+    let guarded = store
+        .projection_name_diagnostic_for_alias(alice_alias.clone(), alice_uid, preset)
+        .await
+        .unwrap();
+    assert_eq!(guarded, report);
+
+    let directory = store.principal_directory();
+    directory.unregister(&alice_alias, alice_uid);
+    directory.unregister(&PrincipalId::new("bob").unwrap(), bob_uid);
+    directory.register(alice_alias.clone(), bob_uid).unwrap();
+    assert!(
+        store
+            .projection_name_diagnostic_for_alias(alice_alias, alice_uid, preset)
+            .await
+            .is_err()
+    );
 }

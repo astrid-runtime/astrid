@@ -12,10 +12,7 @@ use std::sync::{Arc, OnceLock};
 
 pub use crate::PrincipalDirectory;
 use crate::capsule_registry::CapsuleRegistry;
-use crate::content::{
-    ContentBatchWriteOutcome, ContentWriteOutcome, PrincipalContentStore, ProjectionNamePolicy,
-    plan_projection_names,
-};
+use crate::content::{ContentBatchWriteOutcome, ContentWriteOutcome, PrincipalContentStore};
 use crate::engine::{
     DurableEngine, IdentityScheme, ObjectCacheStats, PersistentObjectIdentity, PrincipalCodec,
 };
@@ -35,7 +32,6 @@ use crate::storage_model::{
 use astrid_core::FleetUid;
 use astrid_core::dirs::AstridHome;
 use astrid_core::identity::PrincipalUid;
-use astrid_core::kernel_api::{ProjectionNameDiagnostic, ProjectionNamePolicyPreset};
 use astrid_core::principal::PrincipalId;
 
 mod bootstrap;
@@ -72,6 +68,7 @@ mod native_io;
 #[cfg(test)]
 mod native_kv_scale_probe_tests;
 mod owner_migration;
+mod projection_diagnostic;
 #[cfg(test)]
 mod projection_name_tests;
 #[cfg(all(test, feature = "legacy-surrealkv"))]
@@ -859,44 +856,6 @@ impl RuntimePrincipalStore {
                 &format!("{alias}:capsule:{capsule}"),
             )
             .await
-    }
-
-    /// Inspect one owner's exact catalog names under a target-volume policy.
-    ///
-    /// This is a read-only diagnostic. It never mutates the principal root or
-    /// disposable projection metadata and it never reports another owner
-    /// unless the caller already supplied that typed owner.
-    ///
-    /// # Errors
-    ///
-    /// Returns a storage error when the authoritative catalog cannot be read
-    /// or the selected policy cannot produce a collision-free plan.
-    pub async fn projection_name_diagnostic(
-        &self,
-        owner: StateOwner,
-        preset: ProjectionNamePolicyPreset,
-    ) -> StorageResult<ProjectionNameDiagnostic> {
-        let content = Arc::clone(&self.content);
-        tokio::task::spawn_blocking(move || {
-            let entries = content.list(&owner).map_err(|error| {
-                StorageError::Internal(format!(
-                    "read principal content names for projection diagnosis: {error}"
-                ))
-            })?;
-            let names = entries
-                .into_iter()
-                .map(|entry| entry.name().clone())
-                .collect::<Vec<_>>();
-            plan_projection_names(ProjectionNamePolicy::from(preset), &names)
-                .map(ProjectionNameDiagnostic::from)
-                .map_err(|error| {
-                    StorageError::Internal(format!("plan target-volume projection names: {error}"))
-                })
-        })
-        .await
-        .map_err(|error| {
-            StorageError::Internal(format!("projection-name diagnostic worker failed: {error}"))
-        })?
     }
 
     /// Publish one sealed native write through the authoritative content store.

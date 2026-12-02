@@ -550,6 +550,7 @@ mod principal_scope;
 
 #[path = "../crates/astrid-storage/src/principal_directory/binding.rs"]
 mod principal_binding;
+mod hosted_projection_diagnostic;
 
 #[path = "../crates/astrid-kernel/src/capsule_materialization/cache_address.rs"]
 mod cache_address;
