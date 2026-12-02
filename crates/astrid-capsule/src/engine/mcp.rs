@@ -1,3 +1,4 @@
+mod command_grant;
 mod launch_scope;
 mod network;
 
@@ -122,15 +123,11 @@ impl ExecutionEngine for McpHostEngine {
             })?
             .clone();
 
-        // 1. Explicitly verify if the host_process capability was granted in the manifest.
-        // We check against the *original* command name *before* any path resolution occurs.
-        // This prevents malicious capsules from bypassing checks by naming directories
-        // with substrings of allowed commands (e.g., `./bin/npx-compat/`).
-        let is_granted = self.manifest.capabilities.host_process.iter().any(|cmd| {
-            original_command_str == *cmd || original_command_str.starts_with(&format!("{cmd} "))
-        });
-
-        if !is_granted {
+        // The manifest supplies process arguments separately from the executable.
+        if !command_grant::allows(
+            &original_command_str,
+            &self.manifest.capabilities.host_process,
+        ) {
             return Err(CapsuleError::UnsupportedEntryPoint(format!(
                 "Security Check Failed: host_process capability for '{}' was not declared in the manifest.",
                 original_command_str

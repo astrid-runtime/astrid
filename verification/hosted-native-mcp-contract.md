@@ -2,6 +2,10 @@
 
 This section of the [hosted security contract](hosted-security-contract.md) covers native MCP launch, containment, cleanup, and broker operations.
 
+## Native MCP launch inputs
+
+The hosted capsule engine checks the manifest's executable field against complete `host_process` entries before resolving the program. The verified matcher admits exactly an equal string, including any spaces that are part of the name. The package declares command-line arguments in its separate `args` field. The resolved path, architecture slice, permissions, and actual opened object are subsequent observations covered separately. The command grant makes no assertion about those resolutions. The native capsule engine supplies untrusted stdio settings. Operator-loaded MCP server configuration can select a trusted direct launch and remains a trusted input. The Linux hosted capsule engine parks the launch under its reserved runtime lifecycle and supplies the principal generation where applicable. A direct operator start is a separate route.
+
 ## Native MCP network authority
 
 The hosted Linux Bubblewrap launcher clears inherited environment state and sends fixed defaults, the allowlisted host variables, and permitted configuration values only under a private key namespace. Verus checks the exact key construction used by this launcher and by ungated environment preparation. Gated configuration refuses malformed names with an empty name, equals sign or NUL before it can spawn. The trusted gate consumes the affirmative release before clearing its startup environment and reconstructing the payload environment by stripping one prefix. A real gate subprocess checks restoration, omission of wrapper variables, and absence of payload execution on denial. The Ubuntu Bubblewrap fixture also requires a restored value to create its post-release marker. This refinement relies on Rust and the OS for process environment entry transport, on the packaged wrapper to preserve those inert names, and on the wrapper and gate executable and startup loader to honor their native contracts.

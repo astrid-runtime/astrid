@@ -5,6 +5,19 @@ from .common import replace_once
 
 
 def defects():
+    command_grant = Path("crates/astrid-capsule/src/engine/mcp/command_grant.rs")
+    yield (
+        "Native MCP command grant may admit a different executable field",
+        command_grant,
+        lambda text: replace_once(text, "if grants[index].as_str() == command {", "if grants[index].as_str() != command {"),
+        command_grant,
+    )
+    yield (
+        "Native MCP command grant may lose an exact executable field",
+        command_grant,
+        lambda text: replace_once(text, "return true;", "return false;"),
+        command_grant,
+    )
     image = Path("crates/astrid-daemon/src/native_launch_gate/policy.rs")
     yield (
         "Native MCP descriptor execution may skip the first attempt",

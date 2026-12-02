@@ -733,6 +733,8 @@ mod mcp_catalog_budget;
 mod peer_selection;
 #[path = "../crates/astrid-mcp/src/server/tool_call.rs"]
 mod tool_call;
+#[path = "../crates/astrid-capsule/src/engine/mcp/command_grant.rs"]
+mod mcp_command_grant;
 #[path = "../crates/astrid-capsule/src/engine/mcp/launch_scope.rs"]
 mod mcp_launch_scope;
 #[path = "../crates/astrid-capsule/src/engine/mcp_registration.rs"]
