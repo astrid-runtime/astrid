@@ -4,11 +4,11 @@ use vstd::prelude::*;
 
 verus! {
 
-fn stage_then_restore<T>(previous: T, staged: T) -> (restore: (T, T))
-    ensures restore == (staged, previous),
+fn stage_then_restore<K, T>(key: K, previous: T, staged: T) -> (restore: (K, T, T))
+    ensures restore == (key, staged, previous),
 {
-    let (expected, replacement) = EnvEdit::Stage.operands(previous, staged);
-    EnvEdit::Restore.operands(expected, replacement)
+    let (stage_key, expected, replacement) = EnvEdit::Stage.operands(key, previous, staged);
+    EnvEdit::Restore.operands(stage_key, expected, replacement)
 }
 
 }

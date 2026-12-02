@@ -41,17 +41,14 @@ mod env_edit;
 
 use env_edit::EnvEdit;
 
-#[derive(Clone)]
 struct EnvSnapshot {
-    kind: EnvValueKind,
     scope: EnvStorageScope,
-    key: String,
+    key: KvEntryKey,
     previous: Option<Vec<u8>>,
     staged: Option<Vec<u8>>,
 }
 
 struct EnvTransaction {
-    uid: astrid_core::identity::PrincipalUid,
     capsule: String,
     snapshots: Vec<EnvSnapshot>,
     _default_fence: tokio::sync::OwnedRwLockWriteGuard<()>,
@@ -60,8 +57,8 @@ struct EnvTransaction {
 impl EnvTransaction {
     async fn rollback(self, kernel: &Arc<crate::Kernel>) {
         let (agent, shared) = partition_env_snapshots(self.snapshots);
-        rollback_env_snapshot_group(kernel, self.uid, &self.capsule, agent).await;
-        rollback_env_snapshot_group(kernel, self.uid, &self.capsule, shared).await;
+        rollback_env_snapshot_group(kernel, &self.capsule, agent).await;
+        rollback_env_snapshot_group(kernel, &self.capsule, shared).await;
     }
 }
 
@@ -504,11 +501,14 @@ async fn stage_env_values(
             EnvValueKind::Secret => EnvStorageScope::Shared,
             EnvValueKind::Text => EnvStorageScope::Agent,
         };
-        let namespace = env_namespace(uid, &capsule, value.kind, scope);
-        let key = env_storage_key(value);
+        let key = KvEntryKey::new(
+            env_namespace(uid, &capsule, value.kind, scope),
+            env_storage_key(value),
+        )
+        .map_err(|error| format!("create environment batch key: {error}"))?;
         let previous = kernel
             .kv
-            .get(&namespace, &key)
+            .get(key.namespace(), key.key())
             .await
             .map_err(|error| format!("read previous environment value: {error}"))?;
         let staged = if value.kind == EnvValueKind::Secret && value.value.is_empty() {
@@ -520,7 +520,6 @@ async fn stage_env_values(
             continue;
         }
         snapshots.push(EnvSnapshot {
-            kind: value.kind,
             scope,
             key,
             previous,
@@ -528,30 +527,29 @@ async fn stage_env_values(
         });
     }
     let (agent, shared) = partition_env_snapshots(snapshots);
-    if !apply_env_snapshot_group(kernel, uid, &capsule, &agent, EnvEdit::Stage).await? {
+    if !apply_env_snapshot_group(kernel, &agent, EnvEdit::Stage).await? {
         return Err(
             "stage install environment values lost a concurrent update; retry the install"
                 .to_owned(),
         );
     }
-    match apply_env_snapshot_group(kernel, uid, &capsule, &shared, EnvEdit::Stage).await {
+    match apply_env_snapshot_group(kernel, &shared, EnvEdit::Stage).await {
         Ok(true) => {},
         Ok(false) => {
-            rollback_env_snapshot_group(kernel, uid, &capsule, agent.clone()).await;
+            rollback_env_snapshot_group(kernel, &capsule, agent).await;
             return Err(
                 "stage install environment values lost a concurrent update; retry the install"
                     .to_owned(),
             );
         },
         Err(error) => {
-            rollback_env_snapshot_group(kernel, uid, &capsule, agent.clone()).await;
+            rollback_env_snapshot_group(kernel, &capsule, agent).await;
             return Err(error);
         },
     }
     let mut snapshots = agent;
     snapshots.extend(shared);
     Ok(Some(EnvTransaction {
-        uid,
         capsule,
         snapshots,
         _default_fence: default_fence,
@@ -651,8 +649,6 @@ fn partition_env_snapshots(snapshots: Vec<EnvSnapshot>) -> (Vec<EnvSnapshot>, Ve
 
 async fn apply_env_snapshot_group(
     kernel: &Arc<crate::Kernel>,
-    uid: astrid_core::identity::PrincipalUid,
-    capsule: &str,
     snapshots: &[EnvSnapshot],
     edit: EnvEdit,
 ) -> Result<bool, String> {
@@ -662,11 +658,11 @@ async fn apply_env_snapshot_group(
     let mut conditions = Vec::with_capacity(snapshots.len());
     let mut mutations = Vec::with_capacity(snapshots.len());
     for snapshot in snapshots {
-        let namespace = env_namespace(uid, capsule, snapshot.kind, snapshot.scope);
-        let key = KvEntryKey::new(namespace, snapshot.key.clone())
-            .map_err(|error| format!("create environment batch key: {error}"))?;
-        let (expected, replacement) =
-            edit.operands(snapshot.previous.clone(), snapshot.staged.clone());
+        let (key, expected, replacement) = edit.operands(
+            snapshot.key.clone(),
+            snapshot.previous.clone(),
+            snapshot.staged.clone(),
+        );
         conditions.push(KvBatchCondition::ValueEquals {
             key: key.clone(),
             expected,
@@ -688,7 +684,6 @@ async fn apply_env_snapshot_group(
 
 async fn rollback_env_snapshot_group(
     kernel: &Arc<crate::Kernel>,
-    uid: astrid_core::identity::PrincipalUid,
     capsule: &str,
     snapshots: Vec<EnvSnapshot>,
 ) {
@@ -696,14 +691,8 @@ async fn rollback_env_snapshot_group(
     // independently. One changed key must not strand unrelated staged values.
     // Each single-key batch still atomically compares and restores its snapshot.
     for snapshot in snapshots {
-        match apply_env_snapshot_group(
-            kernel,
-            uid,
-            capsule,
-            std::slice::from_ref(&snapshot),
-            EnvEdit::Restore,
-        )
-        .await
+        match apply_env_snapshot_group(kernel, std::slice::from_ref(&snapshot), EnvEdit::Restore)
+            .await
         {
             Ok(true) => {},
             Ok(false) => tracing::warn!(

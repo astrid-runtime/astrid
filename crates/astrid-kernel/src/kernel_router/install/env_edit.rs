@@ -10,14 +10,14 @@ pub(super) enum EnvEdit {
 }
 
 impl EnvEdit {
-    pub(super) fn operands<T>(self, previous: T, staged: T) -> (values: (T, T))
+    pub(super) fn operands<K, T>(self, key: K, previous: T, staged: T) -> (values: (K, T, T))
         ensures
-            self is Stage ==> values == (previous, staged),
-            self is Restore ==> values == (staged, previous),
+            self is Stage ==> values == (key, previous, staged),
+            self is Restore ==> values == (key, staged, previous),
     {
         match self {
-            Self::Stage => (previous, staged),
-            Self::Restore => (staged, previous),
+            Self::Stage => (key, previous, staged),
+            Self::Restore => (key, staged, previous),
         }
     }
 }
