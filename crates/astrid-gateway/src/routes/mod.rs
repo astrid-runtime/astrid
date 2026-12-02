@@ -620,6 +620,7 @@ mod tests {
             audit_log: None,
             session_id: None,
             active_registration: None,
+            response_authority: None,
             principal_directory: None,
             gateway_route_uuid: uuid::Uuid::new_v4(),
             readiness_probe: None,

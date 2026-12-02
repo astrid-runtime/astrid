@@ -1,7 +1,7 @@
 //! Evaluate live capabilities using a single resolved principal profile.
 use crate::Kernel;
 use astrid_core::{
-    PrincipalId,
+    PrincipalId, PrincipalUid,
     profile::{DeviceKey, DeviceKeyId, PrincipalProfile},
 };
 use astrid_events::ipc::DeviceStamp;
@@ -53,6 +53,44 @@ impl Kernel {
                 .active_registration(&key, Some(registration.into()))
                 .is_some()
         })
+    }
+
+    /// Hold the current retirement, ownership and profile views while a gateway
+    /// response item is selected. The operation must be nonblocking and must
+    /// not re-enter the kernel's directory or profile cache.
+    pub fn with_gateway_response_authority(
+        &self,
+        principal: &PrincipalId,
+        expected_uid: Option<PrincipalUid>,
+        device: DeviceStamp<'_>,
+        operation: &mut dyn FnMut(),
+    ) {
+        let Ok(uid) = self.principal_directory.bound_uid(principal, expected_uid) else {
+            return;
+        };
+        let Ok(profile) = self.profile_cache.resolve(principal) else {
+            return;
+        };
+        let Some(_retirement) = self.capabilities.try_hold_unfenced_principal(principal) else {
+            return;
+        };
+        let Some(_binding) = self.principal_directory.try_guard_binding(principal, uid) else {
+            return;
+        };
+        let Some(_profile) = self.profile_cache.try_hold_snapshot(principal, &profile) else {
+            return;
+        };
+        let allowed = match device.fingerprint {
+            Some(fingerprint) => DeviceKeyId::new(fingerprint).is_ok_and(|key| {
+                profile
+                    .active_registration(&key, device.registration)
+                    .is_some()
+            }),
+            None => profile.enabled && device.registration.is_none(),
+        };
+        if allowed {
+            operation();
+        }
     }
 
     fn runtime_device_policy(

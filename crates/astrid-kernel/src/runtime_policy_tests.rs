@@ -247,3 +247,57 @@ async fn audit_probe_follows_the_captured_device_registration() {
         ..replacement
     }));
 }
+
+#[tokio::test]
+async fn gateway_handoff_requires_the_exact_current_kernel_authority() {
+    use astrid_core::PrincipalUid;
+    use astrid_events::ipc::DeviceStamp;
+
+    let (_dir, kernel, principal) = fixture().await;
+    let uid = PrincipalUid::from_bytes([7; 32]);
+    kernel
+        .principal_directory
+        .register(principal.clone(), uid)
+        .unwrap();
+    let device = full_device('a');
+    let key = device.key_id.clone();
+    let registration = device.registration_id.unwrap();
+    seed(&kernel, &principal, vec![device.clone()]);
+    let stamp = DeviceStamp {
+        fingerprint: Some(&key),
+        registration: Some(registration.into()),
+    };
+    let with_authority = |expected, stamp| {
+        let mut delivered = false;
+        kernel.with_gateway_response_authority(&principal, expected, stamp, &mut || {
+            delivered = true;
+        });
+        delivered
+    };
+    assert!(with_authority(Some(uid), stamp));
+    assert!(!with_authority(
+        Some(PrincipalUid::from_bytes([8; 32])),
+        stamp
+    ));
+    let replacement = full_device('a');
+    assert_ne!(registration, replacement.registration_id.unwrap());
+    seed(&kernel, &principal, vec![replacement]);
+    assert!(!with_authority(Some(uid), stamp));
+
+    seed_policy(
+        &kernel,
+        &principal,
+        false,
+        &[],
+        &[],
+        &[],
+        vec![device.clone()],
+    );
+    assert!(!with_authority(Some(uid), stamp));
+    seed(&kernel, &principal, vec![device]);
+    kernel
+        .capabilities
+        .begin_principal_retirement(principal.clone())
+        .await;
+    assert!(!with_authority(Some(uid), stamp));
+}

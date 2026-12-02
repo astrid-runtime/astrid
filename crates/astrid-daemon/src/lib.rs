@@ -673,6 +673,15 @@ fn spawn_gateway(
     let unshared = std::sync::Arc::get_mut(&mut state)
         .context("gateway state shared before identity lookup was installed")?;
     unshared.principal_directory = Some(kernel.principal_directory().clone());
+    let response_kernel = std::sync::Arc::clone(kernel);
+    unshared.response_authority = Some(std::sync::Arc::new(move |caller, operation| {
+        response_kernel.with_gateway_response_authority(
+            &caller.principal,
+            caller.principal_uid,
+            caller.device_stamp(),
+            operation,
+        );
+    }));
     unshared.active_registration = Some(std::sync::Arc::new(
         move |principal, fingerprint, registration| {
             registration_kernel.runtime_registration_is_active(principal, fingerprint, registration)

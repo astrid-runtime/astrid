@@ -52,6 +52,13 @@ pub(super) fn release<T, F: FnOnce() -> T>(allowed: bool, handoff: F) -> (out: O
     if allowed { Some(handoff()) } else { None }
 }
 
+/// Consume the response handoff only once, even through a repeated host callback.
+pub(super) fn take_handoff<T>(handoff: &mut Option<T>) -> (out: Option<T>)
+    ensures out == *old(handoff), final(handoff).is_none(),
+{
+    handoff.take()
+}
+
 impl<P> Lifetime<'_, P> {
     pub(super) fn live<F, D>(&self, now: u64, principal_fence: F, device_rejects: D) -> (allowed: bool)
         where F: FnOnce(&P) -> Option<u64>, D: FnOnce(&P, &str, u64) -> bool,

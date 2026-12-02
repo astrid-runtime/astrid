@@ -323,6 +323,7 @@ async fn session_mgmt_gate_warms_caller_session_before_501() {
         audit_log: None,
         session_id: None,
         active_registration: None,
+        response_authority: None,
         principal_directory: None,
         gateway_route_uuid: Uuid::new_v4(),
         readiness_probe: None,

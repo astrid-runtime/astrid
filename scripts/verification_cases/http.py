@@ -15,6 +15,11 @@ def defects():
     )
     lifetime = Path("crates/astrid-gateway/src/auth/lifetime.rs")
     yield (
+        "HTTP release scope may lose its original handoff",
+        lifetime,
+        lambda text: replace_once(text, "    handoff.take()", "    None"),
+    )
+    yield (
         "HTTP handoff may discard an authorized output",
         lifetime,
         lambda text: replace_once(text, "if allowed { Some(handoff()) } else { None }", "None"),

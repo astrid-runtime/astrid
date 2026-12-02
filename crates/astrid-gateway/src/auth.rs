@@ -104,7 +104,9 @@ pub struct CallerContext {
 }
 
 impl CallerContext {
-    pub(crate) fn device_stamp(&self) -> astrid_events::ipc::DeviceStamp<'_> {
+    /// Return the fingerprint and registration authenticated by this bearer.
+    #[must_use]
+    pub fn device_stamp(&self) -> astrid_events::ipc::DeviceStamp<'_> {
         astrid_events::ipc::DeviceStamp {
             fingerprint: self.device_key_id.as_deref(),
             registration: self.registration_id.map(Into::into),
@@ -425,6 +427,16 @@ impl CallerContext {
         state: &GatewayState,
         release: impl FnOnce() -> T,
     ) -> Result<T, GatewayError> {
+        if let Some(authority) = state.response_authority.as_ref() {
+            let mut release = Some(release);
+            let mut result = Err(GatewayError::Unauthorized);
+            authority(self, &mut || {
+                if let Some(release) = lifetime::take_handoff(&mut release) {
+                    result = self.release_with_fences(state, release);
+                }
+            });
+            return result;
+        }
         if !self.registration_is_live(state) {
             return Err(GatewayError::Unauthorized);
         }
@@ -438,6 +450,14 @@ impl CallerContext {
             ),
             None => None,
         };
+        self.release_with_fences(state, release)
+    }
+
+    fn release_with_fences<T>(
+        &self,
+        state: &GatewayState,
+        release: impl FnOnce() -> T,
+    ) -> Result<T, GatewayError> {
         let principals = state
             .revoked_at
             .try_read()
@@ -553,6 +573,7 @@ mod tests {
             audit_log: None,
             session_id: None,
             active_registration: None,
+            response_authority: None,
             principal_directory: None,
             gateway_route_uuid: uuid::Uuid::new_v4(),
             readiness_probe: None,

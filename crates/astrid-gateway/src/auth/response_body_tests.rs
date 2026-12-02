@@ -155,3 +155,34 @@ fn releasing_a_frame_holds_the_bound_uid_and_both_fence_views() {
             .is_err()
     );
 }
+
+#[test]
+fn hosted_release_requires_its_scope_and_consumes_only_one_callback() {
+    let alias = PrincipalId::new("alice").unwrap();
+    let mut state = test_state();
+    let token = mint_bearer(&state.signing.signer, &alias, 600);
+    let caller = crate::auth::verify_bearer(&state, &token).unwrap();
+    Arc::get_mut(&mut state).unwrap().response_authority = Some(Arc::new(|_, _| {}));
+    assert!(
+        caller
+            .release_response(&state, || panic!("scope denied"))
+            .is_err()
+    );
+    Arc::get_mut(&mut state).unwrap().response_authority =
+        Some(Arc::new(move |caller, release| {
+            assert_eq!(caller.principal, alias);
+            release();
+            release();
+        }));
+    let mut calls = 0;
+    assert_eq!(
+        caller
+            .release_response(&state, || {
+                calls += 1;
+                "frame"
+            })
+            .unwrap(),
+        "frame"
+    );
+    assert_eq!(calls, 1);
+}
