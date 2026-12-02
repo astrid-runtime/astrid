@@ -160,6 +160,18 @@ def defects():
     )
     scope = Path("crates/astrid-mcp/src/process_transport/linux_scope_policy.rs")
     for name, valid, weakened in [
+        ("a mismatched PID namespace", "!namespace_matches || observed_parent != Some(expected_monitor)", "observed_parent != Some(expected_monitor)"),
+        ("a different monitor", "!namespace_matches || observed_parent != Some(expected_monitor)", "!namespace_matches"),
+        ("an exited reaper", "if exited(&descriptor)? {", "if !exited(&descriptor)? {"),
+        ("different reaper start ticks", "    Ok((start_ticks, descriptor))\n}", "    Ok((0, descriptor))\n}"),
+    ]:
+        yield (
+            f"Native containment capture may admit {name}",
+            scope,
+            lambda text, valid=valid, weakened=weakened: replace_once(text, valid, weakened),
+            scope,
+        )
+    for name, valid, weakened in [
         ("foreign PID namespace", "return Err(wrong_namespace);", "return Ok(true);"),
         ("live matching reaper", "Some(ticks) => Ok(ticks != recorded_ticks),", "Some(_) => Ok(true),"),
     ]:

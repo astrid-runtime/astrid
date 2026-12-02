@@ -76,14 +76,19 @@ impl LinuxProcessView {
         let observed = pidfd_open(reaper, PidfdFlags::empty())?;
         let start_ticks = read_start_ticks(reaper)?;
         let status = fs::read(format!("/proc/{}/status", reaper.as_raw_nonzero()))?;
-        if !proc_record::has_namespace_pids(&status, &[reaper_pid, 1])
-            || proc_record::parent_pid(&status)? != monitor_pid
-            || exited(&observed)?
-        {
-            return Err(io::Error::other(
-                "could not bind the live namespace reaper to its monitor",
-            ));
-        }
+        let namespace_matches = proc_record::has_namespace_pids(&status, &[reaper_pid, 1]);
+        let observed_parent = namespace_matches
+            .then(|| proc_record::parent_pid(&status))
+            .transpose()?;
+        let (start_ticks, observed) = policy::bind_reaper(
+            observed,
+            start_ticks,
+            monitor_pid,
+            namespace_matches,
+            observed_parent,
+            io::Error::other("could not bind the live namespace reaper to its monitor"),
+            exited,
+        )?;
         Ok((
             LinuxContainmentScope {
                 view: self,
