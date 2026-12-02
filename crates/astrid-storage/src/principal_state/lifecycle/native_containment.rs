@@ -116,11 +116,11 @@ impl NativeContainmentJournal {
         is_quiescent: impl FnMut(NativeContainmentRecord) -> io::Result<bool>,
     ) -> io::Result<()> {
         let _guard = self.lock()?;
-        let scanned = policy::scan_records(
+        policy::reconcile_records(
             &mut self.committed_records()?,
             &mut policy::RecoveryVisitor(ObserveScopes(is_quiescent)),
-        );
-        policy::after_observation(scanned, || self.replace(|_| Ok(())))
+            &mut ResetJournal(self),
+        )
     }
 
     fn lock(&self) -> io::Result<std::sync::MutexGuard<'_, ()>> {
@@ -239,6 +239,14 @@ impl<F: FnMut(NativeContainmentRecord) -> io::Result<()>> policy::RecordVisitor<
 {
     fn visit(&mut self, record: [u8; 48]) -> io::Result<()> {
         (self.0)(NativeContainmentRecord(record))
+    }
+}
+
+struct ResetJournal<'a>(&'a NativeContainmentJournal);
+
+impl policy::JournalReset<io::Error> for ResetJournal<'_> {
+    fn reset(&mut self) -> io::Result<()> {
+        self.0.replace(|_| Ok(()))
     }
 }
 

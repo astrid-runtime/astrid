@@ -102,29 +102,36 @@ pub(super) open spec fn visits_exact<E>(
     &&& forall|i: int| prior.len() <= i < visits.len() - 1 ==> (#[trigger] visits[i]).1 == Ok(())
 }
 
+pub(super) open spec fn scan_matches<E>(
+    data: Seq<u8>,
+    prior: Seq<([u8; 48], Result<(), E>)>,
+    after: Seq<([u8; 48], Result<(), E>)>,
+    remaining: Seq<u8>,
+    reads: Seq<RecordRead<E>>,
+    result: Result<bool, E>,
+) -> bool {
+    visits_exact(data, prior, after)
+    && match result {
+        Ok(found) => (after.len() - prior.len()) * 48 == data.len()
+            && remaining.len() == 0
+            && found == (after.len() > prior.len())
+            && (after.len() == prior.len() || after.last().1 == Ok(())),
+        Err(error) => if after.len() == prior.len() || after.last().1 == Ok(()) {
+            ended_with_read_error(reads, error)
+        } else {
+            after.last().1 == Err(error)
+        },
+    }
+}
+
 /// Stream the exact committed records. Normal completion requires a
 /// boundary EOF after the successful visit of every record.
 pub(super) fn scan_records<E, R: RecordReader<E>, V: RecordVisitor<E>>(
     reader: &mut R,
     visitor: &mut V,
 ) -> (out: Result<bool, E>)
-    ensures ({
-        let data = old(reader).remaining();
-        let prior = old(visitor).visits();
-        let after = final(visitor).visits();
-        visits_exact(data, prior, after)
-        && match out {
-            Ok(found) => (after.len() - prior.len()) * 48 == data.len()
-                && final(reader).remaining().len() == 0
-                && found == (after.len() > prior.len())
-                && (after.len() == prior.len() || after.last().1 == Ok(())),
-            Err(error) => if after.len() == prior.len() || after.last().1 == Ok(()) {
-                ended_with_read_error(final(reader).observations(), error)
-            } else {
-                after.last().1 == Err(error)
-            },
-        }
-    }),
+    ensures scan_matches(old(reader).remaining(), old(visitor).visits(), final(visitor).visits(),
+        final(reader).remaining(), final(reader).observations(), out),
 {
     let ghost data = reader.remaining();
     let ghost prior = visitor.visits();
@@ -233,6 +240,35 @@ impl<E, O: RecoveryObserver<E>> RecordVisitor<E> for RecoveryVisitor<O> {
         let result = status.admit();
         assert(self.visits() =~= before.push((record, result)));
         result
+    }
+}
+
+pub(super) trait JournalReset<E> {
+    spec fn resets(&self) -> Seq<Result<(), E>>;
+
+    fn reset(&mut self) -> (out: Result<(), E>)
+        ensures final(self).resets() == old(self).resets().push(out);
+}
+
+/// Clear committed evidence only after a complete nonempty quiescence scan.
+pub(super) fn reconcile_records<E, R: RecordReader<E>, O: RecoveryObserver<E>, C: JournalReset<E>>(
+    reader: &mut R,
+    observer: &mut RecoveryVisitor<O>,
+    committed: &mut C,
+) -> (out: Result<(), E>)
+    ensures exists|scanned: Result<bool, E>|
+        #[trigger] scan_matches(old(reader).remaining(), old(observer).visits(), final(observer).visits(),
+            final(reader).remaining(), final(reader).observations(), scanned)
+        && match scanned {
+            Err(error) => out == Err(error) && final(committed).resets() == old(committed).resets(),
+            Ok(false) => out == Ok(()) && final(committed).resets() == old(committed).resets(),
+            Ok(true) => final(committed).resets() == old(committed).resets().push(out),
+        },
+{
+    if scan_records(reader, observer)? {
+        committed.reset()
+    } else {
+        Ok(())
     }
 }
 

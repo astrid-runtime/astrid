@@ -19,6 +19,31 @@ fn missing_journal_recovers_without_observing_or_publishing() {
 }
 
 #[test]
+fn complete_recovery_preserves_reset_failure_and_leaves_an_empty_journal_untouched() {
+    let fixture = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(fixture.path().join("home"));
+    let lifecycle = RuntimeLifecycleGuard::acquire(&home).unwrap();
+    let journal = lifecycle.native_containment_journal().unwrap();
+    let record = NativeContainmentRecord::from_bytes([1; 48]);
+    journal.publish(record).unwrap();
+    let committed = journal.directory.read(LIVE).unwrap();
+
+    journal.directory.create_dir(STAGING).unwrap();
+    assert!(journal.reconcile(|scope| Ok(scope == record)).is_err());
+    assert_eq!(journal.directory.read(LIVE).unwrap(), committed);
+
+    journal.directory.remove_dir(STAGING).unwrap();
+    journal.reconcile(|scope| Ok(scope == record)).unwrap();
+    assert_eq!(journal.directory.read(LIVE).unwrap(), HEADER);
+
+    journal.directory.create_dir(STAGING).unwrap();
+    journal
+        .reconcile(|_| panic!("an empty journal has no scope to observe"))
+        .unwrap();
+    assert_eq!(journal.directory.read(LIVE).unwrap(), HEADER);
+}
+
+#[test]
 fn blocked_recovery_retains_every_record_until_all_are_quiescent() {
     let fixture = tempfile::tempdir().unwrap();
     let home = AstridHome::from_path(fixture.path().join("home"));

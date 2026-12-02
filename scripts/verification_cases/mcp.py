@@ -89,6 +89,9 @@ def defects():
         ("accept a live containment record", "            Ok(false) => Self::Live(live_error()),", "            Ok(false) => Self::Quiescent,"),
         ("accept an uncertain containment record", "            Err(error) => Self::Uncertain(error),", "            Err(_) => Self::Quiescent,"),
         ("observe different scope bytes during reconciliation", "let status = self.0.observe(record);", "let status = self.0.observe([0; 48]);"),
+        ("reset after an empty scan", "    if scan_records(reader, observer)? {", "    if !scan_records(reader, observer)? {"),
+        ("reset after a failed scan", "    if scan_records(reader, observer)? {", "    if scan_records(reader, observer).unwrap_or(true) {"),
+        ("skip resetting a verified nonempty journal", "        committed.reset()", "        Ok(())"),
     ]:
         yield (
             f"Native containment journal may {label}",
