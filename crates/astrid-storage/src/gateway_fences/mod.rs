@@ -27,7 +27,7 @@ pub fn publish_principal(
     let mut live = live
         .write()
         .map_err(|_| StorageError::Internal("principal revocation map poisoned".into()))?;
-    fences::install_row(&mut live, principal, epoch);
+    fences::publish_one(&mut live, principal, epoch);
     Ok(())
 }
 
@@ -82,7 +82,7 @@ pub async fn record_principal_max(
                 // monotonic under every concurrent writer and survives a
                 // restart when this fallback write succeeds. If the fallback
                 // write also fails, no durable fence exists; propagate that
-                // loss so the caller can retain only a process-local fence and
+                // loss so callers can retain their fail-closed state and
                 // avoid claiming restart durability.
                 let write = record.tombstone(|ns, key, bytes| store.set(ns, key, bytes));
                 return record::finish_fallback(write.await).map_err(|fallback_error| {
@@ -92,5 +92,20 @@ pub async fn record_principal_max(
                     });
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PrincipalFences, publish_principal};
+    use astrid_core::PrincipalId;
+
+    #[test]
+    fn delayed_publication_preserves_the_newer_principal_fence() {
+        let live = PrincipalFences::default();
+        let principal = PrincipalId::new("alice").unwrap();
+        publish_principal(&live, principal.clone(), 20).unwrap();
+        publish_principal(&live, principal.clone(), 10).unwrap();
+        assert_eq!(live.read().unwrap().get(&principal), Some(&20));
     }
 }

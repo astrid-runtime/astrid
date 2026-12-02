@@ -1,4 +1,7 @@
 //! Build recovered fence tables and merge them into the serving maps.
+// The pinned Verus model for these table operations uses the default hasher.
+#![allow(clippy::implicit_hasher)]
+
 use std::{collections::HashMap, hash::Hash};
 use vstd::prelude::*;
 
@@ -10,7 +13,7 @@ use vstd::std_specs::iter::IteratorSpec;
 verus! {
 broadcast use vstd::std_specs::hash::group_hash_axioms;
 
-/// Install an epoch without replacing a newer value for the same owner.
+/// Assemble a row in a recovered fence table.
 pub fn install_row<K: Eq + Hash>(rows: &mut HashMap<K, u64>, principal: K, epoch: u64)
     requires hash_map_inv(old(rows)), obeys_key_model::<K>(), vstd::laws_eq::obeys_concrete_eq::<K>(),
     ensures hash_map_inv(final(rows)), final(rows)@ == old(rows)@.insert(principal, epoch),
@@ -24,6 +27,22 @@ pub open spec fn merged(left: Option<u64>, right: Option<u64>) -> Option<u64> {
         (Some(a), None) => Some(a),
         (None, b) => b,
     }
+}
+
+/// Publish an epoch while preserving any newer fence for the exact owner.
+pub fn publish_one<K: Eq + Hash>(live: &mut HashMap<K, u64>, key: K, epoch: u64) -> (at: u64)
+    requires hash_map_inv(old(live)), obeys_key_model::<K>(), vstd::laws_eq::obeys_concrete_eq::<K>(),
+    ensures hash_map_inv(final(live)),
+        merged(old(live)@.get(key), Some(epoch)) == Some(at),
+        final(live)@ == old(live)@.insert(key, at),
+{
+    let prior = lookup(live, &key);
+    let at = match prior {
+        Some(prior) if prior >= epoch => prior,
+        _ => epoch,
+    };
+    install_row(live, key, at);
+    at
 }
 
 /// Hydration can publish after a live revocation. Join epochs under the
@@ -79,20 +98,13 @@ pub fn publish<K: Eq + Hash>(live: &mut HashMap<K, u64>, recovered: HashMap<K, u
         };
         assert(before[0] == (key,epoch));
         assert(source.get(key) == Some(epoch));
-        let prior = lookup(live, &key);
-        assert(prior == live@.get(key));
-        assert(prior == merged(initial.get(key), if done.contains(key) { Some(epoch) } else { None }));
-        let at = match prior {
-            Some(prior) if prior >= epoch => prior,
-            _ => epoch,
-        };
-        assert(merged(prior, Some(epoch)) == Some(at));
-        assert(merged(initial.get(key), Some(epoch)) == Some(at)) by {
-            match initial.get(key) { Some(v) => { if v >= epoch {} }, None => {} }
-        }
         let ghost previous = live@;
         let ghost processed = done;
-        live.insert(key, at);
+        assert(previous.get(key) == merged(initial.get(key), if done.contains(key) { Some(epoch) } else { None }));
+        let _at = publish_one(live, key, epoch);
+        assert(merged(initial.get(key), Some(epoch)) == Some(_at)) by {
+            match initial.get(key) { Some(v) => { if v >= epoch {} }, None => {} }
+        }
         proof {
             left = left - 1;
             done = done.insert(key);
@@ -100,7 +112,7 @@ pub fn publish<K: Eq + Hash>(live: &mut HashMap<K, u64>, recovered: HashMap<K, u
                 merged(initial.get(k), if done.contains(k) { source.get(k) } else { None }) by {
                 if k == key {
                     assert(done.contains(k));
-                    assert(live@.get(k) == Some(at));
+                    assert(live@.get(k) == Some(_at));
                 } else {
                     assert(live@.get(k) == previous.get(k));
                     assert(done.contains(k) == processed.contains(k));
