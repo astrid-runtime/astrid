@@ -48,6 +48,45 @@ async fn open_store(home: &AstridHome) -> astrid_storage::principal_state::Runti
     .unwrap()
 }
 
+async fn seed_identity(
+    home: &AstridHome,
+    principal: &astrid_core::PrincipalId,
+    key: &astrid_crypto::KeyPair,
+) -> astrid_core::PrincipalUid {
+    use astrid_storage::{IdentityStore, KvIdentityStore, ScopedKvStore};
+    let store = open_store(home).await;
+    let identity = KvIdentityStore::new(ScopedKvStore::new(store.kv(), "system:identity").unwrap());
+    let user = identity
+        .create_principal(principal.clone(), *key.export_public_key().as_bytes())
+        .await
+        .unwrap();
+    identity
+        .get_principal_identity(user.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .uid
+}
+
+fn write_signing_key(
+    home: &AstridHome,
+    principal: &astrid_core::PrincipalId,
+    key: &astrid_crypto::KeyPair,
+) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(home.keys_dir().join(format!("{principal}.key")))
+        .unwrap()
+        .write_all(&key.secret_key_bytes())
+        .unwrap();
+}
+
 fn save_device_profile(
     home: &AstridHome,
     principal: &astrid_core::PrincipalId,
@@ -75,10 +114,6 @@ async fn signed_handshake(
 
 #[test]
 fn restored_native_marker_denies_old_signed_registration_and_allows_new_generation() {
-    use astrid_storage::{IdentityStore, KvIdentityStore, ScopedKvStore};
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-
     let root = tempfile::tempdir().unwrap();
     let home = AstridHome::from_path(root.path().join("home"));
     let workspace = root.path().join("workspace");
@@ -92,32 +127,11 @@ fn restored_native_marker_denies_old_signed_registration_and_allows_new_generati
 
     let mut bootstrap = launch(&home, &workspace, &root.path().join("bootstrap.log"), false);
     stop(&home, &mut bootstrap);
-    let owner = runtime.block_on(async {
-        let store = open_store(&home).await;
-        let identity =
-            KvIdentityStore::new(ScopedKvStore::new(store.kv(), "system:identity").unwrap());
-        let user = identity
-            .create_principal(principal.clone(), *key.export_public_key().as_bytes())
-            .await
-            .unwrap();
-        identity
-            .get_principal_identity(user.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .uid
-    });
+    let owner = runtime.block_on(seed_identity(&home, &principal, &key));
 
     let mut original = launch(&home, &workspace, &root.path().join("original.log"), false);
     let previous = save_device_profile(&home, &principal, &key);
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(home.keys_dir().join(format!("{principal}.key")))
-        .unwrap()
-        .write_all(&key.secret_key_bytes())
-        .unwrap();
+    write_signing_key(&home, &principal, &key);
     assert!(
         runtime
             .block_on(signed_handshake(&home, &principal))
@@ -166,4 +180,164 @@ fn restored_native_marker_denies_old_signed_registration_and_allows_new_generati
             .unwrap()
     );
     stop(&home, &mut repaired);
+}
+
+const REVOKE_TEST_DEVICE: &str = "ASTRID_BOOT_TEST_REVOKE_DEVICE";
+
+#[test]
+#[ignore = "subprocess for the live revoke restart regression"]
+fn interrupted_native_revoke_request_child() {
+    use astrid_core::kernel_api::{AdminRequestKind, AdminResponseBody};
+
+    let device = std::env::var(REVOKE_TEST_DEVICE).expect("the parent selects the test device");
+    let principal = astrid_core::PrincipalId::new("restart-device").unwrap();
+    let address = astrid_storage::gateway_fences::device_address(principal.as_str(), &device);
+    let expected = format!(
+        "persist device retirement fence: serialization error: revocation KV value for {address:?} has 1 bytes; expected 8"
+    );
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let mut client = astrid_uplink::admin_client::AdminClient::connect(principal.clone())
+            .await
+            .unwrap();
+        let response = client
+            .request(AdminRequestKind::PairDeviceRevoke {
+                principal,
+                key_id: device,
+            })
+            .await
+            .unwrap();
+        assert!(
+            matches!(response, AdminResponseBody::Error(ref error)
+            if error.ends_with(&expected)),
+            "{response:?}"
+        );
+    });
+}
+
+fn interrupt_revoke(
+    home: &AstridHome,
+    workspace: &std::path::Path,
+    device: &str,
+    daemon: &mut super::OwnedDaemon,
+) {
+    use std::os::unix::process::ExitStatusExt;
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "native_device_fence::interrupted_native_revoke_request_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(REVOKE_TEST_DEVICE, device)
+        .env("ASTRID_HOME", home.root())
+        .env_remove("ASTRID_RUN_DIR")
+        .current_dir(workspace)
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+    daemon.0.kill().unwrap();
+    assert!(daemon.0.wait().unwrap().signal().is_some());
+    // The owned daemon was killed without its usual readiness cleanup.
+    std::fs::remove_file(home.ready_path()).unwrap();
+}
+
+#[test]
+fn live_revoke_fence_survives_daemon_loss_before_profile_removal() {
+    use astrid_core::profile::{DeviceKey, DeviceScope};
+    use astrid_storage::gateway_fences::{REVOCATION_NAMESPACE, device_address};
+
+    let root = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(root.path().join("home"));
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let principal = astrid_core::PrincipalId::new("restart-device").unwrap();
+    let target = astrid_crypto::KeyPair::generate();
+    let revoker = astrid_crypto::KeyPair::generate();
+
+    let mut bootstrap = launch(&home, &workspace, &root.path().join("bootstrap.log"), false);
+    stop(&home, &mut bootstrap);
+    let owner = runtime.block_on(seed_identity(&home, &principal, &target));
+
+    let mut original = launch(&home, &workspace, &root.path().join("original.log"), false);
+    let previous = save_device_profile(&home, &principal, &target);
+    let mut profile = astrid_core::PrincipalProfile::load(&home, &principal).unwrap();
+    profile.grants.push("self:auth:pair".to_owned());
+    profile.auth.public_keys.push(DeviceKey::new(
+        revoker.export_public_key().to_hex(),
+        DeviceScope::Full,
+        None,
+        0,
+    ));
+    profile.save(&home, &principal).unwrap();
+    write_signing_key(&home, &principal, &target);
+    assert!(
+        runtime
+            .block_on(signed_handshake(&home, &principal))
+            .unwrap()
+    );
+    stop(&home, &mut original);
+
+    // Fail the existing compatibility-fence read after the new native marker
+    // has been written. The test never writes the native fence directly.
+    runtime.block_on(async {
+        let store = open_store(&home).await;
+        let key = device_address(principal.as_str(), &previous.key_id);
+        store
+            .kv()
+            .set(REVOCATION_NAMESPACE, &key, vec![0])
+            .await
+            .unwrap();
+    });
+    let mut revoking = launch(&home, &workspace, &root.path().join("revoking.log"), false);
+    write_signing_key(&home, &principal, &revoker);
+    interrupt_revoke(&home, &workspace, &previous.key_id, &mut revoking);
+    runtime.block_on(async {
+        let store = open_store(&home).await;
+        let marker = format!(
+            "{owner}/{}/{}",
+            previous.key_id,
+            previous.registration_id.unwrap()
+        );
+        let value = store
+            .kv()
+            .get("system:native:retired-devices", &marker)
+            .await
+            .unwrap();
+        assert_eq!(value.as_deref(), Some(&[1][..]));
+    });
+
+    let log = root.path().join("recovered.log");
+    let mut recovered = launch(&home, &workspace, &log, false);
+    assert!(
+        runtime
+            .block_on(signed_handshake(&home, &principal))
+            .unwrap()
+    );
+
+    let restored = astrid_core::PrincipalProfile::load(&home, &principal).unwrap();
+    let registered = restored.auth.device_by_key_id(&previous.key_id).unwrap();
+    assert_eq!(registered.registration_id, previous.registration_id);
+    write_signing_key(&home, &principal, &target);
+    let previous_log = std::fs::read_to_string(&log).unwrap();
+    let error = runtime
+        .block_on(signed_handshake(&home, &principal))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Failed to read handshake response length"
+    );
+    let log_text = std::fs::read_to_string(&log).unwrap();
+    let appended = log_text.strip_prefix(&previous_log).unwrap();
+    assert!(
+        appended.contains("native socket write authority unavailable"),
+        "{appended}"
+    );
+    stop(&home, &mut recovered);
 }
