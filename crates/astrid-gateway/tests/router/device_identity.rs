@@ -153,13 +153,16 @@ async fn only_confirmed_self_revocation_returns_an_empty_acknowledgement() {
                     retired_calling_device,
                 },
             );
+            let wire = serde_json::to_value(response).unwrap();
+            assert_eq!(
+                wire["data"]
+                    .get("retired_calling_device")
+                    .and_then(serde_json::Value::as_bool),
+                retired_calling_device.then_some(true)
+            );
             bus.publish(AstridEvent::Ipc {
                 metadata: EventMetadata::new("test::kernel"),
-                message: IpcMessage::new(
-                    response_topic(&kind),
-                    IpcPayload::RawJson(serde_json::to_value(response).unwrap()),
-                    kernel,
-                ),
+                message: IpcMessage::new(response_topic(&kind), IpcPayload::RawJson(wire), kernel),
             });
         });
         let request = Request::delete(format!("/api/sys/principals/{principal}/devices/{key}"))

@@ -51,6 +51,7 @@ mod lifetime;
 mod response_body;
 pub(crate) mod revocation_ack;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -367,6 +368,26 @@ impl CallerContext {
         }) {
             return Err(GatewayError::Unauthorized);
         }
+        let principals = state
+            .revoked_at
+            .read()
+            .map_err(|_| GatewayError::Unauthorized)?;
+        let devices = state
+            .revoked_key_ids
+            .read()
+            .map_err(|_| GatewayError::Unauthorized)?;
+        let current = self.fences_allow(&principals, &devices)?;
+        drop((devices, principals));
+        (current && self.registration_is_live(state))
+            .then_some(())
+            .ok_or(GatewayError::Unauthorized)
+    }
+
+    fn fences_allow(
+        &self,
+        principals: &HashMap<PrincipalId, u64>,
+        devices: &HashMap<String, u64>,
+    ) -> Result<bool, GatewayError> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| GatewayError::Unauthorized)?
@@ -378,39 +399,54 @@ impl CallerContext {
             issued: self.issued_at_epoch,
             expires: self.expires_at_epoch,
         };
-        let live = bearer.live(
+        Ok(bearer.live(
             now,
-            |principal| {
-                crate::revocations::fences::lookup(
-                    &state
-                        .revoked_at
-                        .read()
-                        .expect("revocation map poisoned — fail-stop on the auth path"),
-                    principal,
-                )
-            },
-            |_, key_id, issued| {
+            |principal| crate::revocations::fences::lookup(principals, principal),
+            |_, key, issued| devices.get(key).is_some_and(|at| issued <= *at),
+        ))
+    }
+
+    fn registration_is_live(&self, state: &GatewayState) -> bool {
+        state.active_registration.as_ref().is_none_or(|active| {
+            lifetime::registration_is_live(
+                &self.principal,
+                self.device_key_id.as_deref(),
+                self.registration_id,
+                |principal, fingerprint, registration| active(principal, fingerprint, registration),
+            )
+        })
+    }
+
+    // Select the outgoing item under the actual directory and fence guards.
+    // The body producer and profile probe run before this section. Neither
+    // the caller nor the HTTP executor keeps a guard across suspension.
+    fn release_response<T>(
+        &self,
+        state: &GatewayState,
+        release: impl FnOnce() -> T,
+    ) -> Result<T, GatewayError> {
+        if !self.registration_is_live(state) {
+            return Err(GatewayError::Unauthorized);
+        }
+        let _binding = match self.principal_uid {
+            Some(uid) => Some(
                 state
-                    .revoked_key_ids
-                    .read()
-                    .expect("revoked-key-id map poisoned — fail-stop on the auth path")
-                    .get(key_id)
-                    .is_some_and(|at| issued <= *at)
-            },
-        );
-        let registration_is_live = live
-            && state.active_registration.as_ref().is_none_or(|active| {
-                lifetime::registration_is_live(
-                    &self.principal,
-                    self.device_key_id.as_deref(),
-                    self.registration_id,
-                    |principal, fingerprint, registration| {
-                        active(principal, fingerprint, registration)
-                    },
-                )
-            });
-        registration_is_live
-            .then_some(())
+                    .principal_directory
+                    .as_ref()
+                    .and_then(|directory| directory.try_guard_binding(&self.principal, uid))
+                    .ok_or(GatewayError::Unauthorized)?,
+            ),
+            None => None,
+        };
+        let principals = state
+            .revoked_at
+            .try_read()
+            .map_err(|_| GatewayError::Unauthorized)?;
+        let devices = state
+            .revoked_key_ids
+            .try_read()
+            .map_err(|_| GatewayError::Unauthorized)?;
+        lifetime::release(self.fences_allow(&principals, &devices)?, release)
             .ok_or(GatewayError::Unauthorized)
     }
 }
@@ -437,14 +473,17 @@ pub async fn require_session(
     if let Some(acknowledgement) = admission.take_acknowledgement(&mut response) {
         return Ok(acknowledgement);
     }
-    caller.check_lifetime(&state)?;
     let is_event_stream = response
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())
         .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
-    Ok(response.map(|body| response_body::bind(body, state, caller, is_event_stream)))
+    caller.release_response(&state, || {
+        response.map(|body| {
+            response_body::bind(body, Arc::clone(&state), caller.clone(), is_event_stream)
+        })
+    })
 }
 
 /// Extract the caller from request extensions. Panics if the

@@ -43,6 +43,15 @@ pub(super) fn registration_is_live<P,R,F>(
     }
 }
 
+/// Select the original outgoing value while the caller holds the observed authority.
+pub(super) fn release<T, F: FnOnce() -> T>(allowed: bool, handoff: F) -> (out: Option<T>)
+    requires allowed ==> handoff.requires(()),
+    ensures !allowed ==> out.is_none(),
+        allowed ==> (out matches Some(value) && handoff.ensures((), value)),
+{
+    if allowed { Some(handoff()) } else { None }
+}
+
 impl<P> Lifetime<'_, P> {
     pub(super) fn live<F, D>(&self, now: u64, principal_fence: F, device_rejects: D) -> (allowed: bool)
         where F: FnOnce(&P) -> Option<u64>, D: FnOnce(&P, &str, u64) -> bool,

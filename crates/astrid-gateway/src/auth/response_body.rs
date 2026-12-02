@@ -59,23 +59,15 @@ impl HttpBody for AuthorizedBody {
             live,
         ) {
             BodyStep::Pending => Poll::Pending,
-            BodyStep::Frame(frame) => Poll::Ready(Some(frame)),
+            BodyStep::Frame(frame) => body
+                .caller
+                .release_response(&body.state, || Poll::Ready(Some(frame)))
+                .unwrap_or_else(|_| body.deny()),
             BodyStep::Closed => {
                 body.finished = true;
                 Poll::Ready(None)
             },
-            BodyStep::Denied => {
-                body.finished = true;
-                if body.close_on_denial {
-                    return Poll::Ready(None);
-                }
-                // A fixed-length response cut short by revocation must fail
-                // instead of presenting a clean EOF to the HTTP transport.
-                Poll::Ready(Some(Err(axum::Error::new(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "HTTP response caller is no longer authorized",
-                )))))
-            },
+            BodyStep::Denied => body.deny(),
         }
     }
 
@@ -89,6 +81,21 @@ impl HttpBody for AuthorizedBody {
         } else {
             self.source.size_hint()
         }
+    }
+}
+
+impl AuthorizedBody {
+    fn deny(&mut self) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        self.finished = true;
+        if self.close_on_denial {
+            return Poll::Ready(None);
+        }
+        // A fixed-length response cut short by revocation must fail
+        // instead of presenting a clean EOF to the HTTP transport.
+        Poll::Ready(Some(Err(axum::Error::new(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "HTTP response caller is no longer authorized",
+        )))))
     }
 }
 

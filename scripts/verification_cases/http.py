@@ -15,6 +15,11 @@ def defects():
     )
     lifetime = Path("crates/astrid-gateway/src/auth/lifetime.rs")
     yield (
+        "HTTP handoff may discard an authorized output",
+        lifetime,
+        lambda text: replace_once(text, "if allowed { Some(handoff()) } else { None }", "None"),
+    )
+    yield (
         "gateway registration admission may bypass the observed lookup",
         lifetime,
         lambda text: replace_once(text, "active.ensures((principal,key,id), allowed)", "true"),

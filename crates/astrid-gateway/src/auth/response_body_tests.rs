@@ -113,3 +113,45 @@ async fn trailers_keep_their_frame_kind_and_are_rechecked_after_polling() {
         }
     }
 }
+
+#[test]
+fn releasing_a_frame_holds_the_bound_uid_and_both_fence_views() {
+    let directory = astrid_storage::PrincipalDirectory::default();
+    let alias = PrincipalId::new("alice").unwrap();
+    let uid = astrid_core::PrincipalUid::from_bytes([7; 32]);
+    directory.register(alias.clone(), uid).unwrap();
+    let mut state = test_state();
+    Arc::get_mut(&mut state).unwrap().principal_directory = Some(directory.clone());
+    let token = crate::auth::mint_principal_bearer(&state.signing.signer, &alias, Some(uid), 600);
+    let caller = crate::auth::verify_bearer(&state, &token).unwrap();
+
+    let output = caller
+        .release_response(&state, || {
+            assert!(state.revoked_at.try_write().is_err());
+            assert!(state.revoked_key_ids.try_write().is_err());
+            "authorized item"
+        })
+        .unwrap();
+    assert_eq!(output, "authorized item");
+    assert!(state.revoked_at.try_write().is_ok());
+    assert!(state.revoked_key_ids.try_write().is_ok());
+
+    let fence_writer = state.revoked_at.write().unwrap();
+    assert!(
+        caller
+            .release_response(&state, || panic!("busy fence must refuse release"))
+            .is_err()
+    );
+    drop(fence_writer);
+    directory
+        .rename(uid, &alias, PrincipalId::new("new-alias").unwrap())
+        .unwrap();
+    directory
+        .register(alias, astrid_core::PrincipalUid::from_bytes([8; 32]))
+        .unwrap();
+    assert!(
+        caller
+            .release_response(&state, || panic!("reused alias must refuse release"))
+            .is_err()
+    );
+}
