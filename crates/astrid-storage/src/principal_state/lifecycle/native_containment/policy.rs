@@ -10,37 +10,65 @@ pub(super) enum RecordRead<E> {
     Remainder(Result<[u8; 47], E>),
 }
 
+pub(super) open spec fn ended_with_read_error<E>(reads: Seq<RecordRead<E>>, error: E) -> bool {
+    reads.len() > 0 && match reads.last() {
+        RecordRead::First(Err(observed)) => observed == error,
+        RecordRead::Remainder(Err(observed)) => observed == error,
+        _ => false,
+    }
+}
+
 pub(super) trait RecordReader<E> {
     spec fn observations(&self) -> Seq<RecordRead<E>>;
+    spec fn remaining(&self) -> Seq<u8>;
 
     fn first(&mut self) -> (out: Result<Option<u8>, E>)
-        ensures final(self).observations() == old(self).observations().push(RecordRead::First(out));
+        ensures
+            final(self).observations() == old(self).observations().push(RecordRead::First(out)),
+            match out {
+                Ok(None) => old(self).remaining().len() == 0 && final(self).remaining().len() == 0,
+                Ok(Some(first)) => old(self).remaining().len() > 0
+                    && first == old(self).remaining()[0]
+                    && final(self).remaining() == old(self).remaining().skip(1),
+                Err(_) => true,
+            };
 
     fn remainder(&mut self) -> (out: Result<[u8; 47], E>)
-        ensures final(self).observations() == old(self).observations().push(RecordRead::Remainder(out));
+        ensures
+            final(self).observations() == old(self).observations().push(RecordRead::Remainder(out)),
+            out matches Ok(tail) ==> old(self).remaining().len() >= 47
+                && tail@ == old(self).remaining().take(47)
+                && final(self).remaining() == old(self).remaining().skip(47);
 }
 
 /// EOF terminates a scan only at a record boundary.
-pub(super) fn read_record<E, R: RecordReader<E>>(source: &mut R) -> (out: Result<Option<[u8; 48]>, E>)
-    ensures ({
-        let start = old(source).observations();
-        let end = final(source).observations();
-        exists|first: Result<Option<u8>, E>| {
-            let read_first = #[trigger] start.push(RecordRead::First(first));
-            match first {
-                Err(error) => end == read_first && out == Err(error),
-                Ok(None) => end == read_first && out == Ok(None),
-                Ok(Some(head)) => exists|rest: Result<[u8; 47], E>|
-                    end == #[trigger] read_first.push(RecordRead::Remainder(rest))
-                    && match rest {
-                        Err(error) => out == Err(error),
-                        Ok(tail) => out matches Ok(Some(record))
-                            && record@[0] == head && record@.subrange(1, 48) == tail@,
-                    },
+fn read_record<E, R: RecordReader<E>>(source: &mut R) -> (out: Result<Option<[u8; 48]>, E>)
+    ensures
+        out == Ok(None) ==> old(source).remaining().len() == 0 && final(source).remaining().len() == 0,
+        out matches Err(error) ==> ended_with_read_error(final(source).observations(), error),
+        out matches Ok(Some(record)) ==> old(source).remaining().len() >= 48
+            && record@ == old(source).remaining().take(48)
+            && final(source).remaining() == old(source).remaining().skip(48),
+        ({
+            let start = old(source).observations();
+            let end = final(source).observations();
+            exists|first: Result<Option<u8>, E>| {
+                let read_first = #[trigger] start.push(RecordRead::First(first));
+                match first {
+                    Err(error) => end == read_first && out == Err(error),
+                    Ok(None) => end == read_first && out == Ok(None),
+                    Ok(Some(head)) => exists|rest: Result<[u8; 47], E>|
+                        end == #[trigger] read_first.push(RecordRead::Remainder(rest))
+                        && match rest {
+                            Err(error) => out == Err(error),
+                            Ok(tail) => out matches Ok(Some(record))
+                                && record@[0] == head && record@.subrange(1, 48) == tail@,
+                        },
+                }
             }
-        }
-    }),
+        }),
 {
+    let ghost before = source.remaining();
     let Some(head) = source.first()? else {
         return Ok(None);
     };
@@ -49,7 +77,93 @@ pub(super) fn read_record<E, R: RecordReader<E>>(source: &mut R) -> (out: Result
     record[0] = head;
     record[1..].copy_from_slice(&tail);
     assert(record@.subrange(1, 48) =~= tail@);
+    assert(record@ =~= before.take(48));
+    assert(source.remaining() =~= before.skip(48));
     Ok(Some(record))
+}
+
+pub(super) trait RecordVisitor<E> {
+    spec fn visits(&self) -> Seq<([u8; 48], Result<(), E>)>;
+
+    fn visit(&mut self, record: [u8; 48]) -> (out: Result<(), E>)
+        ensures final(self).visits() == old(self).visits().push((record, out));
+}
+
+pub(super) open spec fn visits_exact<E>(
+    data: Seq<u8>,
+    prior: Seq<([u8; 48], Result<(), E>)>,
+    visits: Seq<([u8; 48], Result<(), E>)>,
+) -> bool {
+    &&& prior.len() <= visits.len()
+    &&& prior == visits.take(prior.len() as int)
+    &&& (visits.len() - prior.len()) * 48 <= data.len()
+    &&& forall|i: int| prior.len() <= i < visits.len() ==>
+        (#[trigger] visits[i]).0@ == data.subrange((i - prior.len()) * 48, (i - prior.len() + 1) * 48)
+    &&& forall|i: int| prior.len() <= i < visits.len() - 1 ==> (#[trigger] visits[i]).1 == Ok(())
+}
+
+/// Stream the exact committed records. Normal completion requires a
+/// boundary EOF after the successful visit of every record.
+pub(super) fn scan_records<E, R: RecordReader<E>, V: RecordVisitor<E>>(
+    reader: &mut R,
+    visitor: &mut V,
+) -> (out: Result<(), E>)
+    ensures ({
+        let data = old(reader).remaining();
+        let prior = old(visitor).visits();
+        let after = final(visitor).visits();
+        visits_exact(data, prior, after)
+        && match out {
+            Ok(()) => (after.len() - prior.len()) * 48 == data.len()
+                && final(reader).remaining().len() == 0
+                && (after.len() == prior.len() || after.last().1 == Ok(())),
+            Err(error) => if after.len() == prior.len() || after.last().1 == Ok(()) {
+                ended_with_read_error(final(reader).observations(), error)
+            } else {
+                after.last().1 == Err(error)
+            },
+        }
+    }),
+{
+    let ghost data = reader.remaining();
+    let ghost prior = visitor.visits();
+    assert(prior.take(prior.len() as int) =~= prior);
+    loop
+        invariant
+            data == old(reader).remaining(),
+            prior == old(visitor).visits(),
+            visits_exact(data, prior, visitor.visits()),
+            visitor.visits().len() == prior.len() || visitor.visits().last().1 == Ok(()),
+            reader.remaining() == data.skip((visitor.visits().len() - prior.len()) * 48),
+        decreases reader.remaining().len(),
+    {
+        let ghost before = visitor.visits();
+        let ghost offset = (before.len() - prior.len()) * 48;
+        let Some(record) = read_record(reader)? else {
+            assert(offset == data.len());
+            return Ok(());
+        };
+        let result = visitor.visit(record);
+        proof {
+            let after = visitor.visits();
+            assert(after.take(prior.len() as int) =~= prior);
+            assert(record@ =~= data.subrange(offset, offset + 48));
+            assert(reader.remaining() =~= data.skip(offset + 48));
+            assert(offset + 48 <= data.len());
+            assert forall|i: int| prior.len() <= i < after.len() implies
+                (#[trigger] after[i]).0@ == data.subrange((i - prior.len()) * 48, (i - prior.len() + 1) * 48) by {
+                if i < before.len() {
+                    assert(after[i] == before[i]);
+                }
+            }
+            assert forall|i: int| prior.len() <= i < after.len() - 1 implies
+                (#[trigger] after[i]).1 == Ok(()) by {
+                assert(after[i] == before[i]);
+            }
+            assert(visits_exact(data, prior, after));
+        }
+        result?;
+    }
 }
 
 pub(super) fn after_observation<E, F: FnOnce() -> Result<(), E>>(

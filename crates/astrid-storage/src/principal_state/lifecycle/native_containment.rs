@@ -135,10 +135,7 @@ impl NativeContainmentJournal {
             .map_err(|_| io::Error::other("native containment journal lock poisoned"))
     }
 
-    fn scan(
-        &self,
-        mut visit: impl FnMut(NativeContainmentRecord) -> io::Result<()>,
-    ) -> io::Result<()> {
+    fn scan(&self, visit: impl FnMut(NativeContainmentRecord) -> io::Result<()>) -> io::Result<()> {
         let mut options = OpenOptions::new();
         options
             .read(true)
@@ -158,10 +155,7 @@ impl NativeContainmentJournal {
         if &header != HEADER {
             return Err(invalid_journal());
         }
-        while let Some(record) = policy::read_record(&mut reader)? {
-            visit(NativeContainmentRecord(record))?;
-        }
-        Ok(())
+        policy::scan_records(&mut reader, &mut VisitRecords(visit))
     }
 
     fn replace(
@@ -211,6 +205,16 @@ impl policy::RecordReader<io::Error> for BufReader<File> {
         let mut bytes = [0; 47];
         self.read_exact(&mut bytes)?;
         Ok(bytes)
+    }
+}
+
+struct VisitRecords<F>(F);
+
+impl<F: FnMut(NativeContainmentRecord) -> io::Result<()>> policy::RecordVisitor<io::Error>
+    for VisitRecords<F>
+{
+    fn visit(&mut self, record: [u8; 48]) -> io::Result<()> {
+        (self.0)(NativeContainmentRecord(record))
     }
 }
 
