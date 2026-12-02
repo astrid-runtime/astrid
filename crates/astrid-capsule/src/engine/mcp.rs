@@ -88,6 +88,17 @@ impl McpHostEngine {
         self.runtime_id = runtime_id;
         self
     }
+
+    /// Network switch stored by a successful `load`.
+    ///
+    /// `None` means preparation did not finish, so activation has no server
+    /// to start. Supported native stdio manifests store `false`.
+    #[cfg(test)]
+    pub(crate) fn prepared_allow_network(&self) -> Option<bool> {
+        self.pending_config
+            .as_ref()
+            .map(|config| config.allow_network)
+    }
 }
 
 #[async_trait]
@@ -117,9 +128,13 @@ impl ExecutionEngine for McpHostEngine {
             )));
         }
 
-        // Native process sandboxes expose an on/off network switch. A
-        // destination grant must never be widened to that switch.
+        // Native process sandboxes expose only an on/off network switch.
+        // Domain, bind, and outbound TCP grants name destinations this
+        // switch cannot enforce, so they are refused before any process
+        // configuration is stored. Uplink is not a destination grant: a
+        // supported manifest still prepares, with the switch left off.
         if !self.manifest.capabilities.net.is_empty()
+            || !self.manifest.capabilities.net_bind.is_empty()
             || !self.manifest.capabilities.net_connect.is_empty()
         {
             return Err(CapsuleError::UnsupportedEntryPoint(
