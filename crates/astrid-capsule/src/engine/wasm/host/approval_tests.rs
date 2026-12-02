@@ -1376,11 +1376,13 @@ async fn principal_retirement_during_approval_prevents_persistent_grant() {
 
 #[tokio::test]
 async fn transformed_display_text_requires_a_new_approval() {
-    let home = tempfile::tempdir().unwrap();
     for durable in [false, true] {
+        let home = tempfile::tempdir().unwrap();
         let mut state = persistent_test_state(home.path());
         let principal = state.effective_principal();
         if durable {
+            // The durable grant is the only store under test.
+            state.allowance_store = None;
             state
                 .profile_cache
                 .as_ref()
