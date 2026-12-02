@@ -66,6 +66,17 @@ pub(super) fn matching<R, F: Fn(&R) -> (u64, Option<&str>)>(
     if eligible(ts,m,since,until,method) { Some(row) } else { None }
 }
 
+/// Bind the initial query scope before pagination observes changing policy.
+pub(super) fn bind_requested<P, E, F: FnOnce() -> Result<Option<P>, E>>(
+    subscriber: P, initial_firehose: bool, parse: F,
+) -> (bound: Result<Option<P>, E>)
+    requires initial_firehose ==> parse.requires(()),
+    ensures !initial_firehose ==> bound == Ok(Some(subscriber)),
+        initial_firehose ==> parse.ensures((), bound),
+{
+    if initial_firehose { parse() } else { Ok(Some(subscriber)) }
+}
+
 /// A caller without firehose access may only select their own principal.
 pub(super) fn filter<'a, P: ?Sized>(subscriber: &'a P, requested: Option<&'a P>, firehose: bool)
     -> (scope: Option<&'a P>)

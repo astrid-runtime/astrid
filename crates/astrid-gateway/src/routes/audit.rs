@@ -233,25 +233,19 @@ pub async fn get_audit(
         .await
         .map_err(|e| GatewayError::Internal(anyhow::anyhow!("audit read failed: {e}")))?;
 
-    // Resolve an explicit filter only under post-read authority. Pagination
-    // applies the current policy to each record, so narrowing takes effect at
-    // the next record boundary.
-    let firehose_at_query_boundary = super::events::caller_holds(
+    // Keep the initial self-only scope for this response. An existing
+    // firehose query can still narrow as pagination observes live policy.
+    let initial_firehose = super::events::caller_holds(
         &capability_probe,
         &caller_principal,
         caller.device_stamp(),
         AUDIT_FIREHOSE_CAP,
     );
-    let requested_principal: Option<PrincipalId> = if firehose_at_query_boundary {
-        match query.principal.as_deref() {
-            Some(s) => Some(PrincipalId::new(s).map_err(|e| {
-                GatewayError::BadRequest(format!("invalid `principal` query value: {e}"))
-            })?),
-            None => None,
-        }
-    } else {
-        None
-    };
+    let requested_principal =
+        page::bind_requested(caller_principal.clone(), initial_firehose, || {
+            query.principal.as_deref().map(PrincipalId::new).transpose()
+        })
+        .map_err(|e| GatewayError::BadRequest(format!("invalid `principal` query value: {e}")))?;
     let access = AuditAccess {
         capability_probe: &capability_probe,
         caller_principal: &caller_principal,

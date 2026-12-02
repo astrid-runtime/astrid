@@ -71,6 +71,34 @@ fn history<'a>(subscriber: &'a str, requested: Option<&'a str>, q: Query<'a>, li
     }
     page
 }
+/// A later grant cannot widen an already bound self-only query.
+fn granted_after_self_binding<'a, E>(
+    subscriber: &'a str, parse_result: Result<Option<&'a str>, E>,
+) -> (out: Option<&'a str>)
+    ensures out == Some(subscriber),
+{
+    let bound = audit_page::bind_requested(subscriber, false, || parse_result);
+    match bound {
+        Ok(scope) => audit_page::filter(subscriber, scope, true),
+        Err(_) => None,
+    }
+}
+
+/// An initial firehose decision binds the exact parsed query or its error.
+fn initial_firehose_binding<'a, E>(
+    subscriber: &'a str, parsed: Result<Option<&'a str>, E>,
+) -> (out: Result<Option<&'a str>, E>)
+    ensures out == parsed,
+{
+    let bound = audit_page::bind_requested(subscriber, true, || -> (result: Result<Option<&'a str>, E>)
+        ensures result == parsed,
+    { parsed });
+    match bound {
+        Ok(scope) => Ok(audit_page::filter(subscriber, scope, true)),
+        Err(error) => Err(error),
+    }
+}
+
 /// An out-of-range request is refused; zero and omission use the documented default.
 fn requested_history<'a>(subscriber: &'a str, requested: Option<&'a str>, q: Query<'a>,
     size: Option<usize>, rows: &[(bool, Row<'a>)]) -> (out: Option<Vec<Row<'a>>>)

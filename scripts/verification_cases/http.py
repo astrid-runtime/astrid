@@ -188,6 +188,8 @@ def defects():
         ("may ignore request bounds", "ensures included == (", "ensures included <== ("),
         ("may widen a principal scope", "scope == if firehose { requested } else { Some(subscriber) }", "firehose ==> scope == requested"),
         ("may ignore the requested principal", "scope == if firehose { requested } else { Some(subscriber) }", "!firehose ==> scope == Some(subscriber)"),
+        ("may widen a bound self-only query after a grant", "!initial_firehose ==> bound == Ok(Some(subscriber))", "true"),
+        ("may substitute a parsed firehose target", "initial_firehose ==> parse.ensures((), bound)", "true"),
         ("may omit an unrestricted record", "filter.is_none() ==> added", "true"),
         ("may admit a different actor", "added <==> (field matches Some(value) && value@ == p@)", "(field matches Some(value) && value@ == p@) ==> added"),
         ("may drop a matching record", "added <==> (field matches Some(value) && value@ == p@)", "added ==> (field matches Some(value) && value@ == p@)"),
