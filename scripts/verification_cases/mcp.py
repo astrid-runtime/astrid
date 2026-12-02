@@ -64,6 +64,13 @@ def defects():
         lambda text: replace_once(text, "ensures !*final(held),", "ensures true,"),
         current_start,
     )
+    launch_observation = Path("crates/astrid-mcp/src/server/registration_receipt.rs")
+    yield (
+        "MCP startup may record the receipt of a different transport",
+        launch_observation,
+        lambda text: replace_once(text, "record.ensures((&started,), out.1)", "true"),
+        current_start,
+    )
     invocation = Path("crates/astrid-cli/src/commands/mcp/server/invocation.rs")
     for label, original, changed in [
         ("requested tool", "call.parts() == (name,arguments)", "call.parts().1 == arguments"),

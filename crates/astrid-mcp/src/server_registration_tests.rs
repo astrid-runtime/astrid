@@ -125,6 +125,64 @@ async fn superseded_registration_never_starts_its_process() {
     assert!(Arc::ptr_eq(&current, &replacement));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn stop_waits_for_the_child_before_handshake_publication() {
+    let home = tempfile::tempdir().unwrap();
+    let pid_path = home.path().join("child.pid");
+    let name = "pending-stop";
+    let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+    let mut config = ServerConfig::stdio(name, "/bin/sh").trusted();
+    config.args = vec![
+        "-c".to_owned(),
+        "printf '%s' \"$$\" > \"$1\"; while :; do sleep 1; done".to_owned(),
+        "fixture".to_owned(),
+        pid_path.to_string_lossy().into_owned(),
+    ];
+    let registration = manager.register(name, config).await.unwrap();
+    let mut paused = registration.arm_handshake_pause();
+    let connecting = tokio::spawn({
+        let manager = Arc::clone(&manager);
+        let registration = Arc::clone(&registration);
+        async move { manager.connect_server(&registration, handler(), None).await }
+    });
+    tokio::time::timeout(Duration::from_secs(2), paused.wait_until_reached())
+        .await
+        .unwrap();
+    let pid = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(text) = std::fs::read_to_string(&pid_path)
+                && let Ok(pid) = text.parse::<i32>()
+            {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        manager
+            .running
+            .read()
+            .await
+            .get(name)
+            .unwrap()
+            .service
+            .is_none()
+    );
+    tokio::time::timeout(Duration::from_secs(6), manager.stop(name))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_process_terminated(Pid::from_raw(pid));
+    assert!(!manager.is_running(name).await);
+    assert!(matches!(
+        connecting.await.unwrap(),
+        Err(McpError::ServerNotRunning { .. })
+    ));
+}
+
 #[tokio::test]
 async fn publish_does_not_install_into_a_replacement() {
     let manager = Arc::new(ServerManager::new(manual_configs()));

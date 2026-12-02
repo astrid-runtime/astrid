@@ -5,15 +5,16 @@
 //! cleanup must touch only the insertion that owns the attempt.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use super::{McpService, RunningServer, ServerManager, StartedStdio, StdioStart, peer_selection};
 use crate::capabilities::{CapabilitiesHandler, ServerNotice};
 use crate::config::{ServerConfig, Transport};
 use crate::error::{McpError, McpResult};
+use crate::process_transport::ProcessTermination;
 use crate::types::{ServerInfo, ToolDefinition};
 
 /// Configuration and handshake ownership for one registry insertion.
@@ -21,12 +22,16 @@ pub(crate) struct Registration {
     key: String,
     config: ServerConfig,
     handshake: tokio::sync::Mutex<()>,
+    stopping: watch::Sender<bool>,
+    termination: Mutex<Option<ProcessTermination>>,
     #[cfg(test)]
     fabricated_marker: std::sync::Mutex<Option<u64>>,
     #[cfg(test)]
     publish_gap: std::sync::Mutex<Option<PauseGate>>,
     #[cfg(test)]
     start_gap: std::sync::Mutex<Option<PauseGate>>,
+    #[cfg(test)]
+    handshake_gap: std::sync::Mutex<Option<PauseGate>>,
 }
 
 /// Pauses one registration attempt so a test can insert a replacement.
@@ -61,12 +66,16 @@ impl Registration {
             key: key.into(),
             config,
             handshake: tokio::sync::Mutex::new(()),
+            stopping: watch::Sender::new(false),
+            termination: Mutex::new(None),
             #[cfg(test)]
             fabricated_marker: std::sync::Mutex::new(None),
             #[cfg(test)]
             publish_gap: std::sync::Mutex::new(None),
             #[cfg(test)]
             start_gap: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            handshake_gap: std::sync::Mutex::new(None),
         }
     }
 
@@ -76,6 +85,39 @@ impl Registration {
 
     pub(crate) fn config(&self) -> &ServerConfig {
         &self.config
+    }
+
+    fn record_termination(&self, termination: ProcessTermination) {
+        *self
+            .termination
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(termination);
+    }
+
+    pub(super) fn cancel_negotiation(&self) {
+        self.stopping.send_replace(true);
+    }
+
+    pub(super) async fn wait_for_termination(&self) -> McpResult<()> {
+        let termination = self
+            .termination
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(termination) = termination {
+            termination.wait().await.map_err(|error| {
+                McpError::ConnectionFailed(format!(
+                    "MCP process cleanup for {} is unconfirmed: {error}",
+                    self.key
+                ))
+            })?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn arm_handshake_pause(&self) -> PausePermit {
+        arm_pause(&self.handshake_gap)
     }
 
     #[cfg(test)]
@@ -185,6 +227,8 @@ pub(super) async fn connect_registered(
     if current_is_alive(manager, registration).await? {
         return Ok(());
     }
+    // A reconnect on the same insertion must not replace an unsettled child receipt.
+    registration.wait_for_termination().await?;
     #[cfg(test)]
     wait_pause(&registration.start_gap).await;
     let dialed = dial(manager, registration, handler, notice_tx, start).await;
@@ -263,12 +307,32 @@ async fn dial(
                 }).map_err(|_| McpError::ServerNotRunning { name: name.to_owned() })?;
                 // Hold ownership through the synchronous native start. For a
                 // capsule that call also holds the principal-directory binding.
-                let started = start(StdioStart::new(manager, selected.key(), selected.config()));
+                let started = start(StdioStart::new(manager, selected.key(), selected.config()))?;
+                let (started, receipt) =
+                    super::registration_receipt::retain(started, StartedStdio::termination);
+                selected.record_termination(receipt);
                 drop(running);
-                started?
+                started
             };
-            let (service, info, tools) =
-                ServerManager::handshake_stdio(name, transport, handler, notice_tx).await?;
+            let mut stopping = registration.stopping.subscribe();
+            let negotiated = tokio::select! {
+                biased;
+                _ = stopping.wait_for(|stopped| *stopped) => {
+                    Err(McpError::ServerNotRunning { name: name.to_owned() })
+                },
+                result = async {
+                    #[cfg(test)]
+                    wait_pause(&registration.handshake_gap).await;
+                    ServerManager::handshake_stdio(name, transport, handler, notice_tx).await
+                } => result,
+            };
+            let (service, info, tools) = match negotiated {
+                Ok(session) => session,
+                Err(error) => {
+                    registration.wait_for_termination().await?;
+                    return Err(error);
+                },
+            };
             Ok(DialedSession::Live(Box::new(LiveSession {
                 service,
                 info,
@@ -358,7 +422,9 @@ async fn publish_session(
     }
 
     // The name now belongs to a replacement. Close the orphan outside the lock.
-    close_orphaned_session(session).await?;
+    let close = close_orphaned_session(session).await;
+    registration.wait_for_termination().await?;
+    close?;
     Err(McpError::ServerNotRunning {
         name: registration.key.clone(),
     })

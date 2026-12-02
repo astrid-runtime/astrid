@@ -112,6 +112,17 @@ fn owned_child_cleanup_handoff(
     (first, later_drop)
 }
 
+/// The transport sent to negotiation is the one observed for cleanup.
+fn retained_launch_observation(child: u64, receipt: u64) -> (out: ((u64, u64), u64))
+    ensures out == ((child, receipt), receipt),
+{
+    crate::mcp_registration_receipt::retain((child, receipt),
+        |transport: &(u64, u64)| -> (observed: u64)
+            ensures observed == transport.1,
+        { transport.1 },
+    )
+}
+
 /// Compose manifest admission with the two authority fields read by stdio
 /// command preparation. The native ServerConfig assembly transfers the fields.
 fn native_capsule_command<D,P,C,T,E,B:crate::stdio_policy::Builder<C,T,E>>(

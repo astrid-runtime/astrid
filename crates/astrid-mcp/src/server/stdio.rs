@@ -26,6 +26,12 @@ pub struct StdioStart<'a> {
 #[must_use]
 pub struct StartedStdio(OwnedProcessTransport);
 
+impl StartedStdio {
+    pub(super) fn termination(&self) -> ProcessTermination {
+        self.0.termination()
+    }
+}
+
 pub(crate) fn start_stdio(start: StdioStart<'_>) -> McpResult<StartedStdio> {
     start.run()
 }

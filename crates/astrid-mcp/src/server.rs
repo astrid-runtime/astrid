@@ -30,6 +30,7 @@ use tokio::sync::mpsc;
 mod catalog;
 mod catalog_update;
 mod peer_selection;
+mod registration_receipt;
 pub(crate) mod tool_call;
 
 /// Type alias for a running MCP client service.
@@ -584,6 +585,8 @@ impl ServerManager {
     /// cannot make the old generation appear available for restart.
     async fn stop_owned(&self, name: &str, mut server: RunningServer) -> McpResult<()> {
         info!(server = name, "Stopping MCP server");
+        server.registration.cancel_negotiation();
+        let mut failure = None;
 
         // Gracefully close the MCP session before dropping. Never abandon this
         // future on a timeout: rmcp closes the transport here, and its child
@@ -609,16 +612,17 @@ impl ServerManager {
             match result {
                 Ok(reason) => info!(server = name, ?reason, "MCP session closed gracefully"),
                 Err(error) => {
-                    return Err(McpError::ConnectionFailed(format!(
+                    failure = Some(McpError::ConnectionFailed(format!(
                         "MCP session close task failed for {name}: {error}"
                     )));
                 },
             }
         }
 
+        let registration = Arc::clone(&server.registration);
         drop(server);
-
-        Ok(())
+        registration.wait_for_termination().await?;
+        failure.map_or(Ok(()), Err)
     }
 
     /// Restart a server: stop → start → connect.
