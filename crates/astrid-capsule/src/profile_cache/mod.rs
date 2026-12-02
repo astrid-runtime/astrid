@@ -226,7 +226,11 @@ impl PrincipalProfileCache {
     ///
     /// # Errors
     ///
-    /// Returns a profile error if the existing file cannot be read, validated or saved.
+    /// Returns a profile error if the existing file cannot be read, validated, or saved.
+    /// `load_required` validates the loaded profile, and `save` validates again before writing.
+    ///
+    /// A missing principal or a missing device drops any cached profile before
+    /// returning. The next resolve reloads disk instead of serving the removed entry.
     pub fn remove_paired_device(
         &self,
         principal: &PrincipalId,
@@ -238,6 +242,7 @@ impl PrincipalProfileCache {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut profile = match PrincipalProfile::load_required(&self.astrid_home, principal) {
             Err(ProfileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                state.invalidate(principal);
                 return Ok(DeviceRemoval::PrincipalMissing);
             },
             result => result?,
@@ -248,6 +253,7 @@ impl PrincipalProfileCache {
             .public_keys
             .retain(|device| device.key_id != key.as_str());
         if before == profile.auth.public_keys.len() {
+            state.invalidate(principal);
             return Ok(DeviceRemoval::DeviceMissing);
         }
         if profile.auth.public_keys.is_empty() {
