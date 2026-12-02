@@ -16,6 +16,19 @@ use crate::types::{ToolDefinition, ToolResult};
 
 use tokio::sync::mpsc;
 
+/// Opaque ownership of one manager registration.
+#[derive(Clone)]
+pub struct McpRegistration {
+    manager: Arc<ServerManager>,
+    registration: Arc<crate::server::Registration>,
+}
+
+impl McpRegistration {
+    pub(crate) fn name(&self) -> &str {
+        self.registration.key()
+    }
+}
+
 /// MCP client for interacting with MCP servers.
 pub struct McpClient {
     /// Server manager.
@@ -140,7 +153,23 @@ impl McpClient {
         config: ServerConfig,
         start_stdio: impl FnOnce(StdioStart<'_>) -> McpResult<StartedStdio> + Send,
     ) -> McpResult<()> {
+        self.connect_dynamic_observed(name, config, start_stdio, |_| {})
+            .await
+    }
+
+    pub(crate) async fn connect_dynamic_observed(
+        &self,
+        name: &str,
+        config: ServerConfig,
+        start_stdio: impl FnOnce(StdioStart<'_>) -> McpResult<StartedStdio> + Send,
+        registered: impl FnOnce(McpRegistration) + Send,
+    ) -> McpResult<()> {
         let registration = self.servers.register(name, config).await?;
+        // Publish the exact insertion to its owner before the next suspension.
+        registered(McpRegistration {
+            manager: Arc::clone(&self.servers),
+            registration: Arc::clone(&registration),
+        });
         self.servers
             .connect_server_with_stdio_start(
                 &registration,
@@ -153,6 +182,15 @@ impl McpClient {
         info!(server = name, "Dynamic MCP connection established");
 
         Ok(())
+    }
+
+    pub(crate) async fn stop_registration(&self, handle: &McpRegistration) -> McpResult<()> {
+        if !Arc::ptr_eq(&self.servers, &handle.manager) {
+            return Err(McpError::AuthorizationFailed {
+                reason: "MCP registration belongs to a different manager".to_owned(),
+            });
+        }
+        self.servers.stop_registration(&handle.registration).await
     }
 
     /// Disconnect from a server.

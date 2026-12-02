@@ -224,11 +224,29 @@ pub(super) async fn connect_registered(
     // handshake keeps a second attempt on the same insertion from publishing
     // twice, while a replacement insertion uses a different mutex.
     let _handshake = registration.handshake.lock().await;
-    if current_is_alive(manager, registration).await? {
-        return Ok(());
-    }
-    // A reconnect on the same insertion must not replace an unsettled child receipt.
+    let previous = {
+        let mut running = manager.running.write().await;
+        let server = matching_slot(&mut running, registration).ok_or_else(|| {
+            McpError::ServerNotRunning {
+                name: registration.key.clone(),
+            }
+        })?;
+        if server.is_alive() {
+            return Ok(());
+        }
+        server.ready = false;
+        server.tools.clear();
+        server.info = None;
+        server.service.take()
+    };
+    // A closed service may still own the transport. Close it before waiting
+    // for the receipt, then keep the same insertion only if cleanup succeeded.
+    let close = match previous {
+        Some(mut service) => service.close().await.map(drop),
+        None => Ok(()),
+    };
     registration.wait_for_termination().await?;
+    close.map_err(|error| McpError::ConnectionFailed(error.to_string()))?;
     #[cfg(test)]
     wait_pause(&registration.start_gap).await;
     let dialed = dial(manager, registration, handler, notice_tx, start).await;
@@ -268,20 +286,6 @@ pub(super) async fn note_restart(
             server.last_restart_attempt = Some(attempted_at);
         }
     }
-}
-
-async fn current_is_alive(
-    manager: &ServerManager,
-    registration: &Arc<Registration>,
-) -> McpResult<bool> {
-    let running = manager.running.read().await;
-    running
-        .get(&registration.key)
-        .filter(|server| Arc::ptr_eq(&server.registration, registration))
-        .map(RunningServer::is_alive)
-        .ok_or_else(|| McpError::ServerNotRunning {
-            name: registration.key.clone(),
-        })
 }
 
 async fn dial(

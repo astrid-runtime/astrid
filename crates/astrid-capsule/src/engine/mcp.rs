@@ -87,7 +87,7 @@ impl McpHostEngine {
             manifest,
             server_def,
             capsule_dir,
-            teardown: McpTeardown::new(mcp_client.clone()),
+            teardown: McpTeardown::new(),
             mcp_client,
             pending: None,
             cancelled: CancellationToken::new(),
@@ -277,21 +277,29 @@ impl ExecutionEngine for McpHostEngine {
         };
         let result = self
             .mcp_client
-            .connect_dynamic_with_stdio_start(&server_id, config, |start| {
-                launch_scope::dispatch(scope, start, StdioStart::run, |uid, start| {
-                    directory
-                        .with_bound_input(&principal, uid, start, StdioStart::run)
-                        .map_err(|_| McpError::AuthorizationFailed {
-                            reason: format!(
-                                "MCP process owner for {principal} changed before native start"
-                            ),
-                        })?
-                })
-            })
+            .connect_dynamic_observed(
+                &server_id,
+                config,
+                |start| {
+                    launch_scope::dispatch(scope, start, StdioStart::run, |uid, start| {
+                        directory
+                            .with_bound_input(&principal, uid, start, StdioStart::run)
+                            .map_err(|_| McpError::AuthorizationFailed {
+                                reason: format!(
+                                    "MCP process owner for {principal} changed before native start"
+                                ),
+                            })?
+                    })
+                },
+                |handle| activation.record_registration(self.mcp_client.clone(), handle),
+            )
             .await;
         drop(activation);
         if self.teardown.retirement_started() {
-            self.teardown.wait().await;
+            self.teardown
+                .wait()
+                .await
+                .map_err(CapsuleError::ExecutionFailed)?;
             return Err(CapsuleError::ExecutionFailed(
                 "MCP runtime generation was retired during activation".to_string(),
             ));
@@ -309,7 +317,10 @@ impl ExecutionEngine for McpHostEngine {
             "Shutting down MCP host process"
         );
         self.cancelled.cancel();
-        self.teardown.wait().await;
+        self.teardown
+            .wait()
+            .await
+            .map_err(CapsuleError::ExecutionFailed)?;
 
         // Let astrid-mcp drop the Child process and `Stdio` streams.
         Ok(())

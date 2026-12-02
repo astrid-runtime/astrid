@@ -39,7 +39,7 @@ type McpService = RunningService<RoleClient, AstridClientHandler>;
 #[path = "server_registration.rs"]
 mod registration;
 
-use registration::Registration;
+pub(crate) use registration::Registration;
 
 /// A running MCP server instance.
 pub(crate) struct RunningServer {
@@ -577,6 +577,19 @@ impl ServerManager {
         };
 
         self.stop_owned(name, server).await
+    }
+
+    pub(crate) async fn stop_registration(&self, target: &Arc<Registration>) -> McpResult<()> {
+        let owned = {
+            let mut running = self.running.write().await;
+            registration::take_matching(&mut running, target)
+        };
+        if let Some(server) = owned {
+            self.stop_owned(target.key(), server).await
+        } else {
+            target.cancel_negotiation();
+            target.wait_for_termination().await
+        }
     }
 
     /// Close a server already removed from the running map.

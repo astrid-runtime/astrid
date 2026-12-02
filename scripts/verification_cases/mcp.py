@@ -71,6 +71,12 @@ def defects():
         lambda text: replace_once(text, "record.ensures((&started,), out.1)", "true"),
         current_start,
     )
+    yield (
+        "MCP retirement may lose the exact cleanup result",
+        Path("crates/astrid-capsule/src/engine/mcp_cleanup.rs"),
+        lambda text: replace_once(text, "reported == if !held", "reported.is_some() == if !held").replace("{ Some(result) } else { None },", "{ true } else { false },"),
+        current_start,
+    )
     invocation = Path("crates/astrid-cli/src/commands/mcp/server/invocation.rs")
     for label, original, changed in [
         ("requested tool", "call.parts() == (name,arguments)", "call.parts().1 == arguments"),

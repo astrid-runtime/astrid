@@ -361,6 +361,20 @@ fn cannot_finish_held_retirement(target: String) -> (completed: bool)
     finish_after_activation(&mut phase, held, retained)
 }
 
+/// Native cleanup outcomes stay intact when the capsule acknowledges retirement.
+fn reported_retirement_result(target: String, result: Result<(), u64>)
+    -> (reported: Option<Result<(), u64>>)
+    ensures reported == Some(result),
+{
+    use crate::mcp_cleanup::{Phase, hold_activation, release_activation, report_retirement};
+    let mut phase = Phase::Open(None);
+    let mut held = false;
+    let guard = hold_activation(&mut phase, &mut held, target).unwrap();
+    let worker = phase.begin().unwrap();
+    release_activation(&mut held, guard);
+    report_retirement(&mut phase, held, worker, result)
+}
+
 /// Even a completed worker for another generation cannot retire this one.
 fn foreign_cleanup(capsule: &str, server: &str, generation: u64, other: u64)
     requires generation != other,

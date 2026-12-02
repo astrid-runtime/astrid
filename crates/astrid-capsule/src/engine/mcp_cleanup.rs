@@ -118,4 +118,16 @@ pub(super) fn finish_after_activation(phase: &mut Phase, held: bool, work: Clean
 {
     !held && phase.finish(work)
 }
+
+/// Carry the manager result through the exact retirement transition.
+pub(super) fn report_retirement<R>(phase: &mut Phase, held: bool, work: Cleanup, result: R)
+    -> (reported: Option<R>)
+    ensures
+        reported == if !held && (*old(phase)) is Draining && old(phase).name() == work.name()
+            { Some(result) } else { None },
+        reported.is_some() ==> (*final(phase)) is Done,
+        reported.is_none() ==> *final(phase) == *old(phase),
+{
+    if finish_after_activation(phase, held, work) { Some(result) } else { None }
+}
 }

@@ -304,7 +304,11 @@ impl SecureMcpClient {
     /// Returns an error if the server cannot be disconnected.
     pub async fn disconnect(&self, server_name: &str) -> McpResult<()> {
         self.client.disconnect(server_name).await?;
+        self.audit_disconnection(server_name).await;
+        Ok(())
+    }
 
+    async fn audit_disconnection(&self, server_name: &str) {
         // Log server stop
         if let Err(e) = self
             .audit
@@ -323,8 +327,6 @@ impl SecureMcpClient {
         {
             warn!(server = server_name, error = %e, "Failed to audit server disconnection");
         }
-
-        Ok(())
     }
 
     /// List running servers.
@@ -357,9 +359,25 @@ impl SecureMcpClient {
         config: ServerConfig,
         start_stdio: impl FnOnce(crate::StdioStart<'_>) -> McpResult<crate::StartedStdio> + Send,
     ) -> McpResult<()> {
+        self.connect_dynamic_observed(name, config, start_stdio, |_| {})
+            .await
+    }
+
+    /// Connect and synchronously hand the exact insertion to its lifetime owner.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when insertion, native startup or negotiation fails.
+    pub async fn connect_dynamic_observed(
+        &self,
+        name: &str,
+        config: ServerConfig,
+        start_stdio: impl FnOnce(crate::StdioStart<'_>) -> McpResult<crate::StartedStdio> + Send,
+        registered: impl FnOnce(crate::McpRegistration) + Send,
+    ) -> McpResult<()> {
         let transport = config.transport.to_string();
         self.client
-            .connect_dynamic_with_stdio_start(name, config, start_stdio)
+            .connect_dynamic_observed(name, config, start_stdio, registered)
             .await?;
 
         if let Err(e) = self
@@ -381,6 +399,17 @@ impl SecureMcpClient {
             warn!(server = name, error = %e, "Failed to audit dynamic server connection");
         }
 
+        Ok(())
+    }
+
+    /// Stop one exact insertion and await its own cleanup after concurrent removal.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a foreign registration or unconfirmed cleanup.
+    pub async fn disconnect_registration(&self, handle: &crate::McpRegistration) -> McpResult<()> {
+        self.client.stop_registration(handle).await?;
+        self.audit_disconnection(handle.name()).await;
         Ok(())
     }
 

@@ -74,7 +74,7 @@ mod server;
 mod server_process;
 mod types;
 
-pub use client::McpClient;
+pub use client::{McpClient, McpRegistration};
 pub use config::{RestartPolicy, ServerConfig, ServersConfig, Transport, validate_server_name};
 pub use error::{McpError, McpResult};
 pub use secure::{SecureMcpClient, ToolAuthorization};

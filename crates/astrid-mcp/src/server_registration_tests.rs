@@ -126,12 +126,17 @@ async fn superseded_registration_never_starts_its_process() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn stop_waits_for_the_child_before_handshake_publication() {
+async fn park_unpublished_child(
+    manager: &Arc<ServerManager>,
+    name: &str,
+) -> (
+    Arc<Registration>,
+    tokio::task::JoinHandle<McpResult<()>>,
+    Pid,
+    registration::PausePermit,
+) {
     let home = tempfile::tempdir().unwrap();
     let pid_path = home.path().join("child.pid");
-    let name = "pending-stop";
-    let manager = Arc::new(ServerManager::new(ServersConfig::default()));
     let mut config = ServerConfig::stdio(name, "/bin/sh").trusted();
     config.args = vec![
         "-c".to_owned(),
@@ -142,7 +147,7 @@ async fn stop_waits_for_the_child_before_handshake_publication() {
     let registration = manager.register(name, config).await.unwrap();
     let mut paused = registration.arm_handshake_pause();
     let connecting = tokio::spawn({
-        let manager = Arc::clone(&manager);
+        let manager = Arc::clone(manager);
         let registration = Arc::clone(&registration);
         async move { manager.connect_server(&registration, handler(), None).await }
     });
@@ -171,12 +176,51 @@ async fn stop_waits_for_the_child_before_handshake_publication() {
             .service
             .is_none()
     );
+    (registration, connecting, Pid::from_raw(pid), paused)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stop_waits_for_the_child_before_handshake_publication() {
+    let name = "pending-stop";
+    let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+    let (_, connecting, pid, _pause) = park_unpublished_child(&manager, name).await;
     tokio::time::timeout(Duration::from_secs(6), manager.stop(name))
         .await
         .unwrap()
         .unwrap();
-    assert_process_terminated(Pid::from_raw(pid));
+    assert_process_terminated(pid);
     assert!(!manager.is_running(name).await);
+    assert!(matches!(
+        connecting.await.unwrap(),
+        Err(McpError::ServerNotRunning { .. })
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn exact_stop_reaps_unpublished_child_after_name_reuse() {
+    let name = "pending-stop";
+    let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+    let (registration, connecting, pid, _pause) = park_unpublished_child(&manager, name).await;
+    let previous = manager.running.write().await.remove(name).unwrap();
+    let replacement = manager
+        .register(name, ServerConfig::stdio(name, "unused"))
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(6),
+        manager.stop_registration(&registration),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_process_terminated(pid);
+    assert!(Arc::ptr_eq(
+        &manager.registration(name).await.unwrap(),
+        &replacement
+    ));
+    drop(previous);
     assert!(matches!(
         connecting.await.unwrap(),
         Err(McpError::ServerNotRunning { .. })
@@ -476,6 +520,49 @@ async fn wait_for_descendant_pid(pid_file: &std::path::Path) -> Pid {
         .parse::<i32>()
         .expect("parse descendant pid");
     Pid::from_raw(descendant_pid)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn retry_closes_the_prior_service_before_reusing_its_registration() {
+    let home = tempfile::tempdir().unwrap();
+    let pid_file = home.path().join("child.pid");
+    let executable = std::env::current_exe().unwrap();
+    let manager = ServerManager::new(ServersConfig::default());
+    let registration = manager
+        .register("alias", reluctant_fixture_config(&executable, &pid_file))
+        .await
+        .unwrap();
+    manager
+        .connect_server(&registration, handler(), None)
+        .await
+        .unwrap();
+    let descendant = wait_for_descendant_pid(&pid_file).await;
+    {
+        let running = manager.running.read().await;
+        running
+            .get("alias")
+            .unwrap()
+            .service
+            .as_ref()
+            .unwrap()
+            .cancellation_token()
+            .cancel();
+    }
+    registration.fabricate_success(19);
+    tokio::time::timeout(
+        Duration::from_secs(8),
+        manager.connect_server(&registration, handler(), None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_process_terminated(descendant);
+    let running = manager.running.read().await;
+    let current = running.get("alias").unwrap();
+    assert_eq!(current.marker, 19);
+    assert!(current.service.is_none());
+    assert!(Arc::ptr_eq(&current.registration, &registration));
 }
 
 #[cfg(unix)]
