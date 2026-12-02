@@ -81,6 +81,29 @@ struct ConnectionAdmission<'a> {
     reserved_response: Option<ReservedResponse>,
 }
 
+impl<'a> ConnectionAdmission<'a> {
+    fn take_initial_input<'b>(
+        &mut self,
+        event_bus: &'b EventBus,
+        identity: &'b AuthenticatedIdentity,
+        receiver: &'b egress::Subscription,
+    ) -> Option<PendingInput<'b>>
+    where
+        'a: 'b,
+    {
+        self.initial_message.take().map(|message| {
+            PendingInput::with_device_session(
+                event_bus,
+                identity,
+                receiver,
+                message,
+                None,
+                self.device_session,
+            )
+        })
+    }
+}
+
 struct ConnectionRuntime {
     device_sessions: DeviceSessions,
     services: ConnectionServices,
@@ -388,7 +411,17 @@ async fn publish_trusted_ingress(
     identity: &AuthenticatedIdentity,
     request_owner: astrid_types::ipc::RequestOwnerId,
     message: IpcMessage,
+    device_session: Option<&DeviceSession>,
 ) -> Result<(), &'static str> {
+    let device_session = match (identity.device_stamp(), device_session) {
+        (stamp, Some(session))
+            if write_authority::matches_session(&identity.principal, stamp, session) =>
+        {
+            Some(session)
+        },
+        (stamp, None) if stamp == astrid_events::ipc::DeviceStamp::default() => None,
+        _ => return Err("runtime input delivery is unavailable"),
+    };
     // Rebuild the envelope so every provenance field is host-derived. The
     // client controls only the allowlisted topic and payload.
     let mut trusted = IpcMessage::new(message.topic, message.payload, uuid::Uuid::nil())
@@ -410,7 +443,10 @@ async fn publish_trusted_ingress(
         .await
         .map_err(|_| "runtime input delivery is unavailable")?;
     publication
-        .publish()
+        .publish_guarded(|| match device_session {
+            Some(session) => session.hold_live().map(Some),
+            None => Some(None),
+        })
         .map_err(|_| "runtime input delivery is unavailable")?;
     Ok(())
 }
@@ -489,6 +525,7 @@ async fn process_validated_inbound(
     principal: &str,
     receiver: &egress::Subscription,
     validated: ValidatedIngress,
+    device_session: Option<&DeviceSession>,
 ) -> Result<(), &'static str> {
     let message = validated.0;
     let mut cancelled_session = None;
@@ -525,7 +562,8 @@ async fn process_validated_inbound(
     } else {
         identity.request_owner
     };
-    let forwarding = publish_trusted_ingress(event_bus, identity, request_owner, message);
+    let forwarding =
+        publish_trusted_ingress(event_bus, identity, request_owner, message, device_session);
     let forwarding = if cancelled_session.is_some() {
         tokio::time::timeout(CANCEL_FORWARD_TIMEOUT, forwarding)
             .await
@@ -583,7 +621,7 @@ async fn process_inbound(
     message: IpcMessage,
 ) -> Result<(), &'static str> {
     let validated = ValidatedIngress::new(message)?;
-    process_validated_inbound(event_bus, identity, principal, receiver, validated).await
+    process_validated_inbound(event_bus, identity, principal, receiver, validated, None).await
 }
 
 struct ConnectedClient<'a> {
@@ -638,10 +676,7 @@ async fn serve_connection(
         principal: &principal,
     };
     publish_lifecycle(&event_bus, Topic::client_connect(), &principal, None);
-    let mut pending = admission
-        .initial_message
-        .take()
-        .map(|message| PendingInput::new(&event_bus, &identity, &receiver, message));
+    let mut pending = admission.take_initial_input(&event_bus, &identity, &receiver);
     // One separately bounded human reply can unblock an admitted request;
     // it must not sit behind the ordinary input whose grant it answers.
     let mut control: Option<PendingInput<'_>> = None;
@@ -695,7 +730,7 @@ async fn serve_connection(
                         break;
                     }
                     if handle_connection_input(&mut writer, &event_bus, &identity,
-                        &receiver, services.input_services(), message,
+                        &receiver, services.input_services(admission.device_session), message,
                         (&mut pending, &mut control, &mut cancellation)).await.is_err()
                     {
                         break;

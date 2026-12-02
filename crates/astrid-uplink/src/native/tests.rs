@@ -896,10 +896,18 @@ async fn native_ingress_uses_the_uid_captured_by_the_signed_connection() {
     let bus = EventBus::new();
     let mut events = bus.subscribe_topic("astrid.v1.request.status.identity");
     let captured = PrincipalUid::from_bytes([1; 32]);
+    let principal = PrincipalId::new("alice").expect("principal");
+    let key = astrid_core::profile::DeviceKeyId::new("a".repeat(16)).expect("device key");
+    let sessions = DeviceSessions::default();
+    let session = sessions
+        .challenge(principal.clone())
+        .unwrap()
+        .bind(key.clone(), None)
+        .unwrap();
     let identity = AuthenticatedIdentity {
-        principal: PrincipalId::new("alice").expect("principal"),
+        principal,
         principal_uid: Some(captured),
-        device_key_id: Some("verified-device".to_owned()),
+        device_key_id: Some(key.as_str().to_owned()),
         registration: None,
         request_owner: astrid_types::ipc::RequestOwnerId::generate(),
     };
@@ -909,9 +917,35 @@ async fn native_ingress_uses_the_uid_captured_by_the_signed_connection() {
         Uuid::new_v4(),
     );
     input.transport_principal_uid = Some([2; 32]);
-    publish_trusted_ingress(&bus, &identity, identity.request_owner, input)
-        .await
-        .expect("publish trusted ingress");
+    let wrong_key = astrid_core::profile::DeviceKeyId::new("b".repeat(16)).unwrap();
+    let wrong_session = sessions
+        .challenge(identity.principal.clone())
+        .unwrap()
+        .bind(wrong_key, None)
+        .unwrap();
+    for candidate in [None, Some(&wrong_session)] {
+        assert_eq!(
+            publish_trusted_ingress(
+                &bus,
+                &identity,
+                identity.request_owner,
+                input.clone(),
+                candidate
+            )
+            .await,
+            Err("runtime input delivery is unavailable"),
+        );
+        assert!(events.try_recv().is_none());
+    }
+    publish_trusted_ingress(
+        &bus,
+        &identity,
+        identity.request_owner,
+        input,
+        Some(&session),
+    )
+    .await
+    .expect("publish trusted ingress");
     let event = events.try_recv().expect("authenticated IPC event");
     let AstridEvent::Ipc { message, .. } = &*event else {
         panic!("expected IPC message");
@@ -919,4 +953,61 @@ async fn native_ingress_uses_the_uid_captured_by_the_signed_connection() {
     assert_eq!(message.origin, MessageOrigin::LocalSocket);
     assert_eq!(message.principal.as_deref(), Some("alice"));
     assert_eq!(message.transport_principal_uid, Some(*captured.as_bytes()));
+}
+
+#[tokio::test]
+async fn native_ingress_rechecks_the_device_after_waiting_for_capacity() {
+    use astrid_core::profile::DeviceKeyId;
+    use std::task::{Context, Waker};
+
+    let bus = EventBus::new();
+    let topic = "astrid.v1.request.status.retirement";
+    let mut observed = bus.subscribe_topic(topic);
+    let principal = PrincipalId::new("alice").unwrap();
+    let key = DeviceKeyId::new("a".repeat(16)).unwrap();
+    let sessions = DeviceSessions::default();
+    let session = sessions
+        .challenge(principal.clone())
+        .unwrap()
+        .bind(key.clone(), None)
+        .unwrap();
+    let identity = AuthenticatedIdentity {
+        principal,
+        principal_uid: Some(PrincipalUid::from_bytes([1; 32])),
+        device_key_id: Some(key.as_str().to_owned()),
+        registration: None,
+        request_owner: astrid_types::ipc::RequestOwnerId::generate(),
+    };
+    let capacity = Arc::new(tokio::sync::Semaphore::new(0));
+    let admitter: Arc<dyn astrid_events::EventDeliveryAdmitter> =
+        Arc::new(super::recovery_tests::BlockedDelivery(capacity.clone()));
+    assert!(bus.register_delivery_admitter(&admitter));
+    let input = IpcMessage::new(
+        Topic::from_raw(topic),
+        IpcPayload::RawJson(serde_json::json!({"method": "get_status"})),
+        Uuid::new_v4(),
+    );
+    let mut retiring = std::pin::pin!(sessions.retire(&identity.principal, &key));
+    let mut cx = Context::from_waker(Waker::noop());
+    {
+        let mut publication = std::pin::pin!(publish_trusted_ingress(
+            &bus,
+            &identity,
+            identity.request_owner,
+            input,
+            Some(&session),
+        ));
+        assert!(publication.as_mut().poll(&mut cx).is_pending());
+        assert!(retiring.as_mut().poll(&mut cx).is_pending());
+        assert!(session.is_retired());
+        capacity.add_permits(1);
+        assert_eq!(
+            publication.await,
+            Err("runtime input delivery is unavailable")
+        );
+    }
+    assert!(observed.try_recv().is_none());
+    assert_eq!(capacity.available_permits(), 1);
+    drop(session);
+    retiring.await.unwrap();
 }

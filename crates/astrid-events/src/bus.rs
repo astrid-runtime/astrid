@@ -272,9 +272,10 @@ impl EventBus {
         EventReceiver::new(self.unreserved_sender.subscribe(), None, subscriber)
     }
 
-    pub(crate) fn commit_reserved(
+    pub(crate) fn commit_reserved<G>(
         &self,
         publication: crate::ReservedPublication<'_>,
+        acquire: impl FnOnce() -> Option<G>,
     ) -> Result<usize, crate::DeliveryAdmissionError> {
         let _guard = self.publish_order.lock();
         // A reservation taken while the bus was unconfigured must not turn
@@ -297,7 +298,8 @@ impl EventBus {
         let guards = delivery
             .as_ref()
             .map_or_else(|| Ok(Vec::new()), |delivery| delivery.commit_guards())?;
-        Ok(self.publish_reserved(publication.event, delivery, handoff, guards))
+        self.publish_reserved_guarded(publication.event, delivery, handoff, guards, acquire)
+            .ok_or(crate::DeliveryAdmissionError::Closed)
     }
 
     pub(crate) fn publish_reserved(

@@ -3,7 +3,7 @@
 use super::*;
 
 #[derive(Debug)]
-struct BlockedDelivery(Arc<tokio::sync::Semaphore>);
+pub(super) struct BlockedDelivery(pub(super) Arc<tokio::sync::Semaphore>);
 
 struct AdmittedDelivery(tokio::sync::OwnedSemaphorePermit);
 

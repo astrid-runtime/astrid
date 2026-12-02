@@ -1,5 +1,6 @@
 //! Bounded connection input admission and independently scheduled control.
 
+use astrid_core::profile::device_sessions::DeviceSession;
 use tokio::io::AsyncWrite;
 
 use super::{
@@ -22,21 +23,23 @@ pub(super) struct PendingInput<'a> {
 }
 
 impl<'a> PendingInput<'a> {
+    #[cfg(test)]
     pub(super) fn new(
         bus: &'a EventBus,
         identity: &'a AuthenticatedIdentity,
         receiver: &'a egress::Subscription,
         message: IpcMessage,
     ) -> Self {
-        Self::with_readiness(bus, identity, receiver, message, None)
+        Self::with_device_session(bus, identity, receiver, message, None, None)
     }
 
-    pub(super) fn with_readiness(
+    pub(super) fn with_device_session(
         bus: &'a EventBus,
         identity: &'a AuthenticatedIdentity,
         receiver: &'a egress::Subscription,
         message: IpcMessage,
         probe: Option<&'a astrid_core::kernel_api::CapsuleTopicProbe>,
+        device_session: Option<&'a DeviceSession>,
     ) -> Self {
         let chat_session = input_chat_session(&message);
         let starts_turn = chat_session.is_some() && !routing::is_cancel_turn(&message.payload);
@@ -52,6 +55,7 @@ impl<'a> PendingInput<'a> {
                     identity.principal.as_str(),
                     receiver,
                     validated,
+                    device_session,
                 )
                 .await
             }),
@@ -132,7 +136,14 @@ pub(super) async fn handle_connection_input<'a>(
             .await;
         }
         if cancellation.is_none() {
-            *cancellation = Some(PendingInput::new(bus, identity, receiver, message));
+            *cancellation = Some(PendingInput::with_device_session(
+                bus,
+                identity,
+                receiver,
+                message,
+                None,
+                services.device_session,
+            ));
             return Ok(());
         }
         write_ingress_refusal(
@@ -148,7 +159,14 @@ pub(super) async fn handle_connection_input<'a>(
             .is_ok_and(|owner| owner.is_some())
         {
             if control.is_none() {
-                *control = Some(PendingInput::new(bus, identity, receiver, message));
+                *control = Some(PendingInput::with_device_session(
+                    bus,
+                    identity,
+                    receiver,
+                    message,
+                    None,
+                    services.device_session,
+                ));
                 return Ok(());
             }
             return write_ingress_refusal(
@@ -169,12 +187,13 @@ pub(super) async fn handle_connection_input<'a>(
         )
         .await
     } else {
-        *pending = Some(PendingInput::with_readiness(
+        *pending = Some(PendingInput::with_device_session(
             bus,
             identity,
             receiver,
             message,
             services.topic_probe,
+            services.device_session,
         ));
         Ok(())
     }

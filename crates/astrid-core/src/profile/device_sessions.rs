@@ -394,6 +394,14 @@ impl DeviceSession {
         *self.signal.borrow()
     }
 
+    /// Retain the retirement read guard through a short synchronous enqueue.
+    /// Release it before notifying observers or re-entering session management.
+    #[must_use]
+    pub fn hold_live(&self) -> Option<impl Sized + use<'_>> {
+        let signal = self.signal.borrow();
+        phase::poll_live(*signal, || signal)
+    }
+
     /// Poll one synchronous effect while holding this session's retirement signal.
     /// The effect must not call back into session management or suspend.
     pub fn with_live_poll<T>(&self, effect: impl FnOnce() -> T) -> Option<T> {

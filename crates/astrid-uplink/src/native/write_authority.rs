@@ -166,7 +166,7 @@ impl<'a, W> ScopedWriter<'a, W> {
     ) -> Self {
         let authority = match (authority, uid, device_session) {
             (Some(authority), Some(uid), Some(device_session))
-                if Self::matches_session(principal, stamp, device_session) =>
+                if matches_session(principal, stamp, device_session) =>
             {
                 WriteAuthority::Bound {
                     principal,
@@ -183,24 +183,6 @@ impl<'a, W> ScopedWriter<'a, W> {
             _ => WriteAuthority::Refused,
         };
         Self { writer, authority }
-    }
-
-    fn matches_session(
-        principal: &PrincipalId,
-        stamp: DeviceStamp<'_>,
-        session: &DeviceSession,
-    ) -> bool {
-        let (session_principal, session_key) = session.subject();
-        transport_identity::matches_session(
-            principal.as_str(),
-            stamp.fingerprint,
-            stamp.registration.map(|id| id.as_u128()),
-            session_principal.as_str(),
-            session_key.as_str(),
-            session
-                .registration()
-                .map(|id| uuid::Uuid::from(id).as_u128()),
-        )
     }
 
     fn poll_authorized<T>(
@@ -263,3 +245,21 @@ fn refused<T>() -> Poll<io::Result<T>> {
 
 #[cfg(test)]
 mod tests;
+
+pub(super) fn matches_session(
+    principal: &PrincipalId,
+    stamp: DeviceStamp<'_>,
+    session: &DeviceSession,
+) -> bool {
+    let (session_principal, session_key) = session.subject();
+    transport_identity::matches_session(
+        principal.as_str(),
+        stamp.fingerprint,
+        stamp.registration.map(|id| id.as_u128()),
+        session_principal.as_str(),
+        session_key.as_str(),
+        session
+            .registration()
+            .map(|id| uuid::Uuid::from(id).as_u128()),
+    )
+}

@@ -62,7 +62,19 @@ impl ReservedPublication<'_> {
     /// Returns `Closed` if the dispatcher or a captured target retired after reservation.
     /// Failed commit publishes nothing and releases all reserved capacity.
     pub fn publish(self) -> Result<usize, DeliveryAdmissionError> {
-        self.bus.commit_reserved(self)
+        self.publish_guarded(|| Some(()))
+    }
+
+    /// Commit using live publisher authority acquired after all waits.
+    /// The bus drops the guard after enqueue and before observers are notified.
+    ///
+    /// # Errors
+    /// Returns `Closed` when publisher or delivery authority is no longer available.
+    pub fn publish_guarded<G>(
+        self,
+        acquire: impl FnOnce() -> Option<G>,
+    ) -> Result<usize, DeliveryAdmissionError> {
+        self.bus.commit_reserved(self, acquire)
     }
 }
 
