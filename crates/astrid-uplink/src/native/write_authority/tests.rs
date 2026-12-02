@@ -1,0 +1,172 @@
+use std::future::Future;
+use std::io;
+use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, TryLockError};
+use std::task::{Context, Poll, Waker};
+
+use super::*;
+use astrid_events::ipc::RequestOwnerId;
+
+struct RecordingSocket {
+    live: Arc<Mutex<bool>>,
+    writes: Arc<AtomicUsize>,
+    flushes: Arc<AtomicUsize>,
+    shutdowns: Arc<AtomicUsize>,
+    suspend_body: bool,
+}
+
+impl RecordingSocket {
+    fn assert_scoped(&self) {
+        assert!(matches!(
+            self.live.try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
+    }
+}
+
+impl AsyncWrite for RecordingSocket {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.assert_scoped();
+        let attempt = self.writes.fetch_add(1, Ordering::Relaxed);
+        if self.suspend_body && attempt > 0 {
+            Poll::Pending
+        } else {
+            Poll::Ready(Ok(bytes.len()))
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.assert_scoped();
+        self.flushes.fetch_add(1, Ordering::Relaxed);
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.assert_scoped();
+        self.shutdowns.fetch_add(1, Ordering::Relaxed);
+        Poll::Ready(Ok(()))
+    }
+}
+
+fn authority(live: &Arc<Mutex<bool>>, uid: PrincipalUid) -> PrincipalAuthority {
+    let live = Arc::clone(live);
+    PrincipalAuthority::new(
+        Arc::new(move |_| Some(uid)),
+        Arc::new(move |principal, captured, operation| {
+            let guard = live.lock().expect("binding gate");
+            if *guard && principal.as_str() == "alice" && captured == uid {
+                operation();
+                operation();
+            }
+        }),
+    )
+}
+
+fn identity(uid: PrincipalUid) -> AuthenticatedIdentity {
+    AuthenticatedIdentity {
+        principal: PrincipalId::new("alice").expect("principal"),
+        principal_uid: Some(uid),
+        device_key_id: Some("verified-device".to_owned()),
+        registration: None,
+        request_owner: RequestOwnerId::generate(),
+    }
+}
+
+#[test]
+fn frame_cannot_resume_writing_after_its_principal_loses_authority() {
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let identity = identity(uid);
+    let live = Arc::new(Mutex::new(true));
+    let poll_count = Arc::new(AtomicUsize::new(0));
+    let socket = RecordingSocket {
+        live: Arc::clone(&live),
+        writes: Arc::clone(&poll_count),
+        flushes: Arc::new(AtomicUsize::new(0)),
+        shutdowns: Arc::new(AtomicUsize::new(0)),
+        suspend_body: true,
+    };
+    let authority = authority(&live, uid);
+    let mut writer = ScopedWriter::new(socket, &identity, Some(&authority));
+    let mut frame = pin!(crate::native::framing::write_frame(&mut writer, b"reply"));
+    let mut cx = Context::from_waker(Waker::noop());
+
+    assert!(frame.as_mut().poll(&mut cx).is_pending());
+    // The first poll wrote the prefix and then waited on the body. The scope
+    // has already been released, so retirement can proceed before the retry.
+    assert_eq!(poll_count.load(Ordering::Relaxed), 2);
+    *live.try_lock().expect("no guard across Pending") = false;
+    let Poll::Ready(Err(error)) = frame.as_mut().poll(&mut cx) else {
+        panic!("a changed binding must terminate the frame");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(poll_count.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn flush_and_shutdown_also_require_authority_and_poll_once() {
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let identity = identity(uid);
+    let live = Arc::new(Mutex::new(true));
+    let flushes = Arc::new(AtomicUsize::new(0));
+    let shutdowns = Arc::new(AtomicUsize::new(0));
+    let socket = RecordingSocket {
+        live: Arc::clone(&live),
+        writes: Arc::new(AtomicUsize::new(0)),
+        flushes: Arc::clone(&flushes),
+        shutdowns: Arc::clone(&shutdowns),
+        suspend_body: false,
+    };
+    let authority = authority(&live, uid);
+    let mut writer = ScopedWriter::new(socket, &identity, Some(&authority));
+    let mut cx = Context::from_waker(Waker::noop());
+
+    assert!(matches!(
+        Pin::new(&mut writer).poll_flush(&mut cx),
+        Poll::Ready(Ok(()))
+    ));
+    assert!(matches!(
+        Pin::new(&mut writer).poll_shutdown(&mut cx),
+        Poll::Ready(Ok(()))
+    ));
+    *live.try_lock().expect("released authority") = false;
+    for result in [
+        Pin::new(&mut writer).poll_flush(&mut cx),
+        Pin::new(&mut writer).poll_shutdown(&mut cx),
+    ] {
+        let Poll::Ready(Err(error)) = result else {
+            panic!("a changed binding must refuse the operation");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+    assert_eq!(flushes.load(Ordering::Relaxed), 1);
+    assert_eq!(shutdowns.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn hosted_socket_requires_a_captured_uid_for_signed_output() {
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let live = Arc::new(Mutex::new(true));
+    let authority = authority(&live, uid);
+    let mut identity = identity(uid);
+    identity.principal_uid = None;
+    let mut cx = Context::from_waker(Waker::noop());
+
+    let mut signed = ScopedWriter::new(tokio::io::sink(), &identity, Some(&authority));
+    let Poll::Ready(Err(error)) = Pin::new(&mut signed).poll_write(&mut cx, b"reply") else {
+        panic!("signed output without its captured UID must be refused");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+
+    identity.device_key_id = None;
+    identity.principal = PrincipalId::anonymous();
+    let mut legacy = ScopedWriter::new(tokio::io::sink(), &identity, Some(&authority));
+    assert!(matches!(
+        Pin::new(&mut legacy).poll_write(&mut cx, b"reply"),
+        Poll::Ready(Ok(5))
+    ));
+}

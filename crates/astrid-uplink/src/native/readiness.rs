@@ -1,6 +1,6 @@
 //! Demand-load the authenticated caller before admitting capsule request IPC.
 
-use super::{PrincipalBindingProbe, handshake::AuthenticatedIdentity, private_elicit, routing};
+use super::{PrincipalAuthority, handshake::AuthenticatedIdentity, private_elicit, routing};
 use astrid_core::kernel_api::CapsuleTopicProbe;
 use astrid_types::ipc::IpcMessage;
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use std::sync::Arc;
 pub(super) struct ConnectionServices {
     pub(super) private_elicits: Option<Arc<dyn private_elicit::PrivateElicitResponder>>,
     pub(super) topic_probe: Option<CapsuleTopicProbe>,
-    pub(super) principal_binding: Option<PrincipalBindingProbe>,
+    pub(super) principal_binding: Option<PrincipalAuthority>,
 }
 
 impl From<Option<Arc<dyn private_elicit::PrivateElicitResponder>>> for ConnectionServices {

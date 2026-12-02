@@ -22,19 +22,23 @@ mod tests;
 mod topic_policy;
 mod transport_identity;
 mod turn_correlation;
+mod write_authority;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use astrid_core::dirs::AstridHome;
 use astrid_core::kernel_api::{KernelRequest, KernelResponse};
-use astrid_core::local_transport::{self, LocalListener, LocalStream, LocalWriteHalf};
+#[cfg(all(test, unix))]
+use astrid_core::local_transport::LocalWriteHalf;
+use astrid_core::local_transport::{self, LocalListener, LocalStream};
 use astrid_core::profile::device_sessions::DeviceSessions;
 use astrid_core::session_token::SessionToken;
 use astrid_core::{PrincipalId, PrincipalUid};
 use astrid_events::{AstridEvent, EventBus, EventMetadata};
 use astrid_types::Topic;
 use astrid_types::ipc::{IpcMessage, IpcPayload, MessageOrigin};
+use tokio::io::AsyncWrite;
 #[cfg(all(test, unix))]
 use tokio::io::AsyncWriteExt;
 
@@ -44,6 +48,7 @@ use handshake::AuthenticatedIdentity;
 use input::input_chat_session;
 use input::{PendingInput, complete_pending, handle_connection_input, wait_pending};
 use readiness::ConnectionServices;
+use write_authority::NativeDeliveryBinding;
 
 const MAX_PENDING_HANDSHAKES: usize = 8;
 const MAX_ESTABLISHED_CONNECTIONS: usize = 128;
@@ -64,6 +69,26 @@ const EVENT_SOURCE: &str = "native_local_uplink";
 
 /// Lookup of the current two-way principal binding owned by the host.
 pub type PrincipalBindingProbe = Arc<dyn Fn(&PrincipalId) -> Option<PrincipalUid> + Send + Sync>;
+
+/// Run one synchronous socket poll under the live principal authority.
+/// The host must invoke the operation only while the exact binding is held.
+pub type PrincipalWriteScope =
+    Arc<dyn Fn(&PrincipalId, PrincipalUid, &mut dyn FnMut()) + Send + Sync>;
+
+/// Hosted authority for signed native connections.
+#[derive(Clone)]
+pub struct PrincipalAuthority {
+    lookup: PrincipalBindingProbe,
+    write: PrincipalWriteScope,
+}
+
+impl PrincipalAuthority {
+    /// Supply the live directory lookup and protected write scope.
+    #[must_use]
+    pub fn new(lookup: PrincipalBindingProbe, write: PrincipalWriteScope) -> Self {
+        Self { lookup, write }
+    }
+}
 
 struct ReservedResponse {
     topic: String,
@@ -106,7 +131,7 @@ impl ConnectionRuntime {
                 &self.session_token,
                 &self.home,
                 &self.device_sessions,
-                self.services.principal_binding.as_ref(),
+                self.services.principal_binding.as_ref().map(|binding| &binding.lookup),
             ) => {
                 match result {
                     Ok(identity) => identity,
@@ -272,7 +297,7 @@ impl NativeUplink {
         probe: astrid_core::kernel_api::CapsuleTopicProbe,
         private_elicits: Option<Arc<dyn private_elicit::PrivateElicitResponder>>,
         device_sessions: DeviceSessions,
-        principal_binding: PrincipalBindingProbe,
+        principal_binding: PrincipalAuthority,
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(self.run(
             ConnectionServices {
@@ -581,52 +606,6 @@ impl Drop for ConnectedClient<'_> {
     }
 }
 
-struct NativeDeliveryBinding<'a> {
-    identity: &'a AuthenticatedIdentity,
-    lookup: Option<&'a PrincipalBindingProbe>,
-}
-
-impl<'a> NativeDeliveryBinding<'a> {
-    fn open(
-        identity: &'a AuthenticatedIdentity,
-        lookup: Option<&'a PrincipalBindingProbe>,
-        receiver: &egress::Subscription,
-    ) -> Option<(Self, Arc<egress::EgressQueue>)> {
-        let binding = Self { identity, lookup };
-        if !binding.principal_is_current() {
-            return None;
-        }
-        let queue = receiver.egress_queue(
-            identity.request_owner,
-            identity.principal.as_str(),
-            identity.device_stamp(),
-        )?;
-        Some((binding, queue))
-    }
-
-    fn principal_is_current(&self) -> bool {
-        self.permits_uid(None)
-    }
-
-    fn permits_uid(&self, reply: Option<&[u8; 32]>) -> bool {
-        let captured = self
-            .identity
-            .principal_uid
-            .as_ref()
-            .map(PrincipalUid::as_bytes);
-        let live = captured.and_then(|_| {
-            self.lookup
-                .and_then(|lookup| lookup(&self.identity.principal))
-        });
-        transport_identity::allows(
-            captured,
-            live.as_ref().map(PrincipalUid::as_bytes),
-            reply,
-            self.lookup.is_some() && self.identity.is_principal_verified(),
-        )
-    }
-}
-
 async fn serve_connection(
     stream: LocalStream,
     identity: AuthenticatedIdentity,
@@ -638,13 +617,17 @@ async fn serve_connection(
 ) {
     let services = services.into();
     let principal = identity.principal.to_string();
-    let Some((binding, egress)) =
-        NativeDeliveryBinding::open(&identity, services.principal_binding.as_ref(), &receiver)
-    else {
+    let authority = services.principal_binding.as_ref();
+    let Some((binding, egress)) = NativeDeliveryBinding::open(
+        &identity,
+        authority.map(|binding| &binding.lookup),
+        &receiver,
+    ) else {
         tracing::error!(security_event = true, %principal, "socket handshake owner does not match the registered delivery queue");
         return;
     };
-    let (reader, mut writer) = local_transport::split(stream);
+    let (reader, writer) = local_transport::split(stream);
+    let mut writer = write_authority::ScopedWriter::new(writer, &identity, authority);
     let mut reader = FramedReader::new(reader);
     let mut stream_accumulators = HashMap::new();
     let reserved_admin = admission.reserved_response.is_some();
@@ -710,11 +693,7 @@ async fn serve_connection(
             },
             inbound = reader.read_message() => match inbound {
                 Ok(Some(message)) => {
-                    if !binding.principal_is_current() {
-                        break;
-                    }
-                    if reserved_admin {
-                        tracing::warn!(%principal, "reserved admin connection attempted multiple requests");
+                    if !binding.permits_inbound(reserved_admin) {
                         break;
                     }
                     if handle_connection_input(&mut writer, &event_bus, &identity,
@@ -748,7 +727,7 @@ async fn serve_connection(
 }
 
 async fn forward_connection_egress(
-    writer: &mut LocalWriteHalf,
+    writer: &mut (impl AsyncWrite + Unpin),
     outbound: Result<Arc<AstridEvent>, egress::RecvError>,
     binding: &NativeDeliveryBinding<'_>,
     accumulators: &mut HashMap<String, Option<String>>,
@@ -769,7 +748,7 @@ async fn forward_connection_egress(
 /// unsupported/expired reply gets a direct rejection, never an IPC fallback.
 #[cfg(all(test, unix))]
 async fn route_connection_message(
-    writer: &mut LocalWriteHalf,
+    writer: &mut (impl AsyncWrite + Unpin),
     event_bus: &EventBus,
     identity: &AuthenticatedIdentity,
     receiver: &egress::Subscription,
@@ -796,7 +775,7 @@ async fn route_connection_message(
 }
 
 async fn write_ingress_refusal(
-    writer: &mut LocalWriteHalf,
+    writer: &mut (impl AsyncWrite + Unpin),
     identity: &AuthenticatedIdentity,
     chat_session: Option<String>,
     reason: &'static str,
@@ -840,7 +819,7 @@ async fn write_ingress_refusal(
 }
 
 async fn drain_outbound_on_shutdown(
-    writer: &mut LocalWriteHalf,
+    writer: &mut (impl AsyncWrite + Unpin),
     receiver: &egress::EgressQueue,
     binding: &NativeDeliveryBinding<'_>,
     stream_accumulators: &mut HashMap<String, Option<String>>,
@@ -871,7 +850,7 @@ async fn drain_outbound_on_shutdown(
 }
 
 async fn forward_outbound(
-    writer: &mut LocalWriteHalf,
+    writer: &mut (impl AsyncWrite + Unpin),
     event: &AstridEvent,
     binding: &NativeDeliveryBinding<'_>,
     stream_accumulators: &mut HashMap<String, Option<String>>,
@@ -937,7 +916,10 @@ fn validate_ingress(message: &IpcMessage) -> Result<(), &'static str> {
     Ok(())
 }
 
-async fn write_message(writer: &mut LocalWriteHalf, message: &IpcMessage) -> std::io::Result<()> {
+async fn write_message(
+    writer: &mut (impl AsyncWrite + Unpin),
+    message: &IpcMessage,
+) -> std::io::Result<()> {
     let frame = message_frame(message)?;
     let bytes = serde_json::to_vec(&frame)
         .map_err(|error| std::io::Error::other(format!("serialize IPC message: {error}")))?;

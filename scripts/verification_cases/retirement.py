@@ -59,6 +59,16 @@ def defects():
         ),
         native_identity,
     )
+    yield (
+        "native write scope may drop an admitted poll",
+        native_identity,
+        lambda source: replace_once(
+            source,
+            "    operation.take()",
+            "    let _ = operation.take();\n    None",
+        ),
+        native_identity,
+    )
     device_sessions = Path("crates/astrid-core/src/profile/device_sessions/phase.rs")
     yield (
         "principal session retirement may omit the selected alias",

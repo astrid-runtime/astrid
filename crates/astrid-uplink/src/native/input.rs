@@ -1,9 +1,11 @@
 //! Bounded connection input admission and independently scheduled control.
 
+use tokio::io::AsyncWrite;
+
 use super::{
-    AuthenticatedIdentity, EventBus, IpcMessage, IpcPayload, LocalWriteHalf, Topic,
-    ValidatedIngress, egress, private_elicit, process_validated_inbound, readiness, routing,
-    validate_ingress, write_ingress_refusal, write_message,
+    AuthenticatedIdentity, EventBus, IpcMessage, IpcPayload, Topic, ValidatedIngress, egress,
+    private_elicit, process_validated_inbound, readiness, routing, validate_ingress,
+    write_ingress_refusal, write_message,
 };
 
 type InputSlots<'a, 'b> = (
@@ -73,7 +75,7 @@ pub(super) async fn wait_pending(input: &mut Option<PendingInput<'_>>) -> Result
 }
 
 pub(super) async fn complete_pending(
-    writer: &mut LocalWriteHalf,
+    writer: &mut (impl AsyncWrite + Unpin),
     identity: &AuthenticatedIdentity,
     input: &mut Option<PendingInput<'_>>,
     result: Result<(), &'static str>,
@@ -87,7 +89,7 @@ pub(super) async fn complete_pending(
 }
 
 pub(super) async fn handle_connection_input<'a>(
-    writer: &mut LocalWriteHalf,
+    writer: &mut (impl AsyncWrite + Unpin),
     bus: &'a EventBus,
     identity: &'a AuthenticatedIdentity,
     receiver: &'a egress::Subscription,
@@ -179,7 +181,7 @@ pub(super) async fn handle_connection_input<'a>(
 }
 
 async fn settle_ready_input(
-    writer: &mut LocalWriteHalf,
+    writer: &mut (impl AsyncWrite + Unpin),
     identity: &AuthenticatedIdentity,
     input: &mut Option<PendingInput<'_>>,
 ) -> std::io::Result<()> {
@@ -199,7 +201,7 @@ async fn settle_ready_input(
 }
 
 async fn cancel_pending_input(
-    writer: &mut LocalWriteHalf,
+    writer: &mut (impl AsyncWrite + Unpin),
     identity: &AuthenticatedIdentity,
     receiver: &egress::Subscription,
     message: &IpcMessage,

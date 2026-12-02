@@ -34,4 +34,11 @@ pub(super) fn allows(
     }
 }
 
+/// Consume the pending effect so a scope cannot poll it twice.
+pub(super) fn take_poll<F>(operation: &mut Option<F>) -> (claimed: Option<F>)
+    ensures claimed == *old(operation), final(operation).is_none(),
+{
+    operation.take()
+}
+
 }
