@@ -27,6 +27,13 @@ const META_BASENAME: &str = "meta.json";
 const AUTHORITY_BASENAME: &str = "authority.json";
 const PUBLICATIONS_PREFIX: &str = "capsule-publications";
 
+/// Check whether an owner-relative path is in the capsule publication namespace.
+#[must_use]
+pub fn is_capsule_publication_path(path: &str) -> bool {
+    let first = path.split('/').next().unwrap_or_default();
+    matches!(first, CAPSULES_PREFIX | PUBLICATIONS_PREFIX)
+}
+
 #[cfg(target_os = "linux")]
 mod launch_authority;
 #[cfg(target_os = "linux")]

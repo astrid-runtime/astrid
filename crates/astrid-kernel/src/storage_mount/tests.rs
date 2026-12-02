@@ -482,6 +482,97 @@ async fn principal_home_subtree_cannot_reach_capsule_catalog() {
 }
 
 #[tokio::test]
+async fn principal_owner_mount_preserves_capsule_publications() {
+    use StorageFilesystemOperationV1::{Create, Read, Remove, Rename, SetLength, Write};
+    use astrid_storage::{CapsuleInstallExpectation, CapsulePackage};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let uid = kernel.principal_directory.uid_for(&caller).unwrap();
+    let owner = StateOwner::Principal(uid);
+    let registry = kernel.principal_store.as_ref().unwrap().capsules();
+    registry
+        .install(
+            &owner,
+            "fixture",
+            &CapsulePackage::new(vec![1], vec![2], vec![3]),
+            CapsuleInstallExpectation::Absent,
+        )
+        .unwrap();
+    let before = registry.get_snapshot(&owner, "fixture").unwrap();
+
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadWrite,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let request = |operation| callback(&lease, &lease.lease_token, operation);
+    let archive = "capsules/fixture/package.capsule";
+    let marker = "capsule-publications/fixture";
+    let ordinary = "capsule-publications-copy";
+    assert_eq!(
+        request(create(ordinary)).await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+    );
+    assert_eq!(
+        request(Read {
+            path: archive.into(),
+            offset: 0,
+            length: 1
+        })
+        .await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(vec![1]))
+    );
+    for operation in [
+        Create {
+            path: "capsules/other".into(),
+            kind: StorageFilesystemEntryKindV1::Directory,
+        },
+        Remove {
+            path: archive.into(),
+        },
+        Write {
+            path: marker.into(),
+            offset: 0,
+            data: vec![0],
+        },
+        SetLength {
+            path: marker.into(),
+            length: 0,
+        },
+        Rename {
+            from: "capsules".into(),
+            to: "archive".into(),
+            replace: false,
+        },
+        Rename {
+            from: ordinary.into(),
+            to: marker.into(),
+            replace: true,
+        },
+    ] {
+        assert!(matches!(
+            request(operation).await,
+            StorageFilesystemOutcomeV1::Failure(StorageFilesystemFailureV1 { code, .. })
+                if code == "read-only"
+        ));
+    }
+    assert_eq!(registry.get_snapshot(&owner, "fixture").unwrap(), before);
+    revoke_lease(&kernel, &caller, false, lease.mount_id)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn fleet_shared_subtree_cannot_reach_workspace_or_siblings() {
     let temporary = tempfile::tempdir().unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));

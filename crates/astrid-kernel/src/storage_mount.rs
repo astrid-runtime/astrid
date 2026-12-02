@@ -832,7 +832,16 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
                     admin_projection::execute(&backing.home, store, operation)
                 },
                 Backend::Filesystem(LeaseTarget::OwnerRoot(owner)) => {
-                    let filesystem = AstridFilesystem::new(store.content(), owner.into());
+                    let owner = StateOwner::from(owner);
+                    if matches!(owner, StateOwner::Principal(_))
+                        && filesystem::changes_package_publication(&operation)
+                    {
+                        return failure(
+                            "read-only",
+                            "capsule publications require the capsule registry",
+                        );
+                    }
+                    let filesystem = AstridFilesystem::new(store.content(), owner);
                     execute_blocking(&filesystem, operation)
                 },
                 Backend::Filesystem(LeaseTarget::WorkspaceBranch(owner, workspace)) => {

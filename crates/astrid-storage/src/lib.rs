@@ -74,7 +74,7 @@ pub use capsule_registry::PackageLaunchAuthority;
 pub use capsule_registry::{
     CAPSULES_PREFIX, CapsuleInstallExpectation, CapsulePackage, CapsulePackageGeneration,
     CapsulePackageSnapshot, CapsulePackageSummary, CapsulePublicationIdentity, CapsuleRegistry,
-    CapsuleRegistryError,
+    CapsuleRegistryError, is_capsule_publication_path,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use content::{
