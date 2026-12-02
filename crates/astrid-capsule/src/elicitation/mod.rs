@@ -236,6 +236,10 @@ pub enum SecretElicitError {
     InvalidAnswer,
 }
 
+type ResultScope = dyn Fn(&PrincipalId, PrincipalUid, DeviceStamp<'_>, DeviceStamp<'_>, &mut dyn FnMut())
+    + Send
+    + Sync;
+
 /// Private in-flight secret elicit slots.
 pub struct PendingSecretElicits {
     slots: Mutex<HashMap<SecretElicitId, Slot>>,
@@ -243,6 +247,7 @@ pub struct PendingSecretElicits {
     principals: Option<HashSet<PrincipalId>>,
     devices: HashMap<PrincipalId, DeviceKeyId>,
     require_owner_uid: bool,
+    hosted_result_scope: Option<Box<ResultScope>>,
 }
 
 struct Slot {
@@ -274,6 +279,7 @@ impl PendingSecretElicits {
             principals: None,
             devices: HashMap::new(),
             require_owner_uid: false,
+            hosted_result_scope: None,
         }
     }
 
@@ -309,6 +315,46 @@ impl PendingSecretElicits {
             require_owner_uid: true,
             ..Self::for_bindings(capacity, bindings)
         }
+    }
+
+    /// Require the kernel's current owner and device scope when a hosted
+    /// invocation selects the answer to return or persist.
+    #[must_use]
+    pub fn with_hosted_result_scope(
+        mut self,
+        scope: impl Fn(&PrincipalId, PrincipalUid, DeviceStamp<'_>, DeviceStamp<'_>, &mut dyn FnMut())
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.hosted_result_scope = Some(Box::new(scope));
+        self
+    }
+
+    pub(crate) fn requires_hosted_result_scope(&self) -> bool {
+        self.require_owner_uid
+    }
+
+    pub(crate) fn with_result_authority<T>(
+        &self,
+        principal: &PrincipalId,
+        uid: Option<PrincipalUid>,
+        caller: DeviceStamp<'_>,
+        responder: DeviceStamp<'_>,
+        operation: impl FnOnce() -> T,
+    ) -> Option<T> {
+        if !self.require_owner_uid {
+            return Some(operation());
+        }
+        let (scope, uid) = (self.hosted_result_scope.as_ref()?, uid?);
+        let mut operation = Some(operation);
+        let mut result = None;
+        scope(principal, uid, caller, responder, &mut || {
+            if let Some(select) = operation.take() {
+                result = Some(select());
+            }
+        });
+        result
     }
 
     /// Whether this principal uses the private path. Other principals retain

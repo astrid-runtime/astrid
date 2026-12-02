@@ -2,7 +2,7 @@
 use crate::Kernel;
 use astrid_core::{
     PrincipalId, PrincipalUid,
-    profile::{DeviceKey, DeviceKeyId, PrincipalProfile},
+    profile::{DeviceKey, DeviceKeyId, DeviceScope, PrincipalProfile},
 };
 use astrid_events::ipc::DeviceStamp;
 
@@ -89,6 +89,28 @@ impl Kernel {
         });
     }
 
+    /// Select a private elicit result under one snapshot of the owner's
+    /// authority, checking both the invocation device and the responder.
+    /// The callback must not block or re-enter the directory or profile cache.
+    pub fn with_private_result_authority(
+        &self,
+        principal: &PrincipalId,
+        uid: PrincipalUid,
+        caller: DeviceStamp<'_>,
+        responder: DeviceStamp<'_>,
+        operation: &mut dyn FnMut(),
+    ) {
+        self.with_live_response_profile(principal, Some(uid), |uid, profile| {
+            if responder.fingerprint.is_some()
+                && active_device_scope(profile, caller).is_ok()
+                && active_device_scope(profile, responder).is_ok()
+            {
+                self.native_device_fences
+                    .with_unfenced_pair(uid, caller, responder, operation);
+            }
+        });
+    }
+
     /// Hold the current retirement, ownership and profile views while a gateway
     /// response item is selected. The operation must be nonblocking and must
     /// not re-enter the kernel's directory or profile cache.
@@ -110,6 +132,34 @@ impl Kernel {
         } else {
             None
         };
+        self.with_live_response_profile(principal, expected_uid, |_, profile| {
+            let Ok(device_scope) = active_device_scope(profile, device) else {
+                return;
+            };
+            if let Some(capability) = capability {
+                let groups = self.groups.load();
+                let mut check = astrid_capabilities::CapabilityCheck::new_borrowed(
+                    profile,
+                    groups.as_ref(),
+                    principal,
+                );
+                if let Some(scope) = device_scope {
+                    check = check.with_device_scope(scope);
+                }
+                if !check.has(capability) {
+                    return;
+                }
+            }
+            operation();
+        });
+    }
+
+    fn with_live_response_profile(
+        &self,
+        principal: &PrincipalId,
+        expected_uid: Option<PrincipalUid>,
+        operation: impl FnOnce(PrincipalUid, &PrincipalProfile),
+    ) {
         let Ok(uid) = self.principal_directory.bound_uid(principal, expected_uid) else {
             return;
         };
@@ -125,34 +175,7 @@ impl Kernel {
         let Some(_profile) = self.profile_cache.try_hold_snapshot(principal, &profile) else {
             return;
         };
-        let device_scope = match device.fingerprint {
-            Some(fingerprint) => {
-                let Ok(key) = DeviceKeyId::new(fingerprint) else {
-                    return;
-                };
-                let Some(active) = profile.active_registration(&key, device.registration) else {
-                    return;
-                };
-                Some(&active.scope)
-            },
-            None if profile.enabled && device.registration.is_none() => None,
-            None => return,
-        };
-        if let Some(capability) = capability {
-            let groups = self.groups.load();
-            let mut check = astrid_capabilities::CapabilityCheck::new_borrowed(
-                profile.as_ref(),
-                groups.as_ref(),
-                principal,
-            );
-            if let Some(scope) = device_scope {
-                check = check.with_device_scope(scope);
-            }
-            if !check.has(capability) {
-                return;
-            }
-        }
-        operation();
+        operation(uid, profile.as_ref());
     }
 
     fn runtime_device_policy(
@@ -194,5 +217,22 @@ impl Kernel {
             check = check.with_device_scope(scope);
         }
         check.has(capability)
+    }
+}
+
+fn active_device_scope<'a>(
+    profile: &'a PrincipalProfile,
+    device: DeviceStamp<'_>,
+) -> Result<Option<&'a DeviceScope>, ()> {
+    match device.fingerprint {
+        Some(fingerprint) => {
+            let key = DeviceKeyId::new(fingerprint).map_err(|_| ())?;
+            let active = profile
+                .active_registration(&key, device.registration)
+                .ok_or(())?;
+            Ok(Some(&active.scope))
+        },
+        None if profile.enabled && device.registration.is_none() => Ok(None),
+        None => Err(()),
     }
 }

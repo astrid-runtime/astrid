@@ -57,4 +57,12 @@ pub(super) fn release<T, F: FnOnce() -> T>(retired: bool, operation: F) -> (out:
 {
     if retired { None } else { Some(operation()) }
 }
+pub(super) fn release_pair<T, F: FnOnce() -> T>(caller_retired: bool, responder_retired: bool, operation: F) -> (out: Option<T>)
+    requires !caller_retired && !responder_retired ==> operation.requires(()),
+    ensures
+        caller_retired || responder_retired ==> out.is_none(),
+        !caller_retired && !responder_retired ==> (out matches Some(value) && operation.ensures((), value)),
+{
+    release(caller_retired || responder_retired, operation)
+}
 }

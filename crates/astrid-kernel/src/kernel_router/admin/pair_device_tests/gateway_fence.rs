@@ -151,3 +151,93 @@ async fn device_revocation_retains_profile_when_the_native_fence_owner_is_unboun
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn private_result_requires_both_devices_under_the_captured_owner() {
+    use astrid_core::profile::DeviceKeyId;
+    use astrid_events::ipc::DeviceStamp;
+
+    let (_dir, kernel) = fixture().await;
+    let owner = pid("device-owner");
+    let replacement = pid("replacement");
+    let caller = full_device('a');
+    let responder = full_device('b');
+    seed(
+        &kernel,
+        &owner,
+        &["self:*"],
+        vec![caller.clone(), responder.clone()],
+    );
+    seed(
+        &kernel,
+        &replacement,
+        &["self:*"],
+        vec![caller.clone(), responder.clone()],
+    );
+    let uid = kernel.principal_directory.bound_uid(&owner, None).unwrap();
+    let other_uid = kernel
+        .principal_directory
+        .bound_uid(&replacement, None)
+        .unwrap();
+    let caller_stamp = DeviceStamp {
+        fingerprint: Some(&caller.key_id),
+        registration: caller.registration_id.map(Into::into),
+    };
+    let responder_stamp = DeviceStamp {
+        fingerprint: Some(&responder.key_id),
+        registration: responder.registration_id.map(Into::into),
+    };
+    let may_release = |principal: &astrid_core::PrincipalId, uid, caller, responder| {
+        let mut selected = false;
+        kernel.with_private_result_authority(principal, uid, caller, responder, &mut || {
+            selected = true;
+        });
+        selected
+    };
+    assert!(may_release(&owner, uid, caller_stamp, responder_stamp));
+    assert!(!may_release(
+        &owner,
+        other_uid,
+        caller_stamp,
+        responder_stamp
+    ));
+    assert!(!may_release(
+        &owner,
+        uid,
+        caller_stamp,
+        DeviceStamp::default()
+    ));
+    kernel
+        .native_device_fences
+        .publish(
+            uid,
+            &DeviceKeyId::new(caller.key_id.clone()).unwrap(),
+            caller_stamp.registration,
+        )
+        .unwrap()
+        .persist(kernel.kv.as_ref())
+        .await
+        .unwrap();
+    assert!(
+        load(&kernel, &owner)
+            .active_registration(
+                &DeviceKeyId::new(caller.key_id.clone()).unwrap(),
+                caller_stamp.registration,
+            )
+            .is_some()
+    );
+    assert!(!may_release(&owner, uid, caller_stamp, responder_stamp));
+    assert!(!may_release(&owner, uid, responder_stamp, caller_stamp));
+    assert!(may_release(
+        &owner,
+        uid,
+        DeviceStamp::default(),
+        responder_stamp
+    ));
+    assert!(may_release(
+        &replacement,
+        other_uid,
+        caller_stamp,
+        responder_stamp
+    ));
+}

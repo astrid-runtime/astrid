@@ -3,12 +3,17 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use astrid_events::ipc::OnboardingFieldType;
+use astrid_core::{
+    PrincipalId, PrincipalUid,
+    profile::{DeviceKeyId, device_sessions::DeviceSession},
+};
+use astrid_events::ipc::{DeviceStamp, OnboardingFieldType, OwnedDeviceStamp};
+use astrid_storage::SecretStore;
 
 use super::{ElicitRequest, ElicitResponse, ErrorCode, HostState, OnboardingField};
 use crate::elicitation::{
     ElicitAnswerKind, PendingSecretElicits, SecretElicitError, SecretElicitIdentity,
-    SecretElicitKey, SecretElicitReply,
+    SecretElicitKey, SecretElicitReply, SecretValue,
 };
 
 pub(super) fn collect(
@@ -82,6 +87,7 @@ pub(super) fn collect(
         responder_stamp,
         waiter.identity().owner_uid(),
     );
+    let secret_key = waiter.identity().key().clone();
     let bus = state.event_bus.clone();
     let cancellation = state.effective_cancel_token();
     let reply = super::util::bounded_block_on_cancellable(
@@ -110,15 +116,122 @@ pub(super) fn collect(
     if matches!(reply, SecretElicitReply::Cancelled) {
         return Err(ErrorCode::Cancelled);
     }
-    // Waiting for a human holds no device session. Re-enter both authority
-    // domains before disclosing an answer or persisting a secret.
-    let _caller = state
+    finish_reply(
+        state,
+        &registry,
+        ResultTarget {
+            principal,
+            uid: owner_uid,
+            responder: responder_stamp,
+            secret_key,
+        },
+        &field,
+        reply,
+    )
+}
+
+struct ResultTarget<'a> {
+    principal: PrincipalId,
+    uid: Option<PrincipalUid>,
+    responder: DeviceStamp<'a>,
+    secret_key: SecretElicitKey,
+}
+
+fn finish_reply(
+    state: &HostState,
+    registry: &Arc<PendingSecretElicits>,
+    target: ResultTarget<'_>,
+    field: &OnboardingField,
+    reply: SecretElicitReply,
+) -> Result<ElicitResponse, ErrorCode> {
+    // Hold both device lifetimes through settlement. The kernel must be able
+    // to revalidate both against one current profile and durable fence view.
+    let caller_stamp = state.caller_context.as_ref().map_or_else(
+        DeviceStamp::default,
+        astrid_events::ipc::IpcMessage::device_stamp,
+    );
+    let caller = state
         .begin_device_operation()
         .map_err(|()| ErrorCode::Cancelled)?;
-    let _responder = state
-        .bind_device_operation(&principal, device.clone(), responder_stamp.registration)
+    let responder_key = target.responder.fingerprint.ok_or(ErrorCode::Cancelled)?;
+    let responder_key =
+        DeviceKeyId::new(responder_key.to_owned()).map_err(|_| ErrorCode::Cancelled)?;
+    let responder = state
+        .bind_device_operation(
+            &target.principal,
+            responder_key,
+            target.responder.registration,
+        )
         .map_err(|()| ErrorCode::Cancelled)?;
-    into_guest_response(state, request, &field, reply)
+    let answer = registry
+        .with_result_authority(
+            &target.principal,
+            target.uid,
+            caller_stamp,
+            target.responder,
+            || {
+                sessions_live(caller.as_ref(), &responder, || {
+                    select_guest_answer(state, field, target.secret_key, reply)
+                })
+            },
+        )
+        .flatten()
+        .ok_or(ErrorCode::Cancelled)??;
+    match answer {
+        GuestAnswer::Disclose(response) => Ok(response),
+        GuestAnswer::Persist(write) => {
+            if registry.requires_hosted_result_scope() {
+                let registry = Arc::clone(registry);
+                let principal = target.principal;
+                let uid = target.uid;
+                let caller_stamp = OwnedDeviceStamp::from(caller_stamp);
+                let responder_stamp = OwnedDeviceStamp::from(target.responder);
+                let cancellation = state.effective_cancel_token();
+                let admit = Box::new(move || {
+                    registry
+                        .with_result_authority(
+                            &principal,
+                            uid,
+                            caller_stamp.as_stamp(),
+                            responder_stamp.as_stamp(),
+                            || {
+                                sessions_live(caller.as_ref(), &responder, || {
+                                    (!cancellation.is_cancelled()).then_some(())
+                                })
+                            },
+                        )
+                        .flatten()
+                        .flatten()?;
+                    Some(Box::new((caller, responder)) as Box<dyn Send>)
+                });
+                let stored = write
+                    .store
+                    .set_with_admission(write.key.as_str(), write.value.expose_as_str(), admit)
+                    .map_err(|_| ErrorCode::StoreUnavailable)?;
+                if !stored {
+                    return Err(ErrorCode::Cancelled);
+                }
+            } else {
+                write
+                    .store
+                    .set(write.key.as_str(), write.value.expose_as_str())
+                    .map_err(|_| ErrorCode::StoreUnavailable)?;
+            }
+            Ok(ElicitResponse::SecretStored)
+        },
+    }
+}
+
+fn sessions_live<T>(
+    caller: Option<&DeviceSession>,
+    responder: &DeviceSession,
+    operation: impl FnOnce() -> T,
+) -> Option<T> {
+    let select = || responder.with_live_poll(operation);
+    match caller {
+        Some(caller) => caller.with_live_poll(select).flatten(),
+        None => select(),
+    }
 }
 
 fn expected_kind(field: &OnboardingField) -> ElicitAnswerKind {
@@ -130,12 +243,23 @@ fn expected_kind(field: &OnboardingField) -> ElicitAnswerKind {
     }
 }
 
-fn into_guest_response(
-    state: &mut HostState,
-    request: &ElicitRequest,
+enum GuestAnswer {
+    Disclose(ElicitResponse),
+    Persist(SecretWrite),
+}
+
+struct SecretWrite {
+    store: Arc<dyn SecretStore>,
+    key: SecretElicitKey,
+    value: SecretValue,
+}
+
+fn select_guest_answer(
+    state: &HostState,
     field: &OnboardingField,
+    key: SecretElicitKey,
     reply: SecretElicitReply,
-) -> Result<ElicitResponse, ErrorCode> {
+) -> Result<GuestAnswer, ErrorCode> {
     // The invocation can retire while the human is answering. Delivery alone
     // does not authorize either returning ordinary input or storing a secret.
     if !state.invocation_authority_active() {
@@ -147,13 +271,11 @@ fn into_guest_response(
             if !matches!(field.field_type, OnboardingFieldType::Secret) {
                 return Err(ErrorCode::InvalidInput);
             }
-            // Completion only delivers bytes. Authority and persistence remain here,
-            // in the same invocation, never in the UI/admin handler or an env reload.
-            state
-                .effective_secret_store()
-                .set(&request.key, secret.expose_as_str())
-                .map_err(|_| ErrorCode::StoreUnavailable)?;
-            Ok(ElicitResponse::SecretStored)
+            Ok(GuestAnswer::Persist(SecretWrite {
+                store: Arc::clone(state.effective_secret_store()),
+                key,
+                value: secret,
+            }))
         },
         SecretElicitReply::Value(value) => {
             if let OnboardingFieldType::Enum(options) = &field.field_type
@@ -167,13 +289,13 @@ fn into_guest_response(
             ) {
                 return Err(ErrorCode::InvalidInput);
             }
-            Ok(ElicitResponse::Value(value))
+            Ok(GuestAnswer::Disclose(ElicitResponse::Value(value)))
         },
         SecretElicitReply::Values(values) => {
             if !matches!(field.field_type, OnboardingFieldType::Array) {
                 return Err(ErrorCode::InvalidInput);
             }
-            Ok(ElicitResponse::Values(values))
+            Ok(GuestAnswer::Disclose(ElicitResponse::Values(values)))
         },
     }
 }

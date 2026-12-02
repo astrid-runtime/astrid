@@ -54,17 +54,31 @@ impl NativeDeviceFences {
         stamp: DeviceStamp<'_>,
         operation: &mut dyn FnMut(),
     ) {
+        self.with_unfenced_pair(owner, DeviceStamp::default(), stamp, operation);
+    }
+
+    pub(super) fn with_unfenced_pair(
+        &self,
+        owner: PrincipalUid,
+        caller: DeviceStamp<'_>,
+        responder: DeviceStamp<'_>,
+        operation: &mut dyn FnMut(),
+    ) {
         let Ok(registrations) = self.0.try_read() else {
             return;
         };
-        let Some(fingerprint) = stamp.fingerprint else {
+        let Some(responder_key) = responder.fingerprint else {
             return;
         };
-        let retired = registrations
-            .get(&owner)
-            .and_then(|keys| keys.get(fingerprint))
-            .is_some_and(|generations| generations.contains(&stamp.registration));
-        let _ = address::release(retired, operation);
+        let keys = registrations.get(&owner);
+        let caller_retired = caller.fingerprint.is_some_and(|fingerprint| {
+            keys.and_then(|keys| keys.get(fingerprint))
+                .is_some_and(|generations| generations.contains(&caller.registration))
+        });
+        let responder_retired = keys
+            .and_then(|keys| keys.get(responder_key))
+            .is_some_and(|generations| generations.contains(&responder.registration));
+        let _ = address::release_pair(caller_retired, responder_retired, operation);
     }
 }
 

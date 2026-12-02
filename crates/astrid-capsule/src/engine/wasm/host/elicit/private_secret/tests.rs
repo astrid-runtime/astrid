@@ -83,7 +83,12 @@ async fn ordinary_answer_cannot_resume_retired_or_unauthorized_invocation() {
                 state.effective_cancel_token().cancel();
             }
             assert!(matches!(
-                into_guest_response(&mut state, &req, &field, reply),
+                select_guest_answer(
+                    &state,
+                    &field,
+                    SecretElicitKey::new(&req.key).unwrap(),
+                    reply
+                ),
                 Err(ErrorCode::Cancelled)
             ));
         }
@@ -640,4 +645,115 @@ async fn replacing_the_responder_while_waiting_cancels_guest_delivery() {
             .unwrap(),
         Err(ErrorCode::Cancelled)
     ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hosted_answer_release_requires_scope_after_the_reply_arrives() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (_dir, state, standalone, _) = setup();
+    let principal = state.effective_principal();
+    let owner = PrincipalUid::from_bytes([7; 32]);
+    let responder = standalone.bound_device(&principal).unwrap().clone();
+    let profile = state
+        .profile_cache
+        .as_ref()
+        .unwrap()
+        .resolve(&principal)
+        .unwrap();
+    let registration = profile
+        .active_device(&responder)
+        .unwrap()
+        .registration_id
+        .map(Into::into);
+    let stamp = DeviceStamp {
+        fingerprint: Some(responder.as_str()),
+        registration,
+    };
+    let new_host = || {
+        PendingSecretElicits::for_hosted_bindings(
+            NonZeroUsize::MIN,
+            [(principal.clone(), responder.clone())].into(),
+        )
+    };
+    let host = Arc::new(new_host());
+    let select = |registry: &Arc<PendingSecretElicits>, reply, req: &ElicitRequest| {
+        let field = super::super::map_to_onboarding_field(req).unwrap();
+        finish_reply(
+            &state,
+            registry,
+            ResultTarget {
+                principal: principal.clone(),
+                uid: Some(owner),
+                responder: stamp,
+                secret_key: SecretElicitKey::new(&req.key).unwrap(),
+            },
+            &field,
+            reply,
+        )
+    };
+    let req = text_request();
+    assert!(matches!(
+        select(&host, SecretElicitReply::Value("answer".into()), &req),
+        Err(ErrorCode::Cancelled)
+    ));
+    let budget = Arc::new(AtomicUsize::new(0));
+    let remaining = Arc::clone(&budget);
+    let expected_principal = principal.clone();
+    let expected_key = responder.as_str().to_owned();
+    let registry = Arc::new(new_host().with_hosted_result_scope(
+        move |principal, uid, caller, stamp, release| {
+            assert_eq!(principal, &expected_principal);
+            assert_eq!(uid, owner);
+            assert_eq!(caller, DeviceStamp::default());
+            assert_eq!(stamp.fingerprint, Some(expected_key.as_str()));
+            assert_eq!(stamp.registration, registration);
+            if remaining
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                release();
+            }
+        },
+    ));
+    let secret_req = request();
+    assert!(matches!(
+        select(&registry, SecretElicitReply::Value("answer".into()), &req),
+        Err(ErrorCode::Cancelled)
+    ));
+    let secret_reply = || async {
+        let waiter = registry
+            .register(identity_for(&state, &secret_req.key).with_owner_uid(owner))
+            .unwrap();
+        registry
+            .complete(waiter.id(), waiter.identity(), "secret".into())
+            .unwrap();
+        waiter.recv().await
+    };
+    assert!(matches!(
+        select(&registry, secret_reply().await, &secret_req),
+        Err(ErrorCode::Cancelled)
+    ));
+    assert!(!state.secret_store.exists(&secret_req.key).unwrap());
+    budget.store(1, Ordering::SeqCst);
+    assert!(matches!(
+        select(&registry, SecretElicitReply::Value("answer".into()), &req),
+        Ok(ElicitResponse::Value(value)) if value == "answer"
+    ));
+    // Initial selection succeeds, then the worker sees a retired scope.
+    budget.store(1, Ordering::SeqCst);
+    assert!(matches!(
+        select(&registry, secret_reply().await, &secret_req),
+        Err(ErrorCode::Cancelled)
+    ));
+    assert!(!state.secret_store.exists(&secret_req.key).unwrap());
+    budget.store(2, Ordering::SeqCst);
+    assert!(matches!(
+        select(&registry, secret_reply().await, &secret_req),
+        Ok(ElicitResponse::SecretStored)
+    ));
+    assert_eq!(
+        state.secret_store.get(&secret_req.key).unwrap().as_deref(),
+        Some("secret")
+    );
 }

@@ -220,10 +220,15 @@ pub(crate) fn configure(
         .ok()
         .and_then(std::num::NonZeroUsize::new)
         .ok_or_else(|| anyhow::anyhow!("native input needs a positive pending-request limit"))?;
-    let registry = Arc::new(PendingSecretElicits::for_hosted_bindings(
-        capacity,
-        bindings.clone(),
-    ));
+    let weak_kernel = Arc::downgrade(kernel);
+    let registry = Arc::new(
+        PendingSecretElicits::for_hosted_bindings(capacity, bindings.clone())
+            .with_hosted_result_scope(move |principal, uid, caller, responder, select| {
+                if let Some(kernel) = weak_kernel.upgrade() {
+                    kernel.with_private_result_authority(principal, uid, caller, responder, select);
+                }
+            }),
+    );
     kernel.bind_native_secret_inputs(Arc::clone(&registry))?;
     let kernel = Arc::clone(kernel);
     Ok(Some(Arc::new(NativeSecretResponder::from_bindings(
