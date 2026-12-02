@@ -18,6 +18,7 @@ use clap::Parser;
 /// Explicitly bound native secret responder; not enabled by default.
 pub mod native_input;
 
+#[cfg(unix)]
 #[derive(Clone, Copy)]
 enum StoreShutdown {
     Close,
@@ -45,8 +46,24 @@ fn run_to_completion_with_args(args: Args) -> Result<()> {
         );
         return Ok(());
     }
-    let home = astrid_core::dirs::AstridHome::resolve()?.bind_runtime_dir()?;
+    run_native_to_completion(args)
+}
+
+#[cfg(unix)]
+fn acquire_native_lifecycle() -> Result<(
+    astrid_core::dirs::AstridHome,
+    astrid_storage::principal_state::RuntimeLifecycleGuard,
+)> {
+    let home = astrid_core::dirs::AstridHome::resolve()
+        .context("Failed to resolve Astrid home")?
+        .bind_runtime_dir()?;
     let lifecycle = astrid_storage::principal_state::RuntimeLifecycleGuard::acquire(&home)?;
+    Ok((home, lifecycle))
+}
+
+#[cfg(unix)]
+fn run_native_to_completion(args: Args) -> Result<()> {
+    let (home, lifecycle) = acquire_native_lifecycle()?;
     let pending = {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -257,20 +274,30 @@ fn write_readiness_then_arm_ephemeral<T, E>(
 ///
 /// # Errors
 ///
-/// Returns an error if lifecycle ownership cannot be acquired, the kernel
+/// Returns an error on unsupported hosts or if lifecycle ownership cannot be acquired, the kernel
 /// fails to boot, or the listener and readiness files cannot be published.
 /// The async entry owns the lifecycle lock until its service loop returns.
 /// Use [`run_to_completion`] when the caller also needs native finalization.
+#[cfg_attr(
+    not(unix),
+    expect(
+        clippy::unused_async,
+        reason = "preserve the public async API on unsupported hosts"
+    )
+)]
 pub async fn run() -> Result<()> {
     let args = Args::parse();
-    let home = astrid_core::dirs::AstridHome::resolve()
-        .context("Failed to resolve Astrid home")?
-        .bind_runtime_dir()?;
     #[cfg(unix)]
-    let _lifecycle = astrid_storage::principal_state::RuntimeLifecycleGuard::acquire(&home)?;
-    run_with_args(args, home, StoreShutdown::Close)
-        .await
-        .map(|_| ())
+    {
+        let (home, _lifecycle) = acquire_native_lifecycle()?;
+        run_with_args(args, home, StoreShutdown::Close)
+            .await
+            .map(|_| ())
+    }
+    #[cfg(not(unix))]
+    {
+        run_native_to_completion(args)
+    }
 }
 
 #[cfg(unix)]
@@ -525,25 +552,8 @@ async fn run_with_args(
     finalization.transpose().map_err(Into::into)
 }
 
-/// Report that native daemon startup is unavailable on this platform.
-///
-/// The Windows filesystem and local-transport substrates compile and test
-/// independently, but daemon composition still requires the Unix socket
-/// listener and readiness-file implementation.
-///
-/// # Errors
-///
-/// Always returns an explicit unsupported-platform error.
 #[cfg(not(unix))]
-#[expect(
-    clippy::unused_async,
-    reason = "the cross-platform daemon entry point remains async even when startup is unsupported"
-)]
-async fn run_with_args(
-    _args: Args,
-    _home: astrid_core::dirs::AstridHome,
-    _shutdown: StoreShutdown,
-) -> Result<Option<astrid_storage::principal_state::PendingRuntimeFinalization>> {
+fn run_native_to_completion(_args: Args) -> Result<()> {
     anyhow::bail!("native Astrid daemon startup is not yet supported on this platform")
 }
 
