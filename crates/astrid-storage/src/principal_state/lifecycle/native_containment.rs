@@ -113,17 +113,13 @@ impl NativeContainmentJournal {
     /// update fails, or the recovered journal is invalid.
     pub fn reconcile(
         &self,
-        mut is_quiescent: impl FnMut(NativeContainmentRecord) -> io::Result<bool>,
+        is_quiescent: impl FnMut(NativeContainmentRecord) -> io::Result<bool>,
     ) -> io::Result<()> {
         let _guard = self.lock()?;
-        let scanned = self.scan(|record| {
-            policy::require_quiescent(record, &mut is_quiescent, || {
-                io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "prior native containment is still live",
-                )
-            })
-        });
+        let scanned = policy::scan_records(
+            &mut self.committed_records()?,
+            &mut policy::RecoveryVisitor(ObserveScopes(is_quiescent)),
+        );
         policy::after_observation(scanned, || self.replace(|_| Ok(())))
     }
 
@@ -137,13 +133,19 @@ impl NativeContainmentJournal {
         &self,
         visit: impl FnMut(NativeContainmentRecord) -> io::Result<()>,
     ) -> io::Result<bool> {
+        policy::scan_records(&mut self.committed_records()?, &mut VisitRecords(visit))
+    }
+
+    fn committed_records(&self) -> io::Result<CommittedRecords> {
         let mut options = OpenOptions::new();
         options
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         let file = match self.directory.open_with(LIVE, &options) {
             Ok(file) => file.into_std(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(CommittedRecords(None));
+            },
             Err(error) => return Err(error),
         };
         let metadata = file.metadata()?;
@@ -156,7 +158,7 @@ impl NativeContainmentJournal {
         if &header != HEADER {
             return Err(invalid_journal());
         }
-        policy::scan_records(&mut reader, &mut VisitRecords(visit))
+        Ok(CommittedRecords(Some(reader)))
     }
 
     fn replace(
@@ -192,10 +194,15 @@ impl NativeContainmentJournal {
     }
 }
 
-impl policy::RecordReader<io::Error> for BufReader<File> {
+struct CommittedRecords(Option<BufReader<File>>);
+
+impl policy::RecordReader<io::Error> for CommittedRecords {
     fn first(&mut self) -> io::Result<Option<u8>> {
+        let Some(reader) = &mut self.0 else {
+            return Ok(None);
+        };
         let mut byte = [0; 1];
-        match self.read_exact(&mut byte) {
+        match reader.read_exact(&mut byte) {
             Ok(()) => Ok(Some(byte[0])),
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
             Err(error) => Err(error),
@@ -203,9 +210,25 @@ impl policy::RecordReader<io::Error> for BufReader<File> {
     }
 
     fn remainder(&mut self) -> io::Result<[u8; 47]> {
+        let reader = self.0.as_mut().ok_or_else(invalid_journal)?;
         let mut bytes = [0; 47];
-        self.read_exact(&mut bytes)?;
+        reader.read_exact(&mut bytes)?;
         Ok(bytes)
+    }
+}
+
+struct ObserveScopes<F>(F);
+
+impl<F: FnMut(NativeContainmentRecord) -> io::Result<bool>> policy::RecoveryObserver<io::Error>
+    for ObserveScopes<F>
+{
+    fn observe(&mut self, record: [u8; 48]) -> policy::RecoveryObservation<io::Error> {
+        policy::RecoveryObservation::classify((self.0)(NativeContainmentRecord(record)), || {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "prior native containment is still live",
+            )
+        })
     }
 }
 

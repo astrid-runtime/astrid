@@ -86,7 +86,9 @@ def defects():
         ("ignore a failed record visit", "        result?;\n        found = true;", "        let _ = result;\n        found = true;"),
         ("visit different record bytes", "let result = visitor.visit(record);", "let result = visitor.visit([0; 48]);"),
         ("hide observed records from reconciliation", "        found = true;", "        found = false;"),
-        ("accept a live containment record", "        Err(live_error())", "        Ok(())"),
+        ("accept a live containment record", "            Ok(false) => Self::Live(live_error()),", "            Ok(false) => Self::Quiescent,"),
+        ("accept an uncertain containment record", "            Err(error) => Self::Uncertain(error),", "            Err(_) => Self::Quiescent,"),
+        ("observe different scope bytes during reconciliation", "let status = self.0.observe(record);", "let status = self.0.observe([0; 48]);"),
     ]:
         yield (
             f"Native containment journal may {label}",

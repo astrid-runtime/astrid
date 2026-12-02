@@ -170,25 +170,69 @@ pub(super) fn scan_records<E, R: RecordReader<E>, V: RecordVisitor<E>>(
     }
 }
 
-pub(super) fn require_quiescent<R, E, O: FnOnce(R) -> Result<bool, E>, F: FnOnce() -> E>(
-    record: R,
-    observe: O,
-    live_error: F,
-) -> (out: Result<(), E>)
-    requires
-        observe.requires((record,)),
-        observe.ensures((record,), Ok(false)) ==> live_error.requires(()),
-    ensures exists|observed: Result<bool, E>| #[trigger] observe.ensures((record,), observed)
-        && match observed {
-            Err(error) => out == Err(error),
-            Ok(true) => out == Ok(()),
-            Ok(false) => out matches Err(error) && live_error.ensures((), error),
+pub(super) enum RecoveryObservation<E> {
+    Quiescent,
+    Live(E),
+    Uncertain(E),
+}
+
+impl<E> RecoveryObservation<E> {
+    pub(super) fn classify<F: FnOnce() -> E>(
+        observed: Result<bool, E>,
+        live_error: F,
+    ) -> (status: Self)
+        requires observed == Ok(false) ==> live_error.requires(()),
+        ensures match observed {
+            Ok(true) => status is Quiescent,
+            Ok(false) => status matches Self::Live(error) && live_error.ensures((), error),
+            Err(error) => status == Self::Uncertain(error),
         },
-{
-    if observe(record)? {
-        Ok(())
-    } else {
-        Err(live_error())
+    {
+        match observed {
+            Ok(true) => Self::Quiescent,
+            Ok(false) => Self::Live(live_error()),
+            Err(error) => Self::Uncertain(error),
+        }
+    }
+
+    pub(super) open spec fn decision(&self) -> Result<(), E> {
+        match self {
+            Self::Quiescent => Ok(()),
+            Self::Live(error) | Self::Uncertain(error) => Err(*error),
+        }
+    }
+
+    fn admit(self) -> (out: Result<(), E>)
+        ensures out == self.decision(),
+    {
+        match self {
+            Self::Quiescent => Ok(()),
+            Self::Live(error) | Self::Uncertain(error) => Err(error),
+        }
+    }
+}
+
+pub(super) trait RecoveryObserver<E> {
+    spec fn observations(&self) -> Seq<([u8; 48], RecoveryObservation<E>)>;
+
+    fn observe(&mut self, record: [u8; 48]) -> (out: RecoveryObservation<E>)
+        ensures final(self).observations() == old(self).observations().push((record, out));
+}
+
+pub(super) struct RecoveryVisitor<O>(pub(super) O);
+
+impl<E, O: RecoveryObserver<E>> RecordVisitor<E> for RecoveryVisitor<O> {
+    open spec fn visits(&self) -> Seq<([u8; 48], Result<(), E>)> {
+        self.0.observations().map_values(|entry: ([u8; 48], RecoveryObservation<E>)|
+            (entry.0, entry.1.decision()))
+    }
+
+    fn visit(&mut self, record: [u8; 48]) -> (out: Result<(), E>) {
+        let ghost before = self.visits();
+        let status = self.0.observe(record);
+        let result = status.admit();
+        assert(self.visits() =~= before.push((record, result)));
+        result
     }
 }
 

@@ -3,6 +3,22 @@ use crate::principal_state::RuntimeLifecycleGuard;
 use astrid_core::dirs::AstridHome;
 
 #[test]
+fn missing_journal_recovers_without_observing_or_publishing() {
+    let fixture = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(fixture.path().join("home"));
+    let lifecycle = RuntimeLifecycleGuard::acquire(&home).unwrap();
+    let journal = lifecycle.native_containment_journal().unwrap();
+
+    journal
+        .reconcile(|_| panic!("missing authority has no observable scope"))
+        .unwrap();
+    for name in [LIVE, STAGING] {
+        let error = journal.directory.symlink_metadata(name).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+}
+
+#[test]
 fn blocked_recovery_retains_every_record_until_all_are_quiescent() {
     let fixture = tempfile::tempdir().unwrap();
     let home = AstridHome::from_path(fixture.path().join("home"));
