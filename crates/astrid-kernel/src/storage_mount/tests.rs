@@ -264,6 +264,96 @@ async fn elapsed_idle_deadline_denies_callback_status_and_sync_despite_renewal()
         .unwrap();
 }
 
+async fn issue_read_only(
+    kernel: &Arc<Kernel>,
+    caller: &PrincipalId,
+    mountpoint: &Path,
+) -> StorageMountLeaseV1 {
+    issue_lease(
+        kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".into(),
+        mountpoint.to_path_buf(),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_tick_drains_an_in_flight_read_and_keeps_another_mount() {
+    let root = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(root.path().join(".astrid"));
+    let kernel = Arc::new(crate::test_kernel_with_home(home).await);
+    let caller = PrincipalId::default();
+    let first = issue_read_only(&kernel, &caller, &root.path().join("mount-a")).await;
+    let second = issue_read_only(&kernel, &caller, &root.path().join("mount-b")).await;
+    let state = Arc::clone(kernel.storage_mounts.get(&first.mount_id).unwrap().value());
+    let gate = hold_worker(&state);
+    let first_mount_id = first.mount_id;
+    let first_callback = first.callback_path.clone();
+    let second_mount_id = second.mount_id;
+    let second_callback = second.callback_path.clone();
+    let read = tokio::spawn(async move {
+        callback(
+            &first,
+            &first.lease_token,
+            StorageFilesystemOperationV1::Read {
+                path: "idle.txt".to_owned(),
+                offset: 0,
+                length: 1,
+            },
+        )
+        .await
+    });
+    gate.entered.acquire().await.unwrap().forget();
+    assert_eq!(state.in_flight_mutations.load(Ordering::Acquire), 0);
+    assert_eq!(state.in_flight_callbacks.load(Ordering::Acquire), 1);
+    state.expiry.elapse_idle_for_test();
+    let detach_state = Arc::clone(&state);
+    let detach_kernel = Arc::clone(&kernel);
+    let detach = tokio::spawn(async move {
+        expire_idle_lease(Some(detach_kernel.as_ref()), &detach_state).await
+    });
+    while !state.revoked.load(Ordering::Acquire) {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !detach.is_finished(),
+        "idle tick detached while a read was in flight"
+    );
+    assert!(kernel.storage_mount_mutations.try_lock().is_ok());
+    assert!(kernel.storage_mounts.contains_key(&first_mount_id));
+    assert!(kernel.storage_mounts.contains_key(&second_mount_id));
+    assert!(first_callback.exists());
+    assert!(second_callback.exists());
+    gate.release.add_permits(1);
+    assert!(matches!(
+        read.await.unwrap(),
+        StorageFilesystemOutcomeV1::Failure(error) if error.code == "stale-lease"
+    ));
+    assert!(detach.await.unwrap());
+    assert!(!kernel.storage_mounts.contains_key(&first_mount_id));
+    assert!(kernel.storage_mounts.contains_key(&second_mount_id));
+    assert!(!first_callback.exists());
+    assert!(second_callback.exists());
+    assert!(matches!(
+        callback(
+            &second,
+            &second.lease_token,
+            StorageFilesystemOperationV1::Sync,
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(_)
+    ));
+    revoke_lease_if_present(&kernel, &caller, false, second_mount_id)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn oversized_set_length_and_random_write_preflight_before_full_read() {
     let temporary = tempfile::tempdir().unwrap();
@@ -1499,12 +1589,14 @@ async fn check_worker_drain(case: WorkerCase) {
     if let Some(waiter) = waiter {
         assert!(matches!(
             waiter.await.unwrap(),
-            StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(64))
+            StorageFilesystemOutcomeV1::Failure(error) if error.code == "stale-lease"
         ));
     }
     revocation.await.unwrap().unwrap();
     assert_eq!(state.in_flight_mutations.load(Ordering::Acquire), 0);
-    assert_eq!(state.dirty.load(Ordering::Acquire), !sync);
+    // Revocation won before the filesystem effect, so the worker must not
+    // publish that effect or clear an administrative sync's dirty bit.
+    assert_eq!(state.dirty.load(Ordering::Acquire), sync);
     assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
     assert!(!lease.callback_path.exists());
     let fenced = execute_operation(&kernel, &state, create("after-revoke.txt")).await;

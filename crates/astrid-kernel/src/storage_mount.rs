@@ -14,12 +14,15 @@ use astrid_core::storage_filesystem::{
     STORAGE_FILESYSTEM_PROTOCOL_V2, STORAGE_FILESYSTEM_SERVICE_LAUNCH_SCHEMA_V1,
     STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1, StorageFilesystemEntryKindV1,
     StorageFilesystemEntryV1, StorageFilesystemFailureV1, StorageFilesystemOperationV1,
-    StorageFilesystemOperationV2, StorageFilesystemOutcomeV1, StorageFilesystemOutcomeV2,
-    StorageFilesystemRequestV1, StorageFilesystemRequestV2, StorageFilesystemResponseV1,
-    StorageFilesystemResponseV2, StorageFilesystemSuccessV1, StorageFilesystemSuccessV2,
+    StorageFilesystemOutcomeV1, StorageFilesystemResponseV1, StorageFilesystemSuccessV1,
     StorageFilesystemTargetV1, StorageMountLeaseV1, StorageProviderParentLifetimeV1,
     StorageProviderServiceLaunchV1, StorageProviderServiceReadyV1,
     storage_provider_service_ready_challenge,
+};
+#[cfg(test)]
+use astrid_core::storage_filesystem::{
+    StorageFilesystemOperationV2, StorageFilesystemOutcomeV2, StorageFilesystemRequestV1,
+    StorageFilesystemRequestV2, StorageFilesystemResponseV2, StorageFilesystemSuccessV2,
 };
 use astrid_core::storage_provider::{
     StorageMountId, StorageProviderAccessV1, StorageProviderViewV1,
@@ -28,10 +31,11 @@ use astrid_storage::{
     AstridFilesystem, FilesystemEntry, FilesystemEntryKind, FilesystemError, FilesystemPath,
     OwnerSubtreeFilesystem, StateOwner, WorkspaceBranchStore,
 };
+#[cfg(test)]
 use base64::Engine as _;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use crate::Kernel;
 
@@ -42,12 +46,16 @@ pub(crate) use requester_lifecycle::{
     retire_requester,
 };
 use requester_lifecycle::{Issue, Requester};
+mod callback_frame;
 #[cfg(target_os = "macos")]
 mod callback_resolver;
 mod expiry;
 mod filesystem;
 mod lease_token;
 mod volume_info;
+use callback_frame::{CallbackRequest, CallbackResponse, response_v2};
+#[cfg(any(unix, windows))]
+use callback_frame::{read_request, write_response};
 use expiry::LeaseExpiry;
 use filesystem::{CallbackFilesystem, PrefixedFilesystem, execute_blocking};
 use lease_token::{generate_lease_token, token_matches};
@@ -63,21 +71,6 @@ pub(super) use process_broker::{
 
 const MAX_CALLBACK_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const LEASE_MANIFEST_NAME: &str = "lease.json";
-
-struct CallbackRequest {
-    request: StorageFilesystemRequestV1,
-    response_version: u16,
-}
-
-#[derive(serde::Deserialize)]
-struct ProtocolProbe {
-    protocol_version: u16,
-}
-
-enum CallbackResponse {
-    V1(StorageFilesystemResponseV1),
-    V2(StorageFilesystemResponseV2),
-}
 
 /// In-memory authority fixed when a native filesystem lease is issued.
 pub(crate) struct StorageMountLeaseState {
@@ -96,6 +89,10 @@ pub(crate) struct StorageMountLeaseState {
     revoked: AtomicBool,
     dirty: AtomicBool,
     in_flight_mutations: AtomicU64,
+    /// Callbacks accepted for this generation, including reads and sync.
+    /// Mutations also remain in `in_flight_mutations` for lease status.
+    in_flight_callbacks: AtomicU64,
+    callback_idle: Notify,
     shutdown_tx: watch::Sender<bool>,
     #[cfg(test)]
     mutation_test_gate: std::sync::Mutex<Option<Arc<MutationTestGate>>>,
@@ -119,6 +116,53 @@ impl Drop for InFlightMutation {
         self.lease
             .in_flight_mutations
             .fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Counts one callback from acceptance until its filesystem worker finishes.
+struct AcceptedCallback {
+    lease: Arc<StorageMountLeaseState>,
+}
+
+impl AcceptedCallback {
+    /// Increment before the liveness sample so detach cannot pass a zero count
+    /// and then lose the callback that is about to be rejected or admitted.
+    fn try_begin(state: &Arc<StorageMountLeaseState>) -> Option<Self> {
+        state.in_flight_callbacks.fetch_add(1, Ordering::AcqRel);
+        if state.is_live() {
+            Some(Self {
+                lease: Arc::clone(state),
+            })
+        } else {
+            finish_callback(state);
+            None
+        }
+    }
+}
+
+impl Drop for AcceptedCallback {
+    fn drop(&mut self) {
+        finish_callback(&self.lease);
+    }
+}
+
+fn finish_callback(state: &StorageMountLeaseState) {
+    let previous = state.in_flight_callbacks.fetch_sub(1, Ordering::AcqRel);
+    debug_assert!(previous > 0, "accepted callback count underflow");
+    if previous == 1 {
+        state.callback_idle.notify_waiters();
+    }
+}
+
+async fn wait_for_callbacks(state: &StorageMountLeaseState) {
+    loop {
+        // Register before the load so a drop that hits zero cannot notify
+        // before this waiter exists and then leave it parked.
+        let notified = state.callback_idle.notified();
+        if state.in_flight_callbacks.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        notified.await;
     }
 }
 
@@ -229,6 +273,8 @@ pub(crate) async fn issue_lease(
         revoked: AtomicBool::new(false),
         dirty: AtomicBool::new(false),
         in_flight_mutations: AtomicU64::new(0),
+        in_flight_callbacks: AtomicU64::new(0),
+        callback_idle: Notify::new(),
         shutdown_tx,
         #[cfg(test)]
         mutation_test_gate: std::sync::Mutex::new(None),
@@ -292,6 +338,9 @@ pub(crate) async fn sync_lease(
     mount_id: StorageMountId,
 ) -> Result<(), String> {
     let state = owned_lease(kernel, caller, allow_cross_owner, mount_id)?;
+    let Some(accepted) = AcceptedCallback::try_begin(&state) else {
+        return Err("storage mount lease is expired or revoked".to_owned());
+    };
     let guard = Arc::clone(&kernel.storage_mount_mutations)
         .lock_owned()
         .await;
@@ -306,8 +355,12 @@ pub(crate) async fn sync_lease(
     let target = state.target.clone();
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
+        let _accepted = accepted;
         #[cfg(test)]
         tokio::runtime::Handle::current().block_on(pause_mutation_for_test(&state));
+        if !state.is_live() {
+            return Err("storage mount lease is expired or revoked".to_owned());
+        }
         match target {
             StorageFilesystemTargetV1::OwnerRoot => AstridFilesystem::new(store.content(), owner)
                 .sync()
@@ -332,6 +385,9 @@ pub(crate) async fn sync_lease(
                 }
             },
         }?;
+        if !state.is_live() {
+            return Err("storage mount lease is expired or revoked".to_owned());
+        }
         state.dirty.store(false, Ordering::Release);
         state.renew();
         Ok(())
@@ -340,7 +396,7 @@ pub(crate) async fn sync_lease(
     .map_err(|error| format!("mount sync worker failed: {error}"))?
 }
 
-/// Revoke one lease and drain any in-flight mutation before cleanup.
+/// Revoke one lease and drain accepted callbacks before cleanup.
 pub(crate) async fn revoke_lease(
     kernel: &Kernel,
     caller: &PrincipalId,
@@ -405,12 +461,59 @@ fn owned_lease(
 }
 
 async fn finish_revoke(kernel: &Kernel, state: Arc<StorageMountLeaseState>) -> Result<(), String> {
+    retire_lease(kernel, &state).await;
+    Ok(())
+}
+
+/// Publish revocation, wait until this generation's accepted callbacks finish,
+/// then drop only this lease from the map.
+///
+/// The callback count is not the mutation mutex. Reads never take that mutex,
+/// and a waiter that already holds it must be able to finish before detach
+/// acquires it. Cleanup therefore waits for the count first and only then
+/// takes the mutex, retrying if another callback is still inside its worker.
+async fn retire_lease(kernel: &Kernel, state: &Arc<StorageMountLeaseState>) {
     state.revoked.store(true, Ordering::Release);
     let _ = state.shutdown_tx.send(true);
-    let _mutation_guard = kernel.storage_mount_mutations.lock().await;
-    kernel.storage_mounts.remove(&state.mount_id);
-    cleanup_resource(&state.resource_path, &state.callback_path);
-    Ok(())
+    loop {
+        wait_for_callbacks(state).await;
+        let _guard = kernel.storage_mount_mutations.lock().await;
+        if state.in_flight_callbacks.load(Ordering::Acquire) == 0 {
+            unmap_expired_lease(kernel, state);
+            return;
+        }
+    }
+}
+
+fn unmap_expired_lease(kernel: &Kernel, state: &Arc<StorageMountLeaseState>) {
+    let removed = kernel
+        .storage_mounts
+        .remove_if(&state.mount_id, |_, current| Arc::ptr_eq(current, state))
+        .is_some();
+    // A different Arc under this id owns the shared path. Deleting it here
+    // would remove the replacement's endpoint.
+    if removed || !kernel.storage_mounts.contains_key(&state.mount_id) {
+        cleanup_resource(&state.resource_path, &state.callback_path);
+    }
+}
+
+/// Body of the one-minute idle tick. A live lease stays mounted. An idle one
+/// is detached, including when the kernel is already gone.
+async fn expire_idle_lease(kernel: Option<&Kernel>, state: &Arc<StorageMountLeaseState>) -> bool {
+    // `is_live` clears the monotonic deadline on failure, so a later `renew`
+    // cannot revive this Arc after the tick has observed it.
+    if state.is_live() {
+        return false;
+    }
+    if let Some(kernel) = kernel {
+        retire_lease(kernel, state).await;
+    } else {
+        state.revoked.store(true, Ordering::Release);
+        let _ = state.shutdown_tx.send(true);
+        wait_for_callbacks(state).await;
+        cleanup_resource(&state.resource_path, &state.callback_path);
+    }
+    true
 }
 
 async fn resolve_owner(
@@ -588,12 +691,8 @@ async fn serve_listener(
         tokio::select! {
             _ = shutdown_rx.changed() => break,
             _ = expiry_check.tick() => {
-                if !state.is_live() {
-                    state.revoked.store(true, Ordering::Release);
-                    if let Some(kernel) = kernel.upgrade() {
-                        kernel.storage_mounts.remove(&state.mount_id);
-                    }
-                    cleanup_resource(&state.resource_path, &state.callback_path);
+                let upgraded = kernel.upgrade();
+                if expire_idle_lease(upgraded.as_deref(), &state).await {
                     break;
                 }
             },
@@ -636,137 +735,6 @@ async fn handle_connection(
     }
 }
 
-#[cfg(any(unix, windows))]
-async fn read_request(stream: &mut LocalStream) -> Result<Option<CallbackRequest>, io::Error> {
-    let mut length = [0_u8; 4];
-    match stream.read_exact(&mut length).await {
-        Ok(_) => {},
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(error) => return Err(error),
-    }
-    let length = u32::from_be_bytes(length) as usize;
-    if length > MAX_CALLBACK_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "mount callback frame exceeds limit",
-        ));
-    }
-    let mut bytes = vec![0_u8; length];
-    stream.read_exact(&mut bytes).await?;
-    let protocol = serde_json::from_slice::<ProtocolProbe>(&bytes)
-        .map_err(io::Error::other)?
-        .protocol_version;
-    if protocol == STORAGE_FILESYSTEM_PROTOCOL_V2 {
-        let request = serde_json::from_slice::<StorageFilesystemRequestV2>(&bytes)
-            .map_err(io::Error::other)?;
-        let operation = decode_operation_v2(request.operation)?;
-        Ok(Some(CallbackRequest {
-            request: StorageFilesystemRequestV1 {
-                protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
-                request_id: request.request_id,
-                lease_token: request.lease_token,
-                operation,
-            },
-            response_version: STORAGE_FILESYSTEM_PROTOCOL_V2,
-        }))
-    } else if protocol == STORAGE_FILESYSTEM_PROTOCOL_V1 {
-        let request = serde_json::from_slice::<StorageFilesystemRequestV1>(&bytes)
-            .map_err(io::Error::other)?;
-        Ok(Some(CallbackRequest {
-            request,
-            response_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
-        }))
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unsupported storage filesystem protocol",
-        ))
-    }
-}
-
-fn decode_operation_v2(
-    operation: StorageFilesystemOperationV2,
-) -> io::Result<StorageFilesystemOperationV1> {
-    Ok(match operation {
-        StorageFilesystemOperationV2::VolumeInfo => StorageFilesystemOperationV1::VolumeInfo,
-        StorageFilesystemOperationV2::Stat { path } => StorageFilesystemOperationV1::Stat { path },
-        StorageFilesystemOperationV2::ReadDirectory { path } => {
-            StorageFilesystemOperationV1::ReadDirectory { path }
-        },
-        StorageFilesystemOperationV2::Read {
-            path,
-            offset,
-            length,
-        } => StorageFilesystemOperationV1::Read {
-            path,
-            offset,
-            length,
-        },
-        StorageFilesystemOperationV2::Write {
-            path,
-            offset,
-            data_base64,
-        } => {
-            let data = base64::engine::general_purpose::STANDARD
-                .decode(data_base64.as_bytes())
-                .map_err(|error| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("invalid base64 filesystem payload: {error}"),
-                    )
-                })?;
-            let data_length = u64::try_from(data.len()).unwrap_or(u64::MAX);
-            if data_length > STORAGE_FILESYSTEM_MAX_IO_BYTES {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "filesystem payload exceeds limit",
-                ));
-            }
-            StorageFilesystemOperationV1::Write { path, offset, data }
-        },
-        StorageFilesystemOperationV2::SetLength { path, length } => {
-            StorageFilesystemOperationV1::SetLength { path, length }
-        },
-        StorageFilesystemOperationV2::Create { path, kind } => {
-            StorageFilesystemOperationV1::Create { path, kind }
-        },
-        StorageFilesystemOperationV2::Remove { path } => {
-            StorageFilesystemOperationV1::Remove { path }
-        },
-        StorageFilesystemOperationV2::Rename { from, to, replace } => {
-            StorageFilesystemOperationV1::Rename { from, to, replace }
-        },
-        StorageFilesystemOperationV2::Sync => StorageFilesystemOperationV1::Sync,
-    })
-}
-
-#[cfg(any(unix, windows))]
-async fn write_response(
-    stream: &mut LocalStream,
-    response: CallbackResponse,
-) -> Result<(), io::Error> {
-    let bytes = match response {
-        CallbackResponse::V1(response) => serde_json::to_vec(&response),
-        CallbackResponse::V2(response) => serde_json::to_vec(&response),
-    }
-    .map_err(io::Error::other)?;
-    if bytes.len() > MAX_CALLBACK_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "mount callback response exceeds limit",
-        ));
-    }
-    let length = u32::try_from(bytes.len()).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "mount callback response is too large",
-        )
-    })?;
-    stream.write_all(&length.to_be_bytes()).await?;
-    stream.write_all(&bytes).await?;
-    stream.flush().await
-}
-
 async fn dispatch_request(
     kernel: &Kernel,
     state: &Arc<StorageMountLeaseState>,
@@ -779,7 +747,6 @@ async fn dispatch_request(
     } else if !token_matches(&state.token_hash, &request.lease_token) {
         failure("unauthorized", "storage mount lease token is invalid")
     } else {
-        state.renew();
         execute_operation(kernel, state, request.operation).await
     };
     let response = StorageFilesystemResponseV1 {
@@ -794,43 +761,26 @@ async fn dispatch_request(
     }
 }
 
-fn response_v2(response: StorageFilesystemResponseV1) -> StorageFilesystemResponseV2 {
-    let outcome = match response.outcome {
-        StorageFilesystemOutcomeV1::Success(success) => {
-            StorageFilesystemOutcomeV2::Success(match success {
-                StorageFilesystemSuccessV1::Done => StorageFilesystemSuccessV2::Done,
-                StorageFilesystemSuccessV1::Entry(entry) => {
-                    StorageFilesystemSuccessV2::Entry(entry)
-                },
-                StorageFilesystemSuccessV1::Entries(entries) => {
-                    StorageFilesystemSuccessV2::Entries(entries)
-                },
-                StorageFilesystemSuccessV1::Data(data) => StorageFilesystemSuccessV2::Data {
-                    data_base64: base64::engine::general_purpose::STANDARD.encode(data),
-                },
-                StorageFilesystemSuccessV1::Written(length) => {
-                    StorageFilesystemSuccessV2::Written(length)
-                },
-            })
-        },
-        StorageFilesystemOutcomeV1::Failure(failure) => {
-            StorageFilesystemOutcomeV2::Failure(failure)
-        },
-    };
-    StorageFilesystemResponseV2 {
-        protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V2,
-        request_id: response.request_id,
-        outcome,
-    }
-}
-
 async fn execute_operation(
     kernel: &Kernel,
     state: &Arc<StorageMountLeaseState>,
     operation: StorageFilesystemOperationV1,
 ) -> StorageFilesystemOutcomeV1 {
+    let Some(accepted) = AcceptedCallback::try_begin(state) else {
+        return failure("stale-lease", "storage mount lease is expired or revoked");
+    };
+    if state.is_live() {
+        state.renew();
+    }
     if matches!(&operation, StorageFilesystemOperationV1::VolumeInfo) {
-        return volume_info::read(kernel).await;
+        let outcome = volume_info::read(kernel).await;
+        let live = state.is_live();
+        drop(accepted);
+        return if live {
+            outcome
+        } else {
+            failure("stale-lease", "storage mount lease is expired or revoked")
+        };
     }
     let is_mutation = is_mutation(&operation);
     let is_sync = matches!(&operation, StorageFilesystemOperationV1::Sync);
@@ -860,10 +810,12 @@ async fn execute_operation(
         // A cancelled waiter cannot join a blocking worker. The worker owns
         // serialization through both the filesystem effect and dirty accounting.
         let _guard = guard;
+        let _accepted = accepted;
         let _in_flight = in_flight;
         #[cfg(test)]
-        if is_mutation {
-            tokio::runtime::Handle::current().block_on(pause_mutation_for_test(&state));
+        tokio::runtime::Handle::current().block_on(pause_mutation_for_test(&state));
+        if !state.is_live() {
+            return failure("stale-lease", "storage mount lease is expired or revoked");
         }
         let result = match target {
             StorageFilesystemTargetV1::OwnerRoot => {
@@ -892,6 +844,9 @@ async fn execute_operation(
                 }
             },
         };
+        if !state.is_live() {
+            return failure("stale-lease", "storage mount lease is expired or revoked");
+        }
         if result.is_ok() && (is_mutation || is_sync) {
             state.dirty.store(is_mutation, Ordering::Release);
         }
