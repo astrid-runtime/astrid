@@ -253,10 +253,14 @@ where
     .await
 }
 
-async fn hydrate_for_listener(
-    state: &Arc<GatewayState>,
-) -> Result<startup::Ready<'_, Arc<GatewayState>>> {
-    let (pending, hydration) = startup::begin(state, |gateway| gateway.hydrate_revocations());
+type ReadyGateway<'a> = startup::Ready<'a, Arc<GatewayState>, Option<revocations::Subscriptions>>;
+
+async fn hydrate_for_listener(state: &Arc<GatewayState>) -> Result<ReadyGateway<'_>> {
+    let (pending, hydration) = startup::begin(
+        state,
+        |gateway| revocations::Subscriptions::capture(gateway),
+        |gateway| gateway.hydrate_revocations(),
+    );
     pending.finish(hydration.await)
 }
 
@@ -307,8 +311,11 @@ async fn run_inner(
         // doesn't apply here — axum-server opens its own listener.
         info!(addr = %addr, scheme = "https", "astrid-gateway listening (TLS)");
         let rustls = tls::load_rustls_config(tls_cfg).await?;
+        let (state, ()) = ready.start(|state, subscriptions| {
+            revocations::Subscriptions::start(state, subscriptions);
+        });
         let router = tls::apply_hsts(routes::build_with_workspace_and_probe(
-            Arc::clone(ready.state()),
+            Arc::clone(state),
             workspace_root,
             workspace_layout,
             capability_probe,
@@ -344,43 +351,23 @@ fn warn_if_plaintext_non_loopback(addr: SocketAddr) {
 }
 
 async fn serve_http_listener(
-    ready: startup::Ready<'_, Arc<GatewayState>>,
+    ready: ReadyGateway<'_>,
     listener: TcpListener,
     shutdown: impl Future<Output = ()> + Send + 'static,
     workspace_root: std::path::PathBuf,
     workspace_layout: astrid_core::dirs::WorkspaceLayout,
     capability_probe: routes::events::CapabilityProbe,
 ) -> Result<()> {
-    let state = Arc::clone(ready.state());
     let bound = listener
         .local_addr()
         .context("failed to read bound gateway listener address")?;
     info!(addr = %bound, scheme = "http", "astrid-gateway listening");
 
-    // Spawn the revocation watcher as soon as we know we have a live
-    // bus. Detached: the task exits when the bus drops at daemon
-    // shutdown, so no explicit join is needed.
-    if let Some(bus) = state.event_bus.clone() {
-        revocations::spawn_watcher(
-            bus.clone(),
-            Arc::clone(&state.revoked_at),
-            state.storage_kv.clone(),
-        );
-        // Per-device bearer revocation: evict a device-scoped bearer the
-        // instant its key_id is revoked via PairDeviceRevoke.
-        revocations::spawn_key_revocation_watcher(
-            bus,
-            Arc::clone(&state.revoked_key_ids),
-            state.storage_kv.clone(),
-        );
-    } else {
-        tracing::warn!(
-            "gateway running without a kernel event bus — bearer revocations on principal delete will NOT take effect for this process"
-        );
-    }
-
+    let (state, ()) = ready.start(|state, subscriptions| {
+        revocations::Subscriptions::start(state, subscriptions);
+    });
     let router = routes::build_with_workspace_and_probe(
-        state,
+        Arc::clone(state),
         workspace_root,
         workspace_layout,
         capability_probe,

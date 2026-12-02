@@ -434,16 +434,24 @@ fn publish_and_check<K: Eq + std::hash::Hash>(
     { lookup(live,principal) }, |_: &K, _: &str, _: u64| false)
 }
 
-/// The request identifies which gateway is hydrated. An observed failure
-/// cannot yield a serving handle, and success returns that same gateway.
-fn listener_handoff<'a, S, E>(gateway: &'a S, observed: Result<(), E>)
-    -> (out: Result<&'a S,E>)
-    ensures out == match observed { Ok(()) => Ok(gateway), Err(e) => Err(e) },
+/// Success starts the same captured observers for the hydrated state.
+fn listener_handoff<'a, S, O: Copy, E>(gateway: &'a S, observers: O, observed: Result<(), E>)
+    -> (out: Result<(&'a S, O),E>)
+    ensures out == match observed { Ok(()) => Ok((gateway, observers)), Err(e) => Err(e) },
 {
     let (pending, requested) = crate::gateway_startup::begin(gateway,
+        |state: &'a S| -> (captured: O)
+            requires state == gateway,
+            ensures captured == observers,
+        { observers },
         |state: &'a S| -> (at: &'a S) ensures at == state, { state });
     assert(requested == gateway);
     let ready = pending.finish(observed)?;
-    Ok(ready.state())
+    Ok(ready.start(
+        |state: &'a S, captured: O| -> (installed: O)
+            requires state == gateway, captured == observers,
+            ensures installed == captured,
+        { captured }
+    ))
 }
 }

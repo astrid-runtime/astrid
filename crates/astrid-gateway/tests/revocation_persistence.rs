@@ -40,6 +40,13 @@ struct FailingCasStore {
     fail_cas: AtomicBool,
     fail_set: AtomicBool,
     fail_reads: AtomicBool,
+    hydration_gate: Option<Arc<HydrationGate>>,
+}
+
+#[derive(Debug, Default)]
+struct HydrationGate {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
 }
 
 #[async_trait]
@@ -71,6 +78,10 @@ impl KvStore for FailingCasStore {
     }
 
     async fn list_keys(&self, namespace: &str) -> StorageResult<Vec<String>> {
+        if let Some(gate) = &self.hydration_gate {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
         if self.fail_reads.load(Ordering::Acquire) {
             return Err(StorageError::Connection(
                 "injected revocation list failure".to_owned(),
@@ -641,6 +652,66 @@ async fn device_delete_cas_failure_does_not_resurrect_scoped_bearer_after_restar
         "device deletion must remain durable when the watcher CAS fails"
     );
     assert_refresh_is_unauthorized(restarted, &bearer).await;
+}
+
+#[tokio::test]
+async fn prebound_startup_keeps_events_received_during_hydration() {
+    let gate = Arc::new(HydrationGate::default());
+    let store = Arc::new(FailingCasStore {
+        hydration_gate: Some(Arc::clone(&gate)),
+        ..Default::default()
+    });
+    let bus = Arc::new(EventBus::new());
+    let mut state = state_with(
+        SigningMaterial::fresh(),
+        store,
+        Arc::new(RwLock::new(HashMap::new())),
+        Arc::new(RwLock::new(HashMap::new())),
+    );
+    Arc::get_mut(&mut state).unwrap().event_bus = Some(Arc::clone(&bus));
+    let principal = PrincipalId::new("startup-observed-owner").unwrap();
+    let bearer = mint_bearer(&state.signing.signer, &principal, 3600);
+    let issued = verify_bearer(&state, &bearer).unwrap().issued_at_epoch;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (shutdown, stopped) = tokio::sync::oneshot::channel();
+    let mut startup = std::pin::pin!(astrid_gateway::run_with_registration_probe_on_listener(
+        Arc::clone(&state),
+        listener,
+        async {
+            let _ = stopped.await;
+        },
+        |_, _, _| false,
+    ));
+
+    tokio::select! {
+        result = &mut startup => panic!("startup finished before hydration: {result:?}"),
+        entered = tokio::time::timeout(std::time::Duration::from_secs(5), gate.entered.notified()) =>
+            entered.expect("startup must reach the snapshot read"),
+    }
+    publish_audit(
+        &bus,
+        serde_json::json!({
+            "ts_epoch": issued,
+            "method": "admin.agent.delete",
+            "target_principal": principal.as_str(),
+            "outcome": "success",
+        }),
+    );
+    assert!(verify_bearer(&state, &bearer).is_ok());
+    gate.release.notify_one();
+
+    let denied = async {
+        while verify_bearer(&state, &bearer).is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        result = &mut startup => panic!("serving stopped before observing the buffered event: {result:?}"),
+        result = tokio::time::timeout(std::time::Duration::from_secs(5), denied) =>
+            result.expect("the original observer must retain the event during hydration"),
+    }
+    shutdown.send(()).unwrap();
+    startup.await.unwrap();
 }
 
 #[tokio::test]

@@ -500,7 +500,10 @@ def gateway_startup():
         ("lose its pending state", "out.0.subject() == state", "true"),
         ("substitute the ready state", "ready.subject() == self.subject()", "true"),
         ("admit a failed hydration", "Err(error) => out == Err(error)", "Err(_) => true"),
-        ("release a different gateway", "state == self.subject()", "true"),
+        ("release a different gateway", "out.0 == self.subject()", "true"),
+        ("lose the registered observers", "capture.ensures((state,),out.0.observers())", "true"),
+        ("substitute different observers after hydration", "ready.observers() == self.observers()", "true"),
+        ("ignore the observer start callback", "start.ensures((self.subject(), self.observers()),out.1)", "true"),
     ]:
         yield (
             f"gateway startup may {label}", gate,

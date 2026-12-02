@@ -451,6 +451,42 @@ pub async fn migrate_legacy_file(store: &dyn KvStore) -> anyhow::Result<bool> {
     Ok(true)
 }
 
+/// Live receivers are captured before the startup snapshot can yield.
+pub(crate) struct Subscriptions {
+    principals: astrid_events::EventReceiver,
+    devices: astrid_events::EventReceiver,
+}
+
+impl Subscriptions {
+    pub(crate) fn capture(state: &crate::GatewayState) -> Option<Self> {
+        let bus = state.event_bus.as_ref()?;
+        let audit = crate::routes::events::AUDIT_TOPIC;
+        Some(Self {
+            principals: bus.subscribe_topic_as(audit, "revocation_watcher"),
+            devices: bus.subscribe_topic_as(audit, "key_revocation_watcher"),
+        })
+    }
+
+    pub(crate) fn start(state: &crate::GatewayState, subscriptions: Option<Self>) {
+        let Some(receivers) = subscriptions else {
+            tracing::warn!(
+                "gateway running without a kernel event bus; live revocation events are unavailable"
+            );
+            return;
+        };
+        watch_principals(
+            receivers.principals,
+            Arc::clone(&state.revoked_at),
+            state.storage_kv.clone(),
+        );
+        watch_devices(
+            receivers.devices,
+            Arc::clone(&state.revoked_key_ids),
+            state.storage_kv.clone(),
+        );
+    }
+}
+
 /// Spawn the audit-event watcher. Subscribes to the kernel's audit
 /// topic and updates the revocation map whenever a successful
 /// `AgentDelete` admin op lands. Detached: terminates when the bus
@@ -466,14 +502,28 @@ pub async fn migrate_legacy_file(store: &dyn KvStore) -> anyhow::Result<bool> {
 /// lock means an earlier writer crashed mid-update, and continuing
 /// against an undefined snapshot is worse than dropping the task.
 #[allow(clippy::implicit_hasher)] // map shape is internal to this module
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "preserve the public Arc-taking watcher API"
+)]
 pub fn spawn_watcher(
     bus: Arc<astrid_events::EventBus>,
     revoked_at: Arc<RwLock<HashMap<PrincipalId, u64>>>,
     storage: Option<Arc<dyn KvStore>>,
 ) {
+    watch_principals(
+        bus.subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "revocation_watcher"),
+        revoked_at,
+        storage,
+    );
+}
+
+fn watch_principals(
+    mut receiver: astrid_events::EventReceiver,
+    revoked_at: Arc<RwLock<HashMap<PrincipalId, u64>>>,
+    storage: Option<Arc<dyn KvStore>>,
+) {
     tokio::spawn(async move {
-        let mut receiver =
-            bus.subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "revocation_watcher");
         while let Some(event) = receiver.recv().await {
             let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
                 continue;
@@ -584,14 +634,28 @@ pub fn spawn_watcher(
 /// Panics if the `revoked_key_ids` `RwLock` is poisoned — same fail-stop
 /// posture as the verify path.
 #[allow(clippy::implicit_hasher)] // map shape is internal to this module
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "preserve the public Arc-taking watcher API"
+)]
 pub fn spawn_key_revocation_watcher(
     bus: Arc<astrid_events::EventBus>,
     revoked_key_ids: Arc<RwLock<std::collections::HashMap<String, u64>>>,
     storage: Option<Arc<dyn KvStore>>,
 ) {
+    watch_devices(
+        bus.subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "key_revocation_watcher"),
+        revoked_key_ids,
+        storage,
+    );
+}
+
+fn watch_devices(
+    mut receiver: astrid_events::EventReceiver,
+    revoked_key_ids: Arc<RwLock<HashMap<String, u64>>>,
+    storage: Option<Arc<dyn KvStore>>,
+) {
     tokio::spawn(async move {
-        let mut receiver =
-            bus.subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "key_revocation_watcher");
         while let Some(event) = receiver.recv().await {
             let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
                 continue;

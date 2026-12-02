@@ -58,7 +58,7 @@ fn tls_state(bind_addr: SocketAddr, cert_path: PathBuf, key_path: PathBuf) -> Ar
         onboarding: Arc::new(OnboardingFields::default()),
         redeem_limiter: tokio::sync::Mutex::default(),
         metrics_handle: astrid_gateway::metrics::install_recorder().expect("recorder"),
-        event_bus: None,
+        event_bus: Some(Arc::new(astrid_events::EventBus::new())),
         storage_kv: None,
         revoked_at: std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         revoked_key_ids: std::sync::Arc::new(std::sync::RwLock::new(
@@ -100,8 +100,9 @@ async fn gateway_terminates_tls_for_openapi_endpoint() {
     let state = tls_state(addr, cert_path, key_path);
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
+    let serving = Arc::clone(&state);
     let server = tokio::spawn(async move {
-        astrid_gateway::run(state, async move {
+        astrid_gateway::run(serving, async move {
             let _ = shutdown_rx.await;
         })
         .await
@@ -123,6 +124,9 @@ async fn gateway_terminates_tls_for_openapi_endpoint() {
             Err(e) => last_err = Some(e),
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    if response.is_some() {
+        check_live_revocations(&state, &client, addr).await;
     }
     // Drain the gateway *before* asserting so an assert-panic doesn't
     // leak the server task. `let _` on the send is fine — if shutdown
@@ -152,6 +156,83 @@ async fn gateway_terminates_tls_for_openapi_endpoint() {
         hsts.contains("max-age=") && hsts.contains("includeSubDomains"),
         "HSTS must carry max-age + includeSubDomains: {hsts}"
     );
+}
+
+async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, addr: SocketAddr) {
+    use astrid_events::{
+        AstridEvent, EventMetadata,
+        ipc::{IpcMessage, IpcPayload, Topic},
+    };
+    use astrid_gateway::auth::{mint_bearer, mint_bearer_scoped, verify_bearer};
+
+    let bus = state.event_bus.as_ref().unwrap();
+    let alice = astrid_core::PrincipalId::new("alice").unwrap();
+    let bob = astrid_core::PrincipalId::new("bob").unwrap();
+    let key = "cafecafe";
+    let bearer = mint_bearer(&state.signing.signer, &alice, 3600);
+    let device = mint_bearer_scoped(&state.signing.signer, &bob, key, 3600);
+    let peer = mint_bearer(&state.signing.signer, &bob, 3600);
+    let issued = verify_bearer(state, &bearer).unwrap().issued_at_epoch;
+    let paired = verify_bearer(state, &device).unwrap().issued_at_epoch;
+    let url = format!("https://localhost:{}/api/auth/me", addr.port());
+    for token in [&bearer, &device] {
+        assert_eq!(
+            client
+                .get(&url)
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::OK
+        );
+    }
+    for record in [
+        serde_json::json!({"method":"admin.agent.delete","outcome":"success","target_principal":"alice","ts_epoch":issued}),
+        serde_json::json!({"method":"admin.auth.pair.revoke","outcome":"success","target_principal":"bob","ts_epoch":paired,"params":{"params":{"key_id":key}}}),
+    ] {
+        let message = IpcMessage::new(
+            Topic::from_raw(astrid_gateway::routes::events::AUDIT_TOPIC),
+            IpcPayload::RawJson(record),
+            uuid::Uuid::new_v4(),
+        )
+        .with_principal("admin".to_owned());
+        let delivered = bus.publish(AstridEvent::Ipc {
+            metadata: EventMetadata::new("gateway-tls-test"),
+            message,
+        });
+        assert!(delivered > 0, "audit event must reach a subscription");
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let principal_epoch = state.revoked_at.read().unwrap().get(&alice).copied();
+            let device_epoch = state.revoked_key_ids.read().unwrap().get(key).copied();
+            if principal_epoch.is_some_and(|epoch| epoch >= issued)
+                && device_epoch.is_some_and(|epoch| epoch >= paired)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("both revocation watchers must update the serving TLS gateway");
+    for (token, expected) in [
+        (&bearer, reqwest::StatusCode::UNAUTHORIZED),
+        (&device, reqwest::StatusCode::UNAUTHORIZED),
+        (&peer, reqwest::StatusCode::OK),
+    ] {
+        assert_eq!(
+            client
+                .get(&url)
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            expected
+        );
+    }
 }
 
 #[tokio::test]
