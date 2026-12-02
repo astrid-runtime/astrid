@@ -19,6 +19,12 @@ def defects():
         transcript,
         lambda text: replace_once(text, "let bound = registration_transcript(claims, owner);", "let bound = registration_transcript(claims, claims);"),
     )
+    yield (
+        "pair consumption may target the redeemable location",
+        reservation,
+        lambda text: replace_once(text, "reservation: ReservationState::Reserved.key(hash),",
+                                  "reservation: ReservationState::Redeemable.key(hash),"),
+    )
     self_device = Path("crates/astrid-kernel/src/kernel_router/admin/self_device_revocation.rs")
     yield (
         "self-revocation may acknowledge a different registration generation",

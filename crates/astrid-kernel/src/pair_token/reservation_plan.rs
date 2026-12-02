@@ -68,4 +68,21 @@ pub(super) fn transfer<T>(from: ReservationState, hash: &str, expected: T) -> (p
     }
     Transfer { source, destination, expected }
 }
+pub(super) struct Commit<T> {
+    pub(super) reservation: String,
+    pub(super) expected: T,
+}
+
+/// Select the exact reserved record to consume after profile preparation.
+pub(super) fn consume<T>(hash: &str, expected: T) -> (commit: Commit<T>)
+    ensures
+        commit.reservation@ == ReservationState::Reserved.address(hash@),
+        commit.expected == expected,
+{
+    Commit {
+        reservation: ReservationState::Reserved.key(hash),
+        expected,
+    }
+}
+
 }

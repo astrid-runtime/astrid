@@ -129,17 +129,15 @@ impl DurablePairTokenStore {
         if expected.expires_at_epoch <= now_epoch() {
             return Ok(false);
         }
-        let expected_value = Self::encode(expected)?;
         let hash = TokenHash::parse(&expected.token_hash)?;
-        let reservation_key = Self::reservation_key(&hash);
+        let commit = reservation_plan::consume(hash.as_str(), Self::encode(expected)?);
+        let key = astrid_storage::KvEntryKey::new(SYSTEM_KV_NAMESPACE, commit.reservation)?;
         self.apply(
             vec![astrid_storage::KvBatchCondition::ValueEquals {
-                key: astrid_storage::KvEntryKey::new(SYSTEM_KV_NAMESPACE, &reservation_key)?,
-                expected: Some(expected_value),
+                key: key.clone(),
+                expected: Some(commit.expected),
             }],
-            vec![astrid_storage::KvBatchMutation::Delete {
-                key: astrid_storage::KvEntryKey::new(SYSTEM_KV_NAMESPACE, reservation_key)?,
-            }],
+            vec![astrid_storage::KvBatchMutation::Delete { key }],
         )
         .await
     }
