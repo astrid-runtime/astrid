@@ -5,34 +5,12 @@
 //! record that was inspected, then either release that reservation after a
 //! preparation failure or consume it after the profile update succeeds.
 
-use super::{
-    DurablePairToken, DurablePairTokenStore, RECORD_PREFIX, SYSTEM_KV_NAMESPACE, TokenHash,
-    now_epoch,
-};
-
-const RESERVATION_PREFIX: &str = "reservation:";
-
-/// Durable locations for one pair token. The only legal movements are
-/// `Redeemable -> Reserved` while provisioning and `Reserved -> Redeemable`
-/// on preparation failure, or `Reserved -> Absent` on successful consume.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ReservationState {
-    Redeemable,
-    Reserved,
-}
-
-impl ReservationState {
-    fn key(self, hash: &TokenHash) -> String {
-        match self {
-            Self::Redeemable => format!("{RECORD_PREFIX}{}", hash.as_str()),
-            Self::Reserved => format!("{RESERVATION_PREFIX}{}", hash.as_str()),
-        }
-    }
-}
+use super::reservation_plan::{self, RESERVATION_PREFIX, ReservationState};
+use super::{DurablePairToken, DurablePairTokenStore, SYSTEM_KV_NAMESPACE, TokenHash, now_epoch};
 
 impl DurablePairTokenStore {
     fn reservation_key(hash: &TokenHash) -> String {
-        ReservationState::Reserved.key(hash)
+        ReservationState::Reserved.key(hash.as_str())
     }
 
     /// Read one unexpired token without consuming it.
@@ -49,7 +27,7 @@ impl DurablePairTokenStore {
         token_hash: &str,
     ) -> astrid_storage::StorageResult<Option<DurablePairToken>> {
         let hash = TokenHash::parse(token_hash)?;
-        let key = ReservationState::Redeemable.key(&hash);
+        let key = ReservationState::Redeemable.key(hash.as_str());
         let Some(value) = self.backend.get(SYSTEM_KV_NAMESPACE, &key).await? else {
             return Ok(None);
         };
@@ -73,35 +51,8 @@ impl DurablePairTokenStore {
         &self,
         expected: &DurablePairToken,
     ) -> astrid_storage::StorageResult<bool> {
-        if expected.expires_at_epoch <= now_epoch() {
-            return Ok(false);
-        }
-        let expected_value = Self::encode(expected)?;
-        let hash = TokenHash::parse(&expected.token_hash)?;
-        let key = ReservationState::Redeemable.key(&hash);
-        let reservation_key = Self::reservation_key(&hash);
-        self.apply(
-            vec![
-                astrid_storage::KvBatchCondition::ValueEquals {
-                    key: astrid_storage::KvEntryKey::new(SYSTEM_KV_NAMESPACE, &key)?,
-                    expected: Some(expected_value.clone()),
-                },
-                astrid_storage::KvBatchCondition::ValueEquals {
-                    key: astrid_storage::KvEntryKey::new(SYSTEM_KV_NAMESPACE, &reservation_key)?,
-                    expected: None,
-                },
-            ],
-            vec![
-                astrid_storage::KvBatchMutation::Delete {
-                    key: astrid_storage::KvEntryKey::new(SYSTEM_KV_NAMESPACE, key)?,
-                },
-                astrid_storage::KvBatchMutation::Set {
-                    key: astrid_storage::KvEntryKey::new(SYSTEM_KV_NAMESPACE, reservation_key)?,
-                    value: expected_value,
-                },
-            ],
-        )
-        .await
+        self.transfer_token(expected, ReservationState::Redeemable)
+            .await
     }
 
     /// Read the raw outstanding reservation for one identifier.
@@ -128,31 +79,38 @@ impl DurablePairTokenStore {
         &self,
         expected: &DurablePairToken,
     ) -> astrid_storage::StorageResult<bool> {
+        self.transfer_token(expected, ReservationState::Reserved)
+            .await
+    }
+
+    async fn transfer_token(
+        &self,
+        expected: &DurablePairToken,
+        from: ReservationState,
+    ) -> astrid_storage::StorageResult<bool> {
         if expected.expires_at_epoch <= now_epoch() {
             return Ok(false);
         }
-        let expected_value = Self::encode(expected)?;
         let hash = TokenHash::parse(&expected.token_hash)?;
-        let key = ReservationState::Redeemable.key(&hash);
-        let reservation_key = Self::reservation_key(&hash);
+        let plan = reservation_plan::transfer(from, hash.as_str(), Self::encode(expected)?);
+        let source = astrid_storage::KvEntryKey::new(SYSTEM_KV_NAMESPACE, plan.source)?;
+        let destination = astrid_storage::KvEntryKey::new(SYSTEM_KV_NAMESPACE, plan.destination)?;
         self.apply(
             vec![
                 astrid_storage::KvBatchCondition::ValueEquals {
-                    key: astrid_storage::KvEntryKey::new(SYSTEM_KV_NAMESPACE, &reservation_key)?,
-                    expected: Some(expected_value.clone()),
+                    key: source.clone(),
+                    expected: Some(plan.expected.clone()),
                 },
                 astrid_storage::KvBatchCondition::ValueEquals {
-                    key: astrid_storage::KvEntryKey::new(SYSTEM_KV_NAMESPACE, &key)?,
+                    key: destination.clone(),
                     expected: None,
                 },
             ],
             vec![
+                astrid_storage::KvBatchMutation::Delete { key: source },
                 astrid_storage::KvBatchMutation::Set {
-                    key: astrid_storage::KvEntryKey::new(SYSTEM_KV_NAMESPACE, key)?,
-                    value: expected_value,
-                },
-                astrid_storage::KvBatchMutation::Delete {
-                    key: astrid_storage::KvEntryKey::new(SYSTEM_KV_NAMESPACE, reservation_key)?,
+                    key: destination,
+                    value: plan.expected,
                 },
             ],
         )
@@ -196,7 +154,7 @@ impl DurablePairTokenStore {
     /// Returns a storage error if the conditional delete cannot be applied.
     pub async fn revoke(&self, token_hash: &str) -> astrid_storage::StorageResult<bool> {
         let hash = TokenHash::parse(token_hash)?;
-        let key = ReservationState::Redeemable.key(&hash);
+        let key = ReservationState::Redeemable.key(hash.as_str());
         if let Some(value) = self.backend.get(SYSTEM_KV_NAMESPACE, &key).await? {
             Self::decode(&value)?;
             return self
@@ -273,7 +231,7 @@ impl DurablePairTokenStore {
                 continue;
             }
             let hash = TokenHash::parse(&token.token_hash)?;
-            let key = ReservationState::Redeemable.key(&hash);
+            let key = ReservationState::Redeemable.key(hash.as_str());
             let Some(value) = self.backend.get(SYSTEM_KV_NAMESPACE, &key).await? else {
                 continue;
             };
@@ -299,13 +257,14 @@ impl DurablePairTokenStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pair_token::RECORD_PREFIX;
 
     #[test]
     fn reservation_state_keys_are_distinct_and_canonical() {
         let hash = TokenHash::parse(&crate::pair_token::hash_token("reservation key"))
             .expect("hash_token emits a canonical fingerprint");
-        let redeemable = ReservationState::Redeemable.key(&hash);
-        let reserved = ReservationState::Reserved.key(&hash);
+        let redeemable = ReservationState::Redeemable.key(hash.as_str());
+        let reserved = ReservationState::Reserved.key(hash.as_str());
         assert_ne!(redeemable, reserved);
         assert!(redeemable.starts_with(RECORD_PREFIX));
         assert!(reserved.starts_with(RESERVATION_PREFIX));

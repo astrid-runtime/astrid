@@ -40,6 +40,8 @@ use subtle::ConstantTimeEq;
 use tracing::warn;
 
 mod durable_reservation;
+mod reservation_plan;
+use reservation_plan::{RECORD_PREFIX, ReservationState};
 mod storage_migration;
 mod token_hash;
 use storage_migration::{read_legacy_source, retire_legacy_file};
@@ -92,7 +94,6 @@ pub struct PairToken {
 /// alias or alias-derived namespace.
 pub const SYSTEM_KV_NAMESPACE: &str = "system:control:pair-tokens";
 const LEGACY_RECEIPT_KEY: &str = "migration:legacy-v1";
-const RECORD_PREFIX: &str = "record:";
 const MAX_RECORDS: usize = 4096;
 const MAX_RECORD_BYTES: usize = 16 * 1024;
 const MAX_LEGACY_BYTES: u64 = 4 * 1024 * 1024;
@@ -146,7 +147,7 @@ impl DurablePairTokenStore {
     }
 
     fn key(hash: &TokenHash) -> String {
-        format!("{RECORD_PREFIX}{}", hash.as_str())
+        ReservationState::Redeemable.key(hash.as_str())
     }
 
     fn validate_record(token: &DurablePairToken) -> astrid_storage::StorageResult<()> {

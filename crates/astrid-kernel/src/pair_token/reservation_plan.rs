@@ -1,0 +1,71 @@
+//! Exact durable keys and recorded value for a token reservation transition.
+
+use vstd::prelude::*;
+
+verus! {
+
+pub(super) const RECORD_PREFIX: &str = "record:";
+pub(super) const RESERVATION_PREFIX: &str = "reservation:";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ReservationState {
+    Redeemable,
+    Reserved,
+}
+
+impl ReservationState {
+    pub(super) open spec fn address(self, hash: Seq<char>) -> Seq<char> {
+        match self {
+            Self::Redeemable => RECORD_PREFIX@ + hash,
+            Self::Reserved => RESERVATION_PREFIX@ + hash,
+        }
+    }
+
+    pub(super) fn key(self, hash: &str) -> (key: String)
+        ensures key@ == self.address(hash@),
+    {
+        let prefix = match self {
+            Self::Redeemable => RECORD_PREFIX,
+            Self::Reserved => RESERVATION_PREFIX,
+        };
+        let mut key = prefix.to_owned();
+        key.push_str(hash);
+        key
+    }
+}
+
+pub(super) struct Transfer<T> {
+    pub(super) source: String,
+    pub(super) destination: String,
+    pub(super) expected: T,
+}
+
+/// Reserve or release a token. Both addresses name the original hash; only
+/// their state differs. The conditional write receives the original value.
+pub(super) fn transfer<T>(from: ReservationState, hash: &str, expected: T) -> (plan: Transfer<T>)
+    ensures
+        plan.source@ == from.address(hash@),
+        plan.destination@ == match from {
+            ReservationState::Redeemable => ReservationState::Reserved.address(hash@),
+            ReservationState::Reserved => ReservationState::Redeemable.address(hash@),
+        },
+        plan.source@ != plan.destination@,
+        plan.expected == expected,
+{
+    let to = match from {
+        ReservationState::Redeemable => ReservationState::Reserved,
+        ReservationState::Reserved => ReservationState::Redeemable,
+    };
+    let source = from.key(hash);
+    let destination = to.key(hash);
+    proof {
+        reveal_strlit("record:");
+        reveal_strlit("reservation:");
+        assert(RECORD_PREFIX@.len() > 2 && RESERVATION_PREFIX@.len() > 2);
+        assert(RECORD_PREFIX@[2] == 'c' && RESERVATION_PREFIX@[2] == 's');
+        assert((RECORD_PREFIX@ + hash@)[2] == 'c');
+        assert((RESERVATION_PREFIX@ + hash@)[2] == 's');
+    }
+    Transfer { source, destination, expected }
+}
+}

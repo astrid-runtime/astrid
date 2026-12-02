@@ -7,6 +7,12 @@ from .common import replace_once
 def defects():
     yield from event_frame_poll()
     yield from bearer_lifetime()
+    reservation = Path("crates/astrid-kernel/src/pair_token/reservation_plan.rs")
+    yield (
+        "pair reservation may reuse its source address as its destination",
+        reservation,
+        lambda text: replace_once(text, "let destination = to.key(hash);", "let destination = from.key(hash);"),
+    )
     transcript = Path("crates/astrid-core/src/session_token/registered_bearer.rs")
     yield (
         "paired bearer may discard the durable principal UID",
