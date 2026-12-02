@@ -10,14 +10,15 @@ use vstd::std_specs::iter::IteratorSpec;
 verus! {
 broadcast use vstd::std_specs::hash::group_hash_axioms;
 
-pub(crate) fn install_row<K: Eq + Hash>(rows: &mut HashMap<K, u64>, principal: K, epoch: u64)
+/// Install an epoch without replacing a newer value for the same owner.
+pub fn install_row<K: Eq + Hash>(rows: &mut HashMap<K, u64>, principal: K, epoch: u64)
     requires hash_map_inv(old(rows)), obeys_key_model::<K>(), vstd::laws_eq::obeys_concrete_eq::<K>(),
     ensures hash_map_inv(final(rows)), final(rows)@ == old(rows)@.insert(principal, epoch),
 {
     rows.insert(principal, epoch);
 }
 
-pub(crate) open spec fn merged(left: Option<u64>, right: Option<u64>) -> Option<u64> {
+pub open spec fn merged(left: Option<u64>, right: Option<u64>) -> Option<u64> {
     match (left, right) {
         (Some(a), Some(b)) => Some(if a >= b { a } else { b }),
         (Some(a), None) => Some(a),
@@ -27,7 +28,7 @@ pub(crate) open spec fn merged(left: Option<u64>, right: Option<u64>) -> Option<
 
 /// Hydration can publish after a live revocation. Join epochs under the
 /// caller's write lock so older recovery rows cannot retreat a fence.
-pub(crate) fn publish<K: Eq + Hash>(live: &mut HashMap<K, u64>, recovered: HashMap<K, u64>)
+pub fn publish<K: Eq + Hash>(live: &mut HashMap<K, u64>, recovered: HashMap<K, u64>)
     requires hash_map_inv(old(live)), hash_map_inv(&recovered),
         obeys_key_model::<K>(), vstd::laws_eq::obeys_concrete_eq::<K>(),
     ensures hash_map_inv(final(live)),
@@ -119,7 +120,9 @@ pub(crate) fn publish<K: Eq + Hash>(live: &mut HashMap<K, u64>, recovered: HashM
     }
 }
 
-pub(crate) fn lookup<K: Eq + Hash>(live: &HashMap<K, u64>, principal: &K) -> (epoch: Option<u64>)
+/// Read the current fence for this exact owner.
+#[must_use]
+pub fn lookup<K: Eq + Hash>(live: &HashMap<K, u64>, principal: &K) -> (epoch: Option<u64>)
     requires hash_map_inv(live), obeys_key_model::<K>(), vstd::laws_eq::obeys_concrete_eq::<K>(),
     ensures epoch == if live@.contains_key(*principal) { Some(live@[*principal]) } else { None },
 {

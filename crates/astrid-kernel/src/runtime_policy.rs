@@ -14,6 +14,12 @@ impl Kernel {
         self.runtime_work.admit_owned()
     }
 
+    /// Clone the live principal fence view shared with the co-located gateway.
+    #[must_use]
+    pub fn gateway_principal_fences(&self) -> astrid_storage::gateway_fences::PrincipalFences {
+        self.gateway_principal_fences.clone()
+    }
+
     /// Evaluate one capability against the current principal and device policy.
     #[doc(hidden)]
     #[must_use]

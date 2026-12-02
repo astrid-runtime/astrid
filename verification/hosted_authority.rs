@@ -11,14 +11,14 @@ mod hosted_audit_index;
 mod frame_poll;
 #[path = "../crates/astrid-gateway/src/auth/lifetime.rs"]
 mod bearer_lifetime;
-#[path = "../crates/astrid-gateway/src/revocations/epoch.rs"]
+#[path = "../crates/astrid-storage/src/gateway_fences/epoch.rs"]
 mod revocation_epoch;
 use revocation_epoch as epoch;
-#[path = "../crates/astrid-gateway/src/revocations/record.rs"]
+#[path = "../crates/astrid-storage/src/gateway_fences/record.rs"]
 mod gateway_record;
-#[path = "../crates/astrid-gateway/src/revocations/principal_key.rs"]
+#[path = "../crates/astrid-storage/src/gateway_fences/principal_key.rs"]
 mod gateway_principal_key;
-#[path = "../crates/astrid-gateway/src/revocations/fences.rs"]
+#[path = "../crates/astrid-storage/src/gateway_fences/fences.rs"]
 mod gateway_fences;
 #[path = "../crates/astrid-gateway/src/startup.rs"]
 mod gateway_startup;

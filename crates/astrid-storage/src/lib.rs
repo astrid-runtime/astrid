@@ -50,6 +50,8 @@ pub mod env;
 pub mod error;
 /// Filesystem namespace semantics over authoritative Astrid content.
 pub mod filesystem;
+/// Shared compatibility fence encoding and publication.
+pub mod gateway_fences;
 pub mod identity;
 pub mod kv;
 pub mod ownership;

@@ -27,12 +27,10 @@
 //! (every authenticated request). Backed by `std::sync::RwLock`; the
 //! critical sections are non-`await`-blocking by construction.
 
-mod epoch;
-pub(crate) mod fences;
-mod principal_key;
-mod record;
-
-use epoch::encode as encode_epoch;
+pub(crate) use astrid_storage::gateway_fences::fences;
+use astrid_storage::gateway_fences::{
+    self as revocation_store, PRINCIPAL_PREFIX, encode as encode_epoch,
+};
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::io::Read;
@@ -44,8 +42,7 @@ use astrid_core::PrincipalId;
 use astrid_storage::kv::KvEntryVisitor;
 use astrid_storage::{KvStore, StorageError, StorageResult};
 
-use principal_key::PREFIX as PRINCIPAL_PREFIX;
-pub use record::REVOCATION_NAMESPACE;
+pub use astrid_storage::gateway_fences::REVOCATION_NAMESPACE;
 const DEVICE_PREFIX: &str = "device/";
 const MIGRATION_RECEIPT_KEY: &str = "migration/legacy-json-v1";
 const MAX_REVOCATION_ENTRIES: usize = 1_000_000;
@@ -106,7 +103,7 @@ fn read_legacy_bytes(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
 }
 
 fn decode_epoch(bytes: &[u8], key: &str) -> anyhow::Result<u64> {
-    epoch::decode(bytes).ok_or_else(|| {
+    revocation_store::decode(bytes).ok_or_else(|| {
         anyhow::anyhow!(
             "revocation KV value for {key:?} has {} bytes; expected 8",
             bytes.len()
@@ -114,56 +111,13 @@ fn decode_epoch(bytes: &[u8], key: &str) -> anyhow::Result<u64> {
     })
 }
 
-/// Record the maximum principal revocation epoch durably. The returned value
-/// is the epoch now authoritative in storage (which may be newer than the
-/// requested event when another writer won the CAS race).
+/// Record the durable gateway epoch for this principal.
 pub async fn record_principal_max(
     store: &dyn KvStore,
     principal: &PrincipalId,
     epoch: u64,
 ) -> anyhow::Result<u64> {
-    let key = principal_key::encode(principal.as_str());
-    let record = record::Record::at(&key);
-    loop {
-        let current = record
-            .read(|ns, key| store.get(ns, key))
-            .await
-            .map_err(|error| anyhow::anyhow!("read principal revocation {principal}: {error}"))?;
-        let current_epoch = current
-            .as_deref()
-            .map(|bytes| decode_epoch(bytes, &key))
-            .transpose()?;
-        let wanted = match epoch::update(current_epoch, epoch) {
-            epoch::Update::Keep(existing) => return Ok(existing),
-            epoch::Update::Compare(next) => next,
-        };
-        let result = record
-            .replace(current.as_deref(), wanted, |ns, key, expected, bytes| {
-                store.compare_and_swap(ns, key, expected, bytes)
-            })
-            .await;
-        match record::complete(wanted, result) {
-            record::Completion::Acknowledged(at) => return Ok(at),
-            record::Completion::Retry => {},
-            record::Completion::Fallback(cas_error) => {
-                // A successful delete must never become reversible merely
-                // because the monotonic CAS path is unavailable. Persist an
-                // unconditional maximum-epoch tombstone: this intentionally
-                // sacrifices alias reuse until operator repair, but it is
-                // monotonic under every concurrent writer and survives a
-                // restart when this fallback write succeeds. If the fallback
-                // write also fails, no durable fence exists; propagate that
-                // loss so the caller can retain only a process-local fence and
-                // avoid claiming restart durability.
-                let write = record.tombstone(|ns, key, bytes| store.set(ns, key, bytes));
-                return record::finish_fallback(write.await).map_err(|fallback_error| {
-                        anyhow::anyhow!(
-                            "write principal revocation {principal}: CAS failed: {cas_error}; fail-closed tombstone failed: {fallback_error}"
-                        )
-                    });
-            },
-        }
-    }
+    Ok(astrid_storage::gateway_fences::record_principal_max(store, principal, epoch).await?)
 }
 
 /// Record the maximum device revocation epoch durably using the same CAS/max
@@ -193,9 +147,9 @@ pub async fn record_device_max(
             .as_deref()
             .map(|bytes| decode_epoch(bytes, &key))
             .transpose()?;
-        let wanted = match epoch::update(current_epoch, epoch) {
-            epoch::Update::Keep(existing) => return Ok(existing),
-            epoch::Update::Compare(next) => next,
+        let wanted = match revocation_store::update(current_epoch, epoch) {
+            revocation_store::Update::Keep(existing) => return Ok(existing),
+            revocation_store::Update::Compare(next) => next,
         };
         match store
             .compare_and_swap(
@@ -312,7 +266,7 @@ impl RecoveredFences {
             ));
         }
         self.count = self.count.saturating_add(1);
-        let epoch = record::decode_row(namespace, value).ok_or_else(|| {
+        let epoch = revocation_store::decode_row(namespace, value).ok_or_else(|| {
             StorageError::Serialization(format!(
                 "revocation KV value for {key:?} has {} bytes; expected 8",
                 value.len()
@@ -326,7 +280,7 @@ impl RecoveredFences {
             }
             fences::install_row(&mut self.devices, id.to_owned(), epoch);
         } else {
-            let principal = principal_key::owner(key)
+            let principal = revocation_store::principal_owner(key)
                 .and_then(|alias| PrincipalId::new(alias).ok())
                 .ok_or_else(|| {
                     StorageError::InvalidKey(format!("invalid principal revocation key {key:?}"))
@@ -350,7 +304,7 @@ pub async fn load_from_store(
             .map_err(|error| StorageError::Internal(error.to_string()))?
             .visit(namespace, key, value)
     });
-    record::scan(visit, |namespace, visit| {
+    revocation_store::scan(visit, |namespace, visit| {
         store.visit_namespace(namespace, visit)
     })
     .await

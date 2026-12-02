@@ -409,7 +409,7 @@ def bearer_lifetime():
 
 
 def recovered_bearer_epoch():
-    epoch = Path("crates/astrid-gateway/src/revocations/epoch.rs")
+    epoch = Path("crates/astrid-storage/src/gateway_fences/epoch.rs")
     consumer = Path("verification/hosted_event_frame.rs")
     for name, clause, weaker in [
         ("misreport an unchanged fence", "ensures out == match current", "ensures out is Keep || out == match current"),
@@ -421,11 +421,11 @@ def recovered_bearer_epoch():
         yield (
             f"recovered bearer epoch may {name}", epoch,
             lambda text, a=clause, b=weaker: replace_once(text, a, b),
-            Path("crates/astrid-gateway/src/revocations/record.rs") if name == "encode a different fence" else consumer,
+            Path("crates/astrid-storage/src/gateway_fences/record.rs") if name == "encode a different fence" else consumer,
         )
 
 def principal_fence_record():
-    record = Path("crates/astrid-gateway/src/revocations/record.rs")
+    record = Path("crates/astrid-storage/src/gateway_fences/record.rs")
     consumer = Path("verification/hosted_event_frame.rs")
     for name, before, after in [
         ("scan a different namespace", "ensures fetch.ensures((REVOCATION_NAMESPACE, visit), out)", "ensures true"),
@@ -442,7 +442,7 @@ def principal_fence_record():
 
 
 def principal_fence_reply():
-    record = Path("crates/astrid-gateway/src/revocations/record.rs")
+    record = Path("crates/astrid-storage/src/gateway_fences/record.rs")
     consumer = Path("verification/hosted_event_frame.rs")
     for label, old, new in [
         ("acknowledge a CAS conflict", "ensures out == match result {\n        Ok(true)", "ensures result == Ok(false) || out == match result {\n        Ok(true)"),
@@ -457,8 +457,8 @@ def principal_fence_reply():
 
 
 def principal_fence_identity():
-    key = Path("crates/astrid-gateway/src/revocations/principal_key.rs")
-    record = Path("crates/astrid-gateway/src/revocations/record.rs")
+    key = Path("crates/astrid-storage/src/gateway_fences/principal_key.rs")
+    record = Path("crates/astrid-storage/src/gateway_fences/record.rs")
     consumer = Path("verification/hosted_event_frame.rs")
     for label, source, old, new in [
         ("write a different alias", key, "ensures key@ == PREFIX@ + alias@", "ensures key@.len() == PREFIX@.len() + alias@.len()"),
@@ -474,7 +474,7 @@ def principal_fence_identity():
 
 
 def principal_fence_table():
-    table = Path("crates/astrid-gateway/src/revocations/fences.rs")
+    table = Path("crates/astrid-storage/src/gateway_fences/fences.rs")
     consumer = Path("verification/hosted_event_frame.rs")
     yield (
         "recovered fence table may replace a newer live epoch", table,

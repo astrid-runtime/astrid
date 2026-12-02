@@ -3,7 +3,8 @@ use vstd::prelude::*;
 use vstd::string::StrSliceExecFns;
 
 verus! {
-pub(super) const PREFIX: &str = "principal/";
+/// Durable key prefix for principal aliases.
+pub const PREFIX: &str = "principal/";
 
 pub(crate) fn encode(alias: &str) -> (key: String)
     ensures key@ == PREFIX@ + alias@,
@@ -13,7 +14,9 @@ pub(crate) fn encode(alias: &str) -> (key: String)
     key
 }
 
-pub(crate) fn owner(key: &str) -> (out: Option<&str>)
+/// Read the alias from a canonical principal fence address.
+#[must_use]
+pub fn owner(key: &str) -> (out: Option<&str>)
     ensures
         out.is_some() == (key.is_ascii() && key@.len() > PREFIX@.len()
             && key@.take(PREFIX@.len() as int) == PREFIX@),

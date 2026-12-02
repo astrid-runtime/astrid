@@ -6,7 +6,7 @@ verus! {
 /// Fixed host-only namespace for gateway revocation state.
 pub const REVOCATION_NAMESPACE: &str = "system:gateway:revocations";
 /// Tie the recovery request to the same namespace as the point writers.
-pub(crate) fn scan<T,V,F>(visit: V, fetch: F) -> (out: T)
+pub fn scan<T,V,F>(visit: V, fetch: F) -> (out: T)
     where F: FnOnce(&'static str, V) -> T,
     requires fetch.requires((REVOCATION_NAMESPACE, visit)),
     ensures fetch.ensures((REVOCATION_NAMESPACE, visit), out),
@@ -14,7 +14,9 @@ pub(crate) fn scan<T,V,F>(visit: V, fetch: F) -> (out: T)
     fetch(REVOCATION_NAMESPACE, visit)
 }
 
-pub(crate) fn decode_row(namespace: &str, value: &[u8]) -> (out: Option<u64>)
+/// Decode an epoch from the fixed revocation namespace.
+#[must_use]
+pub fn decode_row(namespace: &str, value: &[u8]) -> (out: Option<u64>)
     ensures out == if namespace@ == REVOCATION_NAMESPACE@ && value.len() == 8 {
         Some(vstd::bytes::spec_u64_from_le_bytes(value@))
     } else { None },

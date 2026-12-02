@@ -325,6 +325,25 @@ impl PrincipalDeletionGuard {
         self.fleet
     }
 
+    /// Read the alias reserved for the generation held by this guard.
+    ///
+    /// # Errors
+    /// Returns an error if the reservation cannot be read or has no alias.
+    pub async fn reserved_alias(&self) -> Result<PrincipalId, OwnershipError> {
+        self.store
+            .load()
+            .await?
+            .principal_deletions
+            .get(&self.principal_uid)
+            .and_then(|pending| pending.alias.clone())
+            .ok_or_else(|| {
+                OwnershipError::CorruptGraph(format!(
+                    "deletion reservation has no alias for {}",
+                    self.principal_uid
+                ))
+            })
+    }
+
     /// Remove the durable reservation after identity removal completes.
     ///
     /// # Errors
