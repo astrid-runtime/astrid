@@ -28,9 +28,7 @@ use astrid_gateway::{
 };
 
 /// Write a self-signed cert + private key into the tempdir and
-/// return the paths. The cert covers `localhost` so a `reqwest`
-/// client with rustls' usual hostname checks (disabled in our test
-/// via `danger_accept_invalid_certs`) parses it cleanly either way.
+/// return the paths. The certificate covers `localhost`.
 fn mint_self_signed(dir: &std::path::Path) -> (PathBuf, PathBuf) {
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])
         .expect("rcgen self-signed cert");
@@ -87,6 +85,16 @@ async fn gateway_terminates_tls_for_openapi_endpoint() {
 
     let tempdir = tempfile::tempdir().expect("tempdir");
     let (cert_path, key_path) = mint_self_signed(tempdir.path());
+    let certificate =
+        reqwest::Certificate::from_pem(&std::fs::read(&cert_path).expect("read test certificate"))
+            .expect("parse test certificate");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .resolve("localhost", addr)
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(certificate)
+        .build()
+        .expect("build reqwest");
 
     let state = tls_state(addr, cert_path, key_path);
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
@@ -102,16 +110,7 @@ async fn gateway_terminates_tls_for_openapi_endpoint() {
     // ready-signal, so poll a short loop. The TLS handshake itself is
     // what proves readiness — pre-TLS the TCP accept may succeed but
     // the rustls layer would reject.
-    let client = reqwest::Client::builder()
-        // Self-signed cert means we have to skip cert chain
-        // verification *in the test* — this is the standard pattern
-        // for in-process TLS smoke tests; production callers
-        // present a real cert.
-        .danger_accept_invalid_certs(true)
-        .build()
-        .expect("build reqwest");
-
-    let url = format!("https://{addr}/api/openapi.json");
+    let url = format!("https://localhost:{}/api/openapi.json", addr.port());
     let mut last_err: Option<reqwest::Error> = None;
     let mut response = None;
     for _ in 0..50 {
