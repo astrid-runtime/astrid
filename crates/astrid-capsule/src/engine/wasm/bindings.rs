@@ -123,6 +123,7 @@ wasmtime::component::bindgen!({
         "astrid:net/host.[method]tcp-stream.write-stream": trappable,
         "astrid:net/host.[method]udp-socket.subscribe-readable": trappable,
         "astrid:net/host.[method]unix-listener.subscribe-readiness": trappable,
+        "astrid:net/host.[method]tcp-listener.subscribe-readiness": trappable,
         "astrid:ipc/host.[method]subscription.subscribe-readiness": trappable,
         "astrid:process/host.[method]process-handle.subscribe-exit": trappable,
         "astrid:process/host.[method]process-handle.subscribe-logs": trappable,
