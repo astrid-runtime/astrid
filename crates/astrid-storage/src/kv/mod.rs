@@ -173,6 +173,10 @@ pub type KvEntryVisitor = Box<dyn FnMut(&str, &str, &[u8]) -> StorageResult<()> 
 // Trait
 // ---------------------------------------------------------------------------
 
+/// Admission to a single KV write, evaluated by the effect worker.
+/// The returned lifetime must stay owned by that worker through completion.
+pub type KvWriteAdmission = Box<dyn FnOnce() -> Option<Box<dyn Send>> + Send>;
+
 /// Raw key-value store trait.
 ///
 /// Provides namespaced byte-level storage. All operations are scoped
@@ -188,6 +192,19 @@ pub trait KvStore: Send + Sync {
     ///
     /// Overwrites any existing value.
     async fn set(&self, namespace: &str, key: &str, value: Vec<u8>) -> StorageResult<()>;
+
+    /// Set a value only if the effect worker can acquire and retain admission.
+    ///
+    /// Returns false if admission is denied or the backend does not support it.
+    async fn set_with_admission(
+        &self,
+        _namespace: &str,
+        _key: &str,
+        _value: Vec<u8>,
+        _admit: KvWriteAdmission,
+    ) -> StorageResult<bool> {
+        Ok(false)
+    }
 
     /// Delete a key from a namespace.
     ///

@@ -87,6 +87,7 @@ mod overlay;
 mod performance_tests;
 mod projection_record;
 mod projection_recovery;
+mod write_admission;
 #[cfg(verus_keep_ghost)]
 use overlay::batch as overlay_batch;
 mod publication;

@@ -67,6 +67,8 @@ mod ready_root;
 mod hot_snapshot;
 #[path = "../crates/astrid-storage/src/kv/tree/hot_lookup.rs"]
 mod hot_lookup;
+#[path = "../crates/astrid-storage/src/kv/tree/write_admission.rs"]
+mod write_admission;
 #[path = "../crates/astrid-storage/src/kv/tree/memo_admission.rs"]
 mod memo_admission;
 #[path = "../crates/astrid-storage/src/kv/tree/memo_projection.rs"]

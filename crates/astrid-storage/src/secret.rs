@@ -49,7 +49,7 @@ pub enum SecretStoreError {
 // ---------------------------------------------------------------------------
 
 /// A worker-side admission that returns the lifetime retained through the write.
-pub type SecretWriteAdmission = Box<dyn FnOnce() -> Option<Box<dyn Send>> + Send>;
+pub type SecretWriteAdmission = crate::kv::KvWriteAdmission;
 
 /// Secure secret storage for capsule credentials.
 ///
@@ -369,7 +369,13 @@ impl KvSecretStore {
 
 impl SecretStore for KvSecretStore {
     fn set(&self, key: &str, value: &str) -> Result<(), SecretStoreError> {
-        self.set_on_worker(key, value, || Some(())).map(|_| ())
+        validate_key(key)?;
+        validate_value(value)?;
+        let prefixed = Self::prefixed_key(key);
+        let value = value.as_bytes().to_vec();
+        let kv = self.kv.clone();
+        self.run_sync(async move { kv.set(&prefixed, value).await })
+            .map_err(|e| SecretStoreError::Internal(format!("KV set failed: {e}")))
     }
 
     fn set_with_admission(
@@ -378,7 +384,13 @@ impl SecretStore for KvSecretStore {
         value: &str,
         admit: SecretWriteAdmission,
     ) -> Result<bool, SecretStoreError> {
-        self.set_on_worker(key, value, admit)
+        validate_key(key)?;
+        validate_value(value)?;
+        let prefixed = Self::prefixed_key(key);
+        let value = value.as_bytes().to_vec();
+        let kv = self.kv.clone();
+        self.run_sync(async move { kv.set_with_admission(&prefixed, value, admit).await })
+            .map_err(|e| SecretStoreError::Internal(format!("KV set failed: {e}")))
     }
 
     fn exists(&self, key: &str) -> Result<bool, SecretStoreError> {
@@ -416,32 +428,6 @@ impl SecretStore for KvSecretStore {
 }
 
 impl KvSecretStore {
-    fn set_on_worker<P, A>(
-        &self,
-        key: &str,
-        value: &str,
-        admit: A,
-    ) -> Result<bool, SecretStoreError>
-    where
-        P: Send + 'static,
-        A: FnOnce() -> Option<P> + Send + 'static,
-    {
-        validate_key(key)?;
-        validate_value(value)?;
-        let prefixed = Self::prefixed_key(key);
-        let value = value.as_bytes().to_vec();
-        let kv = self.kv.clone();
-        self.run_sync(async move {
-            let Some(permit) = admit() else {
-                return Ok(false);
-            };
-            let result = kv.set(&prefixed, value).await;
-            drop(permit);
-            result.map(|()| true)
-        })
-        .map_err(|e| SecretStoreError::Internal(format!("KV set failed: {e}")))
-    }
-
     fn run_sync<T, F>(&self, future: F) -> StorageResult<T>
     where
         T: Send + 'static,

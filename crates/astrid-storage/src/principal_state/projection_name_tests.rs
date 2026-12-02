@@ -180,3 +180,48 @@ async fn projection_diagnostic_worker_retains_authority_after_waiter_cancels() {
     );
     assert!(authority.try_lock().is_ok());
 }
+
+#[tokio::test]
+async fn admitted_secret_reopens_at_the_pinned_owner_and_key() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(directory.path());
+    let capsule = "credentials";
+    let handle = tokio::runtime::Handle::current();
+
+    let store = open_runtime_principal_store(&home, unlimited_quota())
+        .await
+        .unwrap();
+    let StateOwner::Principal(alice_uid) = create_principal(&store, "alice").await else {
+        panic!("test identity must have a durable principal UID");
+    };
+    let StateOwner::Principal(bob_uid) = create_principal(&store, "bob").await else {
+        panic!("test identity must have a durable principal UID");
+    };
+    let scope = crate::env::principal_secret_store(store.kv(), alice_uid, capsule).unwrap();
+    let secret = crate::secret::build_secret_store(capsule, scope, handle);
+    assert!(
+        secret
+            .set_with_admission("provider", "accepted", Box::new(|| Some(Box::new(()))))
+            .unwrap()
+    );
+    assert!(
+        !secret
+            .set_with_admission("provider", "denied", Box::new(|| None))
+            .unwrap()
+    );
+    drop(secret);
+    drop(store);
+
+    let reopened = open_runtime_principal_store(&home, unlimited_quota())
+        .await
+        .unwrap();
+    let alice_scope =
+        crate::env::principal_secret_store(reopened.kv(), alice_uid, capsule).unwrap();
+    let bob_scope = crate::env::principal_secret_store(reopened.kv(), bob_uid, capsule).unwrap();
+    assert_eq!(
+        alice_scope.get("__secret:provider").await.unwrap(),
+        Some(b"accepted".to_vec())
+    );
+    assert_eq!(bob_scope.get("__secret:provider").await.unwrap(), None);
+    assert_eq!(alice_scope.get("provider").await.unwrap(), None);
+}

@@ -13,8 +13,8 @@ use crate::error::{StorageError, StorageResult};
 use crate::kv::principal::KvPrincipalResolver;
 use crate::kv::{
     KvBatchCondition, KvBatchMutation, KvBatchOutcome, KvConditionResult, KvEntry, KvMutationBatch,
-    KvStore, composite_key, namespace_range_end, namespace_range_start, prefix_range_end,
-    validate_key, validate_namespace, validate_prefix,
+    KvStore, KvWriteAdmission, composite_key, namespace_range_end, namespace_range_start,
+    prefix_range_end, validate_key, validate_namespace, validate_prefix,
 };
 
 #[async_trait]
@@ -73,19 +73,19 @@ where
     }
 
     async fn set(&self, namespace: &str, key: &str, value: Vec<u8>) -> StorageResult<()> {
-        validate_namespace(namespace)?;
-        validate_key(key)?;
-        let owner = self.resolver.resolve(namespace)?;
-        let composite = composite_key(namespace, key);
-        let blocking = self.blocking_store();
-        run_blocking(move || {
-            blocking.mutate(&owner, |context, header| {
-                Replacement::set_at(header, &composite, &value, |header, key| {
-                    context.projected_get(header, key)
-                })
-            })
-        })
-        .await
+        self.set_on_worker(namespace, key, value, || Some(()))
+            .await
+            .map(|_| ())
+    }
+
+    async fn set_with_admission(
+        &self,
+        namespace: &str,
+        key: &str,
+        value: Vec<u8>,
+        admit: KvWriteAdmission,
+    ) -> StorageResult<bool> {
+        self.set_on_worker(namespace, key, value, admit).await
     }
 
     async fn delete(&self, namespace: &str, key: &str) -> StorageResult<bool> {
@@ -301,6 +301,41 @@ where
     P: Clone + Ord + Send + Sync + 'static,
     E: KvProjectionEngine<P> + 'static,
 {
+    async fn set_on_worker<Permit: Send + 'static>(
+        &self,
+        namespace: &str,
+        key: &str,
+        value: Vec<u8>,
+        admit: impl FnOnce() -> Option<Permit> + Send + 'static,
+    ) -> StorageResult<bool>
+    where
+        R: KvPrincipalResolver<P>,
+    {
+        validate_namespace(namespace)?;
+        validate_key(key)?;
+        let owner = self.resolver.resolve(namespace)?;
+        let composite = composite_key(namespace, key);
+        let blocking = self.blocking_store();
+        run_blocking(move || {
+            // The native blocking task can outlive its awaiting future.
+            // Acquire before entering the engine and retain through publication and retries.
+            super::write_admission::run(
+                admit(),
+                (owner, composite, value),
+                |(owner, composite, value)| {
+                    blocking.mutate(&owner, |context, header| {
+                        Replacement::set_at(header, &composite, &value, |header, key| {
+                            context.projected_get(header, key)
+                        })
+                    })
+                },
+            )
+            .transpose()
+            .map(|result| result.is_some())
+        })
+        .await
+    }
+
     pub(crate) async fn clear_namespace_for_owner(
         &self,
         owner: &P,
