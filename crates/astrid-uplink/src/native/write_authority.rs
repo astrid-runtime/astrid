@@ -7,12 +7,48 @@ use std::task::{Context, Poll};
 
 use astrid_core::profile::device_sessions::DeviceSession;
 use astrid_core::{PrincipalId, PrincipalUid};
+use astrid_events::ipc::DeviceStamp;
 use tokio::io::AsyncWrite;
 
-use super::{
-    PrincipalAuthority, PrincipalBindingProbe, PrincipalWriteScope, egress,
-    handshake::AuthenticatedIdentity, transport_identity,
-};
+use super::{egress, handshake::AuthenticatedIdentity, transport_identity};
+
+/// Lookup of the current two-way principal binding owned by the host.
+pub type PrincipalBindingProbe = Arc<dyn Fn(&PrincipalId) -> Option<PrincipalUid> + Send + Sync>;
+
+/// Run one synchronous socket poll under the live principal authority.
+pub type PrincipalWriteScope =
+    Arc<dyn Fn(&PrincipalId, PrincipalUid, &mut dyn FnMut()) + Send + Sync>;
+
+/// Run a synchronous socket poll while holding the exact principal and active device registration.
+/// A denied or unavailable binding must leave the poll uncalled.
+pub type DeviceWriteScope =
+    Arc<dyn Fn(&PrincipalId, PrincipalUid, DeviceStamp<'_>, &mut dyn FnMut()) + Send + Sync>;
+
+/// Hosted authority for signed native connections.
+#[derive(Clone)]
+pub struct PrincipalAuthority {
+    pub(super) lookup: PrincipalBindingProbe,
+    write: DeviceWriteScope,
+}
+
+impl PrincipalAuthority {
+    /// Supply a principal-only write scope for embedders.
+    #[must_use]
+    pub fn new(lookup: PrincipalBindingProbe, write: PrincipalWriteScope) -> Self {
+        Self::with_device_scope(
+            lookup,
+            Arc::new(move |principal, uid, _, operation| {
+                write(principal, uid, operation);
+            }),
+        )
+    }
+
+    /// Supply the directory lookup and the guard for the active registration.
+    #[must_use]
+    pub fn with_device_scope(lookup: PrincipalBindingProbe, write: DeviceWriteScope) -> Self {
+        Self { lookup, write }
+    }
+}
 
 pub(super) struct NativeDeliveryBinding<'a> {
     pub(super) identity: &'a AuthenticatedIdentity,
@@ -77,7 +113,8 @@ enum WriteAuthority<'a> {
     Bound {
         principal: &'a PrincipalId,
         uid: PrincipalUid,
-        scope: &'a PrincipalWriteScope,
+        scope: &'a DeviceWriteScope,
+        stamp: DeviceStamp<'a>,
         device_session: &'a DeviceSession,
     },
 }
@@ -98,7 +135,7 @@ impl<'a, W> ScopedWriter<'a, W> {
             writer,
             &identity.principal,
             identity.principal_uid,
-            identity.is_principal_verified(),
+            identity.device_stamp(),
             authority,
             device_session,
         )
@@ -109,28 +146,46 @@ impl<'a, W> ScopedWriter<'a, W> {
         principal: &'a PrincipalId,
         uid: Option<PrincipalUid>,
         authority: Option<&'a PrincipalAuthority>,
+        fingerprint: &'a str,
         session: &'a DeviceSession,
     ) -> Self {
-        Self::for_peer(writer, principal, uid, true, authority, Some(session))
+        let stamp = DeviceStamp {
+            fingerprint: Some(fingerprint),
+            registration: session.registration().map(Into::into),
+        };
+        Self::for_peer(writer, principal, uid, stamp, authority, Some(session))
     }
 
     fn for_peer(
         writer: W,
         principal: &'a PrincipalId,
         uid: Option<PrincipalUid>,
-        signed: bool,
+        stamp: DeviceStamp<'a>,
         authority: Option<&'a PrincipalAuthority>,
         device_session: Option<&'a DeviceSession>,
     ) -> Self {
         let authority = match (authority, uid, device_session) {
-            (Some(authority), Some(uid), Some(device_session)) => WriteAuthority::Bound {
-                principal,
-                uid,
-                scope: &authority.write,
-                device_session,
+            (Some(authority), Some(uid), Some(device_session))
+                if transport_identity::matches_session(
+                    stamp.fingerprint.is_some(),
+                    stamp.registration.map(|id| id.as_u128()),
+                    device_session
+                        .registration()
+                        .map(|id| uuid::Uuid::from(id).as_u128()),
+                ) =>
+            {
+                WriteAuthority::Bound {
+                    principal,
+                    uid,
+                    scope: &authority.write,
+                    stamp,
+                    device_session,
+                }
             },
             (None, None, session) => WriteAuthority::Standalone(session),
-            (Some(_), None, None) if !signed => WriteAuthority::Standalone(None),
+            (Some(_), None, None) if stamp == DeviceStamp::default() => {
+                WriteAuthority::Standalone(None)
+            },
             _ => WriteAuthority::Refused,
         };
         Self { writer, authority }
@@ -150,11 +205,12 @@ impl<'a, W> ScopedWriter<'a, W> {
                 principal,
                 uid,
                 scope,
+                stamp,
                 device_session,
             } => {
                 let mut operation = Some(operation);
                 let mut outcome = None;
-                scope(principal, *uid, &mut || {
+                scope(principal, *uid, *stamp, &mut || {
                     if let Some(operation) = transport_identity::take_poll(&mut operation) {
                         outcome = device_session.with_live_poll(|| operation(&mut self.writer));
                     }

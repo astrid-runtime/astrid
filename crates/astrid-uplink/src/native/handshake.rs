@@ -138,6 +138,7 @@ where
             &verified.principal,
             verified.principal_uid,
             authority,
+            &verified.key,
             &verified.session,
         );
         verified

@@ -34,7 +34,6 @@ use astrid_core::local_transport::LocalWriteHalf;
 use astrid_core::local_transport::{self, LocalListener, LocalStream};
 use astrid_core::profile::device_sessions::{DeviceSession, DeviceSessions};
 use astrid_core::session_token::SessionToken;
-use astrid_core::{PrincipalId, PrincipalUid};
 use astrid_events::{AstridEvent, EventBus, EventMetadata};
 use astrid_types::Topic;
 use astrid_types::ipc::{IpcMessage, IpcPayload, MessageOrigin};
@@ -67,28 +66,9 @@ const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const CANCEL_FORWARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 const EVENT_SOURCE: &str = "native_local_uplink";
 
-/// Lookup of the current two-way principal binding owned by the host.
-pub type PrincipalBindingProbe = Arc<dyn Fn(&PrincipalId) -> Option<PrincipalUid> + Send + Sync>;
-
-/// Run one synchronous socket poll under the live principal authority.
-/// The host must invoke the operation only while the exact binding is held.
-pub type PrincipalWriteScope =
-    Arc<dyn Fn(&PrincipalId, PrincipalUid, &mut dyn FnMut()) + Send + Sync>;
-
-/// Hosted authority for signed native connections.
-#[derive(Clone)]
-pub struct PrincipalAuthority {
-    lookup: PrincipalBindingProbe,
-    write: PrincipalWriteScope,
-}
-
-impl PrincipalAuthority {
-    /// Supply the live directory lookup and protected write scope.
-    #[must_use]
-    pub fn new(lookup: PrincipalBindingProbe, write: PrincipalWriteScope) -> Self {
-        Self { lookup, write }
-    }
-}
+pub use write_authority::{
+    DeviceWriteScope, PrincipalAuthority, PrincipalBindingProbe, PrincipalWriteScope,
+};
 
 struct ReservedResponse {
     topic: String,

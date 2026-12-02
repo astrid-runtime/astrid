@@ -221,3 +221,45 @@ fn partial_frame_cannot_resume_after_the_exact_device_session_retires() {
     drop(session);
     assert!(matches!(retire.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
 }
+
+#[test]
+fn signed_socket_poll_passes_the_captured_registration_to_the_host_scope() {
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let mut identity = identity(uid);
+    let generation = "00000000-0000-0000-0000-000000000001".parse().unwrap();
+    identity.registration = Some(generation);
+    let host_generation = Arc::new(Mutex::new(identity.device_stamp().registration));
+    let current = Arc::clone(&host_generation);
+    let expected = identity.principal.clone();
+    let authority = PrincipalAuthority::with_device_scope(
+        Arc::new(move |_| Some(uid)),
+        Arc::new(move |principal, captured, stamp, operation| {
+            let live = current.lock().unwrap();
+            assert_eq!(principal, &expected);
+            assert_eq!(captured, uid);
+            assert_eq!(stamp.fingerprint, Some("aaaaaaaaaaaaaaaa"));
+            if stamp.registration == *live {
+                operation();
+            }
+        }),
+    );
+    let registry = DeviceSessions::default();
+    let session = session_for(&registry, &identity);
+    let mut writer = ScopedWriter::new(
+        tokio::io::sink(),
+        &identity,
+        Some(&authority),
+        Some(&session),
+    );
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(matches!(
+        Pin::new(&mut writer).poll_write(&mut cx, b"reply"),
+        Poll::Ready(Ok(5))
+    ));
+    *host_generation.lock().unwrap() = None;
+    assert!(!session.is_retired());
+    assert!(matches!(
+        Pin::new(&mut writer).poll_write(&mut cx, b"reply"),
+        Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied
+    ));
+}

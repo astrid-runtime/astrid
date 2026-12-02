@@ -431,18 +431,17 @@ async fn run_with_args(
         shutdown: kernel.shutdown_tx.subscribe(),
     };
     let lookup_directory = kernel.principal_directory().clone();
-    let write_directory = lookup_directory.clone();
-    let capabilities = std::sync::Arc::clone(&kernel.capabilities);
-    let authority = astrid_uplink::native::PrincipalAuthority::new(
+    let write_kernel = std::sync::Arc::clone(&kernel);
+    let authority = astrid_uplink::native::PrincipalAuthority::with_device_scope(
         std::sync::Arc::new(move |principal| lookup_directory.bound_uid(principal, None).ok()),
-        std::sync::Arc::new(move |principal, uid, operation| {
-            let Some(_retirement) = capabilities.try_hold_unfenced_principal(principal) else {
-                return;
-            };
-            let Some(_directory) = write_directory.try_guard_binding(principal, uid) else {
-                return;
-            };
-            operation();
+        std::sync::Arc::new(move |principal, uid, stamp, operation| {
+            write_kernel.with_gateway_response_authority(
+                principal,
+                Some(uid),
+                stamp,
+                None,
+                operation,
+            );
         }),
     );
     let native_uplink_task = native_uplink.spawn_with_principal_binding(

@@ -3,6 +3,8 @@ use std::time::Duration;
 use astrid_core::{PrincipalId, SessionId};
 use uuid::Uuid;
 
+use astrid_core::PrincipalUid;
+
 use super::*;
 use crate::socket_client::{SocketClient, perform_handshake_in_home};
 
