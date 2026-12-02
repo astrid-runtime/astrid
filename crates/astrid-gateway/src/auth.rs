@@ -53,6 +53,7 @@
 mod frame_poll;
 mod lifetime;
 mod response_body;
+pub(crate) use response_body::{ScopedFrame, ScopedFrames};
 pub(crate) mod revocation_ack;
 
 use std::collections::HashMap;
@@ -554,7 +555,7 @@ pub async fn require_session(
     if let Some(acknowledgement) = admission.take_acknowledgement(&mut response) {
         return Ok(acknowledgement);
     }
-    protect_response(&state, &caller, response)
+    protect_response(&state, &caller, response, Some(&admission))
 }
 
 /// Return a newly issued bearer only through its authenticated delivery scope.
@@ -564,13 +565,14 @@ pub(crate) fn protect_issued_bearer(
     response: Response,
 ) -> Result<Response, GatewayError> {
     let caller = verify_bearer(state, bearer)?;
-    protect_response(state, &caller, response)
+    protect_response(state, &caller, response, None)
 }
 
 fn protect_response(
     state: &Arc<GatewayState>,
     caller: &CallerContext,
-    response: Response,
+    mut response: Response,
+    admission: Option<&revocation_ack::Admission>,
 ) -> Result<Response, GatewayError> {
     let is_event_stream = response
         .headers()
@@ -578,7 +580,15 @@ fn protect_response(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())
         .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
+    let scoped = response
+        .extensions_mut()
+        .remove::<ScopedFrames>()
+        .map(|source| source.take(admission).ok_or(GatewayError::Unauthorized))
+        .transpose()?;
     let capability = response.extensions().get::<OutputCapability>().cloned();
+    if scoped.is_some() && capability.is_some() {
+        return Err(GatewayError::Unauthorized);
+    }
     caller.release_response(state, capability.as_ref(), || {
         response.map(|body| {
             response_body::bind(
@@ -586,6 +596,7 @@ fn protect_response(
                 Arc::clone(state),
                 caller.clone(),
                 capability.clone(),
+                scoped,
                 is_event_stream,
             )
         })

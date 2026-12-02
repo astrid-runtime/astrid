@@ -212,3 +212,16 @@ async fn issued_credential_body_is_withheld_after_owner_replacement() {
             .is_err()
     );
 }
+
+#[test]
+fn labeled_frames_are_consumed_only_by_the_original_request() {
+    let mut first = axum::http::Request::new(Body::empty());
+    let mut other = axum::http::Request::new(Body::empty());
+    let first_admission = super::Admission::attach(&mut first);
+    let other_admission = super::Admission::attach(&mut other);
+    let frames = super::ScopedFrames::new(&first, Box::pin(futures::stream::empty())).unwrap();
+    assert!(frames.take(None).is_none());
+    assert!(frames.take(Some(&other_admission)).is_none());
+    assert!(frames.take(Some(&first_admission)).is_some());
+    assert!(frames.take(Some(&first_admission)).is_none());
+}

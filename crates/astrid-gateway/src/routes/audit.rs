@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::error::{ErrorBody, GatewayError, GatewayResult};
-use crate::routes::events::AUDIT_FIREHOSE_CAP;
+use crate::routes::events::{AUDIT_FIREHOSE_CAP, disclosure::requires_firehose};
 use crate::routes::principals::caller_from;
 use crate::state::GatewayState;
 
@@ -426,10 +426,10 @@ fn paginate_page(
         .finish()
         .ok_or_else(|| GatewayError::BadRequest(CURSOR_ANCHOR_MISSING.into()))?;
     let subscriber = access.caller_principal.as_str();
-    let requires_firehose = page
+    let scoped = page
         .iter()
-        .any(|row| page::requires_firehose(subscriber, row.principal.as_deref()))
-        || cursor.is_some_and(|(_, scope)| page::requires_firehose(subscriber, scope));
+        .any(|row| requires_firehose(subscriber, row.principal.as_deref()))
+        || cursor.is_some_and(|(_, scope)| requires_firehose(subscriber, scope));
     let next_cursor = cursor.map(|(at, scope)| {
         format!(
             "{}_{}_{}_{}",
@@ -439,7 +439,7 @@ fn paginate_page(
             uuid::Uuid::from_u128(at.id)
         )
     });
-    Ok((page, next_cursor, requires_firehose))
+    Ok((page, next_cursor, scoped))
 }
 
 /// Parse an opaque cursor. New cursors carry a visibility scope and immutable

@@ -23,4 +23,10 @@ pub(crate) fn select<'a, R, F>(record: &'a R, caller: &str, firehose: bool, owne
         _ => None,
     }
 }
+/// Carry firehose for the same actor projection into output release.
+pub(crate) fn requires_firehose(caller: &str, actor: Option<&str>) -> (required: bool)
+    ensures required == !(actor matches Some(principal) && principal@ == caller@),
+{
+    match actor { Some(principal) => principal != caller, None => true }
+}
 }

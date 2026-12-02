@@ -21,6 +21,10 @@ impl Admission {
         admission
     }
 
+    pub(super) fn same_request(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub(super) fn take_acknowledgement(&self, response: &mut Response) -> Option<Response> {
         let completed = response
             .extensions_mut()

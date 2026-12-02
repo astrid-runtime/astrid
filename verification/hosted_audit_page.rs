@@ -119,7 +119,7 @@ fn requested_history<'a>(subscriber: &'a str, requested: Option<&'a str>, q: Que
 fn release_scope(subscriber: &str, owner: Option<&str>, firehose: bool) -> (allowed: bool)
     ensures allowed == (firehose || (owner matches Some(principal) && principal@ == subscriber@)),
 {
-    !audit_page::requires_firehose(subscriber, owner) || firehose
+    !crate::audit_disclosure::requires_firehose(subscriber, owner) || firehose
 }
 
 }

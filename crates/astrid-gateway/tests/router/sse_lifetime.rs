@@ -14,12 +14,16 @@ fn live_state() -> (Arc<GatewayState>, Arc<EventBus>) {
 }
 
 fn publish_own_entry(bus: &EventBus) {
+    publish_entry(bus, "alice");
+}
+
+fn publish_entry(bus: &EventBus, actor: &str) {
     let message = IpcMessage::new(
         Topic::from_raw("astrid.v1.audit.entry"),
-        IpcPayload::RawJson(serde_json::json!({"principal": "alice"})),
+        IpcPayload::RawJson(serde_json::json!({"principal": actor})),
         uuid::Uuid::nil(),
     )
-    .with_principal("alice".to_owned());
+    .with_principal(actor.to_owned());
     bus.publish(AstridEvent::Ipc {
         metadata: EventMetadata::new("audit"),
         message,
@@ -139,5 +143,52 @@ async fn revocation_during_a_ready_body_poll_suppresses_that_frame() {
     assert_eq!(
         state.revoked_at.read().unwrap().get(&principal),
         Some(&issued)
+    );
+}
+
+#[tokio::test]
+async fn firehose_loss_between_selection_and_handoff_skips_only_the_foreign_event() {
+    use std::sync::atomic::AtomicUsize;
+
+    let (state, bus) = live_state();
+    let caller = PrincipalId::new("alice").unwrap();
+    let token = mint_bearer(&state.signing.signer, &caller, 3600);
+    let observations = Arc::new(AtomicUsize::new(0));
+    let probe = Arc::clone(&observations);
+    let router = routes::build_with_capability_probe(state, move |_, _, capability| {
+        capability == "audit:read_all" && probe.fetch_add(1, Ordering::SeqCst) < 2
+    });
+    let response = router
+        .oneshot(
+            Request::get("/api/events")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body().into_data_stream();
+    let ready = body.next().await.unwrap().unwrap();
+    assert!(ready.starts_with(b"event: ready\n"));
+
+    publish_entry(&bus, "bob");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), body.next())
+            .await
+            .is_err()
+    );
+    assert_eq!(observations.load(Ordering::SeqCst), 3);
+    publish_own_entry(&bus);
+    let own = tokio::time::timeout(Duration::from_secs(2), body.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(own.starts_with(b"event: audit\n"));
+    assert!(
+        std::str::from_utf8(&own)
+            .unwrap()
+            .contains(r#""principal":"alice""#)
     );
 }

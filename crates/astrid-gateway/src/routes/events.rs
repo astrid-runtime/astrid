@@ -14,22 +14,23 @@
 //! wants backfill should query the persistent log via a separate
 //! route (deferred).
 
-mod disclosure;
+pub(crate) mod disclosure;
 
-use std::convert::Infallible;
 use std::sync::Arc;
+#[cfg(test)]
 use std::time::Duration;
 
 use astrid_core::PrincipalId;
 use astrid_events::AstridEvent;
 use astrid_events::ipc::{DeviceStamp, IpcPayload, OwnedDeviceStamp};
+use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::Request;
-use axum::response::Sse;
-use axum::response::sse::{Event, KeepAlive};
+use axum::http::{HeaderValue, Request, header};
+use axum::response::Response;
 use futures::Stream;
 use futures::StreamExt;
 
+use crate::auth::{OutputCapability, ScopedFrame, ScopedFrames};
 use crate::error::{GatewayError, GatewayResult};
 use crate::routes::principals::caller_from;
 use crate::state::GatewayState;
@@ -89,7 +90,7 @@ impl CapabilityProbe {
 pub async fn get_events(
     State(state): State<Arc<GatewayState>>,
     req: Request<axum::body::Body>,
-) -> GatewayResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+) -> GatewayResult<Response> {
     let caller = caller_from(&req)?.clone();
     let capability_probe = req
         .extensions()
@@ -135,13 +136,20 @@ pub async fn get_events(
         initial_firehose,
     );
 
-    // Heartbeat every 15s — keeps NAT/proxy state alive and lets
-    // clients distinguish "idle stream" from "daemon crashed".
-    Ok(Sse::new(stream.boxed()).keep_alive(
-        KeepAlive::new()
-            .interval(Duration::from_secs(15))
-            .text("keep-alive"),
-    ))
+    // Only the authentication middleware can extract the labeled stream
+    // and expose its bytes. The placeholder response has no audit content.
+    let mut response = Response::new(Body::empty());
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+        .extensions_mut()
+        .insert(ScopedFrames::new(&req, stream.boxed()).ok_or(GatewayError::Unauthorized)?);
+    Ok(response)
 }
 
 fn audit_event_stream(
@@ -150,18 +158,19 @@ fn audit_event_stream(
     caller_principal: PrincipalId,
     device: OwnedDeviceStamp,
     initial_firehose: bool,
-) -> impl Stream<Item = Result<Event, Infallible>> {
+) -> impl Stream<Item = ScopedFrame> {
     async_stream::stream! {
-        // Initial handshake event so clients can confirm the
-        // stream opened without waiting on the first audit entry.
-        yield Ok::<Event, Infallible>(
-            Event::default()
-                .event("ready")
-                .data(serde_json::json!({
-                    "principal": caller_principal.to_string(),
-                    "firehose": initial_firehose,
-                }).to_string())
-        );
+        let requirement = OutputCapability::new(AUDIT_FIREHOSE_CAP, {
+            let capability_probe = capability_probe.clone();
+            move |caller| caller_holds(
+                &capability_probe, &caller.principal, caller.device_stamp(), AUDIT_FIREHOSE_CAP,
+            )
+        });
+        let ready = serde_json::json!({
+            "principal": caller_principal.to_string(),
+            "firehose": initial_firehose,
+        });
+        yield ScopedFrame { bytes: Bytes::from(format!("event: ready\ndata: {ready}\n\n")), capability: None };
 
         while let Some(event) = receiver.recv(None).await {
             let AstridEvent::Ipc { message, .. } = &*event else {
@@ -170,8 +179,6 @@ fn audit_event_stream(
             let IpcPayload::RawJson(val) = &message.payload else {
                 continue;
             };
-            // Re-evaluate long-lived streams so policy changes and device
-            // revocation narrow the feed without waiting for reconnect.
             let firehose = caller_holds(
                 &capability_probe,
                 &caller_principal,
@@ -181,8 +188,15 @@ fn audit_event_stream(
             let Some(selected) = disclosure::select(val, caller_principal.as_str(), firehose, |entry| {
                 entry.get("principal").and_then(serde_json::Value::as_str)
             }) else { continue };
-            let Ok(payload) = serde_json::to_string(selected) else { continue };
-            yield Ok(Event::default().event("audit").data(payload));
+            let actor = selected.get("principal").and_then(serde_json::Value::as_str);
+            let scoped = disclosure::requires_firehose(caller_principal.as_str(), actor);
+            // JSON serialization escapes line breaks, so each payload uses
+            // one data line and cannot alter the fixed event framing.
+            let Ok(payload) = serde_json::to_string(selected) else { continue; };
+            yield ScopedFrame {
+                bytes: Bytes::from(format!("event: audit\ndata: {payload}\n\n")),
+                capability: scoped.then(|| requirement.clone()),
+            };
         }
     }
 }
