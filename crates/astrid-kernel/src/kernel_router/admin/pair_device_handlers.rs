@@ -621,7 +621,9 @@ async fn revoke_with_publication_barrier(
         let mut message =
             format!("device removed from live profile but persistence is unconfirmed: {error}");
         if let Err(retire_error) = retired {
-            message.push_str(&format!("; session retirement failed: {retire_error}"));
+            use std::fmt::Write;
+            write!(message, "; session retirement failed: {retire_error}")
+                .expect("formatting into a String cannot fail");
         }
         return err_internal(message);
     }
