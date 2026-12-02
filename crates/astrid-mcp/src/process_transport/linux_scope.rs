@@ -171,16 +171,21 @@ fn observe_reaper(pid: Pid) -> io::Result<Option<u64>> {
         Err(rustix::io::Errno::SRCH) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    if exited(&observed)? {
-        return Ok(None);
-    }
     // Keep the pidfd alive through the proc observation and confirm it did
     // not exit while we read the start time by numeric PID.
-    let start_ticks = read_start_ticks(pid);
-    if exited(&observed)? {
-        return Ok(None);
+    policy::sample_live_ticks(&mut ProcfsReaper, &observed, pid)
+}
+
+struct ProcfsReaper;
+
+impl policy::ReaperObservation<OwnedFd, Pid, io::Error> for ProcfsReaper {
+    fn poll(&mut self, descriptor: &OwnedFd) -> io::Result<bool> {
+        exited(descriptor)
     }
-    start_ticks.map(Some)
+
+    fn read(&mut self, pid: Pid) -> io::Result<u64> {
+        read_start_ticks(pid)
+    }
 }
 
 fn invalid_record() -> io::Error {

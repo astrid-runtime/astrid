@@ -37,6 +37,65 @@ pub(super) fn bind_reaper<D, E, F: FnOnce(&D) -> Result<bool, E>>(
     Ok((start_ticks, descriptor))
 }
 
+#[cfg(verus_keep_ghost)]
+pub(super) enum ReaperStep<D, P, E> {
+    Poll(D, Result<bool, E>),
+    Read(P, Result<u64, E>),
+}
+
+pub(super) trait ReaperObservation<D, P, E> {
+    spec fn history(&self) -> Seq<ReaperStep<D, P, E>>;
+
+    fn poll(&mut self, descriptor: &D) -> (result: Result<bool, E>)
+        ensures final(self).history() == old(self).history().push(ReaperStep::Poll(*descriptor, result));
+
+    fn read(&mut self, pid: P) -> (result: Result<u64, E>)
+        ensures final(self).history() == old(self).history().push(ReaperStep::Read(pid, result));
+}
+
+/// Treat a numeric PID read as live evidence only between two live polls
+/// of the same descriptor.
+pub(super) fn sample_live_ticks<D, P, E, O: ReaperObservation<D, P, E>>(
+    observation: &mut O,
+    descriptor: &D,
+    pid: P,
+) -> (out: Result<Option<u64>, E>)
+    ensures ({
+        let prior = old(observation).history();
+        let completed = final(observation).history();
+        exists|first: Result<bool, E>| {
+            let polled = #[trigger] prior.push(ReaperStep::Poll(*descriptor, first));
+            match first {
+                Err(error) => completed == polled && out == Err(error),
+                Ok(true) => completed == polled && out == Ok(None),
+                Ok(false) => exists|ticks: Result<u64, E>, last: Result<bool, E>|
+                    completed == #[trigger] polled.push(ReaperStep::Read(pid, ticks))
+                        .push(ReaperStep::Poll(*descriptor, last))
+                    && out == match last {
+                        Err(error) => Err(error),
+                        Ok(true) => Ok(None),
+                        Ok(false) => match ticks {
+                            Err(error) => Err(error),
+                            Ok(value) => Ok(Some(value)),
+                        },
+                    },
+            }
+        }
+    }),
+{
+    if observation.poll(descriptor)? {
+        return Ok(None);
+    }
+    let ticks = observation.read(pid);
+    if observation.poll(descriptor)? {
+        return Ok(None);
+    }
+    match ticks {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn quiescent<P, E, F: FnOnce(P) -> Result<Option<u64>, E>>(
     same_boot: bool,
     same_namespace: bool,

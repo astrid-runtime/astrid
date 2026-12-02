@@ -182,6 +182,24 @@ def defects():
         ),
         Path("verification/hosted_mcp_peer.rs"),
     )
+    poll = "    if observation.poll(descriptor)? {\n        return Ok(None);\n    }\n"
+    reading = "    let ticks = observation.read(pid);\n"
+    yield (
+        "Native containment recovery may read a PID before polling its descriptor",
+        scope,
+        lambda text: replace_once(text, poll + reading, reading + poll),
+        scope,
+    )
+    for label, replacement in [
+        ("omit the second poll of that descriptor", ""),
+        ("treat a failed second poll as exit", poll.replace("poll(descriptor)?", "poll(descriptor).unwrap_or(true)")),
+    ]:
+        yield (
+            f"Native containment recovery may {label}",
+            scope,
+            lambda text, replacement=replacement: replace_once(text, reading + poll, reading + replacement),
+            scope,
+        )
     for name, valid, weakened in [
         ("foreign PID namespace", "return Err(wrong_namespace);", "return Ok(true);"),
         ("live matching reaper", "Some(ticks) => Ok(ticks != recorded_ticks),", "Some(_) => Ok(true),"),
