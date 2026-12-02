@@ -28,9 +28,10 @@ impl Requester {
         }
     }
 
-    /// Delete matches the UID and any management lease for the alias.
-    /// Disable passes `generation_only` so a registered capture does not also
-    /// revoke a no-UID replacement that now uses the alias.
+    /// Delete, and a disable whose captured binding is still current, match
+    /// the UID and any management lease for the alias. A mismatched disable
+    /// passes `generation_only` so a registered capture does not also revoke
+    /// a no-UID replacement that now uses the alias.
     fn covers(
         &self,
         alias: &PrincipalId,
@@ -228,11 +229,12 @@ pub(crate) fn commit_disabled_profile<E>(
 
 /// Drain the requester captured before the profile decision.
 ///
-/// A changed binding never selects the newer UID. Only the captured generation
-/// is closed: a registered capture does not revoke a management replacement,
-/// and a management capture does not revoke a UID bound later. The caller
-/// decides whether the alias profile was saved. This function does not restore
-/// an enabled bit onto a replacement.
+/// A changed binding never selects the newer UID. A mismatch closes only the
+/// captured generation, so a registered capture does not revoke a management
+/// replacement and a management capture does not revoke a UID bound later.
+/// A stable binding matches delete, including this alias's management leases.
+/// The caller decides whether the alias profile was saved. This function does
+/// not restore an enabled bit onto a replacement.
 pub(crate) async fn retire_disabled_alias(
     kernel: &Kernel,
     alias: &PrincipalId,
@@ -240,7 +242,11 @@ pub(crate) async fn retire_disabled_alias(
 ) -> Result<(), String> {
     let observed = kernel.principal_directory.uid_for(alias).ok();
     let (_uid, mut rebound) = disable_drain(captured, observed);
-    retire_matching(kernel, alias, captured, true).await;
+    // The pre-drain sample decides selection. A stable alias uses the same
+    // match as delete. A mismatch closes only the captured generation and
+    // leaves a replacement's management lease in place.
+    let generation_only = captured != observed;
+    retire_matching(kernel, alias, captured, generation_only).await;
     // The directory can change while published mounts are being removed.
     // A success after that change would hide a generation this drain did not select.
     if kernel.principal_directory.uid_for(alias).ok() != observed {
@@ -383,5 +389,44 @@ mod tests {
         drop(pending);
         drop(registered);
         drop(management);
+    }
+
+    #[tokio::test]
+    async fn stable_disable_retires_the_alias_management_lease() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = astrid_core::dirs::AstridHome::from_path(dir.path().join(".astrid"));
+        let kernel = crate::test_kernel_with_home(home).await;
+        let alias = PrincipalId::new("stable-alias").unwrap();
+        let uid = PrincipalUid::from_bytes([0x33; 32]);
+        kernel
+            .principal_directory
+            .register(alias.clone(), uid)
+            .unwrap();
+        let registered_id = StorageMountId::new();
+        let management_id = StorageMountId::new();
+        let other_id = StorageMountId::new();
+        let registered = Issue::begin(&kernel, registered_id, Requester::Registered(uid)).unwrap();
+        let management =
+            Issue::begin(&kernel, management_id, Requester::Management(alias.clone())).unwrap();
+        let other = Issue::begin(
+            &kernel,
+            other_id,
+            Requester::Management(PrincipalId::new("other-alias").unwrap()),
+        )
+        .unwrap();
+        retire_disabled_alias(&kernel, &alias, Some(uid))
+            .await
+            .expect("stable binding disables");
+        let pending = kernel.pending_mount_issues.lock();
+        assert!(matches!(pending.get(&registered_id), Some(None)));
+        assert!(matches!(pending.get(&management_id), Some(None)));
+        assert!(matches!(
+            pending.get(&other_id),
+            Some(Some(Requester::Management(_)))
+        ));
+        drop(pending);
+        drop(registered);
+        drop(management);
+        drop(other);
     }
 }
