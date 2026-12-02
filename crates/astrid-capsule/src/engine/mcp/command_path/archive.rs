@@ -16,14 +16,36 @@ use super::{CapsuleResult, invalid_slice, unsupported};
 /// The disposable projection is used to open the selected member, never to
 /// decide that an authenticated package member is absent.
 pub struct NativePackageEntries {
+    pub(in crate::engine::mcp) inventory: ArchiveInventory,
+    publication: astrid_storage::PackageLaunchAuthority,
+}
+
+impl NativePackageEntries {
+    /// Capture archive contents and the authority for that installed publication.
+    #[must_use]
+    pub fn from_archive<'a>(
+        files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+        directories: impl IntoIterator<Item = &'a str>,
+        publication: astrid_storage::PackageLaunchAuthority,
+    ) -> Self {
+        Self {
+            inventory: ArchiveInventory::from_archive(files, directories),
+            publication,
+        }
+    }
+
+    pub(in crate::engine::mcp) fn publication(&self) -> astrid_storage::PackageLaunchAuthority {
+        self.publication.clone()
+    }
+}
+
+pub(in crate::engine::mcp) struct ArchiveInventory {
     files: BTreeMap<PathBuf, ExecutableContent>,
     directories: BTreeSet<PathBuf>,
 }
 
-impl NativePackageEntries {
-    /// Capture the exact contents and directory names of an admitted archive.
-    #[must_use]
-    pub fn from_archive<'a>(
+impl ArchiveInventory {
+    pub(super) fn from_archive<'a>(
         files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
         directories: impl IntoIterator<Item = &'a str>,
     ) -> Self {

@@ -655,6 +655,22 @@ where
         ))
     }
 
+    // Keep the writer guard until the synchronous effect returns. The effect
+    // must not re-enter this engine.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn while_root_current<T>(
+        &self,
+        owner: &P,
+        expected: RootState,
+        effect: impl FnOnce() -> T,
+    ) -> Result<Option<T>, DurableError> {
+        let inner = self.lock_usable()?;
+        let observed = super::root_transition::published(&inner.roots_by_principal, owner);
+        let result = expected.while_current(observed, effect);
+        drop(inner);
+        Ok(result)
+    }
+
     pub(crate) fn root_if_ready(&self, principal: &P) -> Option<crate::engine::ReadyKvRoot> {
         // Reject an unusable entry before capturing an old root view. Recovery
         // may replace that view and return to USABLE while lookup is in flight.

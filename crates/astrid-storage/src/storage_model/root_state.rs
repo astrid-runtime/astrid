@@ -50,6 +50,40 @@ pub struct RootState {
 }
 
 impl RootState {
+    #[cfg(any(target_os = "linux", verus_keep_ghost))]
+    /// Compare all three fixed package entries by their complete identities.
+    pub(crate) fn matches_entries(expected: &[ObjectId; 3], observed: &[Option<ObjectId>; 3])
+        -> (matched:bool)
+        ensures matched == (
+            observed[0] == Some(expected[0]) &&
+            observed[1] == Some(expected[1]) &&
+            observed[2] == Some(expected[2])
+        ),
+    {
+        if let [Some(archive), Some(metadata), Some(authority)] = *observed {
+            return expected[0].same(&archive)
+                && expected[1].same(&metadata)
+                && expected[2].same(&authority);
+        }
+        false
+    }
+
+    #[cfg(any(target_os = "linux", verus_keep_ghost))]
+    /// Supply the effect only when the complete root matches.
+    pub(crate) fn while_current<T,F:FnOnce()->T>(self, observed:Option<Self>, effect:F)
+        -> (out:Option<T>)
+        requires observed == Some(self) ==> effect.requires(()),
+        ensures match out {
+            Some(value) => observed == Some(self) && effect.ensures((), value),
+            None => observed != Some(self),
+        },
+    {
+        match observed {
+            Some(root) if self.same(root) => Some(effect()),
+            _ => None,
+        }
+    }
+
     /// Compare the generation and full immutable commit identity.
     pub(crate) fn same(self,other:Self) -> (equal:bool)
         ensures equal == (self == other),

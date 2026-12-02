@@ -25,6 +25,11 @@ const ARCHIVE_BASENAME: &str = "package.capsule";
 const META_BASENAME: &str = "meta.json";
 const AUTHORITY_BASENAME: &str = "authority.json";
 
+#[cfg(target_os = "linux")]
+mod launch_authority;
+#[cfg(target_os = "linux")]
+pub use launch_authority::PackageLaunchAuthority;
+
 /// The three fixed content files making up one installed package.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CapsulePackage {

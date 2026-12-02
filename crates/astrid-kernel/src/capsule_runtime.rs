@@ -51,10 +51,17 @@ impl Kernel {
                 package.snapshot().package().authority.as_slice(),
             ),
         ];
-        Ok(Some(Arc::new(NativePackageEntries::from_archive(
+        let publication = self
+            .principal_store
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("native package release requires the durable store"))?
+            .package_launch_authority(bound.uid, package.id(), package.snapshot().generation())?;
+        let entries = NativePackageEntries::from_archive(
             package.archive_entries().chain(sidecars),
             package.archive_directories(),
-        ))))
+            publication,
+        );
+        Ok(Some(Arc::new(entries)))
     }
 
     /// Build and load one mutable runtime. `Some(principal)` installs that

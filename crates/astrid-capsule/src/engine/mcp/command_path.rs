@@ -7,6 +7,8 @@ use crate::error::{CapsuleError, CapsuleResult};
 #[cfg(target_os = "linux")]
 mod archive;
 #[cfg(target_os = "linux")]
+use archive::ArchiveInventory;
+#[cfg(target_os = "linux")]
 pub use archive::NativePackageEntries;
 
 mod selection;
@@ -56,7 +58,7 @@ pub(super) fn resolve_hosted(
 pub(super) fn resolve_archived(
     command: &str,
     capsule: &Path,
-    archive: &NativePackageEntries,
+    archive: &ArchiveInventory,
 ) -> CapsuleResult<(
     String,
     Option<astrid_core::native_executable::PackageExecutable>,
@@ -228,7 +230,7 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path().canonicalize().unwrap();
         let program = root.join("fixture");
-        let archive = NativePackageEntries::from_archive([("fixture", b"trusted".as_slice())], []);
+        let archive = ArchiveInventory::from_archive([("fixture", b"trusted".as_slice())], []);
 
         // A missing durable member cannot silently select PATH, even when
         // the manifest used a bare command.
@@ -256,8 +258,7 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path().canonicalize().unwrap();
         let relative_slice = concat!("fat/", env!("TARGET"));
-        let archive =
-            NativePackageEntries::from_archive([(relative_slice, b"slice".as_slice())], []);
+        let archive = ArchiveInventory::from_archive([(relative_slice, b"slice".as_slice())], []);
         let program = root.join(relative_slice);
         fs::create_dir(root.join("fat")).unwrap();
         fs::write(&program, b"slice").unwrap();

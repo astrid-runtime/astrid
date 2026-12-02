@@ -97,6 +97,9 @@ impl<'a> StdioStart<'a> {
     /// Returns an error if command preparation or wrapper creation fails.
     #[cfg(target_os = "linux")]
     pub fn park_system(self, lifetime: NativeLaunchLifetime) -> McpResult<StartedStdio> {
+        if lifetime.package_owner().is_some() {
+            return Err(package_owner_mismatch());
+        }
         self.start(Some(DeferredRelease {
             authority: ReleaseAuthority::System,
             lifetime,
@@ -115,6 +118,9 @@ impl<'a> StdioStart<'a> {
         uid: astrid_core::identity::PrincipalUid,
         lifetime: NativeLaunchLifetime,
     ) -> McpResult<StartedStdio> {
+        if lifetime.package_owner().is_some_and(|owner| owner != uid) {
+            return Err(package_owner_mismatch());
+        }
         self.start(Some(DeferredRelease {
             authority: ReleaseAuthority::Principal {
                 directory: directory.clone(),
@@ -167,37 +173,19 @@ impl<'a> StdioStart<'a> {
             payload_pin,
         }) = prepared.gated
         {
-            if let Some(release) = deferred {
-                let process = OwnedProcessTransport::park_observed(command, |receipt| {
-                    self.record_termination(receipt);
-                })
-                .map_err(|error| start_error(self.registration, &error))?;
-                return Ok(StartedStdio(NativeStart::Parked(ParkedLaunch {
-                    process,
-                    report,
-                    payload_pin,
-                    release,
-                })));
-            }
-            let launch = self.manager.linux_launch.get().ok_or_else(|| {
-                McpError::ConfigError("native containment authority missing at launch".to_owned())
+            let release = deferred.ok_or_else(|| McpError::AuthorizationFailed {
+                reason: "hosted native MCP startup requires deferred release authority".to_owned(),
             })?;
             let process = OwnedProcessTransport::park_observed(command, |receipt| {
                 self.record_termination(receipt);
             })
             .map_err(|error| start_error(self.registration, &error))?;
-            let observed = super::linux_launch::LinuxLaunch::observe(
+            return Ok(StartedStdio(NativeStart::Parked(ParkedLaunch {
+                process,
                 report,
-                process.monitor_pid(),
-                process.launch_stdout(),
-            )
-            .map_err(|error| start_error(self.registration, &error))?;
-            // The gate holds the file from now on.
-            drop(payload_pin);
-            let transport = launch
-                .admit(process, observed, &NativeLaunchLifetime::default())
-                .map_err(|error| start_error(self.registration, &error))?;
-            return Ok(StartedStdio(NativeStart::Ready(transport)));
+                payload_pin,
+                release,
+            })));
         }
         self.spawn(command)
     }
@@ -220,6 +208,13 @@ impl<'a> StdioStart<'a> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .record(self.registration, receipt.clone());
         self.registration.record_termination(receipt);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn package_owner_mismatch() -> McpError {
+    McpError::AuthorizationFailed {
+        reason: "native MCP release authority differs from the installed package owner".to_owned(),
     }
 }
 

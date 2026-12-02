@@ -114,6 +114,9 @@ impl McpHostEngine {
         mut self,
         archive: Option<Arc<NativePackageEntries>>,
     ) -> Self {
+        if let Some(package) = archive.as_deref() {
+            self.native_lifetime = self.native_lifetime.with_publication(package.publication());
+        }
         self.archive = archive;
         self
     }
@@ -179,7 +182,7 @@ impl ExecutionEngine for McpHostEngine {
                 Some(archive) => command_path::resolve_archived(
                     &original_command_str,
                     &self.capsule_dir,
-                    archive,
+                    &archive.inventory,
                 )?,
                 None => command_path::resolve_hosted(&original_command_str, &self.capsule_dir)?,
             }
@@ -263,27 +266,33 @@ impl ExecutionEngine for McpHostEngine {
             ));
         };
         let start = |start: StdioStart<'_>| {
+            let start_principal = |uid, start: StdioStart<'_>| {
+                directory
+                    .with_bound_input(&principal, uid, start, |start| {
+                        cfg_select! {
+                            target_os = "linux" => start.park_principal(
+                                &directory, &principal, uid, self.native_lifetime.clone()
+                            ),
+                            _ => start.run(),
+                        }
+                    })
+                    .map_err(|_| McpError::AuthorizationFailed {
+                        reason: format!(
+                            "MCP process owner for {principal} changed before native start"
+                        ),
+                    })?
+            };
             #[cfg(target_os = "linux")]
-            let system_start =
-                |start: StdioStart<'_>| start.park_system(self.native_lifetime.clone());
+            let system_start = |start: StdioStart<'_>| {
+                let lifetime = self.native_lifetime.clone();
+                match lifetime.package_owner() {
+                    Some(uid) => start_principal(uid, start),
+                    None => start.park_system(lifetime),
+                }
+            };
             #[cfg(not(target_os = "linux"))]
             let system_start = StdioStart::run;
-            launch_scope::dispatch(scope, start, system_start, |uid, start| {
-                directory
-                            .with_bound_input(&principal, uid, start, |start| {
-                                cfg_select! {
-                                    target_os = "linux" => {
-                                        start.park_principal(&directory, &principal, uid, self.native_lifetime.clone())
-                                    },
-                                    _ => start.run(),
-                                }
-                            })
-                            .map_err(|_| McpError::AuthorizationFailed {
-                                reason: format!(
-                                    "MCP process owner for {principal} changed before native start"
-                                ),
-                            })?
-            })
+            launch_scope::dispatch(scope, start, system_start, start_principal)
         };
         let registered = |handle| activation.record_registration(self.mcp_client.clone(), handle);
         #[cfg(target_os = "linux")]

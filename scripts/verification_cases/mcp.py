@@ -44,6 +44,19 @@ def defects():
         ),
         wrapper,
     )
+    root = Path("crates/astrid-storage/src/storage_model/root_state.rs")
+    yield (
+        "Native package publication may ignore the observed owner root",
+        root,
+        lambda text: replace_once(text, "Some(root) if self.same(root) => Some(effect()),", "Some(_) => Some(effect()),"),
+        root,
+    )
+    yield (
+        "Native package publication may ignore the authority entry",
+        root,
+        lambda text: replace_once(text, "                && expected[2].same(&authority);", "                ;"),
+        root,
+    )
     package_bind = Path("crates/astrid-core/src/native_executable/package/binding.rs")
     yield (
         "Native MCP registration may accept a different descriptor name",

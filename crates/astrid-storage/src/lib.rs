@@ -69,6 +69,8 @@ pub mod storage_model;
 mod storage_words;
 pub mod volume;
 
+#[cfg(target_os = "linux")]
+pub use capsule_registry::PackageLaunchAuthority;
 pub use capsule_registry::{
     CAPSULES_PREFIX, CapsuleInstallExpectation, CapsulePackage, CapsulePackageGeneration,
     CapsulePackageSnapshot, CapsulePackageSummary, CapsuleRegistry, CapsuleRegistryError,

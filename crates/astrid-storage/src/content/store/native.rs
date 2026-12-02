@@ -54,3 +54,36 @@ where
         self.publish(principal, name, verified, None, staged_objects_inserted)
     }
 }
+
+#[cfg(target_os = "linux")]
+impl crate::principal_state::NativePrincipalContentStore {
+    pub(crate) fn while_entries_current<T>(
+        &self,
+        owner: &crate::StateOwner,
+        names: &[ContentName; 3],
+        expected: &[crate::storage_model::ObjectId; 3],
+        effect: impl FnOnce() -> T,
+    ) -> Result<Option<T>, PrincipalContentError> {
+        let header = self.header(owner)?;
+        let Some(root) = header.root else {
+            return Ok(None);
+        };
+        let observe = |name| {
+            self.catalog_lookup(owner, header.catalog, name)
+                .map(|entry| entry.map(|entry| entry.file))
+        };
+        let observed = [
+            observe(&names[0])?,
+            observe(&names[1])?,
+            observe(&names[2])?,
+        ];
+        if !crate::storage_model::RootState::matches_entries(expected, &observed) {
+            return Ok(None);
+        }
+        self.engine
+            .while_root_current(owner, root, effect)
+            .map_err(|error| {
+                crate::engine::PrincipalProjectionError::Engine(error.to_string()).into()
+            })
+    }
+}
