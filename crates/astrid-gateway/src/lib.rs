@@ -114,6 +114,7 @@ where
         workspace_root,
         astrid_core::dirs::WorkspaceLayout::default(),
         routes::events::CapabilityProbe::legacy(capability_probe),
+        None,
     )
     .await
 }
@@ -141,6 +142,7 @@ pub async fn run_with_workspace(
         workspace_root,
         workspace_layout,
         routes::events::CapabilityProbe::deny_all(),
+        None,
     )
     .await
 }
@@ -169,6 +171,7 @@ where
         workspace_root,
         workspace_layout,
         routes::events::CapabilityProbe::legacy(capability_probe),
+        None,
     )
     .await
 }
@@ -196,6 +199,37 @@ where
         workspace_root,
         workspace_layout,
         routes::events::CapabilityProbe::new(capability_probe),
+        None,
+    )
+    .await
+}
+
+/// Serve a co-located gateway whose revocation effects use the kernel's store lifetime.
+/// The admission callback must refuse new effects once the kernel closes work admission.
+///
+/// # Errors
+/// Returns the same startup and server errors as [`run`].
+pub async fn run_with_host_revocation_admission<F>(
+    state: Arc<GatewayState>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    workspace_root: std::path::PathBuf,
+    workspace_layout: astrid_core::dirs::WorkspaceLayout,
+    capability_probe: F,
+    revocation_admission: revocations::RevocationWorkAdmission,
+) -> Result<()>
+where
+    F: Fn(&astrid_core::PrincipalId, astrid_events::ipc::DeviceStamp<'_>, &str) -> bool
+        + Send
+        + Sync
+        + 'static,
+{
+    run_inner(
+        state,
+        shutdown,
+        workspace_root,
+        workspace_layout,
+        routes::events::CapabilityProbe::new(capability_probe),
+        Some(revocation_admission),
     )
     .await
 }
@@ -255,10 +289,13 @@ where
 
 type ReadyGateway<'a> = startup::Ready<'a, Arc<GatewayState>, Option<revocations::Subscriptions>>;
 
-async fn hydrate_for_listener(state: &Arc<GatewayState>) -> Result<ReadyGateway<'_>> {
+async fn hydrate_for_listener(
+    state: &Arc<GatewayState>,
+    admission: Option<revocations::RevocationWorkAdmission>,
+) -> Result<ReadyGateway<'_>> {
     let (pending, hydration) = startup::begin(
         state,
-        |gateway| revocations::Subscriptions::capture(gateway),
+        |gateway| revocations::Subscriptions::capture(gateway, admission),
         |gateway| gateway.hydrate_revocations(),
     );
     pending.finish(hydration.await)
@@ -277,7 +314,7 @@ async fn run_with_audit_probe_on_listener(
         .local_addr()
         .context("failed to read pre-bound gateway listener address")?;
     warn_if_plaintext_non_loopback(addr);
-    let ready = hydrate_for_listener(&state).await?;
+    let ready = hydrate_for_listener(&state, None).await?;
     let workspace_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     serve_http_listener(
         ready,
@@ -296,6 +333,7 @@ async fn run_inner(
     workspace_root: std::path::PathBuf,
     workspace_layout: astrid_core::dirs::WorkspaceLayout,
     capability_probe: routes::events::CapabilityProbe,
+    admission: Option<revocations::RevocationWorkAdmission>,
 ) -> Result<()> {
     let addr: SocketAddr = state.config.listen.parse().with_context(|| {
         format!(
@@ -305,7 +343,7 @@ async fn run_inner(
     })?;
 
     if let Some(tls_cfg) = state.config.tls.as_ref() {
-        let ready = hydrate_for_listener(&state).await?;
+        let ready = hydrate_for_listener(&state, admission).await?;
         // TLS path: bind via axum-server, layer rustls in front of
         // the same router. The plain-HTTP TcpListener::bind dance
         // doesn't apply here — axum-server opens its own listener.
@@ -328,7 +366,7 @@ async fn run_inner(
 
     warn_if_plaintext_non_loopback(addr);
 
-    let ready = hydrate_for_listener(&state).await?;
+    let ready = hydrate_for_listener(&state, admission).await?;
 
     let listener = TcpListener::bind(addr)
         .await

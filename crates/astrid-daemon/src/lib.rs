@@ -690,11 +690,18 @@ fn spawn_gateway(
     // Reuse the sticky kernel shutdown watch. A Notify published before the
     // gateway task parks can be lost; watch retains the shutdown value.
     let mut shutdown_rx = kernel.shutdown_tx.subscribe();
+    let revocation_kernel = std::sync::Arc::clone(kernel);
+    let admission: astrid_gateway::revocations::RevocationWorkAdmission =
+        std::sync::Arc::new(move || {
+            revocation_kernel
+                .admit_gateway_revocation()
+                .map(|permit| Box::new(permit) as Box<dyn Send>)
+        });
     let handle = tokio::spawn(async move {
         let shutdown = async move {
             let _ = shutdown_rx.wait_for(|requested| *requested).await;
         };
-        if let Err(e) = astrid_gateway::run_with_workspace_and_registration_probe(
+        if let Err(e) = astrid_gateway::run_with_host_revocation_admission(
             state,
             shutdown,
             workspace_root,
@@ -703,6 +710,7 @@ fn spawn_gateway(
                 capability_kernel
                     .runtime_registration_capability_allows(principal, device, capability)
             },
+            admission,
         )
         .await
         {

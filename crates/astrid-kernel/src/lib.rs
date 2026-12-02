@@ -491,7 +491,7 @@ pub struct Kernel {
     /// `PoisonError::into_inner` dance required.
     pub(crate) admin_write_lock: Mutex<()>,
     /// Admission fence for work that must finish before durable stores close.
-    runtime_work: runtime_work::RuntimeWork,
+    runtime_work: Arc<runtime_work::RuntimeWork>,
     dispatcher_control: std::sync::OnceLock<astrid_capsule::dispatcher::DispatcherControl>,
     /// Installs hold an exclusive guard until environment commit or rollback.
     /// Installs and conditional defaults acquire without waiting, so neither
@@ -1391,7 +1391,7 @@ impl Kernel {
             groups,
             astrid_home: home,
             admin_write_lock: Mutex::new(()),
-            runtime_work: runtime_work::RuntimeWork::default(),
+            runtime_work: Arc::default(),
             dispatcher_control: std::sync::OnceLock::new(),
             env_install_fence: Arc::new(tokio::sync::RwLock::new(())),
             env_refresh_pending: DashMap::new(),
@@ -3499,7 +3499,7 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
         groups,
         astrid_home: home,
         admin_write_lock: Mutex::new(()),
-        runtime_work: runtime_work::RuntimeWork::default(),
+        runtime_work: Arc::default(),
         dispatcher_control: std::sync::OnceLock::new(),
         env_install_fence: Arc::new(tokio::sync::RwLock::new(())),
         env_refresh_pending: DashMap::new(),

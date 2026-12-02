@@ -1,6 +1,6 @@
 //! Close admission, then join already admitted kernel lifecycle work.
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::Notify;
 
 mod state;
@@ -21,6 +21,7 @@ impl Default for RuntimeWork {
 }
 
 pub(crate) struct WorkPermit<'a>(&'a RuntimeWork);
+pub(crate) struct OwnedWorkPermit(Arc<RuntimeWork>);
 
 impl RuntimeWork {
     fn state(&self) -> MutexGuard<'_, State> {
@@ -36,6 +37,22 @@ impl RuntimeWork {
             Some(WorkPermit(self))
         } else {
             None
+        }
+    }
+
+    pub(crate) fn admit_owned(self: &Arc<Self>) -> Option<OwnedWorkPermit> {
+        self.state()
+            .admit()
+            .then(|| OwnedWorkPermit(Arc::clone(self)))
+    }
+
+    fn release(&self) {
+        let mut state = self.state();
+        if state
+            .release()
+            .expect("runtime work permit must be counted")
+        {
+            self.drained.notify_waiters();
         }
     }
 
@@ -56,19 +73,35 @@ impl RuntimeWork {
 
 impl Drop for WorkPermit<'_> {
     fn drop(&mut self) {
-        let mut state = self.0.state();
-        if state
-            .release()
-            .expect("runtime work permit must be counted")
-        {
-            self.0.drained.notify_waiters();
-        }
+        self.0.release();
+    }
+}
+
+impl Drop for OwnedWorkPermit {
+    fn drop(&mut self) {
+        self.0.release();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::RuntimeWork;
+
+    #[tokio::test]
+    async fn owned_observer_work_drains_before_close() {
+        let work = std::sync::Arc::new(RuntimeWork::default());
+        let permit = work.admit_owned().unwrap();
+        let mut close = std::pin::pin!(work.close());
+        assert!(
+            std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(close.as_mut().poll(cx).is_pending())
+            })
+            .await
+        );
+        assert!(work.admit_owned().is_none());
+        drop(permit);
+        close.await;
+    }
 
     #[tokio::test]
     async fn close_waits_for_work_and_rejects_new_and_nested_admission() {

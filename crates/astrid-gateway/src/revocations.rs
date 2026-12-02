@@ -451,19 +451,27 @@ pub async fn migrate_legacy_file(store: &dyn KvStore) -> anyhow::Result<bool> {
     Ok(true)
 }
 
+/// Own a permit for an accepted revocation until its durable and live effects finish.
+pub type RevocationWorkAdmission = Arc<dyn Fn() -> Option<Box<dyn Send>> + Send + Sync>;
+
 /// Live receivers are captured before the startup snapshot can yield.
 pub(crate) struct Subscriptions {
     principals: astrid_events::EventReceiver,
     devices: astrid_events::EventReceiver,
+    admission: Option<RevocationWorkAdmission>,
 }
 
 impl Subscriptions {
-    pub(crate) fn capture(state: &crate::GatewayState) -> Option<Self> {
+    pub(crate) fn capture(
+        state: &crate::GatewayState,
+        admission: Option<RevocationWorkAdmission>,
+    ) -> Option<Self> {
         let bus = state.event_bus.as_ref()?;
         let audit = crate::routes::events::AUDIT_TOPIC;
         Some(Self {
             principals: bus.subscribe_topic_as(audit, "revocation_watcher"),
             devices: bus.subscribe_topic_as(audit, "key_revocation_watcher"),
+            admission,
         })
     }
 
@@ -484,12 +492,14 @@ impl Subscriptions {
                 Arc::clone(&state.revoked_at),
                 state.storage_kv.clone(),
                 Some(stopping.clone()),
+                receivers.admission.clone(),
             ),
             devices: watch_devices(
                 receivers.devices,
                 Arc::clone(&state.revoked_key_ids),
                 state.storage_kv.clone(),
                 Some(stopping),
+                receivers.admission,
             ),
             stop,
         })
@@ -573,6 +583,7 @@ pub fn spawn_watcher(
         revoked_at,
         storage,
         None,
+        None,
     ));
 }
 
@@ -581,6 +592,7 @@ fn watch_principals(
     revoked_at: Arc<RwLock<HashMap<PrincipalId, u64>>>,
     storage: Option<Arc<dyn KvStore>>,
     mut stop: Option<tokio::sync::watch::Receiver<bool>>,
+    admission: Option<RevocationWorkAdmission>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(event) = receive_live(&mut receiver, stop.as_mut()).await {
@@ -628,6 +640,13 @@ fn watch_principals(
                         .map_or(0, |d| d.as_secs())
                 });
 
+            let _permit = match admission.as_ref() {
+                Some(admit) => {
+                    let Some(permit) = admit() else { break };
+                    Some(permit)
+                },
+                None => None,
+            };
             let durable_epoch = if let Some(storage) = storage.as_deref() {
                 match record_principal_max(storage, &principal, ts_epoch).await {
                     Ok(epoch) => epoch,
@@ -707,6 +726,7 @@ pub fn spawn_key_revocation_watcher(
         revoked_key_ids,
         storage,
         None,
+        None,
     ));
 }
 
@@ -715,6 +735,7 @@ fn watch_devices(
     revoked_key_ids: Arc<RwLock<HashMap<String, u64>>>,
     storage: Option<Arc<dyn KvStore>>,
     mut stop: Option<tokio::sync::watch::Receiver<bool>>,
+    admission: Option<RevocationWorkAdmission>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(event) = receive_live(&mut receiver, stop.as_mut()).await {
@@ -766,6 +787,13 @@ fn watch_devices(
                 // fail-closed behavior rather than allowing a future bearer
                 // to pass the gateway after the kernel removed its key.
                 u64::MAX
+            };
+            let _permit = match admission.as_ref() {
+                Some(admit) => {
+                    let Some(permit) = admit() else { break };
+                    Some(permit)
+                },
+                None => None,
             };
             let durable_epoch = match apply_device_revocation(
                 &revoked_key_ids,

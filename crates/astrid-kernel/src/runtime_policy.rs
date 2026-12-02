@@ -7,6 +7,13 @@ use astrid_core::{
 use astrid_events::ipc::DeviceStamp;
 
 impl Kernel {
+    /// Admit a gateway revocation effect before the runtime closes its stores.
+    /// Retain the returned permit through both persistence and fence publication.
+    #[must_use]
+    pub fn admit_gateway_revocation(&self) -> Option<impl Send + 'static + use<>> {
+        self.runtime_work.admit_owned()
+    }
+
     /// Evaluate one capability against the current principal and device policy.
     #[doc(hidden)]
     #[must_use]
