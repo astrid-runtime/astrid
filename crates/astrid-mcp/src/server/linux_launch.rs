@@ -12,8 +12,8 @@ use astrid_workspace::sandbox::LinuxSandboxLaunchReport;
 use tokio::process::ChildStdin;
 
 use super::ServerManager;
+use crate::LinuxProcessView;
 use crate::process_transport::launch_release_policy::{self, Launch};
-use crate::{LinuxContainmentScope, LinuxProcessView};
 
 /// Internal dispatch argument for the trusted daemon payload gate.
 pub const LINUX_LAUNCH_GATE_ARGUMENT: &str = "--astrid-internal-native-launch-v1";
@@ -70,12 +70,13 @@ impl LinuxLaunch {
         let monitor = monitor.ok_or_else(|| io::Error::other("missing Bubblewrap monitor PID"))?;
         let reaper = report.reaper_pid(REPORT_DEADLINE)?.get();
         let scope = LinuxProcessView::current()?.capture(monitor, reaper)?;
+        let record = NativeContainmentRecord::from_bytes(scope.encode());
         launch_release_policy::publish_then_release(
             &mut JournalRelease {
                 journal: &self.journal,
                 stdin,
             },
-            &scope,
+            &record,
         )
     }
 }
@@ -85,13 +86,12 @@ struct JournalRelease<'a> {
     stdin: &'a mut ChildStdin,
 }
 
-impl Launch<LinuxContainmentScope, io::Error> for JournalRelease<'_> {
-    fn publish(&mut self, scope: &LinuxContainmentScope) -> io::Result<()> {
-        self.journal
-            .publish(NativeContainmentRecord::from_bytes(scope.encode()))
+impl Launch<NativeContainmentRecord, io::Error> for JournalRelease<'_> {
+    fn publish(&mut self, record: &NativeContainmentRecord) -> io::Result<()> {
+        self.journal.publish(*record)
     }
 
-    fn release(&mut self, _scope: &LinuxContainmentScope) -> io::Result<()> {
+    fn release(&mut self, _record: &NativeContainmentRecord) -> io::Result<()> {
         loop {
             match rustix::io::write(&*self.stdin, &[LINUX_LAUNCH_RELEASE]) {
                 Ok(1) => return Ok(()),

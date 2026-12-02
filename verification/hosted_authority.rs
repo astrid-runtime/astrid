@@ -705,6 +705,8 @@ mod mcp_supervision_policy;
 mod native_containment_policy;
 #[path = "../crates/astrid-mcp/src/process_transport/linux_scope_policy.rs"]
 mod linux_scope_policy;
+#[path = "../crates/astrid-mcp/src/process_transport/linux_scope_wire.rs"]
+mod linux_scope_wire;
 #[path = "../crates/astrid-mcp/src/process_transport/launch_release_policy.rs"]
 mod launch_release_policy;
 #[path = "../crates/astrid-mcp/src/process_transport/registration_receipt.rs"]

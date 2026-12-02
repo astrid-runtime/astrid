@@ -91,6 +91,21 @@ def defects():
         lambda text: replace_once(text, "launch.publish(scope)?;", "let _ = launch.publish(scope);"),
         release,
     )
+    scope_wire = Path("crates/astrid-mcp/src/process_transport/linux_scope_wire.rs")
+    yield (
+        "Native containment may encode a different namespace device",
+        scope_wire,
+        lambda text: replace_once(text, "wire[20..28].copy_from_slice(&fields.device);",
+                                  "wire[20..28].copy_from_slice(&fields.inode);"),
+        scope_wire,
+    )
+    yield (
+        "Native containment recovery may accept the zero PID",
+        scope_wire,
+        lambda text: replace_once(text, "if bytes[36] >= 128\n        || bytes[36] == 0 && bytes[37] == 0 && bytes[38] == 0 && bytes[39] == 0",
+                                  "if bytes[36] >= 128"),
+        scope_wire,
+    )
     scope = Path("crates/astrid-mcp/src/process_transport/linux_scope_policy.rs")
     for name, valid, weakened in [
         ("foreign PID namespace", "return Err(wrong_namespace);", "return Ok(true);"),

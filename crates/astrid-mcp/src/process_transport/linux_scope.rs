@@ -14,8 +14,8 @@ mod policy;
 #[path = "linux_scope_proc.rs"]
 mod proc_record;
 
-const RECORD_HEADER: [u8; 4] = *b"AMC1";
-const RECORD_SIZE: usize = 48;
+#[path = "linux_scope_wire.rs"]
+mod wire;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 /// The kernel boot and PID namespace observed by the native daemon.
@@ -86,44 +86,30 @@ impl LinuxProcessView {
 impl LinuxContainmentScope {
     /// Encode the exact versioned journal record.
     #[must_use]
-    pub fn encode(self) -> [u8; RECORD_SIZE] {
-        let mut bytes = [0; RECORD_SIZE];
-        bytes[..4].copy_from_slice(&RECORD_HEADER);
-        bytes[4..20].copy_from_slice(self.view.boot.as_bytes());
-        bytes[20..28].copy_from_slice(&self.view.namespace_device.to_be_bytes());
-        bytes[28..36].copy_from_slice(&self.view.namespace_inode.to_be_bytes());
-        bytes[36..40].copy_from_slice(&self.reaper.as_raw_nonzero().get().to_be_bytes());
-        bytes[40..].copy_from_slice(&self.start_ticks.to_be_bytes());
-        bytes
+    pub fn encode(self) -> [u8; wire::SIZE] {
+        wire::pack(&wire::Fields {
+            boot: *self.view.boot.as_bytes(),
+            device: self.view.namespace_device.to_be_bytes(),
+            inode: self.view.namespace_inode.to_be_bytes(),
+            pid: self.reaper.as_raw_nonzero().get().to_be_bytes(),
+            ticks: self.start_ticks.to_be_bytes(),
+        })
     }
 
     /// Decode one committed record.
-    ///
     /// # Errors
     /// Refuses unknown framing or invalid process identifiers.
     pub fn decode(bytes: &[u8]) -> io::Result<Self> {
-        if bytes.len() != RECORD_SIZE || !bytes.starts_with(&RECORD_HEADER) {
-            return Err(invalid_record());
-        }
-        let bytes = &bytes[4..];
-        let (boot, bytes) = next_field(bytes)?;
-        let (device, bytes) = next_field(bytes)?;
-        let (inode, bytes) = next_field(bytes)?;
-        let (pid, bytes) = next_field(bytes)?;
-        let (start, _) = next_field(bytes)?;
-        let raw_pid = i32::from_be_bytes(*pid);
-        if raw_pid <= 0 {
-            return Err(invalid_record());
-        }
-        let reaper = Pid::from_raw(raw_pid).ok_or_else(invalid_record)?;
+        let fields = wire::unpack(bytes).ok_or_else(invalid_record)?;
+        let reaper = Pid::from_raw(i32::from_be_bytes(fields.pid)).ok_or_else(invalid_record)?;
         Ok(Self {
             view: LinuxProcessView {
-                boot: Uuid::from_bytes(*boot),
-                namespace_device: u64::from_be_bytes(*device),
-                namespace_inode: u64::from_be_bytes(*inode),
+                boot: Uuid::from_bytes(fields.boot),
+                namespace_device: u64::from_be_bytes(fields.device),
+                namespace_inode: u64::from_be_bytes(fields.inode),
             },
             reaper,
-            start_ticks: u64::from_be_bytes(*start),
+            start_ticks: u64::from_be_bytes(fields.ticks),
         })
     }
 
@@ -159,10 +145,6 @@ fn observe_reaper(pid: Pid) -> io::Result<Option<u64>> {
         return Ok(None);
     }
     start_ticks.map(Some)
-}
-
-fn next_field<const N: usize>(bytes: &[u8]) -> io::Result<(&[u8; N], &[u8])> {
-    bytes.split_first_chunk().ok_or_else(invalid_record)
 }
 
 fn invalid_record() -> io::Error {
