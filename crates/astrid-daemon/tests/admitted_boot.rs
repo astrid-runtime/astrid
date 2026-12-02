@@ -572,14 +572,13 @@ const WRITE_NATIVE_MARKER: &str = "printf started > payload-ran";
 #[cfg(target_os = "linux")]
 fn run_reported_native(
     runtime: &tokio::runtime::Runtime,
+    guard: &astrid_storage::principal_state::RuntimeLifecycleGuard,
     home: &AstridHome,
     workspace: &Path,
     script: &str,
 ) -> astrid_mcp::McpError {
     use astrid_mcp::{McpClient, ServerConfig, ServerManager, ServersConfig};
-    use astrid_storage::principal_state::RuntimeLifecycleGuard;
 
-    let guard = RuntimeLifecycleGuard::acquire(home).unwrap();
     let manager = ServerManager::new(ServersConfig::default())
         .with_sandbox_policy(astrid_workspace::SandboxPolicy::Required);
     manager
@@ -643,16 +642,15 @@ fn reported_native_mcp_process_retires_only_its_confirmed_scope() {
     let workspace = fixture.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
     let prior = NativeContainmentRecord::from_bytes([7; 48]);
-    {
-        let guard = RuntimeLifecycleGuard::acquire(&home).unwrap();
-        guard
-            .native_containment_journal()
-            .unwrap()
-            .publish(prior)
-            .unwrap();
-    }
+    let guard = RuntimeLifecycleGuard::acquire(&home).unwrap();
+    guard
+        .native_containment_journal()
+        .unwrap()
+        .publish(prior)
+        .unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let launch_error = run_reported_native(&runtime, &home, &workspace, WRITE_NATIVE_MARKER);
+    let launch_error =
+        run_reported_native(&runtime, &guard, &home, &workspace, WRITE_NATIVE_MARKER);
     assert_eq!(
         std::fs::read(workspace.join("payload-ran")).unwrap_or_else(|error| {
             panic!("gated payload did not run after publication: {error}; {launch_error:?}")
@@ -682,19 +680,15 @@ fn reported_native_mcp_process_refuses_release_when_journal_cannot_publish() {
     let workspace = fixture.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
     let prior = NativeContainmentRecord::from_bytes([7; 48]);
-    {
-        let guard = RuntimeLifecycleGuard::acquire(&home).unwrap();
-        guard
-            .native_containment_journal()
-            .unwrap()
-            .publish(prior)
-            .unwrap();
-        let lock = home.lifecycle_lock_path().unwrap();
-        let blocked_staging_name = lock.parent().unwrap().join(".native-containment.pending");
-        std::fs::create_dir(blocked_staging_name).unwrap();
-    }
+    let guard = RuntimeLifecycleGuard::acquire(&home).unwrap();
+    let journal = guard.native_containment_journal().unwrap();
+    journal.publish(prior).unwrap();
+    let lock = home.lifecycle_lock_path().unwrap();
+    let blocked_staging_name = lock.parent().unwrap().join(".native-containment.pending");
+    std::fs::create_dir(&blocked_staging_name).unwrap();
+
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let error = run_reported_native(&runtime, &home, &workspace, WRITE_NATIVE_MARKER);
+    let error = run_reported_native(&runtime, &guard, &home, &workspace, WRITE_NATIVE_MARKER);
     drop(runtime);
     let astrid_mcp::McpError::ServerStartFailed { reason, .. } = error else {
         panic!("expected launch admission failure: {error:?}");
@@ -702,12 +696,9 @@ fn reported_native_mcp_process_refuses_release_when_journal_cannot_publish() {
     let staging_error = std::io::Error::from_raw_os_error(nix::errno::Errno::EISDIR as i32);
     assert!(reason.contains(&staging_error.to_string()), "{reason}");
     assert!(!workspace.join("payload-ran").exists());
-    let guard = RuntimeLifecycleGuard::acquire(&home).unwrap();
-    let journal = guard.native_containment_journal().unwrap();
     let mut recovered = Vec::new();
     // Remove the injected obstacle only after confirming that launch refused.
-    let lock = home.lifecycle_lock_path().unwrap();
-    std::fs::remove_dir(lock.parent().unwrap().join(".native-containment.pending")).unwrap();
+    std::fs::remove_dir(blocked_staging_name).unwrap();
     journal
         .reconcile(|record| {
             recovered.push(record);
