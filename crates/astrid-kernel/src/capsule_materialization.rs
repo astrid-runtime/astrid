@@ -105,6 +105,27 @@ impl MaterializationRepairLocks {
 }
 
 impl Kernel {
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    fn verified_publication(
+        &self,
+        uid: astrid_core::PrincipalUid,
+        name: &str,
+        snapshot: &astrid_storage::CapsulePackageSnapshot,
+    ) -> anyhow::Result<astrid_capsule_install::VerifiedDurableCapsulePackage> {
+        let verified = astrid_capsule_install::read_verified_durable_package_for_owner(
+            self.principal_store
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("durable capsule registry is unavailable"))?,
+            &astrid_storage::StateOwner::Principal(uid),
+            name,
+        )?
+        .ok_or_else(|| anyhow::anyhow!("materialized capsule is absent from durable registry"))?;
+        if verified.snapshot() != snapshot {
+            anyhow::bail!("materialized capsule snapshot differs from the caller's publication");
+        }
+        Ok(verified)
+    }
+
     /// Verify every projected byte against one immutable package snapshot.
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub(crate) fn verify_published_materialization(
@@ -119,17 +140,7 @@ impl Kernel {
             .principal_directory
             .uid_for(principal)
             .map_err(|error| anyhow::anyhow!("resolve capsule cache owner UID: {error}"))?;
-        let verified = astrid_capsule_install::read_verified_durable_package_for_owner(
-            self.principal_store
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("durable capsule registry is unavailable"))?,
-            &astrid_storage::StateOwner::Principal(uid),
-            manifest.package.name.as_str(),
-        )?
-        .ok_or_else(|| anyhow::anyhow!("materialized capsule is absent from durable registry"))?;
-        if verified.snapshot() != snapshot {
-            anyhow::bail!("materialized capsule snapshot differs from the caller's publication");
-        }
+        let verified = self.verified_publication(uid, &manifest.package.name, snapshot)?;
         if verified.manifest().package.name != manifest.package.name
             || verified.manifest().package.version != manifest.package.version
         {
@@ -289,6 +300,15 @@ impl Kernel {
             &digest,
         );
         let _repair_guard = repair.lock();
+        let publication =
+            self.verified_publication(uid, &discovery_manifest.package.name, snapshot)?;
+        // Use the normal runtime parser, including its validation and
+        // component capability merge, on the authenticated manifest bytes.
+        let bound_manifest = astrid_capsule::discovery::parse_manifest(
+            &target.join("Capsule.toml"),
+            std::str::from_utf8(publication.manifest_bytes())?,
+        )?;
+        drop(publication);
         let target_metadata = match std::fs::symlink_metadata(target) {
             Ok(metadata) => Some(metadata),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -298,11 +318,9 @@ impl Kernel {
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
                 anyhow::bail!("capsule materialization target is redirected or not a directory");
             }
-            if let Ok(bound_manifest) =
-                astrid_capsule::discovery::load_manifest(&target.join("Capsule.toml"))
-                && self
-                    .verify_published_materialization(target, principal, &bound_manifest, snapshot)
-                    .is_ok()
+            if self
+                .verify_published_materialization(target, principal, &bound_manifest, snapshot)
+                .is_ok()
             {
                 return Ok(bound_manifest);
             }
@@ -315,8 +333,7 @@ impl Kernel {
         }
         astrid_capsule_install::materialize_capsule_package(snapshot.package(), target)
             .map_err(|error| anyhow::anyhow!("materialize durable capsule package: {error:#}"))?;
-        let bound_manifest = astrid_capsule::discovery::load_manifest(&target.join("Capsule.toml"))
-            .map_err(|error| anyhow::anyhow!(error))?;
+
         self.verify_published_materialization(target, principal, &bound_manifest, snapshot)?;
         Ok(bound_manifest)
     }
