@@ -210,6 +210,15 @@ pub(super) async fn admit_install(
         .ensure_alias_available(target)
         .await
         .map_err(|error| format!("principal {target} is unavailable for install: {error}"))?;
+    if let Some(store) = kernel.principal_store.as_ref()
+        && crate::invite::PendingEnrollment::exists(store.kv().as_ref(), target)
+            .await
+            .map_err(|error| format!("check invite enrollment for {target}: {error}"))?
+    {
+        return Err(format!(
+            "principal {target} has a pending invite enrollment"
+        ));
+    }
     Ok(guard)
 }
 
