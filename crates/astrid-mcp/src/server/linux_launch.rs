@@ -12,16 +12,15 @@ use astrid_workspace::sandbox::LinuxSandboxLaunchReport;
 use tokio::process::ChildStdin;
 
 use super::ServerManager;
-use crate::process_transport::launch_release_policy::{self, Launch};
+use crate::process_transport::launch_release_policy::{
+    self, Launch, ReleaseError, ReleaseSink, WriteAttempt,
+};
 use crate::process_transport::linux_scope::ReaperExit;
 use crate::process_transport::{ProcessAdmission, ProcessTermination};
 use crate::{LinuxContainmentScope, LinuxProcessView};
 
 /// Internal dispatch argument for the trusted daemon payload gate.
 pub const LINUX_LAUNCH_GATE_ARGUMENT: &str = "--astrid-internal-native-launch-v1";
-/// The one-byte affirmative release on the otherwise unused MCP stdin.
-pub const LINUX_LAUNCH_RELEASE: u8 = 1;
-
 pub(super) const GATE_TARGET: &str = "/tmp/.astrid-native-launch-v1";
 // This is local wrapper setup, before any protocol negotiation or guest work.
 const REPORT_DEADLINE: Duration = Duration::from_secs(10);
@@ -140,18 +139,21 @@ impl Launch<NativeContainmentRecord, io::Error> for JournalRelease<'_> {
     }
 
     fn release(&mut self, _record: &NativeContainmentRecord) -> io::Result<()> {
-        loop {
-            match rustix::io::write(&*self.stdin, &[LINUX_LAUNCH_RELEASE]) {
-                Ok(1) => return Ok(()),
-                Ok(_) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::WriteZero,
-                        "native launch gate was not released",
-                    ));
-                },
-                Err(rustix::io::Errno::INTR) => {},
-                Err(error) => return Err(error.into()),
-            }
+        launch_release_policy::write_release(self).map_err(|error| match error {
+            ReleaseError::Incomplete => io::Error::new(
+                io::ErrorKind::WriteZero,
+                "native launch gate was not released",
+            ),
+            ReleaseError::Io(error) => error.into(),
+        })
+    }
+}
+
+impl ReleaseSink<rustix::io::Errno> for JournalRelease<'_> {
+    fn write_byte(&mut self, byte: u8) -> WriteAttempt<rustix::io::Errno> {
+        match rustix::io::write(&*self.stdin, &[byte]) {
+            Err(rustix::io::Errno::INTR) => WriteAttempt::Interrupted,
+            outcome => WriteAttempt::Returned(outcome),
         }
     }
 }

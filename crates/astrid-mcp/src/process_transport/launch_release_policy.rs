@@ -4,6 +4,88 @@ use vstd::prelude::*;
 
 verus! {
 
+/// The one-byte affirmative release on the otherwise unused MCP stdin.
+pub const LINUX_LAUNCH_RELEASE: u8 = 1;
+
+pub(crate) enum WriteAttempt<E> {
+    Interrupted,
+    Returned(Result<usize, E>),
+}
+
+pub(crate) enum ReleaseError<E> {
+    Incomplete,
+    Io(E),
+}
+
+pub(crate) trait ReleaseSink<E> {
+    spec fn writes(&self) -> Seq<(u8, WriteAttempt<E>)>;
+
+    fn write_byte(&mut self, byte: u8) -> (attempt: WriteAttempt<E>)
+        ensures final(self).writes() == old(self).writes().push((byte, attempt));
+}
+
+pub(crate) open spec fn completed_write<E>(
+    events: Seq<(u8, WriteAttempt<E>)>,
+    result: Result<(), ReleaseError<E>>,
+) -> bool {
+    &&& events.len() > 0
+    &&& forall|i: int| 0 <= i < events.len() - 1 ==>
+        #[trigger] events[i] == (LINUX_LAUNCH_RELEASE, WriteAttempt::Interrupted)
+    &&& events.last().0 == LINUX_LAUNCH_RELEASE
+    &&& match events.last().1 {
+        WriteAttempt::Interrupted => false,
+        WriteAttempt::Returned(Ok(n)) =>
+            result == if n == 1 { Ok(()) } else { Err(ReleaseError::Incomplete) },
+        WriteAttempt::Returned(Err(e)) => result == Err(ReleaseError::Io(e)),
+    }
+}
+
+// The kernel can interrupt an arbitrary number of consecutive writes.
+#[verifier::exec_allows_no_decreases_clause]
+pub(crate) fn write_release<E, W: ReleaseSink<E>>(
+    sink: &mut W,
+) -> (out: Result<(), ReleaseError<E>>)
+    ensures
+        final(sink).writes().take(old(sink).writes().len() as int) == old(sink).writes(),
+        completed_write(final(sink).writes().skip(old(sink).writes().len() as int), out),
+{
+    let ghost start = sink.writes();
+    loop
+        invariant
+            start == old(sink).writes(),
+            start.len() <= sink.writes().len(),
+            sink.writes().take(start.len() as int) == start,
+            forall|i: int| start.len() <= i < sink.writes().len() ==>
+                #[trigger] sink.writes()[i] == (LINUX_LAUNCH_RELEASE, WriteAttempt::Interrupted),
+    {
+        let ghost previous = sink.writes();
+        let attempt = sink.write_byte(LINUX_LAUNCH_RELEASE);
+        assert(sink.writes().take(start.len() as int) =~= start);
+        let ghost tail = sink.writes().skip(start.len() as int);
+        assert(tail =~= previous.skip(start.len() as int).push((LINUX_LAUNCH_RELEASE, attempt)));
+        let out = match attempt {
+            WriteAttempt::Interrupted => {
+                assert forall|i: int| start.len() <= i < sink.writes().len() implies
+                    #[trigger] sink.writes()[i] == (LINUX_LAUNCH_RELEASE, WriteAttempt::Interrupted) by {
+                    if i < previous.len() {
+                        assert(sink.writes()[i] == previous[i]);
+                    }
+                }
+                continue;
+            },
+            WriteAttempt::Returned(Ok(1)) => Ok(()),
+            WriteAttempt::Returned(Ok(_)) => Err(ReleaseError::Incomplete),
+            WriteAttempt::Returned(Err(e)) => Err(ReleaseError::Io(e)),
+        };
+        assert forall|i: int| 0 <= i < tail.len() - 1 implies
+            #[trigger] tail[i] == (LINUX_LAUNCH_RELEASE, WriteAttempt::Interrupted) by {
+            assert(tail[i] == previous[i + start.len()]);
+        }
+        assert(completed_write(tail, out));
+        return out;
+    }
+}
+
 #[cfg(verus_keep_ghost)]
 pub(crate) enum Step<S, E> {
     Publish(S, Result<(), E>),

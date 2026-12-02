@@ -157,6 +157,18 @@ def defects():
         journal,
     )
     release = Path("crates/astrid-mcp/src/process_transport/launch_release_policy.rs")
+    for label, original, weakened in [
+        ("write the wrong byte", "sink.write_byte(LINUX_LAUNCH_RELEASE)", "sink.write_byte(0)"),
+        ("acknowledge a zero-byte write", "WriteAttempt::Returned(Ok(_)) => Err(ReleaseError::Incomplete),", "WriteAttempt::Returned(Ok(_)) => Ok(()),"),
+        ("lose the terminal write error", "WriteAttempt::Returned(Err(e)) => Err(ReleaseError::Io(e)),", "WriteAttempt::Returned(Err(_)) => Err(ReleaseError::Incomplete),"),
+        ("acknowledge an interrupted write", "                continue;\n", "                return Ok(());\n"),
+    ]:
+        yield (
+            f"Native payload release may {label}",
+            release,
+            lambda text, original=original, weakened=weakened: replace_once(text, original, weakened),
+            release,
+        )
     yield (
         "Native containment may release after failed durable publication",
         release,
