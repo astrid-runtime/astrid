@@ -231,6 +231,25 @@ impl PrincipalProfileCache {
         Some(snapshot(entry))
     }
 
+    /// Hold the same immutable profile that authorized a synchronous effect.
+    ///
+    /// This never loads a profile or waits for the write lock. Refuse when the
+    /// cache is unavailable or the admitted profile has been invalidated.
+    #[must_use]
+    pub fn try_hold_snapshot(
+        &self,
+        principal: &PrincipalId,
+        expected: &Arc<PrincipalProfile>,
+    ) -> Option<impl Sized + use<'_>> {
+        let state = self.state.try_read().ok()?;
+        let current = state.profiles.get(principal)?;
+        if Arc::ptr_eq(current, expected) {
+            Some(state)
+        } else {
+            None
+        }
+    }
+
     /// Drop the cached entry for `principal`, forcing a reload on the next
     /// [`resolve`](Self::resolve) call.
     ///

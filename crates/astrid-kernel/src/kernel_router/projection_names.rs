@@ -170,8 +170,7 @@ async fn handle(
         let reply = read_bound_report(kernel, store, &caller, *uid, pinned_device, policy).await;
         publish_bound_reply(
             kernel,
-            &caller,
-            *uid,
+            &authorization,
             response_topic,
             pinned_device,
             request_owner,
@@ -199,13 +198,13 @@ async fn handle(
 #[cfg(not(target_family = "wasm"))]
 fn publish_bound_reply(
     kernel: &crate::Kernel,
-    caller: &astrid_core::principal::PrincipalId,
-    uid: astrid_core::identity::PrincipalUid,
+    authorization: &super::AuthorizedRequest,
     topic: Topic,
     device: DeviceStamp<'_>,
     request_owner: Option<RequestOwnerId>,
     reply: Result<serde_json::Value, String>,
 ) {
+    let caller = &authorization.principal;
     let reply = match reply {
         Ok(value) => Ok(value),
         Err(error) => serde_json::to_value(KernelResponse::Error(error)),
@@ -222,9 +221,20 @@ fn publish_bound_reply(
     if kernel
         .event_bus
         .publish_guarded(event, || {
+            // Group policy publication takes this lock. Other profile
+            // mutations also invalidate the snapshot under the cache lock.
+            let administration = kernel.admin_write_lock.try_lock().ok()?;
+            if !Arc::ptr_eq(&kernel.groups.load(), &authorization.groups) {
+                return None;
+            }
             let retirement = kernel.capabilities.try_hold_unfenced_principal(caller)?;
-            let directory = kernel.principal_directory.try_guard_binding(caller, uid)?;
-            Some((retirement, directory))
+            let directory = kernel
+                .principal_directory
+                .try_guard_binding(caller, authorization.expected_uid?)?;
+            let profile = kernel
+                .profile_cache
+                .try_hold_snapshot(caller, &authorization.profile)?;
+            Some((administration, retirement, directory, profile))
         })
         .is_none()
     {
@@ -293,9 +303,30 @@ mod tests {
     use astrid_core::dirs::AstridHome;
     use astrid_core::identity::PrincipalUid;
     use astrid_core::principal::PrincipalId;
+    use astrid_core::profile::{AuthConfig, AuthMethod, DeviceKey, DeviceKeyId, DeviceScope};
+
+    enum PolicyChange {
+        RetirePrincipal,
+        RemoveDevice,
+        ReplaceGroups,
+    }
 
     #[tokio::test]
-    async fn diagnostic_enqueue_refuses_retirement_with_the_directory_binding_present() {
+    async fn diagnostic_enqueue_refuses_principal_retirement() {
+        assert_diagnostic_refused_after(PolicyChange::RetirePrincipal).await;
+    }
+
+    #[tokio::test]
+    async fn diagnostic_enqueue_refuses_device_revocation() {
+        assert_diagnostic_refused_after(PolicyChange::RemoveDevice).await;
+    }
+
+    #[tokio::test]
+    async fn diagnostic_enqueue_refuses_group_policy_replacement() {
+        assert_diagnostic_refused_after(PolicyChange::ReplaceGroups).await;
+    }
+
+    async fn assert_diagnostic_refused_after(change: PolicyChange) {
         let home = tempfile::tempdir().expect("tempdir");
         let kernel = crate::test_kernel_with_home(AstridHome::from_path(home.path())).await;
         let caller = PrincipalId::new("alice").expect("valid principal");
@@ -304,6 +335,30 @@ mod tests {
             .principal_directory
             .register(caller.clone(), uid)
             .expect("register principal");
+        let registered = DeviceKey::new("e".repeat(64), DeviceScope::Full, None, 0);
+        let fingerprint = registered.key_id.clone();
+        let device = DeviceStamp {
+            fingerprint: Some(&fingerprint),
+            registration: registered.registration_id.map(Into::into),
+        };
+        let profile = astrid_core::profile::PrincipalProfile {
+            grants: vec![REQUIRED_CAPABILITY.to_owned()],
+            auth: AuthConfig {
+                methods: vec![AuthMethod::Keypair],
+                public_keys: vec![registered],
+            },
+            ..Default::default()
+        };
+        profile
+            .save_to_path(&astrid_core::profile::PrincipalProfile::path_for(
+                &kernel.astrid_home,
+                &caller,
+            ))
+            .expect("save principal profile");
+        let authorization =
+            admit_management_request(&kernel, &caller, Some(uid), device, REQUIRED_CAPABILITY)
+                .await
+                .expect("authorize diagnostic");
         let topic = Topic::kernel_response("projection_names.retirement");
         let mut responses = kernel.event_bus.subscribe_topic(topic.as_str());
         let owner = Some(RequestOwnerId::generate());
@@ -311,10 +366,9 @@ mod tests {
         let mut send = || {
             publish_bound_reply(
                 &kernel,
-                &caller,
-                uid,
+                &authorization,
                 topic.clone(),
-                DeviceStamp::default(),
+                device,
                 owner,
                 Ok(report.clone()),
             );
@@ -330,18 +384,40 @@ mod tests {
         };
         assert_eq!(send(), report);
 
-        kernel
-            .capabilities
-            .begin_principal_retirement(caller.clone())
-            .await;
-        assert!(
+        match change {
+            PolicyChange::RetirePrincipal => {
+                kernel
+                    .capabilities
+                    .begin_principal_retirement(caller.clone())
+                    .await;
+            },
+            PolicyChange::RemoveDevice => {
+                let key = DeviceKeyId::new(fingerprint.as_str()).expect("fingerprint");
+                let removal = kernel
+                    .profile_cache
+                    .remove_paired_device(&caller, &key)
+                    .expect("apply device revocation");
+                assert!(matches!(
+                    removal,
+                    astrid_capsule::profile_cache::DeviceRemoval::Removed(_)
+                ));
+            },
+            PolicyChange::ReplaceGroups => {
+                let _administration = kernel.admin_write_lock.lock().await;
+                let replacement = Arc::new(authorization.groups.as_ref().clone());
+                kernel.groups.store(replacement);
+            },
+        }
+        assert_eq!(
             kernel
                 .principal_directory
                 .bound_uid(&caller, Some(uid))
-                .is_ok()
+                .expect("live binding"),
+            uid
         );
         let response: KernelResponse = serde_json::from_value(send()).expect("refusal frame");
         assert!(matches!(response, KernelResponse::Error(reason)
             if reason == "projection diagnostic binding unavailable"));
+        assert!(responses.try_recv().is_none());
     }
 }
