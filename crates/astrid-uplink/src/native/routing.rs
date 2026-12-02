@@ -6,9 +6,11 @@ use std::collections::HashMap;
 
 use super::topic_policy;
 
-use astrid_types::ipc::{IpcMessage, IpcPayload};
+use astrid_types::{
+    Topic,
+    ipc::{IpcMessage, IpcPayload},
+};
 
-pub(super) const PRIVATE_PROMPT_TOPIC: &str = "astrid.v1.private.elicit.request";
 pub(super) const CHAT_REQUEST_TOPIC: &str = "user.v1.prompt";
 const CHAT_RESPONSE_TOPIC: &str = "agent.v1.response";
 const CHAT_DELTA_TOPIC: &str = "agent.v1.stream.delta";
@@ -41,7 +43,7 @@ const ALLOWED_EGRESS_EXACT: &[&[u8]] = &[
     CHAT_DELTA_TOPIC.as_bytes(),
     CHAT_RESPONSE_TOPIC.as_bytes(),
     b"astrid.v1.elicit",
-    PRIVATE_PROMPT_TOPIC.as_bytes(),
+    Topic::PRIVATE_ELICIT_REQUEST.as_bytes(),
     b"astrid.v1.onboarding.required",
     b"astrid.v1.approval",
     b"astrid.v1.capsules_loaded",
@@ -150,7 +152,7 @@ pub(super) fn should_deliver_to(
         topic_policy::exact(SYSTEM_BROADCAST_EXACT, topic.as_bytes()),
         match topic {
             CHAT_RESPONSE_TOPIC | CHAT_DELTA_TOPIC => FrameKind::Chat,
-            PRIVATE_PROMPT_TOPIC => FrameKind::PrivatePrompt,
+            Topic::PRIVATE_ELICIT_REQUEST => FrameKind::PrivatePrompt,
             _ => FrameKind::Ordinary,
         },
     )

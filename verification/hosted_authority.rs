@@ -561,6 +561,9 @@ mod principal_scope;
 #[path = "../crates/astrid-storage/src/principal_directory/binding.rs"]
 mod principal_binding;
 mod hosted_projection_diagnostic;
+#[path = "../crates/astrid-events/src/bus/native_prompt/topic.rs"]
+mod native_prompt_topic;
+
 #[path = "../crates/astrid-events/src/bus/publication.rs"]
 mod bus_publication;
 

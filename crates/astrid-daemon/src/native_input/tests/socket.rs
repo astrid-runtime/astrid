@@ -9,9 +9,9 @@ use astrid_core::session_token::{
     principal_auth_challenge_message,
 };
 use astrid_crypto::KeyPair;
-use astrid_events::EventBus;
+use astrid_events::{AstridEvent, EventBus, EventMetadata};
 use astrid_types::Topic;
-use astrid_types::ipc::{IpcMessage, IpcPayload};
+use astrid_types::ipc::{IpcMessage, IpcPayload, OnboardingField, OnboardingFieldType};
 use astrid_uplink::native::{NativeUplink, private_elicit::REPLY_TOPIC};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -392,6 +392,33 @@ async fn signed_private_reply_requires_the_original_pairing_of_the_key() {
     .await;
 }
 
+fn hosted_prompt(native: &SignedNative, request_id: Uuid, uid: PrincipalUid) -> AstridEvent {
+    let mut message = IpcMessage::new(
+        Topic::private_elicit_request(),
+        IpcPayload::ElicitRequest {
+            request_id,
+            capsule_id: "demo".into(),
+            field: OnboardingField {
+                key: "token".into(),
+                prompt: "Token".into(),
+                description: None,
+                field_type: OnboardingFieldType::Secret,
+                default: None,
+                placeholder: None,
+            },
+        },
+        Uuid::nil(),
+    )
+    .with_principal(native.identity.principal().as_str())
+    .with_device_key_id(native.device.key_id.clone());
+    message.transport_principal_uid = Some(*uid.as_bytes());
+    message.device_registration_id = native.device.registration_id.map(Into::into);
+    AstridEvent::Ipc {
+        message,
+        metadata: EventMetadata::new("test"),
+    }
+}
+
 #[tokio::test]
 async fn hosted_private_reply_requires_scope_and_the_waiters_immutable_owner() {
     use astrid_core::kernel_api::CapsuleTopicProbe;
@@ -441,6 +468,8 @@ async fn hosted_private_reply_requires_scope_and_the_waiters_immutable_owner() {
         })),
     );
     let token = Arc::new(SessionToken::generate());
+    let bus = Arc::new(EventBus::new());
+    let mut connected = bus.subscribe_topic(Topic::client_connect().as_str());
     let (shutdown, rx) = tokio::sync::watch::channel(false);
     let server = NativeUplink {
         listener: Arc::new(tokio::sync::Mutex::new(
@@ -448,7 +477,7 @@ async fn hosted_private_reply_requires_scope_and_the_waiters_immutable_owner() {
         )),
         session_token: token.clone(),
         home: native.home.clone(),
-        event_bus: Arc::new(EventBus::new()),
+        event_bus: Arc::clone(&bus),
         shutdown: rx,
     }
     .spawn_with_principal_binding(
@@ -461,6 +490,15 @@ async fn hosted_private_reply_requires_scope_and_the_waiters_immutable_owner() {
         ),
     );
     let mut stream = connect_signed(&native, &token).await;
+    tokio::time::timeout(Duration::from_secs(2), connected.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let request_id = current.id().as_uuid();
+    assert!(bus.publish_native_prompt(&hosted_prompt(&native, request_id, uid)));
+    let prompt: serde_json::Value = serde_json::from_slice(&read_frame(&mut stream).await).unwrap();
+    assert_eq!(prompt["topic"], Topic::private_elicit_request().as_str());
+    assert_eq!(prompt["payload"]["request_id"], request_id.to_string());
     let frame = secret_frame(current.id().as_uuid());
     assert_eq!(status(&exchange(&mut stream, &frame).await), "forbidden");
     allow.store(true, Ordering::Relaxed);

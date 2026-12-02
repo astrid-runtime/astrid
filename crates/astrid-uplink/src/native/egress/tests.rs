@@ -432,17 +432,29 @@ fn private_prompt_queue_is_bound_to_owner_and_device() {
     let publish = |target: Option<PrincipalUid>, fingerprint: Option<&str>| {
         let mut message = IpcMessage::new(
             Topic::private_elicit_request(),
-            IpcPayload::RawJson(serde_json::json!({})),
+            IpcPayload::ElicitRequest {
+                request_id: uuid::Uuid::new_v4(),
+                capsule_id: "test".into(),
+                field: astrid_types::ipc::OnboardingField {
+                    key: "token".into(),
+                    prompt: "Token".into(),
+                    description: None,
+                    field_type: astrid_types::ipc::OnboardingFieldType::Secret,
+                    default: None,
+                    placeholder: None,
+                },
+            },
             uuid::Uuid::nil(),
         )
         .with_principal("alice");
         message.transport_principal_uid = target.map(|binding| *binding.as_bytes());
         message.device_key_id = fingerprint.map(str::to_owned);
         message.device_registration_id = fingerprint.and(stamp.registration);
-        bus.publish(AstridEvent::Ipc {
+        let delivered = bus.publish_native_prompt(&AstridEvent::Ipc {
             metadata: EventMetadata::new("test"),
             message,
         });
+        assert_eq!(delivered, fingerprint.is_some());
     };
 
     publish(None, stamp.fingerprint);
