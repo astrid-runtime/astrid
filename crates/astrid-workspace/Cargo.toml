@@ -19,6 +19,9 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 vstd = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.4", features = ["event"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = { workspace = true }
 tempfile = { workspace = true }

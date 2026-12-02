@@ -9,6 +9,8 @@ use std::{fs::File, os::fd::AsRawFd};
 mod bwrap;
 #[cfg(target_os = "linux")]
 mod bwrap_flags;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod launch_report;
 mod path_literal;
 mod prefix_policy;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -19,6 +21,8 @@ mod runtime_media_unsupported;
 mod seatbelt;
 #[cfg(target_os = "macos")]
 mod seatbelt_profile;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+pub use launch_report::LinuxSandboxLaunchReport;
 mod setup_probe;
 pub use prefix_policy::SandboxPolicy;
 

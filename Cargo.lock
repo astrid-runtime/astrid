@@ -1102,6 +1102,7 @@ dependencies = [
  "chrono",
  "globset",
  "libc",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

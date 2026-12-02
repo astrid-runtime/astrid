@@ -14,6 +14,8 @@ use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::watch;
 use tracing::warn;
 
+#[cfg(all(test, unix))]
+mod admission_tests;
 mod cleanup_handoff;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_scope;
@@ -36,8 +38,16 @@ impl OwnedProcessTransport {
     }
 
     pub(crate) fn new_observed(
+        command: CommandWrap,
+        observe: impl FnOnce(ProcessTermination),
+    ) -> io::Result<Self> {
+        Self::new_observed_with_admission(command, observe, |_, _| Ok(()))
+    }
+
+    pub(crate) fn new_observed_with_admission(
         mut command: CommandWrap,
         observe: impl FnOnce(ProcessTermination),
+        admit: impl FnOnce(Option<u32>, &mut ChildStdin) -> io::Result<()>,
     ) -> io::Result<Self> {
         command
             .command_mut()
@@ -46,6 +56,10 @@ impl OwnedProcessTransport {
             .stderr(Stdio::inherit());
 
         let child = command.spawn()?;
+        // The command may still hold an inherited control-stream writer.
+        // Close the parent's copy before an admission callback reads to EOF.
+        drop(command);
+        let pid = child.id();
         let (outcome, observed) = watch::channel(None);
         let (request, requested) = watch::channel(None);
         let termination = ProcessTermination { observed, request };
@@ -57,7 +71,11 @@ impl OwnedProcessTransport {
         // The actor owns this child even while negotiation or an independent
         // retirement caller owns the transport and its pipe endpoints.
         tokio::spawn(finish_process(child, outcome, requested));
-        let (stdout, stdin) = pipes.inspect_err(|_| termination.request(Shutdown::Force))?;
+        let (stdout, mut stdin) = pipes.inspect_err(|_| termination.force())?;
+        let mut pending = PendingAdmission(Some(&termination));
+        admit(pid, &mut stdin)?;
+        pending.0 = None;
+        drop(pending);
         Ok(Self {
             transport: AsyncRwTransport::new(stdout, stdin),
             termination,
@@ -78,6 +96,18 @@ impl OwnedProcessTransport {
         self.termination.request(shutdown);
         let exited = self.termination.wait().await;
         closed.and(exited)
+    }
+}
+
+// Receipt observers may outlive this call. They cannot be left waiting for a
+// parked child if the admission callback exits before transferring the pipes.
+struct PendingAdmission<'a>(Option<&'a ProcessTermination>);
+
+impl Drop for PendingAdmission<'_> {
+    fn drop(&mut self) {
+        if let Some(receipt) = self.0 {
+            receipt.force();
+        }
     }
 }
 

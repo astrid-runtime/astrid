@@ -15,6 +15,47 @@ pub(super) fn sensitive_astrid_paths() -> io::Result<Vec<PathBuf>> {
 }
 
 impl SandboxPrefix {
+    /// Build a packaged Bubblewrap command with a private PID report stream.
+    ///
+    /// The caller appends the trusted payload gate and its arguments to the
+    /// returned command before spawn. The child report never uses MCP stdout.
+    ///
+    /// # Errors
+    /// Refuses a non-Bubblewrap prefix, a missing option terminator, or a
+    /// control stream that cannot be configured.
+    #[cfg(target_os = "linux")]
+    pub fn into_reported_command(
+        mut self,
+    ) -> io::Result<(std::process::Command, super::LinuxSandboxLaunchReport)> {
+        use std::os::fd::{AsRawFd as _, OwnedFd};
+
+        let terminator = std::ffi::OsStr::new("--");
+        if super::bwrap::packaged_bwrap_path().map(std::ffi::OsStr::new)
+            != Some(self.program.as_os_str())
+            || self.args.last().map(std::ffi::OsString::as_os_str) != Some(terminator)
+            || self.args.iter().any(|value| value == "--info-fd")
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid Bubblewrap report command",
+            ));
+        }
+        let (read, write) = std::os::unix::net::UnixStream::pair()?;
+        let write: OwnedFd = write.into();
+        let file = std::fs::File::from(write);
+        self.args.pop();
+        self.args.extend([
+            std::ffi::OsString::from("--info-fd"),
+            file.as_raw_fd().to_string().into(),
+            terminator.into(),
+        ]);
+        self.bind_sources.push(std::sync::Arc::new(file));
+        Ok((
+            self.into_command(),
+            super::LinuxSandboxLaunchReport::new(read),
+        ))
+    }
+
     /// Build a standard command while retaining verified Linux bind sources
     /// until Bubblewrap consumes them. Callers can convert it to Tokio.
     #[must_use]
