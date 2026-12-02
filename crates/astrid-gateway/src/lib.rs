@@ -311,16 +311,19 @@ async fn run_inner(
         // doesn't apply here — axum-server opens its own listener.
         info!(addr = %addr, scheme = "https", "astrid-gateway listening (TLS)");
         let rustls = tls::load_rustls_config(tls_cfg).await?;
-        let (state, ()) = ready.start(|state, subscriptions| {
-            revocations::Subscriptions::start(state, subscriptions);
-        });
+        let (state, observers) = ready
+            .start(|state, subscriptions| revocations::Subscriptions::start(state, subscriptions));
         let router = tls::apply_hsts(routes::build_with_workspace_and_probe(
             Arc::clone(state),
             workspace_root,
             workspace_layout,
             capability_probe,
         ));
-        return tls::serve_https(addr, router, rustls, shutdown).await;
+        return revocations::RunningObservers::serve(
+            observers,
+            tls::serve_https(addr, router, rustls, shutdown),
+        )
+        .await;
     }
 
     warn_if_plaintext_non_loopback(addr);
@@ -363,9 +366,8 @@ async fn serve_http_listener(
         .context("failed to read bound gateway listener address")?;
     info!(addr = %bound, scheme = "http", "astrid-gateway listening");
 
-    let (state, ()) = ready.start(|state, subscriptions| {
-        revocations::Subscriptions::start(state, subscriptions);
-    });
+    let (state, observers) =
+        ready.start(|state, subscriptions| revocations::Subscriptions::start(state, subscriptions));
     let router = routes::build_with_workspace_and_probe(
         Arc::clone(state),
         workspace_root,
@@ -379,13 +381,14 @@ async fn serve_http_listener(
     // extension". The plain `axum::serve(listener, router)` shape
     // works for every other route but quietly breaks the redeem
     // path — caught at runtime by exercising the live daemon.
-    axum::serve(
+    let serving = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown)
-    .await
-    .context("gateway HTTP server failed")
+    .with_graceful_shutdown(shutdown);
+    revocations::RunningObservers::serve(observers, serving.into_future())
+        .await
+        .context("gateway HTTP server failed")
 }
 
-use std::future::Future;
+use std::future::{Future, IntoFuture};

@@ -40,11 +40,12 @@ struct FailingCasStore {
     fail_cas: AtomicBool,
     fail_set: AtomicBool,
     fail_reads: AtomicBool,
-    hydration_gate: Option<Arc<HydrationGate>>,
+    hydration_gate: Option<Arc<StorageGate>>,
+    write_gate: Option<Arc<StorageGate>>,
 }
 
 #[derive(Debug, Default)]
-struct HydrationGate {
+struct StorageGate {
     entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
 }
@@ -97,6 +98,10 @@ impl KvStore for FailingCasStore {
         expected: Option<&[u8]>,
         new: Vec<u8>,
     ) -> StorageResult<bool> {
+        if let Some(gate) = &self.write_gate {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
         if self.fail_cas.load(Ordering::Acquire) {
             return Err(StorageError::Internal(
                 "injected revocation CAS failure".to_owned(),
@@ -656,9 +661,11 @@ async fn device_delete_cas_failure_does_not_resurrect_scoped_bearer_after_restar
 
 #[tokio::test]
 async fn prebound_startup_keeps_events_received_during_hydration() {
-    let gate = Arc::new(HydrationGate::default());
+    let gate = Arc::new(StorageGate::default());
+    let write = Arc::new(StorageGate::default());
     let store = Arc::new(FailingCasStore {
         hydration_gate: Some(Arc::clone(&gate)),
+        write_gate: Some(Arc::clone(&write)),
         ..Default::default()
     });
     let bus = Arc::new(EventBus::new());
@@ -700,18 +707,33 @@ async fn prebound_startup_keeps_events_received_during_hydration() {
     assert!(verify_bearer(&state, &bearer).is_ok());
     gate.release.notify_one();
 
-    let denied = async {
-        while verify_bearer(&state, &bearer).is_ok() {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    };
     tokio::select! {
         result = &mut startup => panic!("serving stopped before observing the buffered event: {result:?}"),
-        result = tokio::time::timeout(std::time::Duration::from_secs(5), denied) =>
+        result = tokio::time::timeout(std::time::Duration::from_secs(5), write.entered.notified()) =>
             result.expect("the original observer must retain the event during hydration"),
     }
     shutdown.send(()).unwrap();
+    assert!(
+        std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(startup.as_mut().poll(cx).is_pending())
+        })
+        .await
+    );
+    write.release.notify_one();
     startup.await.unwrap();
+    assert!(
+        verify_bearer(&state, &bearer).is_err(),
+        "shutdown must wait for the admitted fence"
+    );
+    assert_eq!(
+        bus.publish(AstridEvent::Custom {
+            metadata: EventMetadata::new("listener-stop-test"),
+            name: "test.listener-stopped".into(),
+            data: serde_json::Value::Null,
+        }),
+        0,
+        "shutdown must release both receiver subscriptions",
+    );
 }
 
 #[tokio::test]

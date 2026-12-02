@@ -467,23 +467,80 @@ impl Subscriptions {
         })
     }
 
-    pub(crate) fn start(state: &crate::GatewayState, subscriptions: Option<Self>) {
+    pub(crate) fn start(
+        state: &crate::GatewayState,
+        subscriptions: Option<Self>,
+    ) -> Option<RunningObservers> {
         let Some(receivers) = subscriptions else {
             tracing::warn!(
                 "gateway running without a kernel event bus; live revocation events are unavailable"
             );
-            return;
+            return None;
         };
-        watch_principals(
-            receivers.principals,
-            Arc::clone(&state.revoked_at),
-            state.storage_kv.clone(),
-        );
-        watch_devices(
-            receivers.devices,
-            Arc::clone(&state.revoked_key_ids),
-            state.storage_kv.clone(),
-        );
+        let (stop, stopping) = tokio::sync::watch::channel(false);
+        Some(RunningObservers {
+            principals: watch_principals(
+                receivers.principals,
+                Arc::clone(&state.revoked_at),
+                state.storage_kv.clone(),
+                Some(stopping.clone()),
+            ),
+            devices: watch_devices(
+                receivers.devices,
+                Arc::clone(&state.revoked_key_ids),
+                state.storage_kv.clone(),
+                Some(stopping),
+            ),
+            stop,
+        })
+    }
+}
+
+/// Keep the subscriptions attached to the lifetime of the listener that uses them.
+pub(crate) struct RunningObservers {
+    principals: tokio::task::JoinHandle<()>,
+    devices: tokio::task::JoinHandle<()>,
+    stop: tokio::sync::watch::Sender<bool>,
+}
+
+impl RunningObservers {
+    fn stop(&self) {
+        self.stop.send_replace(true);
+    }
+
+    pub(crate) async fn serve<T>(
+        observers: Option<Self>,
+        serving: impl std::future::Future<Output = T>,
+    ) -> T {
+        let result = serving.await;
+        if let Some(mut observers) = observers {
+            observers.stop();
+            let _ = tokio::join!(&mut observers.principals, &mut observers.devices);
+        }
+        result
+    }
+}
+
+impl Drop for RunningObservers {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+// Stop only at the receive boundary. Once a watcher has accepted an event,
+// it keeps its storage and map-publication work through completion.
+async fn receive_live(
+    receiver: &mut astrid_events::EventReceiver,
+    stop: Option<&mut tokio::sync::watch::Receiver<bool>>,
+) -> Option<Arc<astrid_events::AstridEvent>> {
+    if let Some(stop) = stop {
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|stopped| *stopped) => None,
+            event = receiver.recv() => event,
+        }
+    } else {
+        receiver.recv().await
     }
 }
 
@@ -511,20 +568,22 @@ pub fn spawn_watcher(
     revoked_at: Arc<RwLock<HashMap<PrincipalId, u64>>>,
     storage: Option<Arc<dyn KvStore>>,
 ) {
-    watch_principals(
+    drop(watch_principals(
         bus.subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "revocation_watcher"),
         revoked_at,
         storage,
-    );
+        None,
+    ));
 }
 
 fn watch_principals(
     mut receiver: astrid_events::EventReceiver,
     revoked_at: Arc<RwLock<HashMap<PrincipalId, u64>>>,
     storage: Option<Arc<dyn KvStore>>,
-) {
+    mut stop: Option<tokio::sync::watch::Receiver<bool>>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        while let Some(event) = receiver.recv().await {
+        while let Some(event) = receive_live(&mut receiver, stop.as_mut()).await {
             let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
                 continue;
             };
@@ -614,7 +673,7 @@ fn watch_principals(
                 "bearer revocation recorded"
             );
         }
-    });
+    })
 }
 
 /// Spawn the per-device bearer-revocation watcher. Subscribes to the kernel's
@@ -643,20 +702,22 @@ pub fn spawn_key_revocation_watcher(
     revoked_key_ids: Arc<RwLock<std::collections::HashMap<String, u64>>>,
     storage: Option<Arc<dyn KvStore>>,
 ) {
-    watch_devices(
+    drop(watch_devices(
         bus.subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "key_revocation_watcher"),
         revoked_key_ids,
         storage,
-    );
+        None,
+    ));
 }
 
 fn watch_devices(
     mut receiver: astrid_events::EventReceiver,
     revoked_key_ids: Arc<RwLock<HashMap<String, u64>>>,
     storage: Option<Arc<dyn KvStore>>,
-) {
+    mut stop: Option<tokio::sync::watch::Receiver<bool>>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        while let Some(event) = receiver.recv().await {
+        while let Some(event) = receive_live(&mut receiver, stop.as_mut()).await {
             let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
                 continue;
             };
@@ -726,7 +787,7 @@ fn watch_devices(
             };
             tracing::info!(key_id = %key_id, revoked_at_epoch = durable_epoch, "device bearer revocation recorded");
         }
-    });
+    })
 }
 
 #[cfg(test)]
