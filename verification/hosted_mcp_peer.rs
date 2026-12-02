@@ -479,8 +479,8 @@ fn foreign_cleanup(capsule: &str, server: &str, generation: u64, other: u64)
 }
 
 /// Every successful hook send carries the selected handle, fixed tool and caller-supplied arguments.
-fn registered_hook<'a>(servers: &HashMap<String,Option<u64>>, capsule: &str, server: &str,
-    scope: Option<&str>, generation:u64, action: &'a str, payload:u64)
+fn registered_hook<'a>(servers: &HashMap<String,(u64,Option<u64>)>, capsule: &str, server: &str,
+    scope: Option<&str>, generation:u64, insertion:u64, action: &'a str, payload:u64)
     -> (result: Result<(u64,&'static str,(&'a str,u64)),LookupError>)
     requires hash_map_inv(servers),
     ensures ({
@@ -489,9 +489,9 @@ fn registered_hook<'a>(servers: &HashMap<String,Option<u64>>, capsule: &str, ser
         match result {
             Ok((handle,tool,args)) => tool@ == "astrid_hook_intercept"@ && args == (action,payload)
                 && exists|k:String| #[trigger] servers@.contains_key(k)
-                    && k@ == key && servers@[k] == Some(handle),
+                    && k@ == key && servers@[k] == (insertion,Some(handle)),
             Err(LookupError::Disconnected) => exists|k:String| #[trigger] servers@.contains_key(k)
-                && k@ == key && servers@[k].is_none(),
+                && k@ == key && (servers@[k].0 != insertion || servers@[k].1.is_none()),
             Err(LookupError::Missing) => forall|k:String| #[trigger] servers@.contains_key(k) ==> k@ != key,
         }
     }),
@@ -500,7 +500,12 @@ fn registered_hook<'a>(servers: &HashMap<String,Option<u64>>, capsule: &str, ser
     let call = crate::tool_call::ToolCall::hook(action,payload,
         |name: &'a str, value:u64| -> (args:(&'a str,u64)) ensures args == (name,value) { (name,value) });
     let bound = crate::tool_call::bind(servers,key.as_str(),call,
-        |entry: &Option<u64>| -> (p:Option<u64>) ensures p == *entry { *entry })?;
+        |entry: &(u64,Option<u64>)| -> (p:Option<u64>)
+            ensures p == if entry.0 == insertion { entry.1 } else { None }
+        {
+            crate::tool_call::current_peer(entry, entry.0 == insertion,
+                |row: &(u64,Option<u64>)| -> (p:Option<u64>) ensures p == row.1 { row.1 })
+        })?;
     Ok(bound.send(|peer:u64, tool:&'static str, args:(&'a str,u64)| -> (sent:(u64,&'static str,(&'a str,u64)))
         ensures sent == (peer,tool,args) { (peer,tool,args) }))
 }

@@ -46,12 +46,25 @@ impl<'a,P,A> RoutedCall<'a,P,A> {
         (self.peer,self.call.tool,self.call.arguments)
     }
 
+    pub(crate) fn tool(&self) -> (tool: &'a str)
+        ensures tool == self.parts().1,
+    { self.call.tool() }
+
     pub(crate) fn send<R,F: FnOnce(P,&'a str,A) -> R>(self, send: F) -> (out: R)
         requires send.requires(self.parts()),
         ensures send.ensures(self.parts(),out),
     {
         send(self.peer,self.call.tool,self.call.arguments)
     }
+}
+
+pub(super) fn current_peer<S,P,F: FnOnce(&S) -> Option<P>>(
+    row: &S, current: bool, peer: F,
+) -> (selected: Option<P>)
+    requires current ==> peer.requires((row,)),
+    ensures if current { peer.ensures((row,), selected) } else { selected.is_none() },
+{
+    if current { peer(row) } else { None }
 }
 
 pub(super) fn bind<'a,S,P,A,F: Fn(&S) -> Option<P>>(servers: &HashMap<String,S>,

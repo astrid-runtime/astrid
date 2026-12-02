@@ -270,7 +270,7 @@ impl ExecutionEngine for McpHostEngine {
         // Record ownership before the first await. If activation is cancelled
         // or times out halfway through process startup, request_cancel/unload
         // can still synchronously find and reclaim the manager entry.
-        let Some(activation) = self.teardown.register(server_id.clone()) else {
+        let Some(mut activation) = self.teardown.register(server_id.clone()) else {
             return Err(CapsuleError::ExecutionFailed(
                 "MCP runtime generation was retired before activation".to_string(),
             ));
@@ -309,6 +309,9 @@ impl ExecutionEngine for McpHostEngine {
                 |handle| activation.record_registration(self.mcp_client.clone(), handle),
             )
             .await;
+        if result.is_ok() {
+            activation.publish_registration();
+        }
         drop(activation);
         if self.teardown.retirement_started() {
             self.teardown
@@ -394,7 +397,7 @@ impl ExecutionEngine for McpHostEngine {
                 "MCP runtime generation is retired".to_string(),
             ));
         }
-        let server_id = self.teardown.server_id().ok_or_else(|| {
+        let registration = self.teardown.hook_registration().ok_or_else(|| {
             CapsuleError::ExecutionFailed("MCP server has not been loaded".to_string())
         })?;
 
@@ -402,12 +405,8 @@ impl ExecutionEngine for McpHostEngine {
             CapsuleError::ExecutionFailed(format!("failed to deserialize interceptor payload: {e}"))
         })?;
 
-        // Interceptor hooks are kernel-internal infrastructure, not
-        // user-facing tool calls. Use the bare inner McpClient directly -
-        // no capability check needed for the kernel invoking its own hooks.
-        let client = self.mcp_client.inner().clone();
-
-        let result = client.call_hook(&server_id, action, params);
+        // The activation handle limits this internal hook to its own insertion.
+        let result = registration.call_hook(action, params);
         let result = tokio::select! {
             () = self.cancelled.cancelled() => {
                 return Err(CapsuleError::ExecutionFailed(

@@ -38,6 +38,7 @@ struct TeardownState {
 struct Lifecycle {
     phase: Phase,
     activation_held: bool,
+    active: Option<McpRegistration>,
     registrations: Vec<Box<dyn RetirementTarget>>,
     completion: Option<Result<(), String>>,
 }
@@ -47,11 +48,29 @@ struct Lifecycle {
 pub(super) struct ActivationGuard {
     state: Arc<TeardownState>,
     hold: Option<Activation>,
+    pending: Option<McpRegistration>,
 }
 
 impl ActivationGuard {
-    pub(super) fn record_registration(&self, client: SecureMcpClient, handle: McpRegistration) {
-        self.record(Box::new(ManagedRegistration { client, handle }));
+    pub(super) fn record_registration(&mut self, client: SecureMcpClient, handle: McpRegistration) {
+        self.record(Box::new(ManagedRegistration {
+            client,
+            handle: handle.clone(),
+        }));
+        self.pending = Some(handle);
+    }
+
+    pub(super) fn publish_registration(&mut self) {
+        let Some(hold) = self.hold.as_ref() else {
+            return;
+        };
+        let mut lifecycle = self
+            .state
+            .lifecycle
+            .lock()
+            .expect("MCP teardown lock poisoned");
+        let Lifecycle { phase, active, .. } = &mut *lifecycle;
+        cleanup::publish_hook_registration(phase, hold, active, &mut self.pending);
     }
 
     fn record(&self, target: Box<dyn RetirementTarget>) {
@@ -95,6 +114,7 @@ impl McpTeardown {
                 lifecycle: Mutex::new(Lifecycle {
                     phase: Phase::Open(None),
                     activation_held: false,
+                    active: None,
                     registrations: Vec::new(),
                     completion: None,
                 }),
@@ -115,13 +135,25 @@ impl McpTeardown {
         let Lifecycle {
             phase,
             activation_held,
+            active,
             ..
         } = &mut *state;
         let hold = cleanup::hold_activation(phase, activation_held, server_id)?;
+        *active = None;
         Some(ActivationGuard {
             state: Arc::clone(&self.state),
             hold: Some(hold),
+            pending: None,
         })
+    }
+
+    pub(super) fn hook_registration(&self) -> Option<McpRegistration> {
+        let state = self
+            .state
+            .lifecycle
+            .lock()
+            .expect("MCP teardown lock poisoned");
+        cleanup::hook_registration(&state.phase, state.activation_held, &state.active).cloned()
     }
 
     pub(super) fn server_id(&self) -> Option<String> {
@@ -145,15 +177,17 @@ impl McpTeardown {
     }
 
     pub(super) fn start(&self) {
-        let Some(work) = self
-            .state
-            .lifecycle
-            .lock()
-            .expect("MCP teardown lock poisoned")
-            .phase
-            .begin()
-        else {
-            return;
+        let work = {
+            let mut state = self
+                .state
+                .lifecycle
+                .lock()
+                .expect("MCP teardown lock poisoned");
+            let Some(work) = state.phase.begin() else {
+                return;
+            };
+            state.active = None;
+            work
         };
         let state = Arc::clone(&self.state);
         astrid_runtime::spawn(async move {

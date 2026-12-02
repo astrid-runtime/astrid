@@ -592,6 +592,23 @@ impl ServerManager {
             .map_err(|error| Self::lookup_error(name, &error))
     }
 
+    pub(crate) async fn bind_registered_call<'a>(
+        &self,
+        registration: &Arc<Registration>,
+        call: tool_call::ToolCall<'a, serde_json::Value>,
+    ) -> McpResult<tool_call::RoutedCall<'a, Peer<RoleClient>, serde_json::Value>> {
+        let running = self.running.read().await;
+        let name = registration.key();
+        tool_call::bind(&running, name, call, |row| {
+            tool_call::current_peer(
+                row,
+                Arc::ptr_eq(&row.registration, registration),
+                RunningServer::peer,
+            )
+        })
+        .map_err(|error| Self::lookup_error(name, &error))
+    }
+
     fn lookup_error(name: &str, error: &peer_selection::LookupError) -> McpError {
         match error {
             peer_selection::LookupError::Missing => McpError::ServerNotRunning {

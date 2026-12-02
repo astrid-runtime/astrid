@@ -10,8 +10,8 @@ use tracing::{debug, info, warn};
 use crate::capabilities::{CapabilitiesHandler, ServerNotice};
 use crate::config::{ServerConfig, ServersConfig};
 use crate::error::{McpError, McpResult};
-use crate::server::tool_call::ToolCall;
-use crate::server::{ServerManager, StartedStdio, StdioStart, start_stdio};
+use crate::server::tool_call::{RoutedCall, ToolCall};
+use crate::server::{Registration, ServerManager, StartedStdio, StdioStart, start_stdio};
 use crate::types::{ToolDefinition, ToolResult};
 
 use tokio::sync::mpsc;
@@ -26,6 +26,24 @@ pub struct McpRegistration {
 impl McpRegistration {
     pub(crate) fn name(&self) -> &str {
         self.registration.key()
+    }
+
+    /// Invoke a native capsule interceptor on this exact registration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this insertion is no longer connected or the hook fails.
+    pub async fn call_hook(&self, action: &str, payload: Value) -> McpResult<ToolResult> {
+        let call = ToolCall::hook(
+            action,
+            payload,
+            |hook, payload| serde_json::json!({ "hook": hook, "payload": payload }),
+        );
+        let bound = self
+            .manager
+            .bind_registered_call(&self.registration, call)
+            .await?;
+        McpClient::send_bound(self.name(), bound).await
     }
 }
 
@@ -43,6 +61,13 @@ pub struct McpClient {
 }
 
 impl McpClient {
+    pub(crate) fn registration_handle(&self, registration: Arc<Registration>) -> McpRegistration {
+        McpRegistration {
+            manager: Arc::clone(&self.servers),
+            registration,
+        }
+    }
+
     /// Create a new MCP client.
     #[must_use]
     pub fn new(servers: ServerManager) -> Self {
@@ -166,10 +191,7 @@ impl McpClient {
     ) -> McpResult<()> {
         let registration = self.servers.register(name, config).await?;
         // Publish the exact insertion to its owner before the next suspension.
-        registered(McpRegistration {
-            manager: Arc::clone(&self.servers),
-            registration: Arc::clone(&registration),
-        });
+        registered(self.registration_handle(Arc::clone(&registration)));
         self.servers
             .connect_server_with_stdio_start(
                 &registration,
@@ -276,29 +298,17 @@ impl McpClient {
         self.call_request(server, ToolCall::new(tool, args)).await
     }
 
-    /// Invoke a native capsule interceptor on its registered MCP server.
-    ///
-    /// # Errors
-    ///
-    /// Returns the lookup or transport error from the underlying tool call.
-    pub async fn call_hook(
-        &self,
-        server: &str,
-        action: &str,
-        payload: Value,
-    ) -> McpResult<ToolResult> {
-        let call = ToolCall::hook(
-            action,
-            payload,
-            |hook, payload| serde_json::json!({ "hook": hook, "payload": payload }),
-        );
-        self.call_request(server, call).await
+    async fn call_request(&self, server: &str, call: ToolCall<'_, Value>) -> McpResult<ToolResult> {
+        let bound = self.servers.bind_call(server, call).await?;
+        Self::send_bound(server, bound).await
     }
 
-    async fn call_request(&self, server: &str, call: ToolCall<'_, Value>) -> McpResult<ToolResult> {
-        let tool = call.tool();
+    async fn send_bound(
+        server: &str,
+        bound: RoutedCall<'_, rmcp::service::Peer<rmcp::service::RoleClient>, Value>,
+    ) -> McpResult<ToolResult> {
+        let tool = bound.tool();
         debug!(server = server, tool = tool, "Calling MCP tool");
-        let bound = self.servers.bind_call(server, call).await?;
         let result = bound
             .send(|peer, tool, args| async move {
                 let arguments = match args {

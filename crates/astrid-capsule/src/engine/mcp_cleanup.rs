@@ -108,6 +108,32 @@ pub(super) fn release_activation(held: &mut bool, _guard: Activation)
     *held = false;
 }
 
+pub(super) fn hook_registration<'a, T>(
+    phase: &Phase, held: bool, active: &'a Option<T>,
+) -> (registration: Option<&'a T>)
+    ensures registration == if (*phase) is Open && !held {
+        match active { Some(handle) => Some(handle), None => None }
+    } else { None },
+{
+    if matches!(phase, Phase::Open(_)) && !held {
+        active.as_ref()
+    } else {
+        None
+    }
+}
+
+pub(super) fn publish_hook_registration<T>(
+    phase: &Phase, _hold: &Activation, active: &mut Option<T>, pending: &mut Option<T>,
+)
+    ensures
+        (*phase) is Open ==> *final(active) == *old(pending) && final(pending).is_none(),
+        !((*phase) is Open) ==> *final(active) == *old(active) && *final(pending) == *old(pending),
+{
+    if matches!(phase, Phase::Open(_)) {
+        *active = pending.take();
+    }
+}
+
 /// Completion cannot consume the worker until the activation releases its hold.
 pub(super) fn finish_after_activation(phase: &mut Phase, held: bool, work: Cleanup)
     -> (completed: bool)

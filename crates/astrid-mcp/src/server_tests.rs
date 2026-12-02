@@ -242,8 +242,11 @@ async fn tool_call_reaches_only_the_selected_generation_peer() {
     assert_eq!(old_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 
     let payload = serde_json::json!({"items": [null, 7], "hook": "nested"});
-    let hook = client
-        .call_hook("generation-2", "inspect", payload.clone())
+    let manager = client.server_manager();
+    let registration =
+        client.registration_handle(manager.registration("generation-2").await.unwrap());
+    let hook = registration
+        .call_hook("inspect", payload.clone())
         .await
         .unwrap();
     let observed: serde_json::Value = serde_json::from_str(&hook.text_content()).unwrap();
@@ -254,8 +257,16 @@ async fn tool_call_reaches_only_the_selected_generation_peer() {
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert_eq!(old_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 
+    manager.stop("generation-2").await.unwrap();
+    let (replacement_calls, replacement_task) = register_test_peer(manager, "generation-2").await;
+    assert!(registration.call_hook("inspect", payload).await.is_err());
+    assert_eq!(
+        replacement_calls.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+
     client.server_manager().stop_all().await.unwrap();
-    for server in [old_task, task] {
+    for server in [old_task, task, replacement_task] {
         tokio::time::timeout(std::time::Duration::from_secs(1), server)
             .await
             .expect("server should stop after its client disconnects")

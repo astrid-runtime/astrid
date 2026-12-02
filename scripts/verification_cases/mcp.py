@@ -64,6 +64,18 @@ def defects():
     )
     activation = Path("crates/astrid-capsule/src/engine/mcp_cleanup.rs")
     yield (
+        "MCP hook admission exposes a handle during activation or retirement",
+        activation,
+        lambda text: replace_once(text, "    if matches!(phase, Phase::Open(_)) && !held {", "    if !held {"),
+        activation,
+    )
+    yield (
+        "MCP hook may select the peer of a replacement registration",
+        Path("crates/astrid-mcp/src/server/tool_call.rs"),
+        lambda text: replace_once(text, "    if current { peer(row) } else { None }", "    peer(row)"),
+        Path("crates/astrid-mcp/src/server/tool_call.rs"),
+    )
+    yield (
         "MCP activation cleanup may complete while the guard is held",
         activation,
         lambda text: replace_once(text, "    !held && phase.finish(work)", "    phase.finish(work)"),
