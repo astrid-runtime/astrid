@@ -627,6 +627,71 @@ async fn check_agent_fail_fast(router: Router, bearer: &str) {
     );
 }
 
+async fn check_kernel_authority_at_http_delivery(
+    kernel: &Arc<astrid_kernel::Kernel>,
+    home: &astrid_core::dirs::AstridHome,
+) {
+    let principal = PrincipalId::new("response-test-owner").unwrap();
+    let device = DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0);
+    let token_key = device.key_id.clone();
+    let registration = device.registration_id;
+    let mut profile = PrincipalProfile::default();
+    profile.auth.methods.push(AuthMethod::Keypair);
+    profile.add_device(device);
+    profile.save(home, &principal).unwrap();
+    let uid = astrid_core::PrincipalUid::from_bytes([0x91; 32]);
+    kernel
+        .principal_directory()
+        .register(principal.clone(), uid)
+        .unwrap();
+
+    let mut state = GatewayState::new(GatewayConfig::default(), None, None, None, None, None, None)
+        .expect("isolated gateway state for response delivery");
+    let kernel_for_response = Arc::clone(kernel);
+    let unshared = Arc::get_mut(&mut state).unwrap();
+    unshared.principal_directory = Some(kernel.principal_directory().clone());
+    unshared.response_authority = Some(Arc::new(move |caller, release| {
+        kernel_for_response.with_gateway_response_authority(
+            &caller.principal,
+            caller.principal_uid,
+            caller.device_stamp(),
+            release,
+        );
+    }));
+    let bearer = astrid_gateway::auth::mint_device_bearer(
+        &state.signing.signer,
+        &principal,
+        &token_key,
+        registration,
+        600,
+    );
+    let request = || {
+        Request::get("/api/auth/me")
+            .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let router = routes::build(state);
+
+    let live = router.clone().oneshot(request()).await.unwrap();
+    assert_eq!(live.status(), StatusCode::OK);
+    assert!(!to_bytes(live.into_body(), 4096).await.unwrap().is_empty());
+
+    let admitted = router.clone().oneshot(request()).await.unwrap();
+    assert_eq!(admitted.status(), StatusCode::OK);
+    kernel
+        .capabilities
+        .begin_principal_retirement(principal.clone())
+        .await;
+    assert!(to_bytes(admitted.into_body(), 4096).await.is_err());
+    let denied = router.oneshot(request()).await.unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    kernel
+        .capabilities
+        .finish_principal_retirement(&principal)
+        .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kernel_and_gateway_boot_against_shared_home() {
     let home_dir = tempfile::tempdir().expect("tempdir");
@@ -722,6 +787,7 @@ async fn kernel_and_gateway_boot_against_shared_home() {
     // agent-loop fail-fast path closes immediately when no capsule
     // is loaded.
     check_bearer_roundtrip(router, &state).await;
+    check_kernel_authority_at_http_delivery(&kernel, &home).await;
 
     check_live_audit_device_attenuation(&kernel, &state, gateway_listener).await;
 
