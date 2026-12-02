@@ -102,6 +102,7 @@ INPUTS = [
     Path("crates/astrid-cli/src/commands/mcp/mrtr_redemption.rs"),
     Path("crates/astrid-capsule/src/engine/mcp_cleanup.rs"),
     Path("crates/astrid-capsule/src/engine/mcp/command_grant.rs"),
+    Path("crates/astrid-capsule/src/engine/mcp/command_path/selection.rs"),
     Path("crates/astrid-capsule/src/engine/mcp/launch_scope.rs"),
     Path("crates/astrid-capsule/src/engine/mcp_registration.rs"),
     Path("verification/hosted_batch_slots.rs"),

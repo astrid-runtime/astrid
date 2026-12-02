@@ -5,6 +5,19 @@ from .common import replace_once
 
 
 def defects():
+    command_path = Path("crates/astrid-capsule/src/engine/mcp/command_path/selection.rs")
+    yield (
+        "Native MCP package resolution may search PATH for an explicit relative command",
+        command_path,
+        lambda text: replace_once(text, "Ok(None) if bare => Choice::SearchPath,", "Ok(None) if !bare => Choice::SearchPath,"),
+        command_path,
+    )
+    yield (
+        "Native MCP package resolution may search PATH after a package error",
+        command_path,
+        lambda text: replace_once(text, "Err(error) => Choice::Refused(error),\n    }\n}", "Err(_) => Choice::SearchPath,\n    }\n}"),
+        command_path,
+    )
     command_grant = Path("crates/astrid-capsule/src/engine/mcp/command_grant.rs")
     yield (
         "Native MCP command grant may admit a different executable field",
