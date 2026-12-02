@@ -10,6 +10,7 @@ use astrid_core::PrincipalId;
 
 mod dispatch;
 mod native_prompt;
+pub use native_prompt::{NativePromptLease, NativePromptLifetime};
 mod publication;
 
 #[cfg(test)]
@@ -90,7 +91,7 @@ pub struct EventBus {
     ordered_delivery: crate::ordered_delivery::OrderedSlot,
     /// Registry for synchronous subscribers.
     registry: Arc<SubscriberRegistry>,
-    native_prompts: Arc<SubscriberRegistry>,
+    native_prompts: Arc<native_prompt::NativePromptObservers>,
     /// Channel capacity.
     capacity: usize,
     /// Monotonic sequence counter for IPC message ordering.
@@ -129,7 +130,7 @@ impl EventBus {
             delivery_admitter: Arc::new(parking_lot::RwLock::new(None)),
             ordered_delivery: Arc::new(parking_lot::Mutex::new(None)),
             registry: Arc::new(SubscriberRegistry::new()),
-            native_prompts: Arc::new(SubscriberRegistry::new()),
+            native_prompts: Arc::default(),
             capacity,
             ipc_seq: Arc::new(AtomicU64::new(1)),
             publish_order: Arc::new(parking_lot::ReentrantMutex::new(())),

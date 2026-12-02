@@ -430,10 +430,12 @@ fn private_prompt_queue_is_bound_to_owner_and_device() {
             .is_some()
     );
     let publish = |target: Option<PrincipalUid>, fingerprint: Option<&str>| {
+        let request_id = uuid::Uuid::new_v4();
+        let lifetime = astrid_events::NativePromptLifetime::new(request_id);
         let mut message = IpcMessage::new(
             Topic::private_elicit_request(),
             IpcPayload::ElicitRequest {
-                request_id: uuid::Uuid::new_v4(),
+                request_id,
                 capsule_id: "test".into(),
                 field: astrid_types::ipc::OnboardingField {
                     key: "token".into(),
@@ -450,10 +452,13 @@ fn private_prompt_queue_is_bound_to_owner_and_device() {
         message.transport_principal_uid = target.map(|binding| *binding.as_bytes());
         message.device_key_id = fingerprint.map(str::to_owned);
         message.device_registration_id = fingerprint.and(stamp.registration);
-        let delivered = bus.publish_native_prompt(&AstridEvent::Ipc {
-            metadata: EventMetadata::new("test"),
-            message,
-        });
+        let delivered = bus.publish_native_prompt(
+            &AstridEvent::Ipc {
+                metadata: EventMetadata::new("test"),
+                message,
+            },
+            &lifetime.lease(),
+        );
         assert_eq!(delivered, fingerprint.is_some());
     };
 

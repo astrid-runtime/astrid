@@ -7,7 +7,7 @@ use std::task::{Context, Poll};
 
 use astrid_core::profile::device_sessions::DeviceSession;
 use astrid_core::{PrincipalId, PrincipalUid};
-use astrid_events::ipc::DeviceStamp;
+use astrid_events::{NativePromptLease, ipc::DeviceStamp};
 use tokio::io::AsyncWrite;
 
 use super::{egress, handshake::AuthenticatedIdentity, transport_identity};
@@ -186,6 +186,18 @@ impl<'a, W> ScopedWriter<'a, W> {
         Self { writer, authority }
     }
 
+    pub(super) fn for_prompt<'s>(
+        &'s mut self,
+        lease: &'s NativePromptLease,
+    ) -> PromptWriter<'s, 'a, W> {
+        PromptWriter {
+            writer: self,
+            lease,
+            started: false,
+            retired_poll: false,
+        }
+    }
+
     fn poll_authorized<T>(
         &mut self,
         operation: impl FnOnce(&mut W) -> Poll<io::Result<T>>,
@@ -235,6 +247,62 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for ScopedWriter<'_, W> {
         self.get_mut()
             .poll_authorized(|writer| Pin::new(writer).poll_shutdown(cx))
     }
+}
+
+/// Preserve framing when a waiter retires against buffered output.
+pub(super) struct PromptWriter<'s, 'a, W> {
+    writer: &'s mut ScopedWriter<'a, W>,
+    lease: &'s NativePromptLease,
+    started: bool,
+    retired_poll: bool,
+}
+
+impl<W> PromptWriter<'_, '_, W> {
+    fn poll_prompt<T>(
+        &mut self,
+        operation: impl FnOnce(&mut W) -> Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
+        let retired_poll = &mut self.retired_poll;
+        let lease = self.lease;
+        self.writer.poll_authorized(|writer| {
+            // Keep the order kernel authority → device session → request.
+            let Some(_prompt) = lease.commit_guard() else {
+                *retired_poll = true;
+                return Poll::Ready(Err(prompt_retired()));
+            };
+            operation(writer)
+        })
+    }
+
+    pub(super) fn discarded(&self, retired_while_pending: bool) -> bool {
+        !self.started && (self.retired_poll || retired_while_pending)
+    }
+}
+
+impl<W: AsyncWrite + Unpin> AsyncWrite for PromptWriter<'_, '_, W> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let result = self.poll_prompt(|writer| Pin::new(writer).poll_write(cx, buf));
+        if matches!(&result, Poll::Ready(Ok(written)) if *written != 0) {
+            self.started = true;
+        }
+        result
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.poll_prompt(|writer| Pin::new(writer).poll_flush(cx))
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.writer).poll_shutdown(cx)
+    }
+}
+
+pub(super) fn prompt_retired() -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, "private prompt retired")
 }
 
 fn refused<T>() -> Poll<io::Result<T>> {

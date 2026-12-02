@@ -1003,7 +1003,7 @@ async fn active_cancellation_preserves_blocked_management_and_human_reply() {
         .recv()
         .await
         .expect("native terminal despite non-draining consumer");
-    assert!(matches!(&*terminal, AstridEvent::Ipc { message, .. }
+    assert!(matches!(&*terminal.event, AstridEvent::Ipc { message, .. }
         if message.request_owner == Some(retired)
         && matches!(message.payload, IpcPayload::AgentResponse { is_final: true, .. })));
     assert_eq!(receiver.session(), None);

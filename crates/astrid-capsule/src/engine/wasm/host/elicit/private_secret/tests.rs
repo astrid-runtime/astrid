@@ -19,7 +19,7 @@ fn observe_private_prompts(
     bus: &astrid_events::EventBus,
 ) -> tokio::sync::mpsc::UnboundedReceiver<Arc<AstridEvent>> {
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-    bus.observe_native_prompts(move |event| {
+    bus.observe_native_prompts(move |event, _| {
         let _ = sender.send(Arc::new(event.clone()));
     });
     receiver

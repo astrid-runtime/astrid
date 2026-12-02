@@ -9,7 +9,7 @@ use super::reply_claim::Phase;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use astrid_events::ipc::{IpcMessage, RequestOwnerId, Topic};
-use astrid_events::{AstridEvent, EventBus};
+use astrid_events::{AstridEvent, EventBus, NativePromptLease};
 
 use super::{CLIENT_EGRESS_CAPACITY, EVENT_SOURCE, MAX_PAYLOAD_BYTES, event_topic, routing};
 
@@ -45,7 +45,7 @@ struct PendingReply {
 
 #[derive(Default)]
 struct QueueState {
-    events: DeliveryQueue<Arc<AstridEvent>>,
+    events: DeliveryQueue<QueuedFrame>,
     human_replies: HashMap<ReplyKey, PendingReply>,
     human_reply_bytes: usize,
 }
@@ -82,6 +82,11 @@ impl ReplyKey {
             .len()
             .saturating_add(self.selection_id.as_ref().map_or(0, String::len))
     }
+}
+
+pub(super) struct QueuedFrame {
+    pub(super) event: Arc<AstridEvent>,
+    pub(super) prompt: Option<NativePromptLease>,
 }
 
 pub(super) struct EgressQueue {
@@ -216,19 +221,19 @@ impl Registry {
         let weak_registry = Arc::downgrade(&registry);
         event_bus.observe_permanently(EVENT_SOURCE, move |event| {
             if let Some(registry) = weak_registry.upgrade() {
-                registry.route_event(event);
+                registry.route_event(event, None);
             }
         });
         let weak_registry = Arc::downgrade(&registry);
-        event_bus.observe_native_prompts(move |event| {
+        event_bus.observe_native_prompts(move |event, lease| {
             if let Some(registry) = weak_registry.upgrade() {
-                registry.route_event(event);
+                registry.route_event(event, Some(lease));
             }
         });
         registry
     }
 
-    fn route_event(&self, event: &AstridEvent) {
+    fn route_event(&self, event: &AstridEvent, prompt: Option<&NativePromptLease>) {
         let Some(message) = event_message(event) else {
             return;
         };
@@ -306,7 +311,13 @@ impl Registry {
             {
                 super::turn_correlation::bind_terminal(message, active_owner);
             }
-            client.queue.enqueue(delivered, event_bytes);
+            client.queue.enqueue_frame(
+                QueuedFrame {
+                    event: delivered,
+                    prompt: prompt.cloned(),
+                },
+                event_bytes,
+            );
             if completed {
                 finished_owner = Some(*id);
             }
@@ -601,12 +612,12 @@ impl Subscription {
 
     #[cfg(test)]
     pub(super) async fn recv(&mut self) -> Result<Arc<AstridEvent>, RecvError> {
-        self.queue.recv().await
+        self.queue.recv().await.map(|frame| frame.event)
     }
 
     #[cfg(test)]
     pub(super) fn try_recv(&mut self) -> Result<Arc<AstridEvent>, TryRecvError> {
-        self.queue.try_recv()
+        self.queue.try_recv().map(|frame| frame.event)
     }
 }
 
@@ -627,7 +638,18 @@ impl EgressQueue {
         }
     }
 
+    #[cfg(test)]
     fn enqueue(&self, event: Arc<AstridEvent>, bytes: usize) {
+        self.enqueue_frame(
+            QueuedFrame {
+                event,
+                prompt: None,
+            },
+            bytes,
+        );
+    }
+
+    fn enqueue_frame(&self, frame: QueuedFrame, bytes: usize) {
         let mut state = self
             .state
             .lock()
@@ -635,7 +657,7 @@ impl EgressQueue {
         if state.events.is_closed() {
             return;
         }
-        let human_reply = event_message(&event).and_then(|message| {
+        let human_reply = event_message(&frame.event).and_then(|message| {
             use astrid_types::ipc::IpcPayload;
             let owner = message.request_owner?;
             let mut selection_id = None;
@@ -683,7 +705,7 @@ impl EgressQueue {
                             > CLIENT_EGRESS_BYTE_BUDGET.saturating_sub(state.human_reply_bytes)))
         });
         if !state.events.enqueue(
-            event,
+            frame,
             bytes,
             CLIENT_EGRESS_CAPACITY,
             CLIENT_EGRESS_BYTE_BUDGET,
@@ -708,7 +730,7 @@ impl EgressQueue {
         self.ready.notify_one();
     }
 
-    pub(super) async fn recv(&self) -> Result<Arc<AstridEvent>, RecvError> {
+    pub(super) async fn recv(&self) -> Result<QueuedFrame, RecvError> {
         loop {
             // Register before inspecting state so a publisher cannot notify
             // between the empty check and this task beginning to wait.
@@ -728,7 +750,7 @@ impl EgressQueue {
         }
     }
 
-    pub(super) fn try_recv(&self) -> Result<Arc<AstridEvent>, TryRecvError> {
+    pub(super) fn try_recv(&self) -> Result<QueuedFrame, TryRecvError> {
         let mut state = self
             .state
             .lock()

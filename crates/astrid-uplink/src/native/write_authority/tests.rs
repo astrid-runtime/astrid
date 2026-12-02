@@ -7,7 +7,7 @@ use std::task::{Context, Poll, Waker};
 
 use super::*;
 use astrid_core::profile::{DeviceKeyId, device_sessions::DeviceSessions};
-use astrid_events::ipc::RequestOwnerId;
+use astrid_events::{AstridEvent, ipc::RequestOwnerId};
 
 struct RecordingSocket {
     live: Arc<Mutex<bool>>,
@@ -293,4 +293,141 @@ fn writer_refuses_another_session_with_the_same_generation() {
             Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied
         ));
     }
+}
+
+fn private_prompt_event(identity: &AuthenticatedIdentity, request_id: uuid::Uuid) -> AstridEvent {
+    use astrid_types::{
+        Topic,
+        ipc::{IpcMessage, IpcPayload, OnboardingField, OnboardingFieldType},
+    };
+
+    let mut message = IpcMessage::new(
+        Topic::private_elicit_request(),
+        IpcPayload::ElicitRequest {
+            request_id,
+            capsule_id: "test".into(),
+            field: OnboardingField {
+                key: "token".into(),
+                prompt: "Token".into(),
+                description: None,
+                field_type: OnboardingFieldType::Secret,
+                default: None,
+                placeholder: None,
+            },
+        },
+        uuid::Uuid::nil(),
+    )
+    .with_principal(identity.principal.as_str())
+    .with_device_key_id(identity.device_key_id.clone().unwrap());
+    message.transport_principal_uid = identity.principal_uid.map(|uid| *uid.as_bytes());
+    message.device_registration_id = identity.device_stamp().registration;
+    AstridEvent::Ipc {
+        metadata: astrid_events::EventMetadata::new("test"),
+        message,
+    }
+}
+
+#[tokio::test]
+async fn cancelled_prompt_is_discarded_from_the_signed_queue_before_any_frame_bytes() {
+    use super::super::output::forward_queued;
+    use astrid_events::{EventBus, NativePromptLifetime};
+
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let identity = identity(uid);
+    let sessions = DeviceSessions::default();
+    let device = session_for(&sessions, &identity);
+    let live = Arc::new(Mutex::new(true));
+    let authority = authority(&live, uid);
+    let socket_polls = Arc::new(AtomicUsize::new(0));
+    let socket = RecordingSocket {
+        live,
+        writes: Arc::clone(&socket_polls),
+        flushes: Arc::default(),
+        shutdowns: Arc::default(),
+        suspend_body: false,
+    };
+    let mut writer = ScopedWriter::new(socket, &identity, Some(&authority), Some(&device));
+    let bus = Arc::new(EventBus::new());
+    let registry = egress::Registry::install(&bus);
+    let receiver = registry.subscribe_bound(
+        identity.principal.to_string(),
+        identity.principal_uid,
+        identity.device_stamp(),
+        identity.request_owner,
+    );
+    let (binding, queue) =
+        NativeDeliveryBinding::open(&identity, Some(&authority.lookup), &receiver).unwrap();
+    let expired_id = uuid::Uuid::new_v4();
+    let expired = NativePromptLifetime::new(expired_id);
+    assert!(bus.publish_native_prompt(
+        &private_prompt_event(&identity, expired_id),
+        &expired.lease()
+    ));
+    expired.retire();
+    let live_id = uuid::Uuid::new_v4();
+    let pending = NativePromptLifetime::new(live_id);
+    assert!(bus.publish_native_prompt(&private_prompt_event(&identity, live_id), &pending.lease()));
+    let mut stream_state = std::collections::HashMap::new();
+    let discarded = queue.try_recv().unwrap();
+    forward_queued(&mut writer, &discarded, &binding, &mut stream_state)
+        .await
+        .unwrap();
+    assert_eq!(socket_polls.load(Ordering::Relaxed), 0);
+    let delivered = queue.try_recv().unwrap();
+    forward_queued(&mut writer, &delivered, &binding, &mut stream_state)
+        .await
+        .unwrap();
+    assert_eq!(socket_polls.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn retiring_a_partially_written_prompt_refuses_the_next_socket_poll() {
+    use super::super::output::forward_queued;
+    use astrid_events::NativePromptLifetime;
+
+    let uid = PrincipalUid::from_bytes([2; 32]);
+    let identity = identity(uid);
+    let sessions = DeviceSessions::default();
+    let device = session_for(&sessions, &identity);
+    let live = Arc::new(Mutex::new(true));
+    let authority = authority(&live, uid);
+    let socket_polls = Arc::new(AtomicUsize::new(0));
+    let socket = RecordingSocket {
+        live,
+        writes: Arc::clone(&socket_polls),
+        flushes: Arc::default(),
+        shutdowns: Arc::default(),
+        suspend_body: true,
+    };
+    let mut writer = ScopedWriter::new(socket, &identity, Some(&authority), Some(&device));
+    let binding = NativeDeliveryBinding {
+        identity: &identity,
+        lookup: Some(&authority.lookup),
+    };
+    let request_id = uuid::Uuid::new_v4();
+    let pending = NativePromptLifetime::new(request_id);
+    let frame = egress::QueuedFrame {
+        event: Arc::new(private_prompt_event(&identity, request_id)),
+        prompt: Some(pending.lease()),
+    };
+    let mut stream_state = std::collections::HashMap::new();
+    let mut write = pin!(forward_queued(
+        &mut writer,
+        &frame,
+        &binding,
+        &mut stream_state
+    ));
+    assert!(
+        write
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    assert_eq!(socket_polls.load(Ordering::Relaxed), 2);
+    pending.retire();
+    assert_eq!(
+        write.await.unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(socket_polls.load(Ordering::Relaxed), 2);
 }

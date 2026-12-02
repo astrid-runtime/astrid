@@ -495,7 +495,10 @@ async fn hosted_private_reply_requires_scope_and_the_waiters_immutable_owner() {
         .unwrap()
         .unwrap();
     let request_id = current.id().as_uuid();
-    assert!(bus.publish_native_prompt(&hosted_prompt(&native, request_id, uid)));
+    assert!(bus.publish_native_prompt(
+        &hosted_prompt(&native, request_id, uid),
+        current.prompt_lease()
+    ));
     let prompt: serde_json::Value = serde_json::from_slice(&read_frame(&mut stream).await).unwrap();
     assert_eq!(prompt["topic"], Topic::private_elicit_request().as_str());
     assert_eq!(prompt["payload"]["request_id"], request_id.to_string());

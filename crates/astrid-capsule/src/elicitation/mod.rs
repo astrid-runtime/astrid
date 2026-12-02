@@ -246,6 +246,7 @@ pub struct PendingSecretElicits {
 }
 
 struct Slot {
+    prompt: astrid_events::NativePromptLifetime,
     responder: Option<(DeviceKeyId, Option<Uuid>)>,
     identity: SecretElicitIdentity,
     expected: ElicitAnswerKind,
@@ -256,6 +257,7 @@ struct Slot {
 /// release the slot.
 #[must_use = "dropping the wait cancels the pending secret elicit"]
 pub struct SecretElicitWait {
+    prompt: astrid_events::NativePromptLease,
     id: SecretElicitId,
     identity: SecretElicitIdentity,
     registry: Arc<PendingSecretElicits>,
@@ -381,6 +383,8 @@ impl PendingSecretElicits {
         }
         let (tx, rx) = oneshot::channel();
         let id = SecretElicitId::generate();
+        let prompt = astrid_events::NativePromptLifetime::new(id.as_uuid());
+        let prompt_lease = prompt.lease();
         let wait_identity = identity.clone();
         {
             let mut slots = self.slots.lock();
@@ -390,6 +394,7 @@ impl PendingSecretElicits {
             slots.insert(
                 id,
                 Slot {
+                    prompt,
                     responder,
                     identity,
                     expected,
@@ -398,6 +403,7 @@ impl PendingSecretElicits {
             );
         }
         Ok(SecretElicitWait {
+            prompt: prompt_lease,
             id,
             identity: wait_identity,
             registry: Arc::clone(self),
@@ -428,22 +434,21 @@ impl PendingSecretElicits {
         let secret = Zeroizing::new(secret);
         let slot = {
             let mut slots = self.slots.lock();
-            let Some(slot) = slots.remove(&id) else {
+            let std::collections::hash_map::Entry::Occupied(entry) = slots.entry(id) else {
                 return Err(SecretElicitError::UnknownRequest);
             };
+            let slot = entry.get();
             if &slot.identity != identity {
-                slots.insert(id, slot);
                 return Err(SecretElicitError::IdentityMismatch);
             }
             if !matches!(slot.expected, ElicitAnswerKind::Secret) {
-                slots.insert(id, slot);
                 return Err(SecretElicitError::InvalidAnswer);
             }
             if secret.is_empty() {
-                slots.insert(id, slot);
                 return Err(SecretElicitError::EmptySecret);
             }
-            slot
+            slot.prompt.retire();
+            entry.remove()
         };
         send_or_unknown(slot, SecretElicitReply::Provided(SecretValue(secret)))
     }
@@ -472,6 +477,9 @@ impl PendingSecretElicits {
     pub fn cancel_all(&self) {
         let slots: HashMap<SecretElicitId, Slot> = {
             let mut guard = self.slots.lock();
+            for slot in guard.values() {
+                slot.prompt.retire();
+            }
             std::mem::take(&mut *guard)
         };
         for slot in slots.into_values() {
@@ -554,6 +562,7 @@ impl PendingSecretElicits {
                 return Err(SecretElicitError::IdentityMismatch);
             }
             let reply = classify_answer(&slot.expected, value, values)?;
+            slot.prompt.retire();
             (entry.remove(), reply)
         };
         send_or_unknown(slot, reply)
@@ -565,18 +574,22 @@ impl PendingSecretElicits {
         identity: &SecretElicitIdentity,
     ) -> Result<Slot, SecretElicitError> {
         let mut slots = self.slots.lock();
-        let Some(slot) = slots.remove(&id) else {
+        let std::collections::hash_map::Entry::Occupied(entry) = slots.entry(id) else {
             return Err(SecretElicitError::UnknownRequest);
         };
-        if &slot.identity != identity {
-            slots.insert(id, slot);
+        if &entry.get().identity != identity {
             return Err(SecretElicitError::IdentityMismatch);
         }
-        Ok(slot)
+        entry.get().prompt.retire();
+        Ok(entry.remove())
     }
 
     fn abandon(&self, id: SecretElicitId) {
-        drop(self.slots.lock().remove(&id));
+        let mut slots = self.slots.lock();
+        if let std::collections::hash_map::Entry::Occupied(entry) = slots.entry(id) {
+            entry.get().prompt.retire();
+            entry.remove();
+        }
     }
 
     #[cfg(test)]
@@ -629,6 +642,12 @@ impl SecretElicitWait {
     #[must_use]
     pub fn identity(&self) -> &SecretElicitIdentity {
         &self.identity
+    }
+
+    /// Lifetime to carry with this waiter's notification to the native socket.
+    #[must_use]
+    pub fn prompt_lease(&self) -> &astrid_events::NativePromptLease {
+        &self.prompt
     }
 
     /// Block until complete, cancel, or this waiter is dropped.

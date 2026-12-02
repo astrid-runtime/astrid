@@ -91,7 +91,7 @@ pub(super) fn collect(
         async move {
             // Publish only after admission to the blocking-operation budget.
             // The owned waiter is dropped on timeout or capsule cancellation.
-            if !bus.publish_native_prompt(&event) {
+            if !bus.publish_native_prompt(&event, waiter.prompt_lease()) {
                 return Err(ErrorCode::InvalidInput);
             }
             tokio::time::timeout(

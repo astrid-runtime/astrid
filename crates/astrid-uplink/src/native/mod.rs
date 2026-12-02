@@ -8,6 +8,7 @@ mod egress;
 mod framing;
 mod handshake;
 mod input;
+mod output;
 pub mod private_elicit;
 mod readiness;
 mod recipient;
@@ -46,6 +47,9 @@ use handshake::AuthenticatedIdentity;
 #[cfg(all(test, unix))]
 use input::input_chat_session;
 use input::{PendingInput, complete_pending, handle_connection_input, wait_pending};
+#[cfg(all(test, unix))]
+use output::forward_outbound;
+use output::{drain_outbound_on_shutdown, forward_connection_egress};
 use readiness::ConnectionServices;
 use write_authority::NativeDeliveryBinding;
 
@@ -760,24 +764,6 @@ async fn serve_connection(
     }
 }
 
-async fn forward_connection_egress(
-    writer: &mut (impl AsyncWrite + Unpin),
-    outbound: Result<Arc<AstridEvent>, egress::RecvError>,
-    binding: &NativeDeliveryBinding<'_>,
-    accumulators: &mut HashMap<String, Option<String>>,
-) -> Option<Arc<AstridEvent>> {
-    let principal = binding.identity.principal.as_str();
-    let Ok(event) = outbound else {
-        tracing::error!(security_event = true, %principal, "closing lagged local uplink connection");
-        return None;
-    };
-    if let Err(error) = forward_outbound(writer, &event, binding, accumulators).await {
-        tracing::warn!(%principal, %error, "local uplink write failed");
-        return None;
-    }
-    Some(event)
-}
-
 /// Private replies must be consumed before ordinary bus admission. Even an
 /// unsupported/expired reply gets a direct rejection, never an IPC fallback.
 #[cfg(all(test, unix))]
@@ -850,62 +836,6 @@ async fn write_ingress_refusal(
         ));
     }
     Ok(())
-}
-
-async fn drain_outbound_on_shutdown(
-    writer: &mut (impl AsyncWrite + Unpin),
-    receiver: &egress::EgressQueue,
-    binding: &NativeDeliveryBinding<'_>,
-    stream_accumulators: &mut HashMap<String, Option<String>>,
-) {
-    let principal = binding.identity.principal.as_str();
-    loop {
-        let event = match receiver.try_recv() {
-            Ok(event) => event,
-            Err(egress::TryRecvError::Empty) => break,
-            Err(egress::TryRecvError::Lagged) => {
-                tracing::error!(
-                    security_event = true,
-                    %principal,
-                    "closing lagged local uplink connection"
-                );
-                break;
-            },
-        };
-        if let Err(error) = forward_outbound(writer, &event, binding, stream_accumulators).await {
-            tracing::warn!(
-                %principal,
-                %error,
-                "local uplink write failed during shutdown drain"
-            );
-            break;
-        }
-    }
-}
-
-async fn forward_outbound(
-    writer: &mut (impl AsyncWrite + Unpin),
-    event: &AstridEvent,
-    binding: &NativeDeliveryBinding<'_>,
-    stream_accumulators: &mut HashMap<String, Option<String>>,
-) -> std::io::Result<()> {
-    let AstridEvent::Ipc { message, .. } = event else {
-        return Ok(());
-    };
-    if !binding.permits_uid(message.transport_principal_uid.as_ref()) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "native transport principal binding changed",
-        ));
-    }
-    // The per-subscription queue admitted this event synchronously at
-    // publication time using immutable principal/device identity and the
-    // then-current turn owner. Do not re-check mutable session state here:
-    // terminal publication clears ownership after enqueueing, and a second
-    // filter would discard that accepted terminal plus earlier queued deltas.
-    let mut message = message.clone();
-    routing::reconcile_stream(&mut message, stream_accumulators);
-    write_message(writer, &message).await
 }
 
 #[cfg(test)]
