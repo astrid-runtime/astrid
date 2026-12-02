@@ -346,6 +346,26 @@ def defects():
         )
 
     linux = Path("crates/astrid-workspace/src/sandbox/bwrap_flags.rs")
+    yield (
+        "Bubblewrap launch options may appear after the option terminator",
+        linux,
+        lambda text: replace_once(text, "    args.append(&mut selected);\n    args.push(end);",
+                                  "    args.push(end);\n    args.append(&mut selected);"),
+        linux,
+    )
+    yield (
+        "Bubblewrap insertion may drop the selected gate or report operands",
+        linux,
+        lambda text: replace_once(text, "    args.append(&mut selected);\n", ""),
+        linux,
+    )
+    yield (
+        "Bubblewrap may mount the native gate as writable",
+        linux,
+        lambda text: replace_once(text, 'vec![encode("--ro-bind-fd"), fd, target]',
+                                  'vec![encode("--bind-fd"), fd, target]'),
+        linux,
+    )
     macos = Path("crates/astrid-workspace/src/sandbox/seatbelt_profile.rs")
     for name, source, original, changed, error in [
         ("Linux shares network unconditionally", linux, 'if network { args.push(encode("--share-net")); }', 'args.push(encode("--share-net"));', linux),

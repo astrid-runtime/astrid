@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 
 use astrid_core::dirs::AstridHome;
 
+#[cfg(target_os = "linux")]
+use super::bwrap_flags::{LaunchOption, insert_before_end, launch_option_args};
+
 use super::{ProcessSandboxConfig, SandboxCommand, SandboxPrefix, resolve_sandbox_path};
 
 pub(super) fn sensitive_astrid_paths() -> io::Result<Vec<PathBuf>> {
@@ -55,12 +58,18 @@ impl SandboxPrefix {
         let (read, write) = std::os::unix::net::UnixStream::pair()?;
         let write: OwnedFd = write.into();
         let file = std::fs::File::from(write);
-        self.args.pop();
-        self.args.extend([
-            std::ffi::OsString::from("--info-fd"),
-            file.as_raw_fd().to_string().into(),
-            terminator.into(),
-        ]);
+        let options = launch_option_args(
+            LaunchOption::Report {
+                fd: file.as_raw_fd().to_string().into(),
+            },
+            std::ffi::OsString::from,
+        );
+        if !insert_before_end(&mut self.args, options, |value| value == terminator) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "missing Bubblewrap option terminator",
+            ));
+        }
         self.bind_sources.push(std::sync::Arc::new(file));
         Ok((
             self.into_command(),
@@ -81,19 +90,19 @@ impl SandboxPrefix {
     ) -> io::Result<(std::process::Command, super::LinuxSandboxLaunchReport)> {
         use std::os::fd::AsRawFd as _;
 
-        if self.args.last().is_none_or(|arg| arg != "--") {
+        let options = launch_option_args(
+            LaunchOption::Gate {
+                fd: gate.as_raw_fd().to_string().into(),
+                target: target.as_os_str().into(),
+            },
+            std::ffi::OsString::from,
+        );
+        if !insert_before_end(&mut self.args, options, |value| value == "--") {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "missing Bubblewrap option terminator",
             ));
         }
-        self.args.pop();
-        self.args.extend([
-            std::ffi::OsString::from("--ro-bind-fd"),
-            gate.as_raw_fd().to_string().into(),
-            target.as_os_str().into(),
-            "--".into(),
-        ]);
         self.bind_sources.push(gate);
         self.into_reported_command()
     }

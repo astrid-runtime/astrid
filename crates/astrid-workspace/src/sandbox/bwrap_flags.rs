@@ -23,4 +23,61 @@ pub(super) fn finish<A,F:Fn(&'static str)->A>(args: &mut Vec<A>, network: bool, 
     args.push(encode("--"));
 }
 
+pub(super) enum LaunchOption<A> {
+    Gate { fd: A, target: A },
+    Report { fd: A },
+}
+
+pub(super) fn launch_option_args<A, F: Fn(&'static str) -> A>(
+    option: LaunchOption<A>,
+    encode: F,
+) -> (args: Vec<A>)
+    requires forall|s: &'static str| #[trigger] encode.requires((s,)),
+    ensures match option {
+        LaunchOption::Gate { fd, target } => args@.len() == 3
+            && encode.ensures(("--ro-bind-fd",), args@[0]) && args@[1] == fd && args@[2] == target,
+        LaunchOption::Report { fd } => args@.len() == 2
+            && encode.ensures(("--info-fd",), args@[0]) && args@[1] == fd,
+    },
+{
+    match option {
+        LaunchOption::Gate { fd, target } => vec![encode("--ro-bind-fd"), fd, target],
+        LaunchOption::Report { fd } => vec![encode("--info-fd"), fd],
+    }
+}
+
+pub(super) fn insert_before_end<A, F: Fn(&A) -> bool>(
+    args: &mut Vec<A>,
+    options: Vec<A>,
+    is_end: F,
+) -> (inserted: bool)
+    requires old(args)@.len() > 0 ==> is_end.requires((&old(args)@.last(),)),
+    ensures ({
+        let before = old(args)@;
+        let after = final(args)@;
+        if before.len() == 0 {
+            !inserted && after == before
+        } else {
+            is_end.ensures((&before.last(),), inserted)
+                && if inserted {
+                    after == before.drop_last() + options@ + seq![before.last()]
+                } else {
+                    after == before
+                }
+        }
+    }),
+{
+    let Some(end) = args.pop() else {
+        return false;
+    };
+    if !is_end(&end) {
+        args.push(end);
+        return false;
+    }
+    let mut selected = options;
+    args.append(&mut selected);
+    args.push(end);
+    true
+}
+
 }
