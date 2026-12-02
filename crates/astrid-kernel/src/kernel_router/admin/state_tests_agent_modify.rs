@@ -12,6 +12,7 @@ use astrid_capsule::capsule::{Capsule, CapsuleId, CapsuleState};
 use astrid_capsule::context::CapsuleContext;
 use astrid_capsule::error::CapsuleResult;
 use astrid_capsule::manifest::CapsuleManifest;
+use astrid_capsule::registry::WasmHash;
 use astrid_core::dirs::AstridHome;
 use astrid_core::groups::{BUILTIN_ADMIN, BUILTIN_AGENT, BUILTIN_RESTRICTED};
 use astrid_core::principal::PrincipalId;
@@ -66,16 +67,23 @@ impl Capsule for UnrestartableCapsule {
     }
 }
 
-async fn seed_unrestartable_capsule(kernel: &Arc<Kernel>, name: &str) {
+async fn seed_unrestartable_capsule(kernel: &Arc<Kernel>, principal: &PrincipalId, name: &str) {
     let id = CapsuleId::new(name).unwrap();
     let mut manifest = CapsuleManifest::default();
     manifest.package.name = name.to_owned();
     manifest.package.version = "1.0.0".to_owned();
+    let artifact = WasmHash::synthetic(id.as_str(), &manifest.package.version);
+    let uid = kernel.principal_directory.uid_for(principal).unwrap();
     kernel
         .capsules
         .write()
         .await
-        .register(Box::new(UnrestartableCapsule { id, manifest }))
+        .register_principal_runtime(
+            Box::new(UnrestartableCapsule { id, manifest }),
+            artifact,
+            principal,
+            uid,
+        )
         .unwrap();
 }
 
@@ -475,8 +483,8 @@ async fn agent_modify_adds_and_removes_capsules_idempotently() {
 async fn env_mutations_surface_reload_failure_for_loaded_capsule() {
     let (_dir, kernel) = fixture().await;
     let capsule = "env-reload";
-    seed_unrestartable_capsule(&kernel, capsule).await;
     let principal = PrincipalId::default();
+    seed_unrestartable_capsule(&kernel, &principal, capsule).await;
 
     let set = handlers::dispatch(
         &kernel,
