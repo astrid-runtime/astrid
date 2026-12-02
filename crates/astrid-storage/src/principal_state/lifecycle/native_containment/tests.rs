@@ -91,9 +91,20 @@ fn malformed_authority_cannot_be_replaced_by_a_new_launch() {
     let journal = lifecycle.native_containment_journal().unwrap();
     let record = NativeContainmentRecord::from_bytes([1; 48]);
     journal.publish(record).unwrap();
-    let corrupt = [HEADER.as_slice(), &record.as_bytes()[..47]].concat();
+    let corrupt = [HEADER.as_slice(), record.as_bytes(), &[2; 47]].concat();
     journal.directory.write(LIVE, &corrupt).unwrap();
     assert!(journal.publish(record).is_err());
+    assert_eq!(journal.directory.read(LIVE).unwrap(), corrupt);
+
+    let mut observed = Vec::new();
+    let error = journal
+        .reconcile(|record| {
+            observed.push(record);
+            Ok(true)
+        })
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    assert_eq!(observed, [record]);
     assert_eq!(journal.directory.read(LIVE).unwrap(), corrupt);
 }
 

@@ -4,6 +4,54 @@ use vstd::prelude::*;
 
 verus! {
 
+#[cfg(verus_keep_ghost)]
+pub(super) enum RecordRead<E> {
+    First(Result<Option<u8>, E>),
+    Remainder(Result<[u8; 47], E>),
+}
+
+pub(super) trait RecordReader<E> {
+    spec fn observations(&self) -> Seq<RecordRead<E>>;
+
+    fn first(&mut self) -> (out: Result<Option<u8>, E>)
+        ensures final(self).observations() == old(self).observations().push(RecordRead::First(out));
+
+    fn remainder(&mut self) -> (out: Result<[u8; 47], E>)
+        ensures final(self).observations() == old(self).observations().push(RecordRead::Remainder(out));
+}
+
+/// EOF terminates a scan only at a record boundary.
+pub(super) fn read_record<E, R: RecordReader<E>>(source: &mut R) -> (out: Result<Option<[u8; 48]>, E>)
+    ensures ({
+        let start = old(source).observations();
+        let end = final(source).observations();
+        exists|first: Result<Option<u8>, E>| {
+            let read_first = #[trigger] start.push(RecordRead::First(first));
+            match first {
+                Err(error) => end == read_first && out == Err(error),
+                Ok(None) => end == read_first && out == Ok(None),
+                Ok(Some(head)) => exists|rest: Result<[u8; 47], E>|
+                    end == #[trigger] read_first.push(RecordRead::Remainder(rest))
+                    && match rest {
+                        Err(error) => out == Err(error),
+                        Ok(tail) => out matches Ok(Some(record))
+                            && record@[0] == head && record@.subrange(1, 48) == tail@,
+                    },
+            }
+        }
+    }),
+{
+    let Some(head) = source.first()? else {
+        return Ok(None);
+    };
+    let tail = source.remainder()?;
+    let mut record = [0; 48];
+    record[0] = head;
+    record[1..].copy_from_slice(&tail);
+    assert(record@.subrange(1, 48) =~= tail@);
+    Ok(Some(record))
+}
+
 pub(super) fn after_observation<E, F: FnOnce() -> Result<(), E>>(
     scanned: Result<bool, E>,
     clear: F,

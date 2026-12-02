@@ -78,6 +78,17 @@ def defects():
         current_start,
     )
     journal = Path("crates/astrid-storage/src/principal_state/lifecycle/native_containment/policy.rs")
+    for label, original, weakened in [
+        ("replace the first record byte", "    record[0] = head;", "    record[0] = 0;"),
+        ("complete a truncated record", "    let tail = source.remainder()?;", "    let tail = source.remainder().unwrap_or([0; 47]);"),
+        ("invent a record at EOF", "let Some(head) = source.first()? else {\n        return Ok(None);", "let Some(head) = source.first()? else {\n        return Ok(Some([0; 48]));"),
+    ]:
+        yield (
+            f"Native containment journal may {label}",
+            journal,
+            lambda text, original=original, weakened=weakened: replace_once(text, original, weakened),
+            journal,
+        )
     yield (
         "Native containment recovery may clear after a failed scan",
         journal,

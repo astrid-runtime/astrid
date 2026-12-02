@@ -158,16 +158,10 @@ impl NativeContainmentJournal {
         if &header != HEADER {
             return Err(invalid_journal());
         }
-        loop {
-            let mut record = [0; 48];
-            match reader.read_exact(&mut record[..1]) {
-                Ok(()) => {},
-                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-                Err(error) => return Err(error),
-            }
-            reader.read_exact(&mut record[1..])?;
+        while let Some(record) = policy::read_record(&mut reader)? {
             visit(NativeContainmentRecord(record))?;
         }
+        Ok(())
     }
 
     fn replace(
@@ -200,6 +194,23 @@ impl NativeContainmentJournal {
             let _ = self.directory.remove_file(STAGING);
         }
         result
+    }
+}
+
+impl policy::RecordReader<io::Error> for BufReader<File> {
+    fn first(&mut self) -> io::Result<Option<u8>> {
+        let mut byte = [0; 1];
+        match self.read_exact(&mut byte) {
+            Ok(()) => Ok(Some(byte[0])),
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn remainder(&mut self) -> io::Result<[u8; 47]> {
+        let mut bytes = [0; 47];
+        self.read_exact(&mut bytes)?;
+        Ok(bytes)
     }
 }
 
