@@ -77,6 +77,8 @@ mod types;
 pub use client::{McpClient, McpRegistration};
 pub use config::{RestartPolicy, ServerConfig, ServersConfig, Transport, validate_server_name};
 pub use error::{McpError, McpResult};
+#[cfg(target_os = "linux")]
+pub use process_transport::linux_scope::{LinuxContainmentScope, LinuxProcessView};
 pub use secure::{SecureMcpClient, ToolAuthorization};
 pub use server::{ServerManager, StartedStdio, StdioStart};
 pub use types::{ToolContent, ToolDefinition, ToolResult};

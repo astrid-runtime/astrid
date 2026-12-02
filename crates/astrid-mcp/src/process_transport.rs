@@ -15,6 +15,8 @@ use tokio::sync::watch;
 use tracing::warn;
 
 mod cleanup_handoff;
+#[cfg(target_os = "linux")]
+pub(crate) mod linux_scope;
 mod registration_receipt;
 
 /// RMCP's child transport waits this long for a cooperative child after

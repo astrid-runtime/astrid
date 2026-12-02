@@ -49,6 +49,9 @@ uuid = { workspace = true }
 nix = { workspace = true }
 signal-hook = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+astrid-mcp = { workspace = true }
+
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = { workspace = true }
 

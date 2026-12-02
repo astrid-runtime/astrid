@@ -84,6 +84,17 @@ def defects():
         lambda text: replace_once(text, "if scanned? {", "if scanned.unwrap_or(true) {"),
         journal,
     )
+    scope = Path("crates/astrid-mcp/src/process_transport/linux_scope_policy.rs")
+    for name, valid, weakened in [
+        ("foreign PID namespace", "return Err(wrong_namespace);", "return Ok(true);"),
+        ("live matching reaper", "Some(ticks) => Ok(ticks != recorded_ticks),", "Some(_) => Ok(true),"),
+    ]:
+        yield (
+            f"Native containment recovery may admit with a {name}",
+            scope,
+            lambda text, valid=valid, weakened=weakened: replace_once(text, valid, weakened),
+            scope,
+        )
     supervision = Path("crates/astrid-mcp/src/server/supervision_policy.rs")
     yield (
         "MCP supervisor may admit insertion after sealing",

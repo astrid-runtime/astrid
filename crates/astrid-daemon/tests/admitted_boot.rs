@@ -498,3 +498,46 @@ fn explicit_boot_home_child() {
         kernel.shutdown(None).await;
     });
 }
+
+#[test]
+fn unresolved_containment_refuses_boot_before_opening_shared_services() {
+    use astrid_storage::principal_state::{NativeContainmentRecord, RuntimeLifecycleGuard};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(fixture.path().join("home"));
+    let workspace = fixture.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let record = NativeContainmentRecord::from_bytes([0; 48]);
+    {
+        let guard = RuntimeLifecycleGuard::acquire(&home).unwrap();
+        guard
+            .native_containment_journal()
+            .unwrap()
+            .publish(record)
+            .unwrap();
+    }
+
+    let log = fixture.path().join("refused.log");
+    let status = daemon_command(&home, &workspace, &log, false)
+        .status()
+        .unwrap();
+    assert!(!status.success());
+    let log = std::fs::read_to_string(log).unwrap();
+    assert!(
+        log.contains("Reconcile native containment before boot"),
+        "{log}"
+    );
+    assert!(!home.root().exists(), "boot opened the runtime home");
+
+    let guard = RuntimeLifecycleGuard::acquire(&home).unwrap();
+    let journal = guard.native_containment_journal().unwrap();
+    let mut seen = Vec::new();
+    let error = journal
+        .reconcile(|prior| {
+            seen.push(prior);
+            Ok(false)
+        })
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(seen, [record]);
+}

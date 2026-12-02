@@ -15,6 +15,8 @@ use anyhow::Context;
 use anyhow::Result;
 use clap::Parser;
 
+#[cfg(unix)]
+mod native_containment;
 /// Explicitly bound native secret responder; not enabled by default.
 pub mod native_input;
 
@@ -58,6 +60,8 @@ fn acquire_native_lifecycle() -> Result<(
         .context("Failed to resolve Astrid home")?
         .bind_runtime_dir()?;
     let lifecycle = astrid_storage::principal_state::RuntimeLifecycleGuard::acquire(&home)?;
+    native_containment::reconcile(&lifecycle)
+        .context("Reconcile native containment before boot")?;
     Ok((home, lifecycle))
 }
 
