@@ -36,8 +36,10 @@ impl ServerManager {
                 .supervision
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            super::supervision_policy::seal(&mut supervision.closed);
-            (std::mem::take(&mut *running), supervision.receipts.clone())
+            let Supervision { closed, receipts } = &mut *supervision;
+            let (rows, receipts) =
+                super::supervision_policy::seal_and_detach(closed, &mut running, receipts);
+            (rows, receipts.to_vec())
         };
 
         // Signal every row before any await can suspend the caller.

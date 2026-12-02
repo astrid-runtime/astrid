@@ -81,9 +81,19 @@ def defects():
     yield (
         "MCP supervisor may admit insertion after sealing",
         supervision,
-        lambda text: replace_once(text, "ensures *final(closed),", "ensures true,"),
+        lambda text: replace_once(text, "        *final(closed),", "        true,"),
         current_start,
     )
+    for label, exact in [
+        ("detached registry", "snapshot.0@ == old(running)@"),
+        ("retained child receipts", "snapshot.1@ == receipts@"),
+    ]:
+        yield (
+            f"MCP shutdown may lose the exact {label}",
+            supervision,
+            lambda text, exact=exact: replace_once(text, exact, "true"),
+            current_start,
+        )
     yield (
         "MCP supervisor may remember a different child receipt",
         supervision,

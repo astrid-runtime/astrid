@@ -126,13 +126,20 @@ fn retained_launch_observation(child: u64, receipt: u64, pipes_ready: bool)
     (configured, recorded)
 }
 
-/// Once the supervisor seals admission it cannot run another insertion.
-fn sealed_mcp_supervisor(prior: bool, child: u64) -> (result: Option<u64>)
-    ensures result.is_none(),
+/// Sealing detaches the exact registry and observes every retained child,
+/// including children that no longer have a registry row.
+fn sealed_mcp_supervisor(prior: bool, mut running: HashMap<String, u64>, receipts: &[u64], child: u64)
+    -> (result: (HashMap<String, u64>, Option<u64>))
+    ensures result.0@ == running@ && result.1.is_none(),
 {
     let mut closed = prior;
-    crate::mcp_supervision_policy::seal(&mut closed);
-    crate::mcp_supervision_policy::admit(!closed, || -> (out: u64) ensures out == child, { child })
+    let (rows, observed) =
+        crate::mcp_supervision_policy::seal_and_detach(&mut closed, &mut running, receipts);
+    assert(observed@ == receipts@);
+    let late = crate::mcp_supervision_policy::admit(
+        !closed, || -> (out: u64) ensures out == child, { child },
+    );
+    (rows, late)
 }
 
 /// The observed child receipt joins the existing pending receipts.

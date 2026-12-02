@@ -237,7 +237,7 @@ impl McpClient {
         self.servers.stop_all().await
     }
 
-    /// Shut down the client, disconnecting from all servers.
+    /// Seal this client against new registrations and drain its native children.
     ///
     /// # Errors
     ///
