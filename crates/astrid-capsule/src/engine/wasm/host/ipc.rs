@@ -420,6 +420,42 @@ async fn publish_for_caller(
     .await
 }
 
+// Select and consume the exact received operation before any await.
+fn select_publish_as(
+    state: &mut HostState,
+    topic: String,
+    payload: String,
+) -> Result<(String, String), ErrorCode> {
+    if !state.has_uplink_capability {
+        return Err(ErrorCode::CapabilityDenied);
+    }
+    let publication = if state.ingress_principal.is_some() {
+        // A single authenticated frame authorizes one matching forward. Take
+        // its operation before the first await, including on rejected attempts.
+        let frame = super::net::take_publication(&mut state.ingress_publication)
+            .ok_or(ErrorCode::CapabilityDenied)?;
+        if topic.len() > 256 || payload.len() > MAX_PAYLOAD_BYTES {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let mut value = serde_json::from_str(&payload).map_err(|_| ErrorCode::InvalidInput)?;
+        let body =
+            crate::engine::wasm::host_state::IngressPublication::canonical_payload(&mut value)
+                .ok_or(ErrorCode::InvalidInput)?;
+        if !super::net::matches_publication(
+            frame.topic.as_bytes(),
+            frame.payload.as_bytes(),
+            topic.as_bytes(),
+            body.as_bytes(),
+        ) {
+            return Err(ErrorCode::CapabilityDenied);
+        }
+        (frame.topic, frame.payload)
+    } else {
+        (topic, payload)
+    };
+    Ok(publication)
+}
+
 impl ipc::Host for HostState {
     async fn publish(&mut self, topic: String, payload: String) -> Result<(), ErrorCode> {
         let bytes = payload.len() as u64;
@@ -441,32 +477,21 @@ impl ipc::Host for HostState {
         payload: String,
         _principal: String,
     ) -> Result<(), ErrorCode> {
-        if !self.has_uplink_capability {
-            return Err(ErrorCode::CapabilityDenied);
-        }
-        let (topic, payload) = if self.ingress_principal.is_some() {
-            // A single authenticated frame authorizes one matching forward. Take
-            // its operation before the first await, including on rejected attempts.
-            let frame = super::net::take_publication(&mut self.ingress_publication)
-                .ok_or(ErrorCode::CapabilityDenied)?;
-            if topic.len() > 256 || payload.len() > MAX_PAYLOAD_BYTES {
-                return Err(ErrorCode::InvalidInput);
-            }
-            let mut value = serde_json::from_str(&payload).map_err(|_| ErrorCode::InvalidInput)?;
-            let body =
-                crate::engine::wasm::host_state::IngressPublication::canonical_payload(&mut value)
-                    .ok_or(ErrorCode::InvalidInput)?;
-            if !super::net::matches_publication(
-                frame.topic.as_bytes(),
-                frame.payload.as_bytes(),
-                topic.as_bytes(),
-                body.as_bytes(),
-            ) {
-                return Err(ErrorCode::CapabilityDenied);
-            }
-            (frame.topic, frame.payload)
-        } else {
-            (topic, payload)
+        let attempted_topic = topic.clone();
+        let attempted_bytes = payload.len() as u64;
+        let (topic, payload) = match select_publish_as(self, topic, payload) {
+            Ok(publication) => publication,
+            Err(error) => {
+                let result = Err(error);
+                audit_ipc(
+                    self,
+                    "astrid:ipc/host.publish-as",
+                    &attempted_topic,
+                    attempted_bytes,
+                    &result,
+                );
+                return result;
+            },
         };
         // The principal is DERIVED from the source connection, never named by
         // the capsule (issue #45/#852). A connection the kernel verified at the
