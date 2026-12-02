@@ -121,7 +121,6 @@ pub(super) fn activate<T, P>(hash: &str, expected: T, payload: P) -> (plan: Acti
     Activation { reservation: commit.reservation, journal: activation, expected: commit.expected, payload }
 }
 
-#[derive(Clone)]
 pub(super) struct JournalRemoval<T> {
     pub(super) journal: String,
     pub(super) expected: T,

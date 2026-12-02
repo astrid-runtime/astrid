@@ -100,8 +100,10 @@ impl PendingPairCancellation {
 impl DurablePairTokenStore {
     pub(crate) async fn commit_activation(
         &self,
+        profiles: &PrincipalProfileCache,
         activation: &PairActivation,
     ) -> StorageResult<bool> {
+        let _publication = profiles.lock_pair_publication().await;
         if activation.token.expires_at_epoch <= now_epoch() {
             return Ok(false);
         }
@@ -247,7 +249,21 @@ impl DurablePairTokenStore {
         _publication: &PairProfilePublication<'_>,
         target: &PendingPairCancellation,
     ) -> StorageResult<bool> {
-        self.remove_activation(target.removal.clone()).await
+        // A distinct activation for this device may have been committed
+        // after admission. Resolve the unique row again under the gate
+        // used for commits, then condition deletion on its exact bytes.
+        let Some(current) = self
+            .capture_unpublished_activation(target.owner, &target.device_key)
+            .await?
+        else {
+            return Ok(false);
+        };
+        if current.removal.journal != target.removal.journal
+            || current.removal.expected != target.removal.expected
+        {
+            return Ok(false);
+        }
+        self.remove_activation(current.removal).await
     }
 
     async fn activation_keys(&self) -> StorageResult<Vec<String>> {
@@ -382,38 +398,18 @@ mod tests {
                 label: None,
                 scope: DeviceScope::Full,
             };
-            let activation = PairActivation::new(
-                record.clone(),
-                key.clone(),
-                previous.clone(),
-                updated.clone(),
-            );
+            let activation = PairActivation::new(record, key, previous.clone(), updated.clone());
             let store = DurablePairTokenStore::new(volume.clone()).unwrap();
-            assert!(!store.commit_activation(&activation).await.unwrap());
-            assert!(
-                store
-                    .finish_activation(&activation, &directory, &profiles, &capabilities)
-                    .await
-                    .is_err()
-            );
-            assert_eq!(
-                PrincipalProfile::load_required(&home, &alias).unwrap(),
-                previous
-            );
-            assert!(store.issue(&record).await.unwrap());
-            assert!(store.reserve_if_unchanged(&record).await.unwrap());
-            assert!(store.commit_activation(&activation).await.unwrap());
-            assert!(
-                store
-                    .redeemable(&record.token_hash)
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
-            assert_eq!(
-                PrincipalProfile::load_required(&home, &alias).unwrap(),
-                previous
-            );
+            assert_commit_stages_without_profile(
+                &store,
+                &activation,
+                &directory,
+                &profiles,
+                &capabilities,
+                &home,
+                &alias,
+            )
+            .await;
 
             if already_written {
                 assert!(
@@ -456,6 +452,42 @@ mod tests {
             volume.close().await.unwrap();
         }
     }
+    async fn assert_commit_stages_without_profile(
+        store: &DurablePairTokenStore,
+        activation: &PairActivation,
+        directory: &PrincipalDirectory,
+        profiles: &PrincipalProfileCache,
+        capabilities: &CapabilityStore,
+        home: &AstridHome,
+        alias: &PrincipalId,
+    ) {
+        assert!(!store.commit_activation(profiles, activation).await.unwrap());
+        assert!(
+            store
+                .finish_activation(activation, directory, profiles, capabilities)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            PrincipalProfile::load_required(home, alias).unwrap(),
+            activation.previous
+        );
+        assert!(store.issue(&activation.token).await.unwrap());
+        assert!(store.reserve_if_unchanged(&activation.token).await.unwrap());
+        assert!(store.commit_activation(profiles, activation).await.unwrap());
+        assert!(
+            store
+                .redeemable(&activation.token.token_hash)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            PrincipalProfile::load_required(home, alias).unwrap(),
+            activation.previous
+        );
+    }
+
     async fn assert_recovered(
         store: &DurablePairTokenStore,
         directory: &PrincipalDirectory,

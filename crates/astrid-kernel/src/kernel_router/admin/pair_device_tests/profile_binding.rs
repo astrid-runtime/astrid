@@ -5,6 +5,7 @@ use super::*;
 use crate::kernel_router::admin::request_authorization::{
     AdminAuthorizationContext, authorize_admin_request,
 };
+use crate::pair_token::{DurablePairToken, PairActivation, hash_token, now_epoch};
 
 #[tokio::test]
 async fn device_list_and_revoke_reject_a_replaced_target() {
@@ -460,10 +461,24 @@ async fn confirmed_revocation_identifies_the_calling_registration() {
     assert!(load(&kernel, &caller).auth.public_keys.is_empty());
 }
 
+async fn stage_activation(
+    kernel: &crate::Kernel,
+    store: &DurablePairTokenStore,
+    row: &DurablePairToken,
+    activation: &PairActivation,
+) {
+    assert!(store.issue(row).await.unwrap());
+    assert!(store.reserve_if_unchanged(row).await.unwrap());
+    assert!(
+        store
+            .commit_activation(&kernel.profile_cache, activation)
+            .await
+            .unwrap()
+    );
+}
+
 #[tokio::test]
 async fn authorized_revoke_cancels_an_unpublished_device_without_installing_it() {
-    use crate::pair_token::{DurablePairToken, PairActivation, hash_token, now_epoch};
-
     let (_dir, kernel) = fixture().await;
     let principal = pid("unpublished_pairing_owner");
     seed(&kernel, &principal, &["self:auth:pair"], vec![]);
@@ -489,9 +504,7 @@ async fn authorized_revoke_cancels_an_unpublished_device_without_installing_it()
         updated.clone(),
     );
     let store = DurablePairTokenStore::new(kernel.principal_store.as_ref().unwrap().kv()).unwrap();
-    assert!(store.issue(&row).await.unwrap());
-    assert!(store.reserve_if_unchanged(&row).await.unwrap());
-    assert!(store.commit_activation(&activation).await.unwrap());
+    stage_activation(&kernel, &store, &row, &activation).await;
 
     let context = AdminAuthorizationContext {
         caller: &principal,
@@ -546,10 +559,13 @@ async fn authorized_revoke_cancels_an_unpublished_device_without_installing_it()
         label: Some("replacement".into()),
         ..row
     };
-    assert!(store.issue(&replacement).await.unwrap());
-    assert!(store.reserve_if_unchanged(&replacement).await.unwrap());
-    let activation = PairActivation::new(replacement, key_id.clone(), previous.clone(), updated);
-    assert!(store.commit_activation(&activation).await.unwrap());
+    let activation = PairActivation::new(
+        replacement.clone(),
+        key_id.clone(),
+        previous.clone(),
+        updated,
+    );
+    stage_activation(&kernel, &store, &replacement, &activation).await;
     assert!(matches!(
         handlers::dispatch_authorized(&kernel, &admitted, revoke.clone()).await,
         AdminResponseBody::Error(_)
@@ -566,8 +582,6 @@ async fn authorized_revoke_cancels_an_unpublished_device_without_installing_it()
 
 #[tokio::test]
 async fn completed_revocation_cannot_replay_a_leftover_pair_activation() {
-    use crate::pair_token::{DurablePairToken, PairActivation, hash_token, now_epoch};
-
     let (_temp, kernel) = fixture().await;
     let caller = pid("pending_activation_owner");
     seed(
@@ -592,9 +606,7 @@ async fn completed_revocation_cannot_replay_a_leftover_pair_activation() {
     let activation =
         PairActivation::new(row.clone(), key.clone(), previous.clone(), updated.clone());
     let store = DurablePairTokenStore::new(kernel.principal_store.as_ref().unwrap().kv()).unwrap();
-    assert!(store.issue(&row).await.unwrap());
-    assert!(store.reserve_if_unchanged(&row).await.unwrap());
-    assert!(store.commit_activation(&activation).await.unwrap());
+    stage_activation(&kernel, &store, &row, &activation).await;
     assert!(
         kernel
             .profile_cache
@@ -627,4 +639,70 @@ async fn completed_revocation_cannot_replay_a_leftover_pair_activation() {
         .await
         .unwrap();
     assert_eq!(load(&kernel, &caller), previous);
+}
+
+#[tokio::test]
+async fn cancellation_refuses_a_second_matching_activation_committed_after_admission() {
+    let (_dir, kernel) = fixture().await;
+    let principal = pid("ambiguous_pairing_owner");
+    seed(&kernel, &principal, &["self:auth:pair"], vec![]);
+    let uid = kernel.principal_directory.uid_for(&principal).unwrap();
+    let previous = load(&kernel, &principal);
+    let device = full_device('e');
+    let key_id = device.key_id.clone();
+    let mut updated = previous.clone();
+    updated.auth.methods.push(AuthMethod::Keypair);
+    updated.add_device(device);
+
+    let store = DurablePairTokenStore::new(kernel.principal_store.as_ref().unwrap().kv()).unwrap();
+    let stage = async |token: &str| {
+        let row = DurablePairToken {
+            token_hash: hash_token(token),
+            principal_uid: uid,
+            expires_at_epoch: now_epoch().saturating_add(300),
+            issued_at_epoch: now_epoch(),
+            label: None,
+            scope: DeviceScope::Full,
+        };
+        let activation = PairActivation::new(
+            row.clone(),
+            key_id.clone(),
+            previous.clone(),
+            updated.clone(),
+        );
+        stage_activation(&kernel, &store, &row, &activation).await;
+    };
+    stage("first matching activation").await;
+    let context = AdminAuthorizationContext {
+        caller: &principal,
+        expected_uid: Some(uid),
+        device: astrid_events::ipc::DeviceStamp {
+            fingerprint: None,
+            registration: None,
+        },
+        method: "admin.auth.pair.revoke",
+        required_cap: "self:auth:pair",
+        target_principal: Some(&principal),
+        audit_params: None,
+    };
+    let revoke = AdminRequestKind::PairDeviceRevoke {
+        principal: principal.clone(),
+        key_id: key_id.clone(),
+    };
+    let admitted = authorize_admin_request(&kernel, &context, &revoke)
+        .await
+        .unwrap();
+    stage("second matching activation").await;
+
+    assert!(matches!(
+        handlers::dispatch_authorized(&kernel, &admitted, revoke).await,
+        AdminResponseBody::Error(error) if error.contains("multiple pending activations")
+    ));
+    assert!(
+        store
+            .capture_unpublished_activation(uid, &key_id)
+            .await
+            .is_err()
+    );
+    assert_eq!(load(&kernel, &principal), previous);
 }

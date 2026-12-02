@@ -468,7 +468,10 @@ async fn pair_device_redeem_reserved(
         original_profile,
         profile,
     );
-    match store.commit_activation(&activation).await {
+    match store
+        .commit_activation(&kernel.profile_cache, &activation)
+        .await
+    {
         Ok(true) => {},
         Ok(false) => {
             return Ok(err_unauthorized(
