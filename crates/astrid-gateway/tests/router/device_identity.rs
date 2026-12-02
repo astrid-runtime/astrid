@@ -105,3 +105,83 @@ async fn prompt_publishes_the_verified_bearer_identity() {
         astrid_events::ipc::MessageOrigin::RemoteGateway
     );
 }
+
+#[tokio::test]
+async fn only_confirmed_self_revocation_returns_an_empty_acknowledgement() {
+    use astrid_core::kernel_api::{AdminKernelResponse, AdminRequestKind, AdminResponseBody};
+    use astrid_events::{
+        AstridEvent, EventBus, EventMetadata,
+        ipc::{IpcMessage, IpcPayload},
+    };
+    use astrid_uplink::{request_topic, response_topic};
+
+    for retired_calling_device in [true, false] {
+        let mut state = fresh_state_with_distro(None);
+        let bus = Arc::new(EventBus::new());
+        let kernel = uuid::Uuid::new_v4();
+        let config = Arc::get_mut(&mut state).unwrap();
+        config.session_id = Some(SessionId(kernel));
+        config.event_bus = Some(bus.clone());
+        let principal = PrincipalId::new("registered").unwrap();
+        let key = "0123456789abcdef";
+        let registration = uuid::Uuid::new_v4().to_string().parse().unwrap();
+        let bearer = astrid_gateway::auth::mint_device_bearer(
+            &state.signing.signer,
+            &principal,
+            key,
+            Some(registration),
+            600,
+        );
+        let kind = AdminRequestKind::PairDeviceRevoke {
+            principal: principal.clone(),
+            key_id: key.to_owned(),
+        };
+        let mut requests = bus.subscribe_topic(request_topic(&kind).as_str());
+        let kernel_task = tokio::spawn(async move {
+            let event = requests.recv().await.unwrap();
+            let AstridEvent::Ipc { message, .. } = &*event else {
+                panic!("expected kernel request")
+            };
+            let IpcPayload::RawJson(body) = &message.payload else {
+                panic!("expected admin request")
+            };
+            assert_eq!(message.device_registration_id, Some(registration.into()));
+            let response = AdminKernelResponse::for_request(
+                Some(body["request_id"].as_str().unwrap().to_owned()),
+                AdminResponseBody::PairDeviceRevoked {
+                    key_id: key.to_owned(),
+                    retired_calling_device,
+                },
+            );
+            bus.publish(AstridEvent::Ipc {
+                metadata: EventMetadata::new("test::kernel"),
+                message: IpcMessage::new(
+                    response_topic(&kind),
+                    IpcPayload::RawJson(serde_json::to_value(response).unwrap()),
+                    kernel,
+                ),
+            });
+        });
+        let request = Request::delete(format!("/api/sys/principals/{principal}/devices/{key}"))
+            .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = routes::build(Arc::clone(&state))
+            .oneshot(request)
+            .await
+            .unwrap();
+        kernel_task.await.unwrap();
+        assert!(verify_bearer(&state, &bearer).is_err());
+        if retired_calling_device {
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            assert!(
+                to_bytes(response.into_body(), 1024)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        } else {
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+    }
+}

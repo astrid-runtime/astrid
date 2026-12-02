@@ -118,6 +118,9 @@ pub enum AdminResponseBody {
     PairDeviceRevoked {
         /// The `key_id` of the revoked device.
         key_id: String,
+        /// The retired registration was the authenticated device for this request.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        retired_calling_device: bool,
     },
     /// O(1) system-wide audit accounting and retention state.
     AuditStats(AuditStats),

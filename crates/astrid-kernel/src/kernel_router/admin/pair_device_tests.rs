@@ -507,7 +507,7 @@ async fn valid_explicit_allow_and_deny_survive_issue_and_redeem() {
     )
     .await;
     match response {
-        AdminResponseBody::PairDeviceRevoked { key_id } => {
+        AdminResponseBody::PairDeviceRevoked { key_id, .. } => {
             assert_eq!(key_id, redeemed_key_id);
         },
         other => panic!("redeemed BLAKE3 device identity must revoke, got: {other:?}"),
@@ -957,7 +957,7 @@ async fn list_and_revoke_round_trip_and_fail_closed() {
     drop(live);
     let resp = revoke.await;
     match resp {
-        AdminResponseBody::PairDeviceRevoked { key_id } => assert_eq!(key_id, scoped_id),
+        AdminResponseBody::PairDeviceRevoked { key_id, .. } => assert_eq!(key_id, scoped_id),
         other => panic!("revoke must return PairDeviceRevoked: {other:?}"),
     }
 

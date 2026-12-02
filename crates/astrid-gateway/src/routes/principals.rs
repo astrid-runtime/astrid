@@ -15,6 +15,7 @@ use astrid_core::kernel_api::{AdminRequestKind, AdminResponseBody, AgentSummary}
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{Request, StatusCode};
+use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -523,21 +524,34 @@ pub async fn delete_principal_device(
     State(state): State<Arc<GatewayState>>,
     Path((id, key_id)): Path<(String, String)>,
     req: Request<axum::body::Body>,
-) -> GatewayResult<StatusCode> {
+) -> GatewayResult<Response> {
     let principal = PrincipalId::new(&id)
         .map_err(|e| GatewayError::BadRequest(format!("invalid principal id: {e}")))?;
     let caller = caller_from(&req)?;
     let client = state.admin_client_for(caller)?;
+    let targets_calling_device =
+        caller.principal == principal && caller.device_key_id.as_deref() == Some(key_id.as_str());
     let resp = client
-        .request(AdminRequestKind::PairDeviceRevoke { principal, key_id })
+        .request(AdminRequestKind::PairDeviceRevoke {
+            principal,
+            key_id: key_id.clone(),
+        })
         .await
         .map_err(daemon_internal)?;
     match resp {
-        AdminResponseBody::PairDeviceRevoked { key_id } => {
+        AdminResponseBody::PairDeviceRevoked {
+            key_id: retired_key,
+            retired_calling_device,
+        } if retired_key == key_id => {
             let epoch = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |duration| duration.as_secs());
-            acknowledge_device_revocation(&state, &key_id, epoch).await
+            let status = acknowledge_device_revocation(&state, &retired_key, epoch).await?;
+            if targets_calling_device && retired_calling_device {
+                Ok(crate::auth::revocation_ack::acknowledge(&req))
+            } else {
+                Ok(status.into_response())
+            }
         },
         // The kernel returns a bad-input error for an unknown key_id or a
         // missing principal — both surface to the client as 404.

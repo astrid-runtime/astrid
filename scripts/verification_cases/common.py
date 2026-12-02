@@ -59,6 +59,7 @@ INPUTS = [
     Path("crates/astrid-gateway/src/revocations/epoch.rs"),
     Path("crates/astrid-gateway/src/auth/lifetime.rs"),
     Path("crates/astrid-gateway/src/auth/frame_poll.rs"),
+    Path("crates/astrid-kernel/src/kernel_router/admin/self_device_revocation.rs"),
     Path("verification/hosted_event_frame.rs"),
     Path("verification/hosted_audit_page.rs"),
     Path("verification/hosted_audit_cursor.rs"),

@@ -25,6 +25,8 @@ mod gateway_startup;
 #[path = "../crates/astrid-kernel/src/kernel_router/caller_uid.rs"]
 mod management_caller_uid;
 mod hosted_event_frame;
+#[path = "../crates/astrid-kernel/src/kernel_router/admin/self_device_revocation.rs"]
+mod self_device_revocation;
 #[path = "../crates/astrid-gateway/src/routes/events/disclosure.rs"]
 mod audit_disclosure;
 #[path = "../crates/astrid-gateway/src/routes/audit/position.rs"]

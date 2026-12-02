@@ -167,7 +167,13 @@ async fn queued_revocation_cannot_remove_a_new_registration_of_the_same_key() {
     let reply = tokio::time::timeout(std::time::Duration::from_secs(2), revoking)
         .await
         .expect("only the removed registration should be drained");
-    assert!(matches!(reply, AdminResponseBody::PairDeviceRevoked { .. }));
+    assert!(matches!(
+        reply,
+        AdminResponseBody::PairDeviceRevoked {
+            retired_calling_device: false,
+            ..
+        }
+    ));
     assert!(!previous.is_retired());
     assert!(load(&kernel, &target).auth.public_keys.is_empty());
 }
@@ -410,4 +416,43 @@ async fn queued_revocation_admission_rechecks_policy_before_capturing_the_target
         .unwrap_err();
     assert!(reason.contains("is disabled"), "{reason}");
     assert_eq!(load(&kernel, &target).auth.public_keys, [target_device]);
+}
+
+#[tokio::test]
+async fn confirmed_revocation_identifies_the_calling_registration() {
+    let (_dir, kernel) = fixture().await;
+    let caller = pid("pair_owner");
+    let device = full_device('a');
+    let key = device.key_id.clone();
+    let registration = device.registration_id.expect("registered device");
+    seed(&kernel, &caller, &["self:auth:pair"], vec![device]);
+    let uid = kernel.principal_directory.uid_for(&caller).unwrap();
+    let kind = AdminRequestKind::PairDeviceRevoke {
+        principal: caller.clone(),
+        key_id: key.clone(),
+    };
+    let context = AdminAuthorizationContext {
+        caller: &caller,
+        expected_uid: Some(uid),
+        device: astrid_events::ipc::DeviceStamp {
+            fingerprint: Some(&key),
+            registration: Some(registration.into()),
+        },
+        method: "admin.auth.pair.revoke",
+        required_cap: "self:auth:pair",
+        target_principal: Some(&caller),
+        audit_params: None,
+    };
+    let authority = authorize_admin_request(&kernel, &context, &kind)
+        .await
+        .unwrap();
+    let response = handlers::dispatch_authorized(&kernel, &authority, kind).await;
+    assert!(matches!(
+        response,
+        AdminResponseBody::PairDeviceRevoked {
+            key_id,
+            retired_calling_device: true,
+        } if key_id == key
+    ));
+    assert!(load(&kernel, &caller).auth.public_keys.is_empty());
 }

@@ -49,6 +49,7 @@
 mod frame_poll;
 mod lifetime;
 mod response_body;
+pub(crate) mod revocation_ack;
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -431,7 +432,11 @@ pub async fn require_session(
         .ok_or(GatewayError::Unauthorized)?;
     let caller = verify_bearer(&state, raw)?;
     req.extensions_mut().insert(caller.clone());
-    let response = next.run(req).await;
+    let admission = revocation_ack::Admission::attach(&mut req);
+    let mut response = next.run(req).await;
+    if let Some(acknowledgement) = admission.take_acknowledgement(&mut response) {
+        return Ok(acknowledgement);
+    }
     caller.check_lifetime(&state)?;
     let is_event_stream = response
         .headers()

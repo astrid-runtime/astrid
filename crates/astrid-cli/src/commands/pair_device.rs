@@ -212,7 +212,7 @@ async fn run_revoke(args: RevokeArgs) -> Result<ExitCode> {
         .context("auth.pair.revoke request failed")?;
     let body = into_result(resp)?;
     match body {
-        AdminResponseBody::PairDeviceRevoked { key_id } => {
+        AdminResponseBody::PairDeviceRevoked { key_id, .. } => {
             println!("{} device {}", Theme::success("revoked"), key_id.bold());
             Ok(ExitCode::SUCCESS)
         },

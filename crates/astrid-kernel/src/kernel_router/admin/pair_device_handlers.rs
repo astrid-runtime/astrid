@@ -781,6 +781,9 @@ async fn revoke_with_publication_barrier(
         },
     };
     let (owner, registration) = published.subject();
+    let retired_generation = registration
+        .registration()
+        .map(|id| uuid::Uuid::from(id).as_u128());
     let receipt = match kernel
         .device_sessions
         .retire_registration(owner, registration)
@@ -814,9 +817,38 @@ async fn revoke_with_publication_barrier(
         "Layer 6 auth.pair.revoke"
     );
 
+    let retired_calling_device = authorization.is_some_and(|caller| {
+        calling_device_matches_revocation(
+            caller,
+            receipt.principal(),
+            receipt.key_id(),
+            retired_generation,
+        )
+    });
     Ok(AdminResponseBody::PairDeviceRevoked {
         key_id: receipt.key_id().to_owned(),
+        retired_calling_device,
     })
+}
+
+fn calling_device_matches_revocation(
+    caller: &AuthorizedRequest,
+    retired_principal: &str,
+    retired_key: &str,
+    retired_generation: Option<u128>,
+) -> bool {
+    let matches_key = caller
+        .device_key_id
+        .as_ref()
+        .is_some_and(|key| key.as_str() == retired_key);
+    super::self_device_revocation::matches_registration(
+        caller.principal.as_str() == retired_principal,
+        matches_key,
+        caller
+            .device_registration
+            .map(|id| uuid::Uuid::from(id).as_u128()),
+        retired_generation,
+    )
 }
 
 fn err_bad_input(msg: String) -> AdminResponseBody {

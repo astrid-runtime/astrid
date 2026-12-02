@@ -35,7 +35,7 @@ async fn exit_after_revocation_acknowledgement() {
     )
     .await;
     assert!(
-        matches!(response, AdminResponseBody::PairDeviceRevoked { key_id } if key_id == removed)
+        matches!(response, AdminResponseBody::PairDeviceRevoked { key_id, .. } if key_id == removed)
     );
     // Skip daemon shutdown and all Rust destructors after the acknowledgement.
     std::process::exit(ACKNOWLEDGED_EXIT);

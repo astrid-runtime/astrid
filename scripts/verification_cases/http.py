@@ -7,6 +7,12 @@ from .common import replace_once
 def defects():
     yield from event_frame_poll()
     yield from bearer_lifetime()
+    self_device = Path("crates/astrid-kernel/src/kernel_router/admin/self_device_revocation.rs")
+    yield (
+        "self-revocation may acknowledge a different registration generation",
+        self_device,
+        lambda text: replace_once(text, "(Some(admitted), Some(retired)) => admitted == retired,", "(Some(_), Some(_)) => true,"),
+    )
     lifetime = Path("crates/astrid-gateway/src/auth/lifetime.rs")
     yield (
         "gateway registration admission may bypass the observed lookup",

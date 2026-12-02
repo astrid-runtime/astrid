@@ -47,6 +47,7 @@ mod pair_profile_effect;
 mod principal_ownership;
 mod quota;
 mod request_authorization;
+mod self_device_revocation;
 #[cfg(test)]
 mod state_tests;
 #[cfg(test)]
