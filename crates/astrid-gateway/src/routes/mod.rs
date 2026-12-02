@@ -631,6 +631,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hosted_elicit_endpoint_delivers_only_to_the_authenticated_waiter() {
+        use astrid_core::{PrincipalId, PrincipalUid};
+        use astrid_events::ipc::{OnboardingFieldType, Topic};
+        use axum::extract::State;
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+
+        let principal = PrincipalId::new("agent-test").unwrap();
+        let uid = PrincipalUid::from_bytes([4; 32]);
+        let directory = astrid_storage::PrincipalDirectory::default();
+        directory.register(principal.clone(), uid).unwrap();
+        let bus = Arc::new(astrid_events::EventBus::new_hosted());
+        let mut state = test_state();
+        let configuration = Arc::get_mut(&mut state).unwrap();
+        configuration.event_bus = Some(bus.clone());
+        configuration.principal_directory = Some(directory);
+
+        let request_id = uuid::Uuid::new_v4();
+        let mut observer = bus.subscribe_topic(Topic::elicit_response(request_id).as_str());
+        let wait = bus
+            .register_hosted_elicit(
+                request_id,
+                principal.clone(),
+                uid,
+                OnboardingFieldType::Secret,
+            )
+            .unwrap();
+        let bearer =
+            crate::auth::mint_principal_bearer(&state.signing.signer, &principal, Some(uid), 60);
+        let caller = crate::auth::verify_bearer(&state, &bearer).unwrap();
+        let response_request = |caller| {
+            Request::builder()
+                .extension(caller)
+                .body(Body::from(
+                    serde_json::json!({"request_id": request_id, "value": "fixture"}).to_string(),
+                ))
+                .unwrap()
+        };
+
+        let mut expired = caller.clone();
+        expired.expires_at_epoch = 0;
+        assert!(matches!(
+            super::agent::post_elicit_response(State(state.clone()), response_request(expired))
+                .await,
+            Err(GatewayError::Unauthorized),
+        ));
+        let response = super::agent::post_elicit_response(
+            State(state.clone()),
+            response_request(caller.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.into_response().status(), StatusCode::ACCEPTED);
+        assert!(wait.recv().await.is_some());
+        assert!(observer.try_recv().is_none());
+        assert!(matches!(
+            super::agent::post_elicit_response(State(state), response_request(caller)).await,
+            Err(GatewayError::NotFound),
+        ));
+    }
+
+    #[tokio::test]
     async fn composed_builder_propagates_explicit_workspace_context() {
         let root = tempfile::tempdir().expect("workspace root");
         let layout = astrid_core::dirs::WorkspaceLayout::new(".alternate-runtime")

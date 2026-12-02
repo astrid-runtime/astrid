@@ -317,3 +317,70 @@ fn encoded_envelope_over_payload_ceiling_is_invalid() {
     );
     assert!(handler.0.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn hosted_native_legacy_reply_uses_only_its_one_shot_waiter() {
+    use astrid_core::profile::{DeviceKeyId, device_sessions::DeviceSessions};
+    use astrid_events::{AstridEvent, EventBus, ipc::OnboardingFieldType};
+
+    let mut connection = identity(true);
+    let uid = PrincipalUid::from_bytes([9; 32]);
+    let device = DeviceKeyId::new("a".repeat(16)).unwrap();
+    connection.principal_uid = Some(uid);
+    connection.device_key_id = Some(device.as_str().into());
+    let sessions = DeviceSessions::default();
+    let session = sessions
+        .challenge(connection.principal.clone())
+        .unwrap()
+        .bind(device, None)
+        .unwrap();
+    let bus = EventBus::new_hosted();
+    let request_id = Uuid::new_v4();
+    let topic = Topic::elicit_response(request_id);
+    let mut observer = bus.subscribe_topic(topic.as_str());
+    let waiter = bus
+        .register_hosted_elicit(
+            request_id,
+            connection.principal.clone(),
+            uid,
+            OnboardingFieldType::Secret,
+        )
+        .unwrap();
+    let message = || {
+        IpcMessage::new(
+            topic.clone(),
+            IpcPayload::ElicitResponse {
+                request_id,
+                value: Some("fixture".into()),
+                values: None,
+            },
+            Uuid::new_v4(),
+        )
+    };
+
+    assert!(
+        super::super::publish_trusted_ingress(
+            &bus,
+            &connection,
+            connection.request_owner,
+            message(),
+            None,
+        )
+        .await
+        .is_err()
+    );
+    super::super::publish_trusted_ingress(
+        &bus,
+        &connection,
+        connection.request_owner,
+        message(),
+        Some(&session),
+    )
+    .await
+    .unwrap();
+    let AstridEvent::Ipc { message, .. } = waiter.recv().await.unwrap() else {
+        panic!("expected exact authenticated reply");
+    };
+    assert_eq!(message.transport_principal_uid, Some(*uid.as_bytes()));
+    assert!(observer.try_recv().is_none());
+}

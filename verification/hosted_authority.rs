@@ -802,3 +802,6 @@ mod private_reply_frame;
 
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/elicit/reply_address.rs"]
 mod elicit_reply_address;
+
+#[path = "../crates/astrid-events/src/bus/hosted_elicit/address.rs"]
+mod hosted_elicit_handoff;

@@ -440,11 +440,23 @@ async fn publish_trusted_ingress(
     } else {
         MessageOrigin::System
     };
+    let event = AstridEvent::Ipc {
+        metadata: EventMetadata::new(EVENT_SOURCE),
+        message: trusted,
+    };
+    if event_bus.has_hosted_elicitation()
+        && matches!(&event, AstridEvent::Ipc { message, .. } if matches!(message.payload, IpcPayload::ElicitResponse { .. }))
+    {
+        let _session = device_session
+            .and_then(DeviceSession::hold_live)
+            .ok_or("runtime input delivery is unavailable")?;
+        return event_bus
+            .deliver_hosted_elicit(event)
+            .then_some(())
+            .ok_or("runtime input delivery is unavailable");
+    }
     let publication = event_bus
-        .reserve_publication(AstridEvent::Ipc {
-            metadata: EventMetadata::new(EVENT_SOURCE),
-            message: trusted,
-        })
+        .reserve_publication(event)
         .await
         .map_err(|_| "runtime input delivery is unavailable")?;
     publication

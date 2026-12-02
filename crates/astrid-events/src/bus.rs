@@ -9,6 +9,8 @@ use tracing::{debug, trace, warn};
 use astrid_core::PrincipalId;
 
 mod dispatch;
+mod hosted_elicit;
+pub use hosted_elicit::HostedElicitWait;
 mod native_prompt;
 pub use native_prompt::{NativePromptLease, NativePromptLifetime};
 mod publication;
@@ -92,6 +94,7 @@ pub struct EventBus {
     /// Registry for synchronous subscribers.
     registry: Arc<SubscriberRegistry>,
     native_prompts: Arc<native_prompt::NativePromptObservers>,
+    hosted_elicits: Option<Arc<hosted_elicit::Waiters>>,
     /// Channel capacity.
     capacity: usize,
     /// Monotonic sequence counter for IPC message ordering.
@@ -131,6 +134,7 @@ impl EventBus {
             ordered_delivery: Arc::new(parking_lot::Mutex::new(None)),
             registry: Arc::new(SubscriberRegistry::new()),
             native_prompts: Arc::default(),
+            hosted_elicits: None,
             capacity,
             ipc_seq: Arc::new(AtomicU64::new(1)),
             publish_order: Arc::new(parking_lot::ReentrantMutex::new(())),
@@ -179,6 +183,13 @@ impl EventBus {
         self.publish_reserved_guarded(event, None, None, Vec::new(), acquire)
     }
 
+    fn requires_private_transport(&self, event: &AstridEvent) -> bool {
+        native_prompt::is_private_prompt(event)
+            || (self.has_hosted_elicitation()
+                && matches!(event, AstridEvent::Ipc { message, .. }
+                    if matches!(message.payload, crate::ipc::IpcPayload::ElicitResponse { .. })))
+    }
+
     /// Reserve bounded correctness-critical delivery, without publishing yet.
     /// No bus lock is held during the wait. Ordinary synchronous publication
     /// remains available to lifecycle and management paths.
@@ -190,7 +201,7 @@ impl EventBus {
         &self,
         event: AstridEvent,
     ) -> Result<crate::ReservedPublication<'_>, crate::DeliveryAdmissionError> {
-        if native_prompt::is_private_prompt(&event) {
+        if self.requires_private_transport(&event) {
             return Err(crate::DeliveryAdmissionError::Closed);
         }
         let admitter = match self.delivery_admitter.read().as_ref() {
@@ -328,7 +339,7 @@ impl EventBus {
         guards: Vec<crate::RouteCommitGuard>,
         acquire: impl FnOnce() -> Option<G>,
     ) -> Option<usize> {
-        if native_prompt::is_private_prompt(&event) {
+        if self.requires_private_transport(&event) {
             return None;
         }
         // A lifecycle observer may control process lifetime. Keep sequence
@@ -777,6 +788,7 @@ impl Clone for EventBus {
             ordered_delivery: Arc::clone(&self.ordered_delivery),
             registry: Arc::clone(&self.registry),
             native_prompts: Arc::clone(&self.native_prompts),
+            hosted_elicits: self.hosted_elicits.clone(),
             capacity: self.capacity,
             ipc_seq: Arc::clone(&self.ipc_seq),
             publish_order: Arc::clone(&self.publish_order),

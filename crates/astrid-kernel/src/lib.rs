@@ -1001,6 +1001,13 @@ impl Kernel {
         })?;
         let workspace_root = workspace_selection.project_root().to_path_buf();
 
+        #[cfg(not(target_family = "wasm"))]
+        let event_bus = Arc::new(if principal_store.is_some() {
+            EventBus::new_hosted()
+        } else {
+            EventBus::new()
+        });
+        #[cfg(target_family = "wasm")]
         let event_bus = Arc::new(EventBus::new());
         let capsules = Arc::new(RwLock::new(CapsuleRegistry::new()));
 

@@ -267,84 +267,50 @@ impl elicit::Host for HostState {
         let _operation = operation;
         let owner = captured_owner(self)?;
         let request_id = Uuid::new_v4();
-        let response_topic = Topic::elicit_response(request_id);
-
-        // The principal this elicit is being collected on behalf of. The
-        // matching reply must be attributed to the SAME principal — a request_id
-        // is forwarded verbatim to every SSE/uplink client, so without this
-        // check any authenticated caller who learns an in-flight request_id
-        // could answer or cancel another principal's elicit. The kernel
-        // enforces (kernel-is-dumb); the answering uplink only stamps the
-        // verified principal it already proved.
-        let originating_principal = self.effective_principal().to_string();
-
-        // Subscribe to the response topic BEFORE publishing the request
-        // to prevent a race where the response arrives before we're listening.
-        let mut receiver = self.event_bus.subscribe_topic(response_topic.as_str());
-
-        let runtime_handle = self.runtime_handle.clone();
-        let event_bus = self.event_bus.clone();
-        let capsule_id = self.capsule_id.to_string();
-        let cancel_token = self.effective_cancel_token();
-        let blocking_semaphore = self.blocking_semaphore.clone();
-
-        // Publish the elicit request to the event bus, stamped with the
-        // originating principal so request and reply principals are symmetric
-        // (and the request is attributable in the audit trail).
-        event_bus.publish(elicit_request_event(
+        let principal = self.effective_principal();
+        let runtime = self.runtime_handle.clone();
+        let bus = self.event_bus.clone();
+        let capsule = self.capsule_id.to_string();
+        let cancellation = self.effective_cancel_token();
+        let budget = self.blocking_semaphore.clone();
+        let hosted = self.principal_store.is_some() || bus.has_hosted_elicitation();
+        let expected = field.field_type.clone();
+        let prompt = elicit_request_event(
             Topic::elicit_request(),
             request_id,
-            capsule_id.clone(),
+            capsule.clone(),
             field,
-            originating_principal.clone(),
+            principal.to_string(),
             astrid_events::ipc::DeviceStamp::default(),
             owner,
-        ));
-
-        tracing::debug!(
-            capsule = %capsule_id,
-            key = %request.key,
-            ?request.kind,
-            %request_id,
-            principal = %originating_principal,
-            "Published elicit request, waiting for response"
         );
+        let timeout = std::time::Duration::from_millis(MAX_ELICIT_TIMEOUT_MS);
+        let event =
+            util::bounded_block_on_cancellable(&runtime, &budget, &cancellation, async move {
+                if hosted {
+                    let uid = owner?;
+                    let wait =
+                        bus.register_hosted_elicit(request_id, principal.clone(), uid, expected)?;
+                    bus.publish(prompt);
+                    let reply = tokio::time::timeout(timeout, wait.recv()).await.ok()??;
+                    // Reuse the checked source and exact request projection at the consumer.
+                    return response_matches(principal.as_str(), Some(uid), request_id, &reply)
+                        .then(|| std::sync::Arc::new(reply));
+                }
 
-        // Block the WASM thread until a MATCHING response arrives, the overall
-        // timeout expires, or the capsule is unloaded (cancellation). Routed
-        // through the host semaphore to bound concurrent blocking operations
-        // across all capsules — a single permit covers the whole wait.
-        //
-        // Note: the helper uses a biased select that strictly prioritises
-        // cancellation over completion. If a response arrives in the same poll
-        // tick as cancellation, the response is discarded. This is acceptable
-        // during teardown and prevents delayed shutdown under high throughput.
-        //
-        // Inside the permit we run a deadline loop (the extracted
-        // `await_matching_elicit_response`): a spurious or cross-principal
-        // response must NOT unblock the legitimate waiter, nor reset its budget.
-        // It keeps an overall deadline of `MAX_ELICIT_TIMEOUT_MS` from the start
-        // and only counts down — each `recv` gets the *remaining* time, so a
-        // flood of mismatched replies cannot extend the wait and DoS the real
-        // answer.
-        let expected_principal = originating_principal.clone();
-        let event = util::bounded_block_on_cancellable(
-            &runtime_handle,
-            &blocking_semaphore,
-            &cancel_token,
-            async move {
+                let mut receiver = bus.subscribe_topic(Topic::elicit_response(request_id).as_str());
+                bus.publish(prompt);
                 await_matching_elicit_response(
                     &mut receiver,
-                    &expected_principal,
-                    &capsule_id,
+                    principal.as_str(),
+                    &capsule,
                     request_id,
                     owner,
-                    std::time::Duration::from_millis(MAX_ELICIT_TIMEOUT_MS),
+                    timeout,
                 )
                 .await
-            },
-        )
-        .flatten();
+            })
+            .flatten();
 
         // Extract the response, mapping the inner IPC reply into the typed
         // `ElicitResponse` variant required by the WIT contract. The principal

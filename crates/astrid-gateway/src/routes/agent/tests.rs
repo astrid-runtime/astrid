@@ -150,15 +150,14 @@ async fn elicit_response_publishes_stamped_reply_on_topic() {
     let mut rx = bus.subscribe_topic(topic.as_str());
 
     let caller = device_caller();
-    publish_elicit_response(
-        &bus,
+    bus.publish(elicit_reply_event(
         &caller,
         ElicitResponseRequest {
             request_id,
             value: Some("hello".to_string()),
             values: None,
         },
-    );
+    ));
 
     let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
@@ -239,15 +238,14 @@ async fn elicit_response_cancellation_round_trips() {
     let mut rx = bus.subscribe_topic(Topic::elicit_response(request_id).as_str());
 
     let caller = device_caller();
-    publish_elicit_response(
-        &bus,
+    bus.publish(elicit_reply_event(
         &caller,
         ElicitResponseRequest {
             request_id,
             value: None,
             values: None,
         },
-    );
+    ));
 
     let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await

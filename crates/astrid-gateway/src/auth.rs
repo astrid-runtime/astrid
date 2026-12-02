@@ -481,7 +481,7 @@ impl CallerContext {
     // Select the outgoing item under the actual directory and fence guards.
     // The body producer and profile probe run before this section. Neither
     // the caller nor the HTTP executor keeps a guard across suspension.
-    fn release_response<T>(
+    pub(crate) fn release_response<T>(
         &self,
         state: &GatewayState,
         capability: Option<&OutputCapability>,

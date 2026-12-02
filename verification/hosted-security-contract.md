@@ -805,12 +805,26 @@ a device stamp also required for native input. The prompt SSE streams check the
 host sender, elicit topic, principal and exact owner UID before formatting the
 prompt. The hosted HTTP reply endpoint refuses a bearer without a signed
 owner UID. Standalone prompt and reply paths retain their no-directory mode.
-The regression selects a matching reply from each real-bus source after
-ignoring wrong request, wrong UID and non-host producer messages. Kernel
-envelope construction and the live directory remain trusted. This selector
-covers prompt forwarding and waiter selection. The hosted gateway fallback
-still needs credential lifetime mediation through settlement, durable writes
-and canonical lowering.
+The prompt carries the schema on the event bus. Hosted answers instead move
+directly from the authenticated gateway or signed socket to a one-shot waiter
+registered under the host's blocking-operation budget. The gateway holds its
+current bearer admission across the send. Native delivery holds the signed
+connection's exact device session across the send. The registry checks the
+request, producer, owner UID, alias and answer shape before consuming the slot.
+A mismatch leaves the slot pending. Cancellation removes only the registration
+owned by that waiter. Hosted ordinary and reserved publication both reject
+elicitation answers, so event subscribers and synchronous observers never
+receive the answer through those paths. The regressions cover affirmative
+gateway and native handoff, wrong owners and producers, cancellation, duplicate
+answers and lack of ordinary publication. Standalone delivery retains its bus
+reply lane.
+
+The checked address predicate is called under the waiter map lock before
+consumption. The live directory, authenticated envelope projection, lock
+exclusion, and the one-shot channel's delivery and cancellation semantics
+remain trusted. The hosted fallback still needs responder credential lifetime
+mediation after handoff and through settlement, durable writes and canonical
+lowering.
 
 ## Remembered local egress consent
 

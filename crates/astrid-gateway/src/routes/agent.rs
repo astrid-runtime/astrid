@@ -201,6 +201,7 @@ pub struct PromptReady {
     responses(
         (status = 200, description = "Server-Sent Events stream of agent output. `event: ready` first, then `event: delta` chunks and/or `event: response` for the final reply. Stream closes on `response` or client disconnect.", content_type = "text/event-stream"),
         (status = 401, body = ErrorBody, description = "Missing / invalid bearer."),
+        (status = 404, body = ErrorBody, description = "No matching hosted waiter accepted the answer."),
         (status = 500, body = ErrorBody, description = "Gateway not wired to a live event bus."),
     )
 )]
@@ -446,9 +447,9 @@ pub async fn get_requests(
 
 /// `POST /api/agent/elicit-response` — answer an in-flight `elicit`.
 ///
-/// Fire-and-forget: the gateway publishes the answer onto the per-request reply
-/// topic (`astrid.v1.elicit.response.{request_id}`) that the host lifecycle
-/// waiter is blocked on, then returns `202 Accepted` immediately. The agent's
+/// Deliver the answer to the matching hosted waiter and return
+/// `202 Accepted`. A standalone gateway uses the standalone reply topic.
+/// The agent's
 /// continuation (deltas + final `response`) streams back over the still-open
 /// `POST /api/agent/prompt` SSE connection — NOT this request.
 ///
@@ -463,7 +464,7 @@ pub async fn get_requests(
     tag = "agent",
     request_body = ElicitResponseRequest,
     responses(
-        (status = 202, description = "Answer accepted and published onto the elicit reply topic. The agent's continuation streams over the open prompt SSE connection."),
+        (status = 202, description = "Answer accepted by the runtime. The agent's continuation streams over the open prompt SSE connection."),
         (status = 400, body = ErrorBody, description = "Ambiguous body: `value` and `values` are mutually exclusive."),
         (status = 401, body = ErrorBody, description = "Missing / invalid bearer."),
         (status = 500, body = ErrorBody, description = "Gateway not wired to a live event bus."),
@@ -488,7 +489,18 @@ pub async fn post_elicit_response(
     body.validate()
         .map_err(|m| GatewayError::BadRequest(m.to_string()))?;
 
-    publish_elicit_response(&bus, &caller, body);
+    let event = elicit_reply_event(&caller, body);
+    if bus.has_hosted_elicitation() {
+        if !caller.release_response(&state, None, || bus.deliver_hosted_elicit(event))? {
+            return Err(GatewayError::NotFound);
+        }
+    } else if state.principal_directory.is_none() {
+        bus.publish(event);
+    } else {
+        return Err(GatewayError::Internal(anyhow::anyhow!(
+            "hosted elicitation handoff unavailable"
+        )));
+    }
 
     Ok(StatusCode::ACCEPTED)
 }
@@ -534,21 +546,8 @@ pub async fn post_approval_response(
     Ok(StatusCode::ACCEPTED)
 }
 
-/// Publish an elicit answer onto the per-request reply topic the host lifecycle
-/// waiter is blocked on (`astrid.v1.elicit.response.{request_id}`), stamped with
-/// the caller's verified `principal`.
-///
-/// Split out of [`post_elicit_response`] so the message construction +
-/// publish — the load-bearing part — is unit-testable without standing up an
-/// authenticated axum request. The host's same-principal check (see the elicit
-/// host fn) accepts the reply only when this stamped principal matches the one
-/// the elicit is being collected for; that is why the verified principal, not a
-/// client-supplied field, is what gets stamped here.
-fn publish_elicit_response(
-    bus: &astrid_events::EventBus,
-    caller: &CallerContext,
-    body: ElicitResponseRequest,
-) {
+/// Build the reply from the authenticated caller, independently of its delivery lane.
+fn elicit_reply_event(caller: &CallerContext, body: ElicitResponseRequest) -> AstridEvent {
     let payload = IpcPayload::ElicitResponse {
         request_id: body.request_id,
         value: body.value,
@@ -559,12 +558,12 @@ fn publish_elicit_response(
         payload,
         Uuid::nil(),
     ));
-    bus.publish(AstridEvent::Ipc {
+    AstridEvent::Ipc {
         metadata: astrid_events::EventMetadata::new(
             astrid_events::ipc::GATEWAY_ELICIT_REPLY_SOURCE,
         ),
         message: msg,
-    });
+    }
 }
 
 fn publish_approval_response(
