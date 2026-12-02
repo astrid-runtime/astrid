@@ -257,8 +257,10 @@ fn write_readiness_then_arm_ephemeral<T, E>(
 ///
 /// # Errors
 ///
-/// Returns an error if the kernel fails to boot, the native local uplink cannot
-/// claim its listener, or the readiness file cannot be written.
+/// Returns an error if lifecycle ownership cannot be acquired, the kernel
+/// fails to boot, or the listener and readiness files cannot be published.
+/// The async entry owns the lifecycle lock until its service loop returns.
+/// Use [`run_to_completion`] when the caller also needs native finalization.
 pub async fn run() -> Result<()> {
     let args = Args::parse();
     let home = astrid_core::dirs::AstridHome::resolve()
