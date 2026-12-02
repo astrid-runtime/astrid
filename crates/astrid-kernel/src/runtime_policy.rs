@@ -82,8 +82,19 @@ impl Kernel {
         principal: &PrincipalId,
         expected_uid: Option<PrincipalUid>,
         device: DeviceStamp<'_>,
+        capability: Option<&str>,
         operation: &mut dyn FnMut(),
     ) {
+        // Group administration publishes under this lock. Keep it through
+        // the protected handoff when the response needs an extra capability.
+        let _policy = if capability.is_some() {
+            let Ok(guard) = self.admin_write_lock.try_lock() else {
+                return;
+            };
+            Some(guard)
+        } else {
+            None
+        };
         let Ok(uid) = self.principal_directory.bound_uid(principal, expected_uid) else {
             return;
         };
@@ -99,17 +110,34 @@ impl Kernel {
         let Some(_profile) = self.profile_cache.try_hold_snapshot(principal, &profile) else {
             return;
         };
-        let allowed = match device.fingerprint {
-            Some(fingerprint) => DeviceKeyId::new(fingerprint).is_ok_and(|key| {
-                profile
-                    .active_registration(&key, device.registration)
-                    .is_some()
-            }),
-            None => profile.enabled && device.registration.is_none(),
+        let device_scope = match device.fingerprint {
+            Some(fingerprint) => {
+                let Ok(key) = DeviceKeyId::new(fingerprint) else {
+                    return;
+                };
+                let Some(active) = profile.active_registration(&key, device.registration) else {
+                    return;
+                };
+                Some(&active.scope)
+            },
+            None if profile.enabled && device.registration.is_none() => None,
+            None => return,
         };
-        if allowed {
-            operation();
+        if let Some(capability) = capability {
+            let groups = self.groups.load();
+            let mut check = astrid_capabilities::CapabilityCheck::new_borrowed(
+                profile.as_ref(),
+                groups.as_ref(),
+                principal,
+            );
+            if let Some(scope) = device_scope {
+                check = check.with_device_scope(scope);
+            }
+            if !check.has(capability) {
+                return;
+            }
         }
+        operation();
     }
 
     fn runtime_device_policy(

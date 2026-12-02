@@ -26,6 +26,7 @@ use astrid_core::PrincipalId;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::Request;
+use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -200,7 +201,7 @@ pub async fn get_audit(
     State(state): State<Arc<GatewayState>>,
     Query(query): Query<AuditQuery>,
     req: Request<axum::body::Body>,
-) -> GatewayResult<Json<AuditQueryResponse>> {
+) -> GatewayResult<Response> {
     let caller = caller_from(&req)?;
     let capability_probe = req
         .extensions()
@@ -261,12 +262,30 @@ pub async fn get_audit(
     // default self view.
     let mut cursor = parse_cursor(query.cursor.as_deref())?;
     cursor.scope = validate_cursor_scope(cursor.timestamp, cursor.scope.as_ref(), &query, &access)?;
-    let (page, next_cursor) = paginate_page(entries, &query, &access, cursor, limit)?;
+    let (page, next_cursor, requires_firehose) =
+        paginate_page(entries, &query, &access, cursor, limit)?;
 
-    Ok(Json(AuditQueryResponse {
+    let mut response = Json(AuditQueryResponse {
         entries: page,
         next_cursor,
-    }))
+    })
+    .into_response();
+    if requires_firehose {
+        response
+            .extensions_mut()
+            .insert(crate::auth::OutputCapability::new(
+                AUDIT_FIREHOSE_CAP,
+                move |caller| {
+                    super::events::caller_holds(
+                        &capability_probe,
+                        &caller.principal,
+                        caller.device_stamp(),
+                        AUDIT_FIREHOSE_CAP,
+                    )
+                },
+            ));
+    }
+    Ok(response)
 }
 
 struct AuditAccess<'a> {
@@ -354,7 +373,7 @@ fn paginate_page(
     access: &AuditAccess<'_>,
     cursor: AuditCursor,
     limit: usize,
-) -> GatewayResult<(Vec<AuditEntryView>, Option<String>)> {
+) -> GatewayResult<(Vec<AuditEntryView>, Option<String>, bool)> {
     let AuditCursor {
         timestamp: cursor_ts,
         same_second_offset: cursor_offset,
@@ -406,6 +425,11 @@ fn paginate_page(
     let (page, cursor) = page
         .finish()
         .ok_or_else(|| GatewayError::BadRequest(CURSOR_ANCHOR_MISSING.into()))?;
+    let subscriber = access.caller_principal.as_str();
+    let requires_firehose = page
+        .iter()
+        .any(|row| page::requires_firehose(subscriber, row.principal.as_deref()))
+        || cursor.is_some_and(|(_, scope)| page::requires_firehose(subscriber, scope));
     let next_cursor = cursor.map(|(at, scope)| {
         format!(
             "{}_{}_{}_{}",
@@ -415,7 +439,7 @@ fn paginate_page(
             uuid::Uuid::from_u128(at.id)
         )
     });
-    Ok((page, next_cursor))
+    Ok((page, next_cursor, requires_firehose))
 }
 
 /// Parse an opaque cursor. New cursors carry a visibility scope and immutable

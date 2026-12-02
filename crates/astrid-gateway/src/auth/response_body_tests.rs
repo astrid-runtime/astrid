@@ -126,7 +126,7 @@ fn releasing_a_frame_holds_the_bound_uid_and_both_fence_views() {
     let caller = crate::auth::verify_bearer(&state, &token).unwrap();
 
     let output = caller
-        .release_response(&state, || {
+        .release_response(&state, None, || {
             assert!(state.revoked_at.try_write().is_err());
             assert!(state.revoked_key_ids.try_write().is_err());
             "authorized item"
@@ -139,7 +139,7 @@ fn releasing_a_frame_holds_the_bound_uid_and_both_fence_views() {
     let fence_writer = state.revoked_at.write().unwrap();
     assert!(
         caller
-            .release_response(&state, || panic!("busy fence must refuse release"))
+            .release_response(&state, None, || panic!("busy fence must refuse release"))
             .is_err()
     );
     drop(fence_writer);
@@ -151,7 +151,7 @@ fn releasing_a_frame_holds_the_bound_uid_and_both_fence_views() {
         .unwrap();
     assert!(
         caller
-            .release_response(&state, || panic!("reused alias must refuse release"))
+            .release_response(&state, None, || panic!("reused alias must refuse release"))
             .is_err()
     );
 }
@@ -162,14 +162,14 @@ fn hosted_release_requires_its_scope_and_consumes_only_one_callback() {
     let mut state = test_state();
     let token = mint_bearer(&state.signing.signer, &alias, 600);
     let caller = crate::auth::verify_bearer(&state, &token).unwrap();
-    Arc::get_mut(&mut state).unwrap().response_authority = Some(Arc::new(|_, _| {}));
+    Arc::get_mut(&mut state).unwrap().response_authority = Some(Arc::new(|_, _, _| {}));
     assert!(
         caller
-            .release_response(&state, || panic!("scope denied"))
+            .release_response(&state, None, || panic!("scope denied"))
             .is_err()
     );
     Arc::get_mut(&mut state).unwrap().response_authority =
-        Some(Arc::new(move |caller, release| {
+        Some(Arc::new(move |caller, _, release| {
             assert_eq!(caller.principal, alias);
             release();
             release();
@@ -177,7 +177,7 @@ fn hosted_release_requires_its_scope_and_consumes_only_one_callback() {
     let mut calls = 0;
     assert_eq!(
         caller
-            .release_response(&state, || {
+            .release_response(&state, None, || {
                 calls += 1;
                 "frame"
             })

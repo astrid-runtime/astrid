@@ -269,7 +269,7 @@ async fn gateway_handoff_requires_the_exact_current_kernel_authority() {
     };
     let with_authority = |expected, stamp| {
         let mut delivered = false;
-        kernel.with_gateway_response_authority(&principal, expected, stamp, &mut || {
+        kernel.with_gateway_response_authority(&principal, expected, stamp, None, &mut || {
             delivered = true;
         });
         delivered
@@ -300,4 +300,51 @@ async fn gateway_handoff_requires_the_exact_current_kernel_authority() {
         .begin_principal_retirement(principal.clone())
         .await;
     assert!(!with_authority(Some(uid), stamp));
+}
+
+#[tokio::test]
+async fn gateway_handoff_requires_the_live_capability_for_a_protected_response() {
+    use astrid_core::PrincipalUid;
+    use astrid_events::ipc::DeviceStamp;
+
+    let (_dir, kernel, principal) = fixture().await;
+    let uid = PrincipalUid::from_bytes([9; 32]);
+    kernel
+        .principal_directory
+        .register(principal.clone(), uid)
+        .unwrap();
+    let device = full_device('a');
+    let stamp = DeviceStamp {
+        fingerprint: Some(&device.key_id),
+        registration: device.registration_id.map(Into::into),
+    };
+    seed(&kernel, &principal, vec![device.clone()]);
+    let admits = |capability| {
+        let mut delivered = false;
+        kernel.with_gateway_response_authority(
+            &principal,
+            Some(uid),
+            stamp,
+            capability,
+            &mut || delivered = true,
+        );
+        delivered
+    };
+    assert!(admits(Some(AUDIT_FIREHOSE_CAP)));
+    {
+        let _written = kernel.admin_write_lock.lock().await;
+        assert!(!admits(Some(AUDIT_FIREHOSE_CAP)));
+        assert!(admits(None));
+    }
+    seed_policy(
+        &kernel,
+        &principal,
+        true,
+        &[],
+        &[],
+        &[],
+        vec![device.clone()],
+    );
+    assert!(!admits(Some(AUDIT_FIREHOSE_CAP)));
+    assert!(admits(None));
 }

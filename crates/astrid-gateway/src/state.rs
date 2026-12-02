@@ -165,7 +165,7 @@ pub type ActiveRegistrationProbe = Arc<
 
 /// Hold kernel authority for the synchronous selection of a response item.
 pub type ResponseAuthority =
-    Arc<dyn Fn(&crate::auth::CallerContext, &mut dyn FnMut()) + Send + Sync>;
+    Arc<dyn Fn(&crate::auth::CallerContext, Option<&str>, &mut dyn FnMut()) + Send + Sync>;
 
 /// State shared across every HTTP handler.
 pub struct GatewayState {

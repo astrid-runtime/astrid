@@ -8,20 +8,22 @@ use std::task::{Context, Poll};
 use axum::body::{Body, Bytes};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 
-use super::CallerContext;
 use super::frame_poll::{self, BodyStep};
+use super::{CallerContext, OutputCapability};
 use crate::state::GatewayState;
 
 pub(super) fn bind(
     source: Body,
     state: Arc<GatewayState>,
     caller: CallerContext,
+    capability: Option<OutputCapability>,
     is_event_stream: bool,
 ) -> Body {
     Body::new(AuthorizedBody {
         source,
         state,
         caller,
+        capability,
         close_on_denial: is_event_stream,
         finished: false,
     })
@@ -31,6 +33,7 @@ struct AuthorizedBody {
     source: Body,
     state: Arc<GatewayState>,
     caller: CallerContext,
+    capability: Option<OutputCapability>,
     close_on_denial: bool,
     finished: bool,
 }
@@ -61,7 +64,9 @@ impl HttpBody for AuthorizedBody {
             BodyStep::Pending => Poll::Pending,
             BodyStep::Frame(frame) => body
                 .caller
-                .release_response(&body.state, || Poll::Ready(Some(frame)))
+                .release_response(&body.state, body.capability.as_ref(), || {
+                    Poll::Ready(Some(frame))
+                })
                 .unwrap_or_else(|_| body.deny()),
             BodyStep::Closed => {
                 body.finished = true;

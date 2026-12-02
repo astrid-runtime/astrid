@@ -650,11 +650,12 @@ async fn check_kernel_authority_at_http_delivery(
     let kernel_for_response = Arc::clone(kernel);
     let unshared = Arc::get_mut(&mut state).unwrap();
     unshared.principal_directory = Some(kernel.principal_directory().clone());
-    unshared.response_authority = Some(Arc::new(move |caller, release| {
+    unshared.response_authority = Some(Arc::new(move |caller, capability, release| {
         kernel_for_response.with_gateway_response_authority(
             &caller.principal,
             caller.principal_uid,
             caller.device_stamp(),
+            capability,
             release,
         );
     }));

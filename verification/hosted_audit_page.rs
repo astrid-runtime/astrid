@@ -115,4 +115,11 @@ fn requested_history<'a>(subscriber: &'a str, requested: Option<&'a str>, q: Que
     }
 }
 
+/// A foreign actor or an unrestricted cursor cannot release under self authority.
+fn release_scope(subscriber: &str, owner: Option<&str>, firehose: bool) -> (allowed: bool)
+    ensures allowed == (firehose || (owner matches Some(principal) && principal@ == subscriber@)),
+{
+    !audit_page::requires_firehose(subscriber, owner) || firehose
+}
+
 }

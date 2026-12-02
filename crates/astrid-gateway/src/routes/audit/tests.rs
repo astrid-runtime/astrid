@@ -112,7 +112,7 @@ async fn pagination_narrows_live_without_hiding_the_callers_records() {
         requested_principal: None,
     };
 
-    let (page, _) = paginate_page(
+    let (page, _, _) = paginate_page(
         entries,
         &AuditQuery::default(),
         &access,
@@ -189,7 +189,7 @@ async fn pagination_cursor_survives_live_narrowing_with_same_second_batch() {
         requested_principal: None,
     };
 
-    let (page_one, next_cursor) = paginate_page(
+    let (page_one, next_cursor, _) = paginate_page(
         entries.clone(),
         &AuditQuery::default(),
         &firehose_access,
@@ -213,7 +213,7 @@ async fn pagination_cursor_survives_live_narrowing_with_same_second_batch() {
         &self_only_access,
     )
     .expect("all-scope cursor may narrow to self-only");
-    let (page_two, next_cursor) = paginate_page(
+    let (page_two, next_cursor, _) = paginate_page(
         entries.clone(),
         &AuditQuery::default(),
         &self_only_access,
@@ -237,7 +237,7 @@ async fn pagination_cursor_survives_live_narrowing_with_same_second_batch() {
         &self_only_access,
     )
     .expect("self-only cursor continues under same scope");
-    let (page_three, next_cursor) = paginate_page(
+    let (page_three, next_cursor, _) = paginate_page(
         entries.clone(),
         &AuditQuery::default(),
         &self_only_access,
@@ -286,7 +286,7 @@ async fn identity_cursor_survives_same_second_append_between_pages() {
         requested_principal: None,
     };
 
-    let (page_one, next_cursor) = paginate_page(
+    let (page_one, next_cursor, _) = paginate_page(
         first_snapshot.clone(),
         &AuditQuery::default(),
         &access,
@@ -325,7 +325,7 @@ async fn identity_cursor_survives_same_second_append_between_pages() {
         entry.timestamp = timestamp;
     }
 
-    let (page_two, next_cursor) =
+    let (page_two, next_cursor, _) =
         paginate_page(second_snapshot, &AuditQuery::default(), &access, cursor, 2)
             .expect("page two");
     let methods: Vec<_> = page_two
@@ -411,7 +411,7 @@ async fn exact_limit_page_preserves_scope_cursor_after_hidden_row() {
         requested_principal: None,
     };
 
-    let (page, next_cursor) = paginate_page(
+    let (page, next_cursor, _) = paginate_page(
         entries,
         &AuditQuery::default(),
         &access,
@@ -459,7 +459,7 @@ async fn exact_limit_physical_eof_has_no_continuation_cursor() {
         requested_principal: None,
     };
 
-    let (page, next_cursor) = paginate_page(
+    let (page, next_cursor, _) = paginate_page(
         entries,
         &AuditQuery::default(),
         &access,
@@ -568,7 +568,7 @@ async fn pagination_cursor_rejects_scope_widening_after_self_only_page() {
         requested_principal: None,
     };
 
-    let (page_one, next_cursor) = paginate_page(
+    let (page_one, next_cursor, _) = paginate_page(
         entries,
         &AuditQuery::default(),
         &self_only_access,

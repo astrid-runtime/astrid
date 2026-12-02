@@ -107,6 +107,25 @@ pub struct CallerContext {
     pub request_owner: RequestOwnerId,
 }
 
+/// Policy that must still hold when a protected response is handed off.
+#[derive(Clone)]
+pub(crate) struct OutputCapability {
+    name: &'static str,
+    standalone: Arc<dyn Fn(&CallerContext) -> bool + Send + Sync>,
+}
+
+impl OutputCapability {
+    pub(crate) fn new(
+        name: &'static str,
+        standalone: impl Fn(&CallerContext) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            name,
+            standalone: Arc::new(standalone),
+        }
+    }
+}
+
 impl CallerContext {
     /// Return the fingerprint and registration authenticated by this bearer.
     #[must_use]
@@ -464,19 +483,22 @@ impl CallerContext {
     fn release_response<T>(
         &self,
         state: &GatewayState,
+        capability: Option<&OutputCapability>,
         release: impl FnOnce() -> T,
     ) -> Result<T, GatewayError> {
         if let Some(authority) = state.response_authority.as_ref() {
             let mut release = Some(release);
             let mut result = Err(GatewayError::Unauthorized);
-            authority(self, &mut || {
+            authority(self, capability.map(|required| required.name), &mut || {
                 if let Some(release) = lifetime::take_handoff(&mut release) {
                     result = self.release_with_fences(state, release);
                 }
             });
             return result;
         }
-        if !self.registration_is_live(state) {
+        if capability.is_some_and(|required| !(required.standalone)(self))
+            || !self.registration_is_live(state)
+        {
             return Err(GatewayError::Unauthorized);
         }
         let _binding = match self.principal_uid {
@@ -556,9 +578,16 @@ fn protect_response(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())
         .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
-    caller.release_response(state, || {
+    let capability = response.extensions().get::<OutputCapability>().cloned();
+    caller.release_response(state, capability.as_ref(), || {
         response.map(|body| {
-            response_body::bind(body, Arc::clone(state), caller.clone(), is_event_stream)
+            response_body::bind(
+                body,
+                Arc::clone(state),
+                caller.clone(),
+                capability.clone(),
+                is_event_stream,
+            )
         })
     })
 }

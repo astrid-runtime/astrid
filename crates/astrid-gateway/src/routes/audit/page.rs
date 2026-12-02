@@ -77,6 +77,13 @@ pub(super) fn bind_requested<P, E, F: FnOnce() -> Result<Option<P>, E>>(
     if initial_firehose { parse() } else { Ok(Some(subscriber)) }
 }
 
+/// A row actor or cursor scope outside the caller's own view needs firehose.
+pub(super) fn requires_firehose(subscriber: &str, owner: Option<&str>) -> (required: bool)
+    ensures required == !(owner matches Some(principal) && principal@ == subscriber@),
+{
+    match owner { Some(principal) => principal != subscriber, None => true }
+}
+
 /// A caller without firehose access may only select their own principal.
 pub(super) fn filter<'a, P: ?Sized>(subscriber: &'a P, requested: Option<&'a P>, firehose: bool)
     -> (scope: Option<&'a P>)
