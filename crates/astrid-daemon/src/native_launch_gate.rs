@@ -50,7 +50,19 @@ pub(super) fn exec_after_release(program: &OsStr, args: &[OsString]) -> io::Erro
                 "invalid native launch release",
             )
         },
-        |program, args| Command::new(program).args(args).exec(),
+        |program, args| {
+            Command::new(program)
+                .args(args)
+                .env_clear()
+                .envs(std::env::vars_os().filter_map(|(key, value)| {
+                    let key = key.into_string().ok()?;
+                    Some((
+                        astrid_core::env_policy::native_payload::decode_key(&key)?.to_owned(),
+                        value,
+                    ))
+                }))
+                .exec()
+        },
     )
 }
 
@@ -73,7 +85,12 @@ mod tests {
         if std::env::var_os("ASTRID_TEST_NATIVE_LAUNCH_GATE").is_none() {
             return;
         }
-        let error = exec_after_release(OsStr::new("/bin/cat"), &[]);
+        let program = if std::env::var_os("ASTRID_TEST_GATE_PRINT_ENV").is_some() {
+            "/usr/bin/env"
+        } else {
+            "/bin/cat"
+        };
+        let error = exec_after_release(OsStr::new(program), &[]);
         std::process::exit(match error.kind() {
             std::io::ErrorKind::UnexpectedEof => 41,
             std::io::ErrorKind::PermissionDenied => 42,
@@ -81,22 +98,30 @@ mod tests {
         });
     }
 
-    fn spawn_gate() -> std::process::Child {
-        Command::new(std::env::current_exe().expect("current test executable"))
-            .args([
-                "--exact",
-                "native_launch_gate::tests::gate_subprocess",
-                "--quiet",
-            ])
-            .env("ASTRID_TEST_NATIVE_LAUNCH_GATE", "1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("spawn gate fixture")
+    fn spawn_gate(print_env: bool) -> std::process::Child {
+        let mut cmd = Command::new(std::env::current_exe().expect("current test executable"));
+        cmd.args([
+            "--exact",
+            "native_launch_gate::tests::gate_subprocess",
+            "--quiet",
+        ])
+        .env("ASTRID_TEST_NATIVE_LAUNCH_GATE", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+        if print_env {
+            cmd.env("ASTRID_TEST_GATE_PRINT_ENV", "1");
+            cmd.env("ASTRID_NATIVE_PAYLOAD_ENV_CONFIGURED", "fenced value");
+            cmd.env("UNPREFIXED", "wrapper value");
+        }
+        cmd.spawn().expect("spawn gate fixture")
     }
 
     fn drive_pipe(input: &[u8]) -> Output {
-        let mut child = spawn_gate();
+        drive_gate(input, false)
+    }
+
+    fn drive_gate(input: &[u8], print_env: bool) -> Output {
+        let mut child = spawn_gate(print_env);
         child
             .stdin
             .take()
@@ -114,6 +139,20 @@ mod tests {
         let output = drive_pipe(&input);
         assert!(output.status.success());
         assert!(output.stdout.ends_with(payload));
+    }
+
+    #[test]
+    fn only_scoped_environment_reaches_released_payload() {
+        let output = drive_gate(&[RELEASE], true);
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).expect("UTF-8 fixture output");
+        assert!(stdout.lines().any(|line| line == "CONFIGURED=fenced value"));
+        assert!(!stdout.contains("ASTRID_NATIVE_PAYLOAD_ENV_"));
+        assert!(!stdout.contains("UNPREFIXED="));
+
+        let denied = drive_gate(&[0], true);
+        assert_eq!(denied.status.code(), Some(42));
+        assert!(!String::from_utf8_lossy(&denied.stdout).contains("CONFIGURED="));
     }
 
     #[test]

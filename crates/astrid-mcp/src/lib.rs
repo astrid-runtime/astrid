@@ -70,6 +70,7 @@ mod catalog_fetch;
 mod client;
 mod config;
 mod error;
+mod launch_environment;
 mod process_transport;
 mod secure;
 mod server;

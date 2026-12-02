@@ -567,7 +567,8 @@ fn shipped_native_launch_gate_preserves_protocol_input_after_release() {
 }
 
 #[cfg(target_os = "linux")]
-const WRITE_NATIVE_MARKER: &str = "printf started > payload-ran";
+const WRITE_NATIVE_MARKER: &str =
+    r#"printf '%s' "${ASTRID_TEST_PAYLOAD_MARKER:?missing payload setting}" > payload-ran"#;
 
 #[cfg(target_os = "linux")]
 fn run_reported_native(
@@ -594,6 +595,10 @@ fn run_reported_native(
         config.cwd = Some(workspace.to_owned());
         config.allow_network = false;
         config.args = vec!["-c".to_owned(), script.to_owned()];
+        config.env.insert(
+            "ASTRID_TEST_PAYLOAD_MARKER".to_owned(),
+            "started".to_owned(),
+        );
         let error = client
             .connect_dynamic("reported-fixture", config)
             .await

@@ -490,31 +490,11 @@ impl ServerManager {
         )?;
         let cmd = &mut prepared.command;
 
-        // Environment scrubbing: clear inherited env, re-add safe vars.
-        cmd.env_clear();
-
-        // Use a fixed PATH so the parent process can't influence binary
-        // resolution inside the sandbox. HOME/USER/SHELL/TERM/LANG are
-        // identity/locale vars that are safe to forward from the parent.
-        cmd.env("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
-        for var in &["HOME", "USER", "SHELL", "TERM", "LANG"] {
-            if let Ok(val) = std::env::var(var) {
-                cmd.env(var, val);
-            }
-        }
-
-        // Apply config env vars (filtered through blocklist)
-        for (key, value) in &config.env {
-            if astrid_core::env_policy::is_blocked_spawn_env(key) {
-                warn!(
-                    server = %name,
-                    key = %key,
-                    "Ignoring blocked env var from server config"
-                );
-                continue;
-            }
-            cmd.env(key, value);
-        }
+        #[cfg(target_os = "linux")]
+        let gated = prepared.report.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let gated = false;
+        crate::launch_environment::configure(cmd, name, &config.env, gated)?;
 
         // Always set CWD to the writable_root. If config.cwd was set, it was
         // used as writable_root (highest priority). Otherwise, the fallback

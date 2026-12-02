@@ -5,6 +5,13 @@ from .common import replace_once
 
 
 def defects():
+    environment = Path("crates/astrid-core/src/env_policy/native_payload.rs")
+    yield (
+        "Native MCP gate may receive an unscoped payload environment name",
+        environment,
+        lambda text: replace_once(text, "if gated {\n        key.push_str", "if !gated {\n        key.push_str"),
+        environment,
+    )
     budget = Path("crates/astrid-mcp/src/catalog_budget.rs")
     for label, original, weakened in [
         ("admit zero charge", "if bytes == 0 {\n            return false;\n        }", ""),
