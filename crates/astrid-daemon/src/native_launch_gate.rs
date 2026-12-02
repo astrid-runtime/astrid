@@ -17,10 +17,13 @@ const RELEASE: u8 = 1;
 pub(super) fn intercept() -> Option<io::Result<()>> {
     let mut args = std::env::args_os().skip(1);
     let dispatch = args.next();
-    if dispatch.as_deref() == Some(OsStr::new("--astrid-internal-native-launch-v1")) {
+    if dispatch.as_deref().is_some_and(|argument| {
+        argument == "--astrid-internal-native-launch-v1"
+            || argument == "--astrid-internal-native-launch-v2"
+    }) {
         return Some(Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "native launch gate requires an executable identity",
+            "native launch gate requires the ready protocol",
         )));
     }
     if dispatch.as_deref() != Some(OsStr::new(astrid_mcp::LINUX_LAUNCH_GATE_ARGUMENT)) {
@@ -46,28 +49,32 @@ pub(super) fn intercept() -> Option<io::Result<()>> {
         )));
     };
     let selected = astrid_core::native_executable::ExecutableIdentity::new(device, inode);
-    Some(Err(after_release(
-        &program,
+    let observed = astrid_core::native_executable::open_executable(std::path::Path::new(&program))
+        .map(|(file, identity)| (identity, file));
+    Some(Err(selected.admit(
+        observed,
         &args.collect::<Vec<_>>(),
-        |program, args| {
-            let observed =
-                astrid_core::native_executable::open_executable(std::path::Path::new(program))
-                    .map(|(file, identity)| (identity, file));
-            selected.admit(
-                observed,
-                args,
-                io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "native MCP payload identity changed before execution",
-                ),
-                |file, args| {
-                    let error = exec_payload(program, args);
-                    drop(file);
-                    error
-                },
-            )
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "native MCP payload identity changed before execution",
+        ),
+        |file, args| {
+            policy::announce_then(file, announce_ready, |file| {
+                let error = after_release(&program, args, exec_payload);
+                drop(file);
+                error
+            })
         },
     )))
+}
+
+#[cfg(target_os = "linux")]
+fn announce_ready() -> io::Result<()> {
+    use std::io::Write as _;
+
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(&[astrid_mcp::LINUX_LAUNCH_READY])?;
+    stdout.flush()
 }
 
 /// Read an affirmative release on the same stdin that the payload inherits.

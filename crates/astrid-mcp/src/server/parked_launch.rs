@@ -1,5 +1,6 @@
 //! Observe a parked wrapper without holding the registry or principal directory.
 
+use std::os::fd::AsFd as _;
 use std::sync::Arc;
 
 use astrid_core::identity::PrincipalUid;
@@ -46,14 +47,21 @@ impl ParkedLaunch {
             release: DeferredRelease { authority, is_live },
         } = self;
         let pid = process.monitor_pid();
-        let observed = tokio::task::spawn_blocking(move || LinuxLaunch::observe(report, pid))
-            .await
-            .map_err(|error| McpError::ServerStartFailed {
-                name: registration.key().to_owned(),
-                reason: error.to_string(),
-            })?
+        let stdout = process
+            .launch_stdout()
+            .try_clone_to_owned()
             .map_err(|error| stdio::start_error(registration, &error))?;
+        let observed =
+            tokio::task::spawn_blocking(move || LinuxLaunch::observe(report, pid, stdout.as_fd()))
+                .await
+                .map_err(|error| McpError::ServerStartFailed {
+                    name: registration.key().to_owned(),
+                    reason: error.to_string(),
+                })?
+                .map_err(|error| stdio::start_error(registration, &error))?;
 
+        // The gate holds the file from now on.
+        drop(payload_pin);
         let running = manager.running.read().await;
         peer_selection::select(&running, registration.key(), |server| {
             Arc::ptr_eq(&server.registration, registration).then_some(())
@@ -98,7 +106,7 @@ impl ParkedLaunch {
         };
         drop(running);
         let (transport, record) = released?;
-        launch.retire_after_cleanup(record, transport.termination(), payload_pin);
+        launch.retire_after_cleanup(record, transport.termination());
         Ok(transport)
     }
 }

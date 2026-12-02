@@ -21,7 +21,9 @@ mod command;
 #[cfg(target_os = "linux")]
 mod linux_launch;
 #[cfg(target_os = "linux")]
-pub use crate::process_transport::launch_release_policy::LINUX_LAUNCH_RELEASE;
+pub use crate::process_transport::launch_release_policy::{
+    LINUX_LAUNCH_READY, LINUX_LAUNCH_RELEASE,
+};
 #[cfg(target_os = "linux")]
 pub use linux_launch::LINUX_LAUNCH_GATE_ARGUMENT;
 #[cfg(target_os = "linux")]

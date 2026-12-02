@@ -7,6 +7,27 @@ verus! {
 /// The one-byte affirmative release on the otherwise unused MCP stdin.
 pub const LINUX_LAUNCH_RELEASE: u8 = 1;
 
+/// The one-byte acknowledgment that the trusted gate holds the selected file.
+pub const LINUX_LAUNCH_READY: u8 = 2;
+
+pub(crate) struct GateReady {
+    _private: (),
+}
+
+/// Turn an exact protocol acknowledgment into permission to proceed.
+pub(crate) fn accept_ready<E>(byte: u8, invalid: E) -> (out: Result<GateReady, E>)
+    ensures match out {
+        Ok(_) => byte == LINUX_LAUNCH_READY,
+        Err(error) => error == invalid && byte != LINUX_LAUNCH_READY,
+    },
+{
+    if byte == LINUX_LAUNCH_READY {
+        Ok(GateReady { _private: () })
+    } else {
+        Err(invalid)
+    }
+}
+
 pub(crate) enum WriteAttempt<E> {
     Interrupted,
     Returned(Result<usize, E>),
@@ -105,6 +126,7 @@ pub(crate) trait Launch<S, E> {
 pub(crate) fn publish_then_release<S, E, L: Launch<S, E>, B: FnOnce(&S) -> Result<(), E>>(
     launch: &mut L,
     scope: &S,
+    _ready: GateReady,
     bind: B,
 ) -> (out: Result<(), E>)
     requires bind.requires((scope,)),

@@ -171,13 +171,22 @@ impl<'a> StdioStart<'a> {
             let launch = self.manager.linux_launch.get().ok_or_else(|| {
                 McpError::ConfigError("native containment authority missing at launch".to_owned())
             })?;
-            let (transport, record) = OwnedProcessTransport::new_observed_with_admission(
-                command,
-                |receipt| self.record_termination(receipt),
-                |pid, stdin, admission| launch.admit(report, pid, stdin, admission),
+            let process = OwnedProcessTransport::park_observed(command, |receipt| {
+                self.record_termination(receipt);
+            })
+            .map_err(|error| start_error(self.registration, &error))?;
+            let observed = super::linux_launch::LinuxLaunch::observe(
+                report,
+                process.monitor_pid(),
+                process.launch_stdout(),
             )
             .map_err(|error| start_error(self.registration, &error))?;
-            launch.retire_after_cleanup(record, transport.termination(), payload_pin);
+            // The gate holds the file from now on.
+            drop(payload_pin);
+            let (transport, record) = process
+                .admit(|_, stdin, admission| launch.release(observed, stdin, admission))
+                .map_err(|error| start_error(self.registration, &error))?;
+            launch.retire_after_cleanup(record, transport.termination());
             return Ok(StartedStdio(NativeStart::Ready(transport)));
         }
         self.spawn(command)

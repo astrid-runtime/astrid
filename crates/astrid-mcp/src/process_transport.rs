@@ -142,6 +142,13 @@ impl ParkedProcess {
         self.pid
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn launch_stdout(&self) -> std::os::fd::BorrowedFd<'_> {
+        use std::os::fd::AsFd as _;
+
+        self.stdout.as_fd()
+    }
+
     pub(crate) fn admit<A>(
         self,
         admit: impl FnOnce(Option<u32>, &mut ChildStdin, ProcessAdmission) -> io::Result<A>,

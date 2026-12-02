@@ -5,6 +5,20 @@ from .common import replace_once
 
 
 def defects():
+    readiness = Path("crates/astrid-mcp/src/process_transport/launch_release_policy.rs")
+    yield (
+        "Native MCP custody acknowledgment may admit the wrong byte",
+        readiness,
+        lambda text: replace_once(text, "if byte == LINUX_LAUNCH_READY {", "if byte != LINUX_LAUNCH_READY {"),
+        readiness,
+    )
+    gate = Path("crates/astrid-daemon/src/native_launch_gate/policy.rs")
+    yield (
+        "Native MCP gate may wait for release after failing to acknowledge custody",
+        gate,
+        lambda text: replace_once(text, "Ok(()) => wait(target),\n        Err(error) => error,", "Ok(()) => wait(target),\n        Err(_) => wait(target),"),
+        gate,
+    )
     executable_identity = Path("crates/astrid-core/src/native_executable/identity.rs")
     for component in ["device", "inode"]:
         other = "inode" if component == "device" else "device"

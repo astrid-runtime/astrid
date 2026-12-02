@@ -4,6 +4,28 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Announce custody before waiting for release with the same owned target.
+#[cfg(any(target_os = "linux", verus_keep_ghost))]
+pub(crate) fn announce_then<T, E, A: FnOnce() -> Result<(), E>, W: FnOnce(T) -> E>(
+    target: T,
+    announce: A,
+    wait: W,
+) -> (out: E)
+    requires
+        announce.requires(()),
+        wait.requires((target,)),
+    ensures exists|sent: Result<(), E>| #[trigger] announce.ensures((), sent)
+        && match sent {
+            Err(error) => out == error,
+            Ok(()) => wait.ensures((target,), out),
+        },
+{
+    match announce() {
+        Ok(()) => wait(target),
+        Err(error) => error,
+    }
+}
+
 pub(crate) fn exec_after_release<P, A, E, D: FnOnce() -> E, X: FnOnce(P, A) -> E>(
     observed: Result<u8, E>,
     release: u8,

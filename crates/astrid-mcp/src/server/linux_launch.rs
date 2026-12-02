@@ -2,9 +2,10 @@
 
 use std::fs::File;
 use std::io;
+use std::os::fd::BorrowedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use astrid_core::dirs::AstridHome;
 use astrid_storage::principal_state::{NativeContainmentJournal, NativeContainmentRecord};
@@ -13,17 +14,19 @@ use tokio::process::ChildStdin;
 
 use super::ServerManager;
 use crate::process_transport::launch_release_policy::{
-    self, Launch, ReleaseError, ReleaseSink, WriteAttempt,
+    self, GateReady, Launch, ReleaseError, ReleaseSink, WriteAttempt,
 };
 use crate::process_transport::linux_scope::ReaperExit;
 use crate::process_transport::{ProcessAdmission, ProcessTermination};
 use crate::{LinuxContainmentScope, LinuxProcessView};
 
+mod ready;
+
 /// Internal dispatch argument for the trusted daemon payload gate.
-pub const LINUX_LAUNCH_GATE_ARGUMENT: &str = "--astrid-internal-native-launch-v2";
-pub(super) const GATE_TARGET: &str = "/tmp/.astrid-native-launch-v2";
+pub const LINUX_LAUNCH_GATE_ARGUMENT: &str = "--astrid-internal-native-launch-v3";
+pub(super) const GATE_TARGET: &str = "/tmp/.astrid-native-launch-v3";
 // This is local wrapper setup, before any protocol negotiation or guest work.
-const REPORT_DEADLINE: Duration = Duration::from_secs(10);
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) struct LinuxLaunch {
     pub(super) home: AstridHome,
@@ -64,28 +67,28 @@ impl ServerManager {
 pub(super) struct ObservedLaunch {
     record: NativeContainmentRecord,
     reaper: ReaperExit,
+    ready: GateReady,
 }
 
 impl LinuxLaunch {
-    pub(super) fn admit(
-        &self,
-        report: LinuxSandboxLaunchReport,
-        monitor: Option<u32>,
-        stdin: &mut ChildStdin,
-        admission: ProcessAdmission,
-    ) -> io::Result<NativeContainmentRecord> {
-        self.release(Self::observe(report, monitor)?, stdin, admission)
-    }
-
     pub(super) fn observe(
         report: LinuxSandboxLaunchReport,
         monitor: Option<u32>,
+        stdout: BorrowedFd<'_>,
     ) -> io::Result<ObservedLaunch> {
         let monitor = monitor.ok_or_else(|| io::Error::other("missing Bubblewrap monitor PID"))?;
-        let reaper = report.reaper_pid(REPORT_DEADLINE)?.get();
+        let deadline = Instant::now()
+            .checked_add(LAUNCH_TIMEOUT)
+            .ok_or_else(|| io::Error::other("invalid native launch deadline"))?;
+        let reaper = report.reaper_pid(LAUNCH_TIMEOUT)?.get();
         let (scope, reaper) = LinuxProcessView::current()?.capture_reaper(monitor, reaper)?;
         let record = NativeContainmentRecord::from_bytes(scope.encode());
-        Ok(ObservedLaunch { record, reaper })
+        let ready = ready::read(stdout, deadline)?;
+        Ok(ObservedLaunch {
+            record,
+            reaper,
+            ready,
+        })
     }
 
     pub(super) fn release(
@@ -94,13 +97,18 @@ impl LinuxLaunch {
         stdin: &mut ChildStdin,
         admission: ProcessAdmission,
     ) -> io::Result<NativeContainmentRecord> {
-        let ObservedLaunch { record, reaper } = observed;
+        let ObservedLaunch {
+            record,
+            reaper,
+            ready,
+        } = observed;
         launch_release_policy::publish_then_release(
             &mut JournalRelease {
                 journal: &self.journal,
                 stdin,
             },
             &record,
+            ready,
             |_| admission.bind_reaper(reaper),
         )?;
         Ok(record)
@@ -110,14 +118,10 @@ impl LinuxLaunch {
         &self,
         record: NativeContainmentRecord,
         receipt: ProcessTermination,
-        payload_pin: File,
     ) {
         let journal = Arc::clone(&self.journal);
         tokio::spawn(async move {
-            let exited = receipt.wait().await;
-            // Keep the selected inode allocated until this process is done.
-            drop(payload_pin);
-            if exited.is_ok() {
+            if receipt.wait().await.is_ok() {
                 drop(tokio::task::spawn_blocking(move || {
                     let result = journal.retire_quiescent(record, |selected| {
                         LinuxContainmentScope::decode(selected.as_bytes())?
