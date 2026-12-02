@@ -17,6 +17,17 @@ def defects():
         ),
         projection,
     )
+    publication = Path("crates/astrid-events/src/bus/publication.rs")
+    yield (
+        "guarded bus publication may lose an admitted event",
+        publication,
+        lambda source: replace_once(
+            source,
+            "        Some(g) => Some((event, g)),",
+            "        Some(_g) => None,",
+        ),
+        publication,
+    )
     runtime = Path("crates/astrid-kernel/src/runtime_work/state.rs")
     for label, original, changed in [
         ("admit after closing", "if self.closing {", "if false {"),

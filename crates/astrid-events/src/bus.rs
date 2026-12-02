@@ -9,6 +9,7 @@ use tracing::{debug, trace, warn};
 use astrid_core::PrincipalId;
 
 mod dispatch;
+mod publication;
 
 #[cfg(test)]
 use crate::route::MAX_SUBSCRIPTION_BUDGET_BYTES;
@@ -160,6 +161,20 @@ impl EventBus {
         self.publish_reserved(event, None, None, Vec::new())
     }
 
+    /// Publish while a nonblocking admission guard covers the bus enqueue.
+    ///
+    /// The callback runs under publication ordering and must neither block nor
+    /// re-enter the bus. The guard is released before synchronous observers
+    /// and routed fanout. A refused admission publishes nothing.
+    #[must_use]
+    pub fn publish_guarded<G>(
+        &self,
+        event: AstridEvent,
+        acquire: impl FnOnce() -> Option<G>,
+    ) -> Option<usize> {
+        self.publish_reserved_guarded(event, None, None, Vec::new(), acquire)
+    }
+
     /// Reserve bounded correctness-critical delivery, without publishing yet.
     /// No bus lock is held during the wait. Ordinary synchronous publication
     /// remains available to lifecycle and management paths.
@@ -287,11 +302,23 @@ impl EventBus {
 
     pub(crate) fn publish_reserved(
         &self,
-        mut event: AstridEvent,
+        event: AstridEvent,
         delivery: Option<Box<dyn crate::ReservedEventDelivery>>,
         handoff: Option<crate::ordered_delivery::ReservedHandoff>,
         guards: Vec<crate::RouteCommitGuard>,
     ) -> usize {
+        self.publish_reserved_guarded(event, delivery, handoff, guards, || Some(()))
+            .expect("unguarded publication always admits")
+    }
+
+    fn publish_reserved_guarded<G>(
+        &self,
+        event: AstridEvent,
+        delivery: Option<Box<dyn crate::ReservedEventDelivery>>,
+        handoff: Option<crate::ordered_delivery::ReservedHandoff>,
+        guards: Vec<crate::RouteCommitGuard>,
+        acquire: impl FnOnce() -> Option<G>,
+    ) -> Option<usize> {
         // A lifecycle observer may control process lifetime. Keep sequence
         // assignment, transport publication, and synchronous observation in
         // one total order so a later disconnect can never overtake an earlier
@@ -299,6 +326,7 @@ impl EventBus {
         // ability for synchronous subscribers to publish follow-up events.
         let publish_guard = self.publish_order.lock();
 
+        let (mut event, admission) = publication::admit(event, acquire())?;
         // Stamp IPC messages with a monotonic sequence number for ordered delivery.
         if let AstridEvent::Ipc {
             ref mut message, ..
@@ -345,6 +373,11 @@ impl EventBus {
         // publish recursively; those callbacks must not deadlock this commit.
         drop(guards);
 
+        // Enqueue the broadcast before releasing the authority guard, then
+        // allow tracing, metrics, and subscribers to call their own hooks.
+        let broadcast = self.sender.send(Arc::clone(&event));
+        drop(admission);
+
         // Publish throughput by bounded event kind. `rate()` shows bus
         // load; paired with the per-subscriber lag counter it localises a
         // feedback storm. `event_type()` is a closed `&'static str` set,
@@ -354,8 +387,7 @@ impl EventBus {
 
         trace!(event_type = %event.event_type(), "Publishing event");
 
-        // Broadcast to async subscribers first so they don't wait for synchronous subscribers
-        let count = if let Ok(c) = self.sender.send(Arc::clone(&event)) {
+        let count = if let Ok(c) = broadcast {
             debug!(
                 event_type = %event.event_type(),
                 receiver_count = c,
@@ -380,7 +412,7 @@ impl EventBus {
         // per-(capsule, topic, principal) delivery via the demux here.
         self.dispatch_to_routes(&event);
 
-        count.saturating_add(unreserved_count)
+        Some(count.saturating_add(unreserved_count))
     }
 
     /// Subscribe to events.

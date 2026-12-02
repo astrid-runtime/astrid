@@ -653,6 +653,8 @@ async fn projection_name_diagnostic_uses_named_wire_and_system_status_gate() {
         kernel.session_id.0,
     );
     message.principal = Some(caller.to_string());
+    let owner = astrid_events::ipc::RequestOwnerId::generate();
+    message.request_owner = Some(owner);
     let _ = kernel.event_bus.publish(astrid_events::AstridEvent::Ipc {
         metadata: astrid_events::EventMetadata::new("test"),
         message,
@@ -664,6 +666,7 @@ async fn projection_name_diagnostic_uses_named_wire_and_system_status_gate() {
             if let astrid_events::AstridEvent::Ipc { message, .. } = &*event
                 && let IpcPayload::RawJson(value) = &message.payload
             {
+                assert_eq!(message.request_owner, Some(owner));
                 return value.clone();
             }
         }

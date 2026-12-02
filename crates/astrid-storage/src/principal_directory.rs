@@ -173,6 +173,32 @@ impl PrincipalDirectory {
         result.ok().transpose()
     }
 
+    /// Retain a matching alias and UID for a nonblocking enqueue.
+    ///
+    /// Refuse when the directory is busy or either mapping is inconsistent.
+    /// The returned token holds a read lock. Release it before callbacks or
+    /// operations that could wait for this directory.
+    #[must_use]
+    pub fn try_guard_binding(
+        &self,
+        alias: &PrincipalId,
+        uid: PrincipalUid,
+    ) -> Option<impl Sized + use<'_>> {
+        let state = self.inner.try_read()?;
+        let (forward, reverse) =
+            binding::observations(&state.aliases, &state.principals, alias, &uid);
+        if binding::matches_pair(
+            alias.as_str().as_bytes(),
+            uid.as_bytes(),
+            forward.map(PrincipalUid::as_bytes),
+            reverse.map(|id| id.as_str().as_bytes()),
+        ) {
+            Some(state)
+        } else {
+            None
+        }
+    }
+
     /// Run a synchronous operation with an owned input while both sides of the
     /// captured binding match. The callback must not re-enter the directory
     /// or wait for work requiring its write lock.

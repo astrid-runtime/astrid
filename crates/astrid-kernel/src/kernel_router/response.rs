@@ -41,6 +41,24 @@ pub(crate) fn publish_response_value(
     device: DeviceStamp<'_>,
     val: serde_json::Value,
 ) {
+    let _ = kernel.event_bus.publish(response_event(
+        kernel,
+        response_topic,
+        principal,
+        device,
+        None,
+        val,
+    ));
+}
+
+pub(super) fn response_event(
+    kernel: &crate::Kernel,
+    response_topic: Topic,
+    principal: &str,
+    device: DeviceStamp<'_>,
+    request_owner: Option<astrid_events::ipc::RequestOwnerId>,
+    val: serde_json::Value,
+) -> astrid_events::AstridEvent {
     let mut msg = IpcMessage::new(
         response_topic,
         IpcPayload::RawJson(val),
@@ -49,10 +67,11 @@ pub(crate) fn publish_response_value(
     .with_principal(principal);
     msg.device_key_id = device.fingerprint.map(str::to_owned);
     msg.device_registration_id = device.registration;
-    let _ = kernel.event_bus.publish(astrid_events::AstridEvent::Ipc {
+    msg.request_owner = request_owner;
+    astrid_events::AstridEvent::Ipc {
         metadata: astrid_events::EventMetadata::new("kernel_router"),
         message: msg,
-    });
+    }
 }
 
 /// Interval between [`KernelResponse::Working`] keepalive frames the kernel

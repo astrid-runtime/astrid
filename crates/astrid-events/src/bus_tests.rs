@@ -36,6 +36,37 @@ async fn test_publish_and_receive() {
     assert_eq!(msg.event_type(), "astrid.v1.lifecycle.runtime_started");
 }
 
+#[test]
+fn guarded_publication_skips_refused_enqueue_and_releases_before_observers() {
+    let bus = EventBus::new();
+    let mut receiver = bus.subscribe();
+    let admission = Arc::new(parking_lot::Mutex::new(()));
+    let observed = Arc::new(AtomicU64::new(0));
+    let observer_admission = Arc::clone(&admission);
+    let observer_count = Arc::clone(&observed);
+    bus.observe_permanently("guarded_publication", move |_| {
+        assert!(observer_admission.try_lock().is_some());
+        observer_count.fetch_add(1, Ordering::Relaxed);
+    });
+
+    let event = || AstridEvent::RuntimeStarted {
+        metadata: EventMetadata::new("test"),
+        version: "0.1.0".to_owned(),
+    };
+    let unavailable = admission.lock();
+    assert_eq!(bus.publish_guarded(event(), || admission.try_lock()), None);
+    assert!(receiver.try_recv().is_none());
+    assert_eq!(observed.load(Ordering::Relaxed), 0);
+    drop(unavailable);
+
+    assert_eq!(
+        bus.publish_guarded(event(), || admission.try_lock()),
+        Some(1)
+    );
+    assert!(receiver.try_recv().is_some());
+    assert_eq!(observed.load(Ordering::Relaxed), 1);
+}
+
 #[tokio::test]
 async fn test_multiple_subscribers() {
     let bus = EventBus::new();
