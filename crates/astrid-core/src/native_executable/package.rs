@@ -158,7 +158,7 @@ impl PackageExecutable {
 
     /// Make an immutable execution image matching the authenticated content.
     ///
-    /// The sandbox must mount the returned image at the admitted operand.
+    /// Supply the image to the sandbox’s private read-only operand mount.
     /// # Errors
     /// Refuses unreadable, non-executable, unsealable or mismatching content.
     pub fn into_sealed(self, expected: &ExecutableContent) -> io::Result<Self> {
@@ -205,8 +205,7 @@ impl PackageExecutable {
 impl ExecutableImage {
     fn file(&self) -> &File {
         match self {
-            Self::Projected(file) => file,
-            Self::Sealed { file, .. } => file,
+            Self::Projected(file) | Self::Sealed { file, .. } => file,
         }
     }
 }

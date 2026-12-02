@@ -148,6 +148,54 @@ fn shipped_native_launch_gate_reports_the_replaced_package_identity() {
 }
 
 #[test]
+#[ignore = "requires a Linux host with packaged Bubblewrap and working namespaces"]
+fn reported_native_mcp_sealed_gate_checks_the_mounted_commitment() {
+    assert!(astrid_workspace::sandbox::probe_native_process_sandbox());
+    let fixture = tempfile::tempdir().unwrap();
+    let workspace = fixture.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let root = PackageDirectory::open(&workspace).unwrap();
+    let program = root.path().join("payload.sh");
+    install_native_launch_script(&program, WRITE_NATIVE_MARKER);
+    let mut bytes = std::fs::read(&program).unwrap();
+    let sealed = root
+        .executable(&program)
+        .unwrap()
+        .into_sealed(&ExecutableContent::of(&bytes))
+        .unwrap();
+
+    let mut prefix = astrid_workspace::sandbox::ProcessSandboxConfig::new(&workspace)
+        .with_network(false)
+        .sandbox_prefix()
+        .unwrap()
+        .unwrap();
+    prefix.mount_sealed_package_image(&sealed).unwrap();
+    let target = "/tmp/.astrid-test-sealed-gate";
+    let gate = Arc::new(std::fs::File::open(env!("CARGO_BIN_EXE_astrid-daemon")).unwrap());
+    let (mut command, _report) = prefix
+        .into_gated_reported_command(gate, std::path::Path::new(target))
+        .unwrap();
+    bytes[0] = b'x';
+    let (len, digest) = ExecutableContent::of(&bytes).gate_fields();
+    let output = command
+        .arg(target)
+        .arg(astrid_mcp::LINUX_SEALED_LAUNCH_GATE_ARGUMENT)
+        .arg(program)
+        .arg(len.to_string())
+        .arg(digest.to_hex().as_str())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(
+            "mounted native MCP executable differs from its authenticated package member"
+        ),
+        "{output:?}"
+    );
+}
+
+#[test]
 fn shipped_sealed_gate_refuses_matching_bytes_on_an_ordinary_path() {
     let fixture = tempfile::tempdir().unwrap();
     let program = fixture.path().join("payload.sh");
