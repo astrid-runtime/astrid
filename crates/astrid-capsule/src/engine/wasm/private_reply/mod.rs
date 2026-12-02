@@ -4,15 +4,25 @@ mod frame;
 
 use std::{future::Future, sync::Arc};
 
-use astrid_core::profile::device_sessions::DeviceSession;
+use astrid_core::{PrincipalId, PrincipalUid, profile::device_sessions::DeviceSession};
+use astrid_events::HostedElicitAuthority;
+use astrid_storage::PrincipalDirectory;
 use tokio_util::sync::CancellationToken;
 use wasmtime::CallHook;
 
 use super::PrincipalInvocationGuard;
 
+pub(super) struct ReplyOwner {
+    pub(super) directory: PrincipalDirectory,
+    pub(super) principal: PrincipalId,
+    pub(super) uid: PrincipalUid,
+}
+
 pub(super) struct Permit {
     caller: Option<DeviceSession>,
-    responder: DeviceSession,
+    responder: Option<DeviceSession>,
+    authority: Option<HostedElicitAuthority>,
+    owner: Option<ReplyOwner>,
     cancellation: CancellationToken,
     _principal: Option<PrincipalInvocationGuard>,
 }
@@ -26,16 +36,55 @@ impl Permit {
     ) -> Self {
         Self {
             caller,
-            responder,
+            responder: Some(responder),
+            authority: None,
+            owner: None,
             cancellation,
             _principal: principal,
         }
     }
 
+    pub(super) fn hosted(
+        caller: Option<DeviceSession>,
+        responder: Option<DeviceSession>,
+        authority: HostedElicitAuthority,
+        owner: ReplyOwner,
+        cancellation: CancellationToken,
+        principal: Option<PrincipalInvocationGuard>,
+    ) -> Self {
+        Self {
+            caller,
+            responder,
+            authority: Some(authority),
+            owner: Some(owner),
+            cancellation,
+            _principal: principal,
+        }
+    }
+
+    pub(super) fn with_live<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
+        // The gateway scope takes the same directory lock itself. Check our
+        // captured owner independently before that scope to avoid re-entry.
+        if let Some(owner) = &self.owner {
+            owner
+                .directory
+                .try_guard_binding(&owner.principal, owner.uid)?;
+        }
+        let effect = || {
+            if self.cancellation.is_cancelled() {
+                return None;
+            }
+            let selected = || poll_session(self.responder.as_ref(), operation);
+            poll_session(self.caller.as_ref(), selected).flatten()
+        };
+        match &self.authority {
+            Some(authority) => authority.with_live(effect).flatten(),
+            None => effect(),
+        }
+    }
+
     pub(super) fn retired(&self) -> bool {
-        self.cancellation.is_cancelled()
-            || self.responder.is_retired()
-            || self.caller.as_ref().is_some_and(DeviceSession::is_retired)
+        self.with_live(|| ()).is_none()
     }
 
     pub(super) async fn wait(&self, work: impl Future<Output = ()>) -> bool {
@@ -46,12 +95,33 @@ impl Permit {
                 () = work => true,
             }
         };
-        let responder_live = self.responder.while_live(cancellable);
-        match &self.caller {
-            Some(caller) => caller.while_live(responder_live).await.flatten(),
-            None => responder_live.await,
+        let both = wait_session(
+            self.caller.as_ref(),
+            wait_session(self.responder.as_ref(), cancellable),
+        );
+        match &self.authority {
+            Some(authority) => authority.while_live(both).await.flatten(),
+            None => both.await,
         }
+        .flatten()
         .unwrap_or(false)
+    }
+}
+
+fn poll_session<T>(session: Option<&DeviceSession>, work: impl FnOnce() -> T) -> Option<T> {
+    match session {
+        Some(session) => session.with_live_poll(work),
+        None => Some(work()),
+    }
+}
+
+async fn wait_session<T>(
+    session: Option<&DeviceSession>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    match session {
+        Some(session) => session.while_live(work).await,
+        None => Some(work.await),
     }
 }
 

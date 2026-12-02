@@ -33,4 +33,11 @@ pub(super) fn matches(
     };
     producer && request == received_request && same(alias, principal) && same(owner, uid)
 }
+/// Allow a repeating host callback to take the effect at most once.
+pub(super) fn take<T>(effect: &mut Option<T>) -> (original: Option<T>)
+    ensures original == *old(effect), final(effect).is_none(),
+{
+    effect.take()
+}
+
 }

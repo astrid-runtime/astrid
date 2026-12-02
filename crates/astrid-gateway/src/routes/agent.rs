@@ -489,11 +489,29 @@ pub async fn post_elicit_response(
     body.validate()
         .map_err(|m| GatewayError::BadRequest(m.to_string()))?;
 
+    let request_id = body.request_id;
     let event = elicit_reply_event(&caller, body);
     if bus.has_hosted_elicitation() {
-        if !caller.release_response(&state, None, || bus.deliver_hosted_elicit(event))? {
-            return Err(GatewayError::NotFound);
-        }
+        let owner = caller.principal_uid.ok_or(GatewayError::Unauthorized)?;
+        let credential = caller.clone();
+        let state = Arc::downgrade(&state);
+        let authority = astrid_events::HostedElicitAuthority::gateway(
+            request_id,
+            caller.principal.clone(),
+            owner,
+            caller.device_stamp(),
+            caller.expires_at_epoch,
+            move |operation| {
+                if let Some(state) = state.upgrade() {
+                    let _ = credential.release_response(&state, None, operation);
+                }
+            },
+        );
+        bus.deliver_hosted_elicit(event, &authority)
+            .map_err(|error| match error {
+                astrid_events::HostedElicitRejection::Unauthorized => GatewayError::Unauthorized,
+                astrid_events::HostedElicitRejection::Unavailable => GatewayError::NotFound,
+            })?;
     } else if state.principal_directory.is_none() {
         bus.publish(event);
     } else {

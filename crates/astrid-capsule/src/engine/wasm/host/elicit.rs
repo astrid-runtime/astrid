@@ -16,6 +16,8 @@ use uuid::Uuid;
 /// Maximum timeout for interactive elicitation (120 seconds).
 const MAX_ELICIT_TIMEOUT_MS: u64 = 120_000;
 
+#[path = "elicit/hosted_settlement.rs"]
+mod hosted_settlement;
 #[path = "elicit/private_secret.rs"]
 mod private_secret;
 #[path = "elicit/reply_address.rs"]
@@ -264,7 +266,6 @@ impl elicit::Host for HostState {
         {
             return private_secret::collect(self, &request, field, registry, operation);
         }
-        let _operation = operation;
         let owner = captured_owner(self)?;
         let request_id = Uuid::new_v4();
         let principal = self.effective_principal();
@@ -285,19 +286,29 @@ impl elicit::Host for HostState {
             owner,
         );
         let timeout = std::time::Duration::from_millis(MAX_ELICIT_TIMEOUT_MS);
-        let event =
-            util::bounded_block_on_cancellable(&runtime, &budget, &cancellation, async move {
-                if hosted {
-                    let uid = owner?;
+        let hosted_owner = if hosted {
+            Some(owner.ok_or(ErrorCode::Cancelled)?)
+        } else {
+            None
+        };
+        if let Some(uid) = hosted_owner {
+            let response =
+                util::bounded_block_on_cancellable(&runtime, &budget, &cancellation, async move {
                     let wait =
                         bus.register_hosted_elicit(request_id, principal.clone(), uid, expected)?;
                     bus.publish(prompt);
                     let reply = tokio::time::timeout(timeout, wait.recv()).await.ok()??;
-                    // Reuse the checked source and exact request projection at the consumer.
-                    return response_matches(principal.as_str(), Some(uid), request_id, &reply)
-                        .then(|| std::sync::Arc::new(reply));
-                }
+                    response_matches(principal.as_str(), Some(uid), request_id, reply.event())
+                        .then_some(reply)
+                })
+                .flatten()
+                .ok_or(ErrorCode::Timeout)?;
+            return hosted_settlement::finish(self, &request, uid, response, operation);
+        }
 
+        let _operation = operation;
+        let event =
+            util::bounded_block_on_cancellable(&runtime, &budget, &cancellation, async move {
                 let mut receiver = bus.subscribe_topic(Topic::elicit_response(request_id).as_str());
                 bus.publish(prompt);
                 await_matching_elicit_response(

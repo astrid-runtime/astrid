@@ -387,6 +387,18 @@ impl DeviceSession {
         .run()
     }
 
+    /// Retain this exact admitted session for a deferred host effect.
+    /// The retirement drain includes the retained receiver.
+    #[must_use]
+    pub fn retain_for_effect(&self) -> Self {
+        Self {
+            principal: self.principal.clone(),
+            fingerprint: self.fingerprint.clone(),
+            signal: self.signal.clone(),
+            registration: self.registration,
+        }
+    }
+
     /// Whether retirement has been signalled. The caller must retain the
     /// session throughout a synchronous effect admitted by this observation.
     #[must_use]

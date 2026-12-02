@@ -378,7 +378,7 @@ async fn hosted_native_legacy_reply_uses_only_its_one_shot_waiter() {
     )
     .await
     .unwrap();
-    let AstridEvent::Ipc { message, .. } = waiter.recv().await.unwrap() else {
+    let AstridEvent::Ipc { message, .. } = waiter.recv().await.unwrap().into_parts().0 else {
         panic!("expected exact authenticated reply");
     };
     assert_eq!(message.transport_principal_uid, Some(*uid.as_bytes()));

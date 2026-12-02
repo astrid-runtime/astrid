@@ -10,7 +10,9 @@ use astrid_core::PrincipalId;
 
 mod dispatch;
 mod hosted_elicit;
-pub use hosted_elicit::HostedElicitWait;
+pub use hosted_elicit::{
+    HostedElicitAuthority, HostedElicitRejection, HostedElicitReply, HostedElicitWait,
+};
 mod native_prompt;
 pub use native_prompt::{NativePromptLease, NativePromptLifetime};
 mod publication;

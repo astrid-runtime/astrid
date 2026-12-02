@@ -820,11 +820,32 @@ answers and lack of ordinary publication. Standalone delivery retains its bus
 reply lane.
 
 The checked address predicate is called under the waiter map lock before
-consumption. The live directory, authenticated envelope projection, lock
-exclusion, and the one-shot channel's delivery and cancellation semantics
-remain trusted. The hosted fallback still needs responder credential lifetime
-mediation after handoff and through settlement, durable writes and canonical
-lowering.
+consumption. The delivered object carries the exact request and owner-bound
+credential separately from its IPC envelope. The gateway retains its
+original bearer context and re-enters the live gateway and kernel authority
+scopes at settlement. Native input retains the signed socket's original
+registered session, which participates in revocation drainage even after
+the socket has closed. A credential cannot be substituted for another
+request, UID, principal, or device stamp. The checked one-shot callback
+takes the effect even if a host scope calls back more than once.
+
+For secret settlement, the worker checks the owner, cancellation token,
+caller and responder sessions, and credential immediately before admitting
+the exact key write. It retains the available principal operation and
+device lifetimes into the write. For a disclosed value, the owning Wasmtime
+frame retains the permit and checks it at host and reallocator returns.
+Metered waits also observe signed gateway expiry and native session
+retirement. Tests deny a secret write after the original credential changes,
+deny a guest result at frame exit after credential loss, and verify that a
+retained native session participates in the registration drain.
+
+Runtime lock exclusion, the live directory and gateway authority scopes,
+the one-shot channel, and canonical ABI lowering remain trusted. Directory
+and bearer checks are admission observations. Bearer or directory change
+after a previously admitted storage operation does not abort that operation.
+Principal-wide exclusion through lifecycle hooks without a runtime operation
+guard, comprehensive coverage of issued bearer generations, and verification
+of the full hosted privileged-effect inventory remain open.
 
 ## Remembered local egress consent
 
