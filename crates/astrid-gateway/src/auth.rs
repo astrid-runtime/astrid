@@ -528,15 +528,33 @@ pub async fn require_session(
     if let Some(acknowledgement) = admission.take_acknowledgement(&mut response) {
         return Ok(acknowledgement);
     }
+    protect_response(&state, &caller, response)
+}
+
+/// Return a newly issued bearer only through its authenticated delivery scope.
+pub(crate) fn protect_issued_bearer(
+    state: &Arc<GatewayState>,
+    bearer: &str,
+    response: Response,
+) -> Result<Response, GatewayError> {
+    let caller = verify_bearer(state, bearer)?;
+    protect_response(state, &caller, response)
+}
+
+fn protect_response(
+    state: &Arc<GatewayState>,
+    caller: &CallerContext,
+    response: Response,
+) -> Result<Response, GatewayError> {
     let is_event_stream = response
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())
         .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
-    caller.release_response(&state, || {
+    caller.release_response(state, || {
         response.map(|body| {
-            response_body::bind(body, Arc::clone(&state), caller.clone(), is_event_stream)
+            response_body::bind(body, Arc::clone(state), caller.clone(), is_event_stream)
         })
     })
 }

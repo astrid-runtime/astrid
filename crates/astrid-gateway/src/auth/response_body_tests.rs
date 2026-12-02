@@ -186,3 +186,29 @@ fn hosted_release_requires_its_scope_and_consumes_only_one_callback() {
     );
     assert_eq!(calls, 1);
 }
+
+#[tokio::test]
+async fn issued_credential_body_is_withheld_after_owner_replacement() {
+    let directory = astrid_storage::PrincipalDirectory::default();
+    let alias = PrincipalId::new("alice").unwrap();
+    let uid = astrid_core::PrincipalUid::from_bytes([7; 32]);
+    directory.register(alias.clone(), uid).unwrap();
+    let mut state = test_state();
+    Arc::get_mut(&mut state).unwrap().principal_directory = Some(directory.clone());
+    let token = crate::auth::mint_principal_bearer(&state.signing.signer, &alias, Some(uid), 600);
+    let response = axum::response::Response::new(Body::from(token.clone()));
+    let response = crate::auth::protect_issued_bearer(&state, &token, response).unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    directory
+        .rename(uid, &alias, PrincipalId::new("former-owner").unwrap())
+        .unwrap();
+    directory
+        .register(alias, astrid_core::PrincipalUid::from_bytes([8; 32]))
+        .unwrap();
+    assert!(
+        axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .is_err()
+    );
+}

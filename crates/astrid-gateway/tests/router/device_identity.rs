@@ -45,7 +45,7 @@ async fn pair_redeem_mints_the_registration_returned_by_the_kernel() {
         };
         let response = AdminKernelResponse::for_request(
             Some(body["request_id"].as_str().unwrap().to_owned()),
-            AdminResponseBody::PairTokenRedeemed(reply),
+            AdminResponseBody::PairTokenRedeemed(Box::new(reply)),
         );
         bus.publish(AstridEvent::Ipc {
             metadata: EventMetadata::new("test::kernel"),

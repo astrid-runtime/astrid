@@ -109,7 +109,7 @@ pub enum AdminResponseBody {
     /// Response for [`AdminRequestKind::PairDeviceIssue`].
     PairToken(PairTokenIssued),
     /// Response for [`AdminRequestKind::PairDeviceRedeem`].
-    PairTokenRedeemed(PairTokenRedeemed),
+    PairTokenRedeemed(Box<PairTokenRedeemed>),
     /// Response for [`AdminRequestKind::PairDeviceList`] — the principal's
     /// paired devices as fingerprint-level summaries (never the raw pubkey).
     PairDeviceListed(Vec<DeviceKeyInfo>),
