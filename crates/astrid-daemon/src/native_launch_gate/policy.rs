@@ -26,6 +26,30 @@ pub(crate) fn announce_then<T, E, A: FnOnce() -> Result<(), E>, W: FnOnce(T) -> 
     }
 }
 
+/// Retry a descriptor execution only on a selected failure, with the same file.
+#[cfg(any(target_os = "linux", verus_keep_ghost))]
+pub(crate) fn exec_pinned<T, E, X: FnOnce(&T) -> E, D: FnOnce(&E) -> bool, R: FnOnce(T) -> E>(
+    target: T,
+    exec: X,
+    retryable: D,
+    retry: R,
+) -> (out: E)
+    requires
+        exec.requires((&target,)),
+        forall|error: E| #[trigger] exec.ensures((&target,), error) ==> retryable.requires((&error,)),
+        retry.requires((target,)),
+    ensures exists|error: E| #[trigger] exec.ensures((&target,), error)
+        && (retryable.ensures((&error,), false) && out == error
+            || retryable.ensures((&error,), true) && retry.ensures((target,), out)),
+{
+    let error = exec(&target);
+    if retryable(&error) {
+        retry(target)
+    } else {
+        error
+    }
+}
+
 pub(crate) fn exec_after_release<P, A, E, D: FnOnce() -> E, X: FnOnce(P, A) -> E>(
     observed: Result<u8, E>,
     release: u8,

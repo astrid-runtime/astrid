@@ -543,25 +543,22 @@ fn unresolved_containment_refuses_boot_before_opening_shared_services() {
 }
 
 #[cfg(target_os = "linux")]
-#[test]
-fn shipped_native_launch_gate_preserves_protocol_input_after_release() {
-    use std::io::{Read as _, Write as _};
+fn native_gate_command(program: &Path, device: u64, inode: u64) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_astrid-daemon"));
+    command
+        .arg(astrid_mcp::LINUX_LAUNCH_GATE_ARGUMENT)
+        .arg(program)
+        .arg(device.to_string())
+        .arg(inode.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    command
+}
 
-    use astrid_core::native_executable::open_executable;
+#[cfg(target_os = "linux")]
+fn expect_native_gate_ready(child: &mut std::process::Child) {
+    use std::io::Read as _;
 
-    let (_pin, selected) = open_executable(Path::new("/bin/cat")).unwrap();
-    let (device, inode) = selected.components();
-    let command = |observed_inode: u64| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_astrid-daemon"));
-        command
-            .args([astrid_mcp::LINUX_LAUNCH_GATE_ARGUMENT, "/bin/cat"])
-            .arg(device.to_string())
-            .arg(observed_inode.to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
-        command
-    };
-    let mut child = command(inode).spawn().unwrap();
     let mut ready = [0];
     child
         .stdout
@@ -570,6 +567,30 @@ fn shipped_native_launch_gate_preserves_protocol_input_after_release() {
         .read_exact(&mut ready)
         .unwrap();
     assert_eq!(ready, [astrid_mcp::LINUX_LAUNCH_READY]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn shipped_native_launch_gate_preserves_protocol_input_after_release() {
+    use std::io::Write as _;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let program = fixture.path().join("payload");
+    std::fs::copy("/bin/cat", &program).unwrap();
+    let (_pin, selected) = astrid_core::native_executable::open_executable(&program).unwrap();
+    let (device, inode) = selected.components();
+    let command = |inode| native_gate_command(&program, device, inode);
+
+    let without_release = command(inode).output().unwrap();
+    assert!(!without_release.status.success());
+    assert_eq!(without_release.stdout, [astrid_mcp::LINUX_LAUNCH_READY]);
+    let refused = command(inode ^ 1).output().unwrap();
+    assert!(!refused.status.success());
+    assert!(refused.stdout.is_empty());
+
+    let mut child = command(inode).spawn().unwrap();
+    expect_native_gate_ready(&mut child);
+    std::fs::remove_file(&program).unwrap();
     let mut input = vec![astrid_mcp::LINUX_LAUNCH_RELEASE];
     let payload = b"fixture payload\n";
     input.extend_from_slice(payload);
@@ -577,13 +598,42 @@ fn shipped_native_launch_gate_preserves_protocol_input_after_release() {
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
     assert_eq!(output.stdout, payload);
-    let without_release = command(inode).output().unwrap();
-    assert!(!without_release.status.success());
-    assert_eq!(without_release.stdout, [astrid_mcp::LINUX_LAUNCH_READY]);
+}
 
-    let refused = command(inode ^ 1).output().unwrap();
-    assert!(!refused.status.success());
-    assert!(refused.stdout.is_empty());
+#[cfg(target_os = "linux")]
+#[test]
+fn shipped_native_launch_gate_runs_the_held_script() {
+    use std::io::Write as _;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let program = fixture.path().join("script");
+    install_native_launch_script(&program, r#"printf '%s %s\n' "$1" "$ASTRID_TEST_GREETING""#);
+    let (_pin, selected) = astrid_core::native_executable::open_executable(&program).unwrap();
+    let (device, inode) = selected.components();
+    let mut child = native_gate_command(&program, device, inode)
+        .arg("hello")
+        .env("ASTRID_NATIVE_PAYLOAD_ENV_ASTRID_TEST_GREETING", "world")
+        .spawn()
+        .unwrap();
+    expect_native_gate_ready(&mut child);
+    std::fs::remove_file(&program).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&[astrid_mcp::LINUX_LAUNCH_RELEASE])
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"hello world\n");
+}
+
+#[cfg(target_os = "linux")]
+fn install_native_launch_script(path: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    std::fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 #[cfg(target_os = "linux")]
@@ -609,12 +659,13 @@ fn run_reported_native(
             Some(std::fs::File::open(env!("CARGO_BIN_EXE_astrid-daemon")).unwrap()),
         )
         .unwrap();
+    let program = workspace.join("launch-fixture.sh");
+    install_native_launch_script(&program, script);
     runtime.block_on(async {
         let client = McpClient::new(manager);
-        let mut config = ServerConfig::stdio("reported-fixture", "/bin/sh");
+        let mut config = ServerConfig::stdio("reported-fixture", program.to_str().unwrap());
         config.cwd = Some(workspace.to_owned());
         config.allow_network = false;
-        config.args = vec!["-c".to_owned(), script.to_owned()];
         config.env.insert(
             "ASTRID_TEST_PAYLOAD_MARKER".to_owned(),
             "started".to_owned(),

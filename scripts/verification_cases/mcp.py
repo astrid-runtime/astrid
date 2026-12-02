@@ -5,6 +5,22 @@ from .common import replace_once
 
 
 def defects():
+    image = Path("crates/astrid-daemon/src/native_launch_gate/policy.rs")
+    yield (
+        "Native MCP descriptor execution may skip the first attempt",
+        image,
+        lambda text: replace_once(
+            text, "let error = exec(&target);\n    if retryable(&error) {\n        retry(target)\n    } else {\n        error\n    }",
+            "retry(target)",
+        ),
+        image,
+    )
+    yield (
+        "Native MCP descriptor execution may retry a terminal error",
+        image,
+        lambda text: replace_once(text, "if retryable(&error) {", "if !retryable(&error) {"),
+        image,
+    )
     readiness = Path("crates/astrid-mcp/src/process_transport/launch_release_policy.rs")
     yield (
         "Native MCP custody acknowledgment may admit the wrong byte",

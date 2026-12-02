@@ -3,9 +3,13 @@
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::os::fd::AsFd as _;
+#[cfg(test)]
 use std::os::unix::process::CommandExt as _;
+#[cfg(test)]
 use std::process::Command;
 
+#[cfg(target_os = "linux")]
+mod exec_image;
 mod policy;
 
 #[cfg(target_os = "linux")]
@@ -60,9 +64,9 @@ pub(super) fn intercept() -> Option<io::Result<()>> {
         ),
         |file, args| {
             policy::announce_then(file, announce_ready, |file| {
-                let error = after_release(&program, args, exec_payload);
-                drop(file);
-                error
+                after_release(file, args, |file, args| {
+                    exec_image::run(file, &program, args)
+                })
             })
         },
     )))
@@ -81,10 +85,10 @@ fn announce_ready() -> io::Result<()> {
 ///
 /// Use a duplicated, unbuffered file so protocol bytes that arrive directly
 /// after the release stay in the pipe for the payload.
-fn after_release(
-    program: &OsStr,
+fn after_release<T>(
+    program: T,
     args: &[OsString],
-    exec: impl FnOnce(&OsStr, &[OsString]) -> io::Error,
+    exec: impl FnOnce(T, &[OsString]) -> io::Error,
 ) -> io::Error {
     policy::exec_after_release(
         read_release_byte(),
@@ -101,17 +105,22 @@ fn after_release(
     )
 }
 
+fn restored_environment() -> impl Iterator<Item = (String, OsString)> {
+    std::env::vars_os().filter_map(|(key, value)| {
+        let key = key.into_string().ok()?;
+        Some((
+            astrid_core::env_policy::native_payload::decode_key(&key)?.to_owned(),
+            value,
+        ))
+    })
+}
+
+#[cfg(test)]
 fn exec_payload(program: &OsStr, args: &[OsString]) -> io::Error {
     Command::new(program)
         .args(args)
         .env_clear()
-        .envs(std::env::vars_os().filter_map(|(key, value)| {
-            let key = key.into_string().ok()?;
-            Some((
-                astrid_core::env_policy::native_payload::decode_key(&key)?.to_owned(),
-                value,
-            ))
-        }))
+        .envs(restored_environment())
         .exec()
 }
 
