@@ -29,9 +29,7 @@ use astrid_storage::{
     OwnerSubtreeFilesystem, StateOwner, WorkspaceBranchStore,
 };
 use base64::Engine as _;
-use rand::{TryRng as _, rngs::SysRng};
 use serde_json::json;
-use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::watch;
 
@@ -55,9 +53,11 @@ pub(crate) use requester_lifecycle::{PendingMountIssues, retire_requester};
 mod callback_resolver;
 mod expiry;
 mod filesystem;
+mod lease_token;
 mod volume_info;
 use expiry::LeaseExpiry;
 use filesystem::{CallbackFilesystem, PrefixedFilesystem, execute_blocking};
+use lease_token::{generate_lease_token, token_matches};
 #[cfg(any(unix, windows))]
 mod process_broker;
 #[cfg(any(unix, windows))]
@@ -914,26 +914,6 @@ fn failure(code: &str, message: &str) -> StorageFilesystemOutcomeV1 {
         code: code.to_owned(),
         message: message.chars().take(1024).collect(),
     })
-}
-
-fn generate_lease_token() -> Result<(String, [u8; 32]), String> {
-    let mut secret = [0_u8; 32];
-    SysRng
-        .try_fill_bytes(&mut secret)
-        .map_err(|error| format!("generate mount lease token: {error}"))?;
-    let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(secret);
-    Ok((token.clone(), token_hash(&token)))
-}
-
-fn token_hash(token: &str) -> [u8; 32] {
-    blake3::derive_key(
-        "astrid native storage mount lease token v1",
-        token.as_bytes(),
-    )
-}
-
-fn token_matches(expected: &[u8; 32], supplied: &str) -> bool {
-    bool::from(expected.ct_eq(&token_hash(supplied)))
 }
 
 fn write_private_manifest(path: &Path, lease: &StorageMountLeaseV1) -> io::Result<()> {
