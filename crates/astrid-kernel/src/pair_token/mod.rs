@@ -39,6 +39,8 @@ use subtle::ConstantTimeEq;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use tracing::warn;
 
+mod activation;
+pub(crate) use activation::PairActivation;
 mod durable_reservation;
 mod reservation_plan;
 use reservation_plan::{RECORD_PREFIX, ReservationState};

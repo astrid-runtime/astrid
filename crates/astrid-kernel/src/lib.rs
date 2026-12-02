@@ -1052,6 +1052,8 @@ impl Kernel {
                     "Failed to load durable principal identities: {error}"
                 ))
             })?;
+        let profile_cache = profile_cache
+            .unwrap_or_else(|| Arc::new(PrincipalProfileCache::with_home(home.clone())));
         let ownership_store = Arc::new(
             astrid_storage::OwnershipStore::new(Arc::clone(&kv), principal_directory.clone())
                 .map_err(|error| {
@@ -1069,6 +1071,19 @@ impl Kernel {
             astrid_approval::AllowanceStore::new(),
             &device_sessions,
         )?;
+
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(store) = &principal_store {
+            pair_token::DurablePairTokenStore::new(store.kv())
+                .map_err(|error| {
+                    std::io::Error::other(format!("Failed to open pair activations: {error}"))
+                })?
+                .recover_activations(&principal_directory, &profile_cache, &capabilities)
+                .await
+                .map_err(|error| {
+                    std::io::Error::other(format!("Failed to recover pair activations: {error}"))
+                })?;
+        }
 
         // Initialize the MCP process manager with its security layer. Native
         // only — the MCP host surface belongs to the Wasmtime engine, which the
@@ -1372,8 +1387,7 @@ impl Kernel {
             storage_mounts: Arc::new(DashMap::new()),
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             storage_mount_mutations: Arc::new(Mutex::new(())),
-            profile_cache: profile_cache
-                .unwrap_or_else(|| Arc::new(PrincipalProfileCache::with_home(home.clone()))),
+            profile_cache,
             groups,
             astrid_home: home,
             admin_write_lock: Mutex::new(()),

@@ -317,6 +317,48 @@ impl PrincipalProfileCache {
         Ok(DeviceRemoval::Removed(published))
     }
 
+    /// Publish a committed pairing profile and invalidate cached authority.
+    ///
+    /// Accepts a retry if the profile already contains this exact published value.
+    ///
+    /// # Errors
+    ///
+    /// A missing or changed profile returns false. A failed durable write returns an error.
+    pub fn publish_pair_activation(
+        &self,
+        principal: &PrincipalId,
+        previous: &PrincipalProfile,
+        updated: &PrincipalProfile,
+    ) -> ProfileResult<bool> {
+        let mut state = self
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.invalidate(principal);
+        let path = self.astrid_home.profile_path(principal);
+        let current = match PrincipalProfile::load_required_from_path(&path) {
+            Ok(current) => current,
+            Err(ProfileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(false);
+            },
+            Err(error) => return Err(error),
+        };
+        if &current != updated {
+            if &current != previous {
+                return Ok(false);
+            }
+            updated.save_to_path(&path)?;
+        }
+        #[cfg(unix)]
+        {
+            let parent = path
+                .parent()
+                .ok_or_else(|| std::io::Error::other("profile has no parent"))?;
+            std::fs::File::open(parent)?.sync_all()?;
+        }
+        Ok(true)
+    }
+
     /// Persist an operator-consented local-egress endpoint to `principal`'s
     /// profile on disk under `capsule_id` (`network.capsule_egress[capsule_id]`),
     /// then invalidate the cache so the next resolve reloads it.

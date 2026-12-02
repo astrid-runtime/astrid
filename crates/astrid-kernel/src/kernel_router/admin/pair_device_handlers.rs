@@ -37,7 +37,9 @@ use astrid_core::profile::{
 use tracing::{info, warn};
 
 use crate::kernel_router::AuthorizedRequest;
-use crate::pair_token::{self, DurablePairToken, DurablePairTokenStore, MAX_EXPIRY_SECS};
+use crate::pair_token::{
+    self, DurablePairToken, DurablePairTokenStore, MAX_EXPIRY_SECS, PairActivation,
+};
 
 /// Default token lifetime when the issuer doesn't specify. Matches
 /// the QR-scan window — a few minutes is plenty for the pairing
@@ -413,25 +415,19 @@ async fn pair_device_redeem_reserved(
     chosen: DurablePairToken,
     normalised_key: DevicePubkey,
 ) -> Result<AdminResponseBody, AdminResponseBody> {
-    let Ok(principal) = kernel.principal_directory.alias_for(chosen.principal_uid) else {
-        return Err(err_internal(
-            "paired principal identity is no longer admitted".into(),
-        ));
-    };
+    let original_profile = kernel
+        .principal_directory
+        .with_live_uid_binding(chosen.principal_uid, |principal| {
+            Ok(PrincipalProfile::load_required(
+                &kernel.astrid_home,
+                principal,
+            ))
+        })
+        .map_err(|error| err_internal(format!("paired profile binding failed: {error}")))?
+        .ok_or_else(|| err_internal("paired principal identity is no longer admitted".into()))?
+        .map_err(|error| err_internal(format!("paired profile load failed: {error}")))?;
+    let mut profile = original_profile.clone();
     let now = pair_token::now_epoch();
-
-    // Load the bound principal's profile and append the key.
-    let profile_path = kernel.astrid_home.profile_path(&principal);
-    if !profile_path.exists() {
-        return Err(err_internal(
-            "bound principal disappeared between issue and redeem".into(),
-        ));
-    }
-    let mut profile = match PrincipalProfile::load_from_path(&profile_path) {
-        Ok(p) => p,
-        Err(e) => return Err(err_internal(format!("profile load failed: {e}"))),
-    };
-    let original_profile = profile.clone();
 
     // Dedup by canonical pubkey so re-redeeming the same key is idempotent
     // (the deterministic key_id makes the device handle stable). The redeemed
@@ -463,48 +459,34 @@ async fn pair_device_redeem_reserved(
         )));
     }
 
-    // Save while the exact reservation is still owned. A failed atomic
-    // replacement leaves the old profile intact and permits token release.
-    if let Err(e) = profile.save_to_path(&profile_path) {
-        return Err(err_internal(format!("profile save failed: {e}")));
-    }
-
-    // Deleting the reservation is the token commit. A definite loss means the
-    // reservation was revoked or replaced; restore the profile only if this
-    // attempt's prepared value is still current, so another writer is never
-    // clobbered. The reservation is already single-use; if cleanup reports an
-    // ambiguous storage error, keep it unredeemable and let expiry prune it.
-    match store.consume_reservation(&chosen).await {
+    let uid = chosen.principal_uid;
+    let label = chosen.label.clone();
+    let activation = PairActivation::new(chosen, original_profile, profile);
+    match store.commit_activation(&activation).await {
         Ok(true) => {},
         Ok(false) => {
-            match PrincipalProfile::load_from_path(&profile_path) {
-                Ok(current) if current == profile => {
-                    if let Err(error) = original_profile.save_to_path(&profile_path) {
-                        return Ok(err_internal(format!(
-                            "profile rollback failed after pair-token loss: {error}"
-                        )));
-                    }
-                    kernel.profile_cache.invalidate(&principal);
-                },
-                Ok(_) => {},
-                Err(error) => {
-                    return Ok(err_internal(format!(
-                        "profile rollback read failed after pair-token loss: {error}"
-                    )));
-                },
-            }
             return Ok(err_unauthorized(
                 "pair-device token invalid or expired".into(),
             ));
         },
         Err(error) => {
-            warn!(
-                error = %error,
-                "pair-token reservation cleanup failed; expiry will prune it"
-            );
+            return Err(err_internal(format!(
+                "pair activation commit failed: {error}"
+            )));
         },
     }
-    kernel.profile_cache.invalidate(&principal);
+    let principal = match store
+        .finish_activation(
+            &activation,
+            &kernel.principal_directory,
+            &kernel.profile_cache,
+            &kernel.capabilities,
+        )
+        .await
+    {
+        Ok(principal) => principal,
+        Err(error) => return Ok(err_internal(format!("pair activation is pending: {error}"))),
+    };
 
     let fingerprint =
         super::invite_handlers::fingerprint_public_key(&format!("ed25519:{normalised_key}"));
@@ -513,14 +495,14 @@ async fn pair_device_redeem_reserved(
         principal = %principal,
         public_key_fingerprint = %fingerprint,
         key_id = %key_id,
-        label = ?chosen.label,
+        ?label,
         "Layer 6 auth.pair.redeem"
     );
 
     Ok(AdminResponseBody::PairTokenRedeemed(Box::new(
         PairTokenRedeemed {
             principal,
-            principal_uid: Some(chosen.principal_uid),
+            principal_uid: Some(uid),
             public_key_fingerprint: fingerprint,
             registration_id,
             key_id: key_id.into_inner(),

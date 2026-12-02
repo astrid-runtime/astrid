@@ -85,4 +85,40 @@ pub(super) fn consume<T>(hash: &str, expected: T) -> (commit: Commit<T>)
     }
 }
 
+pub(super) const ACTIVATION_PREFIX: &str = "activation:";
+
+pub(super) fn activation_key(hash: &str) -> (key: String)
+    ensures key@ == ACTIVATION_PREFIX@ + hash@,
+{
+    let mut key = ACTIVATION_PREFIX.to_owned();
+    key.push_str(hash);
+    key
+}
+
+pub(super) struct Activation<T, P> {
+    pub(super) reservation: String,
+    pub(super) activation: String,
+    pub(super) expected: T,
+    pub(super) payload: P,
+}
+
+pub(super) fn activate<T, P>(hash: &str, expected: T, payload: P) -> (plan: Activation<T, P>)
+    ensures
+        plan.reservation@ == ReservationState::Reserved.address(hash@),
+        plan.activation@ == ACTIVATION_PREFIX@ + hash@,
+        plan.reservation@ != plan.activation@,
+        plan.expected == expected,
+        plan.payload == payload,
+{
+    let commit = consume(hash, expected);
+    let activation = activation_key(hash);
+    proof {
+        reveal_strlit("reservation:");
+        reveal_strlit("activation:");
+        assert((RESERVATION_PREFIX@ + hash@)[0] == 'r');
+        assert((ACTIVATION_PREFIX@ + hash@)[0] == 'a');
+    }
+    Activation { reservation: commit.reservation, activation, expected: commit.expected, payload }
+}
+
 }
