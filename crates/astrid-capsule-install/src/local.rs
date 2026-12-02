@@ -62,7 +62,7 @@ use crate::manifest_check::{
 };
 use crate::meta::{CapsuleMeta, read_meta, write_meta};
 use crate::paths::{resolve_cache_target_dir, resolve_target_dir_for_in_workspace};
-use crate::storage::read_verified_durable_package;
+use crate::storage::{VerifiedDurableCapsulePackage, read_verified_durable_package};
 use crate::wasm::{WasmAddressed, content_address_wasm};
 use crate::wit::{content_address_wit, version_map_to_strings};
 
@@ -733,10 +733,20 @@ pub(crate) fn install_from_local_path_internal(
     // store is supplied. The native target is only a disposable cache and may
     // be absent or stale after restart; consulting it would let cache residue
     // overwrite the authoritative generation.
-    let existing_meta = match durable {
-        Some((store, uid)) => read_verified_durable_package(store, uid, id.as_str())?
-            .map(|package| package.metadata().clone()),
-        None => read_meta(&target_dir),
+    let (existing_meta, publication) = match durable {
+        Some((store, uid)) => {
+            let current = read_verified_durable_package(store, uid, id.as_str())?;
+            let expected = crate::storage::install_expectation(
+                id.as_str(),
+                current
+                    .as_ref()
+                    .map(VerifiedDurableCapsulePackage::snapshot),
+                options.expected_package_generation,
+            )?;
+            let metadata = current.map(|package| package.metadata().clone());
+            (metadata, Some((store, uid, expected)))
+        },
+        None => (read_meta(&target_dir), None),
     };
     let (phase, previous_version) = if let Some(ref meta) = existing_meta {
         (InstallPhase::Upgrade, Some(meta.version.clone()))
@@ -865,7 +875,7 @@ pub(crate) fn install_from_local_path_internal(
         rollback(&target_dir, backup_dir.as_deref());
         return Err(e);
     }
-    if let Some((store, uid)) = durable
+    if let Some((store, uid, expected)) = publication
         && let Err(error) = crate::storage::publish_directory_package_for_uid(
             store,
             uid,
@@ -873,7 +883,7 @@ pub(crate) fn install_from_local_path_internal(
             &target_dir,
             &meta,
             &installed_authority,
-            options.expected_package_generation,
+            expected,
         )
     {
         rollback(&target_dir, backup_dir.as_deref());

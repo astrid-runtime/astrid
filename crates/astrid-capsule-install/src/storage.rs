@@ -507,6 +507,7 @@ fn reject_symlink_ancestors(root: &Path, path: &Path) -> anyhow::Result<()> {
 }
 
 mod expectation;
+pub(crate) use expectation::install_expectation;
 mod publication;
 pub(crate) use publication::publish_directory_package_for_uid;
 pub use publication::{

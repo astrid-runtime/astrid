@@ -5,7 +5,7 @@ use astrid_storage::{
     CapsuleRegistryError,
 };
 
-pub(super) fn install_expectation(
+pub(crate) fn install_expectation(
     id: &str,
     snapshot: Option<&CapsulePackageSnapshot>,
     expected_generation: Option<CapsulePackageGeneration>,

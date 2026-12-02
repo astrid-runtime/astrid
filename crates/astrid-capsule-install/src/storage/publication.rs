@@ -7,7 +7,10 @@ use std::sync::Arc;
 use anyhow::{Context, bail};
 use astrid_build::artifact;
 use astrid_core::PrincipalId;
-use astrid_storage::{CapsulePackage, CapsulePackageGeneration, RuntimePrincipalStore, StateOwner};
+use astrid_storage::{
+    CapsuleInstallExpectation, CapsulePackage, CapsulePackageGeneration, RuntimePrincipalStore,
+    StateOwner,
+};
 
 use super::{
     authority_capsule_id, canonical_capsule_archive, expectation, manifest_identity,
@@ -36,14 +39,12 @@ pub fn publish_directory_package(
         .principal_directory()
         .uid_for(principal)
         .with_context(|| format!("resolve durable uid for principal {principal}"))?;
+    let owner = StateOwner::Principal(uid);
+    let id = &authority.capsule_id;
+    let snapshot = store.capsules().get_snapshot(&owner, id)?;
+    let expected = expectation::install_expectation(id, snapshot.as_ref(), expected_generation)?;
     publish_directory_package_for_uid(
-        store,
-        uid,
-        source_dir,
-        target_dir,
-        meta,
-        authority,
-        expected_generation,
+        store, uid, source_dir, target_dir, meta, authority, expected,
     )
 }
 
@@ -54,7 +55,7 @@ pub(crate) fn publish_directory_package_for_uid(
     target_dir: &Path,
     meta: &CapsuleMeta,
     authority: &InstalledAuthority,
-    expected_generation: Option<CapsulePackageGeneration>,
+    expected: CapsuleInstallExpectation,
 ) -> anyhow::Result<()> {
     let (manifest_id, manifest_version) = manifest_identity(source_dir)?;
     if authority.capsule_id != manifest_id
@@ -86,11 +87,6 @@ pub(crate) fn publish_directory_package_for_uid(
     let registry = store.capsules();
     let owner = StateOwner::Principal(uid);
     let id = authority_capsule_id(&authority)?;
-    let expected = expectation::install_expectation(
-        &id,
-        registry.get_snapshot(&owner, &id)?.as_ref(),
-        expected_generation,
-    )?;
     let package = CapsulePackage::new(archive, metadata, authority);
     let materialization = tempfile::Builder::new()
         .prefix(".capsule-materialization-")

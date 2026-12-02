@@ -106,6 +106,15 @@ async fn filtered_refresh_preserves_env_and_fail_closes_stale_generation() {
         .remove(&StateOwner::Principal(uid), CAPSULE_ID)
         .expect("remove installed package");
 
+    let trapping_hook = wat::parse_str(
+        r#"(component
+              (core module $module (func (export "hook") unreachable))
+              (core instance $instance (instantiate $module))
+              (func (export "astrid-install") (canon lift (core func $instance "hook"))))"#,
+    )
+    .expect("lifecycle test component");
+    std::fs::write(source_dir.join("main.wasm"), trapping_hook).expect("lifecycle component");
+
     let conflict = install(&kernel, &caller, source, Some(&observed)).await;
     match conflict {
         KernelResponse::Error(error) => {
@@ -116,4 +125,9 @@ async fn filtered_refresh_preserves_env_and_fail_closes_stale_generation() {
         },
         other => panic!("expected generation conflict, got {other:?}"),
     }
+    let fresh = install(&kernel, &caller, source, None).await;
+    assert!(
+        matches!(&fresh, KernelResponse::Error(error) if error.contains("lifecycle hook astrid-install failed")),
+        "the same component must run the hook on an unconstrained install: {fresh:?}",
+    );
 }
