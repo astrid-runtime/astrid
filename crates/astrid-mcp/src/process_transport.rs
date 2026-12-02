@@ -86,14 +86,15 @@ pub(crate) struct ProcessTermination(watch::Receiver<Option<TerminationOutcome>>
 impl ProcessTermination {
     pub(crate) async fn wait(&self) -> io::Result<()> {
         let mut outcome = self.0.clone();
-        let result = outcome
+        let observed = outcome
             .wait_for(Option::is_some)
             .await
-            .map_err(|_| io::Error::other("MCP cleanup ended without a termination result"))?
-            .clone();
-        result
-            .unwrap_or_else(|| Err(Arc::new(io::Error::other("missing MCP termination result"))))
-            .map_err(|error| io::Error::new(error.kind(), error))
+            .map_err(|_| io::Error::other("MCP cleanup ended without a termination result"))?;
+        let result = observed
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| io::Error::other("missing MCP termination result"))?;
+        result.map_err(|error| io::Error::new(error.kind(), error))
     }
 }
 
