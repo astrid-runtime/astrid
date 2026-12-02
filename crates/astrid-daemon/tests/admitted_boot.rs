@@ -995,3 +995,6 @@ fn reported_native_mcp_parent_loss_preserves_scope_for_shipped_restart() {
 #[cfg(target_os = "linux")]
 #[path = "admitted_boot/deferred_mcp.rs"]
 mod deferred_mcp;
+
+#[path = "admitted_boot/native_device_fence.rs"]
+mod native_device_fence;

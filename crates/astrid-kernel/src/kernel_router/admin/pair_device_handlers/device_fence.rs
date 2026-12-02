@@ -25,34 +25,35 @@ pub(super) async fn before_removal(
         let selected = read_target(publication, owner, key, captured)?;
         Ok::<_, PairIssueError>((owner.clone(), selected))
     })??;
+    let directory = &kernel.principal_directory;
+    let expected =
+        authorization.and_then(|admitted| admitted.effect_target.as_ref().map(|(_, uid)| *uid));
+    let uid = directory.bound_uid(&owner, expected).map_err(|error| {
+        PairIssueError::Unauthorized(format!("resolve native retirement owner: {error}"))
+    })?;
+    let pending = directory
+        .with_bound_input(&owner, uid, (), |()| {
+            kernel.native_device_fences.publish(
+                uid,
+                selected.key(),
+                selected.registration().map(Into::into),
+            )
+        })
+        .map_err(|()| PairIssueError::Unauthorized("native retirement owner changed".into()))?
+        .map_err(|error| {
+            PairIssueError::Internal(format!("publish native device retirement: {error}"))
+        })?;
     let publish = |epoch| {
         publish_owned_device(&kernel.gateway_device_fences, &owner, selected.key(), epoch).map_err(
             |error| PairIssueError::Internal(format!("publish device retirement fence: {error}")),
         )
     };
-    // Publish before awaiting storage so cancellation cannot leave a
-    // committed retirement invisible to the co-located gateway.
+    // Neither live fence may be rolled back after a partial write.
     let requested = astrid_runtime::clock::now_epoch_secs();
     publish(requested)?;
-    // The effect target UID was checked by run_pair_profile_effect. The
-    // trusted management adapter can also have a bound hosted owner.
-    let uid = authorization
-        .and_then(|admitted| admitted.effect_target.as_ref().map(|(_, uid)| *uid))
-        .or_else(|| kernel.principal_directory.bound_uid(&owner, None).ok());
-    if let Some(uid) = uid {
-        kernel
-            .native_device_fences
-            .fence(
-                kernel.kv.as_ref(),
-                uid,
-                selected.key(),
-                selected.registration().map(Into::into),
-            )
-            .await
-            .map_err(|error| {
-                PairIssueError::Internal(format!("persist native device retirement: {error}"))
-            })?;
-    }
+    pending.persist(kernel.kv.as_ref()).await.map_err(|error| {
+        PairIssueError::Internal(format!("persist native device retirement: {error}"))
+    })?;
     let durable = record_owned_device_max(kernel.kv.as_ref(), &owner, selected.key(), requested)
         .await
         .map_err(|error| {

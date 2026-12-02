@@ -89,3 +89,48 @@ async fn device_revocation_retains_registration_until_its_owner_fence_is_durable
     assert!(!live.contains_key(&other_address));
     assert!(!live.contains_key(&fingerprint));
 }
+
+#[tokio::test]
+async fn device_revocation_retains_profile_when_the_native_fence_owner_is_unbound() {
+    let (_dir, kernel) = fixture().await;
+    let principal = pid("device-owner");
+    let renamed = pid("renamed-owner");
+    let key = full_device('a');
+    let fingerprint = key.key_id.clone();
+    seed(&kernel, &principal, &["self:*"], vec![key]);
+    let uid = kernel
+        .principal_directory
+        .bound_uid(&principal, None)
+        .unwrap();
+    kernel
+        .principal_directory
+        .rename(uid, &principal, renamed)
+        .unwrap();
+
+    let result = handlers::dispatch(
+        &kernel,
+        &principal,
+        AdminRequestKind::PairDeviceRevoke {
+            principal: principal.clone(),
+            key_id: fingerprint.clone(),
+        },
+    )
+    .await;
+    assert!(matches!(result, AdminResponseBody::Error(message)
+        if message.contains("resolve native retirement owner")));
+    assert!(
+        load(&kernel, &principal)
+            .auth
+            .device_by_key_id(&fingerprint)
+            .is_some()
+    );
+    let address = device_address(principal.as_str(), &fingerprint);
+    assert!(
+        kernel
+            .kv
+            .get(REVOCATION_NAMESPACE, &address)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

@@ -18,40 +18,34 @@ impl NativeDeviceFences {
     pub(super) async fn recover(store: &dyn KvStore) -> StorageResult<Self> {
         let fences = Self::default();
         let recovered = fences.clone();
-        store
-            .visit_namespace(
-                address::NAMESPACE,
-                Box::new(move |namespace, key, value| {
-                    let (owner, fingerprint, generation) = decode(namespace, key, value)?;
-                    let mut registrations = recovered.0.write().map_err(|_| unavailable())?;
-                    insert(&mut registrations, owner, fingerprint, generation);
-                    Ok(())
-                }),
-            )
-            .await?;
+        let visit: astrid_storage::kv::KvEntryVisitor = Box::new(move |namespace, key, value| {
+            let (owner, fingerprint, generation) = decode(namespace, key, value)?;
+            let mut registrations = recovered.0.write().map_err(|_| unavailable())?;
+            insert(&mut registrations, owner, fingerprint, generation);
+            Ok(())
+        });
+        address::scan(visit, |namespace, visit| {
+            store.visit_namespace(namespace, visit)
+        })
+        .await?;
         Ok(fences)
     }
 
-    pub(super) async fn fence(
+    pub(super) fn publish(
         &self,
-        store: &dyn KvStore,
         owner: PrincipalUid,
         fingerprint: &DeviceKeyId,
         generation: Option<Uuid>,
-    ) -> StorageResult<()> {
+    ) -> StorageResult<PublishedFence> {
         let generation_text = generation.map(|id| id.to_string());
         let key = address::key(
             &owner.to_string(),
             fingerprint.as_str(),
             generation_text.as_deref(),
         );
-        {
-            let mut registrations = self.0.write().map_err(|_| unavailable())?;
-            insert(&mut registrations, owner, fingerprint.as_str(), generation);
-        }
-        store
-            .set(address::NAMESPACE, &key, address::MARKER.to_vec())
-            .await
+        let mut registrations = self.0.write().map_err(|_| unavailable())?;
+        insert(&mut registrations, owner, fingerprint.as_str(), generation);
+        Ok(PublishedFence { key })
     }
 
     pub(super) fn with_unfenced(
@@ -71,6 +65,21 @@ impl NativeDeviceFences {
             .and_then(|keys| keys.get(fingerprint))
             .is_some_and(|generations| generations.contains(&stamp.registration));
         let _ = address::release(retired, operation);
+    }
+}
+
+/// The durable address of the same fence already installed in memory.
+#[must_use = "a live fence must be persisted before removal"]
+pub(super) struct PublishedFence {
+    key: String,
+}
+
+impl PublishedFence {
+    pub(super) async fn persist(self, store: &dyn KvStore) -> StorageResult<()> {
+        address::persist(&self.key, |namespace, key, value| {
+            store.set(namespace, key, value)
+        })
+        .await
     }
 }
 

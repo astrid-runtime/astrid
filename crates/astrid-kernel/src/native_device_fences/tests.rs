@@ -28,10 +28,15 @@ async fn a_recovered_tombstone_denies_only_its_exact_owner_and_registration() {
     let later = Some(Uuid::from_u128(2));
     let live = NativeDeviceFences::default();
     assert!(permits(&live, owner, &fingerprint, retired));
-    live.fence(&store, owner, &fingerprint, retired)
-        .await
-        .unwrap();
+    let published = live.publish(owner, &fingerprint, retired).unwrap();
     assert!(!permits(&live, owner, &fingerprint, retired));
+    assert!(permits(
+        &NativeDeviceFences::recover(&store).await.unwrap(),
+        owner,
+        &fingerprint,
+        retired
+    ));
+    published.persist(&store).await.unwrap();
     let recovered = NativeDeviceFences::recover(&store).await.unwrap();
     assert!(!permits(&recovered, owner, &fingerprint, retired));
     assert!(permits(&recovered, owner, &fingerprint, later));
