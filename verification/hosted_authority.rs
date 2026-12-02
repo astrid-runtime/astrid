@@ -772,3 +772,7 @@ mod mrtr_redemption;
 mod hosted_mrtr_context;
 #[path = "../crates/astrid-cli/src/commands/mcp/server/invocation.rs"]
 mod invocation;
+
+#[path = "../crates/astrid-kernel/src/runtime_work/state.rs"]
+mod runtime_work_state;
+mod hosted_runtime_work;

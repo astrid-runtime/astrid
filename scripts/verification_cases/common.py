@@ -235,6 +235,8 @@ INPUTS = [
     Path("crates/astrid-storage/src/storage_model/object_reference.rs"),
     Path("crates/astrid-storage/src/storage_model/root_state.rs"),
     Path("crates/astrid-storage/src/capsule_registry/identity.rs"),
+    Path("crates/astrid-kernel/src/runtime_work/state.rs"),
+    Path("verification/hosted_runtime_work.rs"),
     Path("crates/astrid-storage/src/storage_model/object_record.rs"),
     Path("verification/hosted_uplink_model.rs"),
     Path("verification/hosted_kv_model.rs"),

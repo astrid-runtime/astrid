@@ -3,16 +3,21 @@
 use std::sync::{Mutex, MutexGuard};
 use tokio::sync::Notify;
 
-#[derive(Default)]
-struct State {
-    closing: bool,
-    active: usize,
-}
+mod state;
+use state::State;
 
-#[derive(Default)]
 pub(crate) struct RuntimeWork {
     state: Mutex<State>,
     drained: Notify,
+}
+
+impl Default for RuntimeWork {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(State::new()),
+            drained: Notify::new(),
+        }
+    }
 }
 
 pub(crate) struct WorkPermit<'a>(&'a RuntimeWork);
@@ -27,22 +32,21 @@ impl RuntimeWork {
     }
 
     pub(crate) fn admit(&self) -> Option<WorkPermit<'_>> {
-        let mut state = self.state();
-        if state.closing {
-            return None;
+        if self.state().admit() {
+            Some(WorkPermit(self))
+        } else {
+            None
         }
-        state.active = state.active.strict_add(1);
-        Some(WorkPermit(self))
     }
 
     pub(crate) async fn close(&self) {
-        self.state().closing = true;
+        self.state().close();
         loop {
             // Register before testing the count so the last drop cannot be lost.
             let notified = self.drained.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if self.state().active == 0 {
+            if self.state().drained() {
                 return;
             }
             notified.await;
@@ -53,8 +57,10 @@ impl RuntimeWork {
 impl Drop for WorkPermit<'_> {
     fn drop(&mut self) {
         let mut state = self.0.state();
-        state.active = state.active.strict_sub(1);
-        if state.active == 0 {
+        if state
+            .release()
+            .expect("runtime work permit must be counted")
+        {
             self.0.drained.notify_waiters();
         }
     }
@@ -90,5 +96,35 @@ mod tests {
         close.await;
         assert!(work.admit().is_none());
         work.close().await;
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_task_releases_its_work_permit_before_drain() {
+        use std::sync::Arc;
+        use tokio::sync::oneshot;
+
+        let work = Arc::new(RuntimeWork::default());
+        let task_work = Arc::clone(&work);
+        let (started, admission) = oneshot::channel();
+        let worker = tokio::spawn(async move {
+            let _permit = task_work.admit().unwrap();
+            started.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        admission.await.unwrap();
+
+        let mut close = Box::pin(work.close());
+        assert!(
+            std::future::Future::poll(
+                close.as_mut(),
+                &mut std::task::Context::from_waker(std::task::Waker::noop())
+            )
+            .is_pending()
+        );
+        assert!(work.admit().is_none());
+        worker.abort();
+        assert!(worker.await.unwrap_err().is_cancelled());
+        close.await;
+        assert!(work.admit().is_none());
     }
 }

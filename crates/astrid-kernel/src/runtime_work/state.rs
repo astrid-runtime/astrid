@@ -1,0 +1,67 @@
+//! State transitions for the kernel lifecycle work fence.
+use vstd::prelude::*;
+
+verus! {
+
+pub(super) struct State {
+    closing: bool,
+    active: usize,
+}
+
+impl State {
+    pub(super) closed spec fn parts(&self) -> (bool, usize) {
+        (self.closing, self.active)
+    }
+
+    pub(super) const fn new() -> (state: Self)
+        ensures state.parts() == (false, 0usize),
+    {
+        Self { closing: false, active: 0 }
+    }
+
+    pub(super) fn admit(&mut self) -> (admitted: bool)
+        ensures
+            admitted == (!old(self).parts().0 && old(self).parts().1 < usize::MAX),
+            final(self).parts().0 == old(self).parts().0,
+            final(self).parts().1 as int == old(self).parts().1 as int
+                + if admitted { 1int } else { 0int },
+    {
+        if self.closing {
+            return false;
+        }
+        let Some(active) = self.active.checked_add(1) else {
+            return false;
+        };
+        self.active = active;
+        true
+    }
+
+    pub(super) fn close(&mut self)
+        ensures final(self).parts() == (true, old(self).parts().1),
+    {
+        self.closing = true;
+    }
+
+    pub(super) fn release(&mut self) -> (empty: Option<bool>)
+        ensures
+            final(self).parts().0 == old(self).parts().0,
+            empty.is_none() == (old(self).parts().1 == 0),
+            empty.is_none() ==> final(self).parts() == old(self).parts(),
+            empty matches Some(last) ==> {
+                &&& final(self).parts().1 as int == old(self).parts().1 as int - 1
+                &&& last == (final(self).parts().1 == 0)
+            },
+    {
+        let active = self.active.checked_sub(1)?;
+        self.active = active;
+        Some(active == 0)
+    }
+
+    pub(super) fn drained(&self) -> (drained: bool)
+        ensures drained == (self.parts().0 && self.parts().1 == 0),
+    {
+        self.closing && self.active == 0
+    }
+}
+
+}

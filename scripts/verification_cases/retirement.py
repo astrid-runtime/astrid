@@ -6,6 +6,19 @@ from .common import replace_once
 
 
 def defects():
+    runtime = Path("crates/astrid-kernel/src/runtime_work/state.rs")
+    for label, original, changed in [
+        ("admit after closing", "if self.closing {", "if false {"),
+        ("omit the admitted count", "self.active = active;\n        true", "true"),
+        ("forget to close", "self.closing = true;", ""),
+        ("report drained with active work", "self.closing && self.active == 0", "self.closing"),
+    ]:
+        yield (
+            f"runtime work fence may {label}",
+            runtime,
+            lambda text, original=original, changed=changed: replace_once(text, original, changed),
+            runtime,
+        )
     aliases = Path("crates/astrid-storage/src/principal_directory/binding.rs")
     fences = Path("crates/astrid-core/src/principal/retirement.rs")
     for name, path, original, changed in [
