@@ -376,6 +376,7 @@ mod registration_tests {
             profile_version: 1,
             ..Default::default()
         };
+        legacy.auth.methods.push(AuthMethod::Keypair);
         legacy.auth.public_keys.push(bare);
         legacy.save(&home, &alias).unwrap();
         ensure_profile_with_genesis_key(&home, &alias).unwrap();
