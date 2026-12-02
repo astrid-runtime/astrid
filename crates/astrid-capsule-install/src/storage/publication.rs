@@ -87,9 +87,10 @@ pub(crate) fn publish_directory_package_for_uid(
     let owner = StateOwner::Principal(uid);
     let id = authority_capsule_id(&authority)?;
     let expected = expectation::install_expectation(
+        &id,
         registry.get_snapshot(&owner, &id)?.as_ref(),
         expected_generation,
-    );
+    )?;
     let package = CapsulePackage::new(archive, metadata, authority);
     let materialization = tempfile::Builder::new()
         .prefix(".capsule-materialization-")
@@ -148,9 +149,10 @@ pub fn publish_package_with_expected_generation(
     let owner = StateOwner::Principal(uid);
     let registry = store.capsules();
     let expected = expectation::install_expectation(
+        id,
         registry.get_snapshot(&owner, id)?.as_ref(),
         expected_generation,
-    );
+    )?;
     registry.install(&owner, id, package, expected)?;
     read_verified_durable_package(store, uid, id)?
         .ok_or_else(|| anyhow::anyhow!("durable capsule {id} disappeared after publish"))?;

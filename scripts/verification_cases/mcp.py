@@ -5,6 +5,20 @@ from .common import replace_once
 
 
 def defects():
+    publication = Path("crates/astrid-storage/src/capsule_registry/identity.rs")
+    for description, original, weakened in [
+        ("ignore expected archive", "self.archive.same(&other.archive)", "true"),
+        ("ignore expected metadata", "&& self.metadata.same(&other.metadata)", ""),
+        ("ignore expected authority", "&& self.authority.same(&other.authority)", ""),
+        ("match a stale installation", "self.generation.same(other.generation) && same_installation", "self.generation.same(other.generation)"),
+        ("admit a mismatched wire generation", "if self.generation.same(expected) {", "if true {"),
+    ]:
+        yield (
+            f"Capsule install observation may {description}",
+            publication,
+            lambda text, original=original, weakened=weakened: replace_once(text, original, weakened),
+            publication,
+        )
     content = Path("crates/astrid-core/src/native_executable/package/content_policy.rs")
     for description, weakened in [
         ("accept an incomplete archive member", "extra == 0 && digest_matches"),

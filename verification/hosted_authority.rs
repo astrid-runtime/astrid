@@ -316,6 +316,8 @@ mod object_reference;
 mod reference_lookup;
 #[path = "../crates/astrid-storage/src/storage_model/root_state.rs"]
 mod root_state;
+#[path = "../crates/astrid-storage/src/capsule_registry/identity.rs"]
+mod package_publication_identity;
 use root_state::{RootGeneration, RootState};
 #[path = "../crates/astrid-storage/src/storage_model/object_record.rs"]
 mod object_record;

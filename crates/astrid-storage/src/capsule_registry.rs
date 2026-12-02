@@ -19,6 +19,7 @@ use crate::content::{
     PrincipalContentStore,
 };
 use crate::engine::PrincipalProjectionEngine;
+use crate::storage_model::ObjectId;
 
 use astrid_core::storage_filesystem::CAPSULE_PUBLICATIONS_PREFIX;
 /// Prefix reserved for durable installed-capsule packages.
@@ -26,6 +27,9 @@ pub use astrid_core::storage_filesystem::CAPSULES_PREFIX;
 const ARCHIVE_BASENAME: &str = "package.capsule";
 const META_BASENAME: &str = "meta.json";
 const AUTHORITY_BASENAME: &str = "authority.json";
+
+mod identity;
+pub use identity::{CapsulePackageGeneration, CapsulePublicationIdentity};
 
 #[cfg(target_os = "linux")]
 mod launch_authority;
@@ -71,54 +75,12 @@ pub struct CapsulePackageSummary {
     authority_bytes: u64,
 }
 
-/// Immutable object IDs for all fixed files in one package generation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CapsulePackageGeneration {
-    archive: crate::storage_model::ObjectId,
-    metadata: crate::storage_model::ObjectId,
-    authority: crate::storage_model::ObjectId,
-}
-
-impl CapsulePackageGeneration {
-    /// Construct a generation from the three fixed package object IDs.
-    #[must_use]
-    pub const fn new(
-        archive: crate::storage_model::ObjectId,
-        metadata: crate::storage_model::ObjectId,
-        authority: crate::storage_model::ObjectId,
-    ) -> Self {
-        Self {
-            archive,
-            metadata,
-            authority,
-        }
-    }
-
-    /// Return the archive object ID.
-    #[must_use]
-    pub const fn archive(&self) -> crate::storage_model::ObjectId {
-        self.archive
-    }
-
-    /// Return the metadata object ID.
-    #[must_use]
-    pub const fn metadata(&self) -> crate::storage_model::ObjectId {
-        self.metadata
-    }
-
-    /// Return the authority object ID.
-    #[must_use]
-    pub const fn authority(&self) -> crate::storage_model::ObjectId {
-        self.authority
-    }
-}
-
 /// Package bytes and installation identity captured from one owner root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CapsulePackageSnapshot {
     package: CapsulePackage,
     generation: CapsulePackageGeneration,
-    installation: Option<crate::storage_model::ObjectId>,
+    installation: Option<ObjectId>,
 }
 
 impl CapsulePackageSnapshot {
@@ -140,19 +102,20 @@ impl CapsulePackageSnapshot {
         CapsuleInstallExpectation::Publication(self.publication_identity())
     }
 
-    const fn publication_identity(&self) -> CapsulePublicationIdentity {
-        CapsulePublicationIdentity {
-            generation: self.generation,
-            installation: self.installation,
-        }
+    /// Bind a matching wire generation to this exact observed publication.
+    #[must_use]
+    pub fn publication_expectation_for(
+        &self,
+        expected: CapsulePackageGeneration,
+    ) -> Option<CapsuleInstallExpectation> {
+        self.publication_identity()
+            .for_generation(expected)
+            .map(CapsuleInstallExpectation::Publication)
     }
-}
 
-/// Identity of one observed durable package publication.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CapsulePublicationIdentity {
-    generation: CapsulePackageGeneration,
-    installation: Option<crate::storage_model::ObjectId>,
+    const fn publication_identity(&self) -> CapsulePublicationIdentity {
+        CapsulePublicationIdentity::new(self.generation, self.installation)
+    }
 }
 
 /// Atomic install/remove expectation for one capsule identifier.
@@ -359,11 +322,11 @@ where
                 }
                 Ok(Some(CapsulePackageSnapshot {
                     package,
-                    generation: CapsulePackageGeneration {
-                        archive: archive.descriptor().file(),
-                        metadata: metadata.descriptor().file(),
-                        authority: authority.descriptor().file(),
-                    },
+                    generation: CapsulePackageGeneration::new(
+                        archive.descriptor().file(),
+                        metadata.descriptor().file(),
+                        authority.descriptor().file(),
+                    ),
                     installation,
                 }))
             },
@@ -517,8 +480,8 @@ fn expected_entries(
         {
             current
         },
-        (Generation(expected), Some(current)) if current.generation == expected => current,
-        (Publication(expected), Some(current)) if current.publication_identity() == expected => {
+        (Generation(expected), Some(current)) if current.generation.same(expected) => current,
+        (Publication(expected), Some(current)) if current.publication_identity().same(expected) => {
             current
         },
         _ => return Err(CapsuleRegistryError::Conflict { id: id.to_owned() }),
@@ -527,9 +490,9 @@ fn expected_entries(
         .iter()
         .cloned()
         .zip([
-            Some(current.generation.archive),
-            Some(current.generation.metadata),
-            Some(current.generation.authority),
+            Some(current.generation.archive()),
+            Some(current.generation.metadata()),
+            Some(current.generation.authority()),
             current.installation,
         ])
         .collect())
@@ -734,7 +697,20 @@ mod tests {
         let after = registry.get_snapshot(&alice, id).unwrap().unwrap();
         assert_eq!(before.generation(), after.generation());
 
-        let stale = before.publication_expectation();
+        let stale = before
+            .publication_expectation_for(before.generation())
+            .unwrap();
+        assert_eq!(stale, before.publication_expectation());
+        assert_ne!(stale, after.publication_expectation());
+        let generation = before.generation();
+        let mut different_authority = *generation.authority().as_bytes();
+        different_authority[0] ^= 1;
+        let mismatched = CapsulePackageGeneration::new(
+            generation.archive(),
+            generation.metadata(),
+            ObjectId::new(different_authority),
+        );
+        assert_eq!(before.publication_expectation_for(mismatched), None);
         assert!(matches!(
             registry.install(&alice, id, &package(5), stale),
             Err(CapsuleRegistryError::Conflict { .. }),
