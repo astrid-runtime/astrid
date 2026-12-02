@@ -14,14 +14,14 @@ pub(super) fn start_ticks(stat: &[u8], expected_pid: u32) -> io::Result<u64> {
         .rposition(|byte| *byte == b')')
         .ok_or_else(invalid)?;
     let prefix = stat.get(..open).ok_or_else(invalid)?.trim_ascii();
-    let suffix = stat.get(close + 1..).ok_or_else(invalid)?;
+    let suffix = stat.get(close.strict_add(1)..).ok_or_else(invalid)?;
     if open >= close || parse_number::<u32>(prefix)? != expected_pid {
         return Err(invalid());
     }
     // The suffix begins with field 3 (state). starttime is field 22.
     parse_number(
         suffix
-            .split(|b| b.is_ascii_whitespace())
+            .split(u8::is_ascii_whitespace)
             .filter(|field| !field.is_empty())
             .nth(19)
             .ok_or_else(invalid)?,
@@ -33,7 +33,7 @@ pub(super) fn has_namespace_pids(status: &[u8], expected: &[u32]) -> bool {
         return false;
     };
     let mut actual = ids
-        .split(|byte| byte.is_ascii_whitespace())
+        .split(u8::is_ascii_whitespace)
         .filter(|word| !word.is_empty());
     expected.iter().all(|pid| {
         actual

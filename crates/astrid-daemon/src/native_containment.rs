@@ -12,13 +12,12 @@ pub(super) fn reconcile(lifecycle: &RuntimeLifecycleGuard) -> io::Result<()> {
     let mut current = None;
     journal.reconcile(|record| {
         let scope = LinuxContainmentScope::decode(record.as_bytes())?;
-        let view = match current {
-            Some(view) => view,
-            None => {
-                let view = LinuxProcessView::current()?;
-                current = Some(view);
-                view
-            },
+        let view = if let Some(view) = current {
+            view
+        } else {
+            let view = LinuxProcessView::current()?;
+            current = Some(view);
+            view
         };
         scope.quiescent(view)
     })
