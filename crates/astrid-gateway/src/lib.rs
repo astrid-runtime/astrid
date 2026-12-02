@@ -293,12 +293,32 @@ async fn hydrate_for_listener(
     state: &Arc<GatewayState>,
     admission: Option<revocations::RevocationWorkAdmission>,
 ) -> Result<ReadyGateway<'_>> {
+    let observer_admission = admission.clone();
     let (pending, hydration) = startup::begin(
         state,
-        |gateway| revocations::Subscriptions::capture(gateway, admission),
-        |gateway| gateway.hydrate_revocations(),
+        |gateway| revocations::Subscriptions::capture(gateway, observer_admission),
+        |gateway| hydrate_gateway(gateway, admission),
     );
     pending.finish(hydration.await)
+}
+
+async fn hydrate_gateway(
+    state: &Arc<GatewayState>,
+    admission: Option<revocations::RevocationWorkAdmission>,
+) -> Result<()> {
+    let Some(admit) = admission else {
+        return state.hydrate_revocations().await;
+    };
+    let permit = admit().context("kernel is closing admission for gateway revocations")?;
+    let state = Arc::clone(state);
+    // Store hydration may await native storage work. A cancelled listener
+    // must not release the kernel permit while that work can still finish.
+    tokio::spawn(async move {
+        let _permit = permit;
+        state.hydrate_revocations().await
+    })
+    .await
+    .context("gateway revocation hydration task stopped")?
 }
 
 async fn run_with_audit_probe_on_listener(

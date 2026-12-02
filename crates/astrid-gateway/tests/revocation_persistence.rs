@@ -737,6 +737,63 @@ async fn prebound_startup_keeps_events_received_during_hydration() {
 }
 
 #[tokio::test]
+async fn dropped_hosted_startup_keeps_the_hydration_permit() {
+    let gate = Arc::new(StorageGate::default());
+    let store = Arc::new(FailingCasStore {
+        hydration_gate: Some(Arc::clone(&gate)),
+        ..Default::default()
+    });
+    let principal = PrincipalId::new("hosted-hydration-owner").unwrap();
+    let state = state_with(
+        SigningMaterial::fresh(),
+        store.clone(),
+        Arc::new(RwLock::new(HashMap::new())),
+        Arc::new(RwLock::new(HashMap::new())),
+    );
+    let bearer = mint_bearer(&state.signing.signer, &principal, 3600);
+    let issued = verify_bearer(&state, &bearer).unwrap().issued_at_epoch;
+    astrid_gateway::revocations::record_principal_max(&*store, &principal, issued)
+        .await
+        .unwrap();
+
+    let (permit, mut released) = tokio::sync::watch::channel(());
+    let permit = std::sync::Mutex::new(Some(permit));
+    let admission: astrid_gateway::revocations::RevocationWorkAdmission = Arc::new(move || {
+        permit
+            .lock()
+            .unwrap()
+            .take()
+            .map(|permit| Box::new(permit) as Box<dyn Send>)
+    });
+    let mut startup = Box::pin(astrid_gateway::run_with_host_revocation_admission(
+        Arc::clone(&state),
+        std::future::pending(),
+        std::path::PathBuf::new(),
+        astrid_core::dirs::WorkspaceLayout::default(),
+        |_, _, _| false,
+        admission,
+    ));
+    tokio::select! {
+        result = &mut startup => panic!("startup finished before hydration: {result:?}"),
+        entered = tokio::time::timeout(std::time::Duration::from_secs(5), gate.entered.notified()) =>
+            entered.expect("hosted startup must reach the snapshot read"),
+    }
+    drop(startup);
+    assert!(
+        released.has_changed().is_ok(),
+        "the storage task must still own its permit"
+    );
+    assert!(verify_bearer(&state, &bearer).is_ok());
+    gate.release.notify_one();
+
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), released.changed())
+        .await
+        .expect("the hydration permit must be released after publication");
+    assert!(result.is_err(), "permit sender must have been dropped");
+    assert!(verify_bearer(&state, &bearer).is_err());
+}
+
+#[tokio::test]
 async fn invalid_recovered_fence_refuses_all_gateway_startup_paths() {
     let store = Arc::new(FailingCasStore::default());
     store
