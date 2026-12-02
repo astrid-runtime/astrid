@@ -132,7 +132,7 @@ impl ConnectionRuntime {
                 &self.session_token,
                 &self.home,
                 &self.device_sessions,
-                self.services.principal_binding.as_ref().map(|binding| &binding.lookup),
+                self.services.principal_binding.as_ref(),
             ) => {
                 match result {
                     Ok(identity) => identity,

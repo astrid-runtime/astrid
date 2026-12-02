@@ -94,17 +94,43 @@ impl<'a, W> ScopedWriter<'a, W> {
         authority: Option<&'a PrincipalAuthority>,
         device_session: Option<&'a DeviceSession>,
     ) -> Self {
-        let authority = match (authority, identity.principal_uid, device_session) {
+        Self::for_peer(
+            writer,
+            &identity.principal,
+            identity.principal_uid,
+            identity.is_principal_verified(),
+            authority,
+            device_session,
+        )
+    }
+
+    pub(super) fn for_signed_handshake(
+        writer: W,
+        principal: &'a PrincipalId,
+        uid: Option<PrincipalUid>,
+        authority: Option<&'a PrincipalAuthority>,
+        session: &'a DeviceSession,
+    ) -> Self {
+        Self::for_peer(writer, principal, uid, true, authority, Some(session))
+    }
+
+    fn for_peer(
+        writer: W,
+        principal: &'a PrincipalId,
+        uid: Option<PrincipalUid>,
+        signed: bool,
+        authority: Option<&'a PrincipalAuthority>,
+        device_session: Option<&'a DeviceSession>,
+    ) -> Self {
+        let authority = match (authority, uid, device_session) {
             (Some(authority), Some(uid), Some(device_session)) => WriteAuthority::Bound {
-                principal: &identity.principal,
+                principal,
                 uid,
                 scope: &authority.write,
                 device_session,
             },
             (None, None, session) => WriteAuthority::Standalone(session),
-            (Some(_), None, None) if !identity.is_principal_verified() => {
-                WriteAuthority::Standalone(None)
-            },
+            (Some(_), None, None) if !signed => WriteAuthority::Standalone(None),
             _ => WriteAuthority::Refused,
         };
         Self { writer, authority }

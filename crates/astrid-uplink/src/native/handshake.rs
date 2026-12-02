@@ -12,7 +12,9 @@ use astrid_events::ipc::DeviceStamp;
 use astrid_types::ipc::RequestOwnerId;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 
-use super::{PrincipalBindingProbe, transport_identity};
+use super::{
+    PrincipalAuthority, PrincipalBindingProbe, transport_identity, write_authority::ScopedWriter,
+};
 
 const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const MAX_HANDSHAKE_SIZE: usize = 4096;
@@ -68,10 +70,10 @@ pub async fn authenticate(
     expected_token: &SessionToken,
     home: &AstridHome,
     sessions: &DeviceSessions,
-    binding: Option<&PrincipalBindingProbe>,
+    authority: Option<&PrincipalAuthority>,
 ) -> Result<(AuthenticatedIdentity, Option<DeviceSession>), String> {
     verify_peer_credentials(stream)?;
-    let verified = validate_handshake(stream, expected_token, home, sessions, binding).await?;
+    let verified = validate_handshake(stream, expected_token, home, sessions, authority).await?;
     let (principal, principal_uid, device_key_id, session) = match verified {
         Some(verified) => (
             verified.principal,
@@ -98,7 +100,7 @@ async fn validate_handshake<S>(
     expected_token: &SessionToken,
     home: &AstridHome,
     sessions: &DeviceSessions,
-    binding: Option<&PrincipalBindingProbe>,
+    authority: Option<&PrincipalAuthority>,
 ) -> Result<Option<VerifiedHandshake>, String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -122,15 +124,31 @@ where
         return Err("invalid session token".to_string());
     }
 
+    let binding = authority.map(|scope| &scope.lookup);
     let verified = match request.claimed_principal.as_deref() {
         Some(claimed) => {
             Some(run_principal_challenge(stream, claimed, home, sessions, binding).await?)
         },
         None => None,
     };
-    send_response(stream, &HandshakeResponse::ok())
-        .await
-        .map_err(|error| format!("failed to send handshake response: {error}"))?;
+    let response = HandshakeResponse::ok();
+    let sent = if let Some(verified) = &verified {
+        let mut writer = ScopedWriter::for_signed_handshake(
+            stream,
+            &verified.principal,
+            verified.principal_uid,
+            authority,
+            &verified.session,
+        );
+        verified
+            .session
+            .while_live(send_response(&mut writer, &response))
+            .await
+            .ok_or_else(|| "device retired before handshake acknowledgement".to_owned())?
+    } else {
+        send_response(stream, &response).await
+    };
+    sent.map_err(|error| format!("failed to send handshake response: {error}"))?;
     let safe_version: String = request.client_version.chars().take(64).collect();
     tracing::info!(
         client_version = %safe_version,
@@ -321,6 +339,11 @@ fn verify_peer_credentials(stream: &LocalStream) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
     use astrid_core::profile::DeviceScope;
     use astrid_core::session_token::principal_auth_challenge_message;
     use tokio::io::{AsyncRead, AsyncWrite};
@@ -360,14 +383,7 @@ mod tests {
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
-        let bytes = serde_json::to_vec(request).expect("serialize request");
-        let len = u32::try_from(bytes.len()).expect("bounded request");
-        stream
-            .write_all(&len.to_be_bytes())
-            .await
-            .expect("write len");
-        stream.write_all(&bytes).await.expect("write request");
-        stream.flush().await.expect("flush request");
+        send_request(stream, request).await;
         let mut len_buf = [0_u8; 4];
         stream.read_exact(&mut len_buf).await.expect("read len");
         let mut response = vec![0_u8; u32::from_be_bytes(len_buf) as usize];
@@ -376,6 +392,17 @@ mod tests {
             .await
             .expect("read response");
         serde_json::from_slice(&response).expect("parse response")
+    }
+
+    async fn send_request(stream: &mut (impl AsyncWrite + Unpin), request: &HandshakeRequest) {
+        let bytes = serde_json::to_vec(request).expect("serialize request");
+        let len = u32::try_from(bytes.len()).expect("bounded request");
+        stream
+            .write_all(&len.to_be_bytes())
+            .await
+            .expect("write len");
+        stream.write_all(&bytes).await.expect("write request");
+        stream.flush().await.expect("flush request");
     }
 
     #[tokio::test]
@@ -426,11 +453,35 @@ mod tests {
     enum ChallengeChange {
         DeviceRetired,
         PrincipalReplaced,
+        AcknowledgementDenied,
     }
 
     #[tokio::test]
     async fn hosted_handshake_refuses_a_replaced_principal_uid() {
         signed_handshake(Some(ChallengeChange::PrincipalReplaced)).await;
+    }
+
+    #[tokio::test]
+    async fn signed_handshake_success_requires_the_hosted_write_scope() {
+        signed_handshake(Some(ChallengeChange::AcknowledgementDenied)).await;
+    }
+
+    fn test_authority(
+        current: &Arc<Mutex<PrincipalUid>>,
+        writes: &Arc<AtomicBool>,
+    ) -> PrincipalAuthority {
+        let live = Arc::clone(current);
+        let scoped = Arc::clone(current);
+        let writes = Arc::clone(writes);
+        PrincipalAuthority::new(
+            Arc::new(move |_| Some(*live.lock().unwrap())),
+            Arc::new(move |_, expected, poll| {
+                let guard = scoped.lock().unwrap();
+                if *guard == expected && writes.load(Ordering::Relaxed) {
+                    poll();
+                }
+            }),
+        )
     }
 
     async fn signed_handshake(change: Option<ChallengeChange>) {
@@ -446,17 +497,16 @@ mod tests {
         let sessions = DeviceSessions::default();
         let listener_sessions = sessions.clone();
         let uid = PrincipalUid::from_bytes([1; 32]);
-        let current = std::sync::Arc::new(std::sync::Mutex::new(uid));
-        let live = std::sync::Arc::clone(&current);
-        let binding: PrincipalBindingProbe =
-            std::sync::Arc::new(move |_| Some(*live.lock().unwrap()));
+        let current = Arc::new(Mutex::new(uid));
+        let writes_allowed = Arc::new(AtomicBool::new(true));
+        let authority = test_authority(&current, &writes_allowed);
         let task = tokio::spawn(async move {
             validate_handshake(
                 &mut server,
                 &token,
                 &home,
                 &listener_sessions,
-                Some(&binding),
+                Some(&authority),
             )
             .await
         });
@@ -483,6 +533,10 @@ mod tests {
                 *current.lock().unwrap() = PrincipalUid::from_bytes([2; 32]);
                 Some("principal identity changed during handshake")
             },
+            Some(ChallengeChange::AcknowledgementDenied) => {
+                writes_allowed.store(false, Ordering::Relaxed);
+                None
+            },
             None => None,
         };
         let signed_message = principal_auth_challenge_message(principal.as_str(), &challenge);
@@ -493,6 +547,16 @@ mod tests {
             claimed_principal: Some(principal.to_string()),
             signature: Some(keypair.sign(signed_message.as_bytes()).to_hex()),
         };
+        if matches!(change, Some(ChallengeChange::AcknowledgementDenied)) {
+            send_request(&mut client, &second).await;
+            assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+            let error = task.await.unwrap().unwrap_err();
+            assert!(
+                error.contains("native socket write authority unavailable"),
+                "{error}"
+            );
+            return;
+        }
         let response = exchange(&mut client, &second).await;
         if let Some(reason) = refusal {
             assert!(!response.is_ok());
