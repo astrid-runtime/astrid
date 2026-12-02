@@ -365,7 +365,7 @@ async fn additive_derive_endpoint_preserves_correlation_and_authorization() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn retiring_admin_cannot_derive_through_the_dedicated_ipc_route() {
+async fn retiring_admin_cannot_list_or_derive_through_the_ipc_routes() {
     let (_dir, kernel) = fixture().await;
     super::test_support::seed_operator(&kernel).await;
     let caller = PrincipalId::default();
@@ -378,11 +378,25 @@ async fn retiring_admin_cannot_derive_through_the_dedicated_ipc_route() {
         },
     );
 
-    // Leave the profile and identity in place as they may be during recovery.
+    let list = || AdminKernelRequest::with_request_id("retiring-list", AdminRequestKind::AgentList);
+    let allowed = send_admin(&kernel, &caller, "agent.list", list()).await;
+    assert_eq!(allowed["status"], "AgentList");
+
+    // Retirement starts while the profile and its grants remain readable.
     kernel
         .capabilities
         .begin_principal_retirement(caller.clone())
         .await;
+    let denied_list = send_admin(&kernel, &caller, "agent.list", list()).await;
+    assert_eq!(denied_list["request_id"], "retiring-list");
+    assert_eq!(denied_list["status"], "Error");
+    assert!(
+        denied_list["data"]
+            .as_str()
+            .unwrap()
+            .contains("agent is retiring")
+    );
+
     let denied = send_derive(&kernel, Some(caller.as_str()), "retiring-derive").await;
     assert_eq!(denied["request_id"], "retiring-derive");
     assert_eq!(denied["status"], "Error");
