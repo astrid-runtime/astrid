@@ -384,7 +384,13 @@ async fn run_with_args(
     {
         // Only the executable entry dispatches the payload gate argument.
         let gate = if executable_dispatch {
-            Some(std::fs::File::open("/proc/self/exe").context("Open native MCP payload gate")?)
+            match std::fs::File::open("/proc/self/exe") {
+                Ok(gate) => Some(gate),
+                Err(error) => {
+                    tracing::warn!(%error, "Untrusted native MCP gate unavailable");
+                    None
+                },
+            }
         } else {
             None
         };

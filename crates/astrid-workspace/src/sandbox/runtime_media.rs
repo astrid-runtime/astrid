@@ -137,10 +137,8 @@ impl ProcessSandboxConfig {
         };
         let physical_grant = resolve_sandbox_path(grant)?;
         let physical_control = resolve_sandbox_path(control)?;
-        if grant.starts_with(control)
-            || control.starts_with(grant)
-            || physical_grant.starts_with(&physical_control)
-            || physical_control.starts_with(&physical_grant)
+        if super::paths_overlap(grant, control)
+            || super::paths_overlap(&physical_grant, &physical_control)
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,

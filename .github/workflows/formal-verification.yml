@@ -91,8 +91,7 @@ jobs:
       - name: Check launch publication and daemon restart
         run: |
           cargo test --locked -p astrid-daemon --test admitted_boot \
-            reported_native_mcp_process_is_reconciled_by_shipped_daemon \
-            -- --ignored --exact --nocapture
+            reported_native_mcp_ -- --ignored --nocapture
 
   fuel-ledger:
     name: Verify hosted authority transitions
