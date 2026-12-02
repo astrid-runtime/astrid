@@ -114,14 +114,8 @@ fn retire_one_scope_preserves_every_other_record_in_order() {
     journal
         .retire_quiescent(retired, |_| panic!("absent scope should not be observed"))
         .unwrap();
-    let mut records = Vec::new();
-    journal
-        .scan(|record| {
-            records.push(record);
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!(records, [first, neighbor]);
+    let expected = [HEADER.as_slice(), first.as_bytes(), neighbor.as_bytes()].concat();
+    assert_eq!(journal.directory.read(LIVE).unwrap(), expected);
 }
 
 #[test]

@@ -96,6 +96,11 @@ def defects():
         ("append a different requested record", "let wanted = staging.requested;", "let wanted = [0; 48];"),
         ("append a duplicate record or omit a fresh record", "    if staging.found {", "    if !staging.found {"),
         ("append after a failed staging scan", "    scan_records(reader, staging)?;", "    let _ = scan_records(reader, staging);"),
+        ("invert the exact retirement comparison", "let out = if keep_after_retirement(&record, &self.retired) {", "let out = if !keep_after_retirement(&record, &self.retired) {"),
+        ("rewrite retained scope bytes during retirement", "            self.writer.retain(record)", "            self.writer.retain(self.retired)"),
+        ("write the scope selected for retirement", "            self.writer.omit(record);", "            self.writer.retain(record)?;"),
+        ("select an absent scope for retirement", "    if selected.found {", "    if !selected.found {"),
+        ("observe a replacement for the selected retirement scope", "    if selected.found {\n        Ok(Some(requested))", "    if selected.found {\n        Ok(Some([0; 48]))"),
     ]:
         yield (
             f"Native containment journal may {label}",

@@ -75,24 +75,18 @@ impl NativeContainmentJournal {
         is_quiescent: impl FnOnce(NativeContainmentRecord) -> io::Result<bool>,
     ) -> io::Result<()> {
         let _guard = self.lock()?;
-        let mut selected = None;
-        self.scan(|prior| {
-            if !policy::keep_after_retirement(prior.as_bytes(), record.as_bytes()) {
-                selected = Some(prior);
-            }
-            Ok(())
-        })?;
-        let Some(selected) = selected else {
+        let Some(selected) =
+            policy::select_retirement(&mut self.committed_records()?, *record.as_bytes())?
+        else {
             return Ok(());
         };
+        let selected = NativeContainmentRecord(selected);
         policy::after_observation(is_quiescent(selected), || {
             self.replace(|stage| {
-                self.scan(|prior| {
-                    if policy::keep_after_retirement(prior.as_bytes(), selected.as_bytes()) {
-                        stage.write_all(prior.as_bytes())?;
-                    }
-                    Ok(())
-                })
+                policy::scan_records(
+                    &mut self.committed_records()?,
+                    &mut policy::RetireRecords::new(StagedRecords(stage), *selected.as_bytes()),
+                )
                 .map(|_| ())
             })
         })
@@ -122,13 +116,6 @@ impl NativeContainmentJournal {
         self.serial
             .lock()
             .map_err(|_| io::Error::other("native containment journal lock poisoned"))
-    }
-
-    fn scan(
-        &self,
-        visit: impl FnMut(NativeContainmentRecord) -> io::Result<()>,
-    ) -> io::Result<bool> {
-        policy::scan_records(&mut self.committed_records()?, &mut VisitRecords(visit))
     }
 
     fn committed_records(&self) -> io::Result<CommittedRecords> {
@@ -227,16 +214,6 @@ impl<F: FnMut(NativeContainmentRecord) -> io::Result<bool>> policy::RecoveryObse
     }
 }
 
-struct VisitRecords<F>(F);
-
-impl<F: FnMut(NativeContainmentRecord) -> io::Result<()>> policy::RecordVisitor<io::Error>
-    for VisitRecords<F>
-{
-    fn visit(&mut self, record: [u8; 48]) -> io::Result<()> {
-        (self.0)(NativeContainmentRecord(record))
-    }
-}
-
 struct ResetJournal<'a>(&'a NativeContainmentJournal);
 
 impl policy::JournalReset<io::Error> for ResetJournal<'_> {
@@ -251,6 +228,14 @@ impl policy::RecordWriter<io::Error> for StagedRecords<'_> {
     fn write(&mut self, record: [u8; 48]) -> io::Result<()> {
         self.0.write_all(&record)
     }
+}
+
+impl policy::RetirementWriter<io::Error> for StagedRecords<'_> {
+    fn retain(&mut self, record: [u8; 48]) -> io::Result<()> {
+        policy::RecordWriter::write(self, record)
+    }
+
+    fn omit(&mut self, _record: [u8; 48]) {}
 }
 
 struct StagedPublication<'a> {

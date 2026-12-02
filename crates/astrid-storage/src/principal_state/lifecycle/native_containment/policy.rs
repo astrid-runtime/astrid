@@ -87,14 +87,14 @@ pub(super) trait RecordVisitor<E> {
 
     open spec fn valid(&self) -> bool { true }
 
-    open spec fn append_target(&self) -> Option<([u8; 48], int)> { None }
+    open spec fn record_binding(&self) -> Option<([u8; 48], int)> { None }
 
     fn visit(&mut self, record: [u8; 48]) -> (out: Result<(), E>)
         requires old(self).valid(),
         ensures
             final(self).visits() == old(self).visits().push((record, out)),
             final(self).valid(),
-            final(self).append_target() == old(self).append_target();
+            final(self).record_binding() == old(self).record_binding();
 }
 
 pub(super) open spec fn visits_exact<E>(
@@ -143,7 +143,7 @@ pub(super) fn scan_records<E, R: RecordReader<E>, V: RecordVisitor<E>>(
         scan_matches(old(reader).remaining(), old(visitor).visits(), final(visitor).visits(),
             final(reader).remaining(), final(reader).observations(), out),
         final(visitor).valid(),
-        final(visitor).append_target() == old(visitor).append_target(),
+        final(visitor).record_binding() == old(visitor).record_binding(),
 {
     let ghost data = reader.remaining();
     let ghost prior = visitor.visits();
@@ -154,7 +154,7 @@ pub(super) fn scan_records<E, R: RecordReader<E>, V: RecordVisitor<E>>(
             data == old(reader).remaining(),
             prior == old(visitor).visits(),
             visitor.valid(),
-            visitor.append_target() == old(visitor).append_target(),
+            visitor.record_binding() == old(visitor).record_binding(),
             visits_exact(data, prior, visitor.visits()),
             found == (visitor.visits().len() > prior.len()),
             visitor.visits().len() == prior.len() || visitor.visits().last().1 == Ok(()),
@@ -399,7 +399,7 @@ impl<E, W: RecordWriter<E>> RecordVisitor<E> for AppendRecords<W> {
         && self.found == contains_record(self.visits(), self.initial@, self.requested)
     }
 
-    open spec fn append_target(&self) -> Option<([u8; 48], int)> {
+    open spec fn record_binding(&self) -> Option<([u8; 48], int)> {
         Some((self.requested, self.initial@))
     }
 
@@ -439,6 +439,162 @@ pub(super) fn append_record<E, R: RecordReader<E>, W: RecordWriter<E>>(
     }
     let wanted = staging.requested;
     staging.writer.write(wanted)
+}
+
+pub(super) struct RetirementSelection {
+    pub(super) requested: [u8; 48],
+    pub(super) found: bool,
+    #[cfg(verus_keep_ghost)]
+    pub(super) observed: Ghost<Seq<[u8; 48]>>,
+}
+
+impl<E> RecordVisitor<E> for RetirementSelection {
+    open spec fn visits(&self) -> Seq<([u8; 48], Result<(), E>)> {
+        self.observed@.map_values(|record: [u8; 48]| (record, Ok(())))
+    }
+
+    open spec fn valid(&self) -> bool {
+        self.found == contains_record::<E>(self.visits(), 0, self.requested)
+    }
+
+    open spec fn record_binding(&self) -> Option<([u8; 48], int)> {
+        Some((self.requested, 0))
+    }
+
+    fn visit(&mut self, record: [u8; 48]) -> (out: Result<(), E>) {
+        let ghost before: Seq<([u8; 48], Result<(), E>)> = self.visits();
+        let different = keep_after_retirement(&record, &self.requested);
+        if !different {
+            assert(record =~= self.requested);
+            self.found = true;
+        }
+        assert(different == (record != self.requested));
+        proof {
+            self.observed = Ghost(self.observed@.push(record));
+            assert(self.visits() =~= before.push((record, Ok(()))));
+            contains_after_write(before, 0, self.requested, (record, Ok(())));
+        }
+        Ok(())
+    }
+}
+
+/// Select the exact requested scope only after scanning the complete journal.
+pub(super) fn select_retirement<E, R: RecordReader<E>>(
+    reader: &mut R,
+    requested: [u8; 48],
+) -> (out: Result<Option<[u8; 48]>, E>)
+    ensures exists|scanned: Result<bool, E>, visited: Seq<([u8; 48], Result<(), E>)>|
+        #[trigger] scan_matches(old(reader).remaining(), Seq::empty(), visited, final(reader).remaining(),
+            final(reader).observations(), scanned)
+        && match scanned {
+            Err(error) => out == Err(error),
+            Ok(_) if contains_record(visited, 0, requested) => out == Ok(Some(requested)),
+            Ok(_) => out == Ok(None),
+        },
+{
+    let ghost data = reader.remaining();
+    let mut selected = RetirementSelection {
+        requested,
+        found: false,
+        #[cfg(verus_keep_ghost)]
+        observed: Ghost(Seq::empty()),
+    };
+    let ghost initial: Seq<([u8; 48], Result<(), E>)> = selected.visits();
+    assert(initial =~= Seq::empty());
+    let scanned = scan_records(reader, &mut selected);
+    let ghost visited: Seq<([u8; 48], Result<(), E>)> = selected.visits();
+    assert(scan_matches(data, Seq::empty(), visited, reader.remaining(), reader.observations(), scanned));
+    assert(selected.requested == requested);
+    scanned?;
+    if selected.found {
+        Ok(Some(requested))
+    } else {
+        Ok(None)
+    }
+}
+
+pub(super) trait RetirementWriter<E>: RecordWriter<E> {
+    spec fn examined(&self) -> Seq<([u8; 48], Result<(), E>)>;
+
+    fn retain(&mut self, record: [u8; 48]) -> (out: Result<(), E>)
+        ensures
+            final(self).examined() == old(self).examined().push((record, out)),
+            final(self).writes() == old(self).writes().push((record, out));
+
+    fn omit(&mut self, record: [u8; 48])
+        ensures final(self).examined() == old(self).examined().push((record, Ok(()))),
+            final(self).writes() == old(self).writes();
+}
+
+pub(super) open spec fn excluding_record<E>(
+    records: Seq<([u8; 48], Result<(), E>)>,
+    retired: [u8; 48],
+) -> Seq<([u8; 48], Result<(), E>)> {
+    records.filter(|entry: ([u8; 48], Result<(), E>)| entry.0 != retired)
+}
+
+proof fn excluding_after_visit<E>(
+    records: Seq<([u8; 48], Result<(), E>)>,
+    retired: [u8; 48],
+    entry: ([u8; 48], Result<(), E>),
+)
+    ensures excluding_record(records.push(entry), retired) == if entry.0 == retired {
+        excluding_record(records, retired)
+    } else {
+        excluding_record(records, retired).push(entry)
+    },
+{
+    reveal(Seq::filter);
+    assert(records.push(entry).drop_last() =~= records);
+    assert(records.push(entry).last() == entry);
+}
+
+pub(super) struct RetireRecords<W> {
+    pub(super) writer: W,
+    pub(super) retired: [u8; 48],
+}
+
+impl<W> RetireRecords<W> {
+    pub(super) fn new<E>(writer: W, retired: [u8; 48]) -> (out: Self)
+        where W: RetirementWriter<E>
+        requires writer.examined().len() == 0, writer.writes().len() == 0,
+        ensures out.valid(), out.retired == retired, out.writer == writer,
+    {
+        proof {
+            reveal(Seq::filter);
+            assert(excluding_record(writer.examined(), retired).len() == 0);
+            assert(excluding_record(writer.examined(), retired) =~= writer.writes());
+        }
+        Self { writer, retired }
+    }
+}
+
+impl<E, W: RetirementWriter<E>> RecordVisitor<E> for RetireRecords<W> {
+    open spec fn visits(&self) -> Seq<([u8; 48], Result<(), E>)> {
+        self.writer.examined()
+    }
+
+    open spec fn valid(&self) -> bool {
+        self.writer.writes() == excluding_record(self.visits(), self.retired)
+    }
+
+    open spec fn record_binding(&self) -> Option<([u8; 48], int)> {
+        Some((self.retired, 0))
+    }
+
+    fn visit(&mut self, record: [u8; 48]) -> (out: Result<(), E>) {
+        let ghost before = self.visits();
+        let out = if keep_after_retirement(&record, &self.retired) {
+            assert(record != self.retired);
+            self.writer.retain(record)
+        } else {
+            assert(record =~= self.retired);
+            self.writer.omit(record);
+            Ok(())
+        };
+        proof { excluding_after_visit(before, self.retired, (record, out)); }
+        out
+    }
 }
 
 #[cfg(verus_keep_ghost)]
