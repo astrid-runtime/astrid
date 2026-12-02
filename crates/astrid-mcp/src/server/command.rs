@@ -29,6 +29,8 @@ impl PreparedStdio {
 struct NativeBuilder<'a> {
     manager: &'a ServerManager,
     name: &'a str,
+    #[cfg(target_os = "linux")]
+    package: Option<&'a astrid_core::native_executable::PackageExecutable>,
 }
 
 impl stdio_policy::Builder<ServerConfig, PreparedStdio, McpError> for NativeBuilder<'_> {
@@ -38,8 +40,14 @@ impl stdio_policy::Builder<ServerConfig, PreparedStdio, McpError> for NativeBuil
         config: &ServerConfig,
         network: bool,
     ) -> McpResult<PreparedStdio> {
-        self.manager
-            .build_sandboxed_command(self.name, program, config, network)
+        self.manager.build_sandboxed_command(
+            self.name,
+            program,
+            config,
+            network,
+            #[cfg(target_os = "linux")]
+            self.package,
+        )
     }
 
     fn direct(&mut self, program: &str, config: &ServerConfig) -> PreparedStdio {
@@ -53,11 +61,16 @@ impl ServerManager {
         name: &str,
         program: &str,
         config: &ServerConfig,
+        #[cfg(target_os = "linux")] package: Option<
+            &astrid_core::native_executable::PackageExecutable,
+        >,
     ) -> McpResult<PreparedStdio> {
         stdio_policy::prepare(
             &mut NativeBuilder {
                 manager: self,
                 name,
+                #[cfg(target_os = "linux")]
+                package,
             },
             program,
             config,
@@ -73,14 +86,22 @@ impl ServerManager {
         program: &str,
         config: &ServerConfig,
     ) -> McpResult<Command> {
-        self.prepare_stdio(name, program, config)
-            .map(|prepared| prepared.command)
+        self.prepare_stdio(
+            name,
+            program,
+            config,
+            #[cfg(target_os = "linux")]
+            None,
+        )
+        .map(|prepared| prepared.command)
     }
 }
 
 struct Child<'a> {
     program: &'a std::path::Path,
     args: &'a [String],
+    #[cfg(target_os = "linux")]
+    package: Option<&'a astrid_core::native_executable::PackageExecutable>,
 }
 
 struct NativeAssembler {
@@ -100,9 +121,12 @@ impl stdio_policy::Assembler<astrid_workspace::SandboxPrefix, Child<'_>, McpResu
         if let Some(gate) = self.gate.take() {
             use super::linux_launch::{GATE_TARGET, LINUX_LAUNCH_GATE_ARGUMENT};
 
-            let (payload_pin, selected) =
-                astrid_core::native_executable::open_executable(child.program)
-                    .map_err(McpError::IoError)?;
+            let (payload_pin, selected) = payload_policy::prepare(
+                child.package,
+                astrid_core::native_executable::PackageExecutable::gate_pin,
+                || astrid_core::native_executable::open_executable(child.program),
+            )
+            .map_err(McpError::IoError)?;
             let (device, inode) = selected.components();
             let (command, report) = prefix
                 .into_gated_reported_command(gate, std::path::Path::new(GATE_TARGET))
@@ -123,12 +147,20 @@ impl stdio_policy::Assembler<astrid_workspace::SandboxPrefix, Child<'_>, McpResu
                 }),
             });
         }
+        #[cfg(target_os = "linux")]
+        if child.package.is_some() {
+            return Err(package_requires_gate());
+        }
         let mut command = Command::from(prefix.into_command());
         command.arg(child.program).args(child.args);
         Ok(PreparedStdio::ordinary(command))
     }
 
     fn bare(&mut self, child: &Child<'_>) -> McpResult<PreparedStdio> {
+        #[cfg(target_os = "linux")]
+        if child.package.is_some() {
+            return Err(package_requires_gate());
+        }
         #[cfg(target_os = "linux")]
         if self.gate.is_some() {
             return Err(McpError::ConfigError(
@@ -141,11 +173,20 @@ impl stdio_policy::Assembler<astrid_workspace::SandboxPrefix, Child<'_>, McpResu
     }
 }
 
+#[cfg(target_os = "linux")]
+fn package_requires_gate() -> McpError {
+    McpError::ConfigError("native MCP package execution requires its hosted gate".to_owned())
+}
+
+#[cfg(target_os = "linux")]
+mod payload_policy;
+
 pub(super) fn assemble_child(
     prefix: McpResult<Option<astrid_workspace::SandboxPrefix>>,
     program: &std::path::Path,
     args: &[String],
     #[cfg(target_os = "linux")] launch: Option<&super::linux_launch::LinuxLaunch>,
+    #[cfg(target_os = "linux")] package: Option<&astrid_core::native_executable::PackageExecutable>,
 ) -> McpResult<PreparedStdio> {
     #[cfg(target_os = "linux")]
     let gate = match launch {
@@ -164,6 +205,11 @@ pub(super) fn assemble_child(
             gate,
         },
         prefix,
-        &Child { program, args },
+        &Child {
+            program,
+            args,
+            #[cfg(target_os = "linux")]
+            package,
+        },
     )?
 }

@@ -375,9 +375,54 @@ impl SecureMcpClient {
         start_stdio: impl FnOnce(crate::StdioStart<'_>) -> McpResult<crate::StartedStdio> + Send,
         registered: impl FnOnce(crate::McpRegistration) + Send,
     ) -> McpResult<()> {
+        self.connect_observed(
+            name,
+            config,
+            #[cfg(target_os = "linux")]
+            None,
+            start_stdio,
+            registered,
+        )
+        .await
+    }
+
+    /// Register a prepared package descriptor with the exact capsule-owned start.
+    ///
+    /// # Errors
+    /// Returns an error if insertion, gated startup, or negotiation fails.
+    #[cfg(target_os = "linux")]
+    pub async fn connect_package_observed(
+        &self,
+        name: &str,
+        config: ServerConfig,
+        package: astrid_core::native_executable::PackageExecutable,
+        start_stdio: impl FnOnce(crate::StdioStart<'_>) -> McpResult<crate::StartedStdio> + Send,
+        registered: impl FnOnce(crate::McpRegistration) + Send,
+    ) -> McpResult<()> {
+        self.connect_observed(name, config, Some(package), start_stdio, registered)
+            .await
+    }
+
+    async fn connect_observed(
+        &self,
+        name: &str,
+        config: ServerConfig,
+        #[cfg(target_os = "linux")] package: Option<
+            astrid_core::native_executable::PackageExecutable,
+        >,
+        start_stdio: impl FnOnce(crate::StdioStart<'_>) -> McpResult<crate::StartedStdio> + Send,
+        registered: impl FnOnce(crate::McpRegistration) + Send,
+    ) -> McpResult<()> {
         let transport = config.transport.to_string();
         self.client
-            .connect_dynamic_observed(name, config, start_stdio, registered)
+            .connect_dynamic_observed(
+                name,
+                config,
+                #[cfg(target_os = "linux")]
+                package,
+                start_stdio,
+                registered,
+            )
             .await?;
 
         if let Err(e) = self

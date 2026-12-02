@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 use tokio::sync::RwLock;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 use astrid_core::retry::RetryConfig;
 
@@ -77,8 +77,6 @@ impl RunningServer {
     /// Create a new (not-yet-connected) running server.
     ///
     /// Test helpers use this when the registry key and `config.name` match.
-    /// Production registration uses [`Self::with_key`] so a static map key is
-    /// preserved even when the stored record's name differs.
     #[cfg(test)]
     fn new(config: ServerConfig) -> Self {
         let key = config.name.clone();
@@ -87,9 +85,14 @@ impl RunningServer {
 
     /// `key` is the registry name. Static configuration uses the map key even
     /// when `config.name` differs, and this does not rewrite the stored record.
+    #[cfg(test)]
     fn with_key(key: impl Into<String>, config: ServerConfig) -> Self {
+        Self::from_registration(Registration::new(key, config))
+    }
+
+    fn from_registration(registration: Registration) -> Self {
         Self {
-            registration: Arc::new(Registration::new(key, config)),
+            registration: Arc::new(registration),
             service: None,
             info: None,
             tools: Vec::new(),
@@ -253,7 +256,13 @@ impl ServerManager {
             .clone();
 
         info!(server = name, "Registering MCP server");
-        self.insert_registration(name, config).await
+        self.insert_registration(
+            name,
+            config,
+            #[cfg(target_os = "linux")]
+            None,
+        )
+        .await
     }
 
     /// Add a server configuration dynamically and register it.
@@ -269,47 +278,13 @@ impl ServerManager {
         name: &str,
         config: ServerConfig,
     ) -> McpResult<Arc<Registration>> {
-        crate::config::validate_server_name(name)?;
-        if name != config.name {
-            return Err(McpError::ConfigError(format!(
-                "server name mismatch: key '{name}' does not match config name '{}'",
-                config.name
-            )));
-        }
-        info!(server = name, "Dynamically registering MCP server");
-        self.insert_registration(name, config).await
-    }
-
-    async fn insert_registration(
-        &self,
-        key: &str,
-        config: ServerConfig,
-    ) -> McpResult<Arc<Registration>> {
-        if let Err(error) = config.verify_binary() {
-            error!(server = key, error = %error, "Binary verification failed");
-            return Err(error);
-        }
-        let mut running = self.running.write().await;
-        let accepting = self
-            .supervision
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .accepting();
-        supervision_policy::admit(accepting, || {
-            let std::collections::hash_map::Entry::Vacant(slot) = running.entry(key.to_owned())
-            else {
-                return Err(McpError::ServerAlreadyRunning {
-                    name: key.to_owned(),
-                });
-            };
-            let server = slot.insert(RunningServer::with_key(key, config));
-            Ok(Arc::clone(&server.registration))
-        })
-        .unwrap_or_else(|| {
-            Err(McpError::ConnectionFailed(
-                "MCP manager is shutting down".to_owned(),
-            ))
-        })
+        self.register_with_package(
+            name,
+            config,
+            #[cfg(target_os = "linux")]
+            None,
+        )
+        .await
     }
 
     pub(crate) async fn registration(&self, name: &str) -> Option<Arc<Registration>> {
@@ -352,6 +327,9 @@ impl ServerManager {
         command: &str,
         config: &ServerConfig,
         allow_network: bool,
+        #[cfg(target_os = "linux")] package: Option<
+            &astrid_core::native_executable::PackageExecutable,
+        >,
     ) -> McpResult<command::PreparedStdio> {
         use astrid_workspace::ProcessSandboxConfig;
 
@@ -433,10 +411,19 @@ impl ServerManager {
         // The sandbox uses a fixed, minimal PATH that won't include nvm/pyenv/etc.
         // Resolution happens before sandbox_prefix() so we can add the binary's
         // parent directory to the sandbox read allowlist.
-        let resolved_command = which::which(command).map_err(|e| McpError::ServerStartFailed {
-            name: name.to_string(),
-            reason: format!("Cannot resolve binary '{command}': {e}"),
-        })?;
+        let lookup = || {
+            which::which(command).map_err(|e| McpError::ServerStartFailed {
+                name: name.to_string(),
+                reason: format!("Cannot resolve binary '{command}': {e}"),
+            })
+        };
+        #[cfg(target_os = "linux")]
+        let resolved_command = match package {
+            Some(pin) => pin.path().to_owned(),
+            None => lookup()?,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let resolved_command = lookup()?;
         Self::validate_sandbox_path(&resolved_command, "resolved binary")?;
 
         // Ensure the binary's parent directory is readable inside the sandbox.
@@ -489,6 +476,8 @@ impl ServerManager {
             &config.args,
             #[cfg(target_os = "linux")]
             launch,
+            #[cfg(target_os = "linux")]
+            package,
         )?;
         let cmd = &mut prepared.command;
 
@@ -708,7 +697,19 @@ impl ServerManager {
         handler: Arc<CapabilitiesHandler>,
         catalog: Option<Weak<ServerManager>>,
     ) -> McpResult<()> {
-        let previous = self.running.write().await.remove(name);
+        let previous = {
+            let mut running = self.running.write().await;
+            #[cfg(target_os = "linux")]
+            if running
+                .get(name)
+                .is_some_and(|server| server.registration.package().is_some())
+            {
+                return Err(McpError::AuthorizationFailed {
+                    reason: "native MCP package restart requires its capsule owner".to_owned(),
+                });
+            }
+            running.remove(name)
+        };
         let prev_count = previous.as_ref().map_or(0, |server| server.restart_count);
         if let Some(server) = previous {
             self.stop_owned(name, server).await?;
@@ -861,6 +862,10 @@ impl ServerManager {
             let Some(server) = running.get(name) else {
                 return Ok(false);
             };
+            #[cfg(target_os = "linux")]
+            if server.registration.package().is_some() {
+                return Ok(false);
+            }
             let count = server.restart_count;
             let last_attempt = server.last_restart_attempt;
 

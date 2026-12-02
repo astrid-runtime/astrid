@@ -54,6 +54,12 @@ impl StartedStdio {
 }
 
 pub(crate) fn start_stdio(start: StdioStart<'_>) -> McpResult<StartedStdio> {
+    #[cfg(target_os = "linux")]
+    if start.registration.package().is_some() {
+        return Err(McpError::AuthorizationFailed {
+            reason: "native MCP package startup requires its capsule owner".to_owned(),
+        });
+    }
     cfg_select! {
         target_os = "linux" => start.park_system(|| true),
         _ => start.run(),
@@ -130,7 +136,13 @@ impl<'a> StdioStart<'a> {
             McpError::ConfigError(format!("No command specified for stdio server {name}"))
         })?;
 
-        let mut prepared = self.manager.prepare_stdio(name, command, config)?;
+        let mut prepared = self.manager.prepare_stdio(
+            name,
+            command,
+            config,
+            #[cfg(target_os = "linux")]
+            self.registration.package(),
+        )?;
 
         // Redirect capsule stderr to a per-capsule daily log file if configured.
         if let Some(ref log_dir) = self.manager.capsule_log_dir {

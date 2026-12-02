@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
 use tokio::sync::watch;
+use tracing::{error, info};
 
 use super::receipt_slot::ReceiptSlot;
 use super::{McpService, RunningServer, ServerManager, StartedStdio, StdioStart, peer_selection};
@@ -22,6 +23,8 @@ use crate::types::{ServerInfo, ToolDefinition};
 pub(crate) struct Registration {
     key: String,
     config: ServerConfig,
+    #[cfg(target_os = "linux")]
+    package: Option<astrid_core::native_executable::PackageExecutable>,
     handshake: tokio::sync::Mutex<()>,
     stopping: watch::Sender<bool>,
     termination: Mutex<ReceiptSlot<ProcessTermination>>,
@@ -66,6 +69,8 @@ impl Registration {
         Self {
             key: key.into(),
             config,
+            #[cfg(target_os = "linux")]
+            package: None,
             handshake: tokio::sync::Mutex::new(()),
             stopping: watch::Sender::new(false),
             termination: Mutex::new(ReceiptSlot::new()),
@@ -78,6 +83,20 @@ impl Registration {
             #[cfg(test)]
             handshake_gap: std::sync::Mutex::new(None),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn with_package(
+        mut self,
+        package: Option<astrid_core::native_executable::PackageExecutable>,
+    ) -> Self {
+        self.package = package;
+        self
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn package(&self) -> Option<&astrid_core::native_executable::PackageExecutable> {
+        self.package.as_ref()
     }
 
     pub(crate) fn key(&self) -> &str {
@@ -476,4 +495,80 @@ async fn publish_session(
     Err(McpError::ServerNotRunning {
         name: registration.key.clone(),
     })
+}
+
+impl ServerManager {
+    pub(crate) async fn register_with_package(
+        &self,
+        name: &str,
+        config: ServerConfig,
+        #[cfg(target_os = "linux")] package: Option<
+            astrid_core::native_executable::PackageExecutable,
+        >,
+    ) -> McpResult<Arc<Registration>> {
+        crate::config::validate_server_name(name)?;
+        if name != config.name {
+            return Err(McpError::ConfigError(format!(
+                "server name mismatch: key '{name}' does not match config name '{}'",
+                config.name
+            )));
+        }
+        info!(server = name, "Dynamically registering MCP server");
+        self.insert_registration(
+            name,
+            config,
+            #[cfg(target_os = "linux")]
+            package,
+        )
+        .await
+    }
+
+    pub(super) async fn insert_registration(
+        &self,
+        key: &str,
+        config: ServerConfig,
+        #[cfg(target_os = "linux")] package: Option<
+            astrid_core::native_executable::PackageExecutable,
+        >,
+    ) -> McpResult<Arc<Registration>> {
+        #[cfg(target_os = "linux")]
+        if let Some(pin) = &package
+            && (config.trusted
+                || config.binary_hash.is_some()
+                || config.transport != crate::config::Transport::Stdio
+                || config.command.as_deref().map(std::path::Path::new) != Some(pin.path()))
+        {
+            return Err(McpError::ConfigError(
+                "native MCP package pin does not match its sandboxed registration".to_owned(),
+            ));
+        }
+        if let Err(error) = config.verify_binary() {
+            error!(server = key, error = %error, "Binary verification failed");
+            return Err(error);
+        }
+        let mut running = self.running.write().await;
+        let accepting = self
+            .supervision
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .accepting();
+        super::supervision_policy::admit(accepting, || {
+            let std::collections::hash_map::Entry::Vacant(slot) = running.entry(key.to_owned())
+            else {
+                return Err(McpError::ServerAlreadyRunning {
+                    name: key.to_owned(),
+                });
+            };
+            let registration = Registration::new(key, config);
+            #[cfg(target_os = "linux")]
+            let registration = registration.with_package(package);
+            let server = slot.insert(RunningServer::from_registration(registration));
+            Ok(Arc::clone(&server.registration))
+        })
+        .unwrap_or_else(|| {
+            Err(McpError::ConnectionFailed(
+                "MCP manager is shutting down".to_owned(),
+            ))
+        })
+    }
 }

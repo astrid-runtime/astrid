@@ -13,21 +13,56 @@ pub(super) fn resolve(command: &str, capsule: &Path) -> CapsuleResult<String> {
         return Ok(command.to_owned());
     }
 
-    let bare = path.file_name() == Some(path.as_os_str());
-    let root = capsule.canonicalize().map_err(|error| {
-        unsupported(format!(
-            "Cannot resolve native MCP capsule directory: {error}"
-        ))
-    })?;
+    let root = capsule.canonicalize().map_err(root_error)?;
+    Ok(finish(command, choose(command, &root)?))
+}
 
-    match select(inspect(&root, path), bare) {
-        Choice::Package(resolved) => Ok(resolved),
-        Choice::SearchPath => Ok(command.to_owned()),
+#[cfg(target_os = "linux")]
+pub(super) fn resolve_hosted(
+    command: &str,
+    capsule: &Path,
+) -> CapsuleResult<(
+    String,
+    Option<astrid_core::native_executable::PackageExecutable>,
+)> {
+    use astrid_core::native_executable::PackageDirectory;
+
+    if Path::new(command).is_absolute() {
+        return Ok((command.to_owned(), None));
+    }
+    let root = PackageDirectory::open(capsule).map_err(root_error)?;
+    let selected = choose(command, root.path())?;
+    let pin = selected
+        .as_ref()
+        .map(|path| root.executable(Path::new(path)))
+        .transpose()
+        .map_err(|error| {
+            unsupported(format!("Cannot pin native MCP package executable: {error}"))
+        })?;
+    Ok((finish(command, selected), pin))
+}
+
+fn root_error(error: io::Error) -> CapsuleError {
+    unsupported(format!(
+        "Cannot resolve native MCP capsule directory: {error}"
+    ))
+}
+
+fn choose(command: &str, root: &Path) -> CapsuleResult<Option<String>> {
+    let path = Path::new(command);
+    let bare = path.file_name() == Some(path.as_os_str());
+    match select(inspect(root, path), bare) {
+        Choice::Package(resolved) => Ok(Some(resolved)),
+        Choice::SearchPath => Ok(None),
         Choice::Missing => Err(unsupported(format!(
             "Native MCP package executable '{command}' is missing"
         ))),
         Choice::Refused(error) => Err(error),
     }
+}
+
+fn finish(command: &str, selected: Option<String>) -> String {
+    selected.unwrap_or_else(|| command.to_owned())
 }
 
 fn inspect(root: &Path, path: &Path) -> CapsuleResult<Option<String>> {

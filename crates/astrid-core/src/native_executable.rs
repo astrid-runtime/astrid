@@ -7,6 +7,8 @@ use std::path::Path;
 
 mod identity;
 pub use identity::ExecutableIdentity;
+mod package;
+pub use package::{PackageDirectory, PackageExecutable};
 
 /// Open a regular file for identity checks without reading it or waiting on it.
 ///
@@ -18,6 +20,11 @@ pub fn open_executable(path: &Path) -> io::Result<(File, ExecutableIdentity)> {
     use nix::sys::stat::Mode;
 
     let file = File::from(open(path, OFlag::O_PATH | OFlag::O_CLOEXEC, Mode::empty())?);
+    let identity = regular_identity(&file)?;
+    Ok((file, identity))
+}
+
+fn regular_identity(file: &File) -> io::Result<ExecutableIdentity> {
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(io::Error::new(
@@ -25,8 +32,5 @@ pub fn open_executable(path: &Path) -> io::Result<(File, ExecutableIdentity)> {
             "native MCP payload must be a regular file",
         ));
     }
-    Ok((
-        file,
-        ExecutableIdentity::new(metadata.dev(), metadata.ino()),
-    ))
+    Ok(ExecutableIdentity::new(metadata.dev(), metadata.ino()))
 }

@@ -134,18 +134,36 @@ impl McpClient {
         config: ServerConfig,
         start_stdio: impl FnOnce(StdioStart<'_>) -> McpResult<StartedStdio> + Send,
     ) -> McpResult<()> {
-        self.connect_dynamic_observed(name, config, start_stdio, |_| {})
-            .await
+        self.connect_dynamic_observed(
+            name,
+            config,
+            #[cfg(target_os = "linux")]
+            None,
+            start_stdio,
+            |_| {},
+        )
+        .await
     }
 
     pub(crate) async fn connect_dynamic_observed(
         &self,
         name: &str,
         config: ServerConfig,
+        #[cfg(target_os = "linux")] package: Option<
+            astrid_core::native_executable::PackageExecutable,
+        >,
         start_stdio: impl FnOnce(StdioStart<'_>) -> McpResult<StartedStdio> + Send,
         registered: impl FnOnce(McpRegistration) + Send,
     ) -> McpResult<()> {
-        let registration = self.servers.register(name, config).await?;
+        let registration = self
+            .servers
+            .register_with_package(
+                name,
+                config,
+                #[cfg(target_os = "linux")]
+                package,
+            )
+            .await?;
         // Publish the exact insertion to its owner before the next suspension.
         registered(self.registration_handle(Arc::clone(&registration)));
         self.servers

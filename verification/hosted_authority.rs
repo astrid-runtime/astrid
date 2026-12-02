@@ -746,6 +746,8 @@ use runtime_generation::RuntimeId as RegistryId;
 mod mcp_cleanup;
 #[path = "../crates/astrid-capsule/src/engine/mcp/network.rs"]
 mod capsule_stdio_network;
+#[path = "../crates/astrid-mcp/src/server/command/payload_policy.rs"]
+mod mcp_payload_policy;
 #[path = "../crates/astrid-mcp/src/server/stdio_policy.rs"]
 mod stdio_policy;
 #[path = "../crates/astrid-workspace/src/sandbox/prefix_policy.rs"]

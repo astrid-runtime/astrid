@@ -5,6 +5,13 @@ from .common import replace_once
 
 
 def defects():
+    payload = Path("crates/astrid-mcp/src/server/command/payload_policy.rs")
+    yield (
+        "Native MCP package handoff may replace its descriptor with a lookup",
+        payload,
+        lambda text: replace_once(text, "Some(pin) => bound(pin),", "Some(_) => lookup(),"),
+        payload,
+    )
     command_path = Path("crates/astrid-capsule/src/engine/mcp/command_path/selection.rs")
     yield (
         "Native MCP package resolution may search PATH for an explicit relative command",

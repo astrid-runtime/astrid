@@ -96,6 +96,7 @@ INPUTS = [
     Path("verification/hosted_mcp_peer.rs"),
     Path("crates/astrid-capsule/src/engine/mcp/network.rs"),
     Path("crates/astrid-mcp/src/server/stdio_policy.rs"),
+    Path("crates/astrid-mcp/src/server/command/payload_policy.rs"),
     Path("crates/astrid-cli/src/commands/mcp/mrtr_context.rs"),
     Path("verification/hosted_mrtr_context.rs"),
     Path("crates/astrid-cli/src/commands/mcp/server/invocation.rs"),

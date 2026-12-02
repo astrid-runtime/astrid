@@ -36,6 +36,12 @@ pub(super) struct LinuxLaunch {
 }
 
 impl ServerManager {
+    /// Whether native untrusted starts use the hosted gate contract.
+    #[must_use]
+    pub fn has_hosted_linux_launch(&self) -> bool {
+        self.linux_launch.get().is_some()
+    }
+
     /// Bind the hosted Linux daemon's lifecycle authority before native launches.
     ///
     /// # Errors

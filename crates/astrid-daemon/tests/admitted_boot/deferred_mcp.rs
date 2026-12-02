@@ -1,5 +1,5 @@
-use super::{AstridHome, WRITE_NATIVE_MARKER};
-use astrid_core::{PrincipalId, PrincipalUid};
+use super::{AstridHome, WRITE_NATIVE_MARKER, install_native_launch_script};
+use astrid_core::{PrincipalId, PrincipalUid, native_executable::PackageDirectory};
 use astrid_mcp::{McpError, ServerConfig, testing::test_secure_mcp_client};
 use astrid_storage::{PrincipalDirectory, principal_state::RuntimeLifecycleGuard};
 use std::sync::{
@@ -49,28 +49,41 @@ fn assert_release_refused(invalidate: Invalidation, expected: &str) {
                 Some(std::fs::File::open(env!("CARGO_BIN_EXE_astrid-daemon")).unwrap()),
             )
             .unwrap();
-        let mut config = ServerConfig::stdio("parked-owner-fixture", "/bin/sh");
+        let root = PackageDirectory::open(&workspace).unwrap();
+        let program = root.path().join("payload.sh");
+        install_native_launch_script(&program, WRITE_NATIVE_MARKER);
+        let executable = root.executable(&program).unwrap();
+        let mut config = ServerConfig::stdio("parked-owner-fixture", program.to_str().unwrap());
         config.cwd = Some(workspace.clone());
         config.allow_network = false;
-        config.args = vec!["-c".to_owned(), WRITE_NATIVE_MARKER.to_owned()];
+        config.env.insert(
+            "ASTRID_TEST_PAYLOAD_MARKER".to_owned(),
+            "started".to_owned(),
+        );
         let error = client
-            .connect_dynamic_with_stdio_start("parked-owner-fixture", config, |start| {
-                let is_live = Arc::clone(&live);
-                let parked = directory
-                    .with_bound_input(&principal, uid, start, |start| {
-                        start.park_principal(&directory, &principal, uid, move || {
-                            is_live.load(Ordering::Acquire)
+            .connect_package_observed(
+                "parked-owner-fixture",
+                config,
+                executable,
+                |start| {
+                    let is_live = Arc::clone(&live);
+                    let parked = directory
+                        .with_bound_input(&principal, uid, start, |start| {
+                            start.park_principal(&directory, &principal, uid, move || {
+                                is_live.load(Ordering::Acquire)
+                            })
                         })
-                    })
-                    .unwrap_or_else(|_| panic!("initial owner should match"))?;
-                match invalidate {
-                    Invalidation::Owner => directory
-                        .rename(uid, &principal, PrincipalId::new("renamed-owner").unwrap())
-                        .unwrap(),
-                    Invalidation::Lifetime => live.store(false, Ordering::Release),
-                }
-                Ok(parked)
-            })
+                        .unwrap_or_else(|_| panic!("initial owner should match"))?;
+                    match invalidate {
+                        Invalidation::Owner => directory
+                            .rename(uid, &principal, PrincipalId::new("renamed-owner").unwrap())
+                            .unwrap(),
+                        Invalidation::Lifetime => live.store(false, Ordering::Release),
+                    }
+                    Ok(parked)
+                },
+                |_| {},
+            )
             .await
             .expect_err("the invalidated authority must leave the payload parked");
         client.shutdown().await.unwrap();

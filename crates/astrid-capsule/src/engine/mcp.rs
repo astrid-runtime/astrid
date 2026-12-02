@@ -63,6 +63,8 @@ pub struct McpHostEngine {
 
 struct PreparedMcpStart {
     config: astrid_mcp::ServerConfig,
+    #[cfg(target_os = "linux")]
+    package: Option<astrid_core::native_executable::PackageExecutable>,
     scope: RuntimeScope,
     principal: PrincipalId,
     directory: astrid_storage::PrincipalDirectory,
@@ -146,6 +148,16 @@ impl ExecutionEngine for McpHostEngine {
             ));
         };
 
+        #[cfg(target_os = "linux")]
+        let (command_str, package) = if self.mcp_client.server_manager().has_hosted_linux_launch() {
+            command_path::resolve_hosted(&original_command_str, &self.capsule_dir)?
+        } else {
+            (
+                command_path::resolve(&original_command_str, &self.capsule_dir)?,
+                None,
+            )
+        };
+        #[cfg(not(target_os = "linux"))]
         let command_str = command_path::resolve(&original_command_str, &self.capsule_dir)?;
 
         info!(
@@ -188,6 +200,8 @@ impl ExecutionEngine for McpHostEngine {
         // replacement never runs alongside the current generation.
         self.pending = Some(PreparedMcpStart {
             config,
+            #[cfg(target_os = "linux")]
+            package,
             scope: runtime_id.key().scope(),
             principal: ctx.principal.clone(),
             directory: ctx.principal_directory.clone(),
@@ -199,6 +213,8 @@ impl ExecutionEngine for McpHostEngine {
     async fn activate(&mut self) -> CapsuleResult<()> {
         let PreparedMcpStart {
             config,
+            #[cfg(target_os = "linux")]
+            package,
             scope,
             principal,
             directory,
@@ -214,21 +230,16 @@ impl ExecutionEngine for McpHostEngine {
                 "MCP runtime generation was retired before activation".to_string(),
             ));
         };
-        let result = self
-            .mcp_client
-            .connect_dynamic_observed(
-                &server_id,
-                config,
-                |start| {
-                    #[cfg(target_os = "linux")]
-                    let system_start = |start: StdioStart<'_>| {
-                        let cancelled = self.cancelled.clone();
-                        start.park_system(move || !cancelled.is_cancelled())
-                    };
-                    #[cfg(not(target_os = "linux"))]
-                    let system_start = StdioStart::run;
-                    launch_scope::dispatch(scope, start, system_start, |uid, start| {
-                        directory
+        let start = |start: StdioStart<'_>| {
+            #[cfg(target_os = "linux")]
+            let system_start = |start: StdioStart<'_>| {
+                let cancelled = self.cancelled.clone();
+                start.park_system(move || !cancelled.is_cancelled())
+            };
+            #[cfg(not(target_os = "linux"))]
+            let system_start = StdioStart::run;
+            launch_scope::dispatch(scope, start, system_start, |uid, start| {
+                directory
                             .with_bound_input(&principal, uid, start, |start| {
                                 cfg_select! {
                                     target_os = "linux" => {
@@ -243,10 +254,26 @@ impl ExecutionEngine for McpHostEngine {
                                     "MCP process owner for {principal} changed before native start"
                                 ),
                             })?
-                    })
-                },
-                |handle| activation.record_registration(self.mcp_client.clone(), handle),
-            )
+            })
+        };
+        let registered = |handle| activation.record_registration(self.mcp_client.clone(), handle);
+        #[cfg(target_os = "linux")]
+        let result = match package {
+            Some(package) => {
+                self.mcp_client
+                    .connect_package_observed(&server_id, config, package, start, registered)
+                    .await
+            },
+            None => {
+                self.mcp_client
+                    .connect_dynamic_observed(&server_id, config, start, registered)
+                    .await
+            },
+        };
+        #[cfg(not(target_os = "linux"))]
+        let result = self
+            .mcp_client
+            .connect_dynamic_observed(&server_id, config, start, registered)
             .await;
         if result.is_ok() {
             activation.publish_registration();
