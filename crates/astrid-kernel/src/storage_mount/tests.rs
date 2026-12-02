@@ -516,6 +516,11 @@ async fn principal_owner_mount_preserves_capsule_publications() {
     .await
     .unwrap();
     let request = |operation| callback(&lease, &lease.lease_token, operation);
+    let rename = |from: &str, to: &str, replace| Rename {
+        from: from.into(),
+        to: to.into(),
+        replace,
+    };
     let archive = "capsules/fixture/package.capsule";
     let marker = "capsule-publications/fixture";
     let ordinary = "capsule-publications-copy";
@@ -549,16 +554,8 @@ async fn principal_owner_mount_preserves_capsule_publications() {
             path: marker.into(),
             length: 0,
         },
-        Rename {
-            from: "capsules".into(),
-            to: "archive".into(),
-            replace: false,
-        },
-        Rename {
-            from: ordinary.into(),
-            to: marker.into(),
-            replace: true,
-        },
+        rename("capsules", "archive", false),
+        rename(ordinary, marker, true),
     ] {
         assert!(matches!(
             request(operation).await,
@@ -575,16 +572,8 @@ async fn principal_owner_mount_preserves_capsule_publications() {
         Remove {
             path: "folder/../capsules/fixture/package.capsule".into(),
         },
-        Rename {
-            from: ordinary.into(),
-            to: "./capsule-publications/fixture".into(),
-            replace: true,
-        },
-        Rename {
-            from: "capsules//fixture/package.capsule".into(),
-            to: ordinary.into(),
-            replace: true,
-        },
+        rename(ordinary, "./capsule-publications/fixture", true),
+        rename("capsules//fixture/package.capsule", ordinary, true),
     ] {
         assert!(matches!(
             request(operation).await,
