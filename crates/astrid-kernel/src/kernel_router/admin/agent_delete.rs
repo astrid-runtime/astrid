@@ -142,6 +142,7 @@ pub(super) struct PendingIdentityRemoval {
     user: Option<astrid_core::AstridUserId>,
     principal_uid: Option<astrid_core::PrincipalUid>,
     ownership_guard: Option<astrid_storage::PrincipalDeletionGuard>,
+    install_guard: Arc<crate::principal_install_gate::PrincipalInstallGuard>,
 }
 
 impl PendingIdentityRemoval {
@@ -173,6 +174,7 @@ pub(super) async fn prepare_initialization_rollback(
     principal: &PrincipalId,
     initialization: &astrid_storage::ownership::PrincipalInitialization,
 ) -> Result<PendingIdentityRemoval, AdminResponseBody> {
+    let install_guard = reserve_install_exclusion(kernel, principal)?;
     let user = kernel
         .identity_store
         .resolve(AGENT_IDENTITY_PLATFORM, principal.as_str())
@@ -198,6 +200,7 @@ pub(super) async fn prepare_initialization_rollback(
         user: Some(user),
         principal_uid: Some(identity.uid),
         ownership_guard: Some(guard),
+        install_guard,
     })
 }
 
@@ -206,6 +209,7 @@ async fn prepare_identity_removal_with_authority(
     principal: &PrincipalId,
     authority: Option<&DeletionAuthority>,
 ) -> Result<PendingIdentityRemoval, AdminResponseBody> {
+    let install_guard = reserve_install_exclusion(kernel, principal)?;
     let linked = kernel
         .identity_store
         .resolve(AGENT_IDENTITY_PLATFORM, principal.as_str())
@@ -260,7 +264,24 @@ async fn prepare_identity_removal_with_authority(
         user: resolved,
         principal_uid,
         ownership_guard,
+        install_guard,
     })
+}
+
+fn reserve_install_exclusion(
+    kernel: &crate::Kernel,
+    principal: &PrincipalId,
+) -> Result<Arc<crate::principal_install_gate::PrincipalInstallGuard>, AdminResponseBody> {
+    // The caller may hold the admin lock while an install needs it to stage
+    // or roll back environment values. Refuse contention instead of waiting.
+    kernel
+        .principal_install_gate
+        .try_enter(principal)
+        .ok_or_else(|| {
+            err_bad_input(format!(
+                "principal {principal} has an install or retirement in progress; retry"
+            ))
+        })
 }
 
 async fn recover_or_reserve_legacy_alias(
@@ -290,6 +311,7 @@ pub(super) async fn finish_identity_removal(
         user,
         principal_uid,
         ownership_guard,
+        install_guard: _install_guard,
     } = pending;
     if let Some(user) = user {
         match kernel.identity_store.delete_user(user.id).await {
