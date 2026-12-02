@@ -20,8 +20,8 @@ use crate::process_transport::{ProcessAdmission, ProcessTermination};
 use crate::{LinuxContainmentScope, LinuxProcessView};
 
 /// Internal dispatch argument for the trusted daemon payload gate.
-pub const LINUX_LAUNCH_GATE_ARGUMENT: &str = "--astrid-internal-native-launch-v1";
-pub(super) const GATE_TARGET: &str = "/tmp/.astrid-native-launch-v1";
+pub const LINUX_LAUNCH_GATE_ARGUMENT: &str = "--astrid-internal-native-launch-v2";
+pub(super) const GATE_TARGET: &str = "/tmp/.astrid-native-launch-v2";
 // This is local wrapper setup, before any protocol negotiation or guest work.
 const REPORT_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -110,10 +110,14 @@ impl LinuxLaunch {
         &self,
         record: NativeContainmentRecord,
         receipt: ProcessTermination,
+        payload_pin: File,
     ) {
         let journal = Arc::clone(&self.journal);
         tokio::spawn(async move {
-            if receipt.wait().await.is_ok() {
+            let exited = receipt.wait().await;
+            // Keep the selected inode allocated until this process is done.
+            drop(payload_pin);
+            if exited.is_ok() {
                 drop(tokio::task::spawn_blocking(move || {
                     let result = journal.retire_quiescent(record, |selected| {
                         LinuxContainmentScope::decode(selected.as_bytes())?

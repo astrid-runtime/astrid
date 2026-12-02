@@ -24,6 +24,7 @@ pub(super) enum ReleaseAuthority {
 pub(super) struct ParkedLaunch {
     pub(super) process: ParkedProcess,
     pub(super) report: LinuxSandboxLaunchReport,
+    pub(super) payload_pin: std::fs::File,
     pub(super) release: DeferredRelease,
 }
 
@@ -41,6 +42,7 @@ impl ParkedLaunch {
         let Self {
             process,
             report,
+            payload_pin,
             release: DeferredRelease { authority, is_live },
         } = self;
         let pid = process.monitor_pid();
@@ -96,7 +98,7 @@ impl ParkedLaunch {
         };
         drop(running);
         let (transport, record) = released?;
-        launch.retire_after_cleanup(record, transport.termination());
+        launch.retire_after_cleanup(record, transport.termination(), payload_pin);
         Ok(transport)
     }
 }

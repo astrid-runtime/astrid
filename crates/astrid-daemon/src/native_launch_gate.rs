@@ -16,7 +16,14 @@ const RELEASE: u8 = 1;
 #[cfg(target_os = "linux")]
 pub(super) fn intercept() -> Option<io::Result<()>> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(OsStr::new(astrid_mcp::LINUX_LAUNCH_GATE_ARGUMENT)) {
+    let dispatch = args.next();
+    if dispatch.as_deref() == Some(OsStr::new("--astrid-internal-native-launch-v1")) {
+        return Some(Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "native launch gate requires an executable identity",
+        )));
+    }
+    if dispatch.as_deref() != Some(OsStr::new(astrid_mcp::LINUX_LAUNCH_GATE_ARGUMENT)) {
         return None;
     }
     let Some(program) = args.next() else {
@@ -31,14 +38,47 @@ pub(super) fn intercept() -> Option<io::Result<()>> {
             "native gate payload must be absolute",
         )));
     }
-    Some(Err(exec_after_release(&program, &args.collect::<Vec<_>>())))
+    let number = |arg: Option<OsString>| arg?.to_str()?.parse::<u64>().ok();
+    let (Some(device), Some(inode)) = (number(args.next()), number(args.next())) else {
+        return Some(Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "missing or invalid native gate executable identity",
+        )));
+    };
+    let selected = astrid_core::native_executable::ExecutableIdentity::new(device, inode);
+    Some(Err(after_release(
+        &program,
+        &args.collect::<Vec<_>>(),
+        |program, args| {
+            let observed =
+                astrid_core::native_executable::open_executable(std::path::Path::new(program))
+                    .map(|(file, identity)| (identity, file));
+            selected.admit(
+                observed,
+                args,
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "native MCP payload identity changed before execution",
+                ),
+                |file, args| {
+                    let error = exec_payload(program, args);
+                    drop(file);
+                    error
+                },
+            )
+        },
+    )))
 }
 
 /// Read an affirmative release on the same stdin that the payload inherits.
 ///
 /// Use a duplicated, unbuffered file so protocol bytes that arrive directly
 /// after the release stay in the pipe for the payload.
-pub(super) fn exec_after_release(program: &OsStr, args: &[OsString]) -> io::Error {
+fn after_release(
+    program: &OsStr,
+    args: &[OsString],
+    exec: impl FnOnce(&OsStr, &[OsString]) -> io::Error,
+) -> io::Error {
     policy::exec_after_release(
         read_release_byte(),
         RELEASE,
@@ -50,20 +90,22 @@ pub(super) fn exec_after_release(program: &OsStr, args: &[OsString]) -> io::Erro
                 "invalid native launch release",
             )
         },
-        |program, args| {
-            Command::new(program)
-                .args(args)
-                .env_clear()
-                .envs(std::env::vars_os().filter_map(|(key, value)| {
-                    let key = key.into_string().ok()?;
-                    Some((
-                        astrid_core::env_policy::native_payload::decode_key(&key)?.to_owned(),
-                        value,
-                    ))
-                }))
-                .exec()
-        },
+        exec,
     )
+}
+
+fn exec_payload(program: &OsStr, args: &[OsString]) -> io::Error {
+    Command::new(program)
+        .args(args)
+        .env_clear()
+        .envs(std::env::vars_os().filter_map(|(key, value)| {
+            let key = key.into_string().ok()?;
+            Some((
+                astrid_core::env_policy::native_payload::decode_key(&key)?.to_owned(),
+                value,
+            ))
+        }))
+        .exec()
 }
 
 fn read_release_byte() -> io::Result<u8> {
@@ -75,7 +117,7 @@ fn read_release_byte() -> io::Result<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{RELEASE, exec_after_release};
+    use super::{RELEASE, after_release, exec_payload};
     use std::ffi::OsStr;
     use std::io::Write as _;
     use std::process::{Command, Output, Stdio};
@@ -90,7 +132,7 @@ mod tests {
         } else {
             "/bin/cat"
         };
-        let error = exec_after_release(OsStr::new(program), &[]);
+        let error = after_release(OsStr::new(program), &[], exec_payload);
         std::process::exit(match error.kind() {
             std::io::ErrorKind::UnexpectedEof => 41,
             std::io::ErrorKind::PermissionDenied => 42,

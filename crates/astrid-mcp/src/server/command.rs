@@ -7,7 +7,13 @@ use tokio::process::Command;
 pub(super) struct PreparedStdio {
     pub(super) command: Command,
     #[cfg(target_os = "linux")]
-    pub(super) report: Option<astrid_workspace::sandbox::LinuxSandboxLaunchReport>,
+    pub(super) gated: Option<GatedStdio>,
+}
+
+#[cfg(target_os = "linux")]
+pub(super) struct GatedStdio {
+    pub(super) report: astrid_workspace::sandbox::LinuxSandboxLaunchReport,
+    pub(super) payload_pin: std::fs::File,
 }
 
 impl PreparedStdio {
@@ -15,7 +21,7 @@ impl PreparedStdio {
         Self {
             command,
             #[cfg(target_os = "linux")]
-            report: None,
+            gated: None,
         }
     }
 }
@@ -94,6 +100,10 @@ impl stdio_policy::Assembler<astrid_workspace::SandboxPrefix, Child<'_>, McpResu
         if let Some(gate) = self.gate.take() {
             use super::linux_launch::{GATE_TARGET, LINUX_LAUNCH_GATE_ARGUMENT};
 
+            let (payload_pin, selected) =
+                astrid_core::native_executable::open_executable(child.program)
+                    .map_err(McpError::IoError)?;
+            let (device, inode) = selected.components();
             let (command, report) = prefix
                 .into_gated_reported_command(gate, std::path::Path::new(GATE_TARGET))
                 .map_err(McpError::IoError)?;
@@ -102,10 +112,15 @@ impl stdio_policy::Assembler<astrid_workspace::SandboxPrefix, Child<'_>, McpResu
                 .arg(GATE_TARGET)
                 .arg(LINUX_LAUNCH_GATE_ARGUMENT)
                 .arg(child.program)
+                .arg(device.to_string())
+                .arg(inode.to_string())
                 .args(child.args);
             return Ok(PreparedStdio {
                 command,
-                report: Some(report),
+                gated: Some(GatedStdio {
+                    report,
+                    payload_pin,
+                }),
             });
         }
         let mut command = Command::from(prefix.into_command());

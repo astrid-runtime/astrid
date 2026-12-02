@@ -547,15 +547,21 @@ fn unresolved_containment_refuses_boot_before_opening_shared_services() {
 fn shipped_native_launch_gate_preserves_protocol_input_after_release() {
     use std::io::Write as _;
 
-    let command = || {
+    use astrid_core::native_executable::open_executable;
+
+    let (_pin, selected) = open_executable(Path::new("/bin/cat")).unwrap();
+    let (device, inode) = selected.components();
+    let command = |observed_inode: u64| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_astrid-daemon"));
         command
             .args([astrid_mcp::LINUX_LAUNCH_GATE_ARGUMENT, "/bin/cat"])
+            .arg(device.to_string())
+            .arg(observed_inode.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         command
     };
-    let mut child = command().spawn().unwrap();
+    let mut child = command(inode).spawn().unwrap();
     let mut input = vec![astrid_mcp::LINUX_LAUNCH_RELEASE];
     let payload = b"fixture payload\n";
     input.extend_from_slice(payload);
@@ -563,7 +569,13 @@ fn shipped_native_launch_gate_preserves_protocol_input_after_release() {
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
     assert_eq!(output.stdout, payload);
-    assert!(!command().output().unwrap().status.success());
+    assert!(!command(inode).output().unwrap().status.success());
+
+    let mut child = command(inode ^ 1).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(&input).unwrap();
+    let refused = child.wait_with_output().unwrap();
+    assert!(!refused.status.success());
+    assert!(refused.stdout.is_empty());
 }
 
 #[cfg(target_os = "linux")]

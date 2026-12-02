@@ -6,6 +6,8 @@ use rmcp::{ClientCacheConfig, ClientServiceExt};
 use tracing::info;
 
 #[cfg(target_os = "linux")]
+use super::command::GatedStdio;
+#[cfg(target_os = "linux")]
 use super::parked_launch::{DeferredRelease, ParkedLaunch, ReleaseAuthority};
 use super::{McpService, Registration, ServerManager};
 use crate::capabilities::{AstridClientHandler, CapabilitiesHandler};
@@ -149,7 +151,11 @@ impl<'a> StdioStart<'a> {
 
         let command = wrap_process_tree(prepared.command);
         #[cfg(target_os = "linux")]
-        if let Some(report) = prepared.report {
+        if let Some(GatedStdio {
+            report,
+            payload_pin,
+        }) = prepared.gated
+        {
             if let Some(release) = deferred {
                 let process = OwnedProcessTransport::park_observed(command, |receipt| {
                     self.record_termination(receipt);
@@ -158,6 +164,7 @@ impl<'a> StdioStart<'a> {
                 return Ok(StartedStdio(NativeStart::Parked(ParkedLaunch {
                     process,
                     report,
+                    payload_pin,
                     release,
                 })));
             }
@@ -170,7 +177,7 @@ impl<'a> StdioStart<'a> {
                 |pid, stdin, admission| launch.admit(report, pid, stdin, admission),
             )
             .map_err(|error| start_error(self.registration, &error))?;
-            launch.retire_after_cleanup(record, transport.termination());
+            launch.retire_after_cleanup(record, transport.termination(), payload_pin);
             return Ok(StartedStdio(NativeStart::Ready(transport)));
         }
         self.spawn(command)

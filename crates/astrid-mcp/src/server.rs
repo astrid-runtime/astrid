@@ -491,7 +491,7 @@ impl ServerManager {
         let cmd = &mut prepared.command;
 
         #[cfg(target_os = "linux")]
-        let gated = prepared.report.is_some();
+        let gated = prepared.gated.is_some();
         #[cfg(not(target_os = "linux"))]
         let gated = false;
         crate::launch_environment::configure(cmd, name, &config.env, gated)?;

@@ -5,6 +5,27 @@ from .common import replace_once
 
 
 def defects():
+    executable_identity = Path("crates/astrid-core/src/native_executable/identity.rs")
+    for component in ["device", "inode"]:
+        other = "inode" if component == "device" else "device"
+        yield (
+            f"Native MCP executable matching may ignore the {component}",
+            executable_identity,
+            lambda text, other=other: replace_once(
+                text, "    {\n        self.device == observed.device && self.inode == observed.inode",
+                f"    {{\n        self.{other} == observed.{other}",
+            ),
+            executable_identity,
+        )
+    yield (
+        "Native MCP gate may invoke the payload after an identity mismatch",
+        executable_identity,
+        lambda text: replace_once(
+            text, "Ok((actual, payload)) if self.same_file(actual) => exec(payload, args),",
+            "Ok((_, payload)) => exec(payload, args),",
+        ),
+        executable_identity,
+    )
     environment = Path("crates/astrid-core/src/env_policy/native_payload.rs")
     yield (
         "Native MCP gate may receive an unscoped payload environment name",
