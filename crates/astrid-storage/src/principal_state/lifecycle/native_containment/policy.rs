@@ -107,15 +107,16 @@ pub(super) open spec fn visits_exact<E>(
 pub(super) fn scan_records<E, R: RecordReader<E>, V: RecordVisitor<E>>(
     reader: &mut R,
     visitor: &mut V,
-) -> (out: Result<(), E>)
+) -> (out: Result<bool, E>)
     ensures ({
         let data = old(reader).remaining();
         let prior = old(visitor).visits();
         let after = final(visitor).visits();
         visits_exact(data, prior, after)
         && match out {
-            Ok(()) => (after.len() - prior.len()) * 48 == data.len()
+            Ok(found) => (after.len() - prior.len()) * 48 == data.len()
                 && final(reader).remaining().len() == 0
+                && found == (after.len() > prior.len())
                 && (after.len() == prior.len() || after.last().1 == Ok(())),
             Err(error) => if after.len() == prior.len() || after.last().1 == Ok(()) {
                 ended_with_read_error(final(reader).observations(), error)
@@ -127,12 +128,14 @@ pub(super) fn scan_records<E, R: RecordReader<E>, V: RecordVisitor<E>>(
 {
     let ghost data = reader.remaining();
     let ghost prior = visitor.visits();
+    let mut found = false;
     assert(prior.take(prior.len() as int) =~= prior);
     loop
         invariant
             data == old(reader).remaining(),
             prior == old(visitor).visits(),
             visits_exact(data, prior, visitor.visits()),
+            found == (visitor.visits().len() > prior.len()),
             visitor.visits().len() == prior.len() || visitor.visits().last().1 == Ok(()),
             reader.remaining() == data.skip((visitor.visits().len() - prior.len()) * 48),
         decreases reader.remaining().len(),
@@ -141,7 +144,7 @@ pub(super) fn scan_records<E, R: RecordReader<E>, V: RecordVisitor<E>>(
         let ghost offset = (before.len() - prior.len()) * 48;
         let Some(record) = read_record(reader)? else {
             assert(offset == data.len());
-            return Ok(());
+            return Ok(found);
         };
         let result = visitor.visit(record);
         proof {
@@ -163,6 +166,29 @@ pub(super) fn scan_records<E, R: RecordReader<E>, V: RecordVisitor<E>>(
             assert(visits_exact(data, prior, after));
         }
         result?;
+        found = true;
+    }
+}
+
+pub(super) fn require_quiescent<R, E, O: FnOnce(R) -> Result<bool, E>, F: FnOnce() -> E>(
+    record: R,
+    observe: O,
+    live_error: F,
+) -> (out: Result<(), E>)
+    requires
+        observe.requires((record,)),
+        observe.ensures((record,), Ok(false)) ==> live_error.requires(()),
+    ensures exists|observed: Result<bool, E>| #[trigger] observe.ensures((record,), observed)
+        && match observed {
+            Err(error) => out == Err(error),
+            Ok(true) => out == Ok(()),
+            Ok(false) => out matches Err(error) && live_error.ensures((), error),
+        },
+{
+    if observe(record)? {
+        Ok(())
+    } else {
+        Err(live_error())
     }
 }
 

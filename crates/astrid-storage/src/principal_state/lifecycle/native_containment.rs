@@ -98,6 +98,7 @@ impl NativeContainmentJournal {
                     }
                     Ok(())
                 })
+                .map(|_| ())
             })
         })
     }
@@ -115,18 +116,15 @@ impl NativeContainmentJournal {
         mut is_quiescent: impl FnMut(NativeContainmentRecord) -> io::Result<bool>,
     ) -> io::Result<()> {
         let _guard = self.lock()?;
-        let mut found = false;
         let scanned = self.scan(|record| {
-            if !is_quiescent(record)? {
-                return Err(io::Error::new(
+            policy::require_quiescent(record, &mut is_quiescent, || {
+                io::Error::new(
                     io::ErrorKind::WouldBlock,
                     "prior native containment is still live",
-                ));
-            }
-            found = true;
-            Ok(())
+                )
+            })
         });
-        policy::after_observation(scanned.map(|()| found), || self.replace(|_| Ok(())))
+        policy::after_observation(scanned, || self.replace(|_| Ok(())))
     }
 
     fn lock(&self) -> io::Result<std::sync::MutexGuard<'_, ()>> {
@@ -135,14 +133,17 @@ impl NativeContainmentJournal {
             .map_err(|_| io::Error::other("native containment journal lock poisoned"))
     }
 
-    fn scan(&self, visit: impl FnMut(NativeContainmentRecord) -> io::Result<()>) -> io::Result<()> {
+    fn scan(
+        &self,
+        visit: impl FnMut(NativeContainmentRecord) -> io::Result<()>,
+    ) -> io::Result<bool> {
         let mut options = OpenOptions::new();
         options
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         let file = match self.directory.open_with(LIVE, &options) {
             Ok(file) => file.into_std(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error),
         };
         let metadata = file.metadata()?;
