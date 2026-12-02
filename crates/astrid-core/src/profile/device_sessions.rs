@@ -263,6 +263,35 @@ impl DeviceChallenge {
         key: DeviceKeyId,
         registration: Option<DeviceRegistrationId>,
     ) -> Result<DeviceSession, DeviceSessionError> {
+        self.bind_retaining(key, registration)
+            .map_err(|(_, error)| error)
+    }
+
+    /// Bind a challenge or return it so its owner can finish dropping the transport.
+    ///
+    /// # Errors
+    /// Returns the original challenge alongside any binding error.
+    pub fn bind_retaining(
+        self,
+        key: DeviceKeyId,
+        registration: Option<DeviceRegistrationId>,
+    ) -> Result<DeviceSession, (Self, DeviceSessionError)> {
+        if let Err(error) = self.mark_bound(&key, registration) {
+            return Err((self, error));
+        }
+        Ok(DeviceSession {
+            principal: self.principal,
+            fingerprint: key,
+            signal: self.receiver,
+            registration,
+        })
+    }
+
+    fn mark_bound(
+        &self,
+        key: &DeviceKeyId,
+        registration: Option<DeviceRegistrationId>,
+    ) -> Result<(), DeviceSessionError> {
         let mut registry = self
             .sessions
             .0
@@ -278,12 +307,7 @@ impl DeviceChallenge {
             registration_generation(registration),
             watch::Sender::same_channel,
         ) {
-            phase::Binding::Bound => Ok(DeviceSession {
-                principal: self.principal,
-                fingerprint: key,
-                signal: self.receiver,
-                registration,
-            }),
+            phase::Binding::Bound => Ok(()),
             phase::Binding::Retired => Err(DeviceSessionError::Retired),
             phase::Binding::Missing => Err(DeviceSessionError::Unavailable),
         }

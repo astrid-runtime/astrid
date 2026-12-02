@@ -2,7 +2,7 @@
 
 use astrid_core::dirs::AstridHome;
 use astrid_core::local_transport::{self, LocalStream};
-use astrid_core::profile::device_sessions::{DeviceSession, DeviceSessions};
+use astrid_core::profile::device_sessions::{DeviceChallenge, DeviceSession, DeviceSessions};
 use astrid_core::profile::{DeviceKey, DeviceKeyId, DeviceRegistrationId};
 use astrid_core::session_token::{
     HandshakeRequest, HandshakeResponse, PRINCIPAL_AUTH_NONCE_LEN, PROTOCOL_VERSION, SessionToken,
@@ -134,11 +134,13 @@ where
     }
 
     let binding = authority.map(|scope| &scope.lookup);
-    let verified = match request.claimed_principal.as_deref() {
+    let (mut stream, verified) = match request.claimed_principal.as_deref() {
         Some(claimed) => {
-            Some(run_principal_challenge(&mut stream, claimed, home, sessions, binding).await?)
+            let (stream, verified) =
+                run_principal_challenge(stream, claimed, home, sessions, binding).await?;
+            (stream, Some(verified))
         },
-        None => None,
+        None => (stream, None),
     };
     let response = HandshakeResponse::ok();
     let (stream, verified) = if let Some(verified) = verified {
@@ -205,52 +207,77 @@ where
     serde_json::from_slice(&payload).map_err(|error| format!("invalid handshake JSON: {error}"))
 }
 
+// The principal drain observes this channel only after the pending socket is gone.
+struct PendingChallenge<S> {
+    stream: S,
+    admission: DeviceChallenge,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> PendingChallenge<S> {
+    async fn exchange(
+        &mut self,
+        challenge: HandshakeResponse,
+    ) -> Result<Option<HandshakeRequest>, String> {
+        tokio::select! {
+            biased;
+            () = self.admission.retired() => Ok(None),
+            result = async {
+                send_response(&mut self.stream, &challenge)
+                    .await
+                    .map_err(|error| format!("failed to send challenge: {error}"))?;
+                read_request(&mut self.stream).await
+            } => result.map(Some),
+        }
+    }
+
+    async fn refuse(&mut self) {
+        tokio::select! {
+            biased;
+            () = self.admission.retired() => {},
+            () = send_auth_failed(&mut self.stream) => {},
+        }
+    }
+}
+
 async fn run_principal_challenge<S>(
-    stream: &mut S,
+    mut stream: S,
     claimed: &str,
     home: &AstridHome,
     sessions: &DeviceSessions,
     binding: Option<&PrincipalBindingProbe>,
-) -> Result<VerifiedHandshake, String>
+) -> Result<(S, VerifiedHandshake), String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let principal = match PrincipalId::new(claimed) {
         Ok(principal) => principal,
         Err(error) => {
-            send_auth_failed(stream).await;
+            send_auth_failed(&mut stream).await;
             return Err(format!("invalid claimed principal: {error}"));
         },
     };
-    let mut admission = sessions
+    let admission = sessions
         .challenge(principal.clone())
         .map_err(|e| e.to_string())?;
+    let mut pending = PendingChallenge { stream, admission };
     let principal_uid = binding.and_then(|lookup| lookup(&principal));
     if binding.is_some() && principal_uid.is_none() {
-        send_auth_failed(stream).await;
+        pending.refuse().await;
         return Err("principal has no live identity binding".to_owned());
     }
     let nonce_hex = generate_nonce_hex()?;
-    send_response(stream, &HandshakeResponse::challenge(nonce_hex.clone()))
-        .await
-        .map_err(|error| format!("failed to send challenge: {error}"))?;
-
-    let signed = tokio::select! {
-        biased;
-        () = admission.retired() => None,
-        result = read_request(stream) => Some(result?),
-    };
-    let Some(signed) = signed else {
-        drop(admission);
-        send_auth_failed(stream).await;
+    let Some(signed) = pending
+        .exchange(HandshakeResponse::challenge(nonce_hex.clone()))
+        .await?
+    else {
         return Err("principal retired during handshake".to_owned());
     };
     if signed.claimed_principal.as_deref() != Some(principal.as_str()) {
-        send_auth_failed(stream).await;
+        pending.refuse().await;
         return Err("principal changed during handshake".to_string());
     }
     let Some(signature_hex) = signed.signature else {
-        send_auth_failed(stream).await;
+        pending.refuse().await;
         return Err("missing signature in second handshake frame".to_string());
     };
     match verify_signature(&principal, &nonce_hex, &signature_hex, home) {
@@ -261,27 +288,35 @@ where
                     expected.as_bytes(),
                     observed.as_ref().map(PrincipalUid::as_bytes),
                 ) {
-                    send_auth_failed(stream).await;
+                    pending.refuse().await;
                     return Err("principal identity changed during handshake".to_owned());
                 }
             }
             let key = DeviceKeyId::new(key_id.clone())?;
-            let session = match admission.bind(key, registration) {
+            let session = match pending.admission.bind_retaining(key, registration) {
                 Ok(session) => session,
-                Err(error) => {
-                    send_auth_failed(stream).await;
+                Err((admission, error)) => {
+                    PendingChallenge {
+                        stream: pending.stream,
+                        admission,
+                    }
+                    .refuse()
+                    .await;
                     return Err(error.to_string());
                 },
             };
-            Ok(VerifiedHandshake {
-                principal,
-                principal_uid,
-                key: key_id,
-                session,
-            })
+            Ok((
+                pending.stream,
+                VerifiedHandshake {
+                    principal,
+                    principal_uid,
+                    key: key_id,
+                    session,
+                },
+            ))
         },
         Err(reason) => {
-            send_auth_failed(stream).await;
+            pending.refuse().await;
             Err(reason)
         },
     }
@@ -431,13 +466,13 @@ mod tests {
         stream.flush().await.expect("flush request");
     }
 
-    struct ParkedAck {
+    struct ParkedWrite {
         writing: Option<tokio::sync::oneshot::Sender<()>>,
         dropping: Option<tokio::sync::oneshot::Sender<()>>,
         finish_drop: std::sync::mpsc::Receiver<()>,
     }
 
-    impl AsyncWrite for ParkedAck {
+    impl AsyncWrite for ParkedWrite {
         fn poll_write(
             mut self: std::pin::Pin<&mut Self>,
             _: &mut std::task::Context<'_>,
@@ -453,7 +488,7 @@ mod tests {
             self: std::pin::Pin<&mut Self>,
             _: &mut std::task::Context<'_>,
         ) -> std::task::Poll<std::io::Result<()>> {
-            panic!("a parked acknowledgement cannot flush");
+            panic!("a parked writer cannot flush");
         }
 
         fn poll_shutdown(
@@ -464,7 +499,17 @@ mod tests {
         }
     }
 
-    impl Drop for ParkedAck {
+    impl AsyncRead for ParkedWrite {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            panic!("the challenge must finish writing before reading");
+        }
+    }
+
+    impl Drop for ParkedWrite {
         fn drop(&mut self) {
             if let Some(dropping) = self.dropping.take() {
                 let _ = dropping.send(());
@@ -492,7 +537,7 @@ mod tests {
         let (dropping, drop_started) = tokio::sync::oneshot::channel();
         let (allow_drop, finish_drop) = std::sync::mpsc::channel();
         let mut pending = PendingAcknowledgement {
-            stream: ParkedAck {
+            stream: ParkedWrite {
                 writing: Some(writing),
                 dropping: Some(dropping),
                 finish_drop,
@@ -523,6 +568,50 @@ mod tests {
         assert_eq!(
             serving.join().unwrap().unwrap_err(),
             "device retired before handshake acknowledgement"
+        );
+    }
+
+    #[tokio::test]
+    async fn principal_retirement_waits_for_a_parked_challenge_transport_to_drop() {
+        use std::task::{Context, Waker};
+
+        let principal = PrincipalId::new("alice").unwrap();
+        let sessions = DeviceSessions::default();
+        let listener_sessions = sessions.clone();
+        let (writing, written) = tokio::sync::oneshot::channel();
+        let (dropping, drop_started) = tokio::sync::oneshot::channel();
+        let (allow_drop, finish_drop) = std::sync::mpsc::channel();
+        let stream = ParkedWrite {
+            writing: Some(writing),
+            dropping: Some(dropping),
+            finish_drop,
+        };
+        let listener = std::thread::spawn(move || {
+            let temp = tempfile::tempdir().unwrap();
+            let home = AstridHome::from_path(temp.path());
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap()
+                .block_on(run_principal_challenge(
+                    stream,
+                    "alice",
+                    &home,
+                    &listener_sessions,
+                    None,
+                ))
+        });
+        written.await.unwrap();
+        let mut retiring = std::pin::pin!(sessions.retire_principal(&principal));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(retiring.as_mut().poll(&mut cx).is_pending());
+        drop_started.await.unwrap();
+        let while_dropping = retiring.as_mut().poll(&mut cx);
+        allow_drop.send(()).unwrap();
+        assert!(while_dropping.is_pending());
+        retiring.await.unwrap();
+        assert!(
+            matches!(listener.join().unwrap(), Err(error) if error == "principal retired during handshake")
         );
     }
 
