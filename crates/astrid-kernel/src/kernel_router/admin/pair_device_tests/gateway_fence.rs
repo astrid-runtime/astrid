@@ -10,8 +10,23 @@ async fn device_revocation_retains_registration_until_its_owner_fence_is_durable
     let other = pid("other-owner");
     let key = full_device('a');
     let fingerprint = key.key_id.clone();
+    let generation = key.registration_id.map(Into::into);
     seed(&kernel, &owner, &["self:*"], vec![key]);
     seed(&kernel, &other, &["self:*"], vec![full_device('a')]);
+    let stamp = astrid_events::ipc::DeviceStamp {
+        fingerprint: Some(&fingerprint),
+        registration: generation,
+    };
+    let permits_native = |principal: &astrid_core::PrincipalId, stamp| {
+        let uid = kernel
+            .principal_directory
+            .bound_uid(principal, None)
+            .unwrap();
+        let mut delivered = false;
+        kernel.with_native_socket_authority(principal, uid, stamp, &mut || delivered = true);
+        delivered
+    };
+    assert!(permits_native(&owner, stamp));
     let address = device_address(owner.as_str(), &fingerprint);
     let other_address = device_address(other.as_str(), &fingerprint);
 
@@ -34,6 +49,7 @@ async fn device_revocation_retains_registration_until_its_owner_fence_is_durable
             .is_some()
     );
 
+    assert!(!permits_native(&owner, stamp));
     let live = kernel.gateway_device_fences();
     assert!(live.read().unwrap().contains_key(&address));
     assert!(!live.read().unwrap().contains_key(&other_address));

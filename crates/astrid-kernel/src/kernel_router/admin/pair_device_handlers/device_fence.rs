@@ -34,6 +34,25 @@ pub(super) async fn before_removal(
     // committed retirement invisible to the co-located gateway.
     let requested = astrid_runtime::clock::now_epoch_secs();
     publish(requested)?;
+    // The effect target UID was checked by run_pair_profile_effect. The
+    // trusted management adapter can also have a bound hosted owner.
+    let uid = authorization
+        .and_then(|admitted| admitted.effect_target.as_ref().map(|(_, uid)| *uid))
+        .or_else(|| kernel.principal_directory.bound_uid(&owner, None).ok());
+    if let Some(uid) = uid {
+        kernel
+            .native_device_fences
+            .fence(
+                kernel.kv.as_ref(),
+                uid,
+                selected.key(),
+                selected.registration().map(Into::into),
+            )
+            .await
+            .map_err(|error| {
+                PairIssueError::Internal(format!("persist native device retirement: {error}"))
+            })?;
+    }
     let durable = record_owned_device_max(kernel.kv.as_ref(), &owner, selected.key(), requested)
         .await
         .map_err(|error| {

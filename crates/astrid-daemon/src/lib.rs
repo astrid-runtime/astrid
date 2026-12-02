@@ -435,13 +435,7 @@ async fn run_with_args(
     let authority = astrid_uplink::native::PrincipalAuthority::with_device_scope(
         std::sync::Arc::new(move |principal| lookup_directory.bound_uid(principal, None).ok()),
         std::sync::Arc::new(move |principal, uid, stamp, operation| {
-            write_kernel.with_gateway_response_authority(
-                principal,
-                Some(uid),
-                stamp,
-                None,
-                operation,
-            );
+            write_kernel.with_native_socket_authority(principal, uid, stamp, operation);
         }),
     );
     let native_uplink_task = native_uplink.spawn_with_principal_binding(

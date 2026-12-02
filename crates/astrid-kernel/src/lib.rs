@@ -48,6 +48,7 @@ mod capsule_removal;
 mod capsule_removal_tests;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod capsule_restart;
+mod native_device_fences;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use capsule_restart::RestartOutcome;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -494,6 +495,7 @@ pub struct Kernel {
     runtime_work: Arc<runtime_work::RuntimeWork>,
     gateway_principal_fences: astrid_storage::gateway_fences::PrincipalFences,
     gateway_device_fences: astrid_storage::gateway_fences::DeviceFences,
+    native_device_fences: native_device_fences::NativeDeviceFences,
     dispatcher_control: std::sync::OnceLock<astrid_capsule::dispatcher::DispatcherControl>,
     /// Installs hold an exclusive guard until environment commit or rollback.
     /// Installs and conditional defaults acquire without waiting, so neither
@@ -1065,6 +1067,9 @@ impl Kernel {
         let ownership = ownership_store.load().await.map_err(|error| {
             std::io::Error::other(format!("Failed to load ownership graph: {error}"))
         });
+        let native_device_fences = native_device_fences::NativeDeviceFences::recover(kv.as_ref())
+            .await
+            .map_err(std::io::Error::other)?;
         let device_sessions = astrid_core::profile::device_sessions::DeviceSessions::default();
         let (capabilities, allowance_store) = authority_recovery::restore_retirement_fences(
             ownership,
@@ -1396,6 +1401,7 @@ impl Kernel {
             runtime_work: Arc::default(),
             gateway_principal_fences: Arc::default(),
             gateway_device_fences: Arc::default(),
+            native_device_fences,
             dispatcher_control: std::sync::OnceLock::new(),
             env_install_fence: Arc::new(tokio::sync::RwLock::new(())),
             env_refresh_pending: DashMap::new(),
@@ -3506,6 +3512,7 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
         runtime_work: Arc::default(),
         gateway_principal_fences: Arc::default(),
         gateway_device_fences: Arc::default(),
+        native_device_fences: native_device_fences::NativeDeviceFences::default(),
         dispatcher_control: std::sync::OnceLock::new(),
         env_install_fence: Arc::new(tokio::sync::RwLock::new(())),
         env_refresh_pending: DashMap::new(),

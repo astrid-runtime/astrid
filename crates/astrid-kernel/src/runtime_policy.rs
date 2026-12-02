@@ -74,6 +74,21 @@ impl Kernel {
         })
     }
 
+    /// Poll a native writer under the live profile and its exact durable retirement view.
+    /// The callback must not block or re-enter either authority.
+    pub fn with_native_socket_authority(
+        &self,
+        principal: &PrincipalId,
+        uid: PrincipalUid,
+        device: DeviceStamp<'_>,
+        operation: &mut dyn FnMut(),
+    ) {
+        self.with_gateway_response_authority(principal, Some(uid), device, None, &mut || {
+            self.native_device_fences
+                .with_unfenced(uid, device, operation);
+        });
+    }
+
     /// Hold the current retirement, ownership and profile views while a gateway
     /// response item is selected. The operation must be nonblocking and must
     /// not re-enter the kernel's directory or profile cache.

@@ -11,6 +11,8 @@ mod hosted_audit_index;
 mod frame_poll;
 #[path = "../crates/astrid-gateway/src/auth/lifetime.rs"]
 mod bearer_lifetime;
+#[path = "../crates/astrid-kernel/src/native_device_fences/address.rs"]
+mod native_device_fence_address;
 #[path = "../crates/astrid-storage/src/gateway_fences/device_address.rs"]
 mod gateway_device_address;
 #[path = "../crates/astrid-storage/src/gateway_fences/epoch.rs"]
