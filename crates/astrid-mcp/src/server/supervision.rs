@@ -76,6 +76,9 @@ impl ServerManager {
                     &mut running,
                     receipts,
                 );
+                for receipt in receipts {
+                    receipt.termination.seal_writes();
+                }
                 let receipts = receipts.to_vec();
                 let timeout = self.shutdown_timeout;
                 tokio::spawn(async move {

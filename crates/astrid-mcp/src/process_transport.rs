@@ -21,7 +21,10 @@ mod cleanup_handoff;
 pub(crate) mod launch_release_policy;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_scope;
+mod pipe;
+mod pipe_policy;
 mod registration_receipt;
+use pipe::{PipeGate, PipeWriter};
 
 /// RMCP's child transport waits this long for a cooperative child after
 /// closing protocol writes before forcing tree termination. Preserve the
@@ -29,7 +32,7 @@ mod registration_receipt;
 const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) struct OwnedProcessTransport {
-    transport: AsyncRwTransport<RoleClient, ChildStdout, ChildStdin>,
+    transport: AsyncRwTransport<RoleClient, ChildStdout, PipeWriter<ChildStdin>>,
     termination: ProcessTermination,
 }
 
@@ -72,7 +75,11 @@ impl OwnedProcessTransport {
         let pid = child.id();
         let (outcome, observed) = watch::channel(None);
         let (request, requested) = watch::channel(None);
-        let termination = ProcessTermination { observed, request };
+        let termination = ProcessTermination {
+            observed,
+            request,
+            pipe: PipeGate::new(),
+        };
         let ((mut child, termination, outcome, requested), ()) =
             registration_receipt::retain((child, termination, outcome, requested), |launched| {
                 observe(launched.1.clone());
@@ -107,6 +114,7 @@ impl OwnedProcessTransport {
     }
 
     async fn graceful_shutdown(&mut self) -> io::Result<()> {
+        self.termination.seal_writes();
         let closed = self.transport.close().await;
         let shutdown = if closed.is_ok() {
             Shutdown::Graceful
@@ -152,7 +160,10 @@ impl ParkedProcess {
             .ok_or_else(|| io::Error::other("parked process is missing its cleanup receipt"))?;
         Ok((
             OwnedProcessTransport {
-                transport: AsyncRwTransport::new(stdout, stdin),
+                transport: AsyncRwTransport::new(
+                    stdout,
+                    PipeWriter::new(stdin, termination.pipe.clone()),
+                ),
                 termination,
             },
             admitted,
@@ -194,6 +205,7 @@ type TerminationOutcome = Result<(), Arc<io::Error>>;
 pub(crate) struct ProcessTermination {
     observed: watch::Receiver<Option<TerminationOutcome>>,
     request: watch::Sender<Option<Shutdown>>,
+    pipe: PipeGate,
 }
 
 impl ProcessTermination {
@@ -207,7 +219,12 @@ impl ProcessTermination {
     }
 
     pub(crate) fn force(&self) {
+        self.seal_writes();
         self.request(Shutdown::Force);
+    }
+
+    pub(crate) fn seal_writes(&self) {
+        self.pipe.seal();
     }
 
     pub(crate) async fn wait(&self) -> io::Result<()> {

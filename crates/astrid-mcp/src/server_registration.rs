@@ -88,14 +88,26 @@ impl Registration {
     }
 
     pub(super) fn record_termination(&self, termination: ProcessTermination) {
-        *self
+        let mut current = self
             .termination
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(termination);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *self.stopping.borrow() {
+            termination.seal_writes();
+        }
+        *current = Some(termination);
     }
 
-    pub(super) fn cancel_negotiation(&self) {
+    pub(crate) fn cancel_negotiation(&self) {
         self.stopping.send_replace(true);
+        if let Some(receipt) = self
+            .termination
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            receipt.seal_writes();
+        }
     }
 
     pub(super) async fn wait_for_termination(&self) -> McpResult<()> {

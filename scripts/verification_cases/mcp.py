@@ -5,6 +5,17 @@ from .common import replace_once
 
 
 def defects():
+    pipe = Path("crates/astrid-mcp/src/process_transport/pipe_policy.rs")
+    for label, original, weakened in [
+        ("leave the writer open after retirement", "*self = Self::Sealed;", "*self = Self::Open;"),
+        ("forward a write after retirement", "Self::Sealed => closed,", "Self::Sealed => write(input),"),
+    ]:
+        yield (
+            f"Native MCP pipe may {label}",
+            pipe,
+            lambda text, original=original, weakened=weakened: replace_once(text, original, weakened),
+            pipe,
+        )
     gate = Path("crates/astrid-daemon/src/native_launch_gate/policy.rs")
     for label, original, weakened in [
         ("dispatch on a foreign byte", "Ok(byte) if byte == release => exec(program, arguments),", "Ok(byte) if byte != release => exec(program, arguments),"),
@@ -64,9 +75,15 @@ def defects():
     )
     activation = Path("crates/astrid-capsule/src/engine/mcp_cleanup.rs")
     yield (
-        "MCP hook admission exposes a handle during activation or retirement",
+        "MCP hook admission exposes a handle during retirement",
         activation,
         lambda text: replace_once(text, "    if matches!(phase, Phase::Open(_)) && !held {", "    if !held {"),
+        activation,
+    )
+    yield (
+        "MCP hook admission exposes a handle during activation",
+        activation,
+        lambda text: replace_once(text, "    if matches!(phase, Phase::Open(_)) && !held {", "    if matches!(phase, Phase::Open(_)) {"),
         activation,
     )
     yield (

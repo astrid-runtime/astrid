@@ -9,6 +9,7 @@ use astrid_mcp::{McpRegistration, SecureMcpClient};
 
 #[async_trait]
 trait RetirementTarget: Send + Sync {
+    fn begin(&self);
     async fn retire(&self) -> Result<(), String>;
 }
 
@@ -19,6 +20,10 @@ struct ManagedRegistration {
 
 #[async_trait]
 impl RetirementTarget for ManagedRegistration {
+    fn begin(&self) {
+        self.handle.begin_retirement();
+    }
+
     async fn retire(&self) -> Result<(), String> {
         self.client
             .disconnect_registration(&self.handle)
@@ -79,6 +84,9 @@ impl ActivationGuard {
             .lifecycle
             .lock()
             .expect("MCP teardown lock poisoned");
+        if !matches!(lifecycle.phase, Phase::Open(_)) {
+            target.begin();
+        }
         lifecycle.registrations.push(target);
     }
 }
@@ -187,6 +195,9 @@ impl McpTeardown {
                 return;
             };
             state.active = None;
+            for target in &state.registrations {
+                target.begin();
+            }
             work
         };
         let state = Arc::clone(&self.state);
@@ -262,6 +273,8 @@ mod tests {
 
     #[async_trait]
     impl RetirementTarget for PendingRetirement {
+        fn begin(&self) {}
+
         async fn retire(&self) -> Result<(), String> {
             self.entered.notify_one();
             self.release.notified().await;

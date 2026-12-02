@@ -26,6 +26,8 @@ pub use crate::process_transport::launch_release_policy::LINUX_LAUNCH_RELEASE;
 pub use linux_launch::LINUX_LAUNCH_GATE_ARGUMENT;
 #[cfg(target_os = "linux")]
 mod parked_launch;
+#[cfg(all(test, unix))]
+mod pipe_tests;
 mod stdio;
 mod stdio_policy;
 mod supervision;
@@ -633,11 +635,13 @@ impl ServerManager {
     pub async fn stop(&self, name: &str) -> McpResult<()> {
         let server = {
             let mut running = self.running.write().await;
-            running
+            let server = running
                 .remove(name)
                 .ok_or_else(|| McpError::ServerNotRunning {
                     name: name.to_string(),
-                })?
+                })?;
+            server.registration.cancel_negotiation();
+            server
         };
 
         self.stop_owned(name, server).await
@@ -646,12 +650,12 @@ impl ServerManager {
     pub(crate) async fn stop_registration(&self, target: &Arc<Registration>) -> McpResult<()> {
         let owned = {
             let mut running = self.running.write().await;
+            target.cancel_negotiation();
             registration::take_matching(&mut running, target)
         };
         if let Some(server) = owned {
             self.stop_owned(target.key(), server).await
         } else {
-            target.cancel_negotiation();
             target.wait_for_termination().await
         }
     }

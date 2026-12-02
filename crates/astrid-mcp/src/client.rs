@@ -28,6 +28,13 @@ impl McpRegistration {
         self.registration.key()
     }
 
+    /// Refuse further native protocol writes for this exact registration.
+    ///
+    /// The owner still needs to disconnect and await the process receipt.
+    pub fn begin_retirement(&self) {
+        self.registration.cancel_negotiation();
+    }
+
     /// Invoke a native capsule interceptor on this exact registration.
     ///
     /// # Errors
