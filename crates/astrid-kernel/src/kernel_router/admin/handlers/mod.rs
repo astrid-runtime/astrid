@@ -449,6 +449,16 @@ async fn agent_set_enabled(
         );
     }
 
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    let captured_requester = if enabled {
+        None
+    } else {
+        let uid = kernel.principal_directory.uid_for(&principal).ok();
+        #[cfg(test)]
+        kernel.pending_mount_issues.wait_for_disable_lookup().await;
+        uid
+    };
+
     let _guard = kernel.admin_write_lock.lock().await;
     let path = principal_profile_path(kernel, &principal);
     if let Err(msg) = require_principal_exists(&principal, &path) {
@@ -467,13 +477,12 @@ async fn agent_set_enabled(
     }
     kernel.profile_cache.invalidate(&principal);
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    if !enabled {
-        crate::storage_mount::retire_requester(
-            kernel,
-            &principal,
-            kernel.principal_directory.uid_for(&principal).ok(),
-        )
-        .await;
+    if !enabled
+        && let Err(message) =
+            crate::storage_mount::retire_disabled_alias(kernel, &principal, captured_requester)
+                .await
+    {
+        return err_internal(message);
     }
     success_json(serde_json::json!({
         "principal": principal.as_str(),

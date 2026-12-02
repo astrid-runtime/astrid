@@ -48,12 +48,19 @@ type Reservations = HashMap<StorageMountId, Option<Requester>>;
 pub(crate) struct PendingMountIssues(
     Mutex<Reservations>,
     #[cfg(test)] Mutex<Option<PublicationPause>>,
+    #[cfg(test)] Mutex<Option<DisableLookupPause>>,
 );
 
 #[cfg(test)]
 struct PublicationPause {
     prepared: tokio::sync::oneshot::Sender<(std::path::PathBuf, std::path::PathBuf)>,
     resume: std::sync::mpsc::Receiver<()>,
+}
+
+#[cfg(test)]
+struct DisableLookupPause {
+    reached: tokio::sync::oneshot::Sender<()>,
+    release: tokio::sync::oneshot::Receiver<()>,
 }
 
 #[cfg(test)]
@@ -68,6 +75,29 @@ impl PendingMountIssues {
         let (release, resume) = std::sync::mpsc::channel();
         *self.1.lock().unwrap() = Some(PublicationPause { prepared, resume });
         (received, release)
+    }
+
+    pub(crate) fn hold_next_disable_lookup(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *self.2.lock().expect("disable lookup pause") = Some(DisableLookupPause {
+            reached: reached_tx,
+            release: release_rx,
+        });
+        (reached_rx, release_tx)
+    }
+
+    pub(crate) async fn wait_for_disable_lookup(&self) {
+        let pause = self.2.lock().expect("disable lookup pause").take();
+        if let Some(pause) = pause {
+            let _ = pause.reached.send(());
+            let _ = pause.release.await;
+        }
     }
 }
 
@@ -159,6 +189,43 @@ impl Drop for Issue<'_> {
     }
 }
 
+/// Drain the requester captured before the profile write.
+///
+/// The second lookup detects a rename or replacement. It never selects that
+/// newer UID: the captured generation is closed, and a changed binding fails
+/// the disable instead of reporting success.
+pub(crate) async fn retire_disabled_alias(
+    kernel: &Kernel,
+    alias: &PrincipalId,
+    captured: Option<PrincipalUid>,
+) -> Result<(), String> {
+    let observed = kernel.principal_directory.uid_for(alias).ok();
+    let (uid, mut rebound) = disable_drain(captured, observed);
+    retire_requester(kernel, alias, uid).await;
+    // The directory can change while published mounts are being removed.
+    // A success after that change would hide a generation this drain did not select.
+    if kernel.principal_directory.uid_for(alias).ok() != observed {
+        rebound = true;
+    }
+    if rebound {
+        Err("storage mount requester changed while disabling".to_owned())
+    } else {
+        Ok(())
+    }
+}
+
+fn disable_drain(
+    captured: Option<PrincipalUid>,
+    observed: Option<PrincipalUid>,
+) -> (Option<PrincipalUid>, bool) {
+    match (captured, observed) {
+        (Some(original), Some(current)) if original == current => (Some(original), false),
+        (Some(original), _) => (Some(original), true),
+        (None, None) => (None, false),
+        (None, Some(_)) => (None, true),
+    }
+}
+
 pub(crate) async fn retire_requester(
     kernel: &Kernel,
     alias: &PrincipalId,
@@ -223,5 +290,22 @@ mod tests {
         let abandoned = Issue::begin(&kernel, id, Requester::Registered(uid)).unwrap();
         drop(abandoned);
         assert!(kernel.pending_mount_issues.lock().is_empty());
+    }
+
+    #[test]
+    fn disable_drain_keeps_the_captured_uid_when_the_alias_changes() {
+        let original = PrincipalUid::from_bytes([0x11; 32]);
+        let replacement = PrincipalUid::from_bytes([0x22; 32]);
+        assert_eq!(
+            disable_drain(Some(original), Some(original)),
+            (Some(original), false)
+        );
+        assert_eq!(
+            disable_drain(Some(original), Some(replacement)),
+            (Some(original), true)
+        );
+        assert_eq!(disable_drain(Some(original), None), (Some(original), true));
+        assert_eq!(disable_drain(None, None), (None, false));
+        assert_eq!(disable_drain(None, Some(replacement)), (None, true));
     }
 }

@@ -39,7 +39,7 @@ use crate::Kernel;
 mod admin_projection;
 mod requester_lifecycle;
 use requester_lifecycle::{Issue, Requester};
-pub(crate) use requester_lifecycle::{PendingMountIssues, retire_requester};
+pub(crate) use requester_lifecycle::{PendingMountIssues, retire_disabled_alias, retire_requester};
 #[cfg(target_os = "macos")]
 mod callback_resolver;
 mod filesystem;

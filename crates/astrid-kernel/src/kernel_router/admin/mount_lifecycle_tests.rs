@@ -73,3 +73,77 @@ async fn disabling_and_deleting_a_requester_permanently_close_its_old_leases() {
         .await
         .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn disable_closes_the_captured_requester_when_its_alias_is_rebound() {
+    let (dir, kernel) = fixture().await;
+    let operator = PrincipalId::default();
+    let caller = pid("rebound-mount-user");
+    assert_success(
+        &super::super::test_support::dispatch_as_operator(
+            &kernel,
+            &operator,
+            AdminRequestKind::AgentCreate {
+                name: caller.to_string(),
+                groups: vec![],
+                grants: vec![],
+                inherit_from: None,
+                clone_from: None,
+                allow_admin_clone: false,
+            },
+        )
+        .await,
+    );
+    let mountpoint = dir.path().join("mount");
+    let old = issue(&kernel, &caller, &mountpoint).await.unwrap();
+    let late = PreparedIssue::begin(&kernel, &caller, &mountpoint).await;
+    let captured = kernel.principal_directory.uid_for(&caller).unwrap();
+    let (reached, release) = kernel.pending_mount_issues.hold_next_disable_lookup();
+    let disable = {
+        let kernel = Arc::clone(&kernel);
+        let caller = caller.clone();
+        tokio::spawn(async move {
+            handlers::dispatch(
+                &kernel,
+                &PrincipalId::default(),
+                AdminRequestKind::AgentDisable { principal: caller },
+            )
+            .await
+        })
+    };
+    // Capture happens before the profile write. Rebinding in this gap must
+    // close that generation and leave the replacement lease published.
+    tokio::time::timeout(std::time::Duration::from_secs(10), reached)
+        .await
+        .expect("disable must capture the requester before saving the profile")
+        .expect("disable lookup pause dropped");
+    kernel
+        .principal_directory
+        .rename(captured, &caller, pid("previous"))
+        .unwrap();
+    kernel
+        .principal_directory
+        .register(
+            caller.clone(),
+            astrid_core::PrincipalUid::from_bytes([0x91; 32]),
+        )
+        .unwrap();
+    let current = issue(&kernel, &caller, &mountpoint).await.unwrap();
+    release
+        .send(())
+        .expect("disable is waiting for the alias rebind");
+    let response = disable.await.expect("disable task");
+    match &response {
+        AdminResponseBody::Error(message) => assert!(
+            message.contains("storage mount requester changed while disabling"),
+            "{message}"
+        ),
+        other => panic!("disable must fail closed after the alias changes, got {other:?}"),
+    }
+    late.assert_retired().await;
+    assert!(!kernel.storage_mounts.contains_key(&old.mount_id));
+    assert!(kernel.storage_mounts.contains_key(&current.mount_id));
+    crate::storage_mount::revoke_lease(&kernel, &caller, true, current.mount_id)
+        .await
+        .unwrap();
+}
