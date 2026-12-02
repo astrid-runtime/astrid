@@ -404,7 +404,7 @@ mod tests {
             .typed_key_id()
             .expect("registered fingerprint");
         assert_eq!(
-            profile.active_keypair_keys().map(|keys| keys.len()),
+            profile.active_keypair_keys().map(<[DeviceKey]>::len),
             Some(1)
         );
         assert_eq!(
@@ -453,7 +453,7 @@ mod tests {
         let probe = DeviceKey::new("b".repeat(64), DeviceScope::Full, None, 0);
         let id = probe.typed_key_id().expect("probe fingerprint");
         assert_eq!(
-            profile.active_keypair_keys().map(|keys| keys.len()),
+            profile.active_keypair_keys().map(<[DeviceKey]>::len),
             Some(0)
         );
         assert!(profile.active_device(&id).is_none());
@@ -503,7 +503,7 @@ mod tests {
         profile.auth.public_keys = vec![full.clone(), scoped];
         let id = DeviceKeyId::new(full.key_id).expect("duplicate fingerprint");
         assert_eq!(
-            profile.active_keypair_keys().map(|keys| keys.len()),
+            profile.active_keypair_keys().map(<[DeviceKey]>::len),
             Some(2)
         );
         assert!(profile.active_device(&id).is_none());
