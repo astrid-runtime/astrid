@@ -294,10 +294,11 @@ impl Observation<'_> {
 
 fn observed_poll<T>(bearer: &Lifetime<&str>, input: BodyStep<T>,
     first: &Observation, last: &Observation) -> (out: BodyStep<T>)
-    ensures out == if !first.allows(bearer) { BodyStep::Closed } else {
+    ensures out == if !first.allows(bearer) { BodyStep::Denied } else {
         match input {
             BodyStep::Frame(frame) if last.allows(bearer) => BodyStep::Frame(frame),
-            BodyStep::Frame(_) | BodyStep::Closed => BodyStep::Closed,
+            BodyStep::Frame(_) | BodyStep::Denied => BodyStep::Denied,
+            BodyStep::Closed => BodyStep::Closed,
             BodyStep::Pending => BodyStep::Pending,
         }
     },
@@ -316,7 +317,7 @@ fn reopened_principal_poll<T>(alias: &str, bearer: &Lifetime<&str>, input: BodyS
         forall|i:int| 0 <= i < alias.spec_bytes().len() ==> crate::principal_syntax::allowed(#[trigger] alias.spec_bytes()[i]),
     ensures
         out.is_err() == (previous matches Some(raw) && raw.len() != 8),
-        out matches Ok((epoch, step)) ==> step == (if now >= bearer.expires || (alias@ == (*bearer.principal)@ && bearer.issued <= epoch) { BodyStep::Closed } else { input }),
+        out matches Ok((epoch, step)) ==> step == (if now >= bearer.expires || (alias@ == (*bearer.principal)@ && bearer.issued <= epoch) { BodyStep::Denied } else { input }),
         out matches Ok((epoch, _)) ==> epoch == match previous {
             Some(raw) if vstd::bytes::spec_u64_from_le_bytes(raw@) > requested
                 => vstd::bytes::spec_u64_from_le_bytes(raw@),
@@ -371,7 +372,7 @@ fn reopened_principal_poll<T>(alias: &str, bearer: &Lifetime<&str>, input: BodyS
 /// read. Under that storage premise every issue epoch is fenced.
 fn reopened_tombstone<T>(record: &crate::gateway_record::Record, bearer: &Lifetime<&str>,
     input: BodyStep<T>, now: u64) -> (out: BodyStep<T>)
-    ensures out is Closed,
+    ensures out is Denied,
 {
     let (written_ns, written_key, bytes) = record.tombstone(
         |ns, key, bytes| -> (op: (&str, &str, Vec<u8>))

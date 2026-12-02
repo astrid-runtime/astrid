@@ -711,6 +711,7 @@ dependencies = [
  "ed25519-dalek",
  "futures",
  "hex",
+ "http-body",
  "metrics",
  "metrics-exporter-prometheus",
  "metrics-process",

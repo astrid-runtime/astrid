@@ -1,0 +1,115 @@
+use std::future::poll_fn;
+
+use astrid_core::PrincipalId;
+use axum::Router;
+use axum::http::{HeaderMap, Request, StatusCode, header};
+use axum::routing::get;
+use tower::ServiceExt;
+
+use super::*;
+use crate::auth::{mint_bearer, require_session, tests::test_state};
+
+fn fenced(state: &GatewayState) {
+    state
+        .revoked_at
+        .write()
+        .unwrap()
+        .insert(PrincipalId::new("alice").unwrap(), u64::MAX);
+}
+
+async fn response<T: 'static>(
+    state: Arc<GatewayState>,
+    handler: impl axum::handler::Handler<T, ()>,
+) -> axum::response::Response {
+    let caller = PrincipalId::new("alice").unwrap();
+    let token = mint_bearer(&state.signing.signer, &caller, 600);
+    Router::new()
+        .route("/", get(handler))
+        .route_layer(axum::middleware::from_fn_with_state(state, require_session))
+        .oneshot(
+            Request::get("/")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn rejects_headers_if_the_handler_outlives_authority() {
+    let state = test_state();
+    let reply = response(Arc::clone(&state), move || async move {
+        fenced(&state);
+        ([(header::ETAG, "\"private\"")], "private")
+    })
+    .await;
+    assert_eq!(reply.status(), StatusCode::UNAUTHORIZED);
+    assert!(!reply.headers().contains_key(header::ETAG));
+}
+
+#[tokio::test]
+async fn revocation_between_headers_and_data_fails_a_fixed_length_body() {
+    let state = test_state();
+    let mut reply = response(Arc::clone(&state), || async { "private" }).await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    assert_eq!(reply.body().size_hint().exact(), Some(7));
+
+    fenced(&state);
+    let body = reply.body_mut();
+    let error = poll_fn(|cx| Pin::new(&mut *body).poll_frame(cx))
+        .await
+        .expect("body failure")
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "HTTP response caller is no longer authorized"
+    );
+    assert!(
+        poll_fn(|cx| Pin::new(&mut *body).poll_frame(cx))
+            .await
+            .is_none()
+    );
+}
+
+struct TrailerSource {
+    fence: Option<Arc<GatewayState>>,
+}
+
+impl HttpBody for TrailerSource {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        if let Some(state) = self.get_mut().fence.take() {
+            fenced(&state);
+        }
+        let mut trailers = HeaderMap::new();
+        trailers.insert("digest", "example".parse().unwrap());
+        Poll::Ready(Some(Ok(Frame::trailers(trailers))))
+    }
+}
+
+#[tokio::test]
+async fn trailers_keep_their_frame_kind_and_are_rechecked_after_polling() {
+    for revoke_during_poll in [false, true] {
+        let state = test_state();
+        let mut reply = response(Arc::clone(&state), move || async move {
+            Body::new(TrailerSource {
+                fence: revoke_during_poll.then_some(state),
+            })
+        })
+        .await;
+        let frame = poll_fn(|cx| Pin::new(reply.body_mut()).poll_frame(cx))
+            .await
+            .unwrap();
+        if revoke_during_poll {
+            assert!(frame.is_err());
+        } else {
+            assert_eq!(frame.unwrap().into_trailers().unwrap()["digest"], "example");
+        }
+    }
+}

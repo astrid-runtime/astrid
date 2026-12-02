@@ -48,6 +48,7 @@
 
 mod frame_poll;
 mod lifetime;
+mod response_body;
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -431,42 +432,14 @@ pub async fn require_session(
     let caller = verify_bearer(&state, raw)?;
     req.extensions_mut().insert(caller.clone());
     let response = next.run(req).await;
+    caller.check_lifetime(&state)?;
     let is_event_stream = response
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())
         .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
-    if !is_event_stream {
-        return Ok(response);
-    }
-    Ok(response.map(|body| {
-        use frame_poll::BodyStep;
-        use futures::StreamExt;
-        use std::task::Poll;
-
-        let mut source = body.into_data_stream();
-        Body::from_stream(
-            futures::stream::poll_fn(move |cx| {
-                let live = |subject: &CallerContext| subject.check_lifetime(&state).is_ok();
-                match frame_poll::drive(
-                    &caller,
-                    live,
-                    || match source.poll_next_unpin(cx) {
-                        Poll::Pending => BodyStep::Pending,
-                        Poll::Ready(None) => BodyStep::Closed,
-                        Poll::Ready(Some(frame)) => BodyStep::Frame(frame),
-                    },
-                    live,
-                ) {
-                    BodyStep::Pending => Poll::Pending,
-                    BodyStep::Closed => Poll::Ready(None),
-                    BodyStep::Frame(frame) => Poll::Ready(Some(frame)),
-                }
-            })
-            .fuse(),
-        )
-    }))
+    Ok(response.map(|body| response_body::bind(body, state, caller, is_event_stream)))
 }
 
 /// Extract the caller from request extensions. Panics if the
@@ -516,7 +489,7 @@ mod tests {
         }
     }
 
-    fn test_state() -> Arc<GatewayState> {
+    pub(super) fn test_state() -> Arc<GatewayState> {
         let cfg = crate::config::GatewayConfig::default();
         Arc::new(GatewayState {
             config: cfg,

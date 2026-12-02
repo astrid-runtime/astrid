@@ -1,4 +1,4 @@
-//! Keep the authenticated caller across a suspended event-stream poll.
+//! Keep the authenticated caller across a suspended response body poll.
 use vstd::prelude::*;
 
 verus! {
@@ -30,30 +30,32 @@ impl<'a, C> FramePoll<'a, C> {
 pub(super) enum BodyStep<T> {
     Pending,
     Closed,
+    Denied,
     Frame(T),
 }
 
-/// Drive a single native poll. A denial closes this stream even if its source is still live.
+/// Drive a single native poll. A denial is distinct from clean exhaustion of the source.
 pub(super) fn drive<C, T, B, N, A>(caller: &C, before: B, next: N, after: A) -> (out: BodyStep<T>)
     where B: FnOnce(&C) -> bool, N: FnOnce() -> BodyStep<T>, A: FnOnce(&C) -> bool,
     requires before.requires((caller,)), next.requires(()), after.requires((caller,)),
     ensures exists|admitted: bool| #[trigger] before.ensures((caller,), admitted)
-        && (if !admitted { out is Closed } else {
+        && (if !admitted { out is Denied } else {
             exists|step: BodyStep<T>| #[trigger] next.ensures((), step) && match step {
                 BodyStep::Pending => out is Pending,
                 BodyStep::Closed => out is Closed,
+                BodyStep::Denied => out is Denied,
                 BodyStep::Frame(frame) => exists|live: bool| #[trigger] after.ensures((caller,), live)
-                    && out == if live { BodyStep::Frame(frame) } else { BodyStep::Closed },
+                    && out == if live { BodyStep::Frame(frame) } else { BodyStep::Denied },
             }
         }),
 {
-    let Some(poll) = FramePoll::begin(caller, before) else { return BodyStep::Closed; };
+    let Some(poll) = FramePoll::begin(caller, before) else { return BodyStep::Denied; };
     let step = next();
     assert(next.ensures((), step));
     match step {
         BodyStep::Frame(frame) => match poll.release(frame, after) {
             Some(frame) => BodyStep::Frame(frame),
-            None => BodyStep::Closed,
+            None => BodyStep::Denied,
         },
         other => other,
     }

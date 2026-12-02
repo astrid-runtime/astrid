@@ -350,8 +350,9 @@ def bearer_lifetime():
         )
     poll = Path("crates/astrid-gateway/src/auth/frame_poll.rs")
     for label, old, new in [
-        ("replace the observed frame", "out == if live { BodyStep::Frame(frame) } else { BodyStep::Closed }",
+        ("replace the observed frame", "out == if live { BodyStep::Frame(frame) } else { BodyStep::Denied }",
          "(out is Frame) == live"),
+        ("treat a refusal as a clean EOF", "if !admitted { out is Denied }", "if !admitted { true }"),
         ("drop a pending poll", "BodyStep::Pending => out is Pending", "BodyStep::Pending => true"),
         ("resurrect an exhausted source", "BodyStep::Closed => out is Closed", "BodyStep::Closed => true"),
     ]:
