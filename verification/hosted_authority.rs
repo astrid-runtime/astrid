@@ -11,6 +11,8 @@ mod hosted_audit_index;
 mod frame_poll;
 #[path = "../crates/astrid-gateway/src/auth/lifetime.rs"]
 mod bearer_lifetime;
+#[path = "../crates/astrid-storage/src/gateway_fences/device_address.rs"]
+mod gateway_device_address;
 #[path = "../crates/astrid-storage/src/gateway_fences/epoch.rs"]
 mod revocation_epoch;
 use revocation_epoch as epoch;

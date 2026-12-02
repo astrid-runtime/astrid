@@ -493,6 +493,7 @@ pub struct Kernel {
     /// Admission fence for work that must finish before durable stores close.
     runtime_work: Arc<runtime_work::RuntimeWork>,
     gateway_principal_fences: astrid_storage::gateway_fences::PrincipalFences,
+    gateway_device_fences: astrid_storage::gateway_fences::DeviceFences,
     dispatcher_control: std::sync::OnceLock<astrid_capsule::dispatcher::DispatcherControl>,
     /// Installs hold an exclusive guard until environment commit or rollback.
     /// Installs and conditional defaults acquire without waiting, so neither
@@ -1394,6 +1395,7 @@ impl Kernel {
             admin_write_lock: Mutex::new(()),
             runtime_work: Arc::default(),
             gateway_principal_fences: Arc::default(),
+            gateway_device_fences: Arc::default(),
             dispatcher_control: std::sync::OnceLock::new(),
             env_install_fence: Arc::new(tokio::sync::RwLock::new(())),
             env_refresh_pending: DashMap::new(),
@@ -3503,6 +3505,7 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
         admin_write_lock: Mutex::new(()),
         runtime_work: Arc::default(),
         gateway_principal_fences: Arc::default(),
+        gateway_device_fences: Arc::default(),
         dispatcher_control: std::sync::OnceLock::new(),
         env_install_fence: Arc::new(tokio::sync::RwLock::new(())),
         env_refresh_pending: DashMap::new(),

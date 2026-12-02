@@ -93,6 +93,26 @@ pub struct PairProfilePublication<'a> {
 }
 
 impl PairProfilePublication<'_> {
+    /// Read the profile serialized by this pairing guard.
+    ///
+    /// # Errors
+    /// Returns a profile error when the file is missing or invalid.
+    pub fn load_profile(&self, principal: &PrincipalId) -> ProfileResult<PrincipalProfile> {
+        PrincipalProfile::load_required(&self.cache.astrid_home, principal)
+    }
+
+    /// Remove the captured registration while holding the pairing guard.
+    ///
+    /// # Errors
+    /// Returns a profile error if the file cannot be read, validated or saved.
+    pub fn remove_captured_device(
+        &self,
+        principal: &PrincipalId,
+        selected: &DeviceRevocationTarget,
+    ) -> ProfileResult<DeviceRemoval> {
+        self.cache.remove_captured_device(principal, selected)
+    }
+
     /// Publish a committed pairing profile and invalidate cached authority.
     ///
     /// Accepts a retry if the profile already contains this exact published value.

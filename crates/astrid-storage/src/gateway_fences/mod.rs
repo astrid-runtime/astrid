@@ -1,15 +1,17 @@
 //! Durable gateway compatibility fences shared by retirement and recovery.
+mod device_address;
 mod epoch;
 pub mod fences;
 mod principal_key;
 mod record;
 
+pub use device_address::{DEVICE_OWNER_PREFIX, device_address};
 pub use epoch::{Update, decode, encode, update};
 pub use principal_key::{PREFIX as PRINCIPAL_PREFIX, owner as principal_owner};
 pub use record::{REVOCATION_NAMESPACE, decode_row, scan};
 
 use crate::{KvStore, StorageError, StorageResult};
-use astrid_core::PrincipalId;
+use astrid_core::{PrincipalId, profile::DeviceKeyId};
 
 /// Live principal epoch view shared by the kernel and its co-located gateway.
 pub type PrincipalFences =
@@ -31,6 +33,27 @@ pub fn publish_principal(
     Ok(())
 }
 
+/// Live device epochs for both historical fingerprints and owner-scoped keys.
+pub type DeviceFences = std::sync::Arc<std::sync::RwLock<std::collections::HashMap<String, u64>>>;
+
+/// Publish the maximum epoch for a device under the selected owner.
+///
+/// # Errors
+/// Refuses publication if the live view is poisoned.
+pub fn publish_owned_device(
+    live: &DeviceFences,
+    principal: &PrincipalId,
+    device: &DeviceKeyId<impl AsRef<str>>,
+    epoch: u64,
+) -> StorageResult<()> {
+    let key = device_address(principal.as_str(), device.as_str());
+    let mut live = live
+        .write()
+        .map_err(|_| StorageError::Internal("device revocation map poisoned".into()))?;
+    fences::publish_one(&mut live, key, epoch);
+    Ok(())
+}
+
 /// Record the maximum principal revocation epoch durably. The returned value
 /// is the epoch now authoritative in storage (which may be newer than the
 /// requested event when another writer won the CAS race).
@@ -43,14 +66,56 @@ pub async fn record_principal_max(
     epoch: u64,
 ) -> StorageResult<u64> {
     let key = principal_key::encode(principal.as_str());
-    let record = record::Record::at(&key);
+    record_max(store, &key, epoch, OnCasError::Tombstone).await
+}
+
+/// Persist a compatibility fence for a device fingerprint under its exact owner.
+///
+/// # Errors
+/// Fails when the record cannot be read, decoded, or durably written.
+pub async fn record_owned_device_max(
+    store: &dyn KvStore,
+    principal: &PrincipalId,
+    device: &DeviceKeyId<impl AsRef<str>>,
+    epoch: u64,
+) -> StorageResult<u64> {
+    let key = device_address(principal.as_str(), device.as_str());
+    record_max(store, &key, epoch, OnCasError::Report).await
+}
+
+/// Fence a device after a separate authority has already removed it.
+///
+/// # Errors
+/// Reports a failed compare-and-swap even if the maximum-epoch fallback
+/// succeeded. A caller must withhold its acknowledgement on that path.
+pub async fn record_retired_device_max(
+    store: &dyn KvStore,
+    principal: &PrincipalId,
+    device: &DeviceKeyId<impl AsRef<str>>,
+    epoch: u64,
+) -> StorageResult<u64> {
+    let key = device_address(principal.as_str(), device.as_str());
+    record_max(store, &key, epoch, OnCasError::TombstoneAndReport).await
+}
+
+enum OnCasError {
+    Report,
+    Tombstone,
+    TombstoneAndReport,
+}
+
+async fn record_max(
+    store: &dyn KvStore,
+    key: &str,
+    epoch: u64,
+    on_cas_error: OnCasError,
+) -> StorageResult<u64> {
+    let record = record::Record::at(key);
     loop {
         let current = record
             .read(|ns, key| store.get(ns, key))
             .await
-            .map_err(|error| {
-                StorageError::Internal(format!("read principal revocation {principal}: {error}"))
-            })?;
+            .map_err(|error| StorageError::Internal(format!("read revocation {key}: {error}")))?;
         let current_epoch = current
             .as_deref()
             .map(|bytes| {
@@ -75,6 +140,11 @@ pub async fn record_principal_max(
             record::Completion::Acknowledged(at) => return Ok(at),
             record::Completion::Retry => {},
             record::Completion::Fallback(cas_error) => {
+                if matches!(on_cas_error, OnCasError::Report) {
+                    return Err(StorageError::Internal(format!(
+                        "write revocation {key}: CAS failed: {cas_error}"
+                    )));
+                }
                 // A successful delete must never become reversible merely
                 // because the monotonic CAS path is unavailable. Persist an
                 // unconditional maximum-epoch tombstone: this intentionally
@@ -85,11 +155,17 @@ pub async fn record_principal_max(
                 // loss so callers can retain their fail-closed state and
                 // avoid claiming restart durability.
                 let write = record.tombstone(|ns, key, bytes| store.set(ns, key, bytes));
-                return record::finish_fallback(write.await).map_err(|fallback_error| {
-                        StorageError::Internal(format!(
-                            "write principal revocation {principal}: CAS failed: {cas_error}; fail-closed tombstone failed: {fallback_error}"
-                        ))
-                    });
+                let epoch = record::finish_fallback(write.await).map_err(|fallback_error| {
+                    StorageError::Internal(format!(
+                        "write revocation {key}: CAS failed: {cas_error}; fail-closed tombstone failed: {fallback_error}"
+                    ))
+                })?;
+                if matches!(on_cas_error, OnCasError::TombstoneAndReport) {
+                    return Err(StorageError::Internal(format!(
+                        "write revocation {key}: CAS failed: {cas_error}; fail-closed tombstone installed"
+                    )));
+                }
+                return Ok(epoch);
             },
         }
     }

@@ -58,6 +58,7 @@ INPUTS = [
     Path("crates/astrid-storage/src/gateway_fences/principal_key.rs"),
     Path("crates/astrid-storage/src/gateway_fences/record.rs"),
     Path("crates/astrid-storage/src/gateway_fences/epoch.rs"),
+    Path("crates/astrid-storage/src/gateway_fences/device_address.rs"),
     Path("crates/astrid-gateway/src/auth/lifetime.rs"),
     Path("crates/astrid-gateway/src/auth/frame_poll.rs"),
     Path("crates/astrid-kernel/src/kernel_router/admin/self_device_revocation.rs"),

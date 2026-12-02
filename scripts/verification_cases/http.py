@@ -176,6 +176,7 @@ def defects():
     yield from principal_fence_reply()
     yield from principal_fence_identity()
     yield from principal_fence_table()
+    yield from owned_device_fence_address()
     yield from gateway_startup()
     page = Path("crates/astrid-gateway/src/routes/audit/page.rs")
     history = Path("verification/hosted_audit_page.rs")
@@ -489,6 +490,18 @@ def principal_fence_table():
         yield (
             f"recovered fence table may {label}", table,
             lambda text, a=old, b=new: replace_once(text, a, b), consumer,
+        )
+
+
+def owned_device_fence_address():
+    address = Path("crates/astrid-storage/src/gateway_fences/device_address.rs")
+    for label, exact, weakened in [
+        ("omit the owner", "    address.push_str(principal);", "    address.push_str(fingerprint);"),
+        ("omit the boundary", '    address.push_str("/");', '    address.push_str("");'),
+    ]:
+        yield (
+            f"owned device fence may {label}", address,
+            lambda text, a=exact, b=weakened: replace_once(text, a, b), address,
         )
 
 

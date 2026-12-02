@@ -533,7 +533,7 @@ pub async fn delete_principal_device(
         caller.principal == principal && caller.device_key_id.as_deref() == Some(key_id.as_str());
     let resp = client
         .request(AdminRequestKind::PairDeviceRevoke {
-            principal,
+            principal: principal.clone(),
             key_id: key_id.clone(),
         })
         .await
@@ -543,14 +543,13 @@ pub async fn delete_principal_device(
             key_id: retired_key,
             retired_calling_device,
         } if retired_key == key_id => {
-            let epoch = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |duration| duration.as_secs());
-            let status = acknowledge_device_revocation(&state, &retired_key, epoch).await?;
+            if !state.kernel_device_fences {
+                publish_standalone_device_fence(&state, &principal, &retired_key).await?;
+            }
             if targets_calling_device && retired_calling_device {
                 Ok(crate::auth::revocation_ack::acknowledge(&req))
             } else {
-                Ok(status.into_response())
+                Ok(StatusCode::NO_CONTENT.into_response())
             }
         },
         AdminResponseBody::PairDeviceActivationCancelled {
@@ -566,6 +565,35 @@ pub async fn delete_principal_device(
         AdminResponseBody::Error(msg) => Err(GatewayError::Forbidden { reason: msg }),
         other => Err(unexpected(other)),
     }
+}
+
+async fn publish_standalone_device_fence(
+    state: &GatewayState,
+    owner: &PrincipalId,
+    fingerprint: &str,
+) -> GatewayResult<()> {
+    use astrid_core::profile::DeviceKeyId;
+    use astrid_storage::gateway_fences::{publish_owned_device, record_retired_device_max};
+
+    let key = DeviceKeyId::new(fingerprint)
+        .map_err(|error| GatewayError::Internal(anyhow::anyhow!(error)))?;
+    let epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs());
+    let published = if let Some(store) = state.storage_kv.as_deref() {
+        match record_retired_device_max(store, owner, &key, epoch).await {
+            Ok(epoch) => epoch,
+            Err(error) => {
+                publish_owned_device(&state.revoked_key_ids, owner, &key, u64::MAX)
+                    .map_err(|error| GatewayError::Internal(error.into()))?;
+                return Err(GatewayError::Internal(error.into()));
+            },
+        }
+    } else {
+        epoch
+    };
+    publish_owned_device(&state.revoked_key_ids, owner, &key, published)
+        .map_err(|error| GatewayError::Internal(error.into()))
 }
 
 /// Complete the post-kernel acknowledgement for a successful

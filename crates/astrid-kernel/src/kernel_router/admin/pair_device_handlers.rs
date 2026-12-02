@@ -17,6 +17,7 @@
 //! so neither the raw token nor the ed25519 key ever reaches the audit log.
 
 mod deny_patterns;
+mod device_fence;
 
 pub(super) use super::pair_issue_result::PairIssueError;
 use super::pair_issue_result::{self, Inserted};
@@ -790,11 +791,18 @@ async fn revoke_with_publication_barrier(
         key_id.as_str(),
     )
     .await?;
-    let removal =
-        run_pair_profile_effect(kernel, authorization, principal, |target| match captured {
-            Some(device) => kernel.profile_cache.remove_captured_device(target, device),
-            None => kernel.profile_cache.remove_paired_device(target, &key_id),
-        })?;
+    let device = device_fence::before_removal(
+        kernel,
+        authorization,
+        principal,
+        &publication,
+        &key_id,
+        captured,
+    )
+    .await?;
+    let removal = run_pair_profile_effect(kernel, authorization, principal, |target| {
+        publication.remove_captured_device(target, &device)
+    })?;
     let published = match removal {
         Ok(DeviceRemoval::Removed(removed)) => removed,
         Ok(DeviceRemoval::DeviceMissing) => {

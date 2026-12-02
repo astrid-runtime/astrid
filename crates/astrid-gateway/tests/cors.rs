@@ -48,6 +48,7 @@ fn state_with_origins(origins: Vec<&str>) -> Arc<GatewayState> {
         )),
         audit_log: None,
         session_id: None,
+        kernel_device_fences: false,
         active_registration: None,
         response_authority: None,
         principal_directory: None,

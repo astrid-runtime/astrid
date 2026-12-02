@@ -29,7 +29,7 @@
 
 pub(crate) use astrid_storage::gateway_fences::fences;
 use astrid_storage::gateway_fences::{
-    self as revocation_store, PRINCIPAL_PREFIX, encode as encode_epoch,
+    self as revocation_store, DEVICE_OWNER_PREFIX, PRINCIPAL_PREFIX, encode as encode_epoch,
 };
 use std::collections::HashMap;
 use std::hash::BuildHasher;
@@ -38,7 +38,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::Context;
-use astrid_core::PrincipalId;
+use astrid_core::{PrincipalId, profile::DeviceKeyId};
 use astrid_storage::kv::KvEntryVisitor;
 use astrid_storage::{KvStore, StorageError, StorageResult};
 
@@ -257,7 +257,10 @@ impl RecoveredFences {
                 "unexpected revocation namespace {namespace:?}"
             )));
         }
-        if !key.starts_with(PRINCIPAL_PREFIX) && !key.starts_with(DEVICE_PREFIX) {
+        if !key.starts_with(PRINCIPAL_PREFIX)
+            && !key.starts_with(DEVICE_PREFIX)
+            && !key.starts_with(DEVICE_OWNER_PREFIX)
+        {
             return Ok(());
         }
         if self.count == MAX_REVOCATION_ENTRIES {
@@ -272,7 +275,18 @@ impl RecoveredFences {
                 value.len()
             ))
         })?;
-        if let Some(id) = key.strip_prefix(DEVICE_PREFIX) {
+        if let Some(owner_and_key) = key.strip_prefix(DEVICE_OWNER_PREFIX) {
+            let (owner, fingerprint) = owner_and_key.split_once('/').ok_or_else(|| {
+                StorageError::InvalidKey(format!("invalid owned device fence {key:?}"))
+            })?;
+            let owner = PrincipalId::new(owner)
+                .map_err(|_| StorageError::InvalidKey(format!("invalid fence owner {key:?}")))?;
+            let fingerprint = DeviceKeyId::new(fingerprint).map_err(|_| {
+                StorageError::InvalidKey(format!("invalid fence fingerprint {key:?}"))
+            })?;
+            let address = revocation_store::device_address(owner.as_str(), fingerprint.as_str());
+            fences::install_row(&mut self.devices, address, epoch);
+        } else if let Some(id) = key.strip_prefix(DEVICE_PREFIX) {
             if id.is_empty() || id.contains('/') {
                 return Err(StorageError::InvalidKey(format!(
                     "invalid device revocation key {key:?}"
@@ -411,7 +425,7 @@ pub type RevocationWorkAdmission = Arc<dyn Fn() -> Option<Box<dyn Send>> + Send 
 /// Live receivers are captured before the startup snapshot can yield.
 pub(crate) struct Subscriptions {
     principals: astrid_events::EventReceiver,
-    devices: astrid_events::EventReceiver,
+    devices: Option<astrid_events::EventReceiver>,
     admission: Option<RevocationWorkAdmission>,
 }
 
@@ -424,7 +438,10 @@ impl Subscriptions {
         let audit = crate::routes::events::AUDIT_TOPIC;
         Some(Self {
             principals: bus.subscribe_topic_as(audit, "revocation_watcher"),
-            devices: bus.subscribe_topic_as(audit, "key_revocation_watcher"),
+            // The device observer filters only pair-device revocations.
+            // The co-located handler already publishes those before ACK.
+            devices: (!state.kernel_device_fences)
+                .then(|| bus.subscribe_topic_as(audit, "key_revocation_watcher")),
             admission,
         })
     }
@@ -448,13 +465,15 @@ impl Subscriptions {
                 Some(stopping.clone()),
                 receivers.admission.clone(),
             ),
-            devices: watch_devices(
-                receivers.devices,
-                Arc::clone(&state.revoked_key_ids),
-                state.storage_kv.clone(),
-                Some(stopping),
-                receivers.admission,
-            ),
+            devices: receivers.devices.map(|receiver| {
+                watch_devices(
+                    receiver,
+                    Arc::clone(&state.revoked_key_ids),
+                    state.storage_kv.clone(),
+                    Some(stopping),
+                    receivers.admission,
+                )
+            }),
             stop,
         })
     }
@@ -463,7 +482,7 @@ impl Subscriptions {
 /// Keep the subscriptions attached to the lifetime of the listener that uses them.
 pub(crate) struct RunningObservers {
     principals: tokio::task::JoinHandle<()>,
-    devices: tokio::task::JoinHandle<()>,
+    devices: Option<tokio::task::JoinHandle<()>>,
     stop: tokio::sync::watch::Sender<bool>,
 }
 
@@ -479,7 +498,10 @@ impl RunningObservers {
         let result = serving.await;
         if let Some(mut observers) = observers {
             observers.stop();
-            let _ = tokio::join!(&mut observers.principals, &mut observers.devices);
+            let _ = (&mut observers.principals).await;
+            if let Some(devices) = &mut observers.devices {
+                let _ = devices.await;
+            }
         }
         result
     }

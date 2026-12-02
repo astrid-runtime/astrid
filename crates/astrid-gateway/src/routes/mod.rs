@@ -619,6 +619,7 @@ mod tests {
             revoked_key_ids: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
             audit_log: None,
             session_id: None,
+            kernel_device_fences: false,
             active_registration: None,
             response_authority: None,
             principal_directory: None,

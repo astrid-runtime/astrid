@@ -222,21 +222,15 @@ pub struct GatewayState {
     /// This is defense-in-depth on the HTTP path so a live bearer stops
     /// immediately; the kernel cap-gate is the primary mechanism (a revoked
     /// key is gone from `public_keys`, so every kernel request fails closed).
-    /// Keying on the revoke epoch (mirroring principal-level `revoked_at`)
-    /// rather than a bare membership set matters because a `key_id` is a
-    /// deterministic fingerprint of its pubkey: re-pairing the same key yields
-    /// the same id, so a bearer minted *after* a re-pair (`iat` > the recorded
-    /// epoch) authenticates again instead of being dead forever — and the map
-    /// is not a permanent, unbounded deny-list.
-    /// A normal CAS publication or a successful MAX fallback is persisted in
-    /// the kernel-owned control KV before an HTTP revoke returns 204 and is
-    /// hydrated before the listener is exposed, so a restart preserves that
-    /// fail-closed fence. If both writes fail, the HTTP revoke returns an
-    /// error and only the current process retains an in-memory MAX; startup
-    /// aborts when KV is unavailable or corrupt, while a healthy empty KV
-    /// cannot reconstruct the lost fence. With `storage_kv = None`, this map
-    /// is intentionally non-durable and carries no restart guarantee.
+    /// New native fences identify the principal and the device fingerprint.
+    /// Old fingerprint-only rows remain readable for conservative denial.
+    /// A later pairing can issue a new bearer after the fence epoch. Hosted
+    /// startup hydrates the control KV before exposing the listener. With
+    /// no configured KV, a standalone gateway retains live fences only.
     pub revoked_key_ids: Arc<RwLock<HashMap<String, u64>>>,
+    /// The co-located kernel durably publishes device fences into this map
+    /// before it acknowledges retirement.
+    pub kernel_device_fences: bool,
     /// Authoritative registration lookup supplied by the co-located kernel.
     /// Standalone gateways may omit it and use their local fence maps.
     pub active_registration: Option<ActiveRegistrationProbe>,
@@ -312,6 +306,7 @@ impl std::fmt::Debug for GatewayState {
             .field("metrics_handle", &self.metrics_handle)
             .field("revoked_at", &self.revoked_at)
             .field("revoked_key_ids", &self.revoked_key_ids)
+            .field("kernel_device_fences", &self.kernel_device_fences)
             .field("active_registration", &self.active_registration.as_ref().map(|_| "<probe>"))
             .field("response_authority", &self.response_authority.is_some())
             .field("principal_directory", &self.principal_directory.is_some())
@@ -379,6 +374,7 @@ impl GatewayState {
             revoked_key_ids: Arc::new(RwLock::new(HashMap::new())),
             audit_log,
             session_id,
+            kernel_device_fences: false,
             active_registration: None,
             response_authority: None,
             principal_directory: None,

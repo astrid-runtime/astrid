@@ -20,6 +20,12 @@ impl Kernel {
         self.gateway_principal_fences.clone()
     }
 
+    /// The live device fence table shared with the co-located gateway.
+    #[must_use]
+    pub fn gateway_device_fences(&self) -> astrid_storage::gateway_fences::DeviceFences {
+        self.gateway_device_fences.clone()
+    }
+
     /// Evaluate one capability against the current principal and device policy.
     #[doc(hidden)]
     #[must_use]

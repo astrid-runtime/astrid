@@ -119,13 +119,13 @@ impl KvStore for FailingCasStore {
 
 fn state_with(
     signing: SigningMaterial,
-    store: Arc<FailingCasStore>,
+    store: Arc<dyn KvStore>,
     revoked_at: Arc<RwLock<HashMap<PrincipalId, u64>>>,
     revoked_key_ids: Arc<RwLock<HashMap<String, u64>>>,
 ) -> Arc<GatewayState> {
     Arc::new(GatewayState {
         config: GatewayConfig::default(),
-        storage_kv: Some(store as Arc<dyn KvStore>),
+        storage_kv: Some(store),
         signing,
         distribution: Arc::new(DistributionInfo::single_tenant()),
         onboarding: Arc::new(OnboardingFields::default()),
@@ -136,6 +136,7 @@ fn state_with(
         revoked_key_ids,
         audit_log: None,
         session_id: None,
+        kernel_device_fences: false,
         active_registration: None,
         response_authority: None,
         principal_directory: None,
@@ -229,7 +230,7 @@ async fn principal_delete_cas_failure_does_not_resurrect_bearer_after_restart() 
     let principal = PrincipalId::new("alice").expect("principal");
     let first = state_with(
         clone_signing(&signing),
-        Arc::clone(&store),
+        store.clone(),
         Arc::new(RwLock::new(HashMap::new())),
         Arc::new(RwLock::new(HashMap::new())),
     );
@@ -283,7 +284,7 @@ async fn principal_delete_cas_failure_does_not_resurrect_bearer_after_restart() 
     // and hydration is the only source of the revocation fence.
     let restarted = state_with(
         clone_signing(&signing),
-        Arc::clone(&store),
+        store.clone(),
         Arc::new(RwLock::new(HashMap::new())),
         Arc::new(RwLock::new(HashMap::new())),
     );
@@ -336,7 +337,7 @@ async fn http_revoke_204_linearizes_before_watcher() {
     let key_id = "deadbeefcafe0001";
     let first = state_with(
         clone_signing(&signing),
-        Arc::clone(&store),
+        store.clone(),
         Arc::new(RwLock::new(HashMap::new())),
         Arc::new(RwLock::new(HashMap::new())),
     );
@@ -399,7 +400,7 @@ async fn http_revoke_204_linearizes_before_watcher() {
     // rejecting both pre-fence bearers without any watcher activity.
     let restarted = state_with(
         clone_signing(&signing),
-        Arc::clone(&store),
+        store.clone(),
         Arc::new(RwLock::new(HashMap::new())),
         Arc::new(RwLock::new(HashMap::new())),
     );
@@ -436,7 +437,7 @@ async fn http_revoke_persist_failure_is_not_204_and_stays_fail_closed() {
     let key_id = "deadbeefcafe0001";
     let first = state_with(
         clone_signing(&signing),
-        Arc::clone(&store),
+        store.clone(),
         Arc::new(RwLock::new(HashMap::new())),
         Arc::new(RwLock::new(HashMap::new())),
     );
@@ -498,7 +499,7 @@ async fn http_revoke_persist_failure_is_not_204_and_stays_fail_closed() {
 
     let restarted = state_with(
         clone_signing(&signing),
-        Arc::clone(&store),
+        store.clone(),
         Arc::new(RwLock::new(HashMap::new())),
         Arc::new(RwLock::new(HashMap::new())),
     );
@@ -520,7 +521,7 @@ async fn http_revoke_double_persist_failure_aborts_restart_hydration() {
     let key_id = "deadbeefcafe0001";
     let first = state_with(
         clone_signing(&signing),
-        Arc::clone(&store),
+        store.clone(),
         Arc::new(RwLock::new(HashMap::new())),
         Arc::new(RwLock::new(HashMap::new())),
     );
@@ -565,7 +566,7 @@ async fn http_revoke_double_persist_failure_aborts_restart_hydration() {
     store.fail_reads.store(true, Ordering::Release);
     let restarted = state_with(
         clone_signing(&signing),
-        Arc::clone(&store),
+        store.clone(),
         Arc::new(RwLock::new(HashMap::new())),
         Arc::new(RwLock::new(HashMap::new())),
     );
@@ -592,7 +593,7 @@ async fn device_delete_cas_failure_does_not_resurrect_scoped_bearer_after_restar
     let key_id = "deadbeefcafe0001";
     let first = state_with(
         clone_signing(&signing),
-        Arc::clone(&store),
+        store.clone(),
         Arc::new(RwLock::new(HashMap::new())),
         Arc::new(RwLock::new(HashMap::new())),
     );
@@ -644,7 +645,7 @@ async fn device_delete_cas_failure_does_not_resurrect_scoped_bearer_after_restar
 
     let restarted = state_with(
         clone_signing(&signing),
-        Arc::clone(&store),
+        store.clone(),
         Arc::new(RwLock::new(HashMap::new())),
         Arc::new(RwLock::new(HashMap::new())),
     );
@@ -921,5 +922,77 @@ async fn hydration_joins_recovered_epochs_with_live_fences() {
             ("bob-device".to_owned(), 20),
             ("carol-device".to_owned(), 30),
         ]),
+    );
+}
+
+#[tokio::test]
+async fn restart_hydrates_device_fences_for_the_selected_owner_only() {
+    use astrid_core::{dirs::AstridHome, profile::DeviceKeyId};
+    use astrid_storage::gateway_fences::record_owned_device_max;
+    use astrid_storage::{StateOwner, open_runtime_kv};
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(directory.path());
+    let quota = || std::sync::Arc::new(|_: &StateOwner| Ok(None));
+    let store = open_runtime_kv(&home, quota()).await.unwrap();
+    let signer = SigningKey::from_bytes(&[27; 32]);
+    let signing = SigningMaterial {
+        verifier: signer.verifying_key(),
+        signer,
+    };
+    let owner = PrincipalId::new("device-owner").unwrap();
+    let other = PrincipalId::new("other-owner").unwrap();
+    let key = DeviceKeyId::new("0123456789abcdef").unwrap();
+    let issued = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let retired = scoped_bearer_at(&signing.signer, &owner, key.as_str(), issued, 3600);
+    let unaffected = scoped_bearer_at(&signing.signer, &other, key.as_str(), issued, 3600);
+    record_owned_device_max(store.as_ref(), &owner, &key, issued)
+        .await
+        .unwrap();
+
+    store.close().await.unwrap();
+    drop(store);
+    let reopened = open_runtime_kv(&home, quota()).await.unwrap();
+    let restarted = state_with(signing, reopened.clone(), Arc::default(), Arc::default());
+    restarted.hydrate_revocations().await.unwrap();
+
+    assert_auth_me_status(Arc::clone(&restarted), &retired, StatusCode::UNAUTHORIZED).await;
+    assert_auth_me_status(Arc::clone(&restarted), &unaffected, StatusCode::OK).await;
+    assert_refresh_is_unauthorized(restarted, &retired).await;
+    reopened.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn retired_device_cas_failure_leaves_a_durable_owner_tombstone() {
+    use astrid_core::profile::DeviceKeyId;
+    use astrid_storage::gateway_fences::{
+        REVOCATION_NAMESPACE, decode, device_address, record_retired_device_max,
+    };
+
+    let store = FailingCasStore::default();
+    store.fail_cas.store(true, Ordering::Release);
+    let owner = PrincipalId::new("retired-owner").unwrap();
+    let peer = PrincipalId::new("peer-owner").unwrap();
+    let device = DeviceKeyId::new("0123456789abcdef").unwrap();
+
+    let result = record_retired_device_max(&store, &owner, &device, 27).await;
+    assert!(matches!(result, Err(error) if error.to_string().contains("tombstone installed")));
+    let address = device_address(owner.as_str(), device.as_str());
+    let row = store
+        .get(REVOCATION_NAMESPACE, &address)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(decode(&row), Some(u64::MAX));
+    let peer_address = device_address(peer.as_str(), device.as_str());
+    assert_eq!(
+        store
+            .get(REVOCATION_NAMESPACE, &peer_address)
+            .await
+            .unwrap(),
+        None
     );
 }

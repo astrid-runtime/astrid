@@ -1,0 +1,75 @@
+use super::{fixture, full_device, load, pid, seed};
+use crate::kernel_router::admin::handlers;
+use astrid_core::kernel_api::{AdminRequestKind, AdminResponseBody};
+use astrid_storage::gateway_fences::{REVOCATION_NAMESPACE, decode, device_address};
+
+#[tokio::test]
+async fn device_revocation_retains_registration_until_its_owner_fence_is_durable() {
+    let (_dir, kernel) = fixture().await;
+    let owner = pid("device-owner");
+    let other = pid("other-owner");
+    let key = full_device('a');
+    let fingerprint = key.key_id.clone();
+    seed(&kernel, &owner, &["self:*"], vec![key]);
+    seed(&kernel, &other, &["self:*"], vec![full_device('a')]);
+    let address = device_address(owner.as_str(), &fingerprint);
+    let other_address = device_address(other.as_str(), &fingerprint);
+
+    kernel
+        .kv
+        .set(REVOCATION_NAMESPACE, &address, vec![1])
+        .await
+        .unwrap();
+    let revoke = || AdminRequestKind::PairDeviceRevoke {
+        principal: owner.clone(),
+        key_id: fingerprint.clone(),
+    };
+    let failed = handlers::dispatch(&kernel, &owner, revoke()).await;
+    assert!(matches!(failed, AdminResponseBody::Error(message)
+        if message.contains("persist device retirement fence")));
+    assert!(
+        load(&kernel, &owner)
+            .auth
+            .device_by_key_id(&fingerprint)
+            .is_some()
+    );
+
+    let live = kernel.gateway_device_fences();
+    assert!(live.read().unwrap().contains_key(&address));
+    assert!(!live.read().unwrap().contains_key(&other_address));
+
+    kernel
+        .kv
+        .delete(REVOCATION_NAMESPACE, &address)
+        .await
+        .unwrap();
+    let complete = handlers::dispatch(&kernel, &owner, revoke()).await;
+    assert!(
+        matches!(complete, AdminResponseBody::PairDeviceRevoked { key_id, .. }
+        if key_id == fingerprint)
+    );
+    assert!(
+        load(&kernel, &owner)
+            .auth
+            .device_by_key_id(&fingerprint)
+            .is_none()
+    );
+    assert!(
+        load(&kernel, &other)
+            .auth
+            .device_by_key_id(&fingerprint)
+            .is_some()
+    );
+    let stored = kernel
+        .kv
+        .get(REVOCATION_NAMESPACE, &address)
+        .await
+        .unwrap()
+        .unwrap();
+    let epoch = decode(&stored).unwrap();
+    let live = kernel.gateway_device_fences();
+    let live = live.read().unwrap();
+    assert_eq!(live.get(&address), Some(&epoch));
+    assert!(!live.contains_key(&other_address));
+    assert!(!live.contains_key(&fingerprint));
+}
