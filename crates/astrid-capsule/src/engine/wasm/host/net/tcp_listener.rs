@@ -282,14 +282,18 @@ impl HostTcpListener for HostState {
         let (listener, pending, cancel_token) = self
             .tcp_listener_slot(self_.rep())
             .expect("component model supplied a valid TCP listener resource");
+        // Capture these before the table borrow. A method argument cannot
+        // mutably borrow the table and immutably borrow the host together.
+        let audit_sink = self.audit_sink.clone();
+        let principal = self.effective_principal();
         allocate_tcp_readiness(
             &mut self.resource_table,
             TcpListenerReadiness {
                 listener: Arc::downgrade(&listener),
                 pending: Arc::downgrade(&pending),
                 cancel_token,
-                audit_sink: self.audit_sink.clone(),
-                principal: self.effective_principal(),
+                audit_sink,
+                principal,
             },
         )
     }
