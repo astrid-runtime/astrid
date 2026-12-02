@@ -792,9 +792,24 @@ can return the reply.
 Bytes already written to guest memory were released during the admitted
 operation. Retirement acknowledgement drains the exact device sessions.
 Wasmtime execution, epoch and scheduling behavior, and Rust destruction of
-interrupted Stores are inside the trusted refinement boundary. The hosted
-gateway fallback when native routing is absent or does not cover the principal
-still needs responder authority bound through consumption, durable writes
+interrupted Stores are inside the trusted refinement boundary.
+
+When the configured native private responder does not handle a hosted
+principal, the fallback waiter captures the immutable invocation or runtime
+owner before emitting its prompt. The checked selector requires the request
+ID in the payload, the expected alias and the exact captured owner UID. Only
+the gateway response endpoint or the authenticated native socket producer can
+supply a hosted reply. The runtime classifies them by the combination of the
+host's producer metadata, the nil host sender, and authenticated origin, with
+a device stamp also required for native input. The prompt SSE streams check the
+host sender, elicit topic, principal and exact owner UID before formatting the
+prompt. The hosted HTTP reply endpoint refuses a bearer without a signed
+owner UID. Standalone prompt and reply paths retain their no-directory mode.
+The regression selects a matching reply from each real-bus source after
+ignoring wrong request, wrong UID and non-host producer messages. Kernel
+envelope construction and the live directory remain trusted. This selector
+covers prompt forwarding and waiter selection. The hosted gateway fallback
+still needs credential lifetime mediation through settlement, durable writes
 and canonical lowering.
 
 ## Remembered local egress consent

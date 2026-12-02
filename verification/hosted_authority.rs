@@ -799,3 +799,6 @@ mod hosted_runtime_work;
 
 #[path = "../crates/astrid-capsule/src/engine/wasm/private_reply/frame.rs"]
 mod private_reply_frame;
+
+#[path = "../crates/astrid-capsule/src/engine/wasm/host/elicit/reply_address.rs"]
+mod elicit_reply_address;

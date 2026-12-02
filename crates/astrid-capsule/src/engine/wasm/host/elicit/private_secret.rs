@@ -46,30 +46,10 @@ pub(super) fn collect(
         state.capsule_id.clone(),
         SecretElicitKey::new(request.key.clone()).map_err(|_| ErrorCode::InvalidInput)?,
     );
-    // A caller-scoped request must inherit its invocation's UID. Looking
-    // up the alias afresh could attach a stale invocation to a replacement.
-    let owner_uid = match state.caller_context.as_ref() {
-        Some(caller) if caller.principal.is_some() => {
-            if let Some(stamped) = caller.transport_principal_uid
-                && state.invocation_storage_uid
-                    != Some(astrid_core::PrincipalUid::from_bytes(stamped))
-            {
-                return Err(ErrorCode::Cancelled);
-            }
-            state.invocation_storage_uid
-        },
-        _ => state.runtime_owner_uid,
-    };
-    if let Some(uid) = owner_uid {
-        if state
-            .principal_directory
-            .try_guard_binding(&principal, uid)
-            .is_none()
-        {
-            return Err(ErrorCode::Cancelled);
-        }
+    if let Some(uid) = super::captured_owner(state)? {
         identity = identity.with_owner_uid(uid);
     }
+    let owner_uid = identity.owner_uid();
     let responder_stamp = astrid_events::ipc::DeviceStamp {
         fingerprint: Some(device.as_str()),
         registration: responder.registration_id.map(Into::into),

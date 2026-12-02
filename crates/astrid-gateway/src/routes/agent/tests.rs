@@ -192,6 +192,44 @@ async fn elicit_response_publishes_stamped_reply_on_topic() {
     }
 }
 
+#[test]
+fn elicit_stream_binds_the_prompt_to_its_host_and_durable_owner() {
+    use astrid_events::ipc::{OnboardingField, OnboardingFieldType};
+
+    let a = PrincipalUid::from_bytes([1; 32]);
+    let b = PrincipalUid::from_bytes([2; 32]);
+    let mut message = IpcMessage::new(
+        Topic::elicit_request(),
+        IpcPayload::ElicitRequest {
+            request_id: Uuid::new_v4(),
+            capsule_id: "test".into(),
+            field: OnboardingField {
+                key: "answer".into(),
+                prompt: "Answer".into(),
+                description: None,
+                field_type: OnboardingFieldType::Text,
+                default: None,
+                placeholder: None,
+            },
+        },
+        Uuid::nil(),
+    )
+    .with_principal("agent-alice");
+    let event = |message| AstridEvent::Ipc {
+        metadata: EventMetadata::new("fixture"),
+        message,
+    };
+
+    assert!(forward_elicit_request(&event(message.clone()), "agent-alice", None).is_some());
+    assert!(forward_elicit_request(&event(message.clone()), "agent-alice", Some(a)).is_none());
+    message.transport_principal_uid = Some(*a.as_bytes());
+    assert!(forward_elicit_request(&event(message.clone()), "agent-alice", Some(a)).is_some());
+    assert!(forward_elicit_request(&event(message.clone()), "agent-alice", Some(b)).is_none());
+    assert!(forward_elicit_request(&event(message.clone()), "agent-alice", None).is_none());
+    message.source_id = Uuid::new_v4();
+    assert!(forward_elicit_request(&event(message), "agent-alice", Some(a)).is_none());
+}
+
 /// A cancellation (both `value` and `values` `None`) round-trips as the
 /// host's cancel sentinel; the endpoint must be able to express it.
 #[tokio::test]

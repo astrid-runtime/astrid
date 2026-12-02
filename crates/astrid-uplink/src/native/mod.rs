@@ -68,7 +68,7 @@ const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 // Native cancellation must release a turn even if a live consumer has stopped
 // draining. This bounds best-effort forwarding, not ordinary input admission.
 const CANCEL_FORWARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
-const EVENT_SOURCE: &str = "native_local_uplink";
+const EVENT_SOURCE: &str = astrid_events::ipc::NATIVE_UPLINK_SOURCE;
 
 pub use write_authority::{
     DeviceWriteScope, PrincipalAuthority, PrincipalBindingProbe, PrincipalWriteScope,

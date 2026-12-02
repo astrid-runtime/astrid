@@ -50,6 +50,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
+use astrid_core::PrincipalUid;
 use astrid_core::kernel_api::AgentLoopReadiness;
 use astrid_events::AstridEvent;
 use astrid_events::ipc::{IpcMessage, IpcPayload, RequestOwnerId, Topic};
@@ -286,6 +287,7 @@ pub async fn post_prompt(
     });
 
     let principal_str = caller.principal.to_string();
+    let principal_uid = caller.principal_uid;
     let session_id_for_stream = session_id.clone();
 
     let stream = async_stream::stream! {
@@ -346,13 +348,7 @@ pub async fn post_prompt(
                 }
                 event = elicit_rx.recv(None) => {
                     let Some(event) = event else { break };
-                    // Elicit events don't carry session_id in the same
-                    // shape, so forwarding is principal-only here. The
-                    // caller replies out-of-band by POSTing the answer
-                    // (carrying the forwarded request_id) to
-                    // /api/agent/elicit-response; the agent's continuation
-                    // then streams back over this same connection.
-                    if let Some(ev) = forward_event(&event, &principal_str, "", "elicit") {
+                    if let Some(ev) = forward_elicit_request(&event, &principal_str, principal_uid) {
                         yield Ok(ev);
                     }
                 }
@@ -398,6 +394,7 @@ pub async fn get_requests(
     let conn_route_uuid = Uuid::new_v4();
     let principal = caller.principal.to_string();
     let request_owner = caller.request_owner;
+    let principal_uid = caller.principal_uid;
     let mut approval_rx = bus.subscribe_topic_routed_for_request_owner(
         conn_route_uuid,
         "astrid.v1.approval",
@@ -436,12 +433,7 @@ pub async fn get_requests(
                 }
                 event = elicit_rx.recv(None) => {
                     let Some(event) = event else { break };
-                    if let Some(ev) = forward_control_request(
-                        &event,
-                        &principal,
-                        request_owner,
-                        "elicit",
-                    ) {
+                    if let Some(ev) = forward_elicit_request(&event, &principal, principal_uid) {
                         yield Ok(ev);
                     }
                 }
@@ -482,6 +474,9 @@ pub async fn post_elicit_response(
     req: Request<axum::body::Body>,
 ) -> GatewayResult<impl IntoResponse> {
     let caller = caller_from(&req)?.clone();
+    if state.principal_directory.is_some() && caller.principal_uid.is_none() {
+        return Err(GatewayError::Unauthorized);
+    }
 
     let Some(bus) = state.event_bus.clone() else {
         return Err(GatewayError::Internal(anyhow::anyhow!(
@@ -565,7 +560,9 @@ fn publish_elicit_response(
         Uuid::nil(),
     ));
     bus.publish(AstridEvent::Ipc {
-        metadata: astrid_events::EventMetadata::new("gateway::agent.elicit_response"),
+        metadata: astrid_events::EventMetadata::new(
+            astrid_events::ipc::GATEWAY_ELICIT_REPLY_SOURCE,
+        ),
         message: msg,
     });
 }
@@ -687,6 +684,26 @@ fn forward_event(
     Some(Event::default().event(sse_name).data(body))
 }
 
+fn forward_elicit_request(
+    event: &AstridEvent,
+    principal: &str,
+    uid: Option<PrincipalUid>,
+) -> Option<Event> {
+    let AstridEvent::Ipc { message, .. } = event else {
+        return None;
+    };
+    if message.source_id != Uuid::nil()
+        || message.topic != Topic::elicit_request()
+        || message.principal.as_deref() != Some(principal)
+        || message.transport_principal_uid != uid.map(|uid| *uid.as_bytes())
+        || !matches!(message.payload, IpcPayload::ElicitRequest { .. })
+    {
+        return None;
+    }
+    let body = serde_json::to_string(&message.payload).ok()?;
+    Some(Event::default().event("elicit").data(body))
+}
+
 fn forward_control_request(
     event: &Arc<AstridEvent>,
     principal: &str,
@@ -709,12 +726,6 @@ fn forward_control_request(
                 || message.request_owner != Some(request_owner)
                 || payload_owner != &request_owner.to_string()
             {
-                return None;
-            }
-            serde_json::to_value(&message.payload).ok()?
-        },
-        IpcPayload::ElicitRequest { .. } => {
-            if message.principal.as_deref() != Some(principal) {
                 return None;
             }
             serde_json::to_value(&message.payload).ok()?
