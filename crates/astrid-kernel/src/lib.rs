@@ -2023,6 +2023,10 @@ impl Kernel {
                  running={expected_scope:?}, installed={installed:?}"
                 )
             })?;
+        #[cfg(target_os = "linux")]
+        let archive =
+            self.confirm_native_package(bound.as_ref(), &runtime_dir, principal, &manifest)?;
+        #[cfg(not(target_os = "linux"))]
         if let Some(bound) = bound.as_ref() {
             self.confirm_published_materialization(&runtime_dir, principal, &manifest, bound)?;
         }
@@ -2038,7 +2042,7 @@ impl Kernel {
                 (!system_runtime).then_some(principal),
                 runtime_id.clone(),
                 #[cfg(target_os = "linux")]
-                None,
+                archive,
             )
             .await?;
         if !manifest_path.exists() {
