@@ -18,6 +18,10 @@ use crate::capabilities::{AstridClientHandler, ServerNotice};
 use crate::config::{RestartPolicy, ServerConfig, ServersConfig};
 use crate::error::{McpError, McpResult};
 mod command;
+#[cfg(target_os = "linux")]
+mod linux_launch;
+#[cfg(target_os = "linux")]
+pub use linux_launch::{LINUX_LAUNCH_GATE_ARGUMENT, LINUX_LAUNCH_RELEASE};
 mod stdio;
 mod stdio_policy;
 mod supervision;
@@ -111,6 +115,8 @@ pub struct ServerManager {
     /// Running servers.
     running: Arc<RwLock<HashMap<String, RunningServer>>>,
     supervision: std::sync::Mutex<supervision::Supervision>,
+    #[cfg(target_os = "linux")]
+    linux_launch: std::sync::OnceLock<linux_launch::LinuxLaunch>,
     /// Warning threshold for a graceful shutdown that remains owned until done.
     shutdown_timeout: std::time::Duration,
     /// Workspace root for sandbox writable directory.
@@ -144,6 +150,8 @@ impl ServerManager {
             configs,
             running: Arc::new(RwLock::new(HashMap::new())),
             supervision: std::sync::Mutex::default(),
+            #[cfg(target_os = "linux")]
+            linux_launch: std::sync::OnceLock::new(),
             shutdown_timeout,
             workspace_root: None,
             capsule_log_dir: None,
@@ -337,7 +345,7 @@ impl ServerManager {
         command: &str,
         config: &ServerConfig,
         allow_network: bool,
-    ) -> McpResult<tokio::process::Command> {
+    ) -> McpResult<command::PreparedStdio> {
         use astrid_workspace::ProcessSandboxConfig;
 
         // config.cwd doubles as both the sandbox writable root and the process CWD.
@@ -363,7 +371,15 @@ impl ServerManager {
             ),
         })?;
 
-        // Resolve ~/.astrid/ path - this is mandatory for untrusted servers.
+        // Hosted Linux supplies the exact lifecycle-selected home.
+        #[cfg(target_os = "linux")]
+        let launch = self.linux_launch.get();
+        #[cfg(target_os = "linux")]
+        let astrid_home = match launch {
+            Some(launch) => launch.home.root().to_owned(),
+            None => Self::resolve_astrid_home()?,
+        };
+        #[cfg(not(target_os = "linux"))]
         let astrid_home = Self::resolve_astrid_home()?;
         Self::validate_sandbox_path(&astrid_home, "astrid_home")?;
 
@@ -371,6 +387,11 @@ impl ServerManager {
         let mut sandbox_config = ProcessSandboxConfig::new(&writable_root)
             .with_network(allow_network)
             .with_protected_runtime_home(astrid_home);
+        #[cfg(target_os = "linux")]
+        if let Some(launch) = launch {
+            sandbox_config =
+                sandbox_config.with_protected_lifecycle_control(launch.control.clone());
+        }
         if let Some(policy) = self.sandbox_policy_override {
             sandbox_config = sandbox_config.with_policy(policy);
         }
@@ -455,7 +476,14 @@ impl ServerManager {
                     reason: e.to_string(),
                 });
 
-        let mut cmd = command::assemble_child(sandbox_prefix, &resolved_command, &config.args)?;
+        let mut prepared = command::assemble_child(
+            sandbox_prefix,
+            &resolved_command,
+            &config.args,
+            #[cfg(target_os = "linux")]
+            launch,
+        )?;
+        let cmd = &mut prepared.command;
 
         // Environment scrubbing: clear inherited env, re-add safe vars.
         cmd.env_clear();
@@ -496,7 +524,7 @@ impl ServerManager {
             "Spawning sandboxed MCP server"
         );
 
-        Ok(cmd)
+        Ok(prepared)
     }
 
     /// Validate a path for use in sandbox configuration.

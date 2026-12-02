@@ -856,6 +856,7 @@ dependencies = [
  "astrid-capabilities",
  "astrid-core",
  "astrid-crypto",
+ "astrid-storage",
  "astrid-workspace",
  "async-trait",
  "nix 0.31.3",

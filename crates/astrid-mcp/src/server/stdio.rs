@@ -51,7 +51,7 @@ impl<'a> StdioStart<'a> {
             McpError::ConfigError(format!("No command specified for stdio server {name}"))
         })?;
 
-        let mut cmd = self.manager.prepare_stdio_command(name, command, config)?;
+        let mut prepared = self.manager.prepare_stdio(name, command, config)?;
 
         // Redirect capsule stderr to a per-capsule daily log file if configured.
         if let Some(ref log_dir) = self.manager.capsule_log_dir {
@@ -65,12 +65,26 @@ impl<'a> StdioStart<'a> {
                 .append(true)
                 .open(&log_path)
             {
-                cmd.stderr(file);
+                prepared.command.stderr(file);
                 info!(server = name, log = %log_path.display(), "Redirecting capsule stderr to log file");
             }
         }
 
-        self.spawn(wrap_process_tree(cmd))
+        let command = wrap_process_tree(prepared.command);
+        #[cfg(target_os = "linux")]
+        if let Some(report) = prepared.report {
+            let launch = self.manager.linux_launch.get().ok_or_else(|| {
+                McpError::ConfigError("native containment authority missing at launch".to_owned())
+            })?;
+            let transport = OwnedProcessTransport::new_observed_with_admission(
+                command,
+                |receipt| self.record_termination(receipt),
+                |pid, stdin| launch.admit(report, pid, stdin),
+            )
+            .map_err(|error| self.start_error(&error))?;
+            return Ok(StartedStdio(transport));
+        }
+        self.spawn(command)
     }
 
     pub(super) fn spawn(
@@ -78,18 +92,26 @@ impl<'a> StdioStart<'a> {
         command: process_wrap::tokio::CommandWrap,
     ) -> McpResult<StartedStdio> {
         let transport = OwnedProcessTransport::new_observed(command, |receipt| {
-            self.manager
-                .supervision
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .record(self.registration, receipt.clone());
-            self.registration.record_termination(receipt);
+            self.record_termination(receipt);
         })
-        .map_err(|error| McpError::ServerStartFailed {
+        .map_err(|error| self.start_error(&error))?;
+        Ok(StartedStdio(transport))
+    }
+
+    fn record_termination(&self, receipt: ProcessTermination) {
+        self.manager
+            .supervision
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record(self.registration, receipt.clone());
+        self.registration.record_termination(receipt);
+    }
+
+    fn start_error(&self, error: &std::io::Error) -> McpError {
+        McpError::ServerStartFailed {
             name: self.registration.key().to_owned(),
             reason: error.to_string(),
-        })?;
-        Ok(StartedStdio(transport))
+        }
     }
 }
 

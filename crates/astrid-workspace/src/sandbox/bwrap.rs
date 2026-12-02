@@ -267,6 +267,7 @@ impl ProcessSandboxConfig {
         let mut pins = Vec::new();
         for path in std::iter::once(&self.writable_root).chain(&self.extra_write_paths) {
             let (resolved, file) = open_bind_source(path)?;
+            self.validate_lifecycle_grant(&resolved)?;
             if let Some(root) = &self.protected_runtime_home {
                 let home = astrid_core::dirs::AstridHome::from_path(root);
                 super::runtime_media::validate_mcp_grants(&home, [resolved.as_path()])?;

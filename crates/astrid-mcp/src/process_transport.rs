@@ -18,6 +18,8 @@ use tracing::warn;
 mod admission_tests;
 mod cleanup_handoff;
 #[cfg(target_os = "linux")]
+pub(crate) mod launch_release_policy;
+#[cfg(target_os = "linux")]
 pub(crate) mod linux_scope;
 mod registration_receipt;
 

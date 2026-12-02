@@ -19,6 +19,8 @@ use clap::Parser;
 mod native_containment;
 /// Explicitly bound native secret responder; not enabled by default.
 pub mod native_input;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod native_launch_gate;
 
 #[cfg(unix)]
 #[derive(Clone, Copy)]
@@ -36,6 +38,10 @@ enum StoreShutdown {
 /// Returns boot, shutdown, or durable-finalization errors without claiming a
 /// successful retirement. Failed boots retain their recovery evidence.
 pub fn run_to_completion() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(result) = native_launch_gate::intercept() {
+        return result.context("Execute native MCP gate payload");
+    }
     // Help/version must not acquire ownership of a running installation.
     run_to_completion_with_args(Args::parse())
 }
@@ -75,6 +81,8 @@ fn run_native_to_completion(args: Args) -> Result<()> {
         let pending = runtime.block_on(run_with_args(
             args,
             home,
+            &lifecycle,
+            true,
             StoreShutdown::RetainForFinalization,
         ))?;
         // Runtime drop joins blocking work (including gateway KV commits) and
@@ -293,8 +301,8 @@ pub async fn run() -> Result<()> {
     let args = Args::parse();
     #[cfg(unix)]
     {
-        let (home, _lifecycle) = acquire_native_lifecycle()?;
-        run_with_args(args, home, StoreShutdown::Close)
+        let (home, lifecycle) = acquire_native_lifecycle()?;
+        run_with_args(args, home, &lifecycle, false, StoreShutdown::Close)
             .await
             .map(|_| ())
     }
@@ -312,6 +320,8 @@ pub async fn run() -> Result<()> {
 async fn run_with_args(
     args: Args,
     astrid_home: astrid_core::dirs::AstridHome,
+    lifecycle: &astrid_storage::principal_state::RuntimeLifecycleGuard,
+    executable_dispatch: bool,
     shutdown: StoreShutdown,
 ) -> Result<Option<astrid_storage::principal_state::PendingRuntimeFinalization>> {
     let workspace_layout = match std::env::var("ASTRID_WORKSPACE_STATE_DIR") {
@@ -370,6 +380,26 @@ async fn run_with_args(
     )
     .await
     .map_err(|e| anyhow::anyhow!("Failed to boot Kernel: {e}"))?;
+    #[cfg(target_os = "linux")]
+    {
+        // Only the executable entry dispatches the payload gate argument.
+        let gate = if executable_dispatch {
+            Some(std::fs::File::open("/proc/self/exe").context("Open native MCP payload gate")?)
+        } else {
+            None
+        };
+        kernel
+            .mcp
+            .server_manager()
+            .bind_linux_containment(
+                astrid_home.clone(),
+                lifecycle.native_containment_journal()?,
+                gate,
+            )
+            .context("Bind native MCP containment before capsule activation")?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (lifecycle, executable_dispatch);
     let native_listener = claim_daemon_listener(&kernel, args.ephemeral)?;
     let private_inputs = native_input::configure(&kernel, &unified_cfg)?;
     kernel

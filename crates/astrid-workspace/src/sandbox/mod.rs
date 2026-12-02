@@ -775,6 +775,8 @@ pub struct ProcessSandboxConfig {
     /// Paths to overlay with empty tmpfs (Linux) or exclude (macOS), blocking access.
     hidden_paths: Vec<PathBuf>,
     protected_runtime_home: Option<PathBuf>,
+    #[cfg(target_os = "linux")]
+    protected_lifecycle_control: Option<PathBuf>,
     /// Read-only file injections: host-verified bytes exposed at an in-sandbox
     /// `target`. On macOS the snapshot is materialized at `target` (so
     /// `source == target`) and the profile gets a read-allow plus a trailing
@@ -801,6 +803,8 @@ impl ProcessSandboxConfig {
             allow_network: true,
             hidden_paths: Vec::new(),
             protected_runtime_home: None,
+            #[cfg(target_os = "linux")]
+            protected_lifecycle_control: None,
             ro_injections: Vec::new(),
             policy: SandboxPolicy::from_env(),
         }

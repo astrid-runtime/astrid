@@ -4,34 +4,50 @@ use crate::config::ServerConfig;
 use crate::error::{McpError, McpResult};
 use tokio::process::Command;
 
+pub(super) struct PreparedStdio {
+    pub(super) command: Command,
+    #[cfg(target_os = "linux")]
+    pub(super) report: Option<astrid_workspace::sandbox::LinuxSandboxLaunchReport>,
+}
+
+impl PreparedStdio {
+    fn ordinary(command: Command) -> Self {
+        Self {
+            command,
+            #[cfg(target_os = "linux")]
+            report: None,
+        }
+    }
+}
+
 struct NativeBuilder<'a> {
     manager: &'a ServerManager,
     name: &'a str,
 }
 
-impl stdio_policy::Builder<ServerConfig, Command, McpError> for NativeBuilder<'_> {
+impl stdio_policy::Builder<ServerConfig, PreparedStdio, McpError> for NativeBuilder<'_> {
     fn sandboxed(
         &mut self,
         program: &str,
         config: &ServerConfig,
         network: bool,
-    ) -> McpResult<Command> {
+    ) -> McpResult<PreparedStdio> {
         self.manager
             .build_sandboxed_command(self.name, program, config, network)
     }
 
-    fn direct(&mut self, program: &str, config: &ServerConfig) -> Command {
-        build_unsandboxed_command(self.name, program, config)
+    fn direct(&mut self, program: &str, config: &ServerConfig) -> PreparedStdio {
+        PreparedStdio::ordinary(build_unsandboxed_command(self.name, program, config))
     }
 }
 
 impl ServerManager {
-    pub(super) fn prepare_stdio_command(
+    pub(super) fn prepare_stdio(
         &self,
         name: &str,
         program: &str,
         config: &ServerConfig,
-    ) -> McpResult<Command> {
+    ) -> McpResult<PreparedStdio> {
         stdio_policy::prepare(
             &mut NativeBuilder {
                 manager: self,
@@ -43,6 +59,17 @@ impl ServerManager {
             config.allow_network,
         )
     }
+
+    #[cfg(test)]
+    pub(super) fn prepare_stdio_command(
+        &self,
+        name: &str,
+        program: &str,
+        config: &ServerConfig,
+    ) -> McpResult<Command> {
+        self.prepare_stdio(name, program, config)
+            .map(|prepared| prepared.command)
+    }
 }
 
 struct Child<'a> {
@@ -50,21 +77,52 @@ struct Child<'a> {
     args: &'a [String],
 }
 
-struct NativeAssembler;
+struct NativeAssembler {
+    #[cfg(target_os = "linux")]
+    gate: Option<std::sync::Arc<std::fs::File>>,
+}
 
-impl stdio_policy::Assembler<astrid_workspace::SandboxPrefix, Child<'_>, Command>
+impl stdio_policy::Assembler<astrid_workspace::SandboxPrefix, Child<'_>, McpResult<PreparedStdio>>
     for NativeAssembler
 {
-    fn wrapped(&mut self, prefix: astrid_workspace::SandboxPrefix, child: &Child<'_>) -> Command {
+    fn wrapped(
+        &mut self,
+        prefix: astrid_workspace::SandboxPrefix,
+        child: &Child<'_>,
+    ) -> McpResult<PreparedStdio> {
+        #[cfg(target_os = "linux")]
+        if let Some(gate) = self.gate.take() {
+            use super::linux_launch::{GATE_TARGET, LINUX_LAUNCH_GATE_ARGUMENT};
+
+            let (command, report) = prefix
+                .into_gated_reported_command(gate, std::path::Path::new(GATE_TARGET))
+                .map_err(McpError::IoError)?;
+            let mut command = Command::from(command);
+            command
+                .arg(GATE_TARGET)
+                .arg(LINUX_LAUNCH_GATE_ARGUMENT)
+                .arg(child.program)
+                .args(child.args);
+            return Ok(PreparedStdio {
+                command,
+                report: Some(report),
+            });
+        }
         let mut command = Command::from(prefix.into_command());
         command.arg(child.program).args(child.args);
-        command
+        Ok(PreparedStdio::ordinary(command))
     }
 
-    fn bare(&mut self, child: &Child<'_>) -> Command {
+    fn bare(&mut self, child: &Child<'_>) -> McpResult<PreparedStdio> {
+        #[cfg(target_os = "linux")]
+        if self.gate.is_some() {
+            return Err(McpError::ConfigError(
+                "hosted native MCP launch requires Bubblewrap containment".to_owned(),
+            ));
+        }
         let mut command = Command::new(child.program);
         command.args(child.args);
-        command
+        Ok(PreparedStdio::ordinary(command))
     }
 }
 
@@ -72,6 +130,25 @@ pub(super) fn assemble_child(
     prefix: McpResult<Option<astrid_workspace::SandboxPrefix>>,
     program: &std::path::Path,
     args: &[String],
-) -> McpResult<Command> {
-    stdio_policy::assemble(&mut NativeAssembler, prefix, &Child { program, args })
+    #[cfg(target_os = "linux")] launch: Option<&super::linux_launch::LinuxLaunch>,
+) -> McpResult<PreparedStdio> {
+    #[cfg(target_os = "linux")]
+    let gate = match launch {
+        Some(launch) => Some(std::sync::Arc::clone(launch.gate.as_ref().ok_or_else(
+            || {
+                McpError::ConfigError(
+                    "hosted native MCP launch has no trusted payload gate".to_owned(),
+                )
+            },
+        )?)),
+        None => None,
+    };
+    stdio_policy::assemble(
+        &mut NativeAssembler {
+            #[cfg(target_os = "linux")]
+            gate,
+        },
+        prefix,
+        &Child { program, args },
+    )?
 }

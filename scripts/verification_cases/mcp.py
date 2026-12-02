@@ -84,6 +84,13 @@ def defects():
         lambda text: replace_once(text, "if scanned? {", "if scanned.unwrap_or(true) {"),
         journal,
     )
+    release = Path("crates/astrid-mcp/src/process_transport/launch_release_policy.rs")
+    yield (
+        "Native containment may release after failed durable publication",
+        release,
+        lambda text: replace_once(text, "launch.publish(scope)?;", "let _ = launch.publish(scope);"),
+        release,
+    )
     scope = Path("crates/astrid-mcp/src/process_transport/linux_scope_policy.rs")
     for name, valid, weakened in [
         ("foreign PID namespace", "return Err(wrong_namespace);", "return Ok(true);"),

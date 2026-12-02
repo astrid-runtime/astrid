@@ -1,5 +1,7 @@
 //! Runtime-media checks shared by capsule native processes and native MCP.
 
+#[cfg(target_os = "linux")]
+use std::fs::File;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -11,7 +13,17 @@ use super::{ProcessSandboxConfig, SandboxCommand, SandboxPrefix, resolve_sandbox
 pub(super) fn sensitive_astrid_paths() -> io::Result<Vec<PathBuf>> {
     let home = AstridHome::resolve()?;
     require_private_volume_links(&home)?;
-    Ok(SandboxCommand::sensitive_astrid_paths_in(&home))
+    let paths = SandboxCommand::sensitive_astrid_paths_in(&home);
+    #[cfg(target_os = "linux")]
+    let paths = {
+        let mut paths = paths;
+        let lock = home.lifecycle_lock_path()?;
+        if let Some(control) = lock.parent().filter(|path| path.is_dir()) {
+            paths.push(control.to_owned());
+        }
+        paths
+    };
+    Ok(paths)
 }
 
 impl SandboxPrefix {
@@ -56,6 +68,36 @@ impl SandboxPrefix {
         ))
     }
 
+    /// Attach the already opened running daemon executable as the gate inside
+    /// the sandbox. The gate mount is read-only and follows writable mounts.
+    ///
+    /// # Errors
+    /// Refuses an invalid Bubblewrap launch prefix or inaccessible report socket.
+    #[cfg(target_os = "linux")]
+    pub fn into_gated_reported_command(
+        mut self,
+        gate: std::sync::Arc<File>,
+        target: &Path,
+    ) -> io::Result<(std::process::Command, super::LinuxSandboxLaunchReport)> {
+        use std::os::fd::AsRawFd as _;
+
+        if self.args.last().is_none_or(|arg| arg != "--") {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "missing Bubblewrap option terminator",
+            ));
+        }
+        self.args.pop();
+        self.args.extend([
+            std::ffi::OsString::from("--ro-bind-fd"),
+            gate.as_raw_fd().to_string().into(),
+            target.as_os_str().into(),
+            "--".into(),
+        ]);
+        self.bind_sources.push(gate);
+        self.into_reported_command()
+    }
+
     /// Build a standard command while retaining verified Linux bind sources
     /// until Bubblewrap consumes them. Callers can convert it to Tokio.
     #[must_use]
@@ -78,7 +120,49 @@ impl ProcessSandboxConfig {
         self
     }
 
+    /// Hide the lifecycle journal from sandbox payloads and reject mounts
+    /// that could expose the same control directory.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn with_protected_lifecycle_control(mut self, path: PathBuf) -> Self {
+        self.hidden_paths.push(path.clone());
+        self.protected_lifecycle_control = Some(path);
+        self
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn validate_lifecycle_grant(&self, grant: &Path) -> io::Result<()> {
+        let Some(control) = &self.protected_lifecycle_control else {
+            return Ok(());
+        };
+        let physical_grant = resolve_sandbox_path(grant)?;
+        let physical_control = resolve_sandbox_path(control)?;
+        if grant.starts_with(control)
+            || control.starts_with(grant)
+            || physical_grant.starts_with(&physical_control)
+            || physical_control.starts_with(&physical_grant)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "native process grant overlaps lifecycle containment evidence",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn validate_protected_runtime_grants(&self) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        for grant in std::iter::once(self.writable_root.as_path())
+            .chain(self.extra_write_paths.iter().map(PathBuf::as_path))
+            .chain(
+                self.ro_injections
+                    .iter()
+                    .flat_map(|item| [item.source.as_path(), item.target.as_path()]),
+            )
+        {
+            self.validate_lifecycle_grant(grant)?;
+        }
+
         let Some(root) = &self.protected_runtime_home else {
             return Ok(());
         };

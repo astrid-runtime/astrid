@@ -1,0 +1,109 @@
+//! Hosted Linux launch authority, installed before capsule activation.
+
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use astrid_core::dirs::AstridHome;
+use astrid_storage::principal_state::{NativeContainmentJournal, NativeContainmentRecord};
+use astrid_workspace::sandbox::LinuxSandboxLaunchReport;
+use tokio::process::ChildStdin;
+
+use super::ServerManager;
+use crate::process_transport::launch_release_policy::{self, Launch};
+use crate::{LinuxContainmentScope, LinuxProcessView};
+
+/// Internal dispatch argument for the trusted daemon payload gate.
+pub const LINUX_LAUNCH_GATE_ARGUMENT: &str = "--astrid-internal-native-launch-v1";
+/// The one-byte affirmative release on the otherwise unused MCP stdin.
+pub const LINUX_LAUNCH_RELEASE: u8 = 1;
+
+pub(super) const GATE_TARGET: &str = "/tmp/.astrid-native-launch-v1";
+// This is local wrapper setup, before any protocol negotiation or guest work.
+const REPORT_DEADLINE: Duration = Duration::from_secs(10);
+
+pub(super) struct LinuxLaunch {
+    pub(super) home: AstridHome,
+    pub(super) control: PathBuf,
+    pub(super) gate: Option<Arc<File>>,
+    journal: NativeContainmentJournal,
+}
+
+impl ServerManager {
+    /// Bind the hosted Linux daemon's lifecycle authority before native launches.
+    ///
+    /// # Errors
+    /// Refuses a missing control directory or a second binding. A missing
+    /// trusted gate disables hosted untrusted native launches.
+    pub fn bind_linux_containment(
+        &self,
+        home: AstridHome,
+        journal: NativeContainmentJournal,
+        gate: Option<File>,
+    ) -> io::Result<()> {
+        let lock = home.lifecycle_lock_path()?;
+        let control = lock
+            .parent()
+            .map(Path::to_owned)
+            .ok_or_else(|| io::Error::other("missing native lifecycle control directory"))?;
+        let gate = gate.map(Arc::new);
+        self.linux_launch
+            .set(LinuxLaunch {
+                home,
+                control,
+                gate,
+                journal,
+            })
+            .map_err(|_| io::Error::other("native containment is already bound"))
+    }
+}
+
+impl LinuxLaunch {
+    pub(super) fn admit(
+        &self,
+        report: LinuxSandboxLaunchReport,
+        monitor: Option<u32>,
+        stdin: &mut ChildStdin,
+    ) -> io::Result<()> {
+        let monitor = monitor.ok_or_else(|| io::Error::other("missing Bubblewrap monitor PID"))?;
+        let reaper = report.reaper_pid(REPORT_DEADLINE)?.get();
+        let scope = LinuxProcessView::current()?.capture(monitor, reaper)?;
+        launch_release_policy::publish_then_release(
+            &mut JournalRelease {
+                journal: &self.journal,
+                stdin,
+            },
+            &scope,
+        )
+    }
+}
+
+struct JournalRelease<'a> {
+    journal: &'a NativeContainmentJournal,
+    stdin: &'a mut ChildStdin,
+}
+
+impl Launch<LinuxContainmentScope, io::Error> for JournalRelease<'_> {
+    fn publish(&mut self, scope: &LinuxContainmentScope) -> io::Result<()> {
+        self.journal
+            .publish(NativeContainmentRecord::from_bytes(scope.encode()))
+    }
+
+    fn release(&mut self, _scope: &LinuxContainmentScope) -> io::Result<()> {
+        loop {
+            match rustix::io::write(&*self.stdin, &[LINUX_LAUNCH_RELEASE]) {
+                Ok(1) => return Ok(()),
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "native launch gate was not released",
+                    ));
+                },
+                Err(rustix::io::Errno::INTR) => {},
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}

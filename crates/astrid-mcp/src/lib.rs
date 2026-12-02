@@ -80,6 +80,8 @@ pub use error::{McpError, McpResult};
 #[cfg(target_os = "linux")]
 pub use process_transport::linux_scope::{LinuxContainmentScope, LinuxProcessView};
 pub use secure::{SecureMcpClient, ToolAuthorization};
+#[cfg(target_os = "linux")]
+pub use server::{LINUX_LAUNCH_GATE_ARGUMENT, LINUX_LAUNCH_RELEASE};
 pub use server::{ServerManager, StartedStdio, StdioStart};
 pub use types::{ToolContent, ToolDefinition, ToolResult};
 
