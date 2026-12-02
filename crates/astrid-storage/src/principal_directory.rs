@@ -57,6 +57,24 @@ impl PrincipalDirectoryState {
             reverse: reverse.map(|id| id.as_str().as_bytes()),
         }
     }
+
+    fn with_observed_pair<T, R>(
+        &self,
+        alias: &PrincipalId,
+        uid: PrincipalUid,
+        input: T,
+        operation: impl FnOnce(T) -> R,
+    ) -> Result<R, T> {
+        let observed = self.observe(alias, &uid);
+        binding::with_pair(
+            observed.alias,
+            observed.uid,
+            observed.forward,
+            observed.reverse,
+            input,
+            operation,
+        )
+    }
 }
 
 impl PrincipalDirectory {
@@ -214,18 +232,22 @@ impl PrincipalDirectory {
         operation: impl FnOnce(T) -> R,
     ) -> Result<R, T> {
         let state = self.inner.read();
-        let (forward, reverse) =
-            binding::observations(&state.aliases, &state.principals, alias, &uid);
-        let result = binding::with_pair(
-            alias.as_str().as_bytes(),
-            uid.as_bytes(),
-            forward.map(PrincipalUid::as_bytes),
-            reverse.map(|id| id.as_str().as_bytes()),
-            input,
-            operation,
-        );
-        drop(state);
-        result
+        state.with_observed_pair(alias, uid, input, operation)
+    }
+
+    // The catalog worker already holds other authority guards. Refuse
+    // contention here instead of blocking while holding those guards.
+    pub(crate) fn try_with_bound_input<T, R>(
+        &self,
+        alias: &PrincipalId,
+        uid: PrincipalUid,
+        input: T,
+        operation: impl FnOnce(T) -> R,
+    ) -> Result<R, T> {
+        let Some(state) = self.inner.try_read() else {
+            return Err(input);
+        };
+        state.with_observed_pair(alias, uid, input, operation)
     }
 
     /// Run a synchronous operation through the captured caller and target bindings.

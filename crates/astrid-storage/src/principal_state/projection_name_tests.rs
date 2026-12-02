@@ -120,3 +120,63 @@ async fn projection_diagnostic_reads_only_the_selected_owner_catalog() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn projection_diagnostic_worker_retains_authority_after_waiter_cancels() {
+    use std::sync::{Mutex, TryLockError, mpsc};
+    use std::time::Duration;
+    use tokio::sync::oneshot;
+
+    let directory = tempfile::tempdir().expect("tempdir");
+    let home = AstridHome::from_path(directory.path());
+    let store = open_runtime_principal_store(&home, unlimited_quota())
+        .await
+        .expect("open store");
+    let StateOwner::Principal(uid) = create_principal(&store, "alice").await else {
+        panic!("expected principal owner");
+    };
+    let alias = PrincipalId::new("alice").expect("valid alias");
+    let authority = Arc::new(Mutex::new(()));
+    let worker_authority = Arc::clone(&authority);
+    let (started, entered) = oneshot::channel();
+    let (release, released) = mpsc::channel();
+    let (finished, exited) = oneshot::channel();
+    let deadline = Duration::from_secs(5);
+    let waiter = tokio::spawn(async move {
+        store
+            .projection_name_diagnostic_for_alias_with(
+                alias,
+                uid,
+                ProjectionNamePolicyPreset::UnicodeCanonicalCaselessV1,
+                move |read| {
+                    let guard = worker_authority.lock().expect("enter worker authority");
+                    started.send(()).expect("notify worker admission");
+                    released.recv_timeout(deadline).expect("release worker");
+                    let names = read.read();
+                    drop(guard);
+                    finished.send(names.is_ok()).expect("notify worker exit");
+                    names
+                },
+            )
+            .await
+    });
+
+    tokio::time::timeout(deadline, entered)
+        .await
+        .expect("worker starts")
+        .expect("worker acknowledged authority");
+    waiter.abort();
+    assert!(waiter.await.expect_err("cancelled waiter").is_cancelled());
+    assert!(matches!(
+        authority.try_lock(),
+        Err(TryLockError::WouldBlock)
+    ));
+    release.send(()).expect("release worker");
+    assert!(
+        tokio::time::timeout(deadline, exited)
+            .await
+            .expect("worker finishes")
+            .expect("receive worker read result")
+    );
+    assert!(authority.try_lock().is_ok());
+}

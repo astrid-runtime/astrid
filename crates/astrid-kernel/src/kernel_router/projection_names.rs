@@ -166,8 +166,9 @@ async fn handle(
     };
 
     #[cfg(not(target_family = "wasm"))]
-    if let (Some(store), Ok(uid)) = (kernel.principal_store.as_ref(), &captured) {
-        let reply = read_bound_report(kernel, store, &caller, *uid, pinned_device, policy).await;
+    if let (Some(store), Ok(_)) = (kernel.principal_store.as_ref(), &captured) {
+        let authorization = Arc::new(authorization);
+        let reply = read_bound_report(kernel, store, &authorization, pinned_device, policy).await;
         publish_bound_reply(
             kernel,
             &authorization,
@@ -221,20 +222,11 @@ fn publish_bound_reply(
     if kernel
         .event_bus
         .publish_guarded(event, || {
-            // Group policy publication takes this lock. Other profile
-            // mutations also invalidate the snapshot under the cache lock.
-            let administration = kernel.admin_write_lock.try_lock().ok()?;
-            if !Arc::ptr_eq(&kernel.groups.load(), &authorization.groups) {
-                return None;
-            }
-            let retirement = kernel.capabilities.try_hold_unfenced_principal(caller)?;
+            let policy = try_hold_diagnostic_policy(kernel, authorization)?;
             let directory = kernel
                 .principal_directory
                 .try_guard_binding(caller, authorization.expected_uid?)?;
-            let profile = kernel
-                .profile_cache
-                .try_hold_snapshot(caller, &authorization.profile)?;
-            Some((administration, retirement, directory, profile))
+            Some((policy, directory))
         })
         .is_none()
     {
@@ -247,6 +239,26 @@ fn publish_bound_reply(
             KernelResponse::Error("projection diagnostic binding unavailable".to_owned()),
         );
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn try_hold_diagnostic_policy<'a>(
+    kernel: &'a crate::Kernel,
+    authorization: &super::AuthorizedRequest,
+) -> Option<impl Sized + use<'a>> {
+    // Group publication takes the administration lock. The profile cache
+    // also serializes removal and invalidation with its own write lock.
+    let administration = kernel.admin_write_lock.try_lock().ok()?;
+    let groups = kernel.groups.load_full();
+    if !Arc::ptr_eq(&groups, &authorization.groups) {
+        return None;
+    }
+    let caller = &authorization.principal;
+    let retirement = kernel.capabilities.try_hold_unfenced_principal(caller)?;
+    let profile = kernel
+        .profile_cache
+        .try_hold_snapshot(caller, &authorization.profile)?;
+    Some((administration, retirement, profile))
 }
 
 fn publish_notice(
@@ -271,18 +283,14 @@ fn publish_notice(
 
 #[cfg(not(target_family = "wasm"))]
 async fn read_bound_report(
-    kernel: &crate::Kernel,
+    kernel: &Arc<crate::Kernel>,
     store: &astrid_storage::RuntimePrincipalStore,
-    caller: &astrid_core::principal::PrincipalId,
-    uid: astrid_core::identity::PrincipalUid,
+    authorization: &Arc<super::AuthorizedRequest>,
     device: astrid_events::ipc::DeviceStamp<'_>,
     policy: ProjectionNamePolicyPreset,
 ) -> Result<serde_json::Value, String> {
-    admit_management_request(kernel, caller, Some(uid), device, REQUIRED_CAPABILITY)
-        .await
-        .map_err(|error| error.to_string())?;
-    let response = store
-        .projection_name_diagnostic_for_alias(caller.clone(), uid, policy)
+    let caller = &authorization.principal;
+    let response = read_bound_catalog(kernel, store, authorization, policy)
         .await
         .map_err(|error| error.to_string())
         .and_then(|report| {
@@ -291,10 +299,48 @@ async fn read_bound_report(
         });
     // Bus publication follows this observation. Keep bus observers outside
     // the directory lock, since an observer can call back into the directory.
-    admit_management_request(kernel, caller, Some(uid), device, REQUIRED_CAPABILITY)
-        .await
-        .map_err(|error| error.to_string())?;
+    admit_management_request(
+        kernel,
+        caller,
+        authorization.expected_uid,
+        device,
+        REQUIRED_CAPABILITY,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
     response
+}
+
+#[cfg(not(target_family = "wasm"))]
+async fn read_bound_catalog(
+    kernel: &Arc<crate::Kernel>,
+    store: &astrid_storage::RuntimePrincipalStore,
+    authorization: &Arc<super::AuthorizedRequest>,
+    policy: ProjectionNamePolicyPreset,
+) -> astrid_storage::StorageResult<astrid_core::kernel_api::ProjectionNameDiagnostic> {
+    let uid = authorization.expected_uid.ok_or_else(|| {
+        astrid_storage::StorageError::InvalidKey(
+            "projection diagnostic owner unavailable".to_owned(),
+        )
+    })?;
+    let worker_kernel = Arc::clone(kernel);
+    let worker_authorization = Arc::clone(authorization);
+    store
+        .projection_name_diagnostic_for_alias_with(
+            authorization.principal.clone(),
+            uid,
+            policy,
+            move |read| {
+                let _admission = try_hold_diagnostic_policy(&worker_kernel, &worker_authorization)
+                    .ok_or_else(|| {
+                        astrid_storage::StorageError::InvalidKey(
+                            "projection diagnostic policy unavailable".to_owned(),
+                        )
+                    })?;
+                read.read()
+            },
+        )
+        .await
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
@@ -355,10 +401,18 @@ mod tests {
                 &caller,
             ))
             .expect("save principal profile");
-        let authorization =
+        let authorization = Arc::new(
             admit_management_request(&kernel, &caller, Some(uid), device, REQUIRED_CAPABILITY)
                 .await
-                .expect("authorize diagnostic");
+                .expect("authorize diagnostic"),
+        );
+        let store = kernel.principal_store.as_ref().expect("runtime storage");
+        let policy = ProjectionNamePolicyPreset::UnicodeCanonicalCaselessV1;
+        assert!(
+            read_bound_catalog(&kernel, store, &authorization, policy)
+                .await
+                .is_ok()
+        );
         let topic = Topic::kernel_response("projection_names.retirement");
         let mut responses = kernel.event_bus.subscribe_topic(topic.as_str());
         let owner = Some(RequestOwnerId::generate());
@@ -384,6 +438,32 @@ mod tests {
         };
         assert_eq!(send(), report);
 
+        apply_policy_change(change, &kernel, &authorization, &fingerprint).await;
+        assert_eq!(
+            kernel
+                .principal_directory
+                .bound_uid(&caller, Some(uid))
+                .expect("live binding"),
+            uid
+        );
+        let read = read_bound_catalog(&kernel, store, &authorization, policy).await;
+        assert!(
+            matches!(read, Err(astrid_storage::StorageError::InvalidKey(reason))
+            if reason == "projection diagnostic policy unavailable")
+        );
+        let response: KernelResponse = serde_json::from_value(send()).expect("refusal frame");
+        assert!(matches!(response, KernelResponse::Error(reason)
+            if reason == "projection diagnostic binding unavailable"));
+        assert!(responses.try_recv().is_none());
+    }
+
+    async fn apply_policy_change(
+        change: PolicyChange,
+        kernel: &crate::Kernel,
+        authorization: &super::super::AuthorizedRequest,
+        fingerprint: &str,
+    ) {
+        let caller = &authorization.principal;
         match change {
             PolicyChange::RetirePrincipal => {
                 kernel
@@ -392,10 +472,10 @@ mod tests {
                     .await;
             },
             PolicyChange::RemoveDevice => {
-                let key = DeviceKeyId::new(fingerprint.as_str()).expect("fingerprint");
+                let key = DeviceKeyId::new(fingerprint).expect("fingerprint");
                 let removal = kernel
                     .profile_cache
-                    .remove_paired_device(&caller, &key)
+                    .remove_paired_device(caller, &key)
                     .expect("apply device revocation");
                 assert!(matches!(
                     removal,
@@ -408,16 +488,5 @@ mod tests {
                 kernel.groups.store(replacement);
             },
         }
-        assert_eq!(
-            kernel
-                .principal_directory
-                .bound_uid(&caller, Some(uid))
-                .expect("live binding"),
-            uid
-        );
-        let response: KernelResponse = serde_json::from_value(send()).expect("refusal frame");
-        assert!(matches!(response, KernelResponse::Error(reason)
-            if reason == "projection diagnostic binding unavailable"));
-        assert!(responses.try_recv().is_none());
     }
 }

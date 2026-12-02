@@ -1,4 +1,5 @@
 //! Native projection-name report reads bound to an explicit owner.
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use astrid_core::identity::PrincipalUid;
@@ -6,8 +7,56 @@ use astrid_core::kernel_api::{ProjectionNameDiagnostic, ProjectionNamePolicyPres
 use astrid_core::principal::PrincipalId;
 
 use super::{NativePrincipalContentStore, RuntimePrincipalStore, StateOwner};
+use crate::PrincipalDirectory;
 use crate::content::{ContentName, ProjectionNamePolicy, plan_projection_names};
 use crate::error::{StorageError, StorageResult};
+
+/// A single catalog read for the alias and immutable owner captured by the worker.
+///
+/// The host adapter can hold its policy guards while consuming this value.
+/// Planning runs after the adapter returns and releases those guards.
+pub struct ProjectionCatalogRead<'a> {
+    content: &'a NativePrincipalContentStore,
+    directory: &'a PrincipalDirectory,
+    alias: &'a PrincipalId,
+    uid: PrincipalUid,
+    preset: ProjectionNamePolicyPreset,
+}
+
+/// Names returned by the bound catalog read, with its original projection policy.
+pub struct ProjectionCatalogNames<'read> {
+    names: Vec<ContentName>,
+    preset: ProjectionNamePolicyPreset,
+    // The adapter can return only a result from its own read scope.
+    scope: PhantomData<fn(&'read ()) -> &'read ()>,
+}
+
+impl<'read> ProjectionCatalogRead<'read> {
+    /// Read names only from the captured owner's catalog.
+    ///
+    /// # Errors
+    /// Returns an error if the binding is unavailable or the catalog cannot be read.
+    pub fn read(self) -> StorageResult<ProjectionCatalogNames<'read>> {
+        self.directory
+            .try_with_bound_input(
+                self.alias,
+                self.uid,
+                (self.uid, self.preset),
+                |(owner, preset)| {
+                    catalog_names(self.content, StateOwner::Principal(owner)).map(|names| {
+                        ProjectionCatalogNames {
+                            names,
+                            preset,
+                            scope: PhantomData,
+                        }
+                    })
+                },
+            )
+            .map_err(|_| {
+                StorageError::InvalidKey(format!("principal {} binding unavailable", self.alias))
+            })?
+    }
+}
 
 impl RuntimePrincipalStore {
     /// Inspect the exact catalog of a supplied durable owner.
@@ -37,22 +86,49 @@ impl RuntimePrincipalStore {
         uid: PrincipalUid,
         preset: ProjectionNamePolicyPreset,
     ) -> StorageResult<ProjectionNameDiagnostic> {
+        self.projection_name_diagnostic_for_alias_with(alias, uid, preset, read_catalog)
+            .await
+    }
+
+    /// Run the supplied policy adapter on the blocking worker around the read.
+    ///
+    /// The adapter must decide admission and retain its guards through the read,
+    /// so cancelling the async waiter cannot release them while the read runs.
+    ///
+    /// # Errors
+    /// Returns a refusal, catalog error or projection planning error.
+    pub async fn projection_name_diagnostic_for_alias_with(
+        &self,
+        alias: PrincipalId,
+        uid: PrincipalUid,
+        preset: ProjectionNamePolicyPreset,
+        with_authority: impl for<'read> FnOnce(
+            ProjectionCatalogRead<'read>,
+        ) -> StorageResult<ProjectionCatalogNames<'read>>
+        + Send
+        + 'static,
+    ) -> StorageResult<ProjectionNameDiagnostic> {
         let content = Arc::clone(&self.content);
         let directory = self.principal_directory();
         tokio::task::spawn_blocking(move || {
-            let (names, policy) = directory
-                .with_bound_input(&alias, uid, (uid, preset), |(owner, policy)| {
-                    catalog_names(&content, StateOwner::Principal(owner))
-                        .map(|names| (names, policy))
-                })
-                .map_err(|_| {
-                    StorageError::InvalidKey(format!("principal {alias} changed owners"))
-                })??;
-            plan_diagnostic(&names, policy)
+            let read = ProjectionCatalogRead {
+                content: &content,
+                directory: &directory,
+                alias: &alias,
+                uid,
+                preset,
+            };
+            let result = with_authority(read)?;
+            plan_diagnostic(&result.names, result.preset)
         })
         .await
         .map_err(|error| worker_error(&error))?
     }
+}
+
+// A free function supplies the higher-ranked lifetime required by the adapter.
+fn read_catalog(read: ProjectionCatalogRead<'_>) -> StorageResult<ProjectionCatalogNames<'_>> {
+    read.read()
 }
 
 fn worker_error(error: &tokio::task::JoinError) -> StorageError {
