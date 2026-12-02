@@ -5,6 +5,18 @@ from .common import replace_once
 
 
 def defects():
+    budget = Path("crates/astrid-mcp/src/catalog_budget.rs")
+    for label, original, weakened in [
+        ("admit zero charge", "if bytes == 0 {\n            return false;\n        }", ""),
+        ("retain the old balance after an accepted charge", "self.remaining = remaining;", "let _ = remaining;"),
+        ("erase the balance after a rejected charge", "let Some(remaining) = self.remaining.checked_sub(bytes) else {\n            return false;", "let Some(remaining) = self.remaining.checked_sub(bytes) else {\n            self.remaining = 0;\n            return false;"),
+    ]:
+        yield (
+            f"Native MCP catalog budget may {label}",
+            budget,
+            lambda text, original=original, weakened=weakened: replace_once(text, original, weakened),
+            budget,
+        )
     refresh = Path("crates/astrid-mcp/src/capabilities/client/refresh_policy.rs")
     for label, original, weakened in [
         ("elect a second refresh owner", "*self = Self::Dirty;\n            false", "*self = Self::Dirty;\n            true"),

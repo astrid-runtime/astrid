@@ -247,21 +247,16 @@ impl ServerManager {
             .map(|info| ServerInfo::from_rmcp(info, name));
 
         // Fetch available tools
-        let rmcp_tools = match service.list_all_tools().await {
+        let tools = match crate::catalog_fetch::fetch_catalog(service.peer(), name).await {
             Ok(tools) => tools,
             Err(error) => {
                 if let Err(close_error) = service.close().await {
                     tracing::warn!(server = name, error = %close_error, "MCP startup close task failed");
                 }
                 drop(service);
-                return Err(startup_failure(name, McpError::from(error), &termination).await);
+                return Err(startup_failure(name, error, &termination).await);
             },
         };
-        let tools: Vec<ToolDefinition> = rmcp_tools
-            .iter()
-            .map(|t| ToolDefinition::from_rmcp(t, name))
-            .collect();
-
         info!(
             server = name,
             tool_count = tools.len(),

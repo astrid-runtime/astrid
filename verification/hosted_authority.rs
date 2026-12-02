@@ -723,6 +723,8 @@ mod mcp_cleanup_handoff;
 mod mcp_catalog_update;
 #[path = "../crates/astrid-mcp/src/capabilities/client/refresh_policy.rs"]
 mod mcp_refresh_policy;
+#[path = "../crates/astrid-mcp/src/catalog_budget.rs"]
+mod mcp_catalog_budget;
 #[path = "../crates/astrid-mcp/src/server/peer_selection.rs"]
 mod peer_selection;
 #[path = "../crates/astrid-mcp/src/server/tool_call.rs"]

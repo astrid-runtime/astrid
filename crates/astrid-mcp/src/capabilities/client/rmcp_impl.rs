@@ -23,8 +23,6 @@ use rmcp::service::{NotificationContext, RequestContext, RoleClient};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
-use crate::types::ToolDefinition;
-
 use super::super::convert::{convert_rmcp_schema, wrap_response_value};
 use super::super::roots::RootsRequest;
 use super::super::sampling::{SamplingContent, SamplingMessage, SamplingRequest};
@@ -271,11 +269,8 @@ impl rmcp::ClientHandler for AstridClientHandler {
         drop(manager);
 
         loop {
-            let tools = match context.peer.list_all_tools().await {
-                Ok(tools) => tools
-                    .iter()
-                    .map(|tool| ToolDefinition::from_rmcp(tool, server))
-                    .collect(),
+            let tools = match crate::catalog_fetch::fetch_catalog(&context.peer, server).await {
+                Ok(tools) => tools,
                 Err(error) => {
                     warn!(server = %server, %error, "Failed to refresh the MCP tool list");
                     if refresh.continue_if_dirty() {
