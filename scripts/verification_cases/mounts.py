@@ -15,7 +15,45 @@ from .common import (
 
 
 def defects():
+    operation = Path("crates/astrid-core/src/storage_filesystem/operation.rs")
+    destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
+        (
+            "a capsule publication path ignores the component boundary",
+            operation,
+            lambda text: replace_once(
+                text,
+                "if path.len() < end || (path.len() > end && path[end] != b'/') {",
+                "if path.len() < end {",
+            ),
+        ),
+        (
+            "a capsule publication rename ignores the destination",
+            operation,
+            lambda text: replace_once(
+                text,
+                "Self::Rename { from, to, .. } => is_publication_path(from.as_str()) || is_publication_path(to.as_str()),",
+                "Self::Rename { from, .. } => is_publication_path(from.as_str()),",
+            ),
+        ),
+        (
+            "a principal owner-root callback forwards a capsule publication mutation",
+            destination,
+            lambda text: replace_once(
+                text,
+                "if operation.mutates_capsule_publication() =>",
+                "if false =>",
+            ),
+        ),
+        (
+            "a capsule publication callback forwards a different admitted operation",
+            destination,
+            lambda text: replace_once(
+                text,
+                "_ => Backend::Filesystem(self, operation),",
+                "_ => Backend::Filesystem(self, Operation::Sync),",
+            ),
+        ),
         (
             "a content name admits a terminal parent component",
             FILESYSTEM_PATH,

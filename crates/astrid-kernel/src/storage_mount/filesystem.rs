@@ -321,24 +321,6 @@ impl<F: CallbackFilesystem> CallbackFilesystem for PrefixedFilesystem<F> {
     }
 }
 
-/// Whether an owner-root callback would change a package registry path.
-pub(super) fn changes_package_publication(operation: &StorageFilesystemOperationV1) -> bool {
-    use StorageFilesystemOperationV1::{
-        Create, Read, ReadDirectory, Remove, Rename, SetLength, Stat, Sync, VolumeInfo, Write,
-    };
-    use astrid_storage::is_capsule_publication_path;
-
-    match operation {
-        Create { path, .. } | Remove { path } | SetLength { path, .. } | Write { path, .. } => {
-            is_capsule_publication_path(path)
-        },
-        Rename { from, to, .. } => {
-            is_capsule_publication_path(from) || is_capsule_publication_path(to)
-        },
-        Read { .. } | ReadDirectory { .. } | Stat { .. } | Sync | VolumeInfo => false,
-    }
-}
-
 pub(super) fn execute_blocking(
     filesystem: &impl CallbackFilesystem,
     operation: StorageFilesystemOperationV1,

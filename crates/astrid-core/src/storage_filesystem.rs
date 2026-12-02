@@ -199,7 +199,10 @@ fn canonical_challenge_path(path: &Path) -> Result<String, String> {
 }
 
 mod operation;
-pub use operation::{StorageFilesystemEntryKindV1, StorageFilesystemOperationV1};
+pub use operation::{
+    CAPSULE_PUBLICATIONS_PREFIX, CAPSULES_PREFIX, StorageFilesystemEntryKindV1,
+    StorageFilesystemOperationV1,
+};
 
 /// Provider-independent filesystem metadata.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]

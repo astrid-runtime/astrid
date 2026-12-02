@@ -1,4 +1,4 @@
-//! Select the system administration projection only for writes on the system root.
+//! Route mount effects to their issued view and enforce reserved catalog paths.
 use super::callback::{OperationClass, operation_class};
 use super::subtree::{BoundSubtree, Owner};
 use astrid_core::storage_filesystem::StorageFilesystemOperationV1 as Operation;
@@ -14,20 +14,27 @@ pub(crate) enum Target<P, F, W> {
 }
 
 pub(crate) enum Backend<P, F, W> {
-    SystemProjection,
-    Filesystem(Target<P,F,W>),
+    SystemProjection(Operation),
+    ReadOnlyPublication,
+    Filesystem(Target<P,F,W>, Operation),
 }
 
 impl<P, F, W> Target<P,F,W> {
-    pub(crate) fn backend(self, operation: &Operation) -> (result: Backend<P,F,W>)
+    pub(crate) fn backend(self, operation: Operation) -> (result: Backend<P,F,W>)
         ensures
             (result is SystemProjection) ==
-                ((self matches Self::OwnerRoot(Owner::System)) && super::callback::access_class(*operation) == OperationClass::Write),
-            result matches Backend::Filesystem(target) ==> target == self,
+                ((self matches Self::OwnerRoot(Owner::System)) && super::callback::access_class(operation) == OperationClass::Write),
+            (result is ReadOnlyPublication) ==
+                ((self matches Self::OwnerRoot(Owner::Principal(_))) && operation.publication_mutation()),
+            result matches Backend::SystemProjection(request) ==> request == operation,
+            result matches Backend::Filesystem(target, request) ==> target == self && request == operation,
     {
-        match (&self, operation_class(operation)) {
-            (Self::OwnerRoot(Owner::System), OperationClass::Write) => Backend::SystemProjection,
-            _ => Backend::Filesystem(self),
+        match (&self, operation_class(&operation)) {
+            (Self::OwnerRoot(Owner::System), OperationClass::Write) => Backend::SystemProjection(operation),
+            (Self::OwnerRoot(Owner::Principal(_)), _) if operation.mutates_capsule_publication() => {
+                Backend::ReadOnlyPublication
+            },
+            _ => Backend::Filesystem(self, operation),
         }
     }
 }

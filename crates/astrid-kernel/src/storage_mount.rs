@@ -827,34 +827,37 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
             if is_mutation {
                 tokio::runtime::Handle::current().block_on(pause_mutation_for_test(&state));
             }
-            let result = match target.backend(&operation) {
-                Backend::SystemProjection => {
+            let result = match target.backend(operation) {
+                Backend::SystemProjection(operation) => {
                     admin_projection::execute(&backing.home, store, operation)
                 },
-                Backend::Filesystem(LeaseTarget::OwnerRoot(owner)) => {
-                    let owner = StateOwner::from(owner);
-                    if matches!(owner, StateOwner::Principal(_))
-                        && filesystem::changes_package_publication(&operation)
-                    {
-                        return failure(
-                            "read-only",
-                            "capsule publications require the capsule registry",
-                        );
-                    }
-                    let filesystem = AstridFilesystem::new(store.content(), owner);
+                Backend::ReadOnlyPublication => {
+                    return failure(
+                        "read-only",
+                        "capsule publications require the capsule registry",
+                    );
+                },
+                Backend::Filesystem(LeaseTarget::OwnerRoot(owner), operation) => {
+                    let filesystem = AstridFilesystem::new(store.content(), owner.into());
                     execute_blocking(&filesystem, operation)
                 },
-                Backend::Filesystem(LeaseTarget::WorkspaceBranch(owner, workspace)) => {
+                Backend::Filesystem(LeaseTarget::WorkspaceBranch(owner, workspace), operation) => {
                     let branches = WorkspaceBranchStore::new(store.content());
                     let filesystem = branches.filesystem(owner.into(), workspace);
                     execute_blocking(&filesystem, operation)
                 },
-                Backend::Filesystem(LeaseTarget::Subtree(BoundSubtree::FleetShared(uid))) => {
+                Backend::Filesystem(
+                    LeaseTarget::Subtree(BoundSubtree::FleetShared(uid)),
+                    operation,
+                ) => {
                     let filesystem =
                         AstridFilesystem::new_fleet_shared(store.content(), StateOwner::Fleet(uid));
                     execute_blocking(&filesystem, operation)
                 },
-                Backend::Filesystem(LeaseTarget::Subtree(BoundSubtree::PrincipalHome(uid))) => {
+                Backend::Filesystem(
+                    LeaseTarget::Subtree(BoundSubtree::PrincipalHome(uid)),
+                    operation,
+                ) => {
                     let filesystem = PrefixedFilesystem::principal_home(AstridFilesystem::new(
                         store.content(),
                         StateOwner::Principal(uid),

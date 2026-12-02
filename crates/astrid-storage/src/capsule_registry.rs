@@ -20,19 +20,12 @@ use crate::content::{
 };
 use crate::engine::PrincipalProjectionEngine;
 
+use astrid_core::storage_filesystem::CAPSULE_PUBLICATIONS_PREFIX;
 /// Prefix reserved for durable installed-capsule packages.
-pub const CAPSULES_PREFIX: &str = "capsules";
+pub use astrid_core::storage_filesystem::CAPSULES_PREFIX;
 const ARCHIVE_BASENAME: &str = "package.capsule";
 const META_BASENAME: &str = "meta.json";
 const AUTHORITY_BASENAME: &str = "authority.json";
-const PUBLICATIONS_PREFIX: &str = "capsule-publications";
-
-/// Check whether an owner-relative path is in the capsule publication namespace.
-#[must_use]
-pub fn is_capsule_publication_path(path: &str) -> bool {
-    let first = path.split('/').next().unwrap_or_default();
-    matches!(first, CAPSULES_PREFIX | PUBLICATIONS_PREFIX)
-}
 
 #[cfg(target_os = "linux")]
 mod launch_authority;
@@ -565,7 +558,7 @@ fn package_names(id: &str) -> Result<[ContentName; 3], CapsuleRegistryError> {
 
 fn publication_names(id: &str) -> Result<[ContentName; 4], CapsuleRegistryError> {
     let [archive, metadata, authority] = package_names(id)?;
-    let installation = ContentName::new(format!("{PUBLICATIONS_PREFIX}/{id}"))?;
+    let installation = ContentName::new(format!("{CAPSULE_PUBLICATIONS_PREFIX}/{id}"))?;
     Ok([archive, metadata, authority, installation])
 }
 
