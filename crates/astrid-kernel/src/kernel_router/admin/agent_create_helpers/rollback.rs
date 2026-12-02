@@ -256,7 +256,11 @@ pub(super) async fn fence_failed_initialization(
     // to the retirement check, never to a partially initialized runtime.
     // Exact-assignment reservation must succeed before this function is called.
     drop(views);
-    Ok(())
+    kernel
+        .device_sessions
+        .retire_principal(principal)
+        .await
+        .map_err(|error| format!("principal session retirement failed: {error}"))
 }
 
 fn ensure_legacy_secret_rollback_allowed(

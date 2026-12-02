@@ -1061,11 +1061,13 @@ impl Kernel {
         let ownership = ownership_store.load().await.map_err(|error| {
             std::io::Error::other(format!("Failed to load ownership graph: {error}"))
         });
+        let device_sessions = astrid_core::profile::device_sessions::DeviceSessions::default();
         let (capabilities, allowance_store) = authority_recovery::restore_retirement_fences(
             ownership,
             &principal_directory,
             capabilities,
             astrid_approval::AllowanceStore::new(),
+            &device_sessions,
         )?;
 
         // Initialize the MCP process manager with its security layer. Native
@@ -1346,7 +1348,7 @@ impl Kernel {
             local_egress: std::sync::RwLock::new(None),
             #[cfg(not(target_family = "wasm"))]
             native_secret_inputs: OnceLock::new(),
-            device_sessions: astrid_core::profile::device_sessions::DeviceSessions::default(),
+            device_sessions,
             system_capsules: RwLock::new(std::collections::HashSet::new()),
             http_limits,
             full_reload_in_flight: AtomicBool::new(false),

@@ -155,7 +155,7 @@ where
             return Err(format!("invalid claimed principal: {error}"));
         },
     };
-    let admission = sessions
+    let mut admission = sessions
         .challenge(principal.clone())
         .map_err(|e| e.to_string())?;
     let nonce_hex = generate_nonce_hex()?;
@@ -163,7 +163,16 @@ where
         .await
         .map_err(|error| format!("failed to send challenge: {error}"))?;
 
-    let signed = read_request(stream).await?;
+    let signed = tokio::select! {
+        biased;
+        () = admission.retired() => None,
+        result = read_request(stream) => Some(result?),
+    };
+    let Some(signed) = signed else {
+        drop(admission);
+        send_auth_failed(stream).await;
+        return Err("principal retired during handshake".to_owned());
+    };
     if signed.claimed_principal.as_deref() != Some(principal.as_str()) {
         send_auth_failed(stream).await;
         return Err("principal changed during handshake".to_string());
@@ -334,6 +343,41 @@ mod tests {
     #[tokio::test]
     async fn retirement_during_signed_challenge_refuses_the_old_nonce() {
         signed_handshake(true).await;
+    }
+
+    #[tokio::test]
+    async fn principal_retirement_closes_a_parked_native_challenge() {
+        let principal = PrincipalId::new("alice").expect("principal");
+        let keypair = astrid_crypto::KeyPair::generate();
+        let (_temp, home) = home_with_key(&principal, &keypair);
+        let token = SessionToken::generate();
+        let request = HandshakeRequest {
+            token: token.to_hex(),
+            protocol_version: PROTOCOL_VERSION,
+            client_version: "test".to_owned(),
+            claimed_principal: Some(principal.to_string()),
+            signature: None,
+        };
+        let (mut server, mut client) = tokio::io::duplex(16 * 1024);
+        let sessions = DeviceSessions::default();
+        let server_sessions = sessions.clone();
+        let task = tokio::spawn(async move {
+            validate_handshake(&mut server, &token, &home, &server_sessions).await
+        });
+        assert!(exchange(&mut client, &request).await.challenge.is_some());
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            sessions.retire_principal(&principal),
+        )
+        .await
+        .expect("the parked handshake releases the channel before its read deadline")
+        .expect("retire the principal");
+        let result = task.await.expect("listener task");
+        assert_eq!(
+            result.expect_err("retired challenge"),
+            "principal retired during handshake"
+        );
     }
 
     async fn signed_handshake(retire_during_challenge: bool) {

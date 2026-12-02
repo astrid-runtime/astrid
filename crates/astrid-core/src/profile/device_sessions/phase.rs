@@ -162,6 +162,44 @@ pub(super) fn bind_registered<S, F: Fn(&S, &S) -> bool>(
     Binding::Missing
 }
 
+/// Select every challenge and serving channel of this principal.
+pub(super) fn principal_slots<S>(entries: &[Entry<S>], owner: &str) -> (slots: Vec<usize>)
+    ensures
+        forall|j: usize| #[trigger] slots@.contains(j) ==
+            (j < entries.len() && entries@[j as int].owner@ == owner@),
+        slots@.no_duplicates(),
+{
+    broadcast use vstd::seq_lib::lemma_seq_contains_after_push;
+    let mut slots = Vec::new();
+    let mut i = 0usize;
+    while i < entries.len()
+        invariant
+            i <= entries.len(),
+            forall|j: usize| #[trigger] slots@.contains(j) ==
+                (j < i && entries@[j as int].owner@ == owner@),
+            slots@.no_duplicates(),
+        decreases entries.len() - i,
+    {
+        assert(!slots@.contains(i));
+        let selected = entries[i].owner.as_str() == owner;
+        assert(selected == (entries@[i as int].owner@ == owner@));
+        let ghost previous = slots@;
+        if selected {
+            slots.push(i);
+            assert forall|a: int, b: int| 0 <= a < b < slots.len() implies slots@[a] != slots@[b] by {
+                if b == previous.len() { assert(previous.contains(previous[a])); }
+            };
+        }
+        assert forall|j: usize| #[trigger] slots@.contains(j) ==
+            (j <= i && entries@[j as int].owner@ == owner@) by {
+            assert(previous.contains(j) == (j < i && entries@[j as int].owner@ == owner@));
+            if selected { vstd::seq_lib::lemma_seq_contains_after_push(previous, i, j); }
+        }
+        i = i.saturating_add(1);
+    }
+    slots
+}
+
 pub(super) closed spec fn target<S>(entry: Entry<S>, owner: &str, key: &str, scope: RetirementScope) -> bool {
     entry.owner@ == owner@ && entry.phase.bound() == Some(key@) && scope.includes(entry.phase.generation())
 }

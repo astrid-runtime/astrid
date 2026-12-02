@@ -38,6 +38,17 @@ def defects():
         ),
         publication,
     )
+    device_sessions = Path("crates/astrid-core/src/profile/device_sessions/phase.rs")
+    yield (
+        "principal session retirement may omit the selected alias",
+        device_sessions,
+        lambda source: replace_once(
+            source,
+            "let selected = entries[i].owner.as_str() == owner;",
+            "let selected = false;",
+        ),
+        device_sessions,
+    )
     runtime = Path("crates/astrid-kernel/src/runtime_work/state.rs")
     for label, original, changed in [
         ("admit after closing", "if self.closing {", "if false {"),

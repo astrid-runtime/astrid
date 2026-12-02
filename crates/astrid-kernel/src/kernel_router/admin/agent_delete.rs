@@ -88,6 +88,10 @@ pub(super) async fn agent_delete(
         }
     }
 
+    if let Err(error) = kernel.device_sessions.retire_principal(&principal).await {
+        return err_internal(format!("principal session retirement failed: {error}"));
+    }
+
     if let Err(e) = kernel
         .identity_store
         .unlink(AGENT_IDENTITY_PLATFORM, principal.as_str())
@@ -330,6 +334,14 @@ pub(super) async fn finish_identity_removal(
             ))
         })?;
     }
+    kernel
+        .device_sessions
+        .finish_principal_retirement(principal)
+        .map_err(|error| {
+            err_internal(format!(
+                "principal session retirement completion failed: {error}"
+            ))
+        })?;
     kernel
         .capabilities
         .finish_principal_retirement(principal)

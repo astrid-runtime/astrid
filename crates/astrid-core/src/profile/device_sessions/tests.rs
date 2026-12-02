@@ -200,3 +200,55 @@ async fn exact_retirement_waits_only_for_the_removed_registration() {
         Err(DeviceSessionError::Retired)
     ));
 }
+
+#[tokio::test]
+async fn principal_session_retirement_survives_a_cancelled_drain() {
+    let sessions = DeviceSessions::default();
+    let alice = PrincipalId::new("alice").unwrap();
+    let bob = PrincipalId::new("bob").unwrap();
+    let key = DeviceKeyId::new("a".repeat(16)).unwrap();
+    let mut established = sessions
+        .challenge(alice.clone())
+        .unwrap()
+        .bind(key.clone(), None)
+        .unwrap();
+    let mut pending = sessions.challenge(alice.clone()).unwrap();
+    let foreign = sessions
+        .challenge(bob.clone())
+        .unwrap()
+        .bind(key.clone(), None)
+        .unwrap();
+
+    {
+        let mut drain = std::pin::pin!(sessions.retire_principal(&alice));
+        tokio::select! {
+            biased;
+            _ = &mut drain => panic!("retirement returned before session closure"),
+            () = established.retired() => {}
+        }
+        pending.retired().await;
+        assert!(matches!(
+            sessions.challenge(alice.clone()),
+            Err(DeviceSessionError::PrincipalRetiring)
+        ));
+        assert!(sessions.finish_principal_retirement(&alice).is_err());
+    }
+
+    // Dropping the incomplete drain must not reopen the alias or clear a signal.
+    assert!(matches!(
+        sessions.challenge(alice.clone()),
+        Err(DeviceSessionError::PrincipalRetiring)
+    ));
+    assert!(matches!(
+        pending.bind(key, None),
+        Err(DeviceSessionError::Retired)
+    ));
+    assert!(established.is_retired());
+    assert!(!foreign.is_retired());
+    assert!(sessions.challenge(bob).is_ok());
+    drop(established);
+
+    sessions.retire_principal(&alice).await.unwrap();
+    sessions.finish_principal_retirement(&alice).unwrap();
+    assert!(sessions.challenge(alice).is_ok());
+}

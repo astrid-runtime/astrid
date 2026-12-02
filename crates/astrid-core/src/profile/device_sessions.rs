@@ -1,5 +1,6 @@
 //! Lifetime of signed device sessions served by the local daemon.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::watch;
@@ -10,6 +11,7 @@ use phase::{Entry, Phase, RetirementScope};
 
 use super::{DeviceKeyId, DeviceRegistrationId, DeviceRevocationTarget};
 use crate::PrincipalId;
+use crate::principal::retirement;
 
 /// Failure to establish or retire local device authority.
 #[derive(Debug, thiserror::Error)]
@@ -17,6 +19,9 @@ pub enum DeviceSessionError {
     /// The device was removed after the handshake started.
     #[error("device retired during handshake")]
     Retired,
+    /// The principal is being retired and cannot open a signed session.
+    #[error("principal retirement blocks new device sessions")]
+    PrincipalRetiring,
     /// The registry cannot establish the state of its entries.
     #[error("device session registry unavailable")]
     Unavailable,
@@ -24,7 +29,13 @@ pub enum DeviceSessionError {
 
 /// Shared by the signed handshake and the device-revocation handler.
 #[derive(Clone, Default, Debug)]
-pub struct DeviceSessions(Arc<Mutex<Vec<Entry<watch::Sender<bool>>>>>);
+pub struct DeviceSessions(Arc<Mutex<SessionRegistry>>);
+
+#[derive(Debug, Default)]
+struct SessionRegistry {
+    entries: Vec<Entry<watch::Sender<bool>>>,
+    retiring: HashSet<PrincipalId>,
+}
 
 /// A challenge registered before its nonce is sent.
 pub struct DeviceChallenge {
@@ -44,12 +55,15 @@ impl DeviceSessions {
     /// Register before consulting the profile or issuing a challenge.
     ///
     /// # Errors
-    /// Returns an error when the registry lock is poisoned.
+    /// Refuses if the principal is retiring or the registry is unavailable.
     pub fn challenge(&self, principal: PrincipalId) -> Result<DeviceChallenge, DeviceSessionError> {
         let (signal, receiver) = watch::channel(false);
-        let mut entries = self.0.lock().map_err(|_| DeviceSessionError::Unavailable)?;
-        entries.retain(|entry| !entry.signal.is_closed());
-        entries.push(Entry {
+        let mut registry = self.0.lock().map_err(|_| DeviceSessionError::Unavailable)?;
+        if retirement::fenced(&registry.retiring, &principal) {
+            return Err(DeviceSessionError::PrincipalRetiring);
+        }
+        registry.entries.retain(|entry| !entry.signal.is_closed());
+        registry.entries.push(Entry {
             owner: principal.into_inner(),
             phase: Phase::challenge(),
             signal: signal.clone(),
@@ -125,6 +139,68 @@ impl DeviceSessions {
         .await
     }
 
+    /// Restore the signed-session admission fence before starting the listener.
+    ///
+    /// # Errors
+    /// Fails if the registry is unavailable.
+    pub fn restore_principal_retirement(
+        &self,
+        principal: PrincipalId,
+    ) -> Result<(), DeviceSessionError> {
+        let mut registry = self.0.lock().map_err(|_| DeviceSessionError::Unavailable)?;
+        retirement::fence(&mut registry.retiring, principal);
+        Ok(())
+    }
+
+    /// Close admission and drain every existing challenge and signed session.
+    ///
+    /// Cancelling the drain leaves admission closed. A later drain may wait
+    /// again for the same closing channels.
+    ///
+    /// # Errors
+    /// Fails if the registry is unavailable.
+    pub async fn retire_principal(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<(), DeviceSessionError> {
+        let signals = {
+            let mut registry = self.0.lock().map_err(|_| DeviceSessionError::Unavailable)?;
+            retirement::fence(&mut registry.retiring, principal.clone());
+            registry.entries.retain(|entry| !entry.signal.is_closed());
+            phase::principal_slots(&registry.entries, principal.as_str())
+                .into_iter()
+                .map(|slot| {
+                    let signal = &registry.entries[slot].signal;
+                    signal.send_replace(true);
+                    signal.clone()
+                })
+                .collect::<Vec<_>>()
+        };
+        for signal in signals {
+            signal.closed().await;
+        }
+        Ok(())
+    }
+
+    /// Release the alias fence after the durable owner was removed.
+    ///
+    /// # Errors
+    /// Fails if the registry is unavailable or an old channel has not closed.
+    pub fn finish_principal_retirement(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<(), DeviceSessionError> {
+        let mut registry = self.0.lock().map_err(|_| DeviceSessionError::Unavailable)?;
+        if phase::principal_slots(&registry.entries, principal.as_str())
+            .into_iter()
+            .any(|slot| !registry.entries[slot].signal.is_closed())
+        {
+            return Err(DeviceSessionError::Unavailable);
+        }
+        retirement::release(&mut registry.retiring, principal);
+        Ok(())
+    }
+
     async fn retire_selected<'a>(
         &self,
         principal: &'a PrincipalId,
@@ -132,10 +208,10 @@ impl DeviceSessions {
         scope: RetirementScope,
     ) -> Result<DeviceRetirement<'a>, DeviceSessionError> {
         let batch = {
-            let mut entries = self.0.lock().map_err(|_| DeviceSessionError::Unavailable)?;
-            entries.retain(|entry| !entry.signal.is_closed());
+            let mut registry = self.0.lock().map_err(|_| DeviceSessionError::Unavailable)?;
+            registry.entries.retain(|entry| !entry.signal.is_closed());
             phase::retire_and_capture(
-                &mut entries,
+                &mut registry.entries,
                 principal.as_str(),
                 key.as_str(),
                 scope,
@@ -168,6 +244,11 @@ impl DeviceRetirement<'_> {
 }
 
 impl DeviceChallenge {
+    /// Resolves when principal retirement cancels the pending challenge.
+    pub async fn retired(&mut self) {
+        let _ = self.receiver.wait_for(|retired| *retired).await;
+    }
+
     /// Bind the key that verified the signature, unless it retired during
     /// this particular challenge (including removal followed by re-pairing).
     ///
@@ -178,13 +259,16 @@ impl DeviceChallenge {
         key: DeviceKeyId,
         registration: Option<DeviceRegistrationId>,
     ) -> Result<DeviceSession, DeviceSessionError> {
-        let mut entries = self
+        let mut registry = self
             .sessions
             .0
             .lock()
             .map_err(|_| DeviceSessionError::Unavailable)?;
+        if *self.receiver.borrow() {
+            return Err(DeviceSessionError::Retired);
+        }
         match phase::bind_registered(
-            &mut entries,
+            &mut registry.entries,
             &self.signal,
             key.into_inner(),
             registration_generation(registration),

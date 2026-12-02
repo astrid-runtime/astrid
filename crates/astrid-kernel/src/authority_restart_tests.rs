@@ -4,6 +4,7 @@ use astrid_approval::{Allowance, AllowanceId, AllowancePattern, AllowanceStore};
 use astrid_capabilities::{
     AuditEntryId, CapabilityError, CapabilityStore, CapabilityToken, ResourcePattern, TokenScope,
 };
+use astrid_core::profile::device_sessions::{DeviceSessionError, DeviceSessions};
 use astrid_core::{Permission, PrincipalId, TokenId, dirs::AstridHome, types::Timestamp};
 use astrid_crypto::KeyPair;
 use std::io::Write as _;
@@ -129,13 +130,18 @@ async fn hosted_token_revocation_and_consumption_survive_storage_reopen() {
         signature: KeyPair::generate().sign(b"retirement test allowance"),
     };
     allowances.add_allowance(allowance.clone()).unwrap();
+    let sessions = DeviceSessions::default();
     let (reopened, allowances) = super::authority_recovery::restore_retirement_fences(
-        snapshot, &directory, reopened, allowances,
+        snapshot, &directory, reopened, allowances, &sessions,
     )
     .unwrap();
     assert_eq!(allowances.count_for(&retiring_alias), 0);
     assert!(allowances.add_allowance(allowance).is_err());
     assert!(reopened.is_principal_retiring(&retiring_alias).await);
+    assert!(matches!(
+        sessions.challenge(retiring_alias.clone()),
+        Err(DeviceSessionError::PrincipalRetiring)
+    ));
     assert!(matches!(
         reopened.use_token(&retiring_id).await,
         Err(CapabilityError::TokenNotFound { .. })
@@ -213,15 +219,26 @@ async fn restored_fences_cover_legacy_and_renamed_reservations_in_both_stores() 
     for (alias, _) in &cases {
         allowances.add_allowance(grant(alias)).unwrap();
     }
+    let sessions = DeviceSessions::default();
     let (capabilities, allowances) = super::authority_recovery::restore_retirement_fences(
         snapshot,
         &recovered,
         capabilities,
         allowances,
+        &sessions,
     )
     .unwrap();
     for (alias, expected) in cases {
         assert_eq!(capabilities.is_principal_retiring(&alias).await, expected);
+        let challenge = sessions.challenge(alias.clone());
+        if expected {
+            assert!(matches!(
+                challenge,
+                Err(DeviceSessionError::PrincipalRetiring)
+            ));
+        } else {
+            assert!(challenge.is_ok());
+        }
         assert_eq!(allowances.count_for(&alias), usize::from(!expected));
         let result = allowances.add_allowance(grant(&alias));
         if expected {

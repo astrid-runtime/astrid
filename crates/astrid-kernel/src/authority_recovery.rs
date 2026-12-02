@@ -2,24 +2,33 @@
 
 use std::sync::Arc;
 
-use astrid_approval::{AllowanceStore, ApprovalError};
+use astrid_approval::AllowanceStore;
 use astrid_capabilities::CapabilityStore;
 use astrid_core::PrincipalId;
+use astrid_core::profile::device_sessions::DeviceSessions;
 use astrid_storage::{OwnershipSnapshot, PrincipalDirectory, RetirementSink};
 
 mod publication;
 
-struct RecoveringStores {
+struct RecoveringStores<'a> {
     capabilities: CapabilityStore,
     allowances: AllowanceStore,
+    devices: &'a DeviceSessions,
 }
 
-impl RetirementSink<PrincipalId> for RecoveringStores {
-    type Error = ApprovalError;
+impl RetirementSink<PrincipalId> for RecoveringStores<'_> {
+    type Error = std::io::Error;
 
     fn restore(&mut self, alias: PrincipalId) -> Result<(), Self::Error> {
-        let fence = self.capabilities.restore_principal_retirement(alias);
-        self.allowances.restore_principal_retirement(fence)
+        let fence = self
+            .capabilities
+            .restore_principal_retirement(alias.clone());
+        self.allowances
+            .restore_principal_retirement(fence)
+            .map_err(std::io::Error::other)?;
+        self.devices
+            .restore_principal_retirement(alias)
+            .map_err(std::io::Error::other)
     }
 }
 
@@ -31,10 +40,12 @@ pub(super) fn restore_retirement_fences(
     principals: &PrincipalDirectory,
     capabilities: CapabilityStore,
     allowances: AllowanceStore,
+    devices: &DeviceSessions,
 ) -> std::io::Result<(Arc<CapabilityStore>, Arc<AllowanceStore>)> {
     let stores = RecoveringStores {
         capabilities,
         allowances,
+        devices,
     };
     publication::publish(ownership, stores, |graph, mut stores| {
         principals
