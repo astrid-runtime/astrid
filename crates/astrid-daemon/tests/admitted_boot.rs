@@ -565,3 +565,73 @@ fn shipped_native_launch_gate_preserves_protocol_input_after_release() {
     assert_eq!(output.stdout, payload);
     assert!(!command().output().unwrap().status.success());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a Linux host with packaged Bubblewrap and working namespaces"]
+fn reported_native_mcp_process_is_reconciled_by_shipped_daemon() {
+    use astrid_mcp::{
+        LinuxContainmentScope, McpClient, ServerConfig, ServerManager, ServersConfig,
+    };
+    use astrid_storage::principal_state::RuntimeLifecycleGuard;
+
+    assert!(astrid_workspace::sandbox::probe_native_process_sandbox());
+    let fixture = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(fixture.path().join("home"));
+    let workspace = fixture.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    {
+        let guard = RuntimeLifecycleGuard::acquire(&home).unwrap();
+        let journal = guard.native_containment_journal().unwrap();
+        let manager = ServerManager::new(ServersConfig::default())
+            .with_sandbox_policy(astrid_workspace::SandboxPolicy::Required);
+        manager
+            .bind_linux_containment(
+                home.clone(),
+                guard.native_containment_journal().unwrap(),
+                Some(std::fs::File::open(env!("CARGO_BIN_EXE_astrid-daemon")).unwrap()),
+            )
+            .unwrap();
+        runtime.block_on(async {
+            let client = McpClient::new(manager);
+            let mut config = ServerConfig::stdio("reported-fixture", "/bin/sh");
+            config.cwd = Some(workspace.clone());
+            config.allow_network = false;
+            config.args = vec!["-c".to_owned(), "printf started > payload-ran".to_owned()];
+            let result = client.connect_dynamic("reported-fixture", config).await;
+            assert!(result.is_err(), "fixture exits before MCP negotiation");
+            assert_eq!(
+                std::fs::read(workspace.join("payload-ran")).unwrap_or_else(|error| {
+                    panic!("gated payload did not run after publication: {error}; {result:?}")
+                }),
+                b"started"
+            );
+            client.shutdown().await.unwrap();
+        });
+        let mut record_seen = false;
+        let error = journal
+            .reconcile(|record| {
+                LinuxContainmentScope::decode(record.as_bytes())?;
+                record_seen = true;
+                Ok(false)
+            })
+            .unwrap_err();
+        assert!(
+            record_seen,
+            "the launched payload requires a committed scope"
+        );
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    }
+    drop(runtime);
+
+    let log = fixture.path().join("recovered.log");
+    let mut daemon = launch(&home, &workspace, &log, false);
+    stop(&home, &mut daemon);
+    let guard = RuntimeLifecycleGuard::acquire(&home).unwrap();
+    guard
+        .native_containment_journal()
+        .unwrap()
+        .reconcile(|_| panic!("startup must clear the quiescent scope"))
+        .unwrap();
+}

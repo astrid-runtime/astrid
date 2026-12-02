@@ -63,14 +63,46 @@ jobs:
           SHARD_COUNT: ${{ strategy.job-total }}
         run: python3 -u scripts/verification_defect_checks.py --shard-index "$SHARD_INDEX" --shard-count "$SHARD_COUNT"
 
+  linux-native-containment:
+    name: Exercise Linux native containment and restart
+    # Ubuntu 26.04 provides the packaged descriptor-based Bubblewrap.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@05e31511f85b41b11d1cf0ef85d0992719546e2c # v2.21.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install distribution Bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+          /usr/bin/bwrap --version
+
+      - name: Check launch publication and daemon restart
+        run: |
+          cargo test --locked -p astrid-daemon --test admitted_boot \
+            reported_native_mcp_process_is_reconciled_by_shipped_daemon \
+            -- --ignored --exact --nocapture
+
   fuel-ledger:
     name: Verify hosted authority transitions
-    needs: defects
+    needs: [defects, linux-native-containment]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require all verifier shards to pass
+      - name: Require verifier shards and live native containment to pass
         env:
           SHARDS_RESULT: ${{ needs.defects.result }}
-        run: test "$SHARDS_RESULT" = success
+          LINUX_NATIVE_RESULT: ${{ needs.linux-native-containment.result }}
+        run: test "$SHARDS_RESULT" = success && test "$LINUX_NATIVE_RESULT" = success
