@@ -78,7 +78,7 @@ pub(super) fn intercept() -> Option<io::Result<()>> {
             io::ErrorKind::PermissionDenied,
             "native MCP payload identity changed before execution",
         ),
-        exec,
+        |file, args| exec(file, args.as_slice()),
     )))
 }
 

@@ -575,7 +575,8 @@ fn shipped_native_launch_gate_preserves_protocol_input_after_release() {
     use std::io::Write as _;
 
     let fixture = tempfile::tempdir().unwrap();
-    let program = fixture.path().join("payload");
+    // Keep the applet name for platforms whose cat is a multicall binary.
+    let program = fixture.path().join("cat");
     std::fs::copy("/bin/cat", &program).unwrap();
     let (_pin, selected) = astrid_core::native_executable::open_executable(&program).unwrap();
     let (device, inode) = selected.components();
@@ -588,7 +589,7 @@ fn shipped_native_launch_gate_preserves_protocol_input_after_release() {
     assert!(!refused.status.success());
     assert!(refused.stdout.is_empty());
 
-    let mut child = command(inode).spawn().unwrap();
+    let mut child = command(inode).stderr(Stdio::piped()).spawn().unwrap();
     expect_native_gate_ready(&mut child);
     std::fs::remove_file(&program).unwrap();
     let mut input = vec![astrid_mcp::LINUX_LAUNCH_RELEASE];
@@ -596,7 +597,11 @@ fn shipped_native_launch_gate_preserves_protocol_input_after_release() {
     input.extend_from_slice(payload);
     child.stdin.take().unwrap().write_all(&input).unwrap();
     let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(output.stdout, payload);
 }
 
