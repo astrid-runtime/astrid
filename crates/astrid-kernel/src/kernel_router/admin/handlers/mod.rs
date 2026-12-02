@@ -36,6 +36,7 @@ use tracing::{info, warn};
 
 use crate::kernel_router::AuthorizedRequest;
 
+mod agent_enabled;
 mod capsule_assignment;
 pub(super) mod creation_authority;
 mod distro_dispatch;
@@ -122,10 +123,10 @@ async fn dispatch_inner(
                 .await
         },
         AdminRequestKind::AgentEnable { principal } => {
-            agent_set_enabled(kernel, principal, true).await
+            agent_enabled::agent_set_enabled(kernel, principal, true).await
         },
         AdminRequestKind::AgentDisable { principal } => {
-            agent_set_enabled(kernel, principal, false).await
+            agent_enabled::agent_set_enabled(kernel, principal, false).await
         },
         AdminRequestKind::AgentList => {
             agent_list(kernel, caller, authorization, device_key_id).await
@@ -432,64 +433,6 @@ async fn pair_device_dispatch(
 }
 
 // ── Agent lifecycle ────────────────────────────────────────────────────
-
-async fn agent_set_enabled(
-    kernel: &Arc<crate::Kernel>,
-    principal: PrincipalId,
-    enabled: bool,
-) -> AdminResponseBody {
-    // Refuse to disable `default` — it is the bootstrap admin anchor and
-    // disabling it would lock the operator out of the management API
-    // (the Layer 5 preamble denies every request from a disabled
-    // principal). Re-enabling `default` is fine and idempotent.
-    if !enabled && principal == PrincipalId::default() {
-        return err_bad_input(
-            "cannot disable the `default` principal — it is the single-tenant bootstrap anchor"
-                .to_string(),
-        );
-    }
-
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    let captured_requester = if enabled {
-        None
-    } else {
-        let uid = kernel.principal_directory.uid_for(&principal).ok();
-        #[cfg(test)]
-        kernel.pending_mount_issues.wait_for_disable_lookup().await;
-        uid
-    };
-
-    let _guard = kernel.admin_write_lock.lock().await;
-    let path = principal_profile_path(kernel, &principal);
-    if let Err(msg) = require_principal_exists(&principal, &path) {
-        return err_bad_input(msg);
-    }
-    let mut profile = match PrincipalProfile::load_from_path(&path) {
-        Ok(p) => p,
-        Err(e) => return err_profile(&principal, &e),
-    };
-    let changed = profile.enabled != enabled;
-    if changed {
-        profile.enabled = enabled;
-        if let Err(e) = profile.save_to_path(&path) {
-            return err_profile(&principal, &e);
-        }
-    }
-    kernel.profile_cache.invalidate(&principal);
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    if !enabled
-        && let Err(message) =
-            crate::storage_mount::retire_disabled_alias(kernel, &principal, captured_requester)
-                .await
-    {
-        return err_internal(message);
-    }
-    success_json(serde_json::json!({
-        "principal": principal.as_str(),
-        "enabled": enabled,
-        "changed": changed,
-    }))
-}
 
 async fn agent_modify_from_req(
     kernel: &Arc<crate::Kernel>,

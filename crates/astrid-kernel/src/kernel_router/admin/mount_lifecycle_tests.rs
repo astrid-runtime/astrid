@@ -143,6 +143,14 @@ async fn disable_closes_the_captured_requester_when_its_alias_is_rebound() {
     late.assert_retired().await;
     assert!(!kernel.storage_mounts.contains_key(&old.mount_id));
     assert!(kernel.storage_mounts.contains_key(&current.mount_id));
+    let profile = astrid_core::profile::PrincipalProfile::load_from_path(
+        &astrid_core::profile::PrincipalProfile::path_for(&kernel.astrid_home, &caller),
+    )
+    .expect("replacement profile");
+    assert!(
+        profile.enabled,
+        "rebind is visible before the profile write, so the replacement stays enabled"
+    );
     crate::storage_mount::revoke_lease(&kernel, &caller, true, current.mount_id)
         .await
         .unwrap();

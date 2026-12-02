@@ -28,10 +28,18 @@ impl Requester {
         }
     }
 
-    fn retiring(&self, alias: &PrincipalId, uid: Option<PrincipalUid>) -> bool {
+    /// Delete matches the UID and any management lease for the alias.
+    /// Disable passes `generation_only` so a registered capture does not also
+    /// revoke a no-UID replacement that now uses the alias.
+    fn covers(
+        &self,
+        alias: &PrincipalId,
+        uid: Option<PrincipalUid>,
+        generation_only: bool,
+    ) -> bool {
         match self {
             Self::Registered(id) => Some(*id) == uid,
-            Self::Management(name) => name == alias,
+            Self::Management(name) => name == alias && !(generation_only && uid.is_some()),
         }
     }
 }
@@ -189,19 +197,50 @@ impl Drop for Issue<'_> {
     }
 }
 
-/// Drain the requester captured before the profile write.
+/// Result of deciding whether an alias-keyed profile disable may be saved.
+pub(crate) enum DisableProfileCommit {
+    Written {
+        changed: bool,
+    },
+    /// The alias already names a different generation. The caller must not save.
+    Rebound,
+}
+
+/// Save a disabled profile only while `captured` is still this alias's binding.
 ///
-/// The second lookup detects a rename or replacement. It never selects that
-/// newer UID: the captured generation is closed, and a changed binding fails
-/// the disable instead of reporting success.
+/// The profile path is alias-keyed. The directory read lock is held across the
+/// sample and `save`, so a rename or replacement cannot land underneath the
+/// write. A mismatch returns [`DisableProfileCommit::Rebound`] without saving
+/// and without writing the previous enabled bit back onto a replacement.
+pub(crate) fn commit_disabled_profile<E>(
+    directory: &astrid_storage::PrincipalDirectory,
+    alias: &PrincipalId,
+    captured: Option<PrincipalUid>,
+    save: impl FnOnce() -> Result<bool, E>,
+) -> Result<DisableProfileCommit, E> {
+    directory.with_alias_binding(alias, |observed| {
+        if observed != captured {
+            return Ok(DisableProfileCommit::Rebound);
+        }
+        save().map(|changed| DisableProfileCommit::Written { changed })
+    })
+}
+
+/// Drain the requester captured before the profile decision.
+///
+/// A changed binding never selects the newer UID. Only the captured generation
+/// is closed: a registered capture does not revoke a management replacement,
+/// and a management capture does not revoke a UID bound later. The caller
+/// decides whether the alias profile was saved. This function does not restore
+/// an enabled bit onto a replacement.
 pub(crate) async fn retire_disabled_alias(
     kernel: &Kernel,
     alias: &PrincipalId,
     captured: Option<PrincipalUid>,
 ) -> Result<(), String> {
     let observed = kernel.principal_directory.uid_for(alias).ok();
-    let (uid, mut rebound) = disable_drain(captured, observed);
-    retire_requester(kernel, alias, uid).await;
+    let (_uid, mut rebound) = disable_drain(captured, observed);
+    retire_matching(kernel, alias, captured, true).await;
     // The directory can change while published mounts are being removed.
     // A success after that change would hide a generation this drain did not select.
     if kernel.principal_directory.uid_for(alias).ok() != observed {
@@ -231,12 +270,21 @@ pub(crate) async fn retire_requester(
     alias: &PrincipalId,
     uid: Option<PrincipalUid>,
 ) {
+    retire_matching(kernel, alias, uid, false).await;
+}
+
+async fn retire_matching(
+    kernel: &Kernel,
+    alias: &PrincipalId,
+    uid: Option<PrincipalUid>,
+    generation_only: bool,
+) {
     let retired = {
         let mut pending = kernel.pending_mount_issues.lock();
         for reservation in pending.values_mut() {
             if reservation
                 .as_ref()
-                .is_some_and(|requester| requester.retiring(alias, uid))
+                .is_some_and(|requester| requester.covers(alias, uid, generation_only))
             {
                 // Keep this mount ID reserved until its preparation unwinds.
                 *reservation = None;
@@ -244,7 +292,7 @@ pub(crate) async fn retire_requester(
         }
         let mut retired = Vec::new();
         for lease in kernel.storage_mounts.iter() {
-            if lease.requester.retiring(alias, uid) {
+            if lease.requester.covers(alias, uid, generation_only) {
                 lease.revoked.store(true, Ordering::Release);
                 let _ = lease.shutdown_tx.send(true);
                 retired.push(Arc::clone(lease.value()));
@@ -307,5 +355,33 @@ mod tests {
         assert_eq!(disable_drain(Some(original), None), (Some(original), true));
         assert_eq!(disable_drain(None, None), (None, false));
         assert_eq!(disable_drain(None, Some(replacement)), (None, true));
+    }
+
+    #[tokio::test]
+    async fn captured_registered_generation_leaves_a_management_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = astrid_core::dirs::AstridHome::from_path(dir.path().join(".astrid"));
+        let kernel = crate::test_kernel_with_home(home).await;
+        let alias = PrincipalId::new("rebound-alias").unwrap();
+        let original = PrincipalUid::from_bytes([0x11; 32]);
+        let registered_id = StorageMountId::new();
+        let management_id = StorageMountId::new();
+        let registered =
+            Issue::begin(&kernel, registered_id, Requester::Registered(original)).unwrap();
+        let management =
+            Issue::begin(&kernel, management_id, Requester::Management(alias.clone())).unwrap();
+        let error = retire_disabled_alias(&kernel, &alias, Some(original))
+            .await
+            .expect_err("missing binding is a different generation");
+        assert!(error.contains("storage mount requester changed while disabling"));
+        let pending = kernel.pending_mount_issues.lock();
+        assert!(matches!(pending.get(&registered_id), Some(None)));
+        assert!(matches!(
+            pending.get(&management_id),
+            Some(Some(Requester::Management(_)))
+        ));
+        drop(pending);
+        drop(registered);
+        drop(management);
     }
 }
