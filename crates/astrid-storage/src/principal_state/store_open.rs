@@ -472,18 +472,6 @@ pub(super) fn runtime_read_cache_config() -> KvReadCacheConfig<StateOwner> {
     )
 }
 
-fn clear_and_capture_principal_scratch(
-    home: &AstridHome,
-) -> Result<std::path::PathBuf, StorageError> {
-    let principal_scratch_root = home.runtime_principal_scratch_root();
-    astrid_core::clear_resolved_runtime_principal_scratch(&principal_scratch_root).map_err(
-        |error| {
-            StorageError::Connection(format!("clear captured runtime principal scratch: {error}"))
-        },
-    )?;
-    Ok(principal_scratch_root)
-}
-
 async fn assemble_runtime_store(
     home: &AstridHome,
     quota: Arc<dyn KvQuotaResolver<StateOwner>>,
@@ -554,9 +542,9 @@ async fn assemble_runtime_store(
         ),
     );
     let staging = Arc::new(OnceLock::new());
-    let principal_scratch_root = clear_and_capture_principal_scratch(home)?;
+    let principal_scratch_root = home.runtime_principal_scratch_root();
     let store = RuntimePrincipalStore {
-        principal_scratch_root: principal_scratch_root.into(),
+        principal_scratch_root: principal_scratch_root.clone().into(),
         quota,
         volume_binding: Arc::downgrade(&volume),
         engine,
@@ -574,6 +562,14 @@ async fn assemble_runtime_store(
             allow_receiptless_bootstrap,
         )?;
     }
+    // Projection admission finishes first. A rejection must not delete host
+    // bytes in this directory. The following clear removes UID directories
+    // only, so a preserved root file survives a successful admit too.
+    astrid_core::clear_resolved_runtime_principal_directories(&principal_scratch_root).map_err(
+        |error| {
+            StorageError::Connection(format!("clear captured runtime principal scratch: {error}"))
+        },
+    )?;
     let staging_area = NativeContentStagingArea::open(home.content_staging_path())?;
     staging.set(Arc::new(staging_area)).map_err(|_| {
         StorageError::Internal("runtime store staging area initialized twice".to_owned())

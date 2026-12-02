@@ -45,11 +45,28 @@ impl crate::dirs::AstridHome {
 ///
 /// Returns an error and leaves the subtree untouched when validation fails.
 pub fn clear_resolved_runtime_principal_scratch(path: &Path) -> io::Result<()> {
-    clear_principal_scratch(path)
+    clear_principal_scratch(path, true)
 }
 
-/// Clear all stale children beneath `run/principals`, retaining its root.
-pub(crate) fn clear_principal_scratch(path: &Path) -> io::Result<()> {
+/// Remove stale UID directories beneath an already resolved scratch root.
+///
+/// Regular files directly in `path` stay. Projection exclusion can require
+/// one of those files to survive store open, on both a rejected caseless
+/// alias and a distinct case-sensitive admit. UID scratch is a child
+/// directory. Redirects and special files still fail closed before removal.
+///
+/// # Errors
+///
+/// Returns an error and leaves the subtree untouched when validation fails.
+pub fn clear_resolved_runtime_principal_directories(path: &Path) -> io::Result<()> {
+    clear_principal_scratch(path, false)
+}
+
+/// Clear stale children beneath `run/principals`, retaining its root.
+///
+/// `remove_root_files` is for an explicit or boot clear. Store open passes
+/// `false` so a projection-excluded file in the scratch root is not deleted.
+pub(crate) fn clear_principal_scratch(path: &Path, remove_root_files: bool) -> io::Result<()> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -78,8 +95,10 @@ pub(crate) fn clear_principal_scratch(path: &Path) -> io::Result<()> {
         if child_metadata.is_dir() {
             delete_tree(&child, root_device)?;
         } else if child_metadata.is_file() {
-            crate::platform_fs::verify_no_redirects(&child)?;
-            std::fs::remove_file(&child)?;
+            if remove_root_files {
+                crate::platform_fs::verify_no_redirects(&child)?;
+                std::fs::remove_file(&child)?;
+            }
         } else {
             return Err(invalid_entry("runtime principal scratch", &child));
         }
