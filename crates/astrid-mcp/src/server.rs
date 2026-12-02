@@ -611,7 +611,15 @@ impl ServerManager {
     ///
     /// The map entry is removed before close so a slow process-tree teardown
     /// cannot make the old generation appear available for restart.
-    async fn stop_owned(&self, name: &str, mut server: RunningServer) -> McpResult<()> {
+    async fn stop_owned(&self, name: &str, server: RunningServer) -> McpResult<()> {
+        Self::stop_owned_with_timeout(name, server, self.shutdown_timeout).await
+    }
+
+    async fn stop_owned_with_timeout(
+        name: &str,
+        mut server: RunningServer,
+        shutdown_timeout: std::time::Duration,
+    ) -> McpResult<()> {
         info!(server = name, "Stopping MCP server");
         server.registration.cancel_negotiation();
         let mut failure = None;
@@ -622,15 +630,15 @@ impl ServerManager {
         if let Some(ref mut service) = server.service {
             let close = service.close();
             tokio::pin!(close);
-            let result = if self.shutdown_timeout.is_zero() {
+            let result = if shutdown_timeout.is_zero() {
                 close.await
             } else {
                 tokio::select! {
                     result = &mut close => result,
-                    () = tokio::time::sleep(self.shutdown_timeout) => {
+                    () = tokio::time::sleep(shutdown_timeout) => {
                         warn!(
                             server = name,
-                            threshold_secs = self.shutdown_timeout.as_secs(),
+                            threshold_secs = shutdown_timeout.as_secs(),
                             "MCP session close exceeded warning threshold; continuing to await owned cleanup"
                         );
                         close.await

@@ -81,7 +81,7 @@ def defects():
     yield (
         "MCP supervisor may admit insertion after sealing",
         supervision,
-        lambda text: replace_once(text, "        *final(closed),", "        true,"),
+        lambda text: replace_once(text, "        *final(shutdown) == Some(completion),", "        true,"),
         current_start,
     )
     for label, exact in [

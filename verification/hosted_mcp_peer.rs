@@ -118,18 +118,22 @@ fn retained_launch_observation(child: u64, receipt: u64, writer: u64, requests: 
 
 /// Sealing detaches the exact registry and observes every retained child,
 /// including children that no longer have a registry row.
-fn sealed_mcp_supervisor(prior: bool, mut running: HashMap<String, u64>, receipts: &[u64], child: u64)
-    -> (result: (HashMap<String, u64>, Option<u64>))
-    ensures result.0@ == running@ && result.1.is_none(),
+fn sealed_mcp_supervisor<'a>(
+    running: &mut HashMap<String, u64>, receipts: &'a [u64], child: u64,
+) -> (result: (HashMap<String, u64>, &'a [u64], Option<u64>))
+    ensures
+        result.0@ == old(running)@,
+        final(running)@ == Map::<String, u64>::empty(),
+        result.1@ == receipts@,
+        result.2.is_none(),
 {
-    let mut closed = prior;
+    let mut shutdown = None;
     let (rows, observed) =
-        crate::mcp_supervision_policy::seal_and_detach(&mut closed, &mut running, receipts);
-    assert(observed@ == receipts@);
+        crate::mcp_supervision_policy::seal_and_detach(&mut shutdown, (), running, receipts);
     let late = crate::mcp_supervision_policy::admit(
-        !closed, || -> (out: u64) ensures out == child, { child },
+        shutdown.is_none(), || -> (out: u64) ensures out == child, { child },
     );
-    (rows, late)
+    (rows, observed, late)
 }
 
 /// A replacement under the same key cannot shelter an older child.

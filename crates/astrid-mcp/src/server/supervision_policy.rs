@@ -4,18 +4,20 @@ use vstd::prelude::*;
 
 verus! {
 
-pub(super) fn seal_and_detach<'a, S, T>(
-    closed: &mut bool,
+pub(super) fn seal_and_detach<'a, S, T, C>(
+    shutdown: &mut Option<C>,
+    completion: C,
     running: &mut HashMap<String, S>,
     receipts: &'a [T],
 ) -> (snapshot: (HashMap<String, S>, &'a [T]))
+    requires old(shutdown).is_none(),
     ensures
-        *final(closed),
+        *final(shutdown) == Some(completion),
         final(running)@ == Map::<String, S>::empty(),
         snapshot.0@ == old(running)@,
         snapshot.1@ == receipts@,
 {
-    *closed = true;
+    *shutdown = Some(completion);
     let mut rows = HashMap::new();
     std::mem::swap(running, &mut rows);
     (rows, receipts)

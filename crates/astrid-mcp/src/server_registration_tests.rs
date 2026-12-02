@@ -461,6 +461,42 @@ mod pipe_setup_failure {
         drop(detached);
     }
     #[tokio::test]
+    async fn dropping_shutdown_waiter_keeps_its_drain_and_result() {
+        let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+        let PendingChild {
+            connecting,
+            release,
+            pid,
+        } = fail_before_pipes(&manager, false).await;
+        let mut shutdown = Box::pin(manager.shutdown());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut shutdown)
+                .await
+                .is_err()
+        );
+        let mut completion = manager.shutdown_completion();
+        drop(shutdown);
+        release.send(()).unwrap();
+
+        // Observe the original drain before starting another shutdown call.
+        let result =
+            tokio::time::timeout(Duration::from_secs(6), completion.wait_for(Option::is_some))
+                .await
+                .unwrap()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap_err()
+                .clone();
+        assert!(result.contains("fixture cleanup confirmation missing"));
+        let repeated = manager.shutdown().await.unwrap_err();
+        assert!(matches!(repeated, McpError::ConnectionFailed(reason) if reason == result));
+        assert_process_terminated(pid);
+        assert!(connecting.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
     async fn shutdown_reports_an_unconfirmed_detached_child() {
         let manager = Arc::new(ServerManager::new(ServersConfig::default()));
         let PendingChild {
