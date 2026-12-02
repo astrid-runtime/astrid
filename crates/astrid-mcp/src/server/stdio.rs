@@ -1,15 +1,14 @@
 //! The synchronous process creation boundary and the asynchronous handshake.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use rmcp::{ClientCacheConfig, ClientServiceExt};
-use tokio::sync::mpsc;
 use tracing::info;
 
 #[cfg(target_os = "linux")]
 use super::parked_launch::{DeferredRelease, ParkedLaunch, ReleaseAuthority};
 use super::{McpService, Registration, ServerManager};
-use crate::capabilities::{AstridClientHandler, CapabilitiesHandler, ServerNotice};
+use crate::capabilities::{AstridClientHandler, CapabilitiesHandler};
 use crate::error::{McpError, McpResult};
 use crate::process_transport::{OwnedProcessTransport, ProcessTermination};
 use crate::server_process::{mcp_client_lifecycle, today_date_string, wrap_process_tree};
@@ -210,13 +209,13 @@ impl ServerManager {
         name: &str,
         transport: OwnedProcessTransport,
         handler: Arc<CapabilitiesHandler>,
-        notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
+        catalog: Option<Weak<ServerManager>>,
     ) -> McpResult<(McpService, Option<ServerInfo>, Vec<ToolDefinition>)> {
         // Create the client handler and negotiate the newest lifecycle both
         // sides support, falling back only when the peer proves it is legacy.
         let mut client_handler = AstridClientHandler::new(name, handler);
-        if let Some(tx) = notice_tx {
-            client_handler = client_handler.with_notice_tx(tx);
+        if let Some(manager) = catalog {
+            client_handler = client_handler.with_catalog(manager);
         }
         let termination = transport.termination();
         let mut service = match client_handler

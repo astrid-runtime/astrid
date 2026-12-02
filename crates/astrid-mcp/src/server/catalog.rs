@@ -1,7 +1,7 @@
 //! Manager-owned tool and registration views.
 
 use super::ServerManager;
-use crate::capabilities::ConnectionIdentity;
+use crate::capabilities::{ConnectionIdentity, ToolRefresh};
 use crate::error::{McpError, McpResult};
 use crate::types::ToolDefinition;
 
@@ -64,14 +64,10 @@ impl ServerManager {
         let Some(server) = running.get_mut(name) else {
             return false;
         };
-        let installed = server
-            .service
-            .as_ref()
-            .filter(|service| !service.is_closed())
-            .map(|service| service.service().connection());
         server
             .registration
             .while_live(tools, |tools| {
+                let installed = installed_connection(server.service.as_ref());
                 super::catalog_update::publish(
                     installed,
                     connection,
@@ -81,6 +77,29 @@ impl ServerManager {
                 )
             })
             .unwrap_or(false)
+    }
+
+    /// Admit catalog discovery only for the installed, live origin.
+    pub(crate) async fn begin_tool_refresh<'a>(
+        &self,
+        name: &str,
+        origin: &'a ConnectionIdentity,
+    ) -> Option<ToolRefresh<'a>> {
+        let running = self.running.read().await;
+        let server = running.get(name)?;
+        server
+            .registration
+            .while_live((), |()| {
+                super::catalog_update::origin_matches(
+                    installed_connection(server.service.as_ref()),
+                    origin,
+                    ConnectionIdentity::matches,
+                )
+                .then(|| origin.offer_refresh())
+                .flatten()
+            })
+            .ok()
+            .flatten()
     }
 
     pub(crate) async fn find_tool(&self, server: &str, tool: &str) -> Option<ToolDefinition> {
@@ -98,4 +117,10 @@ impl ServerManager {
             .ok()
             .flatten()
     }
+}
+
+fn installed_connection(service: Option<&super::McpService>) -> Option<&ConnectionIdentity> {
+    service
+        .filter(|service| !service.is_closed())
+        .map(|service| service.service().connection())
 }

@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 use tokio::sync::RwLock;
 use tracing::{error, info, warn};
@@ -13,8 +13,8 @@ use astrid_core::retry::RetryConfig;
 
 use rmcp::service::{Peer, RoleClient, RunningService};
 
+use crate::capabilities::AstridClientHandler;
 use crate::capabilities::CapabilitiesHandler;
-use crate::capabilities::{AstridClientHandler, ServerNotice};
 use crate::config::{RestartPolicy, ServerConfig, ServersConfig};
 use crate::error::{McpError, McpResult};
 mod command;
@@ -37,8 +37,6 @@ use crate::server_process::build_unsandboxed_command;
 use crate::types::{ServerInfo, ToolDefinition};
 pub(crate) use stdio::start_stdio;
 pub use stdio::{StartedStdio, StdioStart};
-
-use tokio::sync::mpsc;
 
 mod catalog;
 mod catalog_update;
@@ -325,9 +323,9 @@ impl ServerManager {
         &self,
         registration: &Arc<Registration>,
         handler: Arc<CapabilitiesHandler>,
-        notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
+        catalog: Option<Weak<ServerManager>>,
     ) -> McpResult<()> {
-        self.connect_server_with_stdio_start(registration, handler, notice_tx, start_stdio)
+        self.connect_server_with_stdio_start(registration, handler, catalog, start_stdio)
             .await
     }
 
@@ -335,10 +333,10 @@ impl ServerManager {
         &self,
         target: &Arc<Registration>,
         handler: Arc<CapabilitiesHandler>,
-        notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
+        catalog: Option<Weak<ServerManager>>,
         start: impl FnOnce(StdioStart<'_>) -> McpResult<StartedStdio> + Send,
     ) -> McpResult<()> {
-        registration::connect_registered(self, target, handler, notice_tx, start).await
+        registration::connect_registered(self, target, handler, catalog, start).await
     }
 
     /// Build a sandboxed `tokio::process::Command` for an untrusted server.
@@ -726,14 +724,14 @@ impl ServerManager {
         &self,
         name: &str,
         handler: Arc<CapabilitiesHandler>,
-        notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
+        catalog: Option<Weak<ServerManager>>,
     ) -> McpResult<()> {
         let previous = self.running.write().await.remove(name);
         let prev_count = previous.as_ref().map_or(0, |server| server.restart_count);
         if let Some(server) = previous {
             self.stop_owned(name, server).await?;
         }
-        let registration = registration::reregister(self, name, handler, notice_tx).await?;
+        let registration = registration::reregister(self, name, handler, catalog).await?;
         let new_count = prev_count.saturating_add(1);
         registration::note_restart(self, &registration, new_count, None).await;
 
@@ -867,7 +865,7 @@ impl ServerManager {
         &self,
         name: &str,
         handler: Arc<CapabilitiesHandler>,
-        notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
+        catalog: Option<Weak<ServerManager>>,
     ) -> McpResult<bool> {
         let Some(config) = self.configs.get(name) else {
             return Ok(false);
@@ -915,7 +913,7 @@ impl ServerManager {
         // The removed registration is no longer the map entry. A replacement
         // inserted before re-registration keeps the name; this attempt then
         // stops without publishing over it or removing it.
-        let registration = registration::reregister(self, name, handler, notice_tx).await?;
+        let registration = registration::reregister(self, name, handler, catalog).await?;
         let new_count = prev_count.saturating_add(1);
         registration::note_restart(self, &registration, new_count, Some(Instant::now())).await;
 

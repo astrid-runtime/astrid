@@ -7,14 +7,12 @@ use serde_json::Value;
 use std::sync::Arc;
 use tracing::{debug, info, warn};
 
-use crate::capabilities::{CapabilitiesHandler, ServerNotice};
+use crate::capabilities::CapabilitiesHandler;
 use crate::config::{ServerConfig, ServersConfig};
 use crate::error::{McpError, McpResult};
 use crate::server::tool_call::{RoutedCall, ToolCall};
 use crate::server::{Registration, ServerManager, StartedStdio, StdioStart, start_stdio};
 use crate::types::{ToolDefinition, ToolResult};
-
-use tokio::sync::mpsc;
 
 /// Opaque ownership of one manager registration.
 #[derive(Clone)]
@@ -60,11 +58,6 @@ pub struct McpClient {
     servers: Arc<ServerManager>,
     /// Capabilities handler for server-initiated requests.
     capabilities: Arc<CapabilitiesHandler>,
-    /// Sender for server notifications (tools changed, etc.).
-    ///
-    /// Cloned into every `AstridClientHandler` so that `on_tool_list_changed`
-    /// can push refreshed tools back here.
-    notice_tx: mpsc::UnboundedSender<ServerNotice>,
 }
 
 impl McpClient {
@@ -78,20 +71,10 @@ impl McpClient {
     /// Create a new MCP client.
     #[must_use]
     pub fn new(servers: ServerManager) -> Self {
-        let servers = Arc::new(servers);
-
-        let (notice_tx, notice_rx) = mpsc::unbounded_channel();
-
-        let client = Self {
-            servers: Arc::clone(&servers),
+        Self {
+            servers: Arc::new(servers),
             capabilities: Arc::new(CapabilitiesHandler::new()),
-            notice_tx,
-        };
-
-        // Spawn the background listener that processes server notifications.
-        Self::spawn_notice_listener(notice_rx, Arc::clone(&servers));
-
-        client
+        }
     }
 
     /// Create from default configuration.
@@ -111,40 +94,6 @@ impl McpClient {
         Self::new(servers)
     }
 
-    /// Spawn a background task that listens for `ServerNotice` messages and
-    /// updates the tool list of the notifying connection.
-    fn spawn_notice_listener(
-        mut rx: mpsc::UnboundedReceiver<ServerNotice>,
-        servers: Arc<ServerManager>,
-    ) {
-        tokio::spawn(async move {
-            while let Some(notice) = rx.recv().await {
-                match notice {
-                    ServerNotice::ToolsRefreshed {
-                        server_name,
-                        connection,
-                        tools,
-                    } => {
-                        if servers
-                            .apply_tool_notice(&server_name, &connection, tools)
-                            .await
-                        {
-                            info!(server = %server_name, "Refreshed tools for the installed connection");
-                        }
-                    },
-                    ServerNotice::UplinksRegistered { server_name, .. } => {
-                        // Uplink registrations are handled by McpPlugin
-                        // via its own notice channel. Log and move on.
-                        tracing::debug!(
-                            server = %server_name,
-                            "Ignoring UplinksRegistered in McpClient listener"
-                        );
-                    },
-                }
-            }
-        });
-    }
-
     /// Start a server and connect via the MCP protocol.
     ///
     /// # Errors
@@ -161,7 +110,7 @@ impl McpClient {
             .connect_server(
                 &registration,
                 self.capabilities.clone(),
-                Some(self.notice_tx.clone()),
+                Some(Arc::downgrade(&self.servers)),
             )
             .await?;
 
@@ -203,7 +152,7 @@ impl McpClient {
             .connect_server_with_stdio_start(
                 &registration,
                 self.capabilities.clone(),
-                Some(self.notice_tx.clone()),
+                Some(Arc::downgrade(&self.servers)),
                 start_stdio,
             )
             .await?;
@@ -372,7 +321,7 @@ impl McpClient {
             .restart(
                 name,
                 self.capabilities.clone(),
-                Some(self.notice_tx.clone()),
+                Some(Arc::downgrade(&self.servers)),
             )
             .await?;
         Ok(())
@@ -395,7 +344,7 @@ impl McpClient {
             .restart_if_allowed(
                 name,
                 self.capabilities.clone(),
-                Some(self.notice_tx.clone()),
+                Some(Arc::downgrade(&self.servers)),
             )
             .await?;
         Ok(restarted)
@@ -438,15 +387,12 @@ impl McpClient {
     }
 }
 
-/// `McpClient` is cheaply cloneable — all fields are `Arc`-wrapped (or
-/// cloneable senders), so clones share the same underlying `ServerManager`,
-/// capabilities handler, and notice channel.
+/// Clones share their server manager and capabilities handler.
 impl Clone for McpClient {
     fn clone(&self) -> Self {
         Self {
             servers: Arc::clone(&self.servers),
             capabilities: Arc::clone(&self.capabilities),
-            notice_tx: self.notice_tx.clone(),
         }
     }
 }

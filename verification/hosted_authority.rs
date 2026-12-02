@@ -721,6 +721,8 @@ mod mcp_receipt_slot;
 mod mcp_cleanup_handoff;
 #[path = "../crates/astrid-mcp/src/server/catalog_update.rs"]
 mod mcp_catalog_update;
+#[path = "../crates/astrid-mcp/src/capabilities/client/refresh_policy.rs"]
+mod mcp_refresh_policy;
 #[path = "../crates/astrid-mcp/src/server/peer_selection.rs"]
 mod peer_selection;
 #[path = "../crates/astrid-mcp/src/server/tool_call.rs"]

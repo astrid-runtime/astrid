@@ -308,6 +308,79 @@ async fn live_catalog_connection(name: &str) -> (McpService, tokio::task::JoinHa
     (service, server_task)
 }
 
+#[derive(Clone)]
+struct CatalogNoticeServer;
+
+impl rmcp::ServerHandler for CatalogNoticeServer {
+    fn get_info(&self) -> rmcp::model::ServerConfig {
+        rmcp::model::ServerConfig::new(
+            rmcp::model::ServerCapabilities::builder()
+                .enable_tools()
+                .enable_tool_list_changed()
+                .build(),
+        )
+        .with_protocol_version(ProtocolVersion::V_2026_07_28)
+    }
+}
+
+#[tokio::test]
+async fn live_notification_refreshes_the_installed_catalog_directly() {
+    let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+    let name = "catalog";
+    let (server_transport, client_transport) = tokio::io::duplex(8192);
+    let (peer_tx, peer_rx) = tokio::sync::oneshot::channel();
+    let server_task = tokio::spawn(async move {
+        let service = CatalogNoticeServer.serve(server_transport).await.unwrap();
+        assert!(peer_tx.send(service.peer().clone()).is_ok());
+        let _ = service.waiting().await;
+    });
+    let deadline = std::time::Duration::from_secs(2);
+    let client = tokio::time::timeout(
+        deadline,
+        AstridClientHandler::new(name, Arc::new(CapabilitiesHandler::new()))
+            .with_catalog(Arc::downgrade(&manager))
+            .serve_with_lifecycle(client_transport, mcp_client_lifecycle()),
+    )
+    .await
+    .expect("client should negotiate")
+    .unwrap();
+    assert!(
+        tokio::time::timeout(deadline, client.list_all_tools())
+            .await
+            .expect("initial discovery should complete")
+            .unwrap()
+            .is_empty()
+    );
+    let mut row = RunningServer::new(ServerConfig::stdio(name, "fixture"));
+    row.tools.push(ToolDefinition::new("before", name));
+    row.service = Some(client);
+    manager.running.write().await.insert(name.to_owned(), row);
+
+    let peer = tokio::time::timeout(deadline, peer_rx)
+        .await
+        .expect("server should negotiate")
+        .unwrap();
+    tokio::time::timeout(deadline, peer.notify_tool_list_changed())
+        .await
+        .expect("notice should send")
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while !manager.all_tools().await.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(deadline, manager.stop(name))
+        .await
+        .expect("client should close")
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), server_task)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
 #[tokio::test]
 async fn only_installed_connection_can_refresh_the_visible_tool_list() {
     let name = "catalog";

@@ -20,7 +20,7 @@ use rmcp::model::{
     CreateMessageRequestParams, CreateMessageResult, ListRootsResult, SamplingMessageContentBlock,
 };
 use rmcp::service::{NotificationContext, RequestContext, RoleClient};
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::types::ToolDefinition;
@@ -32,7 +32,6 @@ use super::bridge::{
     MAX_CHANNEL_NAME_LEN, MAX_CHANNELS_PER_CAPSULE, UplinkRegisteredParams, is_valid_channel_name,
 };
 use super::handler::AstridClientHandler;
-use super::notice::ServerNotice;
 
 #[allow(
     deprecated,
@@ -260,37 +259,43 @@ impl rmcp::ClientHandler for AstridClientHandler {
 
     async fn on_tool_list_changed(&self, context: NotificationContext<RoleClient>) {
         let server = &self.server_name;
-        info!(server = %server, "Received tools/list_changed notification");
-
-        // Re-fetch the full tool list from the server.
-        let tools = match context.peer.list_all_tools().await {
-            Ok(rmcp_tools) => rmcp_tools
-                .iter()
-                .map(|t| ToolDefinition::from_rmcp(t, server))
-                .collect::<Vec<_>>(),
-            Err(e) => {
-                warn!(
-                    server = %server,
-                    error = %e,
-                    "Failed to re-fetch tools after list_changed notification"
-                );
-                return;
-            },
+        let Some(catalog) = self.catalog.as_ref() else {
+            return;
         };
+        let Some(manager) = catalog.upgrade() else {
+            return;
+        };
+        let Some(mut refresh) = manager.begin_tool_refresh(server, &self.connection).await else {
+            return;
+        };
+        drop(manager);
 
-        info!(
-            server = %server,
-            tool_count = tools.len(),
-            "Refreshed tool list after notification"
-        );
-
-        // Push the refreshed list to the McpClient via the notice channel.
-        if let Some(ref tx) = self.notice_tx {
-            let _ = tx.send(ServerNotice::ToolsRefreshed {
-                server_name: server.clone(),
-                connection: self.connection.clone(),
-                tools,
-            });
+        loop {
+            let tools = match context.peer.list_all_tools().await {
+                Ok(tools) => tools
+                    .iter()
+                    .map(|tool| ToolDefinition::from_rmcp(tool, server))
+                    .collect(),
+                Err(error) => {
+                    warn!(server = %server, %error, "Failed to refresh the MCP tool list");
+                    if refresh.continue_if_dirty() {
+                        continue;
+                    }
+                    return;
+                },
+            };
+            let Some(manager) = catalog.upgrade() else {
+                return;
+            };
+            if !manager
+                .apply_tool_notice(server, &self.connection, tools)
+                .await
+            {
+                return;
+            }
+            if !refresh.continue_if_dirty() {
+                return;
+            }
         }
     }
 
@@ -301,7 +306,7 @@ impl rmcp::ClientHandler for AstridClientHandler {
     ) {
         match notification.method.as_str() {
             "notifications/astrid.uplinkRegistered" => {
-                if let Some(ref tx) = self.notice_tx {
+                if self.inbound_tx.is_some() {
                     match notification.params_as::<UplinkRegisteredParams>() {
                         Ok(Some(params)) => {
                             // Log if the capsule claims a different identity than expected.
@@ -332,10 +337,6 @@ impl rmcp::ClientHandler for AstridClientHandler {
                             }
                             // Also register locally for inbound message uplink lookups
                             self.register_channels_locally(expected_id, &channels);
-                            let _ = tx.send(ServerNotice::UplinksRegistered {
-                                server_name: self.server_name.clone(),
-                                channels,
-                            });
                         },
                         Ok(None) => {
                             warn!(

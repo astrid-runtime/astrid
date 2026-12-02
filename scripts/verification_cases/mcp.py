@@ -5,6 +5,18 @@ from .common import replace_once
 
 
 def defects():
+    refresh = Path("crates/astrid-mcp/src/capabilities/client/refresh_policy.rs")
+    for label, original, weakened in [
+        ("elect a second refresh owner", "*self = Self::Dirty;\n            false", "*self = Self::Dirty;\n            true"),
+        ("lose a coalesced refresh request", "*self = Self::Dirty;\n            false", "*self = Self::Running;\n            false"),
+        ("leave the coalesced request pending after consuming it", "if matches!(self, Self::Dirty) {\n            *self = Self::Running;", "if matches!(self, Self::Dirty) {\n            *self = Self::Dirty;"),
+    ]:
+        yield (
+            f"Native MCP catalog may {label}",
+            refresh,
+            lambda text, original=original, weakened=weakened: replace_once(text, original, weakened),
+            refresh,
+        )
     receipt = Path("crates/astrid-mcp/src/server/receipt_slot.rs")
     for label, original, weakened in [
         ("commit a catalog effect after retirement", "if self.retired { Err(input) } else { Ok(effect(input)) }", "Ok(effect(input))"),
@@ -65,7 +77,11 @@ def defects():
     yield (
         "MCP tool-list publication ignores its origin connection",
         catalog_update,
-        lambda text: replace_once(text, "Some(connection) => same.ensures((connection, origin), accepted),", "Some(_) => true,"),
+        lambda text: replace_once(
+            text,
+            "    ensures\n        match installed {\n            Some(connection) => same.ensures((connection, origin), accepted),",
+            "    ensures\n        match installed {\n            Some(_) => true,",
+        ),
         current_start,
     )
     yield (

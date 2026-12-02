@@ -5,14 +5,14 @@
 //! cleanup must touch only the insertion that owns the attempt.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 use super::receipt_slot::ReceiptSlot;
 use super::{McpService, RunningServer, ServerManager, StartedStdio, StdioStart, peer_selection};
-use crate::capabilities::{CapabilitiesHandler, ServerNotice};
+use crate::capabilities::CapabilitiesHandler;
 use crate::config::{ServerConfig, Transport};
 use crate::error::{McpError, McpResult};
 use crate::process_transport::ProcessTermination;
@@ -231,7 +231,7 @@ pub(super) async fn connect_registered(
     manager: &ServerManager,
     registration: &Arc<Registration>,
     handler: Arc<CapabilitiesHandler>,
-    notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
+    catalog: Option<Weak<ServerManager>>,
     start: impl FnOnce(StdioStart<'_>) -> McpResult<StartedStdio> + Send,
 ) -> McpResult<()> {
     // This mutex is per registration, not the registry. Holding it across the
@@ -263,7 +263,7 @@ pub(super) async fn connect_registered(
     close.map_err(|error| McpError::ConnectionFailed(error.to_string()))?;
     #[cfg(test)]
     wait_pause(&registration.start_gap).await;
-    let dialed = dial(manager, registration, handler, notice_tx, start).await;
+    let dialed = dial(manager, registration, handler, catalog, start).await;
     // Test builds can stop here, after dial and before the slot is claimed.
     #[cfg(test)]
     registration.wait_before_publish().await;
@@ -274,7 +274,7 @@ pub(super) async fn reregister(
     manager: &ServerManager,
     name: &str,
     handler: Arc<CapabilitiesHandler>,
-    notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
+    catalog: Option<Weak<ServerManager>>,
 ) -> McpResult<Arc<Registration>> {
     // The previous registration has already been removed. Anything inserted
     // under this name now belongs to someone else and must be left alone.
@@ -282,7 +282,7 @@ pub(super) async fn reregister(
     wait_pause(&manager.restart_gap).await;
     let registration = manager.start_registration(name).await?;
     manager
-        .connect_server(&registration, handler, notice_tx)
+        .connect_server(&registration, handler, catalog)
         .await?;
     Ok(registration)
 }
@@ -306,7 +306,7 @@ async fn dial(
     manager: &ServerManager,
     registration: &Arc<Registration>,
     handler: Arc<CapabilitiesHandler>,
-    notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
+    catalog: Option<Weak<ServerManager>>,
     start: impl FnOnce(StdioStart<'_>) -> McpResult<StartedStdio> + Send,
 ) -> McpResult<DialedSession> {
     #[cfg(test)]
@@ -366,7 +366,7 @@ async fn dial(
                 result = async {
                     #[cfg(test)]
                     wait_pause(&registration.handshake_gap).await;
-                    ServerManager::handshake_stdio(name, transport, handler, notice_tx).await
+                    ServerManager::handshake_stdio(name, transport, handler, catalog).await
                 } => result,
             };
             let (service, info, tools) = match negotiated {
