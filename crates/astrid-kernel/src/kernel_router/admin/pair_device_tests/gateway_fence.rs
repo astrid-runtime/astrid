@@ -11,8 +11,21 @@ async fn device_revocation_retains_registration_until_its_owner_fence_is_durable
     let key = full_device('a');
     let fingerprint = key.key_id.clone();
     let generation = key.registration_id.map(Into::into);
-    seed(&kernel, &owner, &["self:*"], vec![key]);
-    seed(&kernel, &other, &["self:*"], vec![full_device('a')]);
+    let sessions = kernel.device_sessions();
+    let bind = |principal: &astrid_core::PrincipalId| {
+        sessions
+            .challenge(principal.clone())
+            .unwrap()
+            .bind(
+                astrid_core::profile::DeviceKeyId::new(fingerprint.clone()).unwrap(),
+                key.registration_id,
+            )
+            .unwrap()
+    };
+    let target_session = bind(&owner);
+    let other_session = bind(&other);
+    seed(&kernel, &owner, &["self:*"], vec![key.clone()]);
+    seed(&kernel, &other, &["self:*"], vec![key]);
     let stamp = astrid_events::ipc::DeviceStamp {
         fingerprint: Some(&fingerprint),
         registration: generation,
@@ -50,6 +63,10 @@ async fn device_revocation_retains_registration_until_its_owner_fence_is_durable
     );
 
     assert!(!permits_native(&owner, stamp));
+    assert!(target_session.is_retired());
+    assert!(!other_session.is_retired());
+    drop(target_session);
+
     let live = kernel.gateway_device_fences();
     assert!(live.read().unwrap().contains_key(&address));
     assert!(!live.read().unwrap().contains_key(&other_address));

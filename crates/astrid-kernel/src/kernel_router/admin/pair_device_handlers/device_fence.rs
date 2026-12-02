@@ -33,16 +33,23 @@ pub(super) async fn before_removal(
     })?;
     let pending = directory
         .with_bound_input(&owner, uid, (), |()| {
-            kernel.native_device_fences.publish(
-                uid,
-                selected.key(),
-                selected.registration().map(Into::into),
-            )
+            let pending = kernel
+                .native_device_fences
+                .publish(uid, selected.key(), selected.registration().map(Into::into))
+                .map_err(|error| {
+                    PairIssueError::Internal(format!("publish native device retirement: {error}"))
+                })?;
+            // Wake existing readers before awaiting durable storage. Fresh
+            // signed handshakes must pass the already-published native fence.
+            kernel
+                .device_sessions
+                .begin_registration_retirement(&owner, &selected)
+                .map_err(|error| {
+                    PairIssueError::Internal(format!("signal native device retirement: {error}"))
+                })?;
+            Ok::<_, PairIssueError>(pending)
         })
-        .map_err(|()| PairIssueError::Unauthorized("native retirement owner changed".into()))?
-        .map_err(|error| {
-            PairIssueError::Internal(format!("publish native device retirement: {error}"))
-        })?;
+        .map_err(|()| PairIssueError::Unauthorized("native retirement owner changed".into()))??;
     let publish = |epoch| {
         publish_owned_device(&kernel.gateway_device_fences, &owner, selected.key(), epoch).map_err(
             |error| PairIssueError::Internal(format!("publish device retirement fence: {error}")),

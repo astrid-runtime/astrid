@@ -215,13 +215,7 @@ fn interrupted_native_revoke_request_child() {
     });
 }
 
-fn interrupt_revoke(
-    home: &AstridHome,
-    workspace: &std::path::Path,
-    device: &str,
-    daemon: &mut super::OwnedDaemon,
-) {
-    use std::os::unix::process::ExitStatusExt;
+fn send_failing_revoke(home: &AstridHome, workspace: &std::path::Path, device: &str) {
     let child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -241,10 +235,38 @@ fn interrupt_revoke(
         String::from_utf8_lossy(&child.stdout),
         String::from_utf8_lossy(&child.stderr)
     );
+}
+
+fn kill_owned_daemon(home: &AstridHome, daemon: &mut super::OwnedDaemon) {
+    use std::os::unix::process::ExitStatusExt;
     daemon.0.kill().unwrap();
     assert!(daemon.0.wait().unwrap().signal().is_some());
     // The owned daemon was killed without its usual readiness cleanup.
     std::fs::remove_file(home.ready_path()).unwrap();
+}
+
+async fn signed_socket(
+    home: &AstridHome,
+    principal: &astrid_core::PrincipalId,
+) -> astrid_core::local_transport::LocalStream {
+    let mut socket = astrid_core::local_transport::connect(&home.socket_path())
+        .await
+        .unwrap();
+    assert!(
+        astrid_uplink::socket_client::perform_handshake_for_test(&mut socket, principal, home)
+            .await
+            .unwrap()
+    );
+    socket
+}
+
+async fn require_closed(mut socket: astrid_core::local_transport::LocalStream) {
+    use tokio::io::AsyncReadExt;
+    let mut byte = [0];
+    let read = tokio::time::timeout(std::time::Duration::from_secs(5), socket.read(&mut byte))
+        .await
+        .expect("the established device connection must close before daemon termination");
+    assert_eq!(read.unwrap(), 0);
 }
 
 #[test]
@@ -296,8 +318,12 @@ fn live_revoke_fence_survives_daemon_loss_before_profile_removal() {
             .unwrap();
     });
     let mut revoking = launch(&home, &workspace, &root.path().join("revoking.log"), false);
+    write_signing_key(&home, &principal, &target);
+    let target_socket = runtime.block_on(signed_socket(&home, &principal));
     write_signing_key(&home, &principal, &revoker);
-    interrupt_revoke(&home, &workspace, &previous.key_id, &mut revoking);
+    send_failing_revoke(&home, &workspace, &previous.key_id);
+    runtime.block_on(require_closed(target_socket));
+    kill_owned_daemon(&home, &mut revoking);
     runtime.block_on(async {
         let store = open_store(&home).await;
         let marker = format!(

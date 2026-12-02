@@ -125,6 +125,24 @@ impl DeviceSessions {
             .await
     }
 
+    /// Signal the exact registration now without waiting for its transport to close.
+    /// Use [`Self::retire_registration`] before acknowledging durable removal.
+    ///
+    /// # Errors
+    /// Refuses if the registry cannot select the current device sessions.
+    pub fn begin_registration_retirement(
+        &self,
+        principal: &PrincipalId,
+        target: &DeviceRevocationTarget,
+    ) -> Result<(), DeviceSessionError> {
+        self.signal_selected(
+            principal,
+            target.key(),
+            RetirementScope::Registration(registration_generation(target.registration())),
+        )
+        .map(|_| ())
+    }
+
     /// Drain only sessions bound to the removed registration. Pending challenges
     /// are fenced by fingerprint until they have selected a registration.
     ///
@@ -211,26 +229,33 @@ impl DeviceSessions {
         key: &'a DeviceKeyId,
         scope: RetirementScope,
     ) -> Result<DeviceRetirement<'a>, DeviceSessionError> {
-        let batch = {
-            let mut registry = self.0.lock().map_err(|_| DeviceSessionError::Unavailable)?;
-            registry.entries.retain(|entry| !entry.signal.is_closed());
-            phase::retire_and_capture(
-                &mut registry.entries,
-                principal.as_str(),
-                key.as_str(),
-                scope,
-                |signal| {
-                    signal.send_replace(true);
-                    signal.clone()
-                },
-            )
-        };
+        let batch = self.signal_selected(principal, key, scope)?;
         for signal in batch.signals() {
             signal.closed().await;
         }
         batch
             .certify(watch::Sender::is_closed)
             .ok_or(DeviceSessionError::Unavailable)
+    }
+
+    fn signal_selected<'a>(
+        &self,
+        principal: &'a PrincipalId,
+        key: &'a DeviceKeyId,
+        scope: RetirementScope,
+    ) -> Result<phase::DrainBatch<'a, watch::Sender<bool>>, DeviceSessionError> {
+        let mut registry = self.0.lock().map_err(|_| DeviceSessionError::Unavailable)?;
+        registry.entries.retain(|entry| !entry.signal.is_closed());
+        Ok(phase::retire_and_capture(
+            &mut registry.entries,
+            principal.as_str(),
+            key.as_str(),
+            scope,
+            |signal| {
+                signal.send_replace(true);
+                signal.clone()
+            },
+        ))
     }
 }
 
