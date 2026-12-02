@@ -18,8 +18,12 @@
 //!   process spawn default to empty → fail-closed).
 //! - Malformed TOML, failed validation, or a future `profile_version` → hard
 //!   error. The operator must correct the file.
+//! - Unknown keys are ignored so upgrade and rollback across binaries do not
+//!   brick a home. `profile_version` is the breaking-change gate.
 //! - A profile carrying device registration IDs requires a version-2 reader.
-//!   Existing version-1 profiles upgrade when a new device is registered.
+//!   A version-1-only binary rejects a version-2 profile instead of dropping
+//!   registration IDs. Existing version-1 profiles upgrade when a new device
+//!   is registered.
 //! - Save is atomic on Unix (write to `.tmp` with `0o600`, then `rename`).
 //!
 //! # Defaults
@@ -518,7 +522,11 @@ impl PrincipalProfile {
     }
 
     /// Resolve a transport's device stamp under the current keypair policy.
-    /// Ambiguous fingerprints confer no device authority.
+    ///
+    /// The match is the stable pubkey fingerprint, not the registration id.
+    /// A removed key is absent, and pairing that same key again is a new
+    /// registration under the same fingerprint. Two entries confer no
+    /// authority.
     #[must_use]
     pub fn active_device<S: AsRef<str>>(&self, id: &DeviceKeyId<S>) -> Option<&DeviceKey> {
         let mut matches = self
@@ -531,7 +539,6 @@ impl PrincipalProfile {
         }
         Some(device)
     }
-
 
     /// Borrow the process-global default profile.
     ///

@@ -392,19 +392,92 @@ mod tests {
     }
 
     #[test]
+    fn active_device_returns_the_only_enabled_keypair() {
+        use super::super::{AuthMethod, DeviceKey, DeviceScope};
+        let mut profile = PrincipalProfile::default();
+        profile.auth.methods.push(AuthMethod::Keypair);
+        profile
+            .auth
+            .public_keys
+            .push(DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0));
+        let id = profile.auth.public_keys[0]
+            .typed_key_id()
+            .expect("registered fingerprint");
+        assert_eq!(
+            profile.active_keypair_keys().map(|keys| keys.len()),
+            Some(1)
+        );
+        assert_eq!(
+            profile.active_device(&id).map(|key| key.key_id.as_str()),
+            Some(profile.auth.public_keys[0].key_id.as_str())
+        );
+    }
+
+    #[test]
+    fn active_device_is_none_when_disabled() {
+        use super::super::{AuthMethod, DeviceKey, DeviceScope};
+        let mut profile = PrincipalProfile::default();
+        profile.enabled = false;
+        profile.auth.methods.push(AuthMethod::Keypair);
+        profile
+            .auth
+            .public_keys
+            .push(DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0));
+        let id = profile.auth.public_keys[0]
+            .typed_key_id()
+            .expect("registered fingerprint");
+        assert!(profile.active_keypair_keys().is_none());
+        assert!(profile.active_device(&id).is_none());
+    }
+
+    #[test]
+    fn active_device_is_none_without_keypair_method() {
+        use super::super::{DeviceKey, DeviceScope};
+        let mut profile = PrincipalProfile::default();
+        profile
+            .auth
+            .public_keys
+            .push(DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0));
+        let id = profile.auth.public_keys[0]
+            .typed_key_id()
+            .expect("registered fingerprint");
+        assert!(profile.active_keypair_keys().is_none());
+        assert!(profile.active_device(&id).is_none());
+    }
+
+    #[test]
+    fn active_device_is_none_for_an_empty_key_list() {
+        use super::super::{AuthMethod, DeviceKey, DeviceScope};
+        let mut profile = PrincipalProfile::default();
+        profile.auth.methods.push(AuthMethod::Keypair);
+        let probe = DeviceKey::new("b".repeat(64), DeviceScope::Full, None, 0);
+        let id = probe.typed_key_id().expect("probe fingerprint");
+        assert_eq!(
+            profile.active_keypair_keys().map(|keys| keys.len()),
+            Some(0)
+        );
+        assert!(profile.active_device(&id).is_none());
+    }
+
+    #[test]
     fn version_one_cannot_persist_a_versioned_registration() {
         use super::super::{DeviceKey, DeviceScope};
         let mut profile = PrincipalProfile {
             profile_version: 1,
             ..Default::default()
         };
-        profile
-            .auth
-            .public_keys
-            .push(DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 1));
-        assert!(
-            matches!(profile.validate(), Err(ProfileError::Invalid(reason)) if reason.contains("profile_version"))
-        );
+        let device = DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 1);
+        assert!(device.registration_id.is_some());
+        profile.auth.public_keys.push(device);
+        match profile.validate() {
+            Err(ProfileError::Invalid(reason)) => {
+                assert!(
+                    reason.contains("profile_version 2") && reason.contains("found 1"),
+                    "{reason}"
+                );
+            },
+            other => panic!("expected Invalid, got {other:?}"),
+        }
     }
 
     #[test]
