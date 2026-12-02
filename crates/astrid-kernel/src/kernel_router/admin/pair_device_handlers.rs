@@ -24,7 +24,7 @@ use super::pair_issue_result::{self, Inserted};
 use std::sync::Arc;
 
 use astrid_capabilities::{CapabilityCheck, device_scope_within};
-use astrid_capsule::profile_cache::DeviceRemoval;
+use astrid_capsule::profile_cache::{DeviceRemoval, PairProfilePublication};
 use astrid_core::PrincipalId;
 use astrid_core::groups::GroupConfig;
 use astrid_core::kernel_api::{
@@ -751,6 +751,7 @@ async fn revoke_with_publication_barrier(
     confirm: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
 ) -> Result<AdminResponseBody, PairIssueError> {
     let key_id = DeviceKeyId::new(key_id).map_err(PairIssueError::BadInput)?;
+    let publication = kernel.profile_cache.lock_pair_publication().await;
     let captured = match authorization {
         Some(authorization) => match authorization.device_revocation.as_ref() {
             Some(DeviceRevocation::Registered(target))
@@ -761,6 +762,7 @@ async fn revoke_with_publication_barrier(
             Some(DeviceRevocation::Unpublished(target)) => {
                 return cancel_unpublished_pairing(
                     kernel,
+                    &publication,
                     authorization,
                     principal,
                     key_id.as_str(),
@@ -777,8 +779,14 @@ async fn revoke_with_publication_barrier(
         None => None,
     };
     run_pair_profile_effect(kernel, authorization, principal, |_| ())?;
-    settle_pair_activation_before_revocation(kernel, authorization, principal, key_id.as_str())
-        .await?;
+    settle_pair_activation_before_revocation(
+        kernel,
+        &publication,
+        authorization,
+        principal,
+        key_id.as_str(),
+    )
+    .await?;
     let removal =
         run_pair_profile_effect(kernel, authorization, principal, |target| match captured {
             Some(device) => kernel.profile_cache.remove_captured_device(target, device),
@@ -806,18 +814,15 @@ async fn revoke_with_publication_barrier(
     let retired_generation = registration
         .registration()
         .map(|id| uuid::Uuid::from(id).as_u128());
-    let receipt = match kernel
+    let receipt = kernel
         .device_sessions
         .retire_registration(owner, registration)
         .await
-    {
-        Ok(receipt) => receipt,
-        Err(error) => {
-            return Err(PairIssueError::Internal(format!(
+        .map_err(|error| {
+            PairIssueError::Internal(format!(
                 "device removed but session retirement failed: {error}"
-            )));
-        },
-    };
+            ))
+        })?;
     if receipt.principal() != owner.as_str() || !receipt.certifies_registration(registration) {
         return Err(PairIssueError::Internal(
             "device session retirement returned a different registration".to_owned(),
@@ -854,6 +859,7 @@ async fn revoke_with_publication_barrier(
 
 async fn cancel_unpublished_pairing(
     kernel: &Arc<crate::Kernel>,
+    publication: &PairProfilePublication<'_>,
     authorization: &AuthorizedRequest,
     principal: &PrincipalId,
     key_id: &str,
@@ -881,7 +887,7 @@ async fn cancel_unpublished_pairing(
     }
     let cancelled = pair_token_store(kernel)
         .map_err(PairIssueError::Internal)?
-        .cancel_unpublished_activation(target)
+        .cancel_unpublished_activation(publication, target)
         .await
         .map_err(|error| PairIssueError::Internal(error.to_string()))?;
     if !cancelled {
@@ -896,6 +902,7 @@ async fn cancel_unpublished_pairing(
 
 async fn settle_pair_activation_before_revocation(
     kernel: &Arc<crate::Kernel>,
+    publication: &PairProfilePublication<'_>,
     authorization: Option<&AuthorizedRequest>,
     principal: &PrincipalId,
     key_id: &str,
@@ -926,6 +933,7 @@ async fn settle_pair_activation_before_revocation(
     pair_token_store(kernel)
         .map_err(PairIssueError::Internal)?
         .reconcile_before_revocation(
+            publication,
             uid,
             key_id,
             &kernel.principal_directory,

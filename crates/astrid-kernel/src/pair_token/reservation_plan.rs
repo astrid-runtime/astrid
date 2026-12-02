@@ -121,4 +121,19 @@ pub(super) fn activate<T, P>(hash: &str, expected: T, payload: P) -> (plan: Acti
     Activation { reservation: commit.reservation, journal: activation, expected: commit.expected, payload }
 }
 
+#[derive(Clone)]
+pub(super) struct JournalRemoval<T> {
+    pub(super) journal: String,
+    pub(super) expected: T,
+}
+
+/// Retire the activation for this exact token and previously observed value.
+pub(super) fn retire<T>(hash: &str, expected: T) -> (plan: JournalRemoval<T>)
+    ensures
+        plan.journal@ == ACTIVATION_PREFIX@ + hash@,
+        plan.expected == expected,
+{
+    JournalRemoval { journal: activation_key(hash), expected }
+}
+
 }

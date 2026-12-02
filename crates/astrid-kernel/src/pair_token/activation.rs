@@ -1,7 +1,7 @@
 //! Persist a consumed pairing's profile update until durable publication.
 
 use astrid_capabilities::CapabilityStore;
-use astrid_capsule::profile_cache::PrincipalProfileCache;
+use astrid_capsule::profile_cache::{PairProfilePublication, PrincipalProfileCache};
 use astrid_core::PrincipalUid;
 use astrid_core::dirs::AstridHome;
 use astrid_core::profile::{DeviceKeyId, PrincipalProfile};
@@ -10,7 +10,7 @@ use astrid_storage::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::reservation_plan::{self, ACTIVATION_PREFIX};
+use super::reservation_plan::{self, ACTIVATION_PREFIX, JournalRemoval};
 use super::{
     DurablePairToken, DurablePairTokenStore, MAX_RECORDS, SYSTEM_KV_NAMESPACE, TokenHash, now_epoch,
 };
@@ -78,8 +78,7 @@ impl PairActivation {
 pub(crate) struct PendingPairCancellation {
     owner: PrincipalUid,
     device_key: String,
-    journal_key: String,
-    exact_record: Vec<u8>,
+    removal: JournalRemoval<Vec<u8>>,
 }
 
 impl std::fmt::Debug for PendingPairCancellation {
@@ -144,9 +143,8 @@ impl DurablePairTokenStore {
         capabilities: &CapabilityStore,
     ) -> StorageResult<astrid_core::PrincipalId> {
         let hash = activation.hash()?;
-        let key = reservation_plan::activation_key(hash.as_str());
-        let bytes = activation.encode()?;
-        self.publish_record(&key, bytes, activation, directory, profiles, capabilities)
+        let removal = reservation_plan::retire(hash.as_str(), activation.encode()?);
+        self.publish_record(removal, activation, directory, profiles, capabilities)
             .await?
             .ok_or_else(|| {
                 StorageError::Internal("pair activation lost current profile authority".into())
@@ -160,11 +158,11 @@ impl DurablePairTokenStore {
         capabilities: &CapabilityStore,
     ) -> StorageResult<()> {
         for key in self.activation_keys().await? {
-            let Some((activation, bytes)) = self.observe_activation(&key).await? else {
+            let Some((activation, removal)) = self.observe_activation(&key).await? else {
                 continue;
             };
             if self
-                .publish_record(&key, bytes, &activation, directory, profiles, capabilities)
+                .publish_record(removal, &activation, directory, profiles, capabilities)
                 .await?
                 .is_none()
             {
@@ -177,13 +175,14 @@ impl DurablePairTokenStore {
     /// Retire only journals whose exact device is already published.
     pub(crate) async fn reconcile_before_revocation(
         &self,
+        _publication: &PairProfilePublication<'_>,
         uid: PrincipalUid,
         key: &str,
         directory: &PrincipalDirectory,
         home: &AstridHome,
     ) -> StorageResult<()> {
         for journal_key in self.activation_keys().await? {
-            let Some((activation, bytes)) = self.observe_activation(&journal_key).await? else {
+            let Some((activation, removal)) = self.observe_activation(&journal_key).await? else {
                 continue;
             };
             if activation.token.principal_uid != uid || activation.device_key != key {
@@ -208,7 +207,7 @@ impl DurablePairTokenStore {
                     "pair activation device does not match the published registration".into(),
                 ));
             }
-            if !self.remove_activation(&journal_key, bytes).await? {
+            if !self.remove_activation(removal).await? {
                 return Err(StorageError::Internal(
                     "pair activation changed before revocation".into(),
                 ));
@@ -224,8 +223,7 @@ impl DurablePairTokenStore {
     ) -> StorageResult<Option<PendingPairCancellation>> {
         let mut selected = None;
         for journal_key in self.activation_keys().await? {
-            let Some((activation, exact_record)) = self.observe_activation(&journal_key).await?
-            else {
+            let Some((activation, removal)) = self.observe_activation(&journal_key).await? else {
                 continue;
             };
             if activation.token.principal_uid == uid && activation.device_key == key {
@@ -237,8 +235,7 @@ impl DurablePairTokenStore {
                 selected = Some(PendingPairCancellation {
                     owner: uid,
                     device_key: activation.device_key,
-                    journal_key,
-                    exact_record,
+                    removal,
                 });
             }
         }
@@ -247,10 +244,10 @@ impl DurablePairTokenStore {
 
     pub(crate) async fn cancel_unpublished_activation(
         &self,
+        _publication: &PairProfilePublication<'_>,
         target: &PendingPairCancellation,
     ) -> StorageResult<bool> {
-        self.remove_activation(&target.journal_key, target.exact_record.clone())
-            .await
+        self.remove_activation(target.removal.clone()).await
     }
 
     async fn activation_keys(&self) -> StorageResult<Vec<String>> {
@@ -270,29 +267,36 @@ impl DurablePairTokenStore {
     async fn observe_activation(
         &self,
         key: &str,
-    ) -> StorageResult<Option<(PairActivation, Vec<u8>)>> {
+    ) -> StorageResult<Option<(PairActivation, JournalRemoval<Vec<u8>>)>> {
         let Some(bytes) = self.backend.get(SYSTEM_KV_NAMESPACE, key).await? else {
             return Ok(None);
         };
         let activation = PairActivation::decode(&bytes)?;
-        if key != reservation_plan::activation_key(activation.hash()?.as_str()) {
+        let removal = reservation_plan::retire(activation.hash()?.as_str(), bytes);
+        if key != removal.journal {
             return Err(StorageError::Serialization(
                 "pair activation does not match its key".into(),
             ));
         }
-        Ok(Some((activation, bytes)))
+        Ok(Some((activation, removal)))
     }
 
     async fn publish_record(
         &self,
-        key: &str,
-        bytes: Vec<u8>,
+        removal: JournalRemoval<Vec<u8>>,
         activation: &PairActivation,
         directory: &PrincipalDirectory,
         profiles: &PrincipalProfileCache,
         capabilities: &CapabilityStore,
     ) -> StorageResult<Option<astrid_core::PrincipalId>> {
-        if self.backend.get(SYSTEM_KV_NAMESPACE, key).await?.as_deref() != Some(bytes.as_slice()) {
+        let publication = profiles.lock_pair_publication().await;
+        if self
+            .backend
+            .get(SYSTEM_KV_NAMESPACE, &removal.journal)
+            .await?
+            .as_deref()
+            != Some(removal.expected.as_slice())
+        {
             return Err(StorageError::Internal(
                 "pair activation is not the committed record".into(),
             ));
@@ -302,7 +306,7 @@ impl DurablePairTokenStore {
                 let Some(_retirement) = capabilities.try_hold_unfenced_principal(principal) else {
                     return Ok(Ok(None));
                 };
-                Ok(profiles
+                Ok(publication
                     .publish_pair_activation(principal, &activation.previous, &activation.updated)
                     .map(|published| published.then(|| principal.clone())))
             })
@@ -314,7 +318,7 @@ impl DurablePairTokenStore {
         else {
             return Ok(None);
         };
-        if !self.remove_activation(key, bytes).await? {
+        if !self.remove_activation(removal).await? {
             return Err(StorageError::Internal(
                 "pair activation changed before retirement".into(),
             ));
@@ -322,12 +326,12 @@ impl DurablePairTokenStore {
         Ok(Some(principal))
     }
 
-    async fn remove_activation(&self, key: &str, bytes: Vec<u8>) -> StorageResult<bool> {
-        let key = KvEntryKey::new(SYSTEM_KV_NAMESPACE, key)?;
+    async fn remove_activation(&self, removal: JournalRemoval<Vec<u8>>) -> StorageResult<bool> {
+        let key = KvEntryKey::new(SYSTEM_KV_NAMESPACE, removal.journal)?;
         self.apply(
             vec![KvBatchCondition::ValueEquals {
                 key: key.clone(),
-                expected: Some(bytes),
+                expected: Some(removal.expected),
             }],
             vec![KvBatchMutation::Delete { key }],
         )
@@ -414,6 +418,8 @@ mod tests {
             if already_written {
                 assert!(
                     profiles
+                        .lock_pair_publication()
+                        .await
                         .publish_pair_activation(&alias, &previous, &updated)
                         .unwrap()
                 );

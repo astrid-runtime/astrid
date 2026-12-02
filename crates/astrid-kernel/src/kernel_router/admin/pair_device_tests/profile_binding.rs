@@ -1,3 +1,6 @@
+use std::future::{Future, poll_fn};
+use std::task::Poll;
+
 use super::*;
 use crate::kernel_router::admin::request_authorization::{
     AdminAuthorizationContext, authorize_admin_request,
@@ -479,7 +482,12 @@ async fn authorized_revoke_cancels_an_unpublished_device_without_installing_it()
         label: None,
         scope: DeviceScope::Full,
     };
-    let activation = PairActivation::new(row.clone(), key_id.clone(), previous.clone(), updated);
+    let activation = PairActivation::new(
+        row.clone(),
+        key_id.clone(),
+        previous.clone(),
+        updated.clone(),
+    );
     let store = DurablePairTokenStore::new(kernel.principal_store.as_ref().unwrap().kv()).unwrap();
     assert!(store.issue(&row).await.unwrap());
     assert!(store.reserve_if_unchanged(&row).await.unwrap());
@@ -504,13 +512,24 @@ async fn authorized_revoke_cancels_an_unpublished_device_without_installing_it()
     let admitted = authorize_admin_request(&kernel, &context, &revoke)
         .await
         .unwrap();
-    let response = handlers::dispatch_authorized(&kernel, &admitted, revoke.clone()).await;
+    let gate = kernel.profile_cache.lock_pair_publication().await;
+    // A profile read would fail immediately while the gate is held.
+    std::fs::write(kernel.astrid_home.profile_path(&principal), "[").unwrap();
+    let mut cancellation = std::pin::pin!(handlers::dispatch_authorized(
+        &kernel,
+        &admitted,
+        revoke.clone()
+    ));
+    assert!(poll_fn(|cx| Poll::Ready(cancellation.as_mut().poll(cx).is_pending())).await);
+    previous.save(&kernel.astrid_home, &principal).unwrap();
+    drop(gate);
+    let response = cancellation.await;
     assert!(matches!(
         response,
         AdminResponseBody::PairDeviceActivationCancelled { key_id: cancelled } if cancelled == key_id
     ));
     assert!(matches!(
-        handlers::dispatch_authorized(&kernel, &admitted, revoke).await,
+        handlers::dispatch_authorized(&kernel, &admitted, revoke.clone()).await,
         AdminResponseBody::Error(_)
     ));
     store
@@ -522,4 +541,90 @@ async fn authorized_revoke_cancels_an_unpublished_device_without_installing_it()
         .await
         .unwrap();
     assert_eq!(load(&kernel, &principal), previous);
+
+    let replacement = DurablePairToken {
+        label: Some("replacement".into()),
+        ..row
+    };
+    assert!(store.issue(&replacement).await.unwrap());
+    assert!(store.reserve_if_unchanged(&replacement).await.unwrap());
+    let activation = PairActivation::new(replacement, key_id.clone(), previous.clone(), updated);
+    assert!(store.commit_activation(&activation).await.unwrap());
+    assert!(matches!(
+        handlers::dispatch_authorized(&kernel, &admitted, revoke.clone()).await,
+        AdminResponseBody::Error(_)
+    ));
+    let fresh = authorize_admin_request(&kernel, &context, &revoke)
+        .await
+        .unwrap();
+    assert!(matches!(
+        handlers::dispatch_authorized(&kernel, &fresh, revoke).await,
+        AdminResponseBody::PairDeviceActivationCancelled { key_id: cancelled } if cancelled == key_id
+    ));
+    assert_eq!(load(&kernel, &principal), previous);
+}
+
+#[tokio::test]
+async fn completed_revocation_cannot_replay_a_leftover_pair_activation() {
+    use crate::pair_token::{DurablePairToken, PairActivation, hash_token, now_epoch};
+
+    let (_temp, kernel) = fixture().await;
+    let caller = pid("pending_activation_owner");
+    seed(
+        &kernel,
+        &caller,
+        &["self:auth:pair"],
+        vec![full_device('b')],
+    );
+    let previous = load(&kernel, &caller);
+    let device = full_device('a');
+    let key = device.key_id.clone();
+    let mut updated = previous.clone();
+    updated.add_device(device);
+    let row = DurablePairToken {
+        token_hash: hash_token("activation awaiting retirement"),
+        principal_uid: kernel.principal_directory.uid_for(&caller).unwrap(),
+        expires_at_epoch: now_epoch().saturating_add(300),
+        issued_at_epoch: now_epoch(),
+        label: None,
+        scope: DeviceScope::Full,
+    };
+    let activation =
+        PairActivation::new(row.clone(), key.clone(), previous.clone(), updated.clone());
+    let store = DurablePairTokenStore::new(kernel.principal_store.as_ref().unwrap().kv()).unwrap();
+    assert!(store.issue(&row).await.unwrap());
+    assert!(store.reserve_if_unchanged(&row).await.unwrap());
+    assert!(store.commit_activation(&activation).await.unwrap());
+    assert!(
+        kernel
+            .profile_cache
+            .lock_pair_publication()
+            .await
+            .publish_pair_activation(&caller, &previous, &updated)
+            .unwrap()
+    );
+
+    let reply = handlers::dispatch(
+        &kernel,
+        &caller,
+        AdminRequestKind::PairDeviceRevoke {
+            principal: caller.clone(),
+            key_id: key,
+        },
+    )
+    .await;
+    assert!(
+        matches!(reply, AdminResponseBody::PairDeviceRevoked { .. }),
+        "{reply:?}"
+    );
+    assert_eq!(load(&kernel, &caller), previous);
+    store
+        .recover_activations(
+            &kernel.principal_directory,
+            &kernel.profile_cache,
+            &kernel.capabilities,
+        )
+        .await
+        .unwrap();
+    assert_eq!(load(&kernel, &caller), previous);
 }

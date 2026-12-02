@@ -75,6 +75,66 @@ pub struct PrincipalProfileCache {
     /// one-shot home resolution at boot.
     astrid_home: AstridHome,
     state: RwLock<ProfileCacheState>,
+    pair_publication: PairPublicationGate,
+}
+
+#[derive(Debug, Default)]
+struct PairPublicationGate(tokio::sync::Mutex<()>);
+
+// The lock contains no state to observe after an unwind. Profile data and
+// in-flight loads retain their own synchronization and cleanup.
+impl std::panic::RefUnwindSafe for PairPublicationGate {}
+
+/// Exclusive access to publish a committed pairing for this cache.
+#[must_use]
+pub struct PairProfilePublication<'a> {
+    cache: &'a PrincipalProfileCache,
+    _guard: tokio::sync::MutexGuard<'a, ()>,
+}
+
+impl PairProfilePublication<'_> {
+    /// Publish a committed pairing profile and invalidate cached authority.
+    ///
+    /// Accepts a retry if the profile already contains this exact published value.
+    ///
+    /// # Errors
+    ///
+    /// A missing or changed profile returns false. A failed durable write returns an error.
+    pub fn publish_pair_activation(
+        &self,
+        principal: &PrincipalId,
+        previous: &PrincipalProfile,
+        updated: &PrincipalProfile,
+    ) -> ProfileResult<bool> {
+        let mut state = self
+            .cache
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.invalidate(principal);
+        let path = self.cache.astrid_home.profile_path(principal);
+        let current = match PrincipalProfile::load_required_from_path(&path) {
+            Ok(current) => current,
+            Err(ProfileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(false);
+            },
+            Err(error) => return Err(error),
+        };
+        if &current != updated {
+            if &current != previous {
+                return Ok(false);
+            }
+            updated.save_to_path(&path)?;
+        }
+        #[cfg(unix)]
+        {
+            let parent = path
+                .parent()
+                .ok_or_else(|| std::io::Error::other("profile has no parent"))?;
+            std::fs::File::open(parent)?.sync_all()?;
+        }
+        Ok(true)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -118,6 +178,7 @@ impl PrincipalProfileCache {
         Self {
             astrid_home,
             state: RwLock::new(ProfileCacheState::default()),
+            pair_publication: PairPublicationGate::default(),
         }
     }
 
@@ -317,46 +378,12 @@ impl PrincipalProfileCache {
         Ok(DeviceRemoval::Removed(published))
     }
 
-    /// Publish a committed pairing profile and invalidate cached authority.
-    ///
-    /// Accepts a retry if the profile already contains this exact published value.
-    ///
-    /// # Errors
-    ///
-    /// A missing or changed profile returns false. A failed durable write returns an error.
-    pub fn publish_pair_activation(
-        &self,
-        principal: &PrincipalId,
-        previous: &PrincipalProfile,
-        updated: &PrincipalProfile,
-    ) -> ProfileResult<bool> {
-        let mut state = self
-            .state
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.invalidate(principal);
-        let path = self.astrid_home.profile_path(principal);
-        let current = match PrincipalProfile::load_required_from_path(&path) {
-            Ok(current) => current,
-            Err(ProfileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(false);
-            },
-            Err(error) => return Err(error),
-        };
-        if &current != updated {
-            if &current != previous {
-                return Ok(false);
-            }
-            updated.save_to_path(&path)?;
+    /// Serialize checks and effects that retire a pairing journal or publish its profile.
+    pub async fn lock_pair_publication(&self) -> PairProfilePublication<'_> {
+        PairProfilePublication {
+            cache: self,
+            _guard: self.pair_publication.0.lock().await,
         }
-        #[cfg(unix)]
-        {
-            let parent = path
-                .parent()
-                .ok_or_else(|| std::io::Error::other("profile has no parent"))?;
-            std::fs::File::open(parent)?.sync_all()?;
-        }
-        Ok(true)
     }
 
     /// Persist an operator-consented local-egress endpoint to `principal`'s

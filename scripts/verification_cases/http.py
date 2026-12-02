@@ -31,6 +31,12 @@ def defects():
         lambda text: replace_once(text, "let activation = activation_key(hash);",
                                   "let activation = ReservationState::Reserved.key(hash);"),
     )
+    yield (
+        "pair activation retirement may delete the reserved token address",
+        reservation,
+        lambda text: replace_once(text, "journal: activation_key(hash), expected",
+                                  "journal: ReservationState::Reserved.key(hash), expected"),
+    )
     self_device = Path("crates/astrid-kernel/src/kernel_router/admin/self_device_revocation.rs")
     yield (
         "self-revocation may acknowledge a different registration generation",
