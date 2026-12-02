@@ -38,6 +38,19 @@ def defects():
         lambda text: replace_once(text, "*final(tools) == if accepted { replacement } else { *old(tools) },", "accepted ==> *final(tools) == replacement,"),
         current_start,
     )
+    handoff = Path("crates/astrid-mcp/src/process_transport/cleanup_handoff.rs")
+    yield (
+        "MCP native cleanup loses the child or termination writer",
+        handoff,
+        lambda text: replace_once(text, "task matches Some(result) && spawn.ensures((work, mode), result)", "task.is_some()"),
+        current_start,
+    )
+    yield (
+        "MCP native cleanup may follow close with a duplicate task",
+        handoff,
+        lambda text: replace_once(text, "final(owned).is_none(),", "true,"),
+        current_start,
+    )
     invocation = Path("crates/astrid-cli/src/commands/mcp/server/invocation.rs")
     for label, original, changed in [
         ("requested tool", "call.parts() == (name,arguments)", "call.parts().1 == arguments"),

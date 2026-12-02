@@ -91,6 +91,27 @@ fn publish_installed_tool_list(
     (accepted, visible)
 }
 
+/// Hand the exact child and completion writer to one cleanup task, even when
+/// close and destruction both try to consume the owner.
+fn owned_child_cleanup_handoff(
+    child: u64, receipt: u64, graceful: bool,
+) -> (out: (Option<(u64, u64, bool)>, Option<(u64, u64, bool)>))
+    ensures out == (Some((child, receipt, graceful)), None),
+{
+    let mut owner = Some((child, receipt));
+    let first = crate::mcp_cleanup_handoff::schedule(&mut owner, graceful,
+        |work: (u64, u64), mode: bool| -> (task: (u64, u64, bool))
+            ensures task == (work.0, work.1, mode),
+        { (work.0, work.1, mode) },
+    );
+    let later_drop = crate::mcp_cleanup_handoff::schedule(&mut owner, false,
+        |work: (u64, u64), mode: bool| -> (task: (u64, u64, bool))
+            ensures task == (work.0, work.1, mode),
+        { (work.0, work.1, mode) },
+    );
+    (first, later_drop)
+}
+
 /// Compose manifest admission with the two authority fields read by stdio
 /// command preparation. The native ServerConfig assembly transfers the fields.
 fn native_capsule_command<D,P,C,T,E,B:crate::stdio_policy::Builder<C,T,E>>(

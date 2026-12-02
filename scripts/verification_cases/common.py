@@ -72,6 +72,7 @@ INPUTS = [
     Path("crates/astrid-gateway/src/routes/audit/position.rs"),
     Path("crates/astrid-gateway/src/routes/events/disclosure.rs"),
     Path("verification/hosted_audit_disclosure.rs"),
+    Path("crates/astrid-mcp/src/process_transport/cleanup_handoff.rs"),
     Path("crates/astrid-mcp/src/server/catalog_update.rs"),
     Path("crates/astrid-mcp/src/server/peer_selection.rs"),
     Path("crates/astrid-mcp/src/server/tool_call.rs"),

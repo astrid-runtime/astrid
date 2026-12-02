@@ -10,7 +10,7 @@ use super::{McpService, ServerManager};
 use crate::capabilities::{AstridClientHandler, CapabilitiesHandler, ServerNotice};
 use crate::config::ServerConfig;
 use crate::error::{McpError, McpResult};
-use crate::process_transport::OwnedProcessTransport;
+use crate::process_transport::{OwnedProcessTransport, ProcessTermination};
 use crate::server_process::{mcp_client_lifecycle, today_date_string, wrap_process_tree};
 use crate::types::{ServerInfo, ToolDefinition};
 
@@ -101,14 +101,19 @@ impl ServerManager {
         if let Some(tx) = notice_tx {
             client_handler = client_handler.with_notice_tx(tx);
         }
-        let service = client_handler
+        let termination = transport.termination();
+        let mut service = match client_handler
             .serve_with_lifecycle(transport, mcp_client_lifecycle())
             .await
-            .map_err(|e| {
-                McpError::InitializationFailed(format!(
-                    "MCP lifecycle negotiation failed for {name}: {e}"
-                ))
-            })?;
+        {
+            Ok(service) => service,
+            Err(error) => {
+                let failure = McpError::InitializationFailed(format!(
+                    "MCP lifecycle negotiation failed for {name}: {error}"
+                ));
+                return Err(startup_failure(name, failure, &termination).await);
+            },
+        };
 
         // Astrid owns tool-inventory caching and invalidation. rmcp 3 enables
         // a response cache with stale-on-error fallback by default; disable it
@@ -126,7 +131,16 @@ impl ServerManager {
             .map(|info| ServerInfo::from_rmcp(info, name));
 
         // Fetch available tools
-        let rmcp_tools = service.list_all_tools().await.map_err(McpError::from)?;
+        let rmcp_tools = match service.list_all_tools().await {
+            Ok(tools) => tools,
+            Err(error) => {
+                if let Err(close_error) = service.close().await {
+                    tracing::warn!(server = name, error = %close_error, "MCP startup close task failed");
+                }
+                drop(service);
+                return Err(startup_failure(name, McpError::from(error), &termination).await);
+            },
+        };
         let tools: Vec<ToolDefinition> = rmcp_tools
             .iter()
             .map(|t| ToolDefinition::from_rmcp(t, name))
@@ -139,5 +153,18 @@ impl ServerManager {
         );
 
         Ok((service, server_info, tools))
+    }
+}
+
+async fn startup_failure(
+    name: &str,
+    failure: McpError,
+    termination: &ProcessTermination,
+) -> McpError {
+    match termination.wait().await {
+        Ok(()) => failure,
+        Err(error) => McpError::InitializationFailed(format!(
+            "{failure}; native process cleanup for {name} is unconfirmed: {error}"
+        )),
     }
 }

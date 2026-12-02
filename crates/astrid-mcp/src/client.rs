@@ -170,6 +170,10 @@ impl McpClient {
     /// Returns the number of servers successfully connected.
     ///
     /// Logs connection failures and continues with each remaining server.
+    ///
+    /// # Errors
+    ///
+    /// The result is always a successful connection count.
     pub async fn connect_auto_servers(&self) -> McpResult<usize> {
         let names = self.servers.list_auto_start_names();
         let mut connected: usize = 0;

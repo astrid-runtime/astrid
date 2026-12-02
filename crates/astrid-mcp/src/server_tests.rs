@@ -493,6 +493,77 @@ async fn refused_stdio_start_creates_no_log_directory_or_live_registration() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn failed_negotiation_waits_for_the_spawned_process() {
+    let home = tempfile::tempdir().unwrap();
+    let pid = home.path().join("child.pid");
+    let manager = ServerManager::new(ServersConfig::default());
+    let mut config = ServerConfig::stdio("failed-start", "/bin/sh").trusted();
+    config.args = [
+        "-c",
+        "printf '%s' \"$$\" > \"$1\"; exec 1>&-; while :; do sleep 1; done",
+        "fixture",
+    ]
+    .map(str::to_owned)
+    .into();
+    config.args.push(pid.to_string_lossy().into_owned());
+    let registration = manager.register("failed-start", config).await.unwrap();
+    let failure = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        manager.connect_server(&registration, Arc::new(CapabilitiesHandler::new()), None),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert!(matches!(failure, McpError::InitializationFailed(_)));
+    assert!(
+        !failure
+            .to_string()
+            .contains("cleanup for failed-start is unconfirmed")
+    );
+    let pid = std::fs::read_to_string(pid).unwrap().parse().unwrap();
+    assert_process_terminated(nix::unistd::Pid::from_raw(pid));
+    assert!(!manager.is_running("failed-start").await);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_close_preserves_the_process_termination_receipt() {
+    use rmcp::transport::Transport as _;
+
+    let home = tempfile::tempdir().unwrap();
+    let eof = home.path().join("stdin-closed");
+    let mut command = tokio::process::Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg("cat >/dev/null; printf '%s' \"$$\" > \"$1\"; while :; do sleep 1; done")
+        .arg("fixture")
+        .arg(&eof);
+    let mut transport = OwnedProcessTransport::new(wrap_process_tree(command)).unwrap();
+    let termination = transport.termination();
+    let task = tokio::spawn(async move { transport.close().await });
+    let pid = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if let Ok(text) = std::fs::read_to_string(&eof)
+                && let Ok(pid) = text.parse::<i32>()
+            {
+                break pid;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(std::time::Duration::from_secs(6), termination.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_process_terminated(nix::unistd::Pid::from_raw(pid));
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn stop_awaits_rmcp_process_tree_termination() {
     use nix::sys::signal::kill;
     use nix::unistd::Pid;
