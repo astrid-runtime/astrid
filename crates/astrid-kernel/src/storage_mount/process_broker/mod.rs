@@ -1,3 +1,5 @@
+use subtle::ConstantTimeEq as _;
+
 use super::*;
 
 #[cfg(any(unix, windows))]
