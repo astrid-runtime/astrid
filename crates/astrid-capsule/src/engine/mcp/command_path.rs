@@ -4,6 +4,11 @@ use std::{fs, io, path::Path};
 
 use crate::error::{CapsuleError, CapsuleResult};
 
+#[cfg(target_os = "linux")]
+mod archive;
+#[cfg(target_os = "linux")]
+pub use archive::NativePackageEntries;
+
 mod selection;
 use selection::{Choice, select};
 
@@ -14,7 +19,10 @@ pub(super) fn resolve(command: &str, capsule: &Path) -> CapsuleResult<String> {
     }
 
     let root = capsule.canonicalize().map_err(root_error)?;
-    Ok(finish(command, choose(command, &root, &root)?))
+    Ok(finish(
+        command,
+        choose(command, inspect(&root, &root, path))?,
+    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -31,12 +39,49 @@ pub(super) fn resolve_hosted(
         return Ok((command.to_owned(), None));
     }
     let root = PackageDirectory::open(capsule).map_err(root_error)?;
-    let selected = choose(command, root.path(), root.inspection_root())?;
+    let selected = choose(
+        command,
+        inspect(root.path(), root.inspection_root(), Path::new(command)),
+    )?;
     let Some(selected) = selected else {
         return Ok((command.to_owned(), None));
     };
     let pin = root.executable(Path::new(&selected)).map_err(|error| {
         unsupported(format!("Cannot pin native MCP package executable: {error}"))
+    })?;
+    Ok((command_name(pin.path())?, Some(pin)))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn resolve_archived(
+    command: &str,
+    capsule: &Path,
+    archive: &NativePackageEntries,
+) -> CapsuleResult<(
+    String,
+    Option<astrid_core::native_executable::PackageExecutable>,
+)> {
+    use astrid_core::native_executable::PackageDirectory;
+
+    let path = Path::new(command);
+    if path.is_absolute() {
+        return Ok((command.to_owned(), None));
+    }
+    let root = PackageDirectory::open(capsule).map_err(root_error)?;
+    let Some((relative, expected)) = choose(command, archive.inspect(path))? else {
+        return Ok((command.to_owned(), None));
+    };
+    let pin = root
+        .executable(&root.path().join(relative))
+        .map_err(|error| {
+            unsupported(format!(
+                "Cannot pin authenticated native MCP package executable: {error}"
+            ))
+        })?;
+    pin.verify_contents(expected).map_err(|error| {
+        unsupported(format!(
+            "Cannot verify native MCP package executable: {error}"
+        ))
     })?;
     Ok((command_name(pin.path())?, Some(pin)))
 }
@@ -47,10 +92,10 @@ fn root_error(error: io::Error) -> CapsuleError {
     ))
 }
 
-fn choose(command: &str, root: &Path, inspection_root: &Path) -> CapsuleResult<Option<String>> {
+fn choose<P>(command: &str, observed: CapsuleResult<Option<P>>) -> CapsuleResult<Option<P>> {
     let path = Path::new(command);
     let bare = path.file_name() == Some(path.as_os_str());
-    match select(inspect(root, inspection_root, path), bare) {
+    match select(observed, bare) {
         Choice::Package(resolved) => Ok(Some(resolved)),
         Choice::SearchPath => Ok(None),
         Choice::Missing => Err(unsupported(format!(
@@ -175,6 +220,51 @@ mod tests {
         assert_eq!(descriptor_name, program);
         let (_, expected) = astrid_core::native_executable::open_executable(&program).unwrap();
         assert!(identity.same_file(expected));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn durable_resolution_checks_the_held_archived_member_and_never_searches_for_it() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let program = root.join("fixture");
+        let archive = NativePackageEntries::from_archive([("fixture", b"trusted".as_slice())], []);
+
+        // A missing durable member cannot silently select PATH, even when
+        // the manifest used a bare command.
+        assert!(resolve_archived("fixture", &root, &archive).is_err());
+        fs::write(&program, b"invalid").unwrap();
+        assert!(resolve_archived("fixture", &root, &archive).is_err());
+        fs::write(&program, b"trusted and trailing").unwrap();
+        assert!(resolve_archived("fixture", &root, &archive).is_err());
+        fs::write(&program, b"trust").unwrap();
+        assert!(resolve_archived("fixture", &root, &archive).is_err());
+        fs::write(&program, b"trusted").unwrap();
+        let (operand, pin) = resolve_archived("fixture", &root, &archive).unwrap();
+        assert_eq!(Path::new(&operand), program);
+        assert_eq!(pin.unwrap().path(), program);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn durable_resolution_selects_the_archive_slice_and_ignores_unlisted_projection_files() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let relative_slice = concat!("fat/", env!("TARGET"));
+        let archive =
+            NativePackageEntries::from_archive([(relative_slice, b"slice".as_slice())], []);
+        let program = root.join(relative_slice);
+        fs::create_dir(root.join("fat")).unwrap();
+        fs::write(&program, b"slice").unwrap();
+        fs::write(root.join("local-only"), b"unlisted").unwrap();
+
+        let (operand, pin) = resolve_archived("./fat", &root, &archive).unwrap();
+        assert_eq!(Path::new(&operand), program);
+        assert!(pin.is_some());
+        let (command, pin) = resolve_archived("local-only", &root, &archive).unwrap();
+        assert_eq!(command, "local-only");
+        assert!(pin.is_none());
+        assert!(resolve_archived("./local-only", &root, &archive).is_err());
     }
 
     #[cfg(unix)]

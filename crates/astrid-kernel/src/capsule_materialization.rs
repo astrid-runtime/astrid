@@ -107,7 +107,38 @@ impl MaterializationRepairLocks {
     }
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub(super) struct LoadSource {
+    pub(super) bound: Option<BoundMaterialization>,
+    pub(super) runtime_dir: std::path::PathBuf,
+    pub(super) manifest: astrid_capsule_types::manifest::CapsuleManifest,
+}
+
 impl Kernel {
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    pub(super) fn load_source(
+        &self,
+        dir: std::path::PathBuf,
+        principal: &astrid_core::PrincipalId,
+        expected_uid: Option<astrid_core::PrincipalUid>,
+    ) -> anyhow::Result<LoadSource> {
+        self.verify_workspace_capsule_tree(&dir)?;
+        let original = astrid_capsule::discovery::load_manifest(&dir.join("Capsule.toml"))?;
+        let bound =
+            self.capture_bound_materialization(&dir, principal, &original, "load", expected_uid)?;
+        let runtime_dir = bound
+            .as_ref()
+            .map_or(dir, |bound| bound.runtime_dir.clone());
+        let manifest = bound
+            .as_ref()
+            .map_or(original, |bound| bound.manifest.clone());
+        Ok(LoadSource {
+            bound,
+            runtime_dir,
+            manifest,
+        })
+    }
+
     /// Read the authenticated package before inspecting or modifying its projection.
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     fn verified_publication(
@@ -137,10 +168,11 @@ impl Kernel {
         uid: astrid_core::PrincipalUid,
         manifest: &astrid_capsule_types::manifest::CapsuleManifest,
         snapshot: &astrid_storage::CapsulePackageSnapshot,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<astrid_capsule_install::VerifiedDurableCapsulePackage> {
         self.validate_published_cache_path(dir, uid, manifest, snapshot)?;
         let verified = self.verified_publication(uid, &manifest.package.name, snapshot)?;
-        Self::verify_projection_files(dir, manifest, &verified)
+        Self::verify_projection_files(dir, manifest, &verified)?;
+        Ok(verified)
     }
 
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -379,7 +411,7 @@ impl Kernel {
         principal: &astrid_core::principal::PrincipalId,
         manifest: &astrid_capsule_types::manifest::CapsuleManifest,
         bound: &BoundMaterialization,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<astrid_capsule_install::VerifiedDurableCapsulePackage> {
         self.principal_directory
             .bound_uid(principal, Some(bound.uid))?;
         self.verify_published_materialization(dir, bound.uid, manifest, &bound.snapshot)

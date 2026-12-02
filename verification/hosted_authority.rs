@@ -713,6 +713,8 @@ mod launch_release_policy;
 mod native_launch_gate_policy;
 #[path = "../crates/astrid-core/src/native_executable/package/binding.rs"]
 mod native_package_binding;
+#[path = "../crates/astrid-core/src/native_executable/package/content_policy.rs"]
+mod native_package_content_policy;
 #[path = "../crates/astrid-core/src/native_executable/identity.rs"]
 mod native_executable_identity;
 #[path = "../crates/astrid-core/src/env_policy/native_payload.rs"]

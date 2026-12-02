@@ -5,6 +5,22 @@ from .common import replace_once
 
 
 def defects():
+    content = Path("crates/astrid-core/src/native_executable/package/content_policy.rs")
+    for description, weakened in [
+        ("accept an incomplete archive member", "extra == 0 && digest_matches"),
+        ("accept trailing bytes", "remaining == 0 && digest_matches"),
+        ("ignore the archive digest", "remaining == 0 && extra == 0"),
+    ]:
+        yield (
+            f"Native MCP archived content may {description}",
+            content,
+            lambda text, weakened=weakened: replace_once(
+                text,
+                "    remaining == 0 && extra == 0 && digest_matches",
+                f"    {weakened}",
+            ),
+            content,
+        )
     package_bind = Path("crates/astrid-core/src/native_executable/package/binding.rs")
     yield (
         "Native MCP registration may accept a different descriptor name",

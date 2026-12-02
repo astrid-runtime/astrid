@@ -1,7 +1,7 @@
 //! Hold an executable opened beneath the original Linux capsule directory.
 
 use std::fs::File;
-use std::io;
+use std::io::{self, Read as _};
 use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 
@@ -10,6 +10,7 @@ use nix::sys::stat::Mode;
 
 use super::{ExecutableIdentity, regular_identity};
 mod binding;
+mod content_policy;
 
 /// The open package directory and its observed filesystem name.
 pub struct PackageDirectory {
@@ -93,6 +94,23 @@ fn descriptor_path(file: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
 
+/// Length and BLAKE3 commitment of executable bytes from an admitted source.
+pub struct ExecutableContent {
+    len: u64,
+    digest: blake3::Hash,
+}
+
+impl ExecutableContent {
+    /// Capture the executable commitment from authenticated bytes.
+    #[must_use]
+    pub fn of(bytes: &[u8]) -> Self {
+        Self {
+            len: bytes.len() as u64,
+            digest: blake3::hash(bytes),
+        }
+    }
+}
+
 /// The selected Linux package executable with its descriptor held open.
 pub struct PackageExecutable {
     path: PathBuf,
@@ -105,6 +123,31 @@ impl PackageExecutable {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Compare the held file with an authenticated content commitment.
+    ///
+    /// The match describes the bytes read from the descriptor. It does not
+    /// grant write exclusion or extend the observation to eventual execution.
+    /// # Errors
+    /// Refuses an unreadable file or bytes differing from the commitment.
+    pub fn verify_contents(&self, expected: &ExecutableContent) -> io::Result<()> {
+        let mut file = File::open(descriptor_path(&self.file))?;
+        let mut digest = blake3::Hasher::new();
+        let mut bounded = (&mut file).take(expected.len);
+        digest.update_reader(&mut bounded)?;
+        let mut extra = [0];
+        if !content_policy::matches(
+            bounded.limit(),
+            file.read(&mut extra)?,
+            digest.finalize() == expected.digest,
+        ) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "native MCP executable differs from its authenticated package member",
+            ));
+        }
+        Ok(())
     }
 
     /// Give one launch attempt its own custody reference.

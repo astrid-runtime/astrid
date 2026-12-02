@@ -3,6 +3,9 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+#[cfg(target_os = "linux")]
+use astrid_capsule::engine::mcp::NativePackageEntries;
+
 use super::{Kernel, PrincipalId, explicit_workspace_portal_root};
 #[cfg(test)]
 use super::{capsule_adversarial_tests, ingress_readiness};
@@ -20,6 +23,40 @@ pub(super) fn capture_native_log_root(
 }
 
 impl Kernel {
+    #[cfg(target_os = "linux")]
+    pub(super) fn confirm_native_package(
+        &self,
+        bound: Option<&super::BoundMaterialization>,
+        dir: &std::path::Path,
+        principal: &PrincipalId,
+        manifest: &astrid_capsule_types::manifest::CapsuleManifest,
+    ) -> anyhow::Result<Option<Arc<NativePackageEntries>>> {
+        let Some(bound) = bound else {
+            return Ok(None);
+        };
+        let package = self.confirm_published_materialization(dir, principal, manifest, bound)?;
+        if !self.mcp.server_manager().has_hosted_linux_launch()
+            || !manifest
+                .mcp_servers
+                .iter()
+                .any(|server| server.server_type.as_deref() == Some("stdio"))
+        {
+            return Ok(None);
+        }
+
+        let sidecars = [
+            ("meta.json", package.metadata_bytes()),
+            (
+                "authority.json",
+                package.snapshot().package().authority.as_slice(),
+            ),
+        ];
+        Ok(Some(Arc::new(NativePackageEntries::from_archive(
+            package.archive_entries().chain(sidecars),
+            package.archive_directories(),
+        ))))
+    }
+
     /// Build and load one mutable runtime. `Some(principal)` installs that
     /// principal's concrete KV/home/env authority from construction onward.
     /// `None` is reserved for an explicitly classified `SystemResident` service
@@ -36,6 +73,7 @@ impl Kernel {
         dir: &std::path::Path,
         principal: Option<&PrincipalId>,
         runtime_id: astrid_capsule::registry::RuntimeId,
+        #[cfg(target_os = "linux")] archive: Option<Arc<NativePackageEntries>>,
     ) -> Result<Box<dyn astrid_capsule::capsule::Capsule>, anyhow::Error> {
         self.verify_workspace_capsule_tree(dir)?;
         let load_principal = principal.cloned().unwrap_or_default();
@@ -52,6 +90,8 @@ impl Kernel {
         .with_native_log_root(self.native_log_root.clone())
         .with_runtime_id(runtime_id)
         .with_deferred_background_activation();
+        #[cfg(target_os = "linux")]
+        let loader = loader.with_native_package_entries(archive);
         let mut capsule = loader.create_capsule(manifest, dir.to_path_buf())?;
         let capsule_name = capsule.id().to_string();
 

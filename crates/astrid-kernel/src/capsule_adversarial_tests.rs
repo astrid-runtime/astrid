@@ -287,6 +287,8 @@ async fn workspace_portal_discovery_and_runtime_keep_the_selected_hosted_portal(
             &portal_capsule,
             Some(&PrincipalId::default()),
             runtime_id,
+            #[cfg(target_os = "linux")]
+            None,
         )
         .await;
     let captured = CONTEXT_CAPTURE

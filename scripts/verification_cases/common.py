@@ -79,6 +79,7 @@ INPUTS = [
     Path("crates/astrid-daemon/src/native_launch_gate/policy.rs"),
     Path("crates/astrid-core/src/native_executable/identity.rs"),
     Path("crates/astrid-core/src/native_executable/package/binding.rs"),
+    Path("crates/astrid-core/src/native_executable/package/content_policy.rs"),
     Path("crates/astrid-core/src/env_policy/native_payload.rs"),
     Path("crates/astrid-storage/src/principal_state/lifecycle/native_containment/policy.rs"),
     Path("crates/astrid-mcp/src/process_transport/registration_receipt.rs"),

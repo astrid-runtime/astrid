@@ -42,6 +42,8 @@ pub struct CapsuleLoader {
     native_log_root: Option<Arc<crate::engine::wasm::NativeLogRoot>>,
     defer_background_activation: bool,
     runtime_id: Option<crate::registry::RuntimeId>,
+    #[cfg(target_os = "linux")]
+    native_package: Option<Arc<crate::engine::mcp::NativePackageEntries>>,
 }
 
 impl CapsuleLoader {
@@ -76,6 +78,8 @@ impl CapsuleLoader {
             native_log_root: None,
             defer_background_activation: false,
             runtime_id: None,
+            #[cfg(target_os = "linux")]
+            native_package: None,
         }
     }
 
@@ -114,6 +118,17 @@ impl CapsuleLoader {
         root: Option<Arc<crate::engine::wasm::NativeLogRoot>>,
     ) -> Self {
         self.native_log_root = root;
+        self
+    }
+
+    /// Bind native command selection to the authenticated archive inventory.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn with_native_package_entries(
+        mut self,
+        package: Option<Arc<crate::engine::mcp::NativePackageEntries>>,
+    ) -> Self {
+        self.native_package = package;
         self
     }
 
@@ -159,15 +174,16 @@ impl CapsuleLoader {
             // If server.server_type == "stdio", then the user is explicitly requesting
             // a host process breakout.
             if server.server_type.as_deref() == Some("stdio") {
-                composite.add_engine(Box::new(
-                    crate::engine::McpHostEngine::new_shared(
-                        Arc::clone(&manifest),
-                        server.clone(),
-                        capsule_dir.clone(),
-                        self.mcp_client.clone(),
-                    )
-                    .with_runtime_id(self.runtime_id.clone()),
-                ));
+                let engine = crate::engine::McpHostEngine::new_shared(
+                    Arc::clone(&manifest),
+                    server.clone(),
+                    capsule_dir.clone(),
+                    self.mcp_client.clone(),
+                )
+                .with_runtime_id(self.runtime_id.clone());
+                #[cfg(target_os = "linux")]
+                let engine = engine.with_native_package_entries(self.native_package.clone());
+                composite.add_engine(Box::new(engine));
             }
         }
         // 3. Static Context Engine

@@ -8,7 +8,7 @@ use std::path::Path;
 mod identity;
 pub use identity::ExecutableIdentity;
 mod package;
-pub use package::{PackageDirectory, PackageExecutable};
+pub use package::{ExecutableContent, PackageDirectory, PackageExecutable};
 
 /// Open a regular file for identity checks without reading it or waiting on it.
 ///

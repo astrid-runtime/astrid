@@ -1739,18 +1739,11 @@ impl Kernel {
             .runtime_work
             .admit()
             .ok_or_else(|| anyhow::anyhow!("runtime is shutting down"))?;
-        self.verify_workspace_capsule_tree(&dir)?;
-        let manifest_path = dir.join("Capsule.toml");
-        let manifest = astrid_capsule::discovery::load_manifest(&manifest_path)
-            .map_err(|e| anyhow::anyhow!(e))?;
-        let bound =
-            self.capture_bound_materialization(&dir, principal, &manifest, "load", expected_uid)?;
-        let runtime_dir = bound
-            .as_ref()
-            .map_or_else(|| dir.clone(), |bound| bound.runtime_dir.clone());
-        let manifest = bound
-            .as_ref()
-            .map_or_else(|| manifest, |bound| bound.manifest.clone());
+        let capsule_materialization::LoadSource {
+            bound,
+            runtime_dir,
+            manifest,
+        } = self.load_source(dir, principal, expected_uid)?;
         let manifest_path = runtime_dir.join("Capsule.toml");
         self.verify_workspace_component_paths(&runtime_dir, &manifest)?;
         let id = astrid_capsule_types::CapsuleId::from_static(&manifest.package.name);
@@ -1759,6 +1752,10 @@ impl Kernel {
         if let Some(uid) = expected_uid {
             self.principal_directory.bound_uid(principal, Some(uid))?;
         }
+        #[cfg(target_os = "linux")]
+        let archive =
+            self.confirm_native_package(bound.as_ref(), &runtime_dir, principal, &manifest)?;
+        #[cfg(not(target_os = "linux"))]
         if let Some(bound) = bound.as_ref() {
             self.confirm_published_materialization(&runtime_dir, principal, &manifest, bound)?;
         }
@@ -1827,6 +1824,8 @@ impl Kernel {
                 &runtime_dir,
                 (!system_runtime).then_some(principal),
                 runtime_id.clone(),
+                #[cfg(target_os = "linux")]
+                archive,
             )
             .await?;
 
@@ -2038,6 +2037,8 @@ impl Kernel {
                 &runtime_dir,
                 (!system_runtime).then_some(principal),
                 runtime_id.clone(),
+                #[cfg(target_os = "linux")]
+                None,
             )
             .await?;
         if !manifest_path.exists() {

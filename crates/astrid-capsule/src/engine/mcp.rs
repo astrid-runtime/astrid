@@ -1,5 +1,7 @@
 mod command_grant;
 mod command_path;
+#[cfg(target_os = "linux")]
+pub use command_path::NativePackageEntries;
 mod launch_scope;
 mod network;
 
@@ -51,6 +53,8 @@ pub struct McpHostEngine {
     manifest: Arc<CapsuleManifest>,
     server_def: McpServerDef,
     capsule_dir: PathBuf,
+    #[cfg(target_os = "linux")]
+    archive: Option<Arc<NativePackageEntries>>,
     mcp_client: SecureMcpClient,
     /// Unique to one authority-scoped runtime incarnation. Never keyed by
     /// capsule name alone, which would let one principal replace another's
@@ -91,12 +95,23 @@ impl McpHostEngine {
             manifest,
             server_def,
             capsule_dir,
+            #[cfg(target_os = "linux")]
+            archive: None,
             teardown: McpTeardown::new(),
             mcp_client,
             pending: None,
             cancelled: CancellationToken::new(),
             runtime_id: None,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_native_package_entries(
+        mut self,
+        archive: Option<Arc<NativePackageEntries>>,
+    ) -> Self {
+        self.archive = archive;
+        self
     }
 
     #[cfg(test)]
@@ -150,7 +165,14 @@ impl ExecutionEngine for McpHostEngine {
 
         #[cfg(target_os = "linux")]
         let (command_str, package) = if self.mcp_client.server_manager().has_hosted_linux_launch() {
-            command_path::resolve_hosted(&original_command_str, &self.capsule_dir)?
+            match self.archive.as_deref() {
+                Some(archive) => command_path::resolve_archived(
+                    &original_command_str,
+                    &self.capsule_dir,
+                    archive,
+                )?,
+                None => command_path::resolve_hosted(&original_command_str, &self.capsule_dir)?,
+            }
         } else {
             (
                 command_path::resolve(&original_command_str, &self.capsule_dir)?,
