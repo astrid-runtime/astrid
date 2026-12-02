@@ -360,6 +360,82 @@ async fn publish_inner(
     Ok(())
 }
 
+fn deny_publish_as(
+    state: &HostState,
+    topic: &str,
+    bytes: u64,
+    error: ErrorCode,
+) -> Result<(String, String), ErrorCode> {
+    let result = Err(error);
+    audit_ipc(state, "astrid:ipc/host.publish-as", topic, bytes, &result);
+    result
+}
+
+fn authorize_publish_as(
+    state: &mut HostState,
+    topic: String,
+    payload: String,
+) -> Result<(String, String), ErrorCode> {
+    let attempted_topic = topic.clone();
+    let attempted_bytes = payload.len() as u64;
+    if !state.has_uplink_capability {
+        return deny_publish_as(
+            state,
+            &attempted_topic,
+            attempted_bytes,
+            ErrorCode::CapabilityDenied,
+        );
+    }
+    if state.ingress_principal.is_none() {
+        return Ok((topic, payload));
+    }
+    // A single authenticated frame authorizes one matching forward. Take
+    // its operation before the first await, including on rejected attempts.
+    let Some(frame) = state.ingress_publication.take() else {
+        return deny_publish_as(
+            state,
+            &attempted_topic,
+            attempted_bytes,
+            ErrorCode::CapabilityDenied,
+        );
+    };
+    if topic.len() > 256 || payload.len() > MAX_PAYLOAD_BYTES {
+        return deny_publish_as(
+            state,
+            &attempted_topic,
+            attempted_bytes,
+            ErrorCode::InvalidInput,
+        );
+    }
+    let Ok(mut value) = serde_json::from_str(&payload) else {
+        return deny_publish_as(
+            state,
+            &attempted_topic,
+            attempted_bytes,
+            ErrorCode::InvalidInput,
+        );
+    };
+    let Some(body) =
+        crate::engine::wasm::host_state::IngressPublication::canonical_payload(&mut value)
+    else {
+        return deny_publish_as(
+            state,
+            &attempted_topic,
+            attempted_bytes,
+            ErrorCode::InvalidInput,
+        );
+    };
+    if frame.topic != topic || frame.payload != body {
+        return deny_publish_as(
+            state,
+            &attempted_topic,
+            attempted_bytes,
+            ErrorCode::CapabilityDenied,
+        );
+    }
+    Ok((frame.topic, frame.payload))
+}
+
 impl ipc::Host for HostState {
     async fn publish(&mut self, topic: String, payload: String) -> Result<(), ErrorCode> {
         let principal_str = self
@@ -417,9 +493,7 @@ impl ipc::Host for HostState {
         payload: String,
         _principal: String,
     ) -> Result<(), ErrorCode> {
-        if !self.has_uplink_capability {
-            return Err(ErrorCode::CapabilityDenied);
-        }
+        let (topic, payload) = authorize_publish_as(self, topic, payload)?;
         // The principal is DERIVED from the source connection, never named by
         // the capsule (issue #45/#852). A connection the kernel verified at the
         // handshake — recorded by the framed `tcp-stream.read` that pulled this
