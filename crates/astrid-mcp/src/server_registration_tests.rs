@@ -974,3 +974,7 @@ async fn lost_race_closes_a_real_orphaned_process_tree() {
             .ready
     );
 }
+
+#[cfg(target_os = "linux")]
+#[path = "server_registration_tests/package_custody.rs"]
+mod package_custody;

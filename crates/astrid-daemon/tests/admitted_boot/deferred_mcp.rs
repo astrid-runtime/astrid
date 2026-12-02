@@ -11,21 +11,28 @@ use std::sync::{
 enum Invalidation {
     Owner,
     Lifetime,
+    Executable,
 }
 
 #[test]
 #[ignore = "requires a Linux host with packaged Bubblewrap and working namespaces"]
 fn reported_native_mcp_release_refuses_a_replaced_principal_binding() {
-    assert_release_refused(Invalidation::Owner, "changed before payload release");
+    assert_release_refused(Invalidation::Owner);
 }
 
 #[test]
 #[ignore = "requires a Linux host with packaged Bubblewrap and working namespaces"]
 fn reported_native_mcp_release_refuses_a_cancelled_lifetime() {
-    assert_release_refused(Invalidation::Lifetime, "cancelled before payload release");
+    assert_release_refused(Invalidation::Lifetime);
 }
 
-fn assert_release_refused(invalidate: Invalidation, expected: &str) {
+#[test]
+#[ignore = "requires a Linux host with packaged Bubblewrap and working namespaces"]
+fn reported_native_mcp_package_gate_refuses_a_replaced_operand() {
+    assert_release_refused(Invalidation::Executable);
+}
+
+fn assert_release_refused(invalidate: Invalidation) {
     assert!(astrid_workspace::sandbox::probe_native_process_sandbox());
     let fixture = tempfile::tempdir().unwrap();
     let home = AstridHome::from_path(fixture.path().join("home"));
@@ -53,6 +60,10 @@ fn assert_release_refused(invalidate: Invalidation, expected: &str) {
         let program = root.path().join("payload.sh");
         install_native_launch_script(&program, WRITE_NATIVE_MARKER);
         let executable = root.executable(&program).unwrap();
+        if matches!(invalidate, Invalidation::Executable) {
+            std::fs::rename(&program, root.path().join("original.sh")).unwrap();
+            install_native_launch_script(&program, WRITE_NATIVE_MARKER);
+        }
         let mut config = ServerConfig::stdio("parked-owner-fixture", program.to_str().unwrap());
         config.cwd = Some(workspace.clone());
         config.allow_network = false;
@@ -75,6 +86,7 @@ fn assert_release_refused(invalidate: Invalidation, expected: &str) {
                         })
                         .unwrap_or_else(|_| panic!("initial owner should match"))?;
                     match invalidate {
+                        Invalidation::Executable => {},
                         Invalidation::Owner => directory
                             .rename(uid, &principal, PrincipalId::new("renamed-owner").unwrap())
                             .unwrap(),
@@ -89,10 +101,22 @@ fn assert_release_refused(invalidate: Invalidation, expected: &str) {
         client.shutdown().await.unwrap();
         error
     });
-    let McpError::AuthorizationFailed { reason } = error else {
-        panic!("expected payload release refusal: {error:?}");
-    };
-    assert!(reason.contains(expected), "{reason}");
+    match (invalidate, error) {
+        (Invalidation::Owner, McpError::AuthorizationFailed { reason }) => {
+            assert!(
+                reason.contains("changed before payload release"),
+                "{reason}"
+            );
+        },
+        (Invalidation::Lifetime, McpError::AuthorizationFailed { reason }) => {
+            assert!(
+                reason.contains("cancelled before payload release"),
+                "{reason}"
+            );
+        },
+        (Invalidation::Executable, McpError::ServerStartFailed { .. }) => {},
+        (_, error) => panic!("expected payload release refusal: {error:?}"),
+    }
     assert!(!workspace.join("payload-ran").exists());
     guard
         .native_containment_journal()

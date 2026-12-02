@@ -14,7 +14,7 @@ pub(super) fn resolve(command: &str, capsule: &Path) -> CapsuleResult<String> {
     }
 
     let root = capsule.canonicalize().map_err(root_error)?;
-    Ok(finish(command, choose(command, &root)?))
+    Ok(finish(command, choose(command, &root, &root)?))
 }
 
 #[cfg(target_os = "linux")]
@@ -31,15 +31,14 @@ pub(super) fn resolve_hosted(
         return Ok((command.to_owned(), None));
     }
     let root = PackageDirectory::open(capsule).map_err(root_error)?;
-    let selected = choose(command, root.path())?;
-    let pin = selected
-        .as_ref()
-        .map(|path| root.executable(Path::new(path)))
-        .transpose()
-        .map_err(|error| {
-            unsupported(format!("Cannot pin native MCP package executable: {error}"))
-        })?;
-    Ok((finish(command, selected), pin))
+    let selected = choose(command, root.path(), root.inspection_root())?;
+    let Some(selected) = selected else {
+        return Ok((command.to_owned(), None));
+    };
+    let pin = root.executable(Path::new(&selected)).map_err(|error| {
+        unsupported(format!("Cannot pin native MCP package executable: {error}"))
+    })?;
+    Ok((command_name(pin.path())?, Some(pin)))
 }
 
 fn root_error(error: io::Error) -> CapsuleError {
@@ -48,10 +47,10 @@ fn root_error(error: io::Error) -> CapsuleError {
     ))
 }
 
-fn choose(command: &str, root: &Path) -> CapsuleResult<Option<String>> {
+fn choose(command: &str, root: &Path, inspection_root: &Path) -> CapsuleResult<Option<String>> {
     let path = Path::new(command);
     let bare = path.file_name() == Some(path.as_os_str());
-    match select(inspect(root, path), bare) {
+    match select(inspect(root, inspection_root, path), bare) {
         Choice::Package(resolved) => Ok(Some(resolved)),
         Choice::SearchPath => Ok(None),
         Choice::Missing => Err(unsupported(format!(
@@ -65,8 +64,8 @@ fn finish(command: &str, selected: Option<String>) -> String {
     selected.unwrap_or_else(|| command.to_owned())
 }
 
-fn inspect(root: &Path, path: &Path) -> CapsuleResult<Option<String>> {
-    let candidate = root.join(path);
+fn inspect(root: &Path, inspection_root: &Path, path: &Path) -> CapsuleResult<Option<String>> {
+    let candidate = inspection_root.join(path);
     let canonical = match candidate.canonicalize() {
         Ok(canonical) => canonical,
         Err(error) => {
@@ -84,14 +83,14 @@ fn inspect(root: &Path, path: &Path) -> CapsuleResult<Option<String>> {
             )));
         },
     };
-    require_inside(root, &canonical)?;
-    let kind = fs::metadata(&canonical)
+    let scoped = inspection_path(root, inspection_root, &canonical)?;
+    let kind = fs::metadata(&scoped)
         .map_err(|error| unsupported(format!("Cannot inspect native MCP executable: {error}")))?;
     let file = if kind.is_dir() {
-        let slice = canonical.join(env!("TARGET"));
+        let slice = scoped.join(env!("TARGET"));
         let resolved = slice.canonicalize().map_err(|_| invalid_slice(path))?;
-        require_inside(root, &resolved)?;
-        if !resolved.is_file() {
+        let resolved_in_package = inspection_path(root, inspection_root, &resolved)?;
+        if !resolved_in_package.is_file() {
             return Err(invalid_slice(path));
         }
         resolved
@@ -103,22 +102,27 @@ fn inspect(root: &Path, path: &Path) -> CapsuleResult<Option<String>> {
             path.display()
         )));
     };
-    let name = file
-        .into_os_string()
-        .into_string()
-        .map_err(|_| unsupported("Native MCP executable path is not valid UTF-8".to_owned()))?;
-    Ok(Some(name))
+    command_name(&file).map(Some)
 }
 
-fn require_inside(root: &Path, candidate: &Path) -> CapsuleResult<()> {
-    if candidate.starts_with(root) {
-        Ok(())
-    } else {
-        Err(unsupported(format!(
+fn inspection_path(
+    root: &Path,
+    inspection_root: &Path,
+    candidate: &Path,
+) -> CapsuleResult<std::path::PathBuf> {
+    let relative = candidate.strip_prefix(root).map_err(|_| {
+        unsupported(format!(
             "Native MCP executable '{}' resolves outside the capsule directory",
             candidate.display()
-        )))
-    }
+        ))
+    })?;
+    Ok(inspection_root.join(relative))
+}
+
+fn command_name(path: &Path) -> CapsuleResult<String> {
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| unsupported("Native MCP executable path is not valid UTF-8".to_owned()))
 }
 
 fn invalid_slice(path: &Path) -> CapsuleError {

@@ -5,6 +5,13 @@ from .common import replace_once
 
 
 def defects():
+    package_bind = Path("crates/astrid-core/src/native_executable/package/binding.rs")
+    yield (
+        "Native MCP registration may accept a different descriptor name",
+        package_bind,
+        lambda text: replace_once(text, "if names_match {\n        Ok(selected)", "if !names_match {\n        Ok(selected)"),
+        package_bind,
+    )
     payload = Path("crates/astrid-mcp/src/server/command/payload_policy.rs")
     yield (
         "Native MCP package handoff may replace its descriptor with a lookup",

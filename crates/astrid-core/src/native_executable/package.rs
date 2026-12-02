@@ -9,11 +9,13 @@ use nix::fcntl::{OFlag, OpenHow, ResolveFlag, open, openat2};
 use nix::sys::stat::Mode;
 
 use super::{ExecutableIdentity, regular_identity};
+mod binding;
 
 /// The open package directory and its observed filesystem name.
 pub struct PackageDirectory {
     directory: File,
     path: PathBuf,
+    inspection_root: PathBuf,
 }
 
 impl PackageDirectory {
@@ -27,20 +29,31 @@ impl PackageDirectory {
             OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
             Mode::empty(),
         )?);
-        let path = std::fs::read_link(format!("/proc/self/fd/{}", directory.as_raw_fd()))?;
+        let inspection_root = descriptor_path(&directory);
+        let path = std::fs::read_link(&inspection_root)?;
         if !path.is_absolute() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "native MCP package directory has no absolute name",
             ));
         }
-        Ok(Self { directory, path })
+        Ok(Self {
+            directory,
+            path,
+            inspection_root,
+        })
     }
 
-    /// The observed absolute name used for preparatory inspection.
+    /// The original absolute name of the directory selected for launch.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The procfs path that addresses the held directory during inspection.
+    #[must_use]
+    pub fn inspection_root(&self) -> &Path {
+        &self.inspection_root
     }
 
     /// Open an inspected package member beneath this original directory.
@@ -60,12 +73,24 @@ impl PackageDirectory {
             .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS);
         let file = File::from(openat2(&self.directory, relative, how)?);
         let identity = regular_identity(&file)?;
-        Ok(PackageExecutable {
-            path: path.to_owned(),
-            file,
-            identity,
-        })
+        let observed = std::fs::read_link(descriptor_path(&file))?;
+        binding::bind(
+            observed.as_os_str() == path.as_os_str(),
+            PackageExecutable {
+                path: observed,
+                file,
+                identity,
+            },
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "native MCP executable descriptor no longer has the selected package name",
+            ),
+        )
     }
+}
+
+fn descriptor_path(file: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
 
 /// The selected Linux package executable with its descriptor held open.
@@ -97,7 +122,24 @@ mod tests {
     use crate::native_executable::open_executable;
 
     #[test]
-    fn resolves_against_the_original_open_directory() {
+    fn a_symlink_is_not_the_canonical_operand() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = PackageDirectory::open(dir.path()).unwrap();
+        let program = root.path().join("member");
+        std::fs::write(&program, b"fixture").unwrap();
+        let link = root.path().join("alias");
+        std::os::unix::fs::symlink("member", &link).unwrap();
+        assert!(root.executable(&link).is_err());
+        assert_eq!(
+            root.executable(&link.canonicalize().unwrap())
+                .unwrap()
+                .path(),
+            program
+        );
+    }
+
+    #[test]
+    fn retains_the_original_directory_and_refuses_a_stale_name() {
         let fixture = tempfile::tempdir().unwrap();
         let path = fixture.path().join("package");
         std::fs::create_dir(&path).unwrap();
@@ -106,12 +148,25 @@ mod tests {
         let (_original, selected) = open_executable(&program).unwrap();
         let root = PackageDirectory::open(&path).unwrap();
         let original_name = root.path().join("member");
+        let pin = root.executable(&original_name).unwrap();
+        assert_eq!(pin.path(), original_name);
+        let old = fixture.path().join("old");
 
-        std::fs::rename(&path, fixture.path().join("old")).unwrap();
+        std::fs::rename(&path, &old).unwrap();
         std::fs::create_dir(&path).unwrap();
         std::fs::write(&program, b"replacement").unwrap();
 
-        let pin = root.executable(&original_name).unwrap();
+        assert_eq!(
+            root.inspection_root()
+                .join("member")
+                .canonicalize()
+                .unwrap(),
+            old.canonicalize().unwrap().join("member")
+        );
+        assert!(matches!(
+            root.executable(&original_name),
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied
+        ));
         let (_, identity) = pin.gate_pin().unwrap();
         assert!(selected.same_file(identity));
         let (_, replacement) = open_executable(&program).unwrap();
