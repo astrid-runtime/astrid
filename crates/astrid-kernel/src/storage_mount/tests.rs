@@ -354,6 +354,39 @@ async fn idle_tick_drains_an_in_flight_read_and_keeps_another_mount() {
         .unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn callback_drain_wakes_when_the_last_callback_drops_before_the_wait_poll() {
+    let root = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(root.path().join(".astrid"));
+    let kernel = Arc::new(crate::test_kernel_with_home(home).await);
+    let caller = PrincipalId::default();
+    let lease = issue_read_only(&kernel, &caller, &root.path().join("mount")).await;
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    let accepted = AcceptedCallback::try_begin(&state).expect("lease admits a callback");
+    let gate = Arc::new(CallbackWaitGate {
+        entered: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    *state.callback_wait_gate.lock().expect("callback wait gate") = Some(Arc::clone(&gate));
+    let waiting_state = Arc::clone(&state);
+    let waiting = tokio::spawn(async move { wait_for_callbacks(&waiting_state).await });
+    tokio::time::timeout(std::time::Duration::from_secs(10), gate.entered.acquire())
+        .await
+        .expect("waiter must pause after sampling a live callback")
+        .expect("callback wait gate closed")
+        .forget();
+    drop(accepted);
+    assert_eq!(state.in_flight_callbacks.load(Ordering::Acquire), 0);
+    gate.release.add_permits(1);
+    tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
+        .await
+        .expect("callback drain lost the idle wakeup")
+        .expect("callback waiter task");
+    revoke_lease_if_present(&kernel, &caller, false, lease.mount_id)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn oversized_set_length_and_random_write_preflight_before_full_read() {
     let temporary = tempfile::tempdir().unwrap();

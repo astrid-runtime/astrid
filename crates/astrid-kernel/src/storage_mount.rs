@@ -96,6 +96,11 @@ pub(crate) struct StorageMountLeaseState {
     shutdown_tx: watch::Sender<bool>,
     #[cfg(test)]
     mutation_test_gate: std::sync::Mutex<Option<Arc<MutationTestGate>>>,
+    /// Pauses `wait_for_callbacks` after the waiter is registered and the
+    /// count is still non-zero, so a test can drop the last callback in the
+    /// old lost-wakeup window.
+    #[cfg(test)]
+    callback_wait_gate: std::sync::Mutex<Option<Arc<CallbackWaitGate>>>,
 }
 
 struct InFlightMutation {
@@ -156,18 +161,29 @@ fn finish_callback(state: &StorageMountLeaseState) {
 
 async fn wait_for_callbacks(state: &StorageMountLeaseState) {
     loop {
-        // Register before the load so a drop that hits zero cannot notify
-        // before this waiter exists and then leave it parked.
-        let notified = state.callback_idle.notified();
+        // `notified()` does not register until polled, and `notify_waiters`
+        // stores no permit when nobody is registered. Pin and enable before
+        // the load so a last-callback drop cannot pass the sample and then leave this
+        // wait parked with the count already at zero.
+        let mut notified = std::pin::pin!(state.callback_idle.notified());
+        notified.as_mut().enable();
         if state.in_flight_callbacks.load(Ordering::Acquire) == 0 {
             return;
         }
+        #[cfg(test)]
+        pause_callback_wait_for_test(state).await;
         notified.await;
     }
 }
 
 #[cfg(test)]
 struct MutationTestGate {
+    entered: tokio::sync::Semaphore,
+    release: tokio::sync::Semaphore,
+}
+
+#[cfg(test)]
+struct CallbackWaitGate {
     entered: tokio::sync::Semaphore,
     release: tokio::sync::Semaphore,
 }
@@ -278,6 +294,8 @@ pub(crate) async fn issue_lease(
         shutdown_tx,
         #[cfg(test)]
         mutation_test_gate: std::sync::Mutex::new(None),
+        #[cfg(test)]
+        callback_wait_gate: std::sync::Mutex::new(None),
     });
 
     #[cfg(any(unix, windows))]
@@ -871,6 +889,23 @@ async fn pause_mutation_for_test(state: &StorageMountLeaseState) {
         tokio::time::timeout(std::time::Duration::from_secs(20), gate.release.acquire())
             .await
             .expect("test must release the filesystem worker")
+            .unwrap()
+            .forget();
+    }
+}
+
+#[cfg(test)]
+async fn pause_callback_wait_for_test(state: &StorageMountLeaseState) {
+    let gate = state
+        .callback_wait_gate
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some(gate) = gate {
+        gate.entered.add_permits(1);
+        tokio::time::timeout(std::time::Duration::from_secs(20), gate.release.acquire())
+            .await
+            .expect("test must release the callback waiter")
             .unwrap()
             .forget();
     }
