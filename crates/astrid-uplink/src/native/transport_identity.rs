@@ -34,15 +34,22 @@ pub(super) fn allows(
     }
 }
 
-/// A signed poll accepts only a captured fingerprint and its session generation.
+/// Match the complete signed target to the session that gates this poll.
 pub(super) fn matches_session(
-    has_fingerprint: bool,
+    principal: &str,
+    fingerprint: Option<&str>,
     captured: Option<u128>,
-    session: Option<u128>,
+    session_principal: &str,
+    session_fingerprint: &str,
+    session_registration: Option<u128>,
 ) -> (matches: bool)
-    ensures matches == (has_fingerprint && captured == session),
+    ensures matches == (principal@ == session_principal@
+        && (fingerprint matches Some(key) && key@ == session_fingerprint@)
+        && captured == session_registration),
 {
-    has_fingerprint && captured == session
+    principal == session_principal
+        && match fingerprint { Some(key) => key == session_fingerprint, None => false }
+        && captured == session_registration
 }
 
 /// Consume the pending effect so a scope cannot poll it twice.

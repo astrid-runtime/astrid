@@ -39,6 +39,7 @@ struct SessionRegistry {
 
 /// A challenge registered before its nonce is sent.
 pub struct DeviceChallenge {
+    principal: PrincipalId,
     sessions: DeviceSessions,
     signal: watch::Sender<bool>,
     receiver: watch::Receiver<bool>,
@@ -47,6 +48,8 @@ pub struct DeviceChallenge {
 /// Held until the serving future and its transport have been dropped.
 #[derive(Debug)]
 pub struct DeviceSession {
+    principal: PrincipalId,
+    fingerprint: DeviceKeyId,
     signal: watch::Receiver<bool>,
     registration: Option<DeviceRegistrationId>,
 }
@@ -64,11 +67,12 @@ impl DeviceSessions {
         }
         registry.entries.retain(|entry| !entry.signal.is_closed());
         registry.entries.push(Entry {
-            owner: principal.into_inner(),
+            owner: principal.as_str().to_owned(),
             phase: Phase::challenge(),
             signal: signal.clone(),
         });
         Ok(DeviceChallenge {
+            principal,
             sessions: self.clone(),
             signal,
             receiver,
@@ -270,11 +274,13 @@ impl DeviceChallenge {
         match phase::bind_registered(
             &mut registry.entries,
             &self.signal,
-            key.into_inner(),
+            key.as_str().to_owned(),
             registration_generation(registration),
             watch::Sender::same_channel,
         ) {
             phase::Binding::Bound => Ok(DeviceSession {
+                principal: self.principal,
+                fingerprint: key,
                 signal: self.receiver,
                 registration,
             }),
@@ -307,6 +313,12 @@ impl<Start> ServingSession<Start> {
 }
 
 impl DeviceSession {
+    /// Principal and fingerprint bound to this exact retirement channel.
+    #[must_use]
+    pub fn subject(&self) -> (&PrincipalId, &DeviceKeyId) {
+        (&self.principal, &self.fingerprint)
+    }
+
     /// Registration that signed the challenge. Legacy profile entries have no generation.
     #[must_use]
     pub fn registration(&self) -> Option<DeviceRegistrationId> {

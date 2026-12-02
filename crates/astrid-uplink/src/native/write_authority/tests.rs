@@ -263,3 +263,34 @@ fn signed_socket_poll_passes_the_captured_registration_to_the_host_scope() {
         Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied
     ));
 }
+
+#[test]
+fn writer_refuses_another_session_with_the_same_generation() {
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let identity = identity(uid);
+    let live = Arc::new(Mutex::new(true));
+    let authority = authority(&live, uid);
+    let registry = DeviceSessions::default();
+    let key = DeviceKeyId::new("b".repeat(16)).unwrap();
+    let wrong_key = registry
+        .challenge(identity.principal.clone())
+        .unwrap()
+        .bind(key, identity.registration)
+        .unwrap();
+    let mut other_identity = identity.clone();
+    other_identity.principal = PrincipalId::new("bob").unwrap();
+    let wrong_owner = session_for(&registry, &other_identity);
+    let mut cx = Context::from_waker(Waker::noop());
+    for session in [&wrong_key, &wrong_owner] {
+        let mut writer = ScopedWriter::new(
+            tokio::io::sink(),
+            &identity,
+            Some(&authority),
+            Some(session),
+        );
+        assert!(matches!(
+            Pin::new(&mut writer).poll_write(&mut cx, b"reply"),
+            Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied
+        ));
+    }
+}

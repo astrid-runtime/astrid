@@ -59,6 +59,13 @@ struct VerifiedHandshake {
     session: DeviceSession,
 }
 
+// The retirement channel certifies that the transport is gone. Field order
+// keeps that true on refusal and cancellation of a partially written ACK.
+struct PendingAcknowledgement<S> {
+    stream: S,
+    verified: VerifiedHandshake,
+}
+
 /// Authenticate an accepted host-local stream.
 ///
 /// Same-user peer credentials are mandatory. The session token is checked in
@@ -66,14 +73,15 @@ struct VerifiedHandshake {
 /// signed challenge protocol. A token-only legacy peer is deliberately bound
 /// to the no-capability `anonymous` principal.
 pub async fn authenticate(
-    stream: &mut LocalStream,
+    stream: LocalStream,
     expected_token: &SessionToken,
     home: &AstridHome,
     sessions: &DeviceSessions,
     authority: Option<&PrincipalAuthority>,
-) -> Result<(AuthenticatedIdentity, Option<DeviceSession>), String> {
-    verify_peer_credentials(stream)?;
-    let verified = validate_handshake(stream, expected_token, home, sessions, authority).await?;
+) -> Result<(LocalStream, AuthenticatedIdentity, Option<DeviceSession>), String> {
+    verify_peer_credentials(&stream)?;
+    let (stream, verified) =
+        validate_handshake(stream, expected_token, home, sessions, authority).await?;
     let (principal, principal_uid, device_key_id, session) = match verified {
         Some(verified) => (
             verified.principal,
@@ -84,6 +92,7 @@ pub async fn authenticate(
         None => (PrincipalId::anonymous(), None, None, None),
     };
     Ok((
+        stream,
         AuthenticatedIdentity {
             principal,
             principal_uid,
@@ -96,45 +105,70 @@ pub async fn authenticate(
 }
 
 async fn validate_handshake<S>(
-    stream: &mut S,
+    mut stream: S,
     expected_token: &SessionToken,
     home: &AstridHome,
     sessions: &DeviceSessions,
     authority: Option<&PrincipalAuthority>,
-) -> Result<Option<VerifiedHandshake>, String>
+) -> Result<(S, Option<VerifiedHandshake>), String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let request = read_request(stream).await?;
+    let request = read_request(&mut stream).await?;
     if request.protocol_version != PROTOCOL_VERSION {
         let reason = format!(
             "Protocol version mismatch (client={}, server={}). Restart the daemon with `astrid restart`.",
             request.protocol_version, PROTOCOL_VERSION,
         );
-        let _ = send_response(stream, &HandshakeResponse::error(&reason)).await;
+        let _ = send_response(&mut stream, &HandshakeResponse::error(&reason)).await;
         return Err(reason);
     }
 
     let Ok(client_token) = SessionToken::from_hex(&request.token) else {
-        send_auth_failed(stream).await;
+        send_auth_failed(&mut stream).await;
         return Err("invalid session token".to_string());
     };
     if !expected_token.ct_eq(&client_token) {
-        send_auth_failed(stream).await;
+        send_auth_failed(&mut stream).await;
         return Err("invalid session token".to_string());
     }
 
     let binding = authority.map(|scope| &scope.lookup);
     let verified = match request.claimed_principal.as_deref() {
         Some(claimed) => {
-            Some(run_principal_challenge(stream, claimed, home, sessions, binding).await?)
+            Some(run_principal_challenge(&mut stream, claimed, home, sessions, binding).await?)
         },
         None => None,
     };
     let response = HandshakeResponse::ok();
-    let sent = if let Some(verified) = &verified {
+    let (stream, verified) = if let Some(verified) = verified {
+        let mut pending = PendingAcknowledgement { stream, verified };
+        pending.send(&response, authority).await?;
+        (pending.stream, Some(pending.verified))
+    } else {
+        send_response(&mut stream, &response)
+            .await
+            .map_err(acknowledgement_error)?;
+        (stream, None)
+    };
+    let safe_version: String = request.client_version.chars().take(64).collect();
+    tracing::info!(
+        client_version = %safe_version,
+        authenticated = verified.is_some(),
+        "Socket handshake succeeded"
+    );
+    Ok((stream, verified))
+}
+
+impl<S: AsyncWrite + Unpin> PendingAcknowledgement<S> {
+    async fn send(
+        &mut self,
+        response: &HandshakeResponse,
+        authority: Option<&PrincipalAuthority>,
+    ) -> Result<(), String> {
+        let verified = &self.verified;
         let mut writer = ScopedWriter::for_signed_handshake(
-            stream,
+            &mut self.stream,
             &verified.principal,
             verified.principal_uid,
             authority,
@@ -143,20 +177,15 @@ where
         );
         verified
             .session
-            .while_live(send_response(&mut writer, &response))
+            .while_live(send_response(&mut writer, response))
             .await
             .ok_or_else(|| "device retired before handshake acknowledgement".to_owned())?
-    } else {
-        send_response(stream, &response).await
-    };
-    sent.map_err(|error| format!("failed to send handshake response: {error}"))?;
-    let safe_version: String = request.client_version.chars().take(64).collect();
-    tracing::info!(
-        client_version = %safe_version,
-        authenticated = verified.is_some(),
-        "Socket handshake succeeded"
-    );
-    Ok(verified)
+            .map_err(acknowledgement_error)
+    }
+}
+
+fn acknowledgement_error(error: std::io::Error) -> String {
+    format!("failed to send handshake response: {error}")
 }
 
 async fn read_request<S>(stream: &mut S) -> Result<HandshakeRequest, String>
@@ -406,6 +435,101 @@ mod tests {
         stream.flush().await.expect("flush request");
     }
 
+    struct ParkedAck {
+        writing: Option<tokio::sync::oneshot::Sender<()>>,
+        dropping: Option<tokio::sync::oneshot::Sender<()>>,
+        finish_drop: std::sync::mpsc::Receiver<()>,
+    }
+
+    impl AsyncWrite for ParkedAck {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            if let Some(writing) = self.writing.take() {
+                let _ = writing.send(());
+            }
+            std::task::Poll::Pending
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            panic!("a parked acknowledgement cannot flush");
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            panic!("retirement drops the transport");
+        }
+    }
+
+    impl Drop for ParkedAck {
+        fn drop(&mut self) {
+            if let Some(dropping) = self.dropping.take() {
+                let _ = dropping.send(());
+            }
+            let _ = self
+                .finish_drop
+                .recv_timeout(std::time::Duration::from_secs(5));
+        }
+    }
+
+    #[tokio::test]
+    async fn retirement_cannot_acknowledge_while_the_handshake_socket_is_dropping() {
+        use std::task::{Context, Waker};
+
+        let principal = PrincipalId::new("alice").unwrap();
+        let fingerprint = "a".repeat(16);
+        let key = DeviceKeyId::new(fingerprint.clone()).unwrap();
+        let sessions = DeviceSessions::default();
+        let session = sessions
+            .challenge(principal.clone())
+            .unwrap()
+            .bind(key.clone(), None)
+            .unwrap();
+        let (writing, written) = tokio::sync::oneshot::channel();
+        let (dropping, drop_started) = tokio::sync::oneshot::channel();
+        let (allow_drop, finish_drop) = std::sync::mpsc::channel();
+        let mut pending = PendingAcknowledgement {
+            stream: ParkedAck {
+                writing: Some(writing),
+                dropping: Some(dropping),
+                finish_drop,
+            },
+            verified: VerifiedHandshake {
+                principal: principal.clone(),
+                principal_uid: None,
+                key: fingerprint,
+                session,
+            },
+        };
+        let serving = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap()
+                .block_on(async move { pending.send(&HandshakeResponse::ok(), None).await })
+        });
+        written.await.unwrap();
+        let mut retiring = std::pin::pin!(sessions.retire(&principal, &key));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(retiring.as_mut().poll(&mut cx).is_pending());
+        drop_started.await.unwrap();
+        let while_dropping = retiring.as_mut().poll(&mut cx);
+        allow_drop.send(()).unwrap();
+        assert!(while_dropping.is_pending());
+        retiring.await.unwrap();
+        assert_eq!(
+            serving.join().unwrap().unwrap_err(),
+            "device retired before handshake acknowledgement"
+        );
+    }
+
     #[tokio::test]
     async fn signed_handshake_returns_principal_and_device() {
         signed_handshake(None).await;
@@ -429,11 +553,11 @@ mod tests {
             claimed_principal: Some(principal.to_string()),
             signature: None,
         };
-        let (mut server, mut client) = tokio::io::duplex(16 * 1024);
+        let (server, mut client) = tokio::io::duplex(16 * 1024);
         let sessions = DeviceSessions::default();
         let server_sessions = sessions.clone();
         let task = tokio::spawn(async move {
-            validate_handshake(&mut server, &token, &home, &server_sessions, None).await
+            validate_handshake(server, &token, &home, &server_sessions, None).await
         });
         assert!(exchange(&mut client, &request).await.challenge.is_some());
 
@@ -494,7 +618,7 @@ mod tests {
         assert!(expected.registration_id.is_some());
         let token = SessionToken::generate();
         let token_hex = token.to_hex();
-        let (mut server, mut client) = tokio::io::duplex(16 * 1024);
+        let (server, mut client) = tokio::io::duplex(16 * 1024);
         let sessions = DeviceSessions::default();
         let listener_sessions = sessions.clone();
         let uid = PrincipalUid::from_bytes([1; 32]);
@@ -502,14 +626,7 @@ mod tests {
         let writes_allowed = Arc::new(AtomicBool::new(true));
         let authority = test_authority(&current, &writes_allowed);
         let task = tokio::spawn(async move {
-            validate_handshake(
-                &mut server,
-                &token,
-                &home,
-                &listener_sessions,
-                Some(&authority),
-            )
-            .await
+            validate_handshake(server, &token, &home, &listener_sessions, Some(&authority)).await
         });
 
         let first = HandshakeRequest {
@@ -565,7 +682,7 @@ mod tests {
             return;
         }
         assert!(response.is_ok());
-        let identity = task.await.expect("server task").expect("valid handshake");
+        let (_stream, identity) = task.await.expect("server task").expect("valid handshake");
         assert_eq!(
             identity.map(|verified| (
                 verified.principal,
@@ -589,9 +706,9 @@ mod tests {
         let (_temp, home) = home_with_key(&principal, &keypair);
         let token = SessionToken::generate();
         let token_hex = token.to_hex();
-        let (mut server, mut client) = tokio::io::duplex(16 * 1024);
+        let (server, mut client) = tokio::io::duplex(16 * 1024);
         let task = tokio::spawn(async move {
-            validate_handshake(&mut server, &token, &home, &DeviceSessions::default(), None).await
+            validate_handshake(server, &token, &home, &DeviceSessions::default(), None).await
         });
         let first = HandshakeRequest {
             token: token_hex.clone(),

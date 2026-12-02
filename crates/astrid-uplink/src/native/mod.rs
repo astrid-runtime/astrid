@@ -96,11 +96,11 @@ struct ConnectionRuntime {
 impl ConnectionRuntime {
     async fn handle(
         self: Arc<Self>,
-        mut stream: LocalStream,
+        stream: LocalStream,
         handshake_permit: tokio::sync::OwnedSemaphorePermit,
     ) {
         let mut shutdown = self.shutdown.clone();
-        let (identity, session) = tokio::select! {
+        let (stream, identity, session) = tokio::select! {
             changed = shutdown.changed() => {
                 if changed.is_err() || *shutdown.borrow() {
                     return;
@@ -108,7 +108,7 @@ impl ConnectionRuntime {
                 return;
             },
             result = handshake::authenticate(
-                &mut stream,
+                stream,
                 &self.session_token,
                 &self.home,
                 &self.device_sessions,
