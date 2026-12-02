@@ -461,7 +461,13 @@ async fn pair_device_redeem_reserved(
 
     let uid = chosen.principal_uid;
     let label = chosen.label.clone();
-    let activation = PairActivation::new(chosen, original_profile, profile);
+    let key_id = DeviceKeyId::for_pubkey(&normalised_key);
+    let activation = PairActivation::new(
+        chosen,
+        key_id.as_str().to_owned(),
+        original_profile,
+        profile,
+    );
     match store.commit_activation(&activation).await {
         Ok(true) => {},
         Ok(false) => {
@@ -490,7 +496,6 @@ async fn pair_device_redeem_reserved(
 
     let fingerprint =
         super::invite_handlers::fingerprint_public_key(&format!("ed25519:{normalised_key}"));
-    let key_id = DeviceKeyId::for_pubkey(&normalised_key);
     info!(
         principal = %principal,
         public_key_fingerprint = %fingerprint,
@@ -742,6 +747,9 @@ async fn revoke_with_publication_barrier(
         },
         None => None,
     };
+    run_pair_profile_effect(kernel, authorization, principal, |_| ())?;
+    settle_pair_activation_before_revocation(kernel, authorization, principal, key_id.as_str())
+        .await?;
     let removal =
         run_pair_profile_effect(kernel, authorization, principal, |target| match captured {
             Some(device) => kernel.profile_cache.remove_captured_device(target, device),
@@ -814,6 +822,48 @@ async fn revoke_with_publication_barrier(
         key_id: receipt.key_id().to_owned(),
         retired_calling_device,
     })
+}
+
+async fn settle_pair_activation_before_revocation(
+    kernel: &Arc<crate::Kernel>,
+    authorization: Option<&AuthorizedRequest>,
+    principal: &PrincipalId,
+    key_id: &str,
+) -> Result<(), PairIssueError> {
+    // Pairing is available only with a principal store. Without it there
+    // cannot be a pending profile publication to settle.
+    if kernel.principal_store.is_none() {
+        return Ok(());
+    }
+    let uid = if let Some(authorization) = authorization {
+        let Some((target, uid)) = authorization.effect_target.as_ref() else {
+            return Err(PairIssueError::Unauthorized(
+                "device request has no authorized target".into(),
+            ));
+        };
+        if target != principal {
+            return Err(PairIssueError::Unauthorized(
+                "device request names a different target".into(),
+            ));
+        }
+        *uid
+    } else {
+        let Ok(uid) = kernel.principal_directory.bound_uid(principal, None) else {
+            return Ok(());
+        };
+        uid
+    };
+    pair_token_store(kernel)
+        .map_err(PairIssueError::Internal)?
+        .reconcile_before_revocation(
+            uid,
+            key_id,
+            &kernel.principal_directory,
+            &kernel.profile_cache,
+            &kernel.capabilities,
+        )
+        .await
+        .map_err(|error| PairIssueError::Internal(error.to_string()))
 }
 
 fn calling_device_matches_revocation(

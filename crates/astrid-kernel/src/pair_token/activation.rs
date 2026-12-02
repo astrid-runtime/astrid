@@ -2,7 +2,8 @@
 
 use astrid_capabilities::CapabilityStore;
 use astrid_capsule::profile_cache::PrincipalProfileCache;
-use astrid_core::profile::PrincipalProfile;
+use astrid_core::PrincipalUid;
+use astrid_core::profile::{DeviceKeyId, PrincipalProfile};
 use astrid_storage::{
     KvBatchCondition, KvBatchMutation, KvEntryKey, PrincipalDirectory, StorageError, StorageResult,
 };
@@ -17,6 +18,7 @@ use super::{
 #[serde(deny_unknown_fields)]
 pub(crate) struct PairActivation {
     token: DurablePairToken,
+    device_key: String,
     previous: PrincipalProfile,
     updated: PrincipalProfile,
 }
@@ -24,11 +26,13 @@ pub(crate) struct PairActivation {
 impl PairActivation {
     pub(crate) fn new(
         token: DurablePairToken,
+        device_key: String,
         previous: PrincipalProfile,
         updated: PrincipalProfile,
     ) -> Self {
         Self {
             token,
+            device_key,
             previous,
             updated,
         }
@@ -46,8 +50,25 @@ impl PairActivation {
         let activation: Self = serde_json::from_slice(bytes)
             .map_err(|error| StorageError::Serialization(error.to_string()))?;
         DurablePairTokenStore::validate_record(&activation.token)?;
-        activation.previous.validate().map_err(profile_error)?;
-        activation.updated.validate().map_err(profile_error)?;
+        activation
+            .previous
+            .validate()
+            .map_err(|error| profile_error(&error))?;
+        activation
+            .updated
+            .validate()
+            .map_err(|error| profile_error(&error))?;
+        DeviceKeyId::new(activation.device_key.as_str()).map_err(StorageError::Serialization)?;
+        if activation
+            .updated
+            .auth
+            .device_by_key_id(&activation.device_key)
+            .is_none()
+        {
+            return Err(StorageError::Serialization(
+                "pair activation has no matching device".into(),
+            ));
+        }
         Ok(activation)
     }
 }
@@ -67,7 +88,7 @@ impl DurablePairTokenStore {
             activation.encode()?,
         );
         let reservation = KvEntryKey::new(SYSTEM_KV_NAMESPACE, plan.reservation)?;
-        let activation = KvEntryKey::new(SYSTEM_KV_NAMESPACE, plan.activation)?;
+        let activation = KvEntryKey::new(SYSTEM_KV_NAMESPACE, plan.journal)?;
         self.apply(
             vec![
                 KvBatchCondition::ValueEquals {
@@ -113,6 +134,39 @@ impl DurablePairTokenStore {
         profiles: &PrincipalProfileCache,
         capabilities: &CapabilityStore,
     ) -> StorageResult<()> {
+        self.reconcile_activations(None, directory, profiles, capabilities)
+            .await?;
+        Ok(())
+    }
+
+    /// Publish and retire matching journal records before the device can be removed.
+    pub(crate) async fn reconcile_before_revocation(
+        &self,
+        uid: PrincipalUid,
+        key: &str,
+        directory: &PrincipalDirectory,
+        profiles: &PrincipalProfileCache,
+        capabilities: &CapabilityStore,
+    ) -> StorageResult<()> {
+        if self
+            .reconcile_activations(Some((uid, key)), directory, profiles, capabilities)
+            .await?
+        {
+            return Err(StorageError::Internal(
+                "pair activation must be settled before revocation".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn reconcile_activations(
+        &self,
+        target: Option<(PrincipalUid, &str)>,
+        directory: &PrincipalDirectory,
+        profiles: &PrincipalProfileCache,
+        capabilities: &CapabilityStore,
+    ) -> StorageResult<bool> {
+        let mut deferred = false;
         let mut keys = self
             .backend
             .list_keys_with_prefix(SYSTEM_KV_NAMESPACE, ACTIVATION_PREFIX)
@@ -133,15 +187,21 @@ impl DurablePairTokenStore {
                     "pair activation does not match its key".into(),
                 ));
             }
+            if target.is_some_and(|(uid, key)| {
+                uid != activation.token.principal_uid || key != activation.device_key
+            }) {
+                continue;
+            }
             if self
                 .publish_record(&key, bytes, &activation, directory, profiles, capabilities)
                 .await?
                 .is_none()
             {
+                deferred = true;
                 tracing::warn!(%key, "pair activation still awaits matching owner and profile");
             }
         }
-        Ok(())
+        Ok(deferred)
     }
 
     async fn publish_record(
@@ -168,7 +228,11 @@ impl DurablePairTokenStore {
                     .map(|published| published.then(|| principal.clone())))
             })
             .map_err(|error| StorageError::Internal(error.to_string()))?;
-        let Some(principal) = selected.transpose().map_err(profile_error)?.flatten() else {
+        let Some(principal) = selected
+            .transpose()
+            .map_err(|error| profile_error(&error))?
+            .flatten()
+        else {
             return Ok(None);
         };
         let key = KvEntryKey::new(SYSTEM_KV_NAMESPACE, key)?;
@@ -190,7 +254,7 @@ impl DurablePairTokenStore {
     }
 }
 
-fn profile_error(error: astrid_core::profile::ProfileError) -> StorageError {
+fn profile_error(error: &astrid_core::profile::ProfileError) -> StorageError {
     StorageError::Internal(format!("pair profile publication failed: {error}"))
 }
 
@@ -222,7 +286,9 @@ mod tests {
             previous.save(&home, &alias).unwrap();
             let mut updated = previous.clone();
             updated.auth.methods.push(AuthMethod::Keypair);
-            updated.add_device(DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0));
+            let device = DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0);
+            let key = device.key_id.clone();
+            updated.add_device(device);
             let record = DurablePairToken {
                 token_hash: crate::pair_token::hash_token("pair activation recovery"),
                 principal_uid: uid,
@@ -231,7 +297,12 @@ mod tests {
                 label: None,
                 scope: DeviceScope::Full,
             };
-            let activation = PairActivation::new(record.clone(), previous.clone(), updated.clone());
+            let activation = PairActivation::new(
+                record.clone(),
+                key.clone(),
+                previous.clone(),
+                updated.clone(),
+            );
             let store = DurablePairTokenStore::new(volume.clone()).unwrap();
             assert!(!store.commit_activation(&activation).await.unwrap());
             assert!(

@@ -97,7 +97,7 @@ pub(super) fn activation_key(hash: &str) -> (key: String)
 
 pub(super) struct Activation<T, P> {
     pub(super) reservation: String,
-    pub(super) activation: String,
+    pub(super) journal: String,
     pub(super) expected: T,
     pub(super) payload: P,
 }
@@ -105,8 +105,8 @@ pub(super) struct Activation<T, P> {
 pub(super) fn activate<T, P>(hash: &str, expected: T, payload: P) -> (plan: Activation<T, P>)
     ensures
         plan.reservation@ == ReservationState::Reserved.address(hash@),
-        plan.activation@ == ACTIVATION_PREFIX@ + hash@,
-        plan.reservation@ != plan.activation@,
+        plan.journal@ == ACTIVATION_PREFIX@ + hash@,
+        plan.reservation@ != plan.journal@,
         plan.expected == expected,
         plan.payload == payload,
 {
@@ -118,7 +118,7 @@ pub(super) fn activate<T, P>(hash: &str, expected: T, payload: P) -> (plan: Acti
         assert((RESERVATION_PREFIX@ + hash@)[0] == 'r');
         assert((ACTIVATION_PREFIX@ + hash@)[0] == 'a');
     }
-    Activation { reservation: commit.reservation, activation, expected: commit.expected, payload }
+    Activation { reservation: commit.reservation, journal: activation, expected: commit.expected, payload }
 }
 
 }
