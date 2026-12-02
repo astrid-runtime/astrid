@@ -2849,13 +2849,13 @@ impl Kernel {
     /// If the capsule is already registered, [`Self::restart_capsule`] re-reads
     /// its source directory — picking up the new content-addressed bytes a
     /// reinstall wrote (a live upgrade / hot-swap). The restart is bound to the
-    /// runtime generation observed under the view lock. A concurrent replacement
-    /// is reported, and `astrid.v1.capsules_loaded` is not published for that
-    /// lost reload. If it isn't registered yet,
-    /// the currently-installed set is discovered and loaded (a fresh add;
-    /// already-loaded capsules are skipped by `load_capsule`'s guard). Either
-    /// way `astrid.v1.capsules_loaded` is published so the tool surface
-    /// refreshes. Backs [`astrid_core::kernel_api::KernelRequest::ReloadCapsule`].
+    /// runtime generation observed under the view lock. `Clean`,
+    /// `OldInstanceLingering`, and `OldInstanceUnloadFailed` publish
+    /// `astrid.v1.capsules_loaded`. `Superseded` returns before that
+    /// publication. If it isn't registered yet, the currently-installed set is
+    /// discovered and loaded (a fresh add; already-loaded capsules are skipped
+    /// by `load_capsule`'s guard) and `astrid.v1.capsules_loaded` is published.
+    /// Backs [`astrid_core::kernel_api::KernelRequest::ReloadCapsule`].
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub(crate) async fn reload_one_capsule(
         &self,
@@ -2882,7 +2882,7 @@ impl Kernel {
                     );
                 },
                 RestartOutcome::Superseded => anyhow::bail!(
-                    "capsule '{id}' for principal '{principal}' changed generation {generation} during reload",
+                    "capsule '{id}' for principal '{principal}' observed generation {generation} was superseded during reload",
                     generation = runtime.generation()
                 ),
             }
