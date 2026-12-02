@@ -197,9 +197,12 @@ async fn ingress_stamp_expires_at_each_new_read_and_at_connection_drop() {
             "invalid framed read" => {
                 assert!(HostTcpStream::read(&mut state, Resource::new_borrow(u32::MAX)).is_err())
             },
-            "invalid byte read" => assert!(
-                HostTcpStream::read_bytes(&mut state, Resource::new_borrow(u32::MAX), 1).is_err()
-            ),
+            "invalid byte read" => {
+                assert!(
+                    HostTcpStream::read_bytes(&mut state, Resource::new_borrow(u32::MAX), 1)
+                        .is_err()
+                )
+            },
             "stream half" => {
                 let _ = HostTcpStream::read_stream(&mut state, Resource::new_borrow(rep));
             },
@@ -272,6 +275,28 @@ async fn authenticated_local_frame_authorizes_one_matching_publication() {
         ));
         assert!(rx.try_recv().is_none());
     }
+
+    peer.write_all(&u32::try_from(frame.len()).unwrap().to_be_bytes())
+        .await
+        .unwrap();
+    peer.write_all(frame).await.unwrap();
+    assert!(matches!(
+        HostTcpStream::read(&mut state, Resource::new_borrow(rep)),
+        Ok(NetReadStatus::Data(_))
+    ));
+    assert!(state.ingress_publication.is_some());
+    assert!(state.ingress_principal.is_some());
+    // No following bytes. Pending is not a publishable frame, so the read
+    // must drop the stale operation and the verified principal together.
+    assert!(matches!(
+        HostTcpStream::read(&mut state, Resource::new_borrow(rep)),
+        Ok(NetReadStatus::Pending)
+    ));
+    assert!(state.ingress_publication.is_none());
+    assert!(
+        state.ingress_principal.is_none(),
+        "a non-data read clears the verified principal; a later publish-as is anonymous, not Alice"
+    );
 }
 
 /// A non-uplink capsule never records an ingress principal even when it
