@@ -119,26 +119,45 @@ impl stdio_policy::Assembler<astrid_workspace::SandboxPrefix, Child<'_>, McpResu
     ) -> McpResult<PreparedStdio> {
         #[cfg(target_os = "linux")]
         if let Some(gate) = self.gate.take() {
-            use super::linux_launch::{GATE_TARGET, LINUX_LAUNCH_GATE_ARGUMENT};
+            use super::linux_launch::{
+                GATE_TARGET, LINUX_LAUNCH_GATE_ARGUMENT, LINUX_SEALED_LAUNCH_GATE_ARGUMENT,
+            };
 
-            let (payload_pin, selected) = payload_policy::prepare(
+            let mut prefix = prefix;
+            let (payload_pin, selected, sealed) = payload_policy::prepare(
                 child.package,
-                astrid_core::native_executable::PackageExecutable::gate_pin,
-                || astrid_core::native_executable::open_executable(child.program),
+                |package| {
+                    prefix.mount_sealed_package_image(package)?;
+                    let (pin, selected) = package.gate_pin()?;
+                    Ok((pin, selected, package.sealed_content()))
+                },
+                || {
+                    astrid_core::native_executable::open_executable(child.program)
+                        .map(|(pin, selected)| (pin, selected, None))
+                },
             )
             .map_err(McpError::IoError)?;
-            let (device, inode) = selected.components();
             let (command, report) = prefix
                 .into_gated_reported_command(gate, std::path::Path::new(GATE_TARGET))
                 .map_err(McpError::IoError)?;
             let mut command = Command::from(command);
-            command
-                .arg(GATE_TARGET)
-                .arg(LINUX_LAUNCH_GATE_ARGUMENT)
-                .arg(child.program)
-                .arg(device.to_string())
-                .arg(inode.to_string())
-                .args(child.args);
+            command.arg(GATE_TARGET);
+            if let Some(content) = sealed {
+                let (len, digest) = content.gate_fields();
+                command
+                    .arg(LINUX_SEALED_LAUNCH_GATE_ARGUMENT)
+                    .arg(child.program)
+                    .arg(len.to_string())
+                    .arg(digest.to_hex().as_str());
+            } else {
+                let (device, inode) = selected.components();
+                command
+                    .arg(LINUX_LAUNCH_GATE_ARGUMENT)
+                    .arg(child.program)
+                    .arg(device.to_string())
+                    .arg(inode.to_string());
+            }
+            command.args(child.args);
             return Ok(PreparedStdio {
                 command,
                 gated: Some(GatedStdio {

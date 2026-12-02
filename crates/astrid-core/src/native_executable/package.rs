@@ -1,7 +1,7 @@
 //! Hold an executable opened beneath the original Linux capsule directory.
 
 use std::fs::File;
-use std::io::{self, Read as _};
+use std::io;
 use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 
@@ -11,6 +11,7 @@ use nix::sys::stat::Mode;
 use super::{ExecutableIdentity, regular_identity};
 mod binding;
 mod content_policy;
+mod sealed;
 
 /// The open package directory and its observed filesystem name.
 pub struct PackageDirectory {
@@ -79,7 +80,7 @@ impl PackageDirectory {
             observed.as_os_str() == path.as_os_str(),
             PackageExecutable {
                 path: observed,
-                file,
+                image: ExecutableImage::Projected(file),
                 identity,
             },
             io::Error::new(
@@ -95,12 +96,34 @@ fn descriptor_path(file: &File) -> PathBuf {
 }
 
 /// Length and BLAKE3 commitment of executable bytes from an admitted source.
+#[derive(Clone, Copy)]
 pub struct ExecutableContent {
     len: u64,
     digest: blake3::Hash,
 }
 
 impl ExecutableContent {
+    /// Decode the authenticated content fields passed to the trusted gate.
+    /// # Errors
+    /// Rejects an invalid BLAKE3 digest representation.
+    pub fn from_gate_fields(len: u64, digest: &str) -> io::Result<Self> {
+        let digest = blake3::Hash::from_hex(digest).map_err(io::Error::other)?;
+        Ok(Self { len, digest })
+    }
+
+    /// Encode the authenticated content fields for the trusted gate.
+    #[must_use]
+    pub fn gate_fields(self) -> (u64, blake3::Hash) {
+        (self.len, self.digest)
+    }
+
+    /// Open and check the wrapper's private, unlinked read-only executable.
+    /// # Errors
+    /// Refuses a different mount shape, unreadable bytes or a content mismatch.
+    pub fn open_mounted(self, path: &Path) -> io::Result<File> {
+        sealed::open_mounted(path, &self)
+    }
+
     /// Capture the executable commitment from authenticated bytes.
     #[must_use]
     pub fn of(bytes: &[u8]) -> Self {
@@ -114,8 +137,16 @@ impl ExecutableContent {
 /// The selected Linux package executable with its descriptor held open.
 pub struct PackageExecutable {
     path: PathBuf,
-    file: File,
+    image: ExecutableImage,
     identity: ExecutableIdentity,
+}
+
+enum ExecutableImage {
+    Projected(File),
+    Sealed {
+        file: File,
+        content: ExecutableContent,
+    },
 }
 
 impl PackageExecutable {
@@ -125,29 +156,41 @@ impl PackageExecutable {
         &self.path
     }
 
-    /// Compare the held file with an authenticated content commitment.
+    /// Make an immutable execution image matching the authenticated content.
     ///
-    /// The match describes the bytes read from the descriptor. It does not
-    /// grant write exclusion or extend the observation to eventual execution.
+    /// The sandbox must mount the returned image at the admitted operand.
     /// # Errors
-    /// Refuses an unreadable file or bytes differing from the commitment.
-    pub fn verify_contents(&self, expected: &ExecutableContent) -> io::Result<()> {
-        let mut file = File::open(descriptor_path(&self.file))?;
-        let mut digest = blake3::Hasher::new();
-        let mut bounded = (&mut file).take(expected.len);
-        digest.update_reader(&mut bounded)?;
-        let mut extra = [0];
-        if !content_policy::matches(
-            bounded.limit(),
-            file.read(&mut extra)?,
-            digest.finalize() == expected.digest,
-        ) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "native MCP executable differs from its authenticated package member",
-            ));
+    /// Refuses unreadable, non-executable, unsealable or mismatching content.
+    pub fn into_sealed(self, expected: &ExecutableContent) -> io::Result<Self> {
+        let file = sealed::copy(self.image.file(), expected)?;
+        let identity = regular_identity(&file)?;
+        Ok(Self {
+            path: self.path,
+            image: ExecutableImage::Sealed {
+                file,
+                content: *expected,
+            },
+            identity,
+        })
+    }
+
+    /// Open an independent reader of the sealed image for one wrapper copy.
+    /// # Errors
+    /// Returns an error if procfs cannot reopen the held descriptor.
+    pub fn sealed_reader(&self) -> io::Result<Option<File>> {
+        match &self.image {
+            ExecutableImage::Sealed { file, .. } => File::open(descriptor_path(file)).map(Some),
+            ExecutableImage::Projected(_) => Ok(None),
         }
-        Ok(())
+    }
+
+    /// Return the commitment that the gate must check at the mounted operand.
+    #[must_use]
+    pub fn sealed_content(&self) -> Option<ExecutableContent> {
+        match self.image {
+            ExecutableImage::Sealed { content, .. } => Some(content),
+            ExecutableImage::Projected(_) => None,
+        }
     }
 
     /// Give one launch attempt its own custody reference.
@@ -155,7 +198,16 @@ impl PackageExecutable {
     /// # Errors
     /// Returns an error if the descriptor cannot be duplicated.
     pub fn gate_pin(&self) -> io::Result<(File, ExecutableIdentity)> {
-        Ok((self.file.try_clone()?, self.identity))
+        Ok((self.image.file().try_clone()?, self.identity))
+    }
+}
+
+impl ExecutableImage {
+    fn file(&self) -> &File {
+        match self {
+            Self::Projected(file) => file,
+            Self::Sealed { file, .. } => file,
+        }
     }
 }
 
@@ -179,6 +231,48 @@ mod tests {
                 .path(),
             program
         );
+    }
+
+    #[test]
+    fn sealed_image_retains_authenticated_bytes_after_projection_changes() {
+        use nix::fcntl::{FcntlArg, SealFlag, fcntl};
+        use std::os::unix::fs::{FileExt as _, PermissionsExt as _};
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = PackageDirectory::open(fixture.path()).unwrap();
+        let path = root.path().join("executable");
+        std::fs::write(&path, b"original").unwrap();
+        let expected = ExecutableContent::of(b"original");
+        assert!(
+            root.executable(&path)
+                .unwrap()
+                .into_sealed(&expected)
+                .is_err()
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let executable = root
+            .executable(&path)
+            .unwrap()
+            .into_sealed(&expected)
+            .unwrap();
+        let mounted = executable.sealed_reader().unwrap().unwrap();
+        let (held, identity) = executable.gate_pin().unwrap();
+        assert!(regular_identity(&mounted).unwrap().same_file(identity));
+        assert!(regular_identity(&held).unwrap().same_file(identity));
+        let expected_seals = SealFlag::F_SEAL_WRITE
+            | SealFlag::F_SEAL_GROW
+            | SealFlag::F_SEAL_SHRINK
+            | SealFlag::F_SEAL_SEAL;
+        let seals = SealFlag::from_bits_retain(fcntl(&held, FcntlArg::F_GET_SEALS).unwrap());
+        assert!(seals.contains(expected_seals));
+        let flags = fcntl(&held, FcntlArg::F_GETFL).unwrap();
+        assert_eq!(flags & nix::libc::O_ACCMODE, nix::libc::O_RDONLY);
+
+        std::fs::write(&path, b"modified").unwrap();
+        let mut observed = [0; 8];
+        held.read_exact_at(&mut observed, 0).unwrap();
+        assert_eq!(&observed, b"original");
     }
 
     #[test]

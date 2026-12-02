@@ -24,7 +24,8 @@ pub(super) fn finish<A,F:Fn(&'static str)->A>(args: &mut Vec<A>, network: bool, 
 }
 
 pub(super) enum LaunchOption<A> {
-    Gate { fd: A, target: A },
+    ReadOnlyFile { fd: A, target: A },
+    ReadOnlyData { mode: A, fd: A, target: A },
     Report { fd: A },
 }
 
@@ -34,14 +35,20 @@ pub(super) fn launch_option_args<A, F: Fn(&'static str) -> A>(
 ) -> (args: Vec<A>)
     requires forall|s: &'static str| #[trigger] encode.requires((s,)),
     ensures match option {
-        LaunchOption::Gate { fd, target } => args@.len() == 3
+        LaunchOption::ReadOnlyFile { fd, target } => args@.len() == 3
             && encode.ensures(("--ro-bind-fd",), args@[0]) && args@[1] == fd && args@[2] == target,
+        LaunchOption::ReadOnlyData { mode, fd, target } => args@.len() == 5
+            && encode.ensures(("--perms",), args@[0]) && args@[1] == mode
+            && encode.ensures(("--ro-bind-data",), args@[2]) && args@[3] == fd && args@[4] == target,
         LaunchOption::Report { fd } => args@.len() == 2
             && encode.ensures(("--info-fd",), args@[0]) && args@[1] == fd,
     },
 {
     match option {
-        LaunchOption::Gate { fd, target } => vec![encode("--ro-bind-fd"), fd, target],
+        LaunchOption::ReadOnlyFile { fd, target } => vec![encode("--ro-bind-fd"), fd, target],
+        LaunchOption::ReadOnlyData { mode, fd, target } => vec![
+            encode("--perms"), mode, encode("--ro-bind-data"), fd, target,
+        ],
         LaunchOption::Report { fd } => vec![encode("--info-fd"), fd],
     }
 }

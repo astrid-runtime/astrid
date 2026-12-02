@@ -1,13 +1,33 @@
-//! Decide whether a read from the held executable matches the admitted content.
+//! Carry the selected image forward only if the archive observations match.
 
 use vstd::prelude::*;
 
 verus! {
 
-pub(super) fn matches(remaining: u64, extra: usize, digest_matches: bool) -> (accepted: bool)
-    ensures accepted <==> remaining == 0 && extra == 0 && digest_matches,
+pub(super) fn private_readonly(links: u64, readonly: bool) -> (accepted: bool)
+    ensures accepted <==> links == 0 && readonly,
 {
-    remaining == 0 && extra == 0 && digest_matches
+    links == 0 && readonly
+}
+
+pub(super) fn admit<T, E>(
+    image: T,
+    remaining: u64,
+    extra: usize,
+    digest_matches: bool,
+    refusal: E,
+) -> (decision: Result<T, E>)
+    ensures decision == if remaining == 0 && extra == 0 && digest_matches {
+        Ok(image)
+    } else {
+        Err(refusal)
+    },
+{
+    if remaining == 0 && extra == 0 && digest_matches {
+        Ok(image)
+    } else {
+        Err(refusal)
+    }
 }
 
 }

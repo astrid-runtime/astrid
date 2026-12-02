@@ -25,7 +25,7 @@ pub use crate::process_transport::launch_release_policy::{
     LINUX_LAUNCH_READY, LINUX_LAUNCH_RELEASE,
 };
 #[cfg(target_os = "linux")]
-pub use linux_launch::LINUX_LAUNCH_GATE_ARGUMENT;
+pub use linux_launch::{LINUX_LAUNCH_GATE_ARGUMENT, LINUX_SEALED_LAUNCH_GATE_ARGUMENT};
 #[cfg(target_os = "linux")]
 mod parked_launch;
 #[cfg(all(test, unix))]

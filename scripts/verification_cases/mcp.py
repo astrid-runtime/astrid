@@ -16,11 +16,34 @@ def defects():
             content,
             lambda text, weakened=weakened: replace_once(
                 text,
-                "    remaining == 0 && extra == 0 && digest_matches",
-                f"    {weakened}",
+                "    if remaining == 0 && extra == 0 && digest_matches {",
+                f"    if {weakened} {{",
             ),
             content,
         )
+    for description, weakened in [
+        ("continue without a private unlinked image", "readonly"),
+        ("continue without a read-only image", "links == 0"),
+    ]:
+        yield (
+            f"Native MCP archived content may {description}",
+            content,
+            lambda text, weakened=weakened: replace_once(
+                text, "    links == 0 && readonly", f"    {weakened}"
+            ),
+            content,
+        )
+    wrapper = Path("crates/astrid-workspace/src/sandbox/bwrap_flags.rs")
+    yield (
+        "Native MCP archived content may use a writable wrapper copy",
+        wrapper,
+        lambda text: replace_once(
+            text,
+            'encode("--perms"), mode, encode("--ro-bind-data"), fd, target,',
+            'encode("--perms"), mode, encode("--bind-data"), fd, target,',
+        ),
+        wrapper,
+    )
     package_bind = Path("crates/astrid-core/src/native_executable/package/binding.rs")
     yield (
         "Native MCP registration may accept a different descriptor name",

@@ -78,9 +78,9 @@ pub(super) fn resolve_archived(
                 "Cannot pin authenticated native MCP package executable: {error}"
             ))
         })?;
-    pin.verify_contents(expected).map_err(|error| {
+    let pin = pin.into_sealed(expected).map_err(|error| {
         unsupported(format!(
-            "Cannot verify native MCP package executable: {error}"
+            "Cannot seal native MCP package executable: {error}"
         ))
     })?;
     Ok((command_name(pin.path())?, Some(pin)))
@@ -234,6 +234,11 @@ mod tests {
         // the manifest used a bare command.
         assert!(resolve_archived("fixture", &root, &archive).is_err());
         fs::write(&program, b"invalid").unwrap();
+        fs::set_permissions(
+            &program,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
         assert!(resolve_archived("fixture", &root, &archive).is_err());
         fs::write(&program, b"trusted and trailing").unwrap();
         assert!(resolve_archived("fixture", &root, &archive).is_err());
@@ -256,6 +261,11 @@ mod tests {
         let program = root.join(relative_slice);
         fs::create_dir(root.join("fat")).unwrap();
         fs::write(&program, b"slice").unwrap();
+        fs::set_permissions(
+            &program,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
         fs::write(root.join("local-only"), b"unlisted").unwrap();
 
         let (operand, pin) = resolve_archived("./fat", &root, &archive).unwrap();

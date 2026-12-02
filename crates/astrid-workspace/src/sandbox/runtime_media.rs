@@ -77,6 +77,31 @@ impl SandboxPrefix {
         ))
     }
 
+    /// Copy the sealed image to a private, read-only mount at its admitted name.
+    /// # Errors
+    /// Refuses an invalid Bubblewrap option sequence or unreadable sealed image.
+    #[cfg(target_os = "linux")]
+    pub fn mount_sealed_package_image(
+        &mut self,
+        package: &astrid_core::native_executable::PackageExecutable,
+    ) -> io::Result<()> {
+        use std::os::fd::AsRawFd as _;
+
+        if let Some(image) = package.sealed_reader()? {
+            let mode = format!("{:03o}", image.metadata()?.mode() & 0o555);
+            let options = launch_option_args(
+                LaunchOption::ReadOnlyData {
+                    mode: mode.into(),
+                    fd: image.as_raw_fd().to_string().into(),
+                    target: package.path().as_os_str().into(),
+                },
+                std::ffi::OsString::from,
+            );
+            self.append_launch_source(options, std::sync::Arc::new(image))?;
+        }
+        Ok(())
+    }
+
     /// Attach the already opened running daemon executable as the gate inside
     /// the sandbox. The gate mount is read-only and follows writable mounts.
     ///
@@ -88,23 +113,42 @@ impl SandboxPrefix {
         gate: std::sync::Arc<File>,
         target: &Path,
     ) -> io::Result<(std::process::Command, super::LinuxSandboxLaunchReport)> {
+        self.append_readonly_launch_file(gate, target)?;
+        self.into_reported_command()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn append_readonly_launch_file(
+        &mut self,
+        source: std::sync::Arc<File>,
+        target: &Path,
+    ) -> io::Result<()> {
         use std::os::fd::AsRawFd as _;
 
         let options = launch_option_args(
-            LaunchOption::Gate {
-                fd: gate.as_raw_fd().to_string().into(),
+            LaunchOption::ReadOnlyFile {
+                fd: source.as_raw_fd().to_string().into(),
                 target: target.as_os_str().into(),
             },
             std::ffi::OsString::from,
         );
+        self.append_launch_source(options, source)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn append_launch_source(
+        &mut self,
+        options: Vec<std::ffi::OsString>,
+        source: std::sync::Arc<File>,
+    ) -> io::Result<()> {
         if !insert_before_end(&mut self.args, options, |value| value == "--") {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "missing Bubblewrap option terminator",
             ));
         }
-        self.bind_sources.push(gate);
-        self.into_reported_command()
+        self.bind_sources.push(source);
+        Ok(())
     }
 
     /// Build a standard command while retaining verified Linux bind sources

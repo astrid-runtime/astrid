@@ -30,7 +30,9 @@ pub(super) fn intercept() -> Option<io::Result<()>> {
             "native launch gate requires the ready protocol",
         )));
     }
-    if dispatch.as_deref() != Some(OsStr::new(astrid_mcp::LINUX_LAUNCH_GATE_ARGUMENT)) {
+    let sealed =
+        dispatch.as_deref() == Some(OsStr::new(astrid_mcp::LINUX_SEALED_LAUNCH_GATE_ARGUMENT));
+    if !sealed && dispatch.as_deref() != Some(OsStr::new(astrid_mcp::LINUX_LAUNCH_GATE_ARGUMENT)) {
         return None;
     }
     let Some(program) = args.next() else {
@@ -44,6 +46,20 @@ pub(super) fn intercept() -> Option<io::Result<()>> {
             io::ErrorKind::InvalidInput,
             "native gate payload must be absolute",
         )));
+    }
+    let exec = |file, args: &[OsString]| {
+        policy::announce_then(file, announce_ready, |file| {
+            after_release(file, args, |file, args| {
+                exec_image::run(file, &program, args)
+            })
+        })
+    };
+    if sealed {
+        let image = open_mounted_payload(std::path::Path::new(&program), &mut args);
+        return Some(Err(match image {
+            Ok(file) => exec(file, &args.collect::<Vec<_>>()),
+            Err(error) => error,
+        }));
     }
     let number = |arg: Option<OsString>| arg?.to_str()?.parse::<u64>().ok();
     let (Some(device), Some(inode)) = (number(args.next()), number(args.next())) else {
@@ -62,14 +78,31 @@ pub(super) fn intercept() -> Option<io::Result<()>> {
             io::ErrorKind::PermissionDenied,
             "native MCP payload identity changed before execution",
         ),
-        |file, args| {
-            policy::announce_then(file, announce_ready, |file| {
-                after_release(file, args, |file, args| {
-                    exec_image::run(file, &program, args)
-                })
-            })
-        },
+        exec,
     )))
+}
+
+#[cfg(target_os = "linux")]
+fn open_mounted_payload(
+    program: &std::path::Path,
+    args: &mut impl Iterator<Item = OsString>,
+) -> io::Result<std::fs::File> {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid native MCP content commitment",
+        )
+    };
+    let size = args
+        .next()
+        .and_then(|arg| arg.to_str()?.parse().ok())
+        .ok_or_else(invalid)?;
+    let digest = args.next().ok_or_else(invalid)?;
+    astrid_core::native_executable::ExecutableContent::from_gate_fields(
+        size,
+        digest.to_str().ok_or_else(invalid)?,
+    )?
+    .open_mounted(program)
 }
 
 #[cfg(target_os = "linux")]

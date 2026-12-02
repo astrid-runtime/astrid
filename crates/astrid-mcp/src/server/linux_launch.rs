@@ -24,6 +24,9 @@ mod ready;
 
 /// Internal dispatch argument for the trusted daemon payload gate.
 pub const LINUX_LAUNCH_GATE_ARGUMENT: &str = "--astrid-internal-native-launch-v3";
+
+/// Internal gate command for an authenticated image on a private read-only mount.
+pub const LINUX_SEALED_LAUNCH_GATE_ARGUMENT: &str = "--astrid-internal-native-launch-v4";
 pub(super) const GATE_TARGET: &str = "/tmp/.astrid-native-launch-v3";
 // This is local wrapper setup, before any protocol negotiation or guest work.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(10);
