@@ -570,12 +570,16 @@ fn shipped_native_launch_gate_preserves_protocol_input_after_release() {
 const WRITE_NATIVE_MARKER: &str = "printf started > payload-ran";
 
 #[cfg(target_os = "linux")]
-fn run_reported_native(home: &AstridHome, workspace: &Path, script: &str) -> astrid_mcp::McpError {
+fn run_reported_native(
+    runtime: &tokio::runtime::Runtime,
+    home: &AstridHome,
+    workspace: &Path,
+    script: &str,
+) -> astrid_mcp::McpError {
     use astrid_mcp::{McpClient, ServerConfig, ServerManager, ServersConfig};
     use astrid_storage::principal_state::RuntimeLifecycleGuard;
 
     let guard = RuntimeLifecycleGuard::acquire(home).unwrap();
-    let runtime = tokio::runtime::Runtime::new().unwrap();
     let manager = ServerManager::new(ServersConfig::default())
         .with_sandbox_policy(astrid_workspace::SandboxPolicy::Required);
     manager
@@ -630,40 +634,40 @@ fn assert_shipped_daemon_clears_journal(home: &AstridHome, workspace: &Path, log
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires a Linux host with packaged Bubblewrap and working namespaces"]
-fn reported_native_mcp_process_is_reconciled_by_shipped_daemon() {
-    use astrid_mcp::LinuxContainmentScope;
-    use astrid_storage::principal_state::RuntimeLifecycleGuard;
+fn reported_native_mcp_process_retires_only_its_confirmed_scope() {
+    use astrid_storage::principal_state::{NativeContainmentRecord, RuntimeLifecycleGuard};
 
     assert!(astrid_workspace::sandbox::probe_native_process_sandbox());
     let fixture = tempfile::tempdir().unwrap();
     let home = AstridHome::from_path(fixture.path().join("home"));
     let workspace = fixture.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
-    let launch_error = run_reported_native(&home, &workspace, WRITE_NATIVE_MARKER);
+    let prior = NativeContainmentRecord::from_bytes([7; 48]);
+    {
+        let guard = RuntimeLifecycleGuard::acquire(&home).unwrap();
+        guard
+            .native_containment_journal()
+            .unwrap()
+            .publish(prior)
+            .unwrap();
+    }
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let launch_error = run_reported_native(&runtime, &home, &workspace, WRITE_NATIVE_MARKER);
     assert_eq!(
         std::fs::read(workspace.join("payload-ran")).unwrap_or_else(|error| {
             panic!("gated payload did not run after publication: {error}; {launch_error:?}")
         }),
         b"started"
     );
-    {
-        let guard = RuntimeLifecycleGuard::acquire(&home).unwrap();
-        let journal = guard.native_containment_journal().unwrap();
-        let mut record_seen = false;
-        let error = journal
-            .reconcile(|record| {
-                LinuxContainmentScope::decode(record.as_bytes())?;
-                record_seen = true;
-                Ok(false)
-            })
-            .unwrap_err();
+    let expected = [b"ANCJ0001".as_slice(), prior.as_bytes()].concat();
+    let started = Instant::now();
+    while read_committed_native_journal(&home) != expected {
         assert!(
-            record_seen,
-            "the launched payload requires a committed scope"
+            started.elapsed() < Duration::from_mins(1),
+            "confirmed scope was not retired"
         );
-        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+        std::thread::sleep(Duration::from_millis(10));
     }
-    assert_shipped_daemon_clears_journal(&home, &workspace, &fixture.path().join("recovered.log"));
 }
 
 #[cfg(target_os = "linux")]
@@ -689,7 +693,9 @@ fn reported_native_mcp_process_refuses_release_when_journal_cannot_publish() {
         let blocked_staging_name = lock.parent().unwrap().join(".native-containment.pending");
         std::fs::create_dir(blocked_staging_name).unwrap();
     }
-    let error = run_reported_native(&home, &workspace, WRITE_NATIVE_MARKER);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let error = run_reported_native(&runtime, &home, &workspace, WRITE_NATIVE_MARKER);
+    drop(runtime);
     let astrid_mcp::McpError::ServerStartFailed { reason, .. } = error else {
         panic!("expected launch admission failure: {error:?}");
     };
@@ -798,8 +804,15 @@ fn abrupt_mcp_launcher_fixture() {
     let workspace = std::env::current_dir().unwrap();
     // Ordinary payload exit must take longer than the parent's recovery wait.
     let script = format!("{WRITE_NATIVE_MARKER}; exec /bin/sleep 90");
-    let error = run_reported_native(&AstridHome::from_path(home), &workspace, &script);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let error = run_reported_native(&runtime, &AstridHome::from_path(home), &workspace, &script);
     panic!("native fixture exited before the parent killed its launcher: {error:?}");
+}
+
+#[cfg(target_os = "linux")]
+fn read_committed_native_journal(home: &AstridHome) -> Vec<u8> {
+    let lock = home.lifecycle_lock_path().unwrap();
+    std::fs::read(lock.parent().unwrap().join("native-containment.v1")).unwrap()
 }
 
 #[cfg(target_os = "linux")]
@@ -857,9 +870,7 @@ fn reported_native_mcp_parent_loss_preserves_scope_for_shipped_restart() {
     // The launcher still holds the lifecycle lock. Read the immutable
     // committed generation directly, then compare the record through the
     // native journal API after the abrupt owner exit.
-    let lock = home.lifecycle_lock_path().unwrap();
-    let journal_bytes =
-        std::fs::read(lock.parent().unwrap().join("native-containment.v1")).unwrap();
+    let journal_bytes = read_committed_native_journal(&home);
     let expected: [u8; 48] = journal_bytes
         .strip_prefix(b"ANCJ0001")
         .expect("containment journal header")

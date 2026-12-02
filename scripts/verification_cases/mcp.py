@@ -109,6 +109,12 @@ def defects():
                                   "    let _ = publication.sync_directory();\n    Ok(())\n"),
         journal,
     )
+    yield (
+        "Native containment retirement may ignore the final identity byte",
+        journal,
+        lambda text: replace_once(text, "    while i < 48", "    while i < 47"),
+        journal,
+    )
     release = Path("crates/astrid-mcp/src/process_transport/launch_release_policy.rs")
     yield (
         "Native containment may release after failed durable publication",

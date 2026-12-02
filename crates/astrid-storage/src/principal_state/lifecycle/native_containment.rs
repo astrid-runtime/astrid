@@ -69,6 +69,39 @@ impl NativeContainmentJournal {
         })
     }
 
+    /// Retire the exact record if it is still quiescent under the writer lock.
+    /// A live or uncertain observation leaves the journal unchanged.
+    /// # Errors
+    /// Returns an error on failed observation, invalid framing, lock poisoning,
+    /// or a failed replacement.
+    pub fn retire_quiescent(
+        &self,
+        record: NativeContainmentRecord,
+        is_quiescent: impl FnOnce(NativeContainmentRecord) -> io::Result<bool>,
+    ) -> io::Result<()> {
+        let _guard = self.lock()?;
+        let mut selected = None;
+        self.scan(|prior| {
+            if !policy::keep_after_retirement(prior.as_bytes(), record.as_bytes()) {
+                selected = Some(prior);
+            }
+            Ok(())
+        })?;
+        let Some(selected) = selected else {
+            return Ok(());
+        };
+        policy::after_observation(is_quiescent(selected), || {
+            self.replace(|stage| {
+                self.scan(|prior| {
+                    if policy::keep_after_retirement(prior.as_bytes(), selected.as_bytes()) {
+                        stage.write_all(prior.as_bytes())?;
+                    }
+                    Ok(())
+                })
+            })
+        })
+    }
+
     /// Verify every recovered record before opening admission on a new boot.
     ///
     /// Any failed or live observation preserves the entire prior authority.
@@ -93,7 +126,7 @@ impl NativeContainmentJournal {
             found = true;
             Ok(())
         });
-        policy::after_scan(scanned.map(|()| found), || self.replace(|_| Ok(())))
+        policy::after_observation(scanned.map(|()| found), || self.replace(|_| Ok(())))
     }
 
     fn lock(&self) -> io::Result<std::sync::MutexGuard<'_, ()>> {

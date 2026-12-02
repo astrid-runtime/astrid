@@ -27,7 +27,7 @@ async fn failed_admission_retains_cleanup_and_leaves_payload_parked() {
         |pid, _stdin, _admission| {
             assert!(pid.is_some());
             assert!(termination.borrow().is_some());
-            Err(io::Error::other("publication failed"))
+            Err::<(), _>(io::Error::other("publication failed"))
         },
     );
     let Err(error) = result else {

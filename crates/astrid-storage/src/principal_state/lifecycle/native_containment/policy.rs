@@ -1,10 +1,10 @@
-//! Only a complete successful scan can clear prior launch evidence.
+//! Retire launch evidence only after successful quiescence checks.
 
 use vstd::prelude::*;
 
 verus! {
 
-pub(super) fn after_scan<E, F: FnOnce() -> Result<(), E>>(
+pub(super) fn after_observation<E, F: FnOnce() -> Result<(), E>>(
     scanned: Result<bool, E>,
     clear: F,
 ) -> (out: Result<(), E>)
@@ -20,6 +20,25 @@ pub(super) fn after_scan<E, F: FnOnce() -> Result<(), E>>(
     } else {
         Ok(())
     }
+}
+
+pub(super) fn keep_after_retirement(prior: &[u8; 48], retired: &[u8; 48]) -> (keep: bool)
+    ensures keep == (prior@ != retired@),
+{
+    let mut i = 0usize;
+    while i < 48
+        invariant
+            i <= 48,
+            forall|j: int| 0 <= j < i ==> #[trigger] prior@[j] == retired@[j],
+        decreases 48 - i,
+    {
+        if prior[i] != retired[i] {
+            return true;
+        }
+        i = i.saturating_add(1);
+    }
+    assert(prior@ =~= retired@);
+    false
 }
 
 #[cfg(verus_keep_ghost)]

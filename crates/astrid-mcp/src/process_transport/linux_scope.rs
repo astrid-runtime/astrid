@@ -263,7 +263,7 @@ mod tests {
         )
         .unwrap();
         let wrapper = RefCell::new(None);
-        let transport = OwnedProcessTransport::new_observed_with_admission(
+        let (transport, ()) = OwnedProcessTransport::new_observed_with_admission(
             wrap_process_tree(tokio::process::Command::new("/bin/cat")),
             |_| {},
             |pid, _, admission| {

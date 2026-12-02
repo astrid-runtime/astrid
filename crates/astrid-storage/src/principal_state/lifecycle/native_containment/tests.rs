@@ -48,6 +48,42 @@ fn blocked_recovery_retains_every_record_until_all_are_quiescent() {
 }
 
 #[test]
+fn retire_one_scope_preserves_every_other_record_in_order() {
+    let fixture = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(fixture.path().join("home"));
+    let lifecycle = RuntimeLifecycleGuard::acquire(&home).unwrap();
+    let journal = lifecycle.native_containment_journal().unwrap();
+    let first = NativeContainmentRecord::from_bytes([1; 48]);
+    let retired = NativeContainmentRecord::from_bytes([2; 48]);
+    let mut neighbor = [2; 48];
+    neighbor[47] = 3;
+    let neighbor = NativeContainmentRecord::from_bytes(neighbor);
+    for record in [first, retired, neighbor] {
+        journal.publish(record).unwrap();
+    }
+    journal.retire_quiescent(neighbor, |_| Ok(false)).unwrap();
+    assert!(
+        journal
+            .retire_quiescent(neighbor, |_| Err(io::Error::other("uncertain scope")))
+            .is_err()
+    );
+    journal
+        .retire_quiescent(retired, |observed| Ok(observed == retired))
+        .unwrap();
+    journal
+        .retire_quiescent(retired, |_| panic!("absent scope should not be observed"))
+        .unwrap();
+    let mut records = Vec::new();
+    journal
+        .scan(|record| {
+            records.push(record);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(records, [first, neighbor]);
+}
+
+#[test]
 fn malformed_authority_cannot_be_replaced_by_a_new_launch() {
     let fixture = tempfile::tempdir().unwrap();
     let home = AstridHome::from_path(fixture.path().join("home"));
@@ -66,13 +102,15 @@ fn journal_holder_retains_the_exact_lifecycle_lock() {
     let fixture = tempfile::tempdir().unwrap();
     let home = AstridHome::from_path(fixture.path().join("home"));
     let lifecycle = RuntimeLifecycleGuard::acquire(&home).unwrap();
-    let journal = lifecycle.native_containment_journal().unwrap();
+    let journal = Arc::new(lifecycle.native_containment_journal().unwrap());
+    let background = Arc::clone(&journal);
     drop(lifecycle);
+    drop(journal);
     assert!(matches!(
         RuntimeLifecycleGuard::acquire(&home),
         Err(error) if error.kind() == io::ErrorKind::WouldBlock
     ));
-    drop(journal);
+    drop(background);
     assert!(RuntimeLifecycleGuard::acquire(&home).is_ok());
 }
 

@@ -76,12 +76,13 @@ impl<'a> StdioStart<'a> {
             let launch = self.manager.linux_launch.get().ok_or_else(|| {
                 McpError::ConfigError("native containment authority missing at launch".to_owned())
             })?;
-            let transport = OwnedProcessTransport::new_observed_with_admission(
+            let (transport, record) = OwnedProcessTransport::new_observed_with_admission(
                 command,
                 |receipt| self.record_termination(receipt),
                 |pid, stdin, admission| launch.admit(report, pid, stdin, admission),
             )
             .map_err(|error| self.start_error(&error))?;
+            launch.retire_after_cleanup(record, transport.termination());
             return Ok(StartedStdio(transport));
         }
         self.spawn(command)

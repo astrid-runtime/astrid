@@ -12,9 +12,9 @@ use astrid_workspace::sandbox::LinuxSandboxLaunchReport;
 use tokio::process::ChildStdin;
 
 use super::ServerManager;
-use crate::LinuxProcessView;
-use crate::process_transport::ProcessAdmission;
 use crate::process_transport::launch_release_policy::{self, Launch};
+use crate::process_transport::{ProcessAdmission, ProcessTermination};
+use crate::{LinuxContainmentScope, LinuxProcessView};
 
 /// Internal dispatch argument for the trusted daemon payload gate.
 pub const LINUX_LAUNCH_GATE_ARGUMENT: &str = "--astrid-internal-native-launch-v1";
@@ -29,7 +29,7 @@ pub(super) struct LinuxLaunch {
     pub(super) home: AstridHome,
     pub(super) control: PathBuf,
     pub(super) gate: Option<Arc<File>>,
-    journal: NativeContainmentJournal,
+    journal: Arc<NativeContainmentJournal>,
 }
 
 impl ServerManager {
@@ -55,7 +55,7 @@ impl ServerManager {
                 home,
                 control,
                 gate,
-                journal,
+                journal: Arc::new(journal),
             })
             .map_err(|_| io::Error::other("native containment is already bound"))
     }
@@ -68,7 +68,7 @@ impl LinuxLaunch {
         monitor: Option<u32>,
         stdin: &mut ChildStdin,
         admission: ProcessAdmission,
-    ) -> io::Result<()> {
+    ) -> io::Result<NativeContainmentRecord> {
         let monitor = monitor.ok_or_else(|| io::Error::other("missing Bubblewrap monitor PID"))?;
         let reaper = report.reaper_pid(REPORT_DEADLINE)?.get();
         let (scope, observed_reaper) =
@@ -81,7 +81,29 @@ impl LinuxLaunch {
             },
             &record,
             |_| admission.bind_reaper(observed_reaper),
-        )
+        )?;
+        Ok(record)
+    }
+
+    pub(super) fn retire_after_cleanup(
+        &self,
+        record: NativeContainmentRecord,
+        receipt: ProcessTermination,
+    ) {
+        let journal = Arc::clone(&self.journal);
+        tokio::spawn(async move {
+            if receipt.wait().await.is_ok() {
+                drop(tokio::task::spawn_blocking(move || {
+                    let result = journal.retire_quiescent(record, |selected| {
+                        LinuxContainmentScope::decode(selected.as_bytes())?
+                            .quiescent(LinuxProcessView::current()?)
+                    });
+                    if let Err(error) = result {
+                        tracing::warn!(%error, "Could not retire confirmed native containment");
+                    }
+                }));
+            }
+        });
     }
 }
 

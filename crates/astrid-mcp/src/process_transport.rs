@@ -44,13 +44,14 @@ impl OwnedProcessTransport {
         observe: impl FnOnce(ProcessTermination),
     ) -> io::Result<Self> {
         Self::new_observed_with_admission(command, observe, |_, _, _| Ok(()))
+            .map(|(transport, ())| transport)
     }
 
-    pub(crate) fn new_observed_with_admission(
+    pub(crate) fn new_observed_with_admission<A>(
         mut command: CommandWrap,
         observe: impl FnOnce(ProcessTermination),
-        admit: impl FnOnce(Option<u32>, &mut ChildStdin, ProcessAdmission) -> io::Result<()>,
-    ) -> io::Result<Self> {
+        admit: impl FnOnce(Option<u32>, &mut ChildStdin, ProcessAdmission) -> io::Result<A>,
+    ) -> io::Result<(Self, A)> {
         command
             .command_mut()
             .stdin(Stdio::piped())
@@ -83,7 +84,7 @@ impl OwnedProcessTransport {
         ));
         let (stdout, mut stdin) = pipes.inspect_err(|_| termination.force())?;
         let mut pending = PendingAdmission(Some(&termination));
-        admit(
+        let admitted = admit(
             pid,
             &mut stdin,
             ProcessAdmission {
@@ -93,10 +94,13 @@ impl OwnedProcessTransport {
         )?;
         pending.0 = None;
         drop(pending);
-        Ok(Self {
-            transport: AsyncRwTransport::new(stdout, stdin),
-            termination,
-        })
+        Ok((
+            Self {
+                transport: AsyncRwTransport::new(stdout, stdin),
+                termination,
+            },
+            admitted,
+        ))
     }
 
     pub(crate) fn termination(&self) -> ProcessTermination {
