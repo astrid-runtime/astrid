@@ -627,15 +627,58 @@ async fn approved_identity_survives_a_rewritten_installed_manifest() {
     super::activate_installed_capsule(&kernel, &caller, &output)
         .await
         .expect("activation must target the approved id after the projection manifest is replaced");
+    assert_live_activation_kept_approved_manifest(
+        &kernel,
+        &caller,
+        &approved_id,
+        approved_hash,
+        &output.capsule_id,
+    )
+    .await;
+}
+
+async fn assert_live_activation_kept_approved_manifest(
+    kernel: &crate::Kernel,
+    caller: &astrid_core::PrincipalId,
+    approved_id: &str,
+    approved_hash: astrid_crypto::ContentHash,
+    capsule_id: &astrid_capsule_types::CapsuleId,
+) {
     let registry = kernel.capsules.read().await;
-    assert!(
-        registry.get_for(&caller, &output.capsule_id).is_some(),
-        "the live view must be the capsule the installer accepted"
+    let live = registry
+        .get_for(caller, capsule_id)
+        .expect("the live view must be the capsule the installer accepted");
+    assert_eq!(live.manifest().package.name, "approved-install");
+    assert_eq!(
+        live.manifest().package.version,
+        "1.2.3",
+        "live activation must keep the manifest the installer accepted"
     );
     let rewritten_id =
         astrid_capsule_types::CapsuleId::new("rewritten-install".to_owned()).expect("rewritten id");
     assert!(
-        registry.get_for(&caller, &rewritten_id).is_none(),
+        registry.get_for(caller, &rewritten_id).is_none(),
         "the replaced projection manifest must not become a live capsule"
+    );
+    drop(registry);
+    let loaded_entries = kernel
+        .audit_log
+        .get_principal_entries(&kernel.session_id, Some(caller))
+        .await
+        .expect("loaded entries");
+    let loaded: Vec<_> = loaded_entries
+        .iter()
+        .filter_map(|entry| match &entry.action {
+            astrid_audit::AuditAction::CapsuleLoaded {
+                capsule_id,
+                manifest_hash,
+                ..
+            } if capsule_id == approved_id => Some(*manifest_hash),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !loaded.is_empty() && loaded.iter().all(|hash| *hash == Some(approved_hash)),
+        "live activation must publish the manifest hash the installer accepted, not the replaced projection"
     );
 }
