@@ -283,6 +283,10 @@ async fn issue_read_only(
     .unwrap()
 }
 
+fn callback_endpoint_is_present(path: &Path) -> bool {
+    astrid_core::local_transport::endpoint_is_present(path).expect("callback endpoint state")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn idle_tick_drains_an_in_flight_read_and_keeps_another_mount() {
     let root = tempfile::tempdir().unwrap();
@@ -328,8 +332,8 @@ async fn idle_tick_drains_an_in_flight_read_and_keeps_another_mount() {
     assert!(kernel.storage_mount_mutations.try_lock().is_ok());
     assert!(kernel.storage_mounts.contains_key(&first_mount_id));
     assert!(kernel.storage_mounts.contains_key(&second_mount_id));
-    assert!(first_callback.exists());
-    assert!(second_callback.exists());
+    assert!(callback_endpoint_is_present(&first_callback));
+    assert!(callback_endpoint_is_present(&second_callback));
     gate.release.add_permits(1);
     assert!(matches!(
         read.await.unwrap(),
@@ -338,8 +342,8 @@ async fn idle_tick_drains_an_in_flight_read_and_keeps_another_mount() {
     assert!(detach.await.unwrap());
     assert!(!kernel.storage_mounts.contains_key(&first_mount_id));
     assert!(kernel.storage_mounts.contains_key(&second_mount_id));
-    assert!(!first_callback.exists());
-    assert!(second_callback.exists());
+    assert!(!callback_endpoint_is_present(&first_callback));
+    assert!(callback_endpoint_is_present(&second_callback));
     assert!(matches!(
         callback(
             &second,
@@ -1631,7 +1635,7 @@ async fn check_worker_drain(case: WorkerCase) {
     // publish that effect or clear an administrative sync's dirty bit.
     assert_eq!(state.dirty.load(Ordering::Acquire), sync);
     assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
-    assert!(!lease.callback_path.exists());
+    assert!(!callback_endpoint_is_present(&lease.callback_path));
     let fenced = execute_operation(&kernel, &state, create("after-revoke.txt")).await;
     assert!(matches!(
         fenced,
