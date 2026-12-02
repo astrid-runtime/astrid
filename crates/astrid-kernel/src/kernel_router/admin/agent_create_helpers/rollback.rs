@@ -218,11 +218,7 @@ fn reclaim_initializing_installs(
     for capsule in capsules {
         let result = registry.get_snapshot(&owner, capsule).and_then(|snapshot| {
             snapshot.map_or(Ok(false), |snapshot| {
-                registry.remove_checked(
-                    &owner,
-                    capsule,
-                    astrid_storage::CapsuleInstallExpectation::Generation(snapshot.generation()),
-                )
+                registry.remove_checked(&owner, capsule, snapshot.publication_expectation())
             })
         });
         if let Err(error) = result {

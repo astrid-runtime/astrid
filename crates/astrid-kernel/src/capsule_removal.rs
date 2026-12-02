@@ -2,7 +2,6 @@
 
 use astrid_capsule_types::CapsuleId;
 use astrid_core::PrincipalId;
-use astrid_storage::CapsuleInstallExpectation;
 
 use crate::{CapsuleViewGuard, Kernel};
 
@@ -156,7 +155,7 @@ impl Kernel {
         let removed = match store.capsules().remove_checked(
             &owner,
             id.as_str(),
-            CapsuleInstallExpectation::Generation(snapshot.generation()),
+            snapshot.publication_expectation(),
         ) {
             Ok(removed) => removed,
             Err(error) => {

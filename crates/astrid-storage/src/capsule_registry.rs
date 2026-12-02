@@ -128,11 +128,31 @@ impl CapsulePackageSnapshot {
         &self.package
     }
 
-    /// Return the immutable generation token for conditional mutation.
+    /// Return the content generation used by the install wire protocol.
     #[must_use]
     pub const fn generation(&self) -> CapsulePackageGeneration {
         self.generation
     }
+
+    /// Require this exact observed publication for a subsequent mutation.
+    #[must_use]
+    pub const fn publication_expectation(&self) -> CapsuleInstallExpectation {
+        CapsuleInstallExpectation::Publication(self.publication_identity())
+    }
+
+    const fn publication_identity(&self) -> CapsulePublicationIdentity {
+        CapsulePublicationIdentity {
+            generation: self.generation,
+            installation: self.installation,
+        }
+    }
+}
+
+/// Identity of one observed durable package publication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CapsulePublicationIdentity {
+    generation: CapsulePackageGeneration,
+    installation: Option<crate::storage_model::ObjectId>,
 }
 
 /// Atomic install/remove expectation for one capsule identifier.
@@ -144,8 +164,10 @@ pub enum CapsuleInstallExpectation {
     Absent,
     /// Permit only when the current archive has this digest.
     ArchiveDigest([u8; 32]),
-    /// Permit only when all fixed names have this exact object generation.
+    /// Permit only when the three package object IDs match.
     Generation(CapsulePackageGeneration),
+    /// Permit only when the package object IDs and installation identity match.
+    Publication(CapsulePublicationIdentity),
 }
 
 impl CapsulePackageSummary {
@@ -376,36 +398,14 @@ where
             ));
         }
         let existing = self.get_snapshot(owner, id)?;
-        match expectation {
-            CapsuleInstallExpectation::Absent if existing.is_some() => {
-                return Err(CapsuleRegistryError::Conflict { id: id.to_owned() });
-            },
-            CapsuleInstallExpectation::Any | CapsuleInstallExpectation::Absent => {},
-            CapsuleInstallExpectation::ArchiveDigest(expected) => {
-                let Some(current) = existing.as_ref() else {
-                    return Err(CapsuleRegistryError::Conflict { id: id.to_owned() });
-                };
-                if digest(&current.package.archive) != expected {
-                    return Err(CapsuleRegistryError::Conflict { id: id.to_owned() });
-                }
-            },
-            CapsuleInstallExpectation::Generation(expected) => {
-                let Some(current) = existing.as_ref() else {
-                    return Err(CapsuleRegistryError::Conflict { id: id.to_owned() });
-                };
-                if current.generation != expected {
-                    return Err(CapsuleRegistryError::Conflict { id: id.to_owned() });
-                }
-            },
-        }
+        let names = publication_names(id)?;
+        let expected_entries = expected_entries(id, &names, expectation, existing.as_ref())?;
         if existing
             .as_ref()
             .is_some_and(|current| current.package == *package)
         {
             return Ok(summary_for(id, package));
         }
-        let names = publication_names(id)?;
-        let expected_entries = expected_entries(id, expectation, existing.as_ref())?;
         self.content.put_streaming_batch_with_expectation(
             owner,
             [
@@ -448,29 +448,10 @@ where
         validate_id(id)?;
         let names = publication_names(id)?;
         let existing = self.get_snapshot(owner, id)?;
-        if matches!(expectation, CapsuleInstallExpectation::Absent) && existing.is_some() {
-            return Err(CapsuleRegistryError::Conflict { id: id.to_owned() });
-        }
-        if let CapsuleInstallExpectation::ArchiveDigest(expected) = expectation {
-            let Some(current) = existing.as_ref() else {
-                return Err(CapsuleRegistryError::Conflict { id: id.to_owned() });
-            };
-            if digest(&current.package.archive) != expected {
-                return Err(CapsuleRegistryError::Conflict { id: id.to_owned() });
-            }
-        }
-        if let CapsuleInstallExpectation::Generation(expected) = expectation {
-            let Some(current) = existing.as_ref() else {
-                return Err(CapsuleRegistryError::Conflict { id: id.to_owned() });
-            };
-            if current.generation != expected {
-                return Err(CapsuleRegistryError::Conflict { id: id.to_owned() });
-            }
-        }
+        let expected_entries = expected_entries(id, &names, expectation, existing.as_ref())?;
         if existing.is_none() {
             return Ok(false);
         }
-        let expected_entries = expected_entries(id, expectation, existing.as_ref())?;
         self.content
             .delete_batch_if(
                 owner,
@@ -514,33 +495,42 @@ where
 
 fn expected_entries(
     id: &str,
+    names: &[ContentName; 4],
     expectation: CapsuleInstallExpectation,
     existing: Option<&CapsulePackageSnapshot>,
 ) -> Result<Vec<(ContentName, Option<crate::storage_model::ObjectId>)>, CapsuleRegistryError> {
-    let names = publication_names(id)?;
-    if matches!(expectation, CapsuleInstallExpectation::Any) {
-        return Ok(Vec::new());
-    }
-    if matches!(expectation, CapsuleInstallExpectation::Absent) {
-        // Older runtimes only delete the original package names. A new
-        // installation may replace a marker left by such a removal.
-        return Ok(names.into_iter().take(3).map(|name| (name, None)).collect());
-    }
-    let Some(existing) = existing else {
-        return Err(CapsuleRegistryError::Conflict { id: id.to_owned() });
+    use CapsuleInstallExpectation::{Absent, Any, ArchiveDigest, Generation, Publication};
+
+    let current = match (expectation, existing) {
+        (Any, _) => return Ok(Vec::new()),
+        (Absent, None) => {
+            // An older runtime can leave the private marker after removal.
+            return Ok(names
+                .iter()
+                .take(3)
+                .cloned()
+                .map(|name| (name, None))
+                .collect());
+        },
+        (ArchiveDigest(expected), Some(current))
+            if digest(&current.package.archive) == expected =>
+        {
+            current
+        },
+        (Generation(expected), Some(current)) if current.generation == expected => current,
+        (Publication(expected), Some(current)) if current.publication_identity() == expected => {
+            current
+        },
+        _ => return Err(CapsuleRegistryError::Conflict { id: id.to_owned() }),
     };
-    if let CapsuleInstallExpectation::Generation(expected) = expectation
-        && existing.generation != expected
-    {
-        return Err(CapsuleRegistryError::Conflict { id: id.to_owned() });
-    }
     Ok(names
-        .into_iter()
+        .iter()
+        .cloned()
         .zip([
-            Some(existing.generation.archive),
-            Some(existing.generation.metadata),
-            Some(existing.generation.authority),
-            existing.installation,
+            Some(current.generation.archive),
+            Some(current.generation.metadata),
+            Some(current.generation.authority),
+            current.installation,
         ])
         .collect())
 }
@@ -719,6 +709,49 @@ mod tests {
             .unwrap();
         assert_eq!(reinstalled.generation(), legacy.generation());
         assert!(reinstalled.installation.is_some());
+    }
+
+    #[tokio::test]
+    async fn stale_publication_cannot_mutate_an_identical_reinstallation() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = AstridHome::from_path(directory.path());
+        let store = open_runtime_principal_store(&home, unlimited_quota())
+            .await
+            .unwrap();
+        let registry = store.capsules();
+        let alice = owner(1);
+        let original = package(4);
+        let id = "reinstalled";
+        registry
+            .install(&alice, id, &original, CapsuleInstallExpectation::Absent)
+            .unwrap();
+        let before = registry.get_snapshot(&alice, id).unwrap().unwrap();
+        assert!(registry.remove(&alice, id).unwrap());
+
+        registry
+            .install(&alice, id, &original, CapsuleInstallExpectation::Absent)
+            .unwrap();
+        let after = registry.get_snapshot(&alice, id).unwrap().unwrap();
+        assert_eq!(before.generation(), after.generation());
+
+        let stale = before.publication_expectation();
+        assert!(matches!(
+            registry.install(&alice, id, &package(5), stale),
+            Err(CapsuleRegistryError::Conflict { .. }),
+        ));
+        assert!(matches!(
+            registry.remove_checked(&alice, id, stale),
+            Err(CapsuleRegistryError::Conflict { .. }),
+        ));
+        assert_eq!(
+            registry.get_snapshot(&alice, id).unwrap(),
+            Some(after.clone())
+        );
+        assert!(
+            registry
+                .remove_checked(&alice, id, after.publication_expectation())
+                .unwrap()
+        );
     }
 
     #[tokio::test]

@@ -9,7 +9,7 @@ pub(super) fn install_expectation(
     match expected_generation {
         Some(generation) => CapsuleInstallExpectation::Generation(generation),
         None => snapshot.map_or(CapsuleInstallExpectation::Absent, |snapshot| {
-            CapsuleInstallExpectation::Generation(snapshot.generation())
+            snapshot.publication_expectation()
         }),
     }
 }
