@@ -190,8 +190,9 @@ impl ConnectionRuntime {
                 admission
             };
         drop(handshake_permit);
-        let egress = self.egress_registry.subscribe(
+        let egress = self.egress_registry.subscribe_bound(
             identity.principal.to_string(),
+            identity.principal_uid,
             identity.device_stamp(),
             identity.request_owner,
         );

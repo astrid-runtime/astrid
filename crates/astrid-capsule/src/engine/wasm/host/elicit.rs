@@ -71,6 +71,7 @@ fn elicit_request_event(
     field: OnboardingField,
     principal: String,
     device: astrid_events::ipc::DeviceStamp<'_>,
+    owner_uid: Option<astrid_core::PrincipalUid>,
 ) -> AstridEvent {
     let mut message = IpcMessage::new(
         topic,
@@ -84,6 +85,7 @@ fn elicit_request_event(
     .with_principal(principal);
     message.device_key_id = device.fingerprint.map(str::to_owned);
     message.device_registration_id = device.registration;
+    message.transport_principal_uid = owner_uid.map(|uid| *uid.as_bytes());
     AstridEvent::Ipc {
         message,
         metadata: astrid_events::EventMetadata::default(),
@@ -218,6 +220,7 @@ impl elicit::Host for HostState {
             field,
             originating_principal.clone(),
             astrid_events::ipc::DeviceStamp::default(),
+            None,
         ));
 
         tracing::debug!(
@@ -505,6 +508,7 @@ mod tests {
             field,
             "agent-alice".to_owned(),
             astrid_events::ipc::DeviceStamp::default(),
+            None,
         );
 
         assert_eq!(event_principal(&event), Some("agent-alice"));

@@ -119,6 +119,12 @@ impl SecretElicitIdentity {
         self
     }
 
+    /// Immutable owner bound to this slot when hosted.
+    #[must_use]
+    pub fn owner_uid(&self) -> Option<PrincipalUid> {
+        self.owner_uid
+    }
+
     /// Principal that must complete or cancel this slot.
     #[must_use]
     pub fn principal(&self) -> &PrincipalId {

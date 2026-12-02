@@ -6,6 +6,7 @@ verus! {
 
 pub(super) struct Address<'a> {
     pub principal: Option<&'a [u8]>,
+    pub uid: Option<&'a [u8]>,
     pub device: Option<&'a [u8]>,
     pub registration: Option<u128>,
     pub session: Option<&'a [u8]>,
@@ -31,15 +32,29 @@ fn same(left: Option<&[u8]>, right: Option<&[u8]>) -> (equal: bool)
     }
 }
 
-pub(super) fn admits(target: &Address<'_>, client: &Address<'_>, allowed: bool, broadcast: bool, chat: bool) -> (admitted: bool)
+#[derive(Clone, Copy)]
+pub(super) enum FrameKind {
+    Ordinary,
+    Chat,
+    PrivatePrompt,
+}
+
+pub(super) fn admits(
+    target: &Address<'_>, client: &Address<'_>, allowed: bool,
+    broadcast: bool, kind: FrameKind,
+) -> (admitted: bool)
     ensures admitted == (allowed
+        && (target.uid.is_some() ==> present_equal(target.uid, client.uid))
+        && (kind is PrivatePrompt && client.uid.is_some() ==> target.uid.is_some() && target.device.is_some())
         && (present_equal(target.principal, client.principal) || (target.principal.is_none() && broadcast))
         && (target.device.is_none() ==> target.registration.is_none())
         && (target.device.is_some() ==> present_equal(target.device, client.device)
             && target.registration == client.registration)
-        && (!chat || present_equal(target.session, client.session))),
+        && (kind is Chat ==> present_equal(target.session, client.session))),
 {
     allowed
+        && (target.uid.is_none() || same(target.uid, client.uid))
+        && (!matches!(kind, FrameKind::PrivatePrompt) || client.uid.is_none() || (target.uid.is_some() && target.device.is_some()))
         && match target.principal {
             Some(_) => same(target.principal, client.principal),
             None => broadcast,
@@ -52,7 +67,7 @@ pub(super) fn admits(target: &Address<'_>, client: &Address<'_>, allowed: bool, 
                 _ => false,
             },
         }
-        && (!chat || same(target.session, client.session))
+        && (!matches!(kind, FrameKind::Chat) || same(target.session, client.session))
 }
 
 /// Authority required to send an operator approval to this socket.

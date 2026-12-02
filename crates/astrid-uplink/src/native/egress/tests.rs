@@ -28,6 +28,7 @@ fn terminal_failure_is_delivered_only_to_its_captured_owner() {
 fn unanswered_human_requests_have_a_bounded_lifetime_on_the_connection() {
     let queue = EgressQueue::new(
         "alice".into(),
+        None,
         DeviceStamp::default(),
         RequestOwnerId::generate(),
     );
@@ -77,6 +78,7 @@ fn event() -> Arc<AstridEvent> {
 async fn byte_budget_fail_closes_and_releases_retained_events() {
     let queue = EgressQueue::new(
         "alice".into(),
+        None,
         DeviceStamp::default(),
         RequestOwnerId::generate(),
     );
@@ -306,20 +308,20 @@ fn socket_writer_requires_the_registered_connection_owner() {
     let second = registry.subscribe_principal("alice".into(), other);
     assert!(
         first
-            .egress_queue(other, "alice", DeviceStamp::default())
+            .egress_queue(other, "alice", None, DeviceStamp::default())
             .is_none()
     );
     assert!(
         second
-            .egress_queue(owner, "alice", DeviceStamp::default())
+            .egress_queue(owner, "alice", None, DeviceStamp::default())
             .is_none()
     );
     assert!(!Arc::ptr_eq(
         &first
-            .egress_queue(owner, "alice", DeviceStamp::default())
+            .egress_queue(owner, "alice", None, DeviceStamp::default())
             .unwrap(),
         &second
-            .egress_queue(other, "alice", DeviceStamp::default())
+            .egress_queue(other, "alice", None, DeviceStamp::default())
             .unwrap()
     ));
 }
@@ -370,7 +372,7 @@ fn writer_binds_principal_and_registration_even_if_owner_is_reused() {
         registration: Some(uuid::Uuid::new_v4()),
     };
     let queue = registry.subscribe("alice".into(), stamp, owner);
-    assert!(queue.egress_queue(owner, "bob", stamp).is_none());
+    assert!(queue.egress_queue(owner, "bob", None, stamp).is_none());
     for other in [
         DeviceStamp {
             registration: None,
@@ -389,7 +391,71 @@ fn writer_binds_principal_and_registration_even_if_owner_is_reused() {
             ..stamp
         },
     ] {
-        assert!(queue.egress_queue(owner, "alice", other).is_none());
+        assert!(queue.egress_queue(owner, "alice", None, other).is_none());
     }
-    assert!(queue.egress_queue(owner, "alice", stamp).is_some());
+    assert!(queue.egress_queue(owner, "alice", None, stamp).is_some());
+}
+
+#[test]
+fn private_prompt_queue_is_bound_to_owner_and_device() {
+    let bus = Arc::new(EventBus::new());
+    let registry = Registry::install(&bus);
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let replacement = PrincipalUid::from_bytes([2; 32]);
+    let registration = uuid::Uuid::new_v4();
+    let stamp = DeviceStamp {
+        fingerprint: Some("operator-device"),
+        registration: Some(registration),
+    };
+    let owner = RequestOwnerId::generate();
+    let mut selected = registry.subscribe_bound("alice".into(), Some(uid), stamp, owner);
+    let mut recreated = registry.subscribe_bound("alice".into(), Some(replacement), stamp, owner);
+    let mut different_registration = registry.subscribe_bound(
+        "alice".into(),
+        Some(uid),
+        DeviceStamp {
+            registration: Some(uuid::Uuid::new_v4()),
+            ..stamp
+        },
+        owner,
+    );
+    assert!(
+        selected
+            .egress_queue(owner, "alice", Some(replacement), stamp)
+            .is_none()
+    );
+    assert!(
+        selected
+            .egress_queue(owner, "alice", Some(uid), stamp)
+            .is_some()
+    );
+    let publish = |target: Option<PrincipalUid>, fingerprint: Option<&str>| {
+        let mut message = IpcMessage::new(
+            Topic::private_elicit_request(),
+            IpcPayload::RawJson(serde_json::json!({})),
+            uuid::Uuid::nil(),
+        )
+        .with_principal("alice");
+        message.transport_principal_uid = target.map(|binding| *binding.as_bytes());
+        message.device_key_id = fingerprint.map(str::to_owned);
+        message.device_registration_id = fingerprint.and(stamp.registration);
+        bus.publish(AstridEvent::Ipc {
+            metadata: EventMetadata::new("test"),
+            message,
+        });
+    };
+
+    publish(None, stamp.fingerprint);
+    publish(Some(uid), None);
+    for socket in [&mut selected, &mut recreated, &mut different_registration] {
+        assert!(matches!(socket.try_recv(), Err(TryRecvError::Empty)));
+    }
+    let mut standalone = registry.subscribe("alice".into(), stamp, owner);
+    publish(Some(uid), stamp.fingerprint);
+    assert!(selected.try_recv().is_ok());
+    for socket in [&mut recreated, &mut different_registration, &mut standalone] {
+        assert!(matches!(socket.try_recv(), Err(TryRecvError::Empty)));
+    }
+    publish(Some(replacement), stamp.fingerprint);
+    assert!(recreated.try_recv().is_ok());
 }

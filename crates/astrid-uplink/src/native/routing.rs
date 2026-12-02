@@ -1,5 +1,6 @@
 //! Wire-topic policy and per-connection response demultiplexing.
 
+use astrid_core::PrincipalUid;
 use astrid_events::ipc::DeviceStamp;
 use std::collections::HashMap;
 
@@ -7,6 +8,7 @@ use super::topic_policy;
 
 use astrid_types::ipc::{IpcMessage, IpcPayload};
 
+pub(super) const PRIVATE_PROMPT_TOPIC: &str = "astrid.v1.private.elicit.request";
 pub(super) const CHAT_REQUEST_TOPIC: &str = "user.v1.prompt";
 const CHAT_RESPONSE_TOPIC: &str = "agent.v1.response";
 const CHAT_DELTA_TOPIC: &str = "agent.v1.stream.delta";
@@ -39,7 +41,7 @@ const ALLOWED_EGRESS_EXACT: &[&[u8]] = &[
     CHAT_DELTA_TOPIC.as_bytes(),
     CHAT_RESPONSE_TOPIC.as_bytes(),
     b"astrid.v1.elicit",
-    b"astrid.v1.private.elicit.request",
+    PRIVATE_PROMPT_TOPIC.as_bytes(),
     b"astrid.v1.onboarding.required",
     b"astrid.v1.approval",
     b"astrid.v1.capsules_loaded",
@@ -106,31 +108,51 @@ pub(super) fn is_cancel_turn(payload: &IpcPayload) -> bool {
     )
 }
 
+#[cfg(test)]
 pub(super) fn should_deliver(
     message: &IpcMessage,
     principal: &str,
     device: DeviceStamp<'_>,
     session: Option<&str>,
 ) -> bool {
-    use super::recipient::{Address, admits};
+    should_deliver_to(message, principal, None, device, session)
+}
+
+pub(super) fn should_deliver_to(
+    message: &IpcMessage,
+    principal: &str,
+    uid: Option<PrincipalUid>,
+    device: DeviceStamp<'_>,
+    session: Option<&str>,
+) -> bool {
+    use super::recipient::{Address, FrameKind, admits};
 
     let topic = message.topic.as_str();
     admits(
         &Address {
             principal: message.principal.as_deref().map(str::as_bytes),
+            uid: message
+                .transport_principal_uid
+                .as_ref()
+                .map(<[u8; 32]>::as_slice),
             device: message.device_key_id.as_deref().map(str::as_bytes),
             registration: message.device_registration_id.map(|id| id.as_u128()),
             session: outbound_session(message).map(str::as_bytes),
         },
         &Address {
             principal: Some(principal.as_bytes()),
+            uid: uid.as_ref().map(|owner| owner.as_bytes().as_slice()),
             device: device.fingerprint.map(str::as_bytes),
             registration: device.registration.map(|id| id.as_u128()),
             session: session.map(str::as_bytes),
         },
         egress_allowed(topic),
         topic_policy::exact(SYSTEM_BROADCAST_EXACT, topic.as_bytes()),
-        matches!(topic, CHAT_RESPONSE_TOPIC | CHAT_DELTA_TOPIC),
+        match topic {
+            CHAT_RESPONSE_TOPIC | CHAT_DELTA_TOPIC => FrameKind::Chat,
+            PRIVATE_PROMPT_TOPIC => FrameKind::PrivatePrompt,
+            _ => FrameKind::Ordinary,
+        },
     )
 }
 

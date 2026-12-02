@@ -1,5 +1,6 @@
 //! Per-connection egress queues for the native local transport.
 
+use astrid_core::PrincipalUid;
 use astrid_events::ipc::DeviceStamp;
 use std::collections::HashMap;
 
@@ -85,6 +86,7 @@ impl ReplyKey {
 
 pub(super) struct EgressQueue {
     principal: String,
+    principal_uid: Option<PrincipalUid>,
     device: astrid_events::ipc::OwnedDeviceStamp,
     owner: RequestOwnerId,
     state: Mutex<QueueState>,
@@ -266,9 +268,10 @@ impl Registry {
                     .session
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !routing::should_deliver(
+                if !routing::should_deliver_to(
                     message,
                     &client.queue.principal,
+                    client.queue.principal_uid,
                     client.queue.device.as_stamp(),
                     session.as_ref().map(|turn| turn.session_id.as_str()),
                 ) {
@@ -330,15 +333,26 @@ impl Registry {
         self.subscribe(principal, DeviceStamp::default(), owner)
     }
 
+    #[cfg(test)]
     pub(super) fn subscribe(
         self: &Arc<Self>,
         principal: String,
         device: DeviceStamp<'_>,
         request_owner: RequestOwnerId,
     ) -> Subscription {
+        self.subscribe_bound(principal, None, device, request_owner)
+    }
+
+    pub(super) fn subscribe_bound(
+        self: &Arc<Self>,
+        principal: String,
+        uid: Option<PrincipalUid>,
+        device: DeviceStamp<'_>,
+        request_owner: RequestOwnerId,
+    ) -> Subscription {
         let id = uuid::Uuid::new_v4();
         let session = Arc::new(RwLock::new(None));
-        let queue = Arc::new(EgressQueue::new(principal, device, request_owner));
+        let queue = Arc::new(EgressQueue::new(principal, uid, device, request_owner));
         self.clients
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -467,6 +481,7 @@ impl Subscription {
         &self,
         owner: RequestOwnerId,
         principal: &str,
+        uid: Option<PrincipalUid>,
         device: DeviceStamp<'_>,
     ) -> Option<Arc<EgressQueue>> {
         fn writer<'a>(
@@ -480,6 +495,15 @@ impl Subscription {
                 fingerprint: device.fingerprint,
                 registration: device.registration.map(|id| id.as_u128()),
             }
+        }
+        if !super::transport_identity::same_captured_uid(
+            self.queue
+                .principal_uid
+                .as_ref()
+                .map(PrincipalUid::as_bytes),
+            uid.as_ref().map(PrincipalUid::as_bytes),
+        ) {
+            return None;
         }
         super::delivery_queue::bind_writer(
             writer(
@@ -579,9 +603,15 @@ impl Subscription {
 }
 
 impl EgressQueue {
-    fn new(principal: String, device: DeviceStamp<'_>, owner: RequestOwnerId) -> Self {
+    fn new(
+        principal: String,
+        principal_uid: Option<PrincipalUid>,
+        device: DeviceStamp<'_>,
+        owner: RequestOwnerId,
+    ) -> Self {
         Self {
             principal,
+            principal_uid,
             device: device.into(),
             owner,
             state: Mutex::new(QueueState::default()),

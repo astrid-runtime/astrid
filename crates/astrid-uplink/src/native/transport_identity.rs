@@ -13,6 +13,19 @@ pub(super) fn same_uid(expected: &[u8; 32], observed: Option<&[u8; 32]>) -> (mat
     true
 }
 
+/// Match the optional immutable owner on both sides of a queue binding.
+pub(super) fn same_captured_uid(left: Option<&[u8; 32]>, right: Option<&[u8; 32]>) -> (matches: bool)
+    ensures matches == match left {
+        Some(uid) => right matches Some(peer) && peer@ == uid@,
+        None => right.is_none(),
+    },
+{
+    match left {
+        Some(uid) => same_uid(uid, right),
+        None => right.is_none(),
+    }
+}
+
 /// Admit a connection observation and optional reply address together.
 pub(super) fn allows(
     captured: Option<&[u8; 32]>,

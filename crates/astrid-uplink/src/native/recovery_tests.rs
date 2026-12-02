@@ -996,6 +996,7 @@ async fn active_cancellation_preserves_blocked_management_and_human_reply() {
         .egress_queue(
             identity.request_owner,
             identity.principal.as_str(),
+            identity.principal_uid,
             identity.device_stamp(),
         )
         .expect("queue belongs to test connection")

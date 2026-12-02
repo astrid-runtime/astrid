@@ -68,6 +68,7 @@ impl<'a> NativeDeliveryBinding<'a> {
         let queue = receiver.egress_queue(
             identity.request_owner,
             identity.principal.as_str(),
+            identity.principal_uid,
             identity.device_stamp(),
         )?;
         Some((binding, queue))
