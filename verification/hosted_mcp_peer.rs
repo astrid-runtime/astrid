@@ -504,4 +504,25 @@ fn registered_hook<'a>(servers: &HashMap<String,Option<u64>>, capsule: &str, ser
     Ok(bound.send(|peer:u64, tool:&'static str, args:(&'a str,u64)| -> (sent:(u64,&'static str,(&'a str,u64)))
         ensures sent == (peer,tool,args) { (peer,tool,args) }))
 }
+
+fn observed_reaper_binding(
+    descriptor: u32,
+    ticks: u64,
+    monitor: u32,
+    observation: Result<bool, u8>,
+) -> (bound: Result<(u64, u32), u8>)
+    ensures bound == match observation {
+        Err(error) => Err(error),
+        Ok(true) => Err(0),
+        Ok(false) => Ok((ticks, descriptor)),
+    },
+{
+    crate::linux_scope_policy::bind_reaper(
+        descriptor, ticks, monitor, true, Some(monitor), 0,
+        |selected: &u32| -> (seen: Result<bool, u8>)
+            requires *selected == descriptor
+            ensures seen == observation
+        { observation },
+    )
+}
 }

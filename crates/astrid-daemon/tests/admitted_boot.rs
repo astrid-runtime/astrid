@@ -789,14 +789,18 @@ fn reported_native_mcp_reaper_fences_boot_until_namespace_exit() {
 #[test]
 #[ignore = "subprocess fixture for abrupt launcher loss"]
 fn abrupt_mcp_launcher_fixture() {
+    use astrid_storage::principal_state::RuntimeLifecycleGuard;
+
     let Some(home) = std::env::var_os("ASTRID_TEST_NATIVE_LAUNCHER_HOME") else {
         return;
     };
+    let home = AstridHome::from_path(home);
     let workspace = std::env::current_dir().unwrap();
     // Ordinary payload exit must take longer than the parent's recovery wait.
     let script = format!("{WRITE_NATIVE_MARKER}; exec /bin/sleep 90");
+    let guard = RuntimeLifecycleGuard::acquire(&home).unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let error = run_reported_native(&runtime, &AstridHome::from_path(home), &workspace, &script);
+    let error = run_reported_native(&runtime, &guard, &home, &workspace, &script);
     panic!("native fixture exited before the parent killed its launcher: {error:?}");
 }
 

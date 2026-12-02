@@ -163,6 +163,7 @@ def defects():
         ("a mismatched PID namespace", "!namespace_matches || observed_parent != Some(expected_monitor)", "observed_parent != Some(expected_monitor)"),
         ("a different monitor", "!namespace_matches || observed_parent != Some(expected_monitor)", "!namespace_matches"),
         ("an exited reaper", "if exited(&descriptor)? {", "if !exited(&descriptor)? {"),
+        ("an uncertain reaper", "if exited(&descriptor)? {", "if exited(&descriptor).unwrap_or(false) {"),
         ("different reaper start ticks", "    Ok((start_ticks, descriptor))\n}", "    Ok((0, descriptor))\n}"),
     ]:
         yield (
@@ -171,6 +172,16 @@ def defects():
             lambda text, valid=valid, weakened=weakened: replace_once(text, valid, weakened),
             scope,
         )
+    yield (
+        "Native containment capture may substitute the returned pidfd",
+        scope,
+        lambda text: replace_once(
+            text,
+            "&& out == match seen {\n                    Err(error) => Err(error),\n                    Ok(true) => Err(refused),\n                    Ok(false) => Ok((start_ticks, descriptor)),",
+            "&& match seen {\n                    Err(error) => out == Err(error),\n                    Ok(true) => out == Err(refused),\n                    Ok(false) => out matches Ok((ticks, _)) && ticks == start_ticks,",
+        ),
+        Path("verification/hosted_mcp_peer.rs"),
+    )
     for name, valid, weakened in [
         ("foreign PID namespace", "return Err(wrong_namespace);", "return Ok(true);"),
         ("live matching reaper", "Some(ticks) => Ok(ticks != recorded_ticks),", "Some(_) => Ok(true),"),
