@@ -17,6 +17,16 @@ def defects():
         ),
         projection,
     )
+    yield (
+        "projection reply may ignore principal retirement",
+        projection,
+        lambda source: replace_once(
+            source,
+            "if unfenced && matches {",
+            "if matches {",
+        ),
+        projection,
+    )
     publication = Path("crates/astrid-events/src/bus/publication.rs")
     yield (
         "guarded bus publication may lose an admitted event",

@@ -222,7 +222,9 @@ fn publish_bound_reply(
     if kernel
         .event_bus
         .publish_guarded(event, || {
-            kernel.principal_directory.try_guard_binding(caller, uid)
+            let retirement = kernel.capabilities.try_hold_unfenced_principal(caller)?;
+            let directory = kernel.principal_directory.try_guard_binding(caller, uid)?;
+            Some((retirement, directory))
         })
         .is_none()
     {
@@ -283,4 +285,63 @@ async fn read_bound_report(
         .await
         .map_err(|error| error.to_string())?;
     response
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+    use astrid_core::dirs::AstridHome;
+    use astrid_core::identity::PrincipalUid;
+    use astrid_core::principal::PrincipalId;
+
+    #[tokio::test]
+    async fn diagnostic_enqueue_refuses_retirement_with_the_directory_binding_present() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let kernel = crate::test_kernel_with_home(AstridHome::from_path(home.path())).await;
+        let caller = PrincipalId::new("alice").expect("valid principal");
+        let uid = PrincipalUid::from_bytes([0x20; 32]);
+        kernel
+            .principal_directory
+            .register(caller.clone(), uid)
+            .expect("register principal");
+        let topic = Topic::kernel_response("projection_names.retirement");
+        let mut responses = kernel.event_bus.subscribe_topic(topic.as_str());
+        let owner = Some(RequestOwnerId::generate());
+        let report = serde_json::json!({"catalog": "bound owner only"});
+        let mut send = || {
+            publish_bound_reply(
+                &kernel,
+                &caller,
+                uid,
+                topic.clone(),
+                DeviceStamp::default(),
+                owner,
+                Ok(report.clone()),
+            );
+            let event = responses.try_recv().expect("diagnostic reply");
+            let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
+                panic!("expected IPC response");
+            };
+            assert_eq!(message.request_owner, owner);
+            let astrid_events::ipc::IpcPayload::RawJson(value) = &message.payload else {
+                panic!("expected diagnostic JSON");
+            };
+            value.clone()
+        };
+        assert_eq!(send(), report);
+
+        kernel
+            .capabilities
+            .begin_principal_retirement(caller.clone())
+            .await;
+        assert!(
+            kernel
+                .principal_directory
+                .bound_uid(&caller, Some(uid))
+                .is_ok()
+        );
+        let response: KernelResponse = serde_json::from_value(send()).expect("refusal frame");
+        assert!(matches!(response, KernelResponse::Error(reason)
+            if reason == "projection diagnostic binding unavailable"));
+    }
 }

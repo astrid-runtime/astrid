@@ -505,6 +505,23 @@ impl CapabilityStore {
         retirement::fenced(&*self.retiring_principals.read().await, principal)
     }
 
+    /// Hold an unfenced principal through a synchronous effect admission.
+    ///
+    /// Refuses when a retirement update owns the write lock or the principal
+    /// is already fenced. Release the token before callbacks or awaited work.
+    #[must_use]
+    pub fn try_hold_unfenced_principal(
+        &self,
+        principal: &PrincipalId,
+    ) -> Option<impl Sized + use<'_>> {
+        let retirement = self.retiring_principals.try_read().ok()?;
+        if retirement::fenced(&retirement, principal) {
+            None
+        } else {
+            Some(retirement)
+        }
+    }
+
     /// Release an in-process retirement fence after durable reclamation.
     pub async fn finish_principal_retirement(&self, principal: &PrincipalId) {
         retirement::release(&mut *self.retiring_principals.write().await, principal);

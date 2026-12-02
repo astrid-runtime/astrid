@@ -1,5 +1,11 @@
 //! Consume the actual directory binding with the diagnostic worker's operands.
+use std::collections::HashSet;
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::{
+    laws_eq::obeys_concrete_eq,
+    std_specs::hash::{builds_valid_hashers, hash_set_inv, obeys_key_model},
+};
 
 verus! {
 
@@ -21,6 +27,31 @@ fn authorized_catalog_read<P, R, F: FnOnce(([u8; 32], P)) -> R>(
         },
 {
     crate::principal_binding::with_pair(alias, owner, forward, reverse, (*owner, policy), read)
+}
+
+/// Compose the checked fence lookup and alias binding with the actual enqueue
+/// gate. The native adapter owns and holds both lock guards.
+fn guarded_reply<E, G>(
+    retiring: &HashSet<Vec<u8>>,
+    alias: &Vec<u8>,
+    uid: &[u8; 32],
+    forward: Option<&[u8; 32]>,
+    reverse: Option<&[u8]>,
+    event: E,
+    guard: G,
+) -> (out: Option<(E, G)>)
+    requires hash_set_inv(retiring), builds_valid_hashers::<std::hash::RandomState>(),
+        obeys_key_model::<Vec<u8>>(), obeys_concrete_eq::<Vec<u8>>(),
+    ensures out == if !retiring@.contains(*alias)
+        && (forward matches Some(current) && current@ == uid@)
+        && (reverse matches Some(current) && current@ == alias@) {
+            Some((event, guard))
+        } else { None },
+{
+    let unfenced = !crate::principal_fences::fenced(retiring, alias);
+    let matches = crate::principal_binding::matches_pair(alias.as_slice(), uid, forward, reverse);
+    let admission = if unfenced && matches { Some(guard) } else { None };
+    crate::bus_publication::admit(event, admission)
 }
 
 }
