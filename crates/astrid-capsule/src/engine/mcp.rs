@@ -270,12 +270,13 @@ impl ExecutionEngine for McpHostEngine {
         // Record ownership before the first await. If activation is cancelled
         // or times out halfway through process startup, request_cancel/unload
         // can still synchronously find and reclaim the manager entry.
-        if !self.teardown.register(server_id.clone()) {
+        let Some(activation) = self.teardown.register(server_id.clone()) else {
             return Err(CapsuleError::ExecutionFailed(
                 "MCP runtime generation was retired before activation".to_string(),
             ));
-        }
-        self.mcp_client
+        };
+        let result = self
+            .mcp_client
             .connect_dynamic_with_stdio_start(&server_id, config, |start| {
                 launch_scope::dispatch(scope, start, StdioStart::run, |uid, start| {
                     directory
@@ -287,14 +288,19 @@ impl ExecutionEngine for McpHostEngine {
                         })?
                 })
             })
-            .await
-            .map_err(|e| {
-                CapsuleError::UnsupportedEntryPoint(format!(
-                    "Failed to connect MCP host engine: {e}"
-                ))
-            })?;
-
-        Ok(())
+            .await;
+        drop(activation);
+        if self.teardown.retirement_started() {
+            self.teardown.wait().await;
+            return Err(CapsuleError::ExecutionFailed(
+                "MCP runtime generation was retired during activation".to_string(),
+            ));
+        }
+        result.map_err(|error| {
+            CapsuleError::UnsupportedEntryPoint(format!(
+                "Failed to connect MCP host engine: {error}"
+            ))
+        })
     }
 
     async fn unload(&mut self) -> CapsuleResult<()> {

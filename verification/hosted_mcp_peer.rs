@@ -322,6 +322,34 @@ fn retirement_target(capsule: &str, server: &str, scope: Option<&str>, generatio
     observed
 }
 
+/// Retirement freezes the registered target and observes the activation release.
+fn held_retirement(target: String, foreign: String) -> (out: (bool, bool))
+    ensures out == (true, false),
+{
+    use crate::mcp_cleanup::{Phase, hold_activation, release_activation, finish_after_activation};
+    let mut phase = Phase::Open(None);
+    let mut held = false;
+    let guard = hold_activation(&mut phase, &mut held, target).unwrap();
+    assert(held);
+    let retained = phase.begin().unwrap();
+    let duplicate = hold_activation(&mut phase, &mut held, foreign);
+    assert(duplicate.is_none());
+    release_activation(&mut held, guard);
+    let done = finish_after_activation(&mut phase, held, retained);
+    (done, held)
+}
+
+fn cannot_finish_held_retirement(target: String) -> (completed: bool)
+    ensures !completed,
+{
+    use crate::mcp_cleanup::{Phase, hold_activation, finish_after_activation};
+    let mut phase = Phase::Open(None);
+    let mut held = false;
+    let _guard = hold_activation(&mut phase, &mut held, target).unwrap();
+    let retained = phase.begin().unwrap();
+    finish_after_activation(&mut phase, held, retained)
+}
+
 /// Even a completed worker for another generation cannot retire this one.
 fn foreign_cleanup(capsule: &str, server: &str, generation: u64, other: u64)
     requires generation != other,

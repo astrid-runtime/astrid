@@ -51,6 +51,19 @@ def defects():
         lambda text: replace_once(text, "final(owned).is_none(),", "true,"),
         current_start,
     )
+    activation = Path("crates/astrid-capsule/src/engine/mcp_cleanup.rs")
+    yield (
+        "MCP activation cleanup may complete while the guard is held",
+        activation,
+        lambda text: replace_once(text, "    !held && phase.finish(work)", "    phase.finish(work)"),
+        activation,
+    )
+    yield (
+        "MCP activation cleanup may lose the release observation",
+        activation,
+        lambda text: replace_once(text, "ensures !*final(held),", "ensures true,"),
+        current_start,
+    )
     invocation = Path("crates/astrid-cli/src/commands/mcp/server/invocation.rs")
     for label, original, changed in [
         ("requested tool", "call.parts() == (name,arguments)", "call.parts().1 == arguments"),

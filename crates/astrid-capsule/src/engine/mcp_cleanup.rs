@@ -82,4 +82,40 @@ impl Phase {
         matches
     }
 }
+
+/// One pending activation in the runtime's teardown state.
+pub(super) struct Activation(());
+
+pub(super) fn hold_activation(
+    phase: &mut Phase, held: &mut bool, target: String,
+) -> (guard: Option<Activation>)
+    ensures
+        guard.is_some() == (!*old(held) && (*old(phase)) is Open),
+        guard.is_some() ==> *final(held) && (*final(phase)) is Open
+            && final(phase).name() == Some(target@),
+        guard.is_none() ==> *final(held) == *old(held) && *final(phase) == *old(phase),
+{
+    if *held || !phase.register(target) {
+        return None;
+    }
+    *held = true;
+    Some(Activation(()))
+}
+
+pub(super) fn release_activation(held: &mut bool, _guard: Activation)
+    ensures !*final(held),
+{
+    *held = false;
+}
+
+/// Completion cannot consume the worker until the activation releases its hold.
+pub(super) fn finish_after_activation(phase: &mut Phase, held: bool, work: Cleanup)
+    -> (completed: bool)
+    ensures
+        completed == (!held && (*old(phase)) is Draining && old(phase).name() == work.name()),
+        completed ==> (*final(phase)) is Done,
+        !completed ==> *final(phase) == *old(phase),
+{
+    !held && phase.finish(work)
+}
 }

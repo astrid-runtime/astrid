@@ -1,6 +1,6 @@
 #[path = "mcp_cleanup.rs"]
 mod cleanup;
-use cleanup::Phase;
+use cleanup::{Activation, Phase};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,8 +31,38 @@ impl DisconnectOps for SecureMcpClient {
 
 struct TeardownState {
     ops: Arc<dyn DisconnectOps>,
-    phase: Mutex<Phase>,
+    lifecycle: Mutex<Lifecycle>,
+    activation_released: Notify,
     completed: Notify,
+    #[cfg(test)]
+    waiting_for_activation: Notify,
+}
+
+struct Lifecycle {
+    phase: Phase,
+    activation_held: bool,
+}
+
+/// Releases the pending activation independently of success or cancellation.
+#[must_use]
+pub(super) struct ActivationGuard {
+    state: Arc<TeardownState>,
+    hold: Option<Activation>,
+}
+
+impl Drop for ActivationGuard {
+    fn drop(&mut self) {
+        if let Some(hold) = self.hold.take() {
+            let mut lifecycle = self
+                .state
+                .lifecycle
+                .lock()
+                .expect("MCP teardown lock poisoned");
+            cleanup::release_activation(&mut lifecycle.activation_held, hold);
+            drop(lifecycle);
+            self.state.activation_released.notify_waiters();
+        }
+    }
 }
 
 /// Durable, shared ownership of one MCP server's teardown.
@@ -53,40 +83,82 @@ impl McpTeardown {
         Self {
             state: Arc::new(TeardownState {
                 ops,
-                phase: Mutex::new(Phase::Open(None)),
+                lifecycle: Mutex::new(Lifecycle {
+                    phase: Phase::Open(None),
+                    activation_held: false,
+                }),
+                activation_released: Notify::new(),
                 completed: Notify::new(),
+                #[cfg(test)]
+                waiting_for_activation: Notify::new(),
             }),
         }
     }
 
-    pub(super) fn register(&self, server_id: String) -> bool {
-        self.state
-            .phase
+    pub(super) fn register(&self, server_id: String) -> Option<ActivationGuard> {
+        let mut state = self
+            .state
+            .lifecycle
             .lock()
-            .expect("MCP teardown lock poisoned")
-            .register(server_id)
+            .expect("MCP teardown lock poisoned");
+        let Lifecycle {
+            phase,
+            activation_held,
+        } = &mut *state;
+        let hold = cleanup::hold_activation(phase, activation_held, server_id)?;
+        Some(ActivationGuard {
+            state: Arc::clone(&self.state),
+            hold: Some(hold),
+        })
     }
 
     pub(super) fn server_id(&self) -> Option<String> {
         self.state
-            .phase
+            .lifecycle
             .lock()
             .expect("MCP teardown lock poisoned")
+            .phase
             .target()
+    }
+
+    pub(super) fn retirement_started(&self) -> bool {
+        !matches!(
+            self.state
+                .lifecycle
+                .lock()
+                .expect("MCP teardown lock poisoned")
+                .phase,
+            Phase::Open(_)
+        )
     }
 
     pub(super) fn start(&self) {
         let Some(work) = self
             .state
-            .phase
+            .lifecycle
             .lock()
             .expect("MCP teardown lock poisoned")
+            .phase
             .begin()
         else {
             return;
         };
         let state = Arc::clone(&self.state);
         astrid_runtime::spawn(async move {
+            loop {
+                let released = state.activation_released.notified();
+                if !state
+                    .lifecycle
+                    .lock()
+                    .expect("MCP teardown lock poisoned")
+                    .activation_held
+                {
+                    break;
+                }
+                #[cfg(test)]
+                state.waiting_for_activation.notify_one();
+                released.await;
+            }
             if let Some(server_id) = work.target() {
                 let mut retry_delay = Duration::from_millis(25);
                 loop {
@@ -108,12 +180,12 @@ impl McpTeardown {
                     }
                 }
             }
-            if state
-                .phase
-                .lock()
-                .expect("MCP teardown lock poisoned")
-                .finish(work)
-            {
+            let completed = {
+                let mut lifecycle = state.lifecycle.lock().expect("MCP teardown lock poisoned");
+                let held = lifecycle.activation_held;
+                cleanup::finish_after_activation(&mut lifecycle.phase, held, work)
+            };
+            if completed {
                 state.completed.notify_waiters();
             }
         });
@@ -124,7 +196,11 @@ impl McpTeardown {
         loop {
             let completed = self.state.completed.notified();
             if matches!(
-                *self.state.phase.lock().expect("MCP teardown lock poisoned"),
+                self.state
+                    .lifecycle
+                    .lock()
+                    .expect("MCP teardown lock poisoned")
+                    .phase,
                 Phase::Done
             ) {
                 return;
@@ -180,8 +256,39 @@ mod tests {
         })
         .await
         .expect("both waiters should observe empty retirement");
-        assert!(!teardown.register("late-server".to_string()));
+        assert!(teardown.register("late-server".to_string()).is_none());
         assert_eq!(ops.attempts.load(Ordering::Acquire), 0);
+    }
+
+    #[tokio::test]
+    async fn retirement_waits_for_the_pending_activation_guard() {
+        let ops = Arc::new(FailingOnceDisconnect {
+            attempts: AtomicUsize::new(0),
+            first_attempt: Notify::new(),
+            release_first: Notify::new(),
+            running: AtomicBool::new(false),
+        });
+        let teardown = McpTeardown::with_ops(ops.clone());
+        let activation = teardown.register("capsule:test".to_string()).unwrap();
+        assert!(teardown.register("other-server".to_string()).is_none());
+        teardown.start();
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            teardown.state.waiting_for_activation.notified(),
+        )
+        .await
+        .unwrap();
+        assert!(teardown.retirement_started());
+        assert_eq!(ops.attempts.load(Ordering::Acquire), 0);
+        assert_eq!(teardown.server_id().as_deref(), Some("capsule:test"));
+        ops.running.store(true, Ordering::Release);
+        drop(activation);
+        ops.release_first.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), teardown.wait())
+            .await
+            .unwrap();
+        assert_eq!(ops.attempts.load(Ordering::Acquire), 2);
+        assert!(!ops.running.load(Ordering::Acquire));
     }
 
     #[tokio::test]
@@ -193,12 +300,13 @@ mod tests {
             running: AtomicBool::new(true),
         });
         let teardown = McpTeardown::with_ops(ops.clone());
-        assert!(teardown.register("capsule:test".to_string()));
+        let activation = teardown.register("capsule:test".to_string()).unwrap();
+        drop(activation);
         let waiter = teardown.clone();
         teardown.start();
 
         ops.first_attempt.notified().await;
-        assert!(!teardown.register("other-server".to_string()));
+        assert!(teardown.register("other-server".to_string()).is_none());
         assert_eq!(teardown.server_id().as_deref(), Some("capsule:test"));
         teardown.start();
         drop(teardown);
@@ -210,6 +318,6 @@ mod tests {
         assert_eq!(ops.attempts.load(Ordering::Acquire), 2);
         assert!(!ops.running.load(Ordering::Acquire));
         assert_eq!(waiter.server_id(), None);
-        assert!(!waiter.register("late-server".to_string()));
+        assert!(waiter.register("late-server".to_string()).is_none());
     }
 }
