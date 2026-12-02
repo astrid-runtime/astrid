@@ -154,15 +154,42 @@ impl NativeContainmentJournal {
         let result = (|| {
             stage.write_all(HEADER)?;
             fill(&mut stage)?;
-            stage.flush()?;
-            stage.get_ref().sync_all()?;
-            self.directory.rename(STAGING, &self.directory, LIVE)?;
-            self.directory.open(".")?.sync_all()
+            policy::publish_staging(
+                &mut StagedPublication {
+                    directory: &self.directory,
+                    stage: &mut stage,
+                },
+                STAGING,
+                LIVE,
+            )
         })();
         if result.is_err() {
             let _ = self.directory.remove_file(STAGING);
         }
         result
+    }
+}
+
+struct StagedPublication<'a> {
+    directory: &'a Dir,
+    stage: &'a mut BufWriter<cap_std::fs::File>,
+}
+
+impl policy::JournalPublication<io::Error> for StagedPublication<'_> {
+    fn flush(&mut self) -> io::Result<()> {
+        self.stage.flush()
+    }
+
+    fn sync_file(&mut self) -> io::Result<()> {
+        self.stage.get_ref().sync_all()
+    }
+
+    fn rename(&mut self, staged: &str, live: &str) -> io::Result<()> {
+        self.directory.rename(staged, self.directory, live)
+    }
+
+    fn sync_directory(&mut self) -> io::Result<()> {
+        self.directory.open(".")?.sync_all()
     }
 }
 

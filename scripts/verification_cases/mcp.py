@@ -84,6 +84,31 @@ def defects():
         lambda text: replace_once(text, "if scanned? {", "if scanned.unwrap_or(true) {"),
         journal,
     )
+    yield (
+        "Native containment may rename without synchronizing staged data",
+        journal,
+        lambda text: replace_once(text, "    publication.sync_file()?;\n", ""),
+        journal,
+    )
+    yield (
+        "Native containment may reverse the source and target of its journal replacement",
+        journal,
+        lambda text: replace_once(text, "publication.rename(staged, live)?;", "publication.rename(live, staged)?;"),
+        journal,
+    )
+    yield (
+        "Native containment may acknowledge a rename without a directory barrier",
+        journal,
+        lambda text: replace_once(text, "    publication.sync_directory()\n", "    Ok(())\n"),
+        journal,
+    )
+    yield (
+        "Native containment may suppress a directory synchronization failure",
+        journal,
+        lambda text: replace_once(text, "    publication.sync_directory()\n",
+                                  "    let _ = publication.sync_directory();\n    Ok(())\n"),
+        journal,
+    )
     release = Path("crates/astrid-mcp/src/process_transport/launch_release_policy.rs")
     yield (
         "Native containment may release after failed durable publication",
