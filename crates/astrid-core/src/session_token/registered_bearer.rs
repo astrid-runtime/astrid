@@ -70,4 +70,39 @@ pub fn registration_transcript(claims: &str, registration: &str) -> (signed: Str
     signed
 }
 
+/// Domain-separate the device bearer carrying both a registration and an owner.
+#[must_use]
+pub fn device_owner_transcript(claims: &str, owner: &str) -> (signed: String)
+    ensures signed@ == "astrid.gateway.device.v5\0"@ + encoding(claims@, owner@),
+        !owner@.contains('.') ==> forall|c: Seq<char>, u: Seq<char>|
+            !u.contains('.') && #[trigger] ("astrid.gateway.device.v5\0"@ + encoding(c, u)) == signed@
+                ==> c == claims@ && u == owner@,
+{
+    let bound = registration_transcript(claims, owner);
+    let mut signed = "astrid.gateway.device.v5\0".to_owned();
+    signed.push_str(&bound);
+    proof {
+        let prefix = "astrid.gateway.device.v5\0"@;
+        assert(signed@ == prefix + encoding(claims@, owner@));
+        assert forall|c: Seq<char>, u: Seq<char>| !owner@.contains('.') && !u.contains('.')
+            && #[trigger] ("astrid.gateway.device.v5\0"@ + encoding(c, u)) == signed@
+            implies c == claims@ && u == owner@ by {
+            let left = encoding(c, u);
+            let right = encoding(claims@, owner@);
+            assert(prefix + left == prefix + right);
+            assert((prefix + left).len() == prefix.len() + left.len());
+            assert((prefix + right).len() == prefix.len() + right.len());
+            assert(left.len() == right.len());
+            assert(left =~= right) by {
+                assert forall|i: int| 0 <= i < left.len() implies left[i] == right[i] by {
+                    assert((prefix + left)[prefix.len() + i] == left[i]);
+                    assert((prefix + right)[prefix.len() + i] == right[i]);
+                }
+            }
+            unique_registration(c, u, claims@, owner@);
+        }
+    }
+    signed
+}
+
 }

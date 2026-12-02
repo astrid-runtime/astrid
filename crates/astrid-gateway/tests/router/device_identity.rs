@@ -18,6 +18,10 @@ async fn pair_redeem_mints_the_registration_returned_by_the_kernel() {
     config.session_id = Some(SessionId(kernel));
     config.event_bus = Some(bus.clone());
     let principal = PrincipalId::new("registered").unwrap();
+    let uid = astrid_core::PrincipalUid::from_bytes([8; 32]);
+    let directory = astrid_storage::PrincipalDirectory::default();
+    directory.register(principal.clone(), uid).unwrap();
+    config.principal_directory = Some(directory);
     let registration = uuid::Uuid::new_v4().to_string().parse().unwrap();
     let kind = AdminRequestKind::PairDeviceRedeem {
         token: "token".into(),
@@ -26,6 +30,7 @@ async fn pair_redeem_mints_the_registration_returned_by_the_kernel() {
     let mut requests = bus.subscribe_topic(request_topic(&kind).as_str());
     let reply = PairTokenRedeemed {
         principal: principal.clone(),
+        principal_uid: Some(uid),
         public_key_fingerprint: "fingerprint".into(),
         key_id: "0123456789abcdef".into(),
         registration_id: Some(registration),
@@ -66,6 +71,7 @@ async fn pair_redeem_mints_the_registration_returned_by_the_kernel() {
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let caller = verify_bearer(&state, json["session_token"].as_str().unwrap()).unwrap();
     assert_eq!(caller.registration_id, Some(registration));
+    assert_eq!(caller.principal_uid, Some(uid));
     assert_eq!(caller.principal, principal);
     assert_eq!(caller.device_key_id.as_deref(), Some("0123456789abcdef"));
 }

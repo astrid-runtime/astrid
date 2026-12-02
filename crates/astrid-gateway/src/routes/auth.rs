@@ -19,7 +19,7 @@ use axum::http::Request;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::auth::{CallerContext, mint_device_bearer, mint_principal_bearer};
+use crate::auth::{CallerContext, mint_bound_device_bearer, mint_principal_bearer};
 use crate::error::{ErrorBody, GatewayError, GatewayResult};
 use crate::state::GatewayState;
 
@@ -428,11 +428,21 @@ pub async fn post_pair_device_redeem(
     // The new device's bearer is scoped to ITS key_id (returned by the kernel
     // redeem), so the device authenticates as — and is attenuated to — its own
     // registered key at the cap-gate, not the principal's full authority.
-    let session_token = mint_device_bearer(
+    let principal_uid = if let Some(directory) = state.principal_directory.as_ref() {
+        let uid = redeemed.principal_uid.ok_or(GatewayError::Unauthorized)?;
+        directory
+            .bound_uid(&redeemed.principal, Some(uid))
+            .map_err(|_| GatewayError::Unauthorized)?;
+        Some(uid)
+    } else {
+        None
+    };
+    let session_token = mint_bound_device_bearer(
         &state.signing.signer,
         &redeemed.principal,
         &redeemed.key_id,
         redeemed.registration_id,
+        principal_uid,
         state.config.session_lifetime_secs,
     );
     let session_expires_at_epoch = std::time::SystemTime::now()
@@ -481,11 +491,12 @@ pub async fn post_refresh(
     // re-mints as legacy. Otherwise a scoped device could shed its
     // attenuation simply by refreshing.
     let session_token = match &caller.device_key_id {
-        Some(key_id) => mint_device_bearer(
+        Some(key_id) => mint_bound_device_bearer(
             &state.signing.signer,
             &caller.principal,
             key_id,
             caller.registration_id,
+            caller.principal_uid,
             state.config.session_lifetime_secs,
         ),
         None => mint_principal_bearer(

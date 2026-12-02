@@ -519,6 +519,7 @@ async fn pair_device_redeem_reserved(
 
     Ok(AdminResponseBody::PairTokenRedeemed(PairTokenRedeemed {
         principal,
+        principal_uid: Some(chosen.principal_uid),
         public_key_fingerprint: fingerprint,
         registration_id,
         key_id: key_id.into_inner(),

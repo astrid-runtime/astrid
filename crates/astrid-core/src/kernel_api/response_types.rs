@@ -358,6 +358,9 @@ pub struct PairTokenIssued {
 pub struct PairTokenRedeemed {
     /// The principal the new device is now bound to.
     pub principal: PrincipalId,
+    /// Durable principal selected by the consumed pair token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal_uid: Option<crate::PrincipalUid>,
     /// Domain-separated `blake3:<hex>` fingerprint of the registered Ed25519 key.
     /// Lets the redeemer verify the kernel registered the key it
     /// sent rather than substituting one of its own.

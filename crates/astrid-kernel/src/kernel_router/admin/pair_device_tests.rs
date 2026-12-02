@@ -551,6 +551,10 @@ async fn pairing_preserves_a_live_registration_and_rotates_after_revocation() {
             panic!("pair token redeem failed: {response:?}");
         };
         assert_eq!(paired.principal, caller);
+        assert_eq!(
+            paired.principal_uid,
+            Some(kernel.principal_directory.uid_for(&caller).unwrap())
+        );
         assert_eq!(paired.key_id, key_id);
         let saved = load(&kernel, &caller)
             .auth

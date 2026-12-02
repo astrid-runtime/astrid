@@ -9,7 +9,7 @@
 //! This follows the same pattern used by Jupyter notebooks and Docker.
 
 mod registered_bearer;
-pub use registered_bearer::registration_transcript;
+pub use registered_bearer::{device_owner_transcript, registration_transcript};
 
 use std::fmt;
 use std::io;

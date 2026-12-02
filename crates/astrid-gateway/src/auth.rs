@@ -1,6 +1,10 @@
 //! Bearer-token signing, verification, and the principal-extraction
 //! middleware.
 //!
+//! Hosted device bearers include both the registration and the immutable
+//! principal UID in an eight-segment v5 transcript. Existing credentials
+//! without an owner UID retain their original format across refresh.
+//!
 //! Device registrations use a seven-segment bearer (v4). The first five segments
 //! match v3, followed by the persisted registration UUID and signature. The v4
 //! signature covers a protocol tag and the six dot-separated wire segments.
@@ -58,7 +62,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use astrid_core::PrincipalId;
 use astrid_core::identity::PrincipalUid;
 use astrid_core::profile::{DeviceKeyId, DeviceRegistrationId};
-use astrid_core::session_token::registration_transcript;
+use astrid_core::session_token::{device_owner_transcript, registration_transcript};
 use astrid_events::ipc::{IpcMessage, MessageOrigin, RequestOwnerId};
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -201,6 +205,17 @@ pub fn mint_device_bearer(
     registration: Option<DeviceRegistrationId>,
     lifetime_secs: u64,
 ) -> String {
+    mint_bound_device_bearer(signer, principal, key_id, registration, None, lifetime_secs)
+}
+
+pub(crate) fn mint_bound_device_bearer(
+    signer: &SigningKey,
+    principal: &PrincipalId,
+    key_id: &str,
+    registration: Option<DeviceRegistrationId>,
+    uid: Option<PrincipalUid>,
+    lifetime_secs: u64,
+) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -211,7 +226,15 @@ pub fn mint_device_bearer(
     let e_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(expires.to_string());
     let k_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key_id);
     let mut unsigned = format!("{p_b64}.{i_b64}.{e_b64}.{k_b64}.{request_owner}");
-    let transcript = if let Some(id) = registration {
+    let transcript = if let Some(uid) = uid {
+        unsigned.push('.');
+        unsigned.push_str(&registration.map_or_else(|| "~".to_owned(), |id| id.to_string()));
+        let uid = uid.to_string();
+        let transcript = device_owner_transcript(&unsigned, &uid);
+        unsigned.push('.');
+        unsigned.push_str(&uid);
+        transcript
+    } else if let Some(id) = registration {
         let registration = id.to_string();
         let transcript = registration_transcript(&unsigned, &registration);
         unsigned.push('.');
@@ -228,6 +251,7 @@ fn decode_device(
     key: Option<&str>,
     has_owner: bool,
     registration: Option<&str>,
+    uid_bound: bool,
 ) -> Result<(Option<String>, Option<DeviceRegistrationId>), GatewayError> {
     let key_id = match key {
         None => None,
@@ -239,9 +263,11 @@ fn decode_device(
             Some(String::from_utf8(bytes).map_err(|_| GatewayError::Unauthorized)?)
         },
     };
-    let generation = if let Some(raw) = registration {
+    if uid_bound || registration.is_some() {
         DeviceKeyId::new(key_id.as_deref().ok_or(GatewayError::Unauthorized)?)
             .map_err(|_| GatewayError::Unauthorized)?;
+    }
+    let generation = if let Some(raw) = registration {
         let id: DeviceRegistrationId = raw.parse().map_err(|_| GatewayError::Unauthorized)?;
         if id.to_string() != raw {
             return Err(GatewayError::Unauthorized);
@@ -253,24 +279,30 @@ fn decode_device(
     Ok((key_id, generation))
 }
 
-/// Parse and verify a bearer token. Returns the [`CallerContext`] on
-/// success, or `Err` with a generic shape so callers can't tell
-/// which check failed (avoids leaking validity oracle).
-///
-/// # Panics
-/// Panics if the revocation map's `RwLock` is poisoned. A poisoned
-/// lock means another thread crashed while holding the write lock —
-/// continuing to authenticate against an undefined revocation
-/// snapshot would be worse than crashing the request handler, so we
-/// fail-stop on the auth path.
+fn decode_bearer_uid(
+    raw: Option<&str>,
+    canonical: bool,
+) -> Result<Option<PrincipalUid>, GatewayError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let uid: PrincipalUid = raw.parse().map_err(|_| GatewayError::Unauthorized)?;
+    if canonical && uid.to_string() != raw {
+        return Err(GatewayError::Unauthorized);
+    }
+    Ok(Some(uid))
+}
+
+/// Verify a signed bearer and resolve its original caller.
 pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, GatewayError> {
     // One slice beyond the largest wire format bounds allocation and rejects extra fields.
-    let parts: Vec<&str> = raw.splitn(8, '.').collect();
-    let (key_id_seg, owner_seg, registration_seg, sig_seg) = match parts.len() {
-        4 => (None, None, None, 3),
-        5 => (Some(3), None, None, 4),
-        6 => (Some(3), Some(4), None, 5),
-        7 => (Some(3), Some(4), Some(5), 6),
+    let parts: Vec<&str> = raw.splitn(9, '.').collect();
+    let (key_id_seg, owner_seg, registration_seg, uid_seg, sig_seg) = match parts.len() {
+        4 => (None, None, None, None, 3),
+        5 => (Some(3), None, None, None, 4),
+        6 => (Some(3), Some(4), None, None, 5),
+        7 => (Some(3), Some(4), Some(5), None, 6),
+        8 if parts[3] != "~" => (Some(3), Some(4), Some(5), Some(6), 7),
         _ => return Err(GatewayError::Unauthorized),
     };
 
@@ -285,20 +317,21 @@ pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, G
         .map_err(|_| GatewayError::Unauthorized)?;
     // The signed no-device marker selects a principal UID in the extended form.
     // With a device key the same field carries the pairing generation.
-    let principal_uid = if key_id_seg.is_some_and(|idx| parts[idx] == "~") {
-        registration_seg
-            .map(|idx| parts[idx].parse::<PrincipalUid>())
-            .transpose()
-            .map_err(|_| GatewayError::Unauthorized)?
-    } else {
-        None
-    };
+    let no_device = key_id_seg.is_some_and(|idx| parts[idx] == "~");
+    let principal_uid = decode_bearer_uid(
+        uid_seg
+            .or(registration_seg.filter(|_| no_device))
+            .map(|idx| parts[idx]),
+        uid_seg.is_some(),
+    )?;
+    let registration = registration_seg
+        .filter(|idx| !(no_device || uid_seg.is_some() && parts[*idx] == "~"))
+        .map(|idx| parts[idx]);
     let (device_key_id, registration_id) = decode_device(
         key_id_seg.map(|idx| parts[idx]),
         owner_seg.is_some(),
-        registration_seg
-            .filter(|_| principal_uid.is_none())
-            .map(|idx| parts[idx]),
+        registration,
+        uid_seg.is_some(),
     )?;
     let request_owner = owner_seg
         .map(|idx| parts[idx].parse::<RequestOwnerId>())
@@ -323,7 +356,9 @@ pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, G
     // Reconstruct the signed message for the bearer's generation. Current
     // tokens bind both the optional key id and request-owner nonce. Legacy
     // tokens retain their historical message shape.
-    let msg = if let Some(idx) = registration_seg {
+    let msg = if let Some(idx) = uid_seg {
+        device_owner_transcript(&parts[..idx].join("."), parts[idx])
+    } else if let Some(idx) = registration_seg {
         registration_transcript(&parts[..idx].join("."), parts[idx])
     } else {
         match (&request_owner, &device_key_id) {
@@ -726,6 +761,55 @@ mod tests {
             assert_eq!(refreshed.device_key_id.as_deref(), Some(key));
             assert_ne!(refreshed.request_owner, original.request_owner);
         }
+    }
+
+    #[tokio::test]
+    async fn refreshing_paired_bearer_keeps_uid_and_registration_across_alias_reuse() {
+        use tower::ServiceExt;
+
+        let alias = PrincipalId::new("paired-owner").unwrap();
+        let uid = PrincipalUid::from_bytes([1; 32]);
+        let registration = uuid::Uuid::new_v4().to_string().parse().unwrap();
+        let directory = astrid_storage::PrincipalDirectory::default();
+        directory.register(alias.clone(), uid).unwrap();
+        let mut state = test_state();
+        Arc::get_mut(&mut state).unwrap().principal_directory = Some(directory.clone());
+        let token = mint_bound_device_bearer(
+            &state.signing.signer,
+            &alias,
+            "0123456789abcdef",
+            Some(registration),
+            Some(uid),
+            600,
+        );
+        assert_eq!(token.split('.').count(), 8);
+        let response = crate::routes::build(Arc::clone(&state))
+            .oneshot(
+                axum::http::Request::post("/api/auth/refresh")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let refreshed = payload["session_token"].as_str().unwrap();
+        let caller = verify_bearer(&state, refreshed).unwrap();
+        assert_eq!(caller.principal_uid, Some(uid));
+        assert_eq!(caller.registration_id, Some(registration));
+
+        directory
+            .rename(uid, &alias, PrincipalId::new("previous-owner").unwrap())
+            .unwrap();
+        directory
+            .register(alias, PrincipalUid::from_bytes([2; 32]))
+            .unwrap();
+        assert!(verify_bearer(&state, &token).is_err());
+        assert!(verify_bearer(&state, refreshed).is_err());
     }
 
     #[test]

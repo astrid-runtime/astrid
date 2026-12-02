@@ -7,6 +7,12 @@ from .common import replace_once
 def defects():
     yield from event_frame_poll()
     yield from bearer_lifetime()
+    transcript = Path("crates/astrid-core/src/session_token/registered_bearer.rs")
+    yield (
+        "paired bearer may discard the durable principal UID",
+        transcript,
+        lambda text: replace_once(text, "let bound = registration_transcript(claims, owner);", "let bound = registration_transcript(claims, claims);"),
+    )
     self_device = Path("crates/astrid-kernel/src/kernel_router/admin/self_device_revocation.rs")
     yield (
         "self-revocation may acknowledge a different registration generation",
