@@ -85,8 +85,16 @@ fn read_record<E, R: RecordReader<E>>(source: &mut R) -> (out: Result<Option<[u8
 pub(super) trait RecordVisitor<E> {
     spec fn visits(&self) -> Seq<([u8; 48], Result<(), E>)>;
 
+    open spec fn valid(&self) -> bool { true }
+
+    open spec fn append_target(&self) -> Option<([u8; 48], int)> { None }
+
     fn visit(&mut self, record: [u8; 48]) -> (out: Result<(), E>)
-        ensures final(self).visits() == old(self).visits().push((record, out));
+        requires old(self).valid(),
+        ensures
+            final(self).visits() == old(self).visits().push((record, out)),
+            final(self).valid(),
+            final(self).append_target() == old(self).append_target();
 }
 
 pub(super) open spec fn visits_exact<E>(
@@ -130,8 +138,12 @@ pub(super) fn scan_records<E, R: RecordReader<E>, V: RecordVisitor<E>>(
     reader: &mut R,
     visitor: &mut V,
 ) -> (out: Result<bool, E>)
-    ensures scan_matches(old(reader).remaining(), old(visitor).visits(), final(visitor).visits(),
-        final(reader).remaining(), final(reader).observations(), out),
+    requires old(visitor).valid(),
+    ensures
+        scan_matches(old(reader).remaining(), old(visitor).visits(), final(visitor).visits(),
+            final(reader).remaining(), final(reader).observations(), out),
+        final(visitor).valid(),
+        final(visitor).append_target() == old(visitor).append_target(),
 {
     let ghost data = reader.remaining();
     let ghost prior = visitor.visits();
@@ -141,6 +153,8 @@ pub(super) fn scan_records<E, R: RecordReader<E>, V: RecordVisitor<E>>(
         invariant
             data == old(reader).remaining(),
             prior == old(visitor).visits(),
+            visitor.valid(),
+            visitor.append_target() == old(visitor).append_target(),
             visits_exact(data, prior, visitor.visits()),
             found == (visitor.visits().len() > prior.len()),
             visitor.visits().len() == prior.len() || visitor.visits().last().1 == Ok(()),
@@ -307,6 +321,124 @@ pub(super) fn keep_after_retirement(prior: &[u8; 48], retired: &[u8; 48]) -> (ke
     }
     assert(prior@ =~= retired@);
     false
+}
+
+pub(super) trait RecordWriter<E> {
+    spec fn writes(&self) -> Seq<([u8; 48], Result<(), E>)>;
+
+    fn write(&mut self, record: [u8; 48]) -> (out: Result<(), E>)
+        ensures final(self).writes() == old(self).writes().push((record, out));
+}
+
+pub(super) struct AppendRecords<W> {
+    pub(super) writer: W,
+    pub(super) requested: [u8; 48],
+    pub(super) found: bool,
+    #[cfg(verus_keep_ghost)]
+    pub(super) initial: Ghost<int>,
+}
+
+pub(super) open spec fn contains_record<E>(
+    writes: Seq<([u8; 48], Result<(), E>)>,
+    start: int,
+    record: [u8; 48],
+) -> bool {
+    exists|i: int| start <= i < writes.len() && (#[trigger] writes[i]).0 == record
+}
+
+proof fn contains_after_write<E>(
+    writes: Seq<([u8; 48], Result<(), E>)>,
+    start: int,
+    wanted: [u8; 48],
+    entry: ([u8; 48], Result<(), E>),
+)
+    requires 0 <= start <= writes.len(),
+    ensures contains_record(writes.push(entry), start, wanted)
+        == (contains_record(writes, start, wanted) || entry.0 == wanted),
+{
+    let after = writes.push(entry);
+    if contains_record(writes, start, wanted) {
+        let i = choose|i: int| start <= i < writes.len() && (#[trigger] writes[i]).0 == wanted;
+        assert(after[i] == writes[i]);
+        assert(contains_record(after, start, wanted));
+    } else if entry.0 == wanted {
+        assert(after[writes.len() as int] == entry);
+        assert(contains_record(after, start, wanted));
+    } else {
+        assert forall|i: int| start <= i < after.len() implies (#[trigger] after[i]).0 != wanted by {
+            if i < writes.len() {
+                assert(after[i] == writes[i]);
+            }
+        }
+    }
+}
+
+impl<W> AppendRecords<W> {
+    pub(super) fn new<E>(writer: W, requested: [u8; 48]) -> (out: Self)
+        where W: RecordWriter<E>
+        ensures out.valid(), out.visits() == writer.writes(), out.initial@ == writer.writes().len(),
+            out.requested == requested,
+    {
+        Self {
+            #[cfg(verus_keep_ghost)]
+            initial: Ghost(writer.writes().len() as int),
+            writer,
+            requested,
+            found: false,
+        }
+    }
+}
+
+impl<E, W: RecordWriter<E>> RecordVisitor<E> for AppendRecords<W> {
+    open spec fn visits(&self) -> Seq<([u8; 48], Result<(), E>)> {
+        self.writer.writes()
+    }
+
+    open spec fn valid(&self) -> bool {
+        0 <= self.initial@ <= self.visits().len()
+        && self.found == contains_record(self.visits(), self.initial@, self.requested)
+    }
+
+    open spec fn append_target(&self) -> Option<([u8; 48], int)> {
+        Some((self.requested, self.initial@))
+    }
+
+    fn visit(&mut self, record: [u8; 48]) -> (out: Result<(), E>) {
+        let ghost before = self.visits();
+        let different = keep_after_retirement(&record, &self.requested);
+        if !different {
+            assert(record =~= self.requested);
+            self.found = true;
+        }
+        assert(different == (record != self.requested));
+        let result = self.writer.write(record);
+        proof { contains_after_write(before, self.initial@, self.requested, (record, result)); }
+        result
+    }
+}
+
+/// Stage all committed records in order and append the exact request if absent.
+pub(super) fn append_record<E, R: RecordReader<E>, W: RecordWriter<E>>(
+    reader: &mut R,
+    staging: &mut AppendRecords<W>,
+) -> (out: Result<(), E>)
+    requires old(staging).valid(), old(staging).visits().len() == old(staging).initial@,
+    ensures exists|scanned: Result<bool, E>, copied: Seq<([u8; 48], Result<(), E>)>|
+        #[trigger] scan_matches(old(reader).remaining(), old(staging).visits(), copied,
+            final(reader).remaining(), final(reader).observations(), scanned)
+        && match scanned {
+            Err(error) => out == Err(error) && final(staging).visits() == copied,
+            Ok(_) if contains_record(copied, old(staging).visits().len() as int, old(staging).requested)
+                => out == Ok(()) && final(staging).visits() == copied,
+            Ok(_) => final(staging).visits() == copied.push((old(staging).requested, out)),
+        },
+{
+    scan_records(reader, staging)?;
+    if staging.found {
+        return Ok(());
+    }
+    let wanted = staging.requested;
+    staging.writer.write(wanted)
 }
 
 #[cfg(verus_keep_ghost)]

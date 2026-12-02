@@ -92,6 +92,10 @@ def defects():
         ("reset after an empty scan", "    if scan_records(reader, observer)? {", "    if !scan_records(reader, observer)? {"),
         ("reset after a failed scan", "    if scan_records(reader, observer)? {", "    if scan_records(reader, observer).unwrap_or(true) {"),
         ("skip resetting a verified nonempty journal", "        committed.reset()", "        Ok(())"),
+        ("stage different bytes for an old record", "let result = self.writer.write(record);", "let result = self.writer.write(self.requested);"),
+        ("append a different requested record", "let wanted = staging.requested;", "let wanted = [0; 48];"),
+        ("append a duplicate record or omit a fresh record", "    if staging.found {", "    if !staging.found {"),
+        ("append after a failed staging scan", "    scan_records(reader, staging)?;", "    let _ = scan_records(reader, staging);"),
     ]:
         yield (
             f"Native containment journal may {label}",

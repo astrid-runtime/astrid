@@ -57,15 +57,10 @@ impl NativeContainmentJournal {
     pub fn publish(&self, record: NativeContainmentRecord) -> io::Result<()> {
         let _guard = self.lock()?;
         self.replace(|stage| {
-            let mut found = false;
-            self.scan(|prior| {
-                found |= prior == record;
-                stage.write_all(prior.as_bytes())
-            })?;
-            if !found {
-                stage.write_all(record.as_bytes())?;
-            }
-            Ok(())
+            policy::append_record(
+                &mut self.committed_records()?,
+                &mut policy::AppendRecords::new(StagedRecords(stage), *record.as_bytes()),
+            )
         })
     }
 
@@ -247,6 +242,14 @@ struct ResetJournal<'a>(&'a NativeContainmentJournal);
 impl policy::JournalReset<io::Error> for ResetJournal<'_> {
     fn reset(&mut self) -> io::Result<()> {
         self.0.replace(|_| Ok(()))
+    }
+}
+
+struct StagedRecords<'a>(&'a mut BufWriter<cap_std::fs::File>);
+
+impl policy::RecordWriter<io::Error> for StagedRecords<'_> {
+    fn write(&mut self, record: [u8; 48]) -> io::Result<()> {
+        self.0.write_all(&record)
     }
 }
 
