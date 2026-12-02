@@ -24,15 +24,15 @@ use super::pair_issue_result::{self, Inserted};
 use std::sync::Arc;
 
 use astrid_capabilities::{CapabilityCheck, device_scope_within};
-use astrid_capsule::profile_cache::{DeviceRemoval, PairProfilePublication};
+use astrid_capsule::profile_cache::{DeviceRemoval, PairProfilePublication, PublishedRemoval};
 use astrid_core::PrincipalId;
 use astrid_core::groups::GroupConfig;
 use astrid_core::kernel_api::{
     AdminResponseBody, DeviceKeyInfo, PairScopeArg, PairTokenIssued, PairTokenRedeemed,
 };
 use astrid_core::profile::{
-    AuthMethod, CapabilityPattern, DeviceKey, DeviceKeyId, DevicePubkey, DeviceScope,
-    PrincipalProfile, ProfileError,
+    AuthMethod, CapabilityPattern, DeviceKey, DeviceKeyId, DevicePubkey, DeviceRevocationTarget,
+    DeviceScope, PrincipalProfile, ProfileError,
 };
 use tracing::{info, warn};
 
@@ -810,6 +810,15 @@ async fn revoke_with_publication_barrier(
             )));
         },
     };
+    confirm_device_retirement(kernel, authorization, published, confirm).await
+}
+
+async fn confirm_device_retirement(
+    kernel: &Arc<crate::Kernel>,
+    authorization: Option<&AuthorizedRequest>,
+    published: PublishedRemoval<std::path::PathBuf, (PrincipalId, DeviceRevocationTarget)>,
+    confirm: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
+) -> Result<AdminResponseBody, PairIssueError> {
     let (owner, registration) = published.subject();
     let retired_generation = registration
         .registration()
