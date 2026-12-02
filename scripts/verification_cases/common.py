@@ -76,6 +76,7 @@ INPUTS = [
     Path("crates/astrid-mcp/src/process_transport/linux_scope_policy.rs"),
     Path("crates/astrid-mcp/src/process_transport/linux_scope_wire.rs"),
     Path("crates/astrid-mcp/src/process_transport/launch_release_policy.rs"),
+    Path("crates/astrid-daemon/src/native_launch_gate/policy.rs"),
     Path("crates/astrid-storage/src/principal_state/lifecycle/native_containment/policy.rs"),
     Path("crates/astrid-mcp/src/process_transport/registration_receipt.rs"),
     Path("crates/astrid-mcp/src/process_transport/cleanup_handoff.rs"),

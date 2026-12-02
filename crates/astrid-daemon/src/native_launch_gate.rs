@@ -6,6 +6,8 @@ use std::os::fd::AsFd as _;
 use std::os::unix::process::CommandExt as _;
 use std::process::Command;
 
+mod policy;
+
 #[cfg(target_os = "linux")]
 use astrid_mcp::LINUX_LAUNCH_RELEASE as RELEASE;
 #[cfg(not(target_os = "linux"))]
@@ -37,24 +39,26 @@ pub(super) fn intercept() -> Option<io::Result<()>> {
 /// Use a duplicated, unbuffered file so protocol bytes that arrive directly
 /// after the release stay in the pipe for the payload.
 pub(super) fn exec_after_release(program: &OsStr, args: &[OsString]) -> io::Error {
-    match await_release() {
-        Ok(()) => Command::new(program).args(args).exec(),
-        Err(error) => error,
-    }
+    policy::exec_after_release(
+        read_release_byte(),
+        RELEASE,
+        program,
+        args,
+        || {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "invalid native launch release",
+            )
+        },
+        |program, args| Command::new(program).args(args).exec(),
+    )
 }
 
-fn await_release() -> io::Result<()> {
+fn read_release_byte() -> io::Result<u8> {
     let mut pipe = std::fs::File::from(io::stdin().as_fd().try_clone_to_owned()?);
-    let mut message = [0];
+    let mut message = [0_u8];
     pipe.read_exact(&mut message)?;
-    if message == [RELEASE] {
-        Ok(())
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "invalid native launch release",
-        ))
-    }
+    Ok(message[0])
 }
 
 #[cfg(test)]

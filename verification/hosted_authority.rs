@@ -709,6 +709,8 @@ mod linux_scope_policy;
 mod linux_scope_wire;
 #[path = "../crates/astrid-mcp/src/process_transport/launch_release_policy.rs"]
 mod launch_release_policy;
+#[path = "../crates/astrid-daemon/src/native_launch_gate/policy.rs"]
+mod native_launch_gate_policy;
 #[path = "../crates/astrid-mcp/src/process_transport/registration_receipt.rs"]
 mod mcp_registration_receipt;
 #[path = "../crates/astrid-mcp/src/process_transport/cleanup_handoff.rs"]

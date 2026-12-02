@@ -48,6 +48,7 @@ uuid = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true }
 signal-hook = { workspace = true }
+vstd = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 astrid-mcp = { workspace = true }

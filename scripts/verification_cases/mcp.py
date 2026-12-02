@@ -5,6 +5,17 @@ from .common import replace_once
 
 
 def defects():
+    gate = Path("crates/astrid-daemon/src/native_launch_gate/policy.rs")
+    for label, original, weakened in [
+        ("dispatch on a foreign byte", "Ok(byte) if byte == release => exec(program, arguments),", "Ok(byte) if byte != release => exec(program, arguments),"),
+        ("dispatch after a read error", "Err(error) => error,", "Err(_) => exec(program, arguments),"),
+    ]:
+        yield (
+            f"Native payload gate may {label}",
+            gate,
+            lambda text, original=original, weakened=weakened: replace_once(text, original, weakened),
+            gate,
+        )
     launch_scope = Path("crates/astrid-capsule/src/engine/mcp/launch_scope.rs")
     yield (
         "MCP native startup loses the reserved owner and prepared start",
