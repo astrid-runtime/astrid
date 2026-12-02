@@ -40,15 +40,15 @@ def defects():
     )
     handoff = Path("crates/astrid-mcp/src/process_transport/cleanup_handoff.rs")
     yield (
-        "MCP native cleanup loses the child or termination writer",
+        "MCP native cleanup may replace its first request",
         handoff,
-        lambda text: replace_once(text, "task matches Some(result) && spawn.ensures((work, mode), result)", "task.is_some()"),
+        lambda text: replace_once(text, "*final(pending) == if changed { Some(mode) } else { *old(pending) }", "final(pending).is_some()"),
         current_start,
     )
     yield (
-        "MCP native cleanup may follow close with a duplicate task",
+        "MCP native cleanup may notify again after the first request",
         handoff,
-        lambda text: replace_once(text, "final(owned).is_none(),", "true,"),
+        lambda text: replace_once(text, "changed == old(pending).is_none(),", "true,").replace("if changed { Some(mode) }", "if old(pending).is_none() { Some(mode) }"),
         current_start,
     )
     activation = Path("crates/astrid-capsule/src/engine/mcp_cleanup.rs")
@@ -94,6 +94,12 @@ def defects():
             lambda text, exact=exact: replace_once(text, exact, "true"),
             current_start,
         )
+    yield (
+        "MCP shutdown may skip a detached child under a reused name",
+        supervision,
+        lambda text: replace_once(text, "Some(slot) if matches(slot, receipt) => None", "Some(_) => None"),
+        supervision,
+    )
     yield (
         "MCP supervisor may remember a different child receipt",
         supervision,

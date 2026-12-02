@@ -91,39 +91,29 @@ fn publish_installed_tool_list(
     (accepted, visible)
 }
 
-/// Hand the exact child and completion writer to one cleanup task, even when
-/// close and destruction both try to consume the owner.
-fn owned_child_cleanup_handoff(
-    child: u64, receipt: u64, graceful: bool,
-) -> (out: (Option<(u64, u64, bool)>, Option<(u64, u64, bool)>))
-    ensures out == (Some((child, receipt, graceful)), None),
+/// A directly requested stop and transport drop share one sticky request.
+fn owned_child_cleanup_request(graceful: bool) -> (out: (Option<bool>, bool, bool))
+    ensures out == (Some(graceful), true, false),
 {
-    let mut owner = Some((child, receipt));
-    let first = crate::mcp_cleanup_handoff::schedule(&mut owner, graceful,
-        |work: (u64, u64), mode: bool| -> (task: (u64, u64, bool))
-            ensures task == (work.0, work.1, mode),
-        { (work.0, work.1, mode) },
-    );
-    let later_drop = crate::mcp_cleanup_handoff::schedule(&mut owner, false,
-        |work: (u64, u64), mode: bool| -> (task: (u64, u64, bool))
-            ensures task == (work.0, work.1, mode),
-        { (work.0, work.1, mode) },
-    );
-    (first, later_drop)
+    let mut pending = None;
+    let first = crate::mcp_cleanup_handoff::request(&mut pending, graceful);
+    let later_drop = crate::mcp_cleanup_handoff::request(&mut pending, false);
+    (pending, first, later_drop)
 }
 
-/// The spawned child and its recorded receipt stay paired when pipe setup starts.
-fn retained_launch_observation(child: u64, receipt: u64, pipes_ready: bool)
-    -> (out: (Result<u64, u64>, u64))
-    ensures out == ((if pipes_ready { Ok(child) } else { Err(child) }), receipt),
+/// Recording the receipt keeps the child and its actor endpoints intact on
+/// both pipe outcomes. The native adapter creates the channel pairs.
+fn retained_launch_observation(child: u64, receipt: u64, writer: u64, requests: u64, pipes_ready: bool)
+    -> (out: (Result<u64, u64>, u64, u64, u64))
+    ensures out == ((if pipes_ready { Ok(child) } else { Err(child) }), receipt, writer, requests),
 {
-    let (spawned, recorded) = crate::mcp_registration_receipt::retain((child, receipt),
-        |spawned: &(u64, u64)| -> (observed: u64)
+    let (spawned, recorded) = crate::mcp_registration_receipt::retain((child, receipt, writer, requests),
+        |spawned: &(u64, u64, u64, u64)| -> (observed: u64)
             ensures observed == spawned.1,
         { spawned.1 },
     );
     let configured = if pipes_ready { Ok(spawned.0) } else { Err(spawned.0) };
-    (configured, recorded)
+    (configured, recorded, spawned.2, spawned.3)
 }
 
 /// Sealing detaches the exact registry and observes every retained child,
@@ -140,6 +130,22 @@ fn sealed_mcp_supervisor(prior: bool, mut running: HashMap<String, u64>, receipt
         !closed, || -> (out: u64) ensures out == child, { child },
     );
     (rows, late)
+}
+
+/// A replacement under the same key cannot shelter an older child.
+fn request_detached_child(batch: Option<&u64>, recorded: &(u64, u64)) -> (out: Option<u64>)
+    ensures out == if batch.is_none() || *batch.unwrap() != recorded.0 {
+        Some(recorded.1)
+    } else {
+        None
+    },
+{
+    crate::mcp_supervision_policy::request_detached(batch, recorded,
+        |slot: &u64, receipt: &(u64, u64)| -> (same: bool) ensures same == (*slot == receipt.0),
+        { *slot == receipt.0 },
+        |receipt: &(u64, u64)| -> (child: u64) ensures child == receipt.1,
+        { receipt.1 },
+    )
 }
 
 /// The observed child receipt joins the existing pending receipts.

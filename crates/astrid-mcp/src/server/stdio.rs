@@ -17,7 +17,7 @@ use crate::types::{ServerInfo, ToolDefinition};
 #[must_use]
 pub struct StdioStart<'a> {
     manager: &'a ServerManager,
-    registration: &'a Registration,
+    registration: &'a Arc<Registration>,
 }
 
 /// The process transport from a completed native start, before negotiation.
@@ -29,7 +29,7 @@ pub(crate) fn start_stdio(start: StdioStart<'_>) -> McpResult<StartedStdio> {
 }
 
 impl<'a> StdioStart<'a> {
-    pub(super) fn new(manager: &'a ServerManager, registration: &'a Registration) -> Self {
+    pub(super) fn new(manager: &'a ServerManager, registration: &'a Arc<Registration>) -> Self {
         Self {
             manager,
             registration,
@@ -82,7 +82,7 @@ impl<'a> StdioStart<'a> {
                 .supervision
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .record(self.registration.key(), receipt.clone());
+                .record(self.registration, receipt.clone());
             self.registration.record_termination(receipt);
         })
         .map_err(|error| McpError::ServerStartFailed {

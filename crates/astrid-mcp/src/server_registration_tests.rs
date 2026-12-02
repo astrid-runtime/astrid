@@ -228,6 +228,37 @@ async fn exact_stop_reaps_unpublished_child_after_name_reuse() {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn shutdown_reaps_detached_child_while_its_transport_owner_is_parked() {
+    let name = "detached-at-shutdown";
+    let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+    let (_, connecting, pid, pause) = park_unpublished_child(&manager, name).await;
+    let detached = manager.running.write().await.remove(name).unwrap();
+    let replacement = manager
+        .register(name, ServerConfig::stdio(name, "unused"))
+        .await
+        .unwrap();
+    assert!(!Arc::ptr_eq(&replacement, &detached.registration));
+
+    tokio::time::timeout(Duration::from_secs(6), manager.shutdown())
+        .await
+        .expect("detached process must not depend on its waiting transport")
+        .unwrap();
+    assert_process_terminated(pid);
+    assert!(!connecting.is_finished(), "handshake is still parked");
+
+    pause.resume();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(6), connecting)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    drop(detached);
+}
+
+#[cfg(unix)]
 mod pipe_setup_failure {
     use super::*;
     use process_wrap::tokio::{ChildWrapper, CommandWrap, CommandWrapper};

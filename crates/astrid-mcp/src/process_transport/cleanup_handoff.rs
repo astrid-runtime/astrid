@@ -1,24 +1,17 @@
-//! Transfer the owned native cleanup work to the task at most once.
+//! Preserve the first cleanup request for the child actor.
 use vstd::prelude::*;
 
 verus! {
 
-pub(super) fn schedule<T, M, R, F: FnOnce(T, M) -> R>(
-    owned: &mut Option<T>, mode: M, spawn: F,
-) -> (task: Option<R>)
-    requires match *old(owned) {
-        Some(work) => spawn.requires((work, mode)),
-        None => true,
-    },
-    ensures
-        final(owned).is_none(),
-        match *old(owned) {
-            Some(work) => task matches Some(result) && spawn.ensures((work, mode), result),
-            None => task.is_none(),
-        },
+pub(super) fn request<M>(pending: &mut Option<M>, mode: M) -> (changed: bool)
+    ensures changed == old(pending).is_none(),
+        *final(pending) == if changed { Some(mode) } else { *old(pending) },
 {
-    let work = owned.take()?;
-    Some(spawn(work, mode))
+    if pending.is_some() {
+        return false;
+    }
+    *pending = Some(mode);
+    true
 }
 
 }

@@ -30,6 +30,24 @@ pub(super) fn admit<R, F: FnOnce() -> R>(accepting: bool, insert: F) -> (result:
     if accepting { Some(insert()) } else { None }
 }
 
+pub(super) fn request_detached<S, T, R, M, F>(
+    row: Option<&S>, receipt: &T, matches: M, stop: F,
+) -> (result: Option<R>)
+    where M: Fn(&S, &T) -> bool, F: FnOnce(&T) -> R,
+    requires
+        row matches Some(slot) ==> matches.requires((slot, receipt)),
+        stop.requires((receipt,)),
+    ensures
+        row.is_none() ==> result.is_some(),
+        row matches Some(slot) ==> matches.ensures((slot, receipt), result.is_none()),
+        result matches Some(out) ==> stop.ensures((receipt,), out),
+{
+    match row {
+        Some(slot) if matches(slot, receipt) => None,
+        _ => Some(stop(receipt)),
+    }
+}
+
 pub(super) fn remember<T>(receipts: &mut Vec<T>, observed: T)
     ensures final(receipts)@ == old(receipts)@.push(observed),
 {

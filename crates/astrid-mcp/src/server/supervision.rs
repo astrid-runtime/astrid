@@ -1,13 +1,22 @@
 //! Manager lifetime admission and native child cleanup across registry removal.
 
-use super::ServerManager;
+use std::sync::{Arc, Weak};
+
+use super::{Registration, ServerManager};
 use crate::error::{McpError, McpResult};
 use crate::process_transport::ProcessTermination;
 
 #[derive(Default)]
 pub(super) struct Supervision {
     closed: bool,
-    receipts: Vec<(String, ProcessTermination)>,
+    receipts: Vec<ChildReceipt>,
+}
+
+#[derive(Clone)]
+struct ChildReceipt {
+    registration: Weak<Registration>,
+    name: String,
+    termination: ProcessTermination,
 }
 
 impl Supervision {
@@ -15,10 +24,21 @@ impl Supervision {
         !self.closed
     }
 
-    pub(super) fn record(&mut self, name: &str, receipt: ProcessTermination) {
+    pub(super) fn record(
+        &mut self,
+        registration: &Arc<Registration>,
+        termination: ProcessTermination,
+    ) {
         self.receipts
-            .retain(|(_, prior)| !prior.finished_successfully());
-        super::supervision_policy::remember(&mut self.receipts, (name.to_owned(), receipt));
+            .retain(|prior| !prior.termination.finished_successfully());
+        super::supervision_policy::remember(
+            &mut self.receipts,
+            ChildReceipt {
+                registration: Arc::downgrade(registration),
+                name: registration.key().to_owned(),
+                termination,
+            },
+        );
     }
 }
 
@@ -50,19 +70,39 @@ impl ServerManager {
             }
         }
 
+        // A detached registration may have a service held by a retirement
+        // caller. Ask its actor directly so teardown need not make progress
+        // in that caller before shutdown can finish.
+        for receipt in &receipts {
+            super::supervision_policy::request_detached(
+                rows.get(&receipt.name),
+                receipt,
+                |row, record| {
+                    record
+                        .registration
+                        .ptr_eq(&Arc::downgrade(&row.registration))
+                },
+                |record| record.termination.force(),
+            );
+        }
+
         let mut result = Ok(());
         for (name, server) in rows {
             let stopped = self.stop_owned(&name, server).await;
             result = result.and(stopped);
         }
-        for (name, receipt) in receipts {
-            let terminated = receipt.wait().await.map_err(|error| {
+        let mut native_result = Ok(());
+        for ChildReceipt {
+            name, termination, ..
+        } in receipts
+        {
+            let terminated = termination.wait().await.map_err(|error| {
                 McpError::ConnectionFailed(format!(
                     "MCP shutdown could not confirm cleanup for {name}: {error}"
                 ))
             });
-            result = result.and(terminated);
+            native_result = native_result.and(terminated);
         }
-        result
+        native_result.and(result)
     }
 }
