@@ -80,6 +80,7 @@ impl V2Position {
 pub(crate) struct EntryRequest {
     pub(crate) session_id: SessionId,
     pub(crate) principal: Option<PrincipalId>,
+    pub(crate) principal_uid: Option<PrincipalUid>,
     pub(crate) actor: Option<AuditActor>,
     pub(crate) action: AuditAction,
     pub(crate) authorization: AuthorizationProof,
@@ -295,6 +296,19 @@ impl AuditLog {
         })
     }
 
+    // Resolve before the append can suspend. Retries must sign the same owner
+    // even if the alias is removed or reassigned while they wait.
+    pub(super) fn capture_principal_uid(
+        &self,
+        principal: Option<&PrincipalId>,
+    ) -> Option<PrincipalUid> {
+        let principal = principal?;
+        self.v2_signer()?
+            .principals
+            .as_ref()?
+            .resolve_uid(principal)
+    }
+
     /// Create and sign the next entry of a chain whose head hash is
     /// `previous_hash` and whose head v2 position is `previous`.
     pub(crate) fn sign_entry(
@@ -313,17 +327,11 @@ impl AuditLog {
             }
             return Ok(sign_v1(request, previous_hash, &self.runtime_key));
         };
-        let principal_uid = request.principal.as_ref().and_then(|principal| {
-            signer
-                .principals
-                .as_ref()
-                .and_then(|resolver| resolver.resolve_uid(principal))
-        });
         let chain_id = derive_chain_id(
             &signer.registry.registry_id(),
             &request.session_id,
             request.principal.as_ref(),
-            principal_uid.as_ref(),
+            request.principal_uid.as_ref(),
         );
         let key_epoch = signer.registry.head_seq();
         if previous.is_some_and(|head| head.key_epoch > key_epoch) {
@@ -343,7 +351,7 @@ impl AuditLog {
             EntryV2Draft {
                 session_id: request.session_id,
                 principal: request.principal,
-                principal_uid,
+                principal_uid: request.principal_uid,
                 actor: request.actor,
                 action: request.action,
                 authorization: request.authorization,
