@@ -15,7 +15,7 @@ mod retirement;
 
 pub(super) struct RetirementSubject {
     owner: PrincipalId,
-    uid: PrincipalUid,
+    pub(super) uid: PrincipalUid,
     registration: DeviceRevocationTarget,
 }
 

@@ -907,27 +907,32 @@ async fn handle_admin_request(
     };
 
     let success_row_skipped = audit_handlers::omit_success_admin_audit(&req.kind);
-    let body = match req.kind {
+    let (body, self_retirement) = match req.kind {
         AdminRequestKind::PairDeviceRevoke { principal, key_id } => {
-            pair_device_handlers::pair_device_revoke(
+            let reply = pair_device_handlers::pair_device_revoke(
                 kernel,
                 Some(&authorization),
                 &principal,
                 &key_id,
                 Some(&context),
             )
-            .await
+            .await;
+            (reply.body, reply.self_retirement)
         },
-        AdminRequestKind::PairDeviceList { principal } => {
+        AdminRequestKind::PairDeviceList { principal } => (
             pair_device_handlers::pair_device_list(
                 kernel,
                 Some(&authorization),
                 &principal,
                 Some(&context),
             )
-            .await
-        },
-        kind => handlers::dispatch_authorized(kernel, &authorization, kind).await,
+            .await,
+            None,
+        ),
+        kind => (
+            handlers::dispatch_authorized(kernel, &authorization, kind).await,
+            None,
+        ),
     };
     if success_row_skipped && let Some(error) = audit_handlers::skipped_row_failure(&body) {
         record_admin_request_failure(kernel, &context, &error).await;
@@ -937,6 +942,9 @@ async fn handle_admin_request(
         response_topic,
         caller.as_str(),
         device,
-        AdminKernelResponse::for_request(request_id, body),
+        astrid_core::kernel_api::AdminRetirementReply {
+            response: AdminKernelResponse::for_request(request_id, body),
+            self_retirement,
+        },
     );
 }

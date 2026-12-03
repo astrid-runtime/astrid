@@ -447,6 +447,7 @@ async fn pair_device_dispatch(
                 None,
             )
             .await
+            .body
         },
         _ => AdminResponseBody::Error("not a pair-device request".to_string()),
     }

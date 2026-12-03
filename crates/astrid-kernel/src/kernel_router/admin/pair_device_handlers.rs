@@ -18,6 +18,10 @@
 
 mod deny_patterns;
 mod device_fence;
+mod device_revocation_reply;
+
+pub(super) use device_revocation_reply::RevocationReply;
+use device_revocation_reply::confirm_device_retirement;
 
 pub(super) use super::pair_issue_result::PairIssueError;
 use super::pair_issue_result::{self, Inserted};
@@ -25,17 +29,15 @@ use super::pair_issue_result::{self, Inserted};
 use std::sync::Arc;
 
 use astrid_capabilities::{CapabilityCheck, device_scope_within};
-use astrid_capsule::profile_cache::{
-    DeviceRemoval, PairProfilePublication, PublishedRemoval, RemovalConfirmationError,
-};
+use astrid_capsule::profile_cache::{DeviceRemoval, PairProfilePublication};
 use astrid_core::PrincipalId;
 use astrid_core::groups::GroupConfig;
 use astrid_core::kernel_api::{
     AdminResponseBody, DeviceKeyInfo, PairScopeArg, PairTokenIssued, PairTokenRedeemed,
 };
 use astrid_core::profile::{
-    AuthMethod, CapabilityPattern, DeviceKey, DeviceKeyId, DevicePubkey, DeviceRevocationTarget,
-    DeviceScope, PrincipalProfile, ProfileError, ProfileReplacement,
+    AuthMethod, CapabilityPattern, DeviceKey, DeviceKeyId, DevicePubkey, DeviceScope,
+    PrincipalProfile, ProfileError, ProfileReplacement,
 };
 use tracing::{info, warn};
 
@@ -661,7 +663,8 @@ pub(super) async fn pair_device_list(
         list_profile_devices(kernel, target)
     });
     if let Some(context) = audit {
-        super::request_authorization::record_pair_profile_outcome(kernel, context, &result).await;
+        super::request_authorization::record_pair_profile_outcome(kernel, context, result.as_ref())
+            .await;
     }
     result.unwrap_or_else(PairIssueError::into_body)
 }
@@ -710,15 +713,16 @@ pub(super) async fn pair_device_revoke(
     principal: &PrincipalId,
     key_id: &str,
     audit: Option<&super::request_authorization::AdminAuthorizationContext<'_>>,
-) -> AdminResponseBody {
+) -> RevocationReply {
     let confirm = ProfileReplacement::confirm;
     let _guard = kernel.admin_write_lock.lock().await;
     let body =
         revoke_with_publication_barrier(kernel, authorization, principal, key_id, confirm).await;
     if let Some(context) = audit {
-        super::request_authorization::record_pair_profile_outcome(kernel, context, &body).await;
+        let outcome = body.as_ref().map(|reply| &reply.body);
+        super::request_authorization::record_pair_profile_outcome(kernel, context, outcome).await;
     }
-    body.unwrap_or_else(PairIssueError::into_body)
+    body.unwrap_or_else(|error| RevocationReply::without_retirement(error.into_body()))
 }
 
 #[cfg(all(test, unix))]
@@ -733,7 +737,7 @@ pub(super) async fn revoke_with_failed_directory_sync(
         Err(std::io::Error::other("test directory sync failure"))
     })
     .await
-    .unwrap_or_else(PairIssueError::into_body)
+    .map_or_else(PairIssueError::into_body, |reply| reply.body)
 }
 
 async fn revoke_with_publication_barrier(
@@ -742,7 +746,7 @@ async fn revoke_with_publication_barrier(
     principal: &PrincipalId,
     key_id: &str,
     confirm: impl FnOnce(&ProfileReplacement) -> std::io::Result<()>,
-) -> Result<AdminResponseBody, PairIssueError> {
+) -> Result<RevocationReply, PairIssueError> {
     let key_id = DeviceKeyId::new(key_id).map_err(PairIssueError::BadInput)?;
     let publication = kernel.profile_cache.lock_pair_publication().await;
     let captured = match authorization {
@@ -761,7 +765,8 @@ async fn revoke_with_publication_barrier(
                     key_id.as_str(),
                     target,
                 )
-                .await;
+                .await
+                .map(RevocationReply::without_retirement);
             },
             _ => {
                 return Err(PairIssueError::Unauthorized(
@@ -789,6 +794,7 @@ async fn revoke_with_publication_barrier(
         captured,
     )
     .await?;
+    let retired_uid = fenced.uid;
     let removal = device_fence::remove_after_fences(kernel, authorization, &publication, fenced)?;
     let published = match removal {
         Ok(DeviceRemoval::Removed(removed)) => removed,
@@ -808,70 +814,7 @@ async fn revoke_with_publication_barrier(
             )));
         },
     };
-    confirm_device_retirement(kernel, authorization, published, confirm).await
-}
-
-async fn confirm_device_retirement(
-    kernel: &Arc<crate::Kernel>,
-    authorization: Option<&AuthorizedRequest>,
-    published: PublishedRemoval<ProfileReplacement, (PrincipalId, DeviceRevocationTarget)>,
-    confirm: impl FnOnce(&ProfileReplacement) -> std::io::Result<()>,
-) -> Result<AdminResponseBody, PairIssueError> {
-    let (owner, registration) = published.subject();
-    let retired_generation = registration
-        .registration()
-        .map(|id| uuid::Uuid::from(id).as_u128());
-    let receipt = kernel
-        .device_sessions
-        .retire_registration(owner, registration)
-        .await
-        .map_err(|error| {
-            PairIssueError::Internal(format!(
-                "device removed but session retirement failed: {error}"
-            ))
-        })?;
-    let receipt = published
-        .confirm_matching(
-            receipt,
-            |(owner, registration), candidate| {
-                candidate.certifies_subject(
-                    owner.as_str(),
-                    registration.key().as_str(),
-                    registration
-                        .registration()
-                        .map(|id| uuid::Uuid::from(id).as_u128()),
-                )
-            },
-            |path| confirm(path),
-        )
-        .map_err(|error| match error {
-            RemovalConfirmationError::ReceiptMismatch => PairIssueError::Internal(
-                "device session retirement returned a different registration".to_owned(),
-            ),
-            RemovalConfirmationError::Barrier(error) => PairIssueError::Internal(format!(
-                "device removed from live profile but persistence is unconfirmed: {error}"
-            )),
-        })?;
-
-    info!(
-        principal = receipt.principal(),
-        key_id = receipt.key_id(),
-        security_event = true,
-        "Layer 6 auth.pair.revoke"
-    );
-
-    let retired_calling_device = authorization.is_some_and(|caller| {
-        calling_device_matches_revocation(
-            caller,
-            receipt.principal(),
-            receipt.key_id(),
-            retired_generation,
-        )
-    });
-    Ok(AdminResponseBody::PairDeviceRevoked {
-        key_id: receipt.key_id().to_owned(),
-        retired_calling_device,
-    })
+    confirm_device_retirement(kernel, authorization, published, retired_uid, confirm).await
 }
 
 async fn cancel_unpublished_pairing(
@@ -958,26 +901,6 @@ async fn settle_pair_activation_before_revocation(
         )
         .await
         .map_err(|error| PairIssueError::Internal(error.to_string()))
-}
-
-fn calling_device_matches_revocation(
-    caller: &AuthorizedRequest,
-    retired_principal: &str,
-    retired_key: &str,
-    retired_generation: Option<u128>,
-) -> bool {
-    let matches_key = caller
-        .device_key_id
-        .as_ref()
-        .is_some_and(|key| key.as_str() == retired_key);
-    super::self_device_revocation::matches_registration(
-        caller.principal.as_str() == retired_principal,
-        matches_key,
-        caller
-            .device_registration
-            .map(|id| uuid::Uuid::from(id).as_u128()),
-        retired_generation,
-    )
 }
 
 fn err_bad_input(msg: String) -> AdminResponseBody {

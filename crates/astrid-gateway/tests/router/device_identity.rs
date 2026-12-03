@@ -118,6 +118,34 @@ enum SelfRevocationFence {
     Shared(Option<(&'static str, u64)>),
 }
 
+#[derive(Clone, Copy)]
+enum SelfRetirementEvidence {
+    Matching,
+    Legacy,
+    OtherGeneration,
+    Missing,
+}
+
+#[tokio::test]
+async fn self_revocation_requires_the_original_generation_in_the_reply() {
+    use SelfRetirementEvidence::{Legacy, Missing, OtherGeneration};
+    for (evidence, expected) in [
+        (OtherGeneration, StatusCode::UNAUTHORIZED),
+        (Missing, StatusCode::UNAUTHORIZED),
+        (Legacy, StatusCode::NO_CONTENT),
+    ] {
+        check_self_revocation(
+            SelfRevocationFence::Standalone,
+            true,
+            true,
+            evidence,
+            expected,
+            true,
+        )
+        .await;
+    }
+}
+
 #[tokio::test]
 async fn only_confirmed_self_revocation_returns_an_empty_acknowledgement() {
     use SelfRevocationFence::{Shared, Standalone};
@@ -165,6 +193,7 @@ async fn only_confirmed_self_revocation_returns_an_empty_acknowledgement() {
             fence,
             retired_calling_device,
             returned_key_matches,
+            SelfRetirementEvidence::Matching,
             expected,
             bearer_revoked,
         )
@@ -176,11 +205,12 @@ async fn check_self_revocation(
     fence: SelfRevocationFence,
     retired_calling_device: bool,
     returned_key_matches: bool,
+    evidence: SelfRetirementEvidence,
     expected: StatusCode,
     bearer_revoked: bool,
 ) {
     use SelfRevocationFence::Shared;
-    use astrid_core::kernel_api::{AdminKernelResponse, AdminRequestKind, AdminResponseBody};
+    use astrid_core::kernel_api::AdminRequestKind;
     use astrid_events::{
         AstridEvent, EventBus, EventMetadata,
         ipc::{IpcMessage, IpcPayload},
@@ -197,12 +227,14 @@ async fn check_self_revocation(
     let live_fences = Arc::clone(&config.revoked_key_ids);
     let principal = PrincipalId::new("registered").unwrap();
     let key = "0123456789abcdef";
-    let registration = uuid::Uuid::new_v4().to_string().parse().unwrap();
+    let registration = (!matches!(evidence, SelfRetirementEvidence::Legacy))
+        .then(|| uuid::Uuid::new_v4().to_string().parse().unwrap());
+    let retired_principal = principal.clone();
     let bearer = astrid_gateway::auth::mint_device_bearer(
         &state.signing.signer,
         &principal,
         key,
-        Some(registration),
+        registration,
         600,
     );
     let kind = AdminRequestKind::PairDeviceRevoke {
@@ -218,7 +250,7 @@ async fn check_self_revocation(
         let IpcPayload::RawJson(body) = &message.payload else {
             panic!("expected admin request")
         };
-        assert_eq!(message.device_registration_id, Some(registration.into()));
+        assert_eq!(message.device_registration_id, registration.map(Into::into));
         if let Shared(Some((owner, epoch))) = fence {
             let owner = PrincipalId::new(owner).unwrap();
             let key = astrid_core::profile::DeviceKeyId::new(key).unwrap();
@@ -230,19 +262,13 @@ async fn check_self_revocation(
         } else {
             "fedcba9876543210"
         };
-        let response = AdminKernelResponse::for_request(
-            Some(body["request_id"].as_str().unwrap().to_owned()),
-            AdminResponseBody::PairDeviceRevoked {
-                key_id: returned_key.to_owned(),
-                retired_calling_device,
-            },
-        );
-        let wire = serde_json::to_value(response).unwrap();
-        assert_eq!(
-            wire["data"]
-                .get("retired_calling_device")
-                .and_then(serde_json::Value::as_bool),
-            retired_calling_device.then_some(true)
+        let wire = self_retirement_wire(
+            body["request_id"].as_str().unwrap(),
+            returned_key,
+            retired_calling_device,
+            evidence,
+            retired_principal,
+            registration,
         );
         bus.publish(AstridEvent::Ipc {
             metadata: EventMetadata::new("test::kernel"),
@@ -268,4 +294,53 @@ async fn check_self_revocation(
                 .is_empty()
         );
     }
+}
+
+fn self_retirement_wire(
+    request_id: &str,
+    returned_key: &str,
+    retired_calling_device: bool,
+    evidence: SelfRetirementEvidence,
+    retired_principal: PrincipalId,
+    registration: Option<astrid_core::profile::DeviceRegistrationId>,
+) -> serde_json::Value {
+    use astrid_core::kernel_api::{
+        AdminKernelResponse, AdminResponseBody, AdminRetirementReply, SelfDeviceRetirement,
+    };
+    let response = AdminKernelResponse::for_request(
+        Some(request_id.to_owned()),
+        AdminResponseBody::PairDeviceRevoked {
+            key_id: returned_key.to_owned(),
+            retired_calling_device,
+        },
+    );
+    let registration_id = match evidence {
+        SelfRetirementEvidence::OtherGeneration => {
+            Some(uuid::Uuid::new_v4().to_string().parse().unwrap())
+        },
+        _ => registration,
+    };
+    let self_retirement = (retired_calling_device
+        && !matches!(evidence, SelfRetirementEvidence::Missing))
+    .then_some(SelfDeviceRetirement {
+        principal: retired_principal,
+        principal_uid: astrid_core::PrincipalUid::from_bytes([1; 32]),
+        registration_id,
+    });
+    let wire = serde_json::to_value(AdminRetirementReply {
+        response,
+        self_retirement,
+    })
+    .unwrap();
+    let compatible: AdminKernelResponse = serde_json::from_value(wire.clone()).unwrap();
+    assert!(
+        matches!(compatible.body, AdminResponseBody::PairDeviceRevoked { key_id, .. } if key_id == returned_key)
+    );
+    assert_eq!(
+        wire["data"]
+            .get("retired_calling_device")
+            .and_then(serde_json::Value::as_bool),
+        retired_calling_device.then_some(true)
+    );
+    wire
 }

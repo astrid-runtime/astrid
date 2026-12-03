@@ -4,24 +4,27 @@ use vstd::prelude::*;
 use vstd::std_specs::hash::{builds_valid_hashers, hash_map_inv};
 
 use crate::gateway_device_address::{DEVICE_OWNER_PREFIX, fenced_at, rejects_owned_device_bearer};
-use crate::gateway_revocation_ack::Retirement;
+use crate::gateway_revocation_ack::{CallerBinding, RetiredBinding, Retirement};
 
 verus! {
 
 fn retirement_marker_requires_scoped_fence<S: BuildHasher>(
     request: u64, owner: &str, route_key: &str, retired_key: &str,
-    same_owner: bool, caller_key: Option<&str>, kernel_confirmed_self: bool,
+    caller: &CallerBinding, retired: Option<RetiredBinding>,
     issued: u64, live: &HashMap<String, u64, S>, publish_ok: bool,
 ) -> (marker: Option<u64>)
     requires hash_map_inv(live), builds_valid_hashers::<S>(),
-    ensures marker == if retired_key@ == route_key@ && same_owner && kernel_confirmed_self
-        && (caller_key matches Some(key) && key@ == route_key@)
+    ensures marker == if retired_key@ == route_key@ && caller.same_owner
+        && (caller.key matches Some(key) && key@ == route_key@)
+        && (retired matches Some(receipt) && receipt.alias@ == owner@
+            && receipt.generation == caller.generation
+            && (caller.uid matches Some(uid) ==> uid@ == receipt.uid@))
         && publish_ok
         && fenced_at(live, DEVICE_OWNER_PREFIX@ + owner@ + "/"@ + route_key@, issued)
     { Some(request) } else { None },
 {
     let bound = Retirement::bind(
-        request, (&owner, route_key), same_owner, caller_key, retired_key, kernel_confirmed_self,
+        request, (&owner, route_key), owner, caller, retired_key, retired,
     )?;
     let (actual_owner, actual_key) = bound.target();
     let fenced = if publish_ok && (!bound.needs_self_ack()

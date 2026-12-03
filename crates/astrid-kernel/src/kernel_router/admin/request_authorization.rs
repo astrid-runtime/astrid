@@ -146,7 +146,7 @@ pub(super) async fn authorize_admin_request(
                     | PairIssueError::BadInput(reason)
                     | PairIssueError::Internal(reason) => reason.clone(),
                 };
-                record_pair_profile_outcome(kernel, context, &Err(error)).await;
+                record_pair_profile_outcome(kernel, context, Err(&error)).await;
                 return Err(reason);
             },
         }
@@ -197,7 +197,7 @@ async fn record_admin_success(
 pub(super) async fn record_pair_profile_outcome(
     kernel: &Arc<crate::Kernel>,
     context: &AdminAuthorizationContext<'_>,
-    body: &Result<AdminResponseBody, super::pair_issue_result::PairIssueError>,
+    body: Result<&AdminResponseBody, &super::pair_issue_result::PairIssueError>,
 ) {
     use super::pair_issue_result::PairIssueError;
     match body {

@@ -35,6 +35,29 @@ pub struct AdminKernelResponse {
     pub body: AdminResponseBody,
 }
 
+/// The subject actually retired by a successful self-revocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelfDeviceRetirement {
+    /// The retired registration's profile owner.
+    pub principal: PrincipalId,
+    /// The durable owner identity used for the retirement.
+    pub principal_uid: crate::PrincipalUid,
+    /// The retired generation. Absence denotes a legacy generationless key.
+    pub registration_id: Option<crate::profile::DeviceRegistrationId>,
+}
+
+/// Additive retirement evidence on a correlated management reply.
+/// Existing clients can continue decoding the embedded admin response alone.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminRetirementReply {
+    /// The original typed management response and request ID.
+    #[serde(flatten)]
+    pub response: AdminKernelResponse,
+    /// Present only after confirming retirement of the authenticated device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_retirement: Option<SelfDeviceRetirement>,
+}
+
 /// Durable provenance for one authenticated principal's distro installation.
 ///
 /// This is control-plane state, not an ordinary home file. The kernel stores

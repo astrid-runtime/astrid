@@ -529,14 +529,11 @@ pub async fn delete_principal_device(
         .map_err(|e| GatewayError::BadRequest(format!("invalid principal id: {e}")))?;
     let caller = caller_from(&req)?;
     let client = state.admin_client_for(caller)?;
-    let resp = client
-        .request(AdminRequestKind::PairDeviceRevoke {
-            principal: principal.clone(),
-            key_id: key_id.clone(),
-        })
+    let reply = client
+        .revoke_device(principal.clone(), key_id.clone())
         .await
         .map_err(daemon_internal)?;
-    match resp {
+    match reply.response.body {
         AdminResponseBody::PairDeviceRevoked {
             key_id: retired_key,
             retired_calling_device,
@@ -547,6 +544,7 @@ pub async fn delete_principal_device(
                 (&principal, &key_id),
                 retired_key,
                 retired_calling_device,
+                reply.self_retirement.as_ref(),
             )
             .await
         },

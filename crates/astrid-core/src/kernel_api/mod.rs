@@ -45,9 +45,10 @@ pub use projection_names::{
 };
 pub use readiness::{AgentLoopReadiness, AgentReadinessProbe, CapsuleTopicProbe, MissingImport};
 pub use response_types::{
-    AdminKernelResponse, AdminResponseBody, AgentSummary, AuditHealth, AuditPruneResult,
-    AuditStats, DeviceKeyInfo, DistroCapsuleProvenance, DistroProvenance, GroupSummary,
-    InviteIssued, InviteRedeemed, InviteSummary, PairTokenIssued, PairTokenRedeemed, ResourceUsage,
+    AdminKernelResponse, AdminResponseBody, AdminRetirementReply, AgentSummary, AuditHealth,
+    AuditPruneResult, AuditStats, DeviceKeyInfo, DistroCapsuleProvenance, DistroProvenance,
+    GroupSummary, InviteIssued, InviteRedeemed, InviteSummary, PairTokenIssued, PairTokenRedeemed,
+    ResourceUsage, SelfDeviceRetirement,
 };
 pub use status::{DaemonStatus, PrincipalConnectionCount};
 

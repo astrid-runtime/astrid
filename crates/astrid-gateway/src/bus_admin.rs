@@ -46,6 +46,7 @@ use anyhow::{Context, Result, anyhow};
 use astrid_core::PrincipalId;
 use astrid_core::kernel_api::{
     AdminKernelRequest, AdminKernelResponse, AdminRequestKind, AdminResponseBody,
+    AdminRetirementReply,
 };
 use astrid_events::ipc::{IpcMessage, IpcPayload};
 use astrid_events::{AstridEvent, EventBus, EventMetadata};
@@ -125,6 +126,26 @@ impl BusAdminClient {
     /// Returns an error on serialisation failure, timeout, or a
     /// response shape the dispatcher refuses to deserialise.
     pub async fn request(&self, kind: AdminRequestKind) -> Result<AdminResponseBody> {
+        self.request_with(kind, decode_admin_body).await
+    }
+
+    pub(crate) async fn revoke_device(
+        &self,
+        principal: PrincipalId,
+        key_id: String,
+    ) -> Result<AdminRetirementReply> {
+        self.request_with(
+            AdminRequestKind::PairDeviceRevoke { principal, key_id },
+            |payload| serde_json::from_value(payload.clone()).ok(),
+        )
+        .await
+    }
+
+    async fn request_with<T>(
+        &self,
+        kind: AdminRequestKind,
+        decode: impl Fn(&Value) -> Option<T>,
+    ) -> Result<T> {
         let request_id = Uuid::new_v4().to_string();
         let want_response = response_topic(&kind);
         let topic = request_topic(&kind);
@@ -191,17 +212,18 @@ impl BusAdminClient {
             let AstridEvent::Ipc { message, .. } = &*event else {
                 continue;
             };
-            if let Some(response) = select_admin_response(&expected_reply, message) {
+            if let Some(response) = select_admin_response(&expected_reply, message, &decode) {
                 return Ok(response);
             }
         }
     }
 }
 
-fn select_admin_response(
+fn select_admin_response<T>(
     expected: &ExpectedReply<'_>,
     message: &IpcMessage,
-) -> Option<AdminResponseBody> {
+    decode: impl FnOnce(&Value) -> Option<T>,
+) -> Option<T> {
     // publish_response emits the typed management envelope as RawJson.
     let IpcPayload::RawJson(value) = &message.payload else {
         return None;
@@ -211,12 +233,14 @@ fn select_admin_response(
         message.topic.as_str(),
         value,
         |payload| payload.get("request_id").and_then(Value::as_str),
-        |payload| {
-            serde_json::from_value::<AdminKernelResponse>(payload.clone())
-                .ok()
-                .map(|response| response.body)
-        },
+        decode,
     )
+}
+
+fn decode_admin_body(payload: &Value) -> Option<AdminResponseBody> {
+    serde_json::from_value::<AdminKernelResponse>(payload.clone())
+        .ok()
+        .map(|response| response.body)
 }
 
 #[cfg(test)]
@@ -247,7 +271,7 @@ mod tests {
 
         let current = make_message(source, topic.clone(), Some(request_id));
         assert!(matches!(
-            select_admin_response(&expected, &current),
+            select_admin_response(&expected, &current, decode_admin_body),
             Some(AdminResponseBody::AgentList(agents)) if agents.is_empty()
         ));
         let wrong_source = make_message(Uuid::from_u128(18), topic.clone(), Some(request_id));
@@ -270,7 +294,7 @@ mod tests {
             missing_request,
             malformed,
         ] {
-            assert!(select_admin_response(&expected, &message).is_none());
+            assert!(select_admin_response(&expected, &message, decode_admin_body).is_none());
         }
     }
 

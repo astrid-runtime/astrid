@@ -2,6 +2,64 @@
 use vstd::prelude::*;
 
 verus! {
+pub(super) struct CallerBinding<'a> {
+    pub(super) same_owner: bool,
+    pub(super) key: Option<&'a str>,
+    pub(super) uid: Option<&'a [u8; 32]>,
+    pub(super) generation: Option<u128>,
+}
+
+pub(super) struct RetiredBinding<'a> {
+    pub(super) alias: &'a str,
+    pub(super) uid: &'a [u8; 32],
+    pub(super) generation: Option<u128>,
+}
+
+pub(super) open spec fn matches_retirement(
+    caller: &CallerBinding, alias: &str, key: &str, retired: Option<RetiredBinding>,
+) -> bool {
+    caller.same_owner && (caller.key matches Some(k) && k@ == key@)
+        && (retired matches Some(r) && r.alias@ == alias@ && r.generation == caller.generation
+            && (caller.uid matches Some(uid) ==> uid@ == r.uid@))
+}
+
+fn confirms(
+    caller: &CallerBinding, alias: &str, key: &str, retired: Option<RetiredBinding>,
+) -> (ok: bool)
+    ensures ok == matches_retirement(caller, alias, key, retired),
+{
+    let Some(retired) = retired else { return false; };
+    let Some(caller_key) = caller.key else { return false; };
+    if !caller.same_owner || caller_key != key || retired.alias != alias {
+        return false;
+    }
+    match (caller.generation, retired.generation) {
+        (Some(expected), Some(received)) if expected == received => {},
+        (None, None) => {},
+        _ => return false,
+    }
+    if let Some(uid) = caller.uid {
+        if uid.as_slice() != retired.uid.as_slice() { return false; }
+        assert(uid@ =~= retired.uid@);
+    }
+    true
+}
+
+/// A known issuance must be covered even if the wall clock moved backward.
+pub(super) fn standalone_epoch(now: Option<u64>, issued: Option<u64>) -> (cutoff: u64)
+    ensures cutoff == match (now, issued) {
+        (None, _) => u64::MAX,
+        (Some(clock), Some(floor)) => if clock >= floor { clock } else { floor },
+        (Some(clock), None) => clock,
+    },
+{
+    let Some(clock) = now else { return u64::MAX; };
+    match issued {
+        Some(floor) if floor > clock => floor,
+        _ => clock,
+    }
+}
+
 /// The original request and target retained from a matching kernel response.
 pub(super) struct Retirement<'a, P, T> {
     request: T,
@@ -16,19 +74,17 @@ impl<'a, P, T> Retirement<'a, P, T> {
     }
 
     pub(super) fn bind(
-        request: T, target: (&'a P, &'a str), same_owner: bool,
-        caller_key: Option<&str>, retired_key: &str, kernel_confirmed_self: bool,
+        request: T, target: (&'a P, &'a str), target_alias: &str,
+        caller: &CallerBinding, retired_key: &str, retired: Option<RetiredBinding>,
     ) -> (out: Option<Self>)
         ensures
             out.is_some() == (retired_key@ == target.1@),
             out matches Some(r) ==>
                 r.binding().0 == request && r.binding().1 == target.0 && r.binding().2 == target.1
-                && r.binding().3 == (same_owner && kernel_confirmed_self
-                    && (caller_key matches Some(key) && key@ == target.1@)),
+                && r.binding().3 == matches_retirement(caller, target_alias, target.1, retired),
     {
         if retired_key != target.1 { return None; }
-        let self_retired = same_owner && kernel_confirmed_self
-            && match caller_key { Some(key) => key == target.1, None => false };
+        let self_retired = confirms(caller, target_alias, target.1, retired);
         Some(Self { request, owner: target.0, key: target.1, self_retired })
     }
 

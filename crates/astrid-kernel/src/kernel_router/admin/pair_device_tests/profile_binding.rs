@@ -307,7 +307,7 @@ async fn queued_profile_operations_reject_a_replaced_authenticating_registration
     ));
     tokio::select! {
         biased;
-        response = &mut revoking => panic!("revocation passed the held administration lock: {response:?}"),
+        response = &mut revoking => panic!("revocation passed the held administration lock: {:?}", response.body),
         () = std::future::ready(()) => {}
     }
     let mut profile = load(&kernel, &caller);
@@ -326,7 +326,7 @@ async fn queued_profile_operations_reject_a_replaced_authenticating_registration
     })
     .await
     .expect("profile operations must finish after releasing the admin lock");
-    for body in [list, revoke] {
+    for body in [list, revoke.body] {
         assert!(
             matches!(&body, AdminResponseBody::Error(reason) if reason.contains("authenticating device")),
             "{body:?}",
@@ -450,9 +450,22 @@ async fn confirmed_revocation_identifies_the_calling_registration() {
     let authority = authorize_admin_request(&kernel, &context, &kind)
         .await
         .unwrap();
-    let response = handlers::dispatch_authorized(&kernel, &authority, kind).await;
+    let reply = super::super::pair_device_handlers::pair_device_revoke(
+        &kernel,
+        Some(&authority),
+        &caller,
+        &key,
+        Some(&context),
+    )
+    .await;
+    let evidence = reply
+        .self_retirement
+        .expect("confirmed self-retirement evidence");
+    assert_eq!(evidence.principal, caller);
+    assert_eq!(evidence.principal_uid, uid);
+    assert_eq!(evidence.registration_id, Some(registration));
     assert!(matches!(
-        response,
+        reply.body,
         AdminResponseBody::PairDeviceRevoked {
             key_id,
             retired_calling_device: true,
