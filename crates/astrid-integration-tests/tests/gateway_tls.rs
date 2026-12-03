@@ -112,7 +112,8 @@ async fn gateway_terminates_tls_for_openapi_endpoint() {
     // ready-signal, so poll a short loop. The TLS handshake itself is
     // what proves readiness — pre-TLS the TCP accept may succeed but
     // the rustls layer would reject.
-    let url = format!("https://localhost:{}/api/openapi.json", addr.port());
+    let origin = format!("https://localhost:{}", addr.port());
+    let url = format!("{origin}/api/openapi.json");
     let mut last_err: Option<reqwest::Error> = None;
     let mut response = None;
     for _ in 0..50 {
@@ -126,7 +127,7 @@ async fn gateway_terminates_tls_for_openapi_endpoint() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     if response.is_some() {
-        check_live_revocations(&state, &client, addr).await;
+        check_live_revocations(&state, &client, &origin).await;
     }
     // Drain the gateway *before* asserting so an assert-panic doesn't
     // leak the server task. `let _` on the send is fine — if shutdown
@@ -158,7 +159,7 @@ async fn gateway_terminates_tls_for_openapi_endpoint() {
     );
 }
 
-async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, addr: SocketAddr) {
+async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, origin: &str) {
     use astrid_events::{
         AstridEvent, EventMetadata,
         ipc::{IpcMessage, IpcPayload, Topic},
@@ -174,7 +175,7 @@ async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, 
     let peer = mint_bearer(&state.signing.signer, &bob, 3600);
     let issued = verify_bearer(state, &bearer).unwrap().issued_at_epoch;
     let paired = verify_bearer(state, &device).unwrap().issued_at_epoch;
-    let url = format!("https://{addr}/api/auth/me");
+    let url = format!("{origin}/api/auth/me");
     for token in [&bearer, &device] {
         assert_eq!(
             client
