@@ -160,6 +160,35 @@ pub fn mint_bearer_scoped(
     format!("{p_b64}.{i_b64}.{e_b64}.{k_b64}.{request_owner}.{s_hex}")
 }
 
+/// Reject a device bearer covered by a legacy global fence or this
+/// principal's own fence.
+///
+/// The legacy lock is released before the owner map is read. Holding both
+/// would couple unrelated writers on the authentication path.
+fn device_revocation_rejects(
+    state: &GatewayState,
+    principal: &PrincipalId,
+    key_id: &str,
+    issued_at_epoch: u64,
+) -> bool {
+    let legacy_epoch = state
+        .revoked_key_ids
+        .read()
+        .expect("revoked-key-id map poisoned — fail-stop on the auth path")
+        .get(key_id)
+        .copied();
+    if legacy_epoch.is_some_and(|revoked_at| issued_at_epoch <= revoked_at) {
+        return true;
+    }
+    let owner_epoch = state
+        .revoked_owner_devices
+        .read()
+        .expect("revoked-owner-device map poisoned — fail-stop on the auth path")
+        .get(principal)
+        .and_then(|devices| devices.get(key_id).copied());
+    owner_epoch.is_some_and(|revoked_at| issued_at_epoch <= revoked_at)
+}
+
 /// Parse and verify a bearer token. Returns the [`CallerContext`] on
 /// success, or `Err` with a generic shape so callers can't tell
 /// which check failed (avoids leaking validity oracle).
@@ -293,21 +322,10 @@ impl CallerContext {
             return Err(GatewayError::Unauthorized);
         }
 
-        // Per-device revocation: a device-scoped bearer minted at-or-before the
-        // moment its `key_id` was revoked (`PairDeviceRevoke`) is a dead session —
-        // stop it immediately rather than waiting for its TTL. Defense in depth: the
-        // key is already gone from the principal's `public_keys`, so every kernel
-        // request would fail closed anyway, but this rejects the HTTP bearer at the
-        // edge. The `iat <= revoked_at` comparison (mirroring principal revocation)
-        // means a bearer minted *after* the same deterministic key was re-paired
-        // still authenticates — the map is not a permanent deny-list.
-        if let Some(key_id) = &self.device_key_id
-            && let Some(&revoked_at) = state
-                .revoked_key_ids
-                .read()
-                .expect("revoked-key-id map poisoned — fail-stop on the auth path")
-                .get(key_id)
-            && self.issued_at_epoch <= revoked_at
+        // Check both the owner-specific fence and the legacy global fence
+        // at initial authentication and on every stream lifetime check.
+        if let Some(key_id) = self.device_key_id.as_deref()
+            && device_revocation_rejects(state, &self.principal, key_id, self.issued_at_epoch)
         {
             return Err(GatewayError::Unauthorized);
         }
@@ -419,6 +437,9 @@ mod tests {
                 std::collections::HashMap::new(),
             )),
             revoked_key_ids: std::sync::Arc::new(std::sync::RwLock::new(
+                std::collections::HashMap::new(),
+            )),
+            revoked_owner_devices: std::sync::Arc::new(std::sync::RwLock::new(
                 std::collections::HashMap::new(),
             )),
             audit_log: None,

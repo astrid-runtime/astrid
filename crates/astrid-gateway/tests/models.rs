@@ -63,6 +63,7 @@ fn state_with_bus_timeout(
         event_bus: bus,
         revoked_at: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         revoked_key_ids: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+        revoked_owner_devices: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         audit_log: None,
         session_id: None,
         gateway_route_uuid: Uuid::new_v4(),

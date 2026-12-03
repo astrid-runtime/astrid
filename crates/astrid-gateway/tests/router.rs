@@ -89,6 +89,9 @@ fn fresh_state_with_distro(distro: Option<&str>) -> Arc<GatewayState> {
         revoked_key_ids: std::sync::Arc::new(std::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
+        revoked_owner_devices: std::sync::Arc::new(std::sync::RwLock::new(
+            std::collections::HashMap::new(),
+        )),
         audit_log: None,
         session_id: None,
         gateway_route_uuid: uuid::Uuid::new_v4(),
@@ -148,6 +151,9 @@ fn fresh_state_with_audit_log() -> (Arc<GatewayState>, Arc<AuditLog>, SessionId)
         event_bus: None,
         revoked_at: std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         revoked_key_ids: std::sync::Arc::new(std::sync::RwLock::new(
+            std::collections::HashMap::new(),
+        )),
+        revoked_owner_devices: std::sync::Arc::new(std::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
         audit_log: Some(Arc::clone(&audit_log)),
@@ -990,8 +996,8 @@ async fn revoked_device_key_id_rejects_bearer() {
         .expect("scoped bearer verifies before revocation")
         .issued_at_epoch;
 
-    // Revoke at-or-after the bearer's iat (what the audit watcher records on a
-    // successful PairDeviceRevoke) → the bearer is a dead session.
+    // Legacy global row: an already-stored device fence still rejects this
+    // bearer. New revocations publish an owner-scoped fence instead.
     state
         .revoked_key_ids
         .write()
