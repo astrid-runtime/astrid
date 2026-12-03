@@ -732,6 +732,7 @@ struct AuthorizedRequest {
     device_scope: Option<DeviceScope>,
     device_key_id: Option<astrid_core::profile::DeviceKeyId>,
     authenticated_public_key: Option<[u8; 32]>,
+    profile_state_target: Option<admin::profile_state::ProfileStateTarget>,
 }
 
 impl AuthorizedRequest {
@@ -872,6 +873,7 @@ fn authorize_request(
         device_scope,
         device_key_id: authenticated_device_id,
         authenticated_public_key,
+        profile_state_target: None,
     })
 }
 
