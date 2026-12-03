@@ -990,7 +990,23 @@ impl Kernel {
         #[cfg(not(unix))]
         let _ = token_path;
 
-        home.clear_runtime_principal_scratch().map_err(|error| {
+        // An opened store already froze its scratch root. Clearing through a
+        // fresh run-dir lookup can target a different directory than that root.
+        let cleared_scratch = {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                if let Some(store) = principal_store.as_ref() {
+                    store.clear_captured_principal_scratch()
+                } else {
+                    home.clear_runtime_principal_scratch()
+                }
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                home.clear_runtime_principal_scratch()
+            }
+        };
+        cleared_scratch.map_err(|error| {
             std::io::Error::other(format!(
                 "Failed to clear stale principal runtime scratch: {error}"
             ))

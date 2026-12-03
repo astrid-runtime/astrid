@@ -462,6 +462,12 @@ mod recv_vfs_tests {
         let root = tempfile::tempdir().expect("runtime store");
         let astrid_home = astrid_core::dirs::AstridHome::from_path(root.path());
         astrid_home.ensure().expect("runtime layout");
+        let stale = astrid_home
+            .runtime_principal_scratch_root()
+            .join("stale-principal")
+            .join("tmp");
+        std::fs::create_dir_all(&stale).expect("stale scratch");
+        std::fs::write(stale.join("leftover"), b"stale").expect("stale marker");
         let alice = astrid_core::PrincipalId::new("alice").expect("alice");
         let bob = astrid_core::PrincipalId::new("bob").expect("bob");
         let quota: Arc<dyn KvQuotaResolver<StateOwner>> = Arc::new(|owner: &StateOwner| {
@@ -473,6 +479,10 @@ mod recv_vfs_tests {
         let store = open_runtime_principal_store(&astrid_home, quota)
             .await
             .expect("runtime store");
+        assert!(
+            !stale.exists(),
+            "opening the runtime store must clear the scratch root it captures"
+        );
         let directory = store.principal_directory();
         let identities = KvIdentityStore::with_principal_directory(
             ScopedKvStore::new(store.kv(), "system:identity").expect("identity scope"),
@@ -531,6 +541,15 @@ mod recv_vfs_tests {
         assert_eq!(overlay.get("OWNER").map(String::as_str), Some("original"));
         let scratch = astrid_home.runtime_principal_scratch_root();
         let alice_path = scratch.join(alice_uid.to_string()).join("tmp");
+        assert_eq!(
+            alice_path,
+            state
+                .principal_store
+                .as_ref()
+                .expect("opened store")
+                .principal_tmp_dir(alice_uid)
+        );
+        assert!(alice_path.starts_with(astrid_home.root()));
         let tmp = state.invocation_tmp.as_ref().expect("Alice scratch mount");
         let marker = tmp
             .vfs

@@ -791,6 +791,48 @@ fn runtime_principal_scratch_is_cleared_on_restart() {
     assert!(!stale.parent().unwrap().exists());
 }
 
+#[test]
+fn resolved_principal_scratch_clear_does_not_follow_the_live_run_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(test_home_root(&dir));
+    home.ensure().unwrap();
+    let live = home
+        .runtime_principal_scratch_root()
+        .join("uid-live")
+        .join("tmp");
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::write(live.join("keep"), b"live").unwrap();
+
+    let captured = tempfile::tempdir().unwrap();
+    let captured_root = captured.path().join("principals");
+    let stale = captured_root.join("uid-a").join("tmp");
+    std::fs::create_dir_all(&stale).unwrap();
+    std::fs::write(stale.join("leftover"), b"ephemeral").unwrap();
+
+    crate::clear_resolved_runtime_principal_scratch(&captured_root).unwrap();
+
+    assert!(captured_root.is_dir());
+    assert!(!stale.exists());
+    assert_eq!(std::fs::read(live.join("keep")).unwrap(), b"live");
+}
+
+#[test]
+fn directory_scratch_clear_keeps_a_root_file_and_removes_uid_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("principals");
+    let stale = root.join("uid-a").join("tmp");
+    std::fs::create_dir_all(&stale).unwrap();
+    std::fs::write(stale.join("leftover"), b"ephemeral").unwrap();
+    let host = root.join("scratch.blob");
+    std::fs::write(&host, b"host-excluded").unwrap();
+
+    crate::clear_resolved_runtime_principal_directories(&root).unwrap();
+
+    assert_eq!(std::fs::read(&host).unwrap(), b"host-excluded");
+    assert!(!stale.exists());
+    assert!(root.is_dir());
+}
+
 #[cfg(unix)]
 #[test]
 fn runtime_principal_scratch_rejects_redirects_without_following_or_deleting() {
