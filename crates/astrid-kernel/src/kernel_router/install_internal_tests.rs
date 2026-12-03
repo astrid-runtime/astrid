@@ -566,6 +566,44 @@ async fn install_secret_is_staged_in_system_secret_namespace() {
     assert_eq!(installer_text.as_deref(), Some(b"site-text".as_slice()));
 }
 
+async fn install_without_activation(
+    kernel: &Arc<crate::Kernel>,
+    caller: &astrid_core::PrincipalId,
+    work: &std::path::Path,
+    name: &str,
+) -> astrid_capsule_install::InstallOutput {
+    let source = work.join(name);
+    std::fs::create_dir_all(&source).expect("capsule source");
+    let manifest = format!(
+        "[package]\nname = {name:?}\nversion = \"1.2.3\"\n\n[[component]]\nid = \"main\"\nfile = \"component.wasm\"\n"
+    );
+    std::fs::write(source.join("Capsule.toml"), manifest).expect("manifest");
+    let wasm = wat::parse_str("(component)").expect("component wasm");
+    std::fs::write(source.join("component.wasm"), &wasm).expect("wasm");
+    let bytes =
+        astrid_capsule_install::canonical_capsule_archive(&source).expect("canonical archive");
+    let archive = work.join(format!("{name}.capsule"));
+    std::fs::write(&archive, bytes).expect("write archive");
+    astrid_build::artifact::sign_archive(&archive, kernel.runtime_key.as_ref()).expect("sign");
+
+    let uid = kernel
+        .principal_directory
+        .uid_for(&caller)
+        .expect("caller UID");
+    let source_name = archive.display().to_string();
+    let options = super::daemon_install_options(kernel, uid, &source_name, None, None, None);
+    super::run_authorized_install(
+        kernel,
+        caller,
+        archive,
+        kernel.astrid_home.clone(),
+        options,
+        astrid_core::kernel_api::CapsuleInstallAuthority::Automatic,
+    )
+    .await
+    .expect("install")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn approved_identity_survives_a_rewritten_installed_manifest() {
     let directory = tempfile::tempdir().expect("home");
@@ -577,35 +615,10 @@ async fn approved_identity_survives_a_rewritten_installed_manifest() {
 
     let work = directory.path().join("src");
     std::fs::create_dir_all(&work).expect("source work");
-    let source = work.join("approved-install");
-    std::fs::create_dir_all(&source).expect("capsule source");
-    let manifest = "[package]\nname = \"approved-install\"\nversion = \"1.2.3\"\n\n[[component]]\nid = \"main\"\nfile = \"component.wasm\"\n";
-    std::fs::write(source.join("Capsule.toml"), manifest).expect("manifest");
-    let wasm = wat::parse_str("(component)").expect("component wasm");
-    std::fs::write(source.join("component.wasm"), &wasm).expect("wasm");
-    let bytes =
-        astrid_capsule_install::canonical_capsule_archive(&source).expect("canonical archive");
-    let archive = work.join("approved-install.capsule");
-    std::fs::write(&archive, bytes).expect("write archive");
-    astrid_build::artifact::sign_archive(&archive, kernel.runtime_key.as_ref()).expect("sign");
-
     let caller = astrid_core::PrincipalId::default();
-    let uid = kernel
-        .principal_directory
-        .uid_for(&caller)
-        .expect("caller UID");
-    let source_name = archive.display().to_string();
-    let options = super::daemon_install_options(&kernel, uid, &source_name, None, None, None);
-    let output = super::run_authorized_install(
-        &kernel,
-        &caller,
-        archive,
-        kernel.astrid_home.clone(),
-        options,
-        astrid_core::kernel_api::CapsuleInstallAuthority::Automatic,
-    )
-    .await
-    .expect("install");
+    let uid = kernel.principal_directory.uid_for(&caller).unwrap();
+    let output = install_without_activation(&kernel, &caller, &work, "approved-install").await;
+    let unrelated = install_without_activation(&kernel, &caller, &work, "inactive-sibling").await;
 
     let approved_id = output.capsule_id.as_str().to_owned();
     let approved_hash = output.manifest_hash;
@@ -658,6 +671,15 @@ async fn approved_identity_survives_a_rewritten_installed_manifest() {
     )
     .await;
 
+    assert!(
+        kernel
+            .capsules
+            .read()
+            .await
+            .get_for(&caller, &unrelated.capsule_id)
+            .is_none(),
+        "this install must not activate a different package in the same principal view"
+    );
     assert_activation_rejects_stale_install(&kernel, &caller, uid, &output).await;
 }
 

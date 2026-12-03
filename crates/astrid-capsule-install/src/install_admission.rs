@@ -42,7 +42,12 @@ impl InstallAdmission {
         (self.0)(owner).ok_or_else(|| anyhow::anyhow!("hosted install authority is no longer live"))
     }
 
-    pub(crate) fn run<T>(
+    /// Admit a synchronous effect on this exact owner and retain its permit
+    /// until the effect finishes.
+    ///
+    /// # Errors
+    /// Returns the denial or the error from the admitted effect.
+    pub fn run<T>(
         &self,
         owner: PrincipalUid,
         effect: impl FnOnce(PrincipalUid) -> anyhow::Result<T>,

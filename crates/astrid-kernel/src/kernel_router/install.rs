@@ -760,30 +760,18 @@ async fn activate_installed_capsule(
     admission: Option<&astrid_capsule_install::InstallAdmission>,
 ) -> Result<(), String> {
     let activate = async {
-        let _permit = admission
-            .map(|authority| authority.permit(admitted_uid))
-            .transpose()?;
         let publication = output.publication.ok_or_else(|| {
             anyhow::anyhow!("hosted install completed without a durable publication receipt")
         })?;
-        let store = kernel
-            .principal_store
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("durable capsule registry is unavailable"))?;
-        let snapshot = store
-            .capsules()
-            .get_snapshot(
-                &astrid_storage::StateOwner::Principal(admitted_uid),
-                output.capsule_id.as_str(),
-            )?
-            .ok_or_else(|| anyhow::anyhow!("installed capsule disappeared before activation"))?;
-        anyhow::ensure!(
-            publication.same(snapshot.publication_identity()),
-            "installed capsule publication changed before activation"
-        );
-        kernel
-            .reload_capsule_for_owner(&output.capsule_id, target, Some(admitted_uid))
-            .await
+        let route = crate::capsule_restart::InstallRoute::new(
+            kernel,
+            target,
+            admitted_uid,
+            &output.capsule_id,
+            publication,
+            admission,
+        )?;
+        kernel.activate_install_route(route).await
     };
     activate
         .await

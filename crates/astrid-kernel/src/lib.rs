@@ -1788,15 +1788,30 @@ impl Kernel {
             .runtime_work
             .admit()
             .ok_or_else(|| anyhow::anyhow!("runtime is shutting down"))?;
+        let source = self.load_source(dir, principal, expected_uid)?;
+        let id = astrid_capsule_types::CapsuleId::from_static(&source.manifest.package.name);
+        let _view_guard = self.lock_capsule_view(principal, &id).await;
+        self.load_runtime_from_source(source, principal, expected_uid, None)
+            .await
+    }
+
+    // The caller holds the requested capsule's per-view lock.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    async fn load_runtime_from_source(
+        &self,
+        source: capsule_materialization::LoadSource,
+        principal: &PrincipalId,
+        expected_uid: Option<astrid_core::PrincipalUid>,
+        activation: Option<&capsule_restart::InstallRoute<'_>>,
+    ) -> Result<(), anyhow::Error> {
         let capsule_materialization::LoadSource {
             bound,
             runtime_dir,
             manifest,
-        } = self.load_source(dir, principal, expected_uid)?;
+        } = source;
         let manifest_path = runtime_dir.join("Capsule.toml");
         self.verify_workspace_component_paths(&runtime_dir, &manifest)?;
         let id = astrid_capsule_types::CapsuleId::from_static(&manifest.package.name);
-        let _view_guard = self.lock_capsule_view(principal, &id).await;
         let _load_guard = self.capsule_load_lock.lock().await;
         if let Some(uid) = expected_uid {
             self.principal_directory.bound_uid(principal, Some(uid))?;
@@ -1830,14 +1845,16 @@ impl Kernel {
         let viewer_uid = expected_uid.or_else(|| bound.as_ref().map(|b| b.uid));
         {
             let mut registry = self.capsules.write().await;
-            if self.attach_existing_capsule(
-                &mut registry,
-                principal,
-                viewer_uid,
-                &id,
-                &wasm_hash,
-                system_runtime,
-            )? {
+            if self.while_publishing_capsule(principal, viewer_uid, &id, activation, || {
+                Self::attach_existing_capsule_locked(
+                    &mut registry,
+                    principal,
+                    viewer_uid,
+                    &id,
+                    &wasm_hash,
+                    system_runtime,
+                )
+            })? {
                 return Ok(());
             }
         }
@@ -1862,11 +1879,16 @@ impl Kernel {
                 )
             })?;
         let scope = astrid_capsule::registry::RuntimeScope::from_owner(principal_uid);
-        let runtime_id =
-            self.capsules
-                .write()
-                .await
-                .reserve_runtime_id(id.clone(), wasm_hash, scope)?;
+        let (runtime_id, _build_permit) = {
+            let mut registry = self.capsules.write().await;
+            let permit = activation
+                .map(capsule_restart::InstallRoute::permit)
+                .transpose()?;
+            (
+                registry.reserve_runtime_id(id.clone(), wasm_hash, scope)?,
+                permit,
+            )
+        };
         let mut capsule = self
             .build_capsule_runtime(
                 manifest,
@@ -1878,7 +1900,7 @@ impl Kernel {
             )
             .await?;
 
-        if let Err(error) = activate_and_wait_ready(&id, capsule.as_mut()).await {
+        if let Err(error) = admit_runtime_readiness(&id, capsule.as_mut(), activation).await {
             capsule_removal::unload_rejected_runtime(capsule, &id).await;
             return Err(error);
         }
@@ -1889,12 +1911,11 @@ impl Kernel {
             return Ok(());
         }
 
-        self.publish_initial_runtime(capsule, runtime_id, principal, viewer_uid)
+        self.publish_initial_runtime(capsule, runtime_id, principal, viewer_uid, activation)
             .await
     }
 
-    /// Reuse an installed view or attach an explicitly shared singleton under
-    /// the same viewer binding used to discover its package.
+    #[cfg(test)]
     fn attach_existing_capsule(
         &self,
         registry: &mut astrid_capsule::registry::CapsuleRegistry,
@@ -1904,110 +1925,126 @@ impl Kernel {
         artifact: &astrid_capsule::registry::WasmHash,
         system_runtime: bool,
     ) -> anyhow::Result<bool> {
-        let mut attach = |()| {
-            if let Some(runtime) = registry.runtime_id_for(principal, id) {
-                if viewer_uid.is_some_and(|uid| !runtime.key().scope().matches_view_owner(uid)) {
-                    anyhow::bail!("capsule '{id}' belongs to a different principal UID");
-                }
-                return Ok(true);
+        self.while_publishing_capsule(principal, viewer_uid, id, None, || {
+            Self::attach_existing_capsule_locked(
+                registry,
+                principal,
+                viewer_uid,
+                id,
+                artifact,
+                system_runtime,
+            )
+        })
+    }
+
+    /// The registry and applicable owner binding are held by the caller.
+    fn attach_existing_capsule_locked(
+        registry: &mut astrid_capsule::registry::CapsuleRegistry,
+        principal: &PrincipalId,
+        viewer_uid: Option<astrid_core::PrincipalUid>,
+        id: &astrid_capsule_types::CapsuleId,
+        artifact: &astrid_capsule::registry::WasmHash,
+        system_runtime: bool,
+    ) -> anyhow::Result<bool> {
+        if let Some(runtime) = registry.runtime_id_for(principal, id) {
+            if viewer_uid.is_some_and(|uid| !runtime.key().scope().matches_view_owner(uid)) {
+                anyhow::bail!("capsule '{id}' belongs to a different principal UID");
             }
-            if system_runtime && registry.contains_system_runtime(id, artifact) {
-                registry.register_existing(id, artifact, principal)?;
-                if let Some(capsule) = registry.get_for(principal, id) {
-                    capsule.resume_for(principal);
-                }
-                return Ok(true);
+            return Ok(true);
+        }
+        if system_runtime && registry.contains_system_runtime(id, artifact) {
+            registry.register_existing(id, artifact, principal)?;
+            if let Some(capsule) = registry.get_for(principal, id) {
+                capsule.resume_for(principal);
             }
-            Ok(false)
-        };
-        if let Some(uid) = viewer_uid {
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    fn while_publishing_capsule<T>(
+        &self,
+        principal: &PrincipalId,
+        uid: Option<astrid_core::PrincipalUid>,
+        id: &astrid_capsule_types::CapsuleId,
+        activation: Option<&capsule_restart::InstallRoute<'_>>,
+        publish: impl FnOnce() -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        if let Some(activation) = activation {
+            anyhow::ensure!(
+                activation.matches(principal, uid, id),
+                "capsule publication target differs from the admitted installation"
+            );
+            return activation.publish(self, publish);
+        }
+        if let Some(uid) = uid {
             self.principal_directory
-                .with_bound_input(principal, uid, (), attach)
+                .with_bound_input(principal, uid, (), |()| publish())
                 .map_err(|()| {
                     anyhow::anyhow!(
-                        "owner of '{principal}' changed before attaching capsule '{id}'"
+                        "owner of '{principal}' changed before attaching or publishing capsule"
                     )
                 })?
         } else {
-            attach(())
+            publish()
         }
     }
 
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     async fn publish_initial_runtime(
         &self,
-        mut candidate: Box<dyn astrid_capsule::capsule::Capsule>,
+        candidate: Box<dyn astrid_capsule::capsule::Capsule>,
         runtime_id: astrid_capsule::registry::RuntimeId,
         principal: &PrincipalId,
         viewer_uid: Option<astrid_core::PrincipalUid>,
+        activation: Option<&capsule_restart::InstallRoute<'_>>,
     ) -> Result<(), anyhow::Error> {
         let id = candidate.id().clone();
+        let identity = capsule_audit::CapsuleIdentity::of(candidate.as_ref());
+        let mut candidate = Some(candidate);
         let mut registry = self.capsules.write().await;
         let scope = runtime_id.key().scope();
         let uid = match scope {
             astrid_capsule::registry::RuntimeScope::Principal(uid) => Some(uid),
             astrid_capsule::registry::RuntimeScope::SystemResident => viewer_uid,
         };
-        let attached = self.attach_existing_capsule(
-            &mut registry,
-            principal,
-            uid,
-            &id,
-            runtime_id.key().artifact(),
-            scope == astrid_capsule::registry::RuntimeScope::SystemResident,
-        );
-        if !matches!(attached, Ok(false)) {
-            drop(registry);
-            candidate.retire();
-            candidate.request_cancel();
-            if let Err(error) = candidate.unload().await {
-                tracing::warn!(capsule_id = %id, %principal, %error, "Redundant capsule candidate failed to unload");
+        let published = self.while_publishing_capsule(principal, uid, &id, activation, || {
+            if Self::attach_existing_capsule_locked(
+                &mut registry,
+                principal,
+                uid,
+                &id,
+                runtime_id.key().artifact(),
+                scope == astrid_capsule::registry::RuntimeScope::SystemResident,
+            )? {
+                return Ok(false);
             }
-            return attached.map(|_| ());
-        }
-
-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-        let identity = capsule_audit::CapsuleIdentity::of(candidate.as_ref());
-        let register = |candidate| {
-            registry.try_register_reserved_runtime(
-                candidate,
+            let runtime = candidate.take().expect("candidate is unpublished");
+            if let Err(rejected) = registry.try_register_reserved_runtime(
+                runtime,
                 runtime_id,
                 principal,
                 Some(principal.clone()),
-            )?;
+            ) {
+                candidate = Some(rejected.capsule);
+                return Err(anyhow::anyhow!(rejected.error));
+            }
             let runtime = registry
                 .get_for(principal, &id)
                 .expect("successful registration installed the principal view");
             runtime.resume_for(principal);
             runtime.publish();
-            Ok(())
-        };
-        let publication = match uid {
-            Some(uid) => self
-                .principal_directory
-                .with_bound_input(principal, uid, candidate, register)
-                .unwrap_or_else(|capsule| {
-                    Err(astrid_capsule::registry::RuntimePublicationError {
-                        capsule,
-                        error: astrid_capsule::error::CapsuleError::ExecutionFailed(format!(
-                            "owner of '{principal}' changed before registering capsule '{id}'"
-                        )),
-                    })
-                }),
-            None => register(candidate),
-        };
-        if let Err(publication) = publication {
-            drop(registry);
-            let mut candidate = publication.capsule;
-            candidate.retire();
-            candidate.request_cancel();
-            if let Err(cleanup) = candidate.unload().await {
-                tracing::warn!(capsule_id = %id, %cleanup, "Failed to unload rejected publication candidate");
-            }
-            return Err(anyhow::anyhow!(publication.error));
-        }
+            Ok(true)
+        });
         drop(registry);
-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-        capsule_audit::record_capsule_loaded(self, principal, identity, "load").await;
+        if let Some(runtime) = candidate {
+            runtime.retire();
+            capsule_removal::unload_rejected_runtime(runtime, &id).await;
+        }
+        if published? {
+            capsule_audit::record_capsule_loaded(self, principal, identity, "load").await;
+        }
         Ok(())
     }
 
@@ -2045,7 +2082,35 @@ impl Kernel {
         );
         let manifest = bound
             .as_ref()
-            .map_or_else(|| manifest, |bound| bound.manifest.clone());
+            .map_or(manifest, |bound| bound.manifest.clone());
+        self.prepare_replacement_from_source(
+            id,
+            principal,
+            expected_scope,
+            capsule_materialization::LoadSource {
+                bound,
+                runtime_dir,
+                manifest,
+            },
+            None,
+        )
+        .await
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    async fn prepare_replacement_from_source(
+        &self,
+        id: &astrid_capsule_types::CapsuleId,
+        principal: &PrincipalId,
+        expected_scope: astrid_capsule::registry::RuntimeScope,
+        source: capsule_materialization::LoadSource,
+        activation: Option<&capsule_restart::InstallRoute<'_>>,
+    ) -> Result<PreparedRuntimeReplacement, anyhow::Error> {
+        let capsule_materialization::LoadSource {
+            bound,
+            runtime_dir,
+            manifest,
+        } = source;
         let manifest_path = runtime_dir.join("Capsule.toml");
         self.verify_workspace_component_paths(&runtime_dir, &manifest)?;
         if !manifest.mcp_servers.is_empty() {
@@ -2079,11 +2144,16 @@ impl Kernel {
         if let Some(bound) = bound.as_ref() {
             self.confirm_published_materialization(&runtime_dir, principal, &manifest, bound)?;
         }
-        let runtime_id =
-            self.capsules
-                .write()
-                .await
-                .reserve_runtime_id(id.clone(), artifact, admitted_scope)?;
+        let (runtime_id, _build_permit) = {
+            let mut registry = self.capsules.write().await;
+            let permit = activation
+                .map(capsule_restart::InstallRoute::permit)
+                .transpose()?;
+            (
+                registry.reserve_runtime_id(id.clone(), artifact, admitted_scope)?,
+                permit,
+            )
+        };
         let mut capsule = self
             .build_capsule_runtime(
                 manifest,
@@ -2100,7 +2170,7 @@ impl Kernel {
                 manifest_path.display()
             );
         }
-        if let Err(error) = activate_and_wait_ready(id, capsule.as_mut()).await {
+        if let Err(error) = admit_runtime_readiness(id, capsule.as_mut(), activation).await {
             capsule.request_cancel();
             if let Err(cleanup) = capsule.unload().await {
                 tracing::warn!(capsule_id = %id, error = %cleanup, "Failed to unload rejected replacement candidate");
@@ -4140,6 +4210,18 @@ async fn activate_and_wait_ready(
     }
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+async fn admit_runtime_readiness(
+    id: &astrid_capsule_types::CapsuleId,
+    capsule: &mut dyn astrid_capsule::capsule::Capsule,
+    activation: Option<&capsule_restart::InstallRoute<'_>>,
+) -> anyhow::Result<()> {
+    let _permit = activation
+        .map(capsule_restart::InstallRoute::permit)
+        .transpose()?;
+    activate_and_wait_ready(id, capsule).await
+}
+
 /// Attempts to restart a failed capsule, respecting backoff and max retries.
 ///
 /// Records ONE restart attempt (advancing backoff and the retry count) per call
@@ -5561,7 +5643,7 @@ mod tests {
             cancelled_for: Arc::default(),
         });
         let error = kernel
-            .publish_initial_runtime(candidate, runtime, &principal, Some(uid))
+            .publish_initial_runtime(candidate, runtime, &principal, Some(uid), None)
             .await
             .unwrap_err();
         assert!(
@@ -5578,6 +5660,113 @@ mod tests {
         );
         assert!(cancelled.load(Ordering::Acquire));
         assert!(unloaded.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn install_publication_rejects_replaced_package_and_lost_authority_after_readiness() {
+        use astrid_capsule::registry::{RuntimeScope, WasmHash};
+        use astrid_storage::{CapsuleInstallExpectation, CapsulePackage, StateOwner};
+        let (_dir, home) = scratch_home();
+        let kernel = test_kernel_with_home(home).await;
+        let principal = PrincipalId::default();
+        let uid = kernel.principal_directory.uid_for(&principal).unwrap();
+        let owner = StateOwner::Principal(uid);
+        let package = CapsulePackage::new(vec![1], vec![2], vec![3]);
+        let store = kernel.principal_store.as_ref().unwrap();
+        for stale_package in [true, false] {
+            let id = CapsuleId::new(if stale_package {
+                "publish-replaced"
+            } else {
+                "publish-revoked"
+            })
+            .unwrap();
+            let publication = store
+                .capsules()
+                .install_publication(
+                    &owner,
+                    id.as_str(),
+                    &package,
+                    CapsuleInstallExpectation::Absent,
+                )
+                .unwrap();
+            let allowed = Arc::new(AtomicBool::new(true));
+            let observed = Arc::clone(&allowed);
+            let admission = astrid_capsule_install::InstallAdmission::new(move |_| {
+                observed
+                    .load(Ordering::Acquire)
+                    .then_some(astrid_capsule_install::InstallPermit::Policy)
+            });
+            let activation = capsule_restart::InstallRoute::new(
+                &kernel,
+                &principal,
+                uid,
+                &id,
+                publication,
+                Some(&admission),
+            )
+            .unwrap();
+            let _preparation = activation.permit().unwrap();
+            let runtime_id = kernel
+                .capsules
+                .write()
+                .await
+                .reserve_runtime_id(
+                    id.clone(),
+                    WasmHash::synthetic(id.as_str(), "1.0"),
+                    RuntimeScope::Principal(uid),
+                )
+                .unwrap();
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let unloaded = Arc::new(AtomicBool::new(false));
+            let candidate = Box::new(CancellableTestCapsule {
+                id: id.clone(),
+                manifest: CapsuleManifest::default(),
+                cancelled: cancelled.clone(),
+                unloaded: unloaded.clone(),
+                cancelled_for: Arc::default(),
+            });
+            if stale_package {
+                store.capsules().remove(&owner, id.as_str()).unwrap();
+                let replacement = store
+                    .capsules()
+                    .install_publication(
+                        &owner,
+                        id.as_str(),
+                        &package,
+                        CapsuleInstallExpectation::Absent,
+                    )
+                    .unwrap();
+                assert_ne!(replacement, publication);
+            } else {
+                allowed.store(false, Ordering::Release);
+            }
+            let error = kernel
+                .publish_initial_runtime(
+                    candidate,
+                    runtime_id,
+                    &principal,
+                    Some(uid),
+                    Some(&activation),
+                )
+                .await
+                .unwrap_err();
+            let reason = if stale_package {
+                "publication changed before route publication"
+            } else {
+                "hosted install authority is no longer live"
+            };
+            assert!(error.to_string().contains(reason), "{error}");
+            assert!(
+                kernel
+                    .capsules
+                    .read()
+                    .await
+                    .get_for(&principal, &id)
+                    .is_none()
+            );
+            assert!(cancelled.load(Ordering::Acquire));
+            assert!(unloaded.load(Ordering::Acquire));
+        }
     }
 
     #[tokio::test]

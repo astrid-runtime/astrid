@@ -102,6 +102,21 @@ impl CapsulePublicationIdentity {
         })
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn entries(self) -> (out: [Option<ObjectId>; 4])
+        ensures out[0] == Some(self.files().0)
+            && out[1] == Some(self.files().1)
+            && out[2] == Some(self.files().2)
+            && out[3] == self.files().3,
+    {
+        [
+            Some(self.generation.archive),
+            Some(self.generation.metadata),
+            Some(self.generation.authority),
+            self.installation,
+        ]
+    }
+
     pub(super) closed spec fn content_generation(self) -> CapsulePackageGeneration {
         self.generation
     }

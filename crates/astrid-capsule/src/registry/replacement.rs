@@ -76,8 +76,30 @@ impl CapsuleRegistry {
         principal: &PrincipalId,
         uid: PrincipalUid,
     ) -> CapsuleResult<ReplacedRuntime> {
+        self.try_replace_principal_runtime_reserved(
+            expected,
+            replacement,
+            runtime_id,
+            principal,
+            uid,
+        )
+        .map_err(|rejected| rejected.error)
+    }
+
+    /// Keep custody of a prepared candidate when principal replacement fails.
+    ///
+    /// # Errors
+    /// Returns the candidate and error if its reserved generation cannot replace the expected one.
+    pub fn try_replace_principal_runtime_reserved(
+        &mut self,
+        expected: &RuntimeId,
+        replacement: Box<dyn Capsule>,
+        runtime_id: RuntimeId,
+        principal: &PrincipalId,
+        uid: PrincipalUid,
+    ) -> Result<ReplacedRuntime, RuntimePublicationError> {
         let id = replacement.id();
-        super::generation_replacement::admit_principal(
+        let admission = super::generation_replacement::admit_principal(
             &self.views,
             principal,
             id,
@@ -102,9 +124,14 @@ impl CapsuleRegistry {
                     "runtime generation changed before replacing '{id}' for '{principal}'"
                 ))
             },
-        })?;
+        });
+        if let Err(error) = admission {
+            return Err(RuntimePublicationError {
+                capsule: replacement,
+                error,
+            });
+        }
         self.swap_runtime(expected, runtime_id, replacement, Some(principal.clone()))
-            .map_err(|rejected| rejected.error)
     }
 
     /// Atomically replace an explicit system singleton and all of its views.

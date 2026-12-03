@@ -657,7 +657,7 @@ where
 
     // Keep the writer guard until the synchronous effect returns. The effect
     // must not re-enter this engine.
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn while_root_current<T>(
         &self,
         owner: &P,

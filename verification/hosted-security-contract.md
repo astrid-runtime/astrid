@@ -193,17 +193,24 @@ from its own batch's four named entries. The checked decoder requires exact
 names and preserves their file IDs in the archive, metadata, authority and
 installation roles. It does not reread a later catalog generation to invent an
 install receipt. An idempotent byte-identical retry returns the original
-observed receipt. The activation entry acquires the originating install permit
-and compares the receipt to the current package for the same owner UID and
-capsule ID, including its installation marker. An identical removal and
-reinstall does not satisfy the old receipt. The native regression checks that
-refusal and missing activation authority. The permit remains owned through the
-activation future while it is polled. Package selection at the activation entry
-is an observation. Exact package identity and authority still need to reach the
-runtime preparation, initial attachment and final route publication boundaries.
-The generic first-load path can discover and load other capsules for the same
-principal. Durable environment reconciliation after a committed package fails
-to activate remains open.
+observed receipt. The hosted install route prepares only the package named in the receipt. It
+reads the verified package for the captured UID and capsule ID and uses its
+authenticated projection as the input to initial load or replacement.
+Preparation and readiness obtain fresh permits. For first registration,
+shared-view attachment and replacement, the kernel holds the runtime registry
+write lock, admits the original install authority again, pins the target alias
+to its UID and guards the four package entries at the observed durable root.
+The checked consumer composes effect admission with the four receipt entries
+and rechecks the root in the writer critical section. A changed installation
+marker refuses publication even when the same bytes were reinstalled. Native
+tests interpose changed authority or package state after a candidate has been
+prepared and check that it neither opens its route nor displaces the prior
+runtime on replacement. Rejected candidates are cancelled and unloaded.
+The runtime registry still matches a reusable shared system instance by its
+existing artifact key. Exact package correspondence for that already-running
+instance, inventory refresh hooks, cancellation of detached readiness work,
+original HTTP bearer lifetime, and durable environment reconciliation after a
+committed package fails to activate remain open.
 
 The directory installer selects install or upgrade from the same verified package observation it uses to bind the later catalog change. A mismatched wire generation stops before the installer stores the WASM or invokes a hook. The catalog check refuses publication if the selected package has since been replaced. Effects that occur between those points, including the hook, still need a proof of their own admission and target at the moment they act. Remaining coverage includes the selected source and phase, the target principal and installation at the point each effect is admitted, the staged and restored environment values, the hook’s actual capabilities and effect destinations, and the behavior when the install task is cancelled or the daemon restarts. The final activation and any rollback must preserve ownership of their exact artifacts.
 

@@ -40,7 +40,7 @@ impl RootGeneration {
     }
 }
 
-#[cfg(any(target_os = "linux", verus_keep_ghost))]
+#[cfg(not(target_family = "wasm"))]
 fn same_entry(expected: Option<ObjectId>, observed: Option<ObjectId>) -> (equal: bool)
     ensures equal == (expected == observed),
 {
@@ -61,7 +61,7 @@ pub struct RootState {
 }
 
 impl RootState {
-    #[cfg(any(target_os = "linux", verus_keep_ghost))]
+    #[cfg(not(target_family = "wasm"))]
     /// Compare all package entries, including the recorded installation identity.
     pub(crate) fn matches_entries(
         expected: &[Option<ObjectId>; 4],
@@ -80,7 +80,7 @@ impl RootState {
             && same_entry(expected[3], observed[3])
     }
 
-    #[cfg(any(target_os = "linux", verus_keep_ghost))]
+    #[cfg(not(target_family = "wasm"))]
     /// Supply the effect only when the complete root matches.
     pub(crate) fn while_current<T,F:FnOnce()->T>(self, observed:Option<Self>, effect:F)
         -> (out:Option<T>)

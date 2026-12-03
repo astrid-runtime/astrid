@@ -31,9 +31,9 @@ const AUTHORITY_BASENAME: &str = "authority.json";
 mod identity;
 pub use identity::{CapsulePackageGeneration, CapsulePublicationIdentity};
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_family = "wasm"))]
 mod launch_authority;
-#[cfg(target_os = "linux")]
+#[cfg(not(target_family = "wasm"))]
 pub use launch_authority::PackageLaunchAuthority;
 
 /// The three fixed content files making up one installed package.

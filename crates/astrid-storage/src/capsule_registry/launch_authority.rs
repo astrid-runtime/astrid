@@ -8,7 +8,10 @@ use crate::StateOwner;
 use crate::principal_state::{NativePrincipalContentStore, RuntimePrincipalStore};
 use crate::storage_model::ObjectId;
 
-use super::{CapsulePackageSnapshot, CapsuleRegistryError, ContentName, publication_names};
+use super::{
+    CapsulePackageSnapshot, CapsulePublicationIdentity, CapsuleRegistryError, ContentName,
+    publication_names,
+};
 
 /// Owner and exact installed package entries required at native payload release.
 #[derive(Clone)]
@@ -31,17 +34,24 @@ impl RuntimePrincipalStore {
         id: &str,
         snapshot: &CapsulePackageSnapshot,
     ) -> Result<PackageLaunchAuthority, CapsuleRegistryError> {
-        let generation = snapshot.generation();
+        self.package_publication_authority(owner, id, snapshot.publication_identity())
+    }
+
+    /// Require this exact installation receipt for a later native effect.
+    ///
+    /// # Errors
+    /// Rejects an invalid package name.
+    pub fn package_publication_authority(
+        &self,
+        owner: PrincipalUid,
+        id: &str,
+        publication: CapsulePublicationIdentity,
+    ) -> Result<PackageLaunchAuthority, CapsuleRegistryError> {
         Ok(PackageLaunchAuthority(Arc::new(PackageBinding {
             content: self.capsules().content,
             owner,
             names: publication_names(id)?,
-            entries: [
-                Some(generation.archive()),
-                Some(generation.metadata()),
-                Some(generation.authority()),
-                snapshot.installation,
-            ],
+            entries: publication.entries(),
         })))
     }
 }

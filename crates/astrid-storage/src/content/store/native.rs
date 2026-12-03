@@ -55,7 +55,7 @@ where
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_family = "wasm"))]
 impl crate::principal_state::NativePrincipalContentStore {
     pub(crate) fn while_entries_current<T>(
         &self,
