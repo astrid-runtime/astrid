@@ -114,14 +114,24 @@ fn deferred_response<T, F: FnOnce() -> T>(
     }
 }
 
-/// A queued grant result for one hosted recipient still needs the original
-/// native principal binding when the frame reaches the writer.
+spec fn uid_projection(uid: Option<&[u8; 32]>, address: Option<&[u8]>) -> bool {
+    match (uid, address) {
+        (Some(uid), Some(address)) => uid@ == address@,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Check the exact result envelope and recipient, then check the live native
+/// binding again at the queue-to-writer handoff. Missing stamps follow the same
+/// explicit cases as the production queue and transport selectors.
 fn hosted_result_recipient(
     offered: &crate::native_recipient::Address<'_>,
     socket: &crate::native_recipient::Address<'_>,
-    offer_uid: &[u8; 32],
-    socket_uid: &[u8; 32],
+    offer_uid: Option<&[u8; 32]>,
+    socket_uid: Option<&[u8; 32]>,
     live_uid: Option<&[u8; 32]>,
+    must_capture: bool,
     source: u128,
     stamp: Option<u128>,
     socket_owner: u128,
@@ -129,19 +139,22 @@ fn hosted_result_recipient(
     request: (Option<&[u8]>, &[u8]),
     payload_principal: &[u8],
 ) -> (admitted: bool)
-    requires offered.uid matches Some(uid) && uid@ == offer_uid@,
-        socket.uid matches Some(uid) && uid@ == socket_uid@,
-        offered.principal.is_some(),
-        offered.device.is_some(),
+    requires uid_projection(offer_uid, offered.uid), uid_projection(socket_uid, socket.uid),
     ensures admitted == (
         source == 0 && stamp == Some(socket_owner) && owner.0@ == owner.1@
         && crate::native_recipient::present_equal(request.0, Some(request.1))
         && crate::native_recipient::present_equal(offered.principal, Some(payload_principal))
         && crate::native_recipient::present_equal(offered.principal, socket.principal)
-        && crate::native_recipient::present_equal(offered.device, socket.device)
-        && offered.registration == socket.registration
-        && offer_uid@ == socket_uid@
-        && (live_uid matches Some(uid) && uid@ == socket_uid@)
+        && (match offered.device {
+            Some(_) => crate::native_recipient::present_equal(offered.device, socket.device)
+                && offered.registration == socket.registration,
+            None => offered.registration.is_none(),
+        })
+        && (match socket_uid {
+            Some(captured) => (live_uid matches Some(uid) && uid@ == captured@) &&
+                (match offer_uid { Some(target) => target@ == captured@, None => true }),
+            None => !must_capture && offer_uid.is_none(),
+        })
     ),
 {
     crate::native_recipient::grant_result_owner(
@@ -149,7 +162,7 @@ fn hosted_result_recipient(
     ) && crate::native_recipient::admits(
         offered, socket, true, false, crate::native_recipient::FrameKind::Ordinary,
     ) && crate::native_transport_identity::allows(
-        Some(socket_uid), live_uid, Some(offer_uid), true,
+        socket_uid, live_uid, offer_uid, must_capture,
     )
 }
 

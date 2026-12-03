@@ -203,9 +203,12 @@ carries the offer's request owner, device stamp and external transport UID.
 Native queue admission requires the exact result topic and payload request,
 kernel source, stamped and payload owner, and envelope and payload principal.
 The existing recipient selector checks the captured UID and device generation.
-A composition checks both selectors and the final native writer UID lookup.
-The writer checks the connection's principal and device scope on each actual
-socket poll. A native queue regression changes the source, correlation,
+A composition checks both selectors and the queue-to-writer UID lookup. It
+covers missing UIDs, keys and generations with the same explicit rules as the
+production adapters. The native handoff checks the frame UID against the
+captured connection and the live directory lookup before framing. Each
+socket poll then uses the configured daemon's live UID and device scope for
+that same connection. A native queue regression changes the source, correlation,
 owner, principal UID, device fingerprint and registration independently.
 The kernel regression inspects the delivered failure event after the original
 connection closes while waiting for the writer. It confirms that the
