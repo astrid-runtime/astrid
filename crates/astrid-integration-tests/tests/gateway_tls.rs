@@ -174,7 +174,9 @@ async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, 
     let peer = mint_bearer(&state.signing.signer, &bob, 3600);
     let issued = verify_bearer(state, &bearer).unwrap().issued_at_epoch;
     let paired = verify_bearer(state, &device).unwrap().issued_at_epoch;
-    let url = format!("https://{addr}/api/auth/me");
+    // The fixture certificate names localhost, not the bind address. The
+    // client already resolves that name to this listener.
+    let url = format!("https://localhost:{}/api/auth/me", addr.port());
     for token in [&bearer, &device] {
         assert_eq!(
             client
