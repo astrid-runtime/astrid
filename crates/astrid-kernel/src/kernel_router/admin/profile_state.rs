@@ -31,7 +31,8 @@ impl ProfileStateTarget {
         self.uid
     }
 
-    /// Load and write the alias-addressed profile only while its original binding is held.
+    /// Hold the directory read guard across the alias-addressed profile load and save.
+    /// A rename or replacement waits for the callback, and a stale binding skips it.
     pub(super) fn commit<T>(
         &self,
         directory: &PrincipalDirectory,

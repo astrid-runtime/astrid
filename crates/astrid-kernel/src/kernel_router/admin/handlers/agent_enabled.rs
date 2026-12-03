@@ -50,7 +50,7 @@ pub(super) async fn agent_set_enabled(
 
     let _guard = kernel.admin_write_lock.lock().await;
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    let captured_requester = target.uid();
+    let captured_requester = if enabled { None } else { target.uid() };
     let changed = match target.commit(&kernel.principal_directory, |owner, enabled| {
         let path = principal_profile_path(kernel, owner);
         require_principal_exists(owner, &path).map_err(err_bad_input)?;
