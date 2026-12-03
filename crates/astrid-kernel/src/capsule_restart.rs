@@ -260,60 +260,56 @@ impl Kernel {
         mut prepared: super::PreparedRuntimeReplacement,
         activation: Option<&InstallRoute<'_>>,
     ) -> Result<RestartOutcome, anyhow::Error> {
-        let identity = capsule_audit::CapsuleIdentity::of(prepared.capsule.as_ref());
+        let owner = match (prepared.system_runtime, prepared.principal_uid) {
+            (true, _) => None,
+            (false, Some(uid)) => Some(uid),
+            (false, None) => {
+                prepared.capsule.cleanup_rejected().await;
+                anyhow::bail!("principal replacement did not resolve a durable UID")
+            },
+        };
+        let identity = capsule_audit::CapsuleIdentity::of(prepared.capsule.runtime());
         let load_guard = self.capsule_load_lock.lock().await;
         if self.capabilities.is_principal_retiring(principal).await {
             drop(load_guard);
-            prepared.capsule.retire();
-            super::capsule_removal::unload_rejected_runtime(prepared.capsule, id).await;
+            prepared.capsule.cleanup_rejected().await;
             anyhow::bail!("cannot replace capsule '{id}' for retiring principal '{principal}'");
         }
         let mut registry = self.capsules.write().await;
         if !registry.is_current_runtime(principal, id, &current_runtime) {
             drop(registry);
             drop(load_guard);
-            prepared.capsule.request_cancel();
-            prepared.capsule.unload().await?;
+            prepared.capsule.cleanup().await?;
             return Ok(RestartOutcome::Superseded);
         }
 
         let uid = activation
             .map(|install| install.uid)
             .or(prepared.principal_uid);
-        let mut candidate = Some(prepared.capsule);
         let publication = self.while_publishing_capsule(principal, uid, id, activation, || {
-            let runtime = candidate.take().expect("candidate is unpublished");
-            let replaced = if prepared.system_runtime {
-                registry.try_replace_system_runtime_reserved(
-                    &current_runtime,
-                    runtime,
-                    prepared.runtime_id,
-                )
-            } else {
-                registry.try_replace_principal_runtime_reserved(
-                    &current_runtime,
-                    runtime,
-                    prepared.runtime_id,
-                    principal,
-                    prepared
-                        .principal_uid
-                        .expect("principal replacement resolved durable UID"),
-                )
-            };
-            match replaced {
-                Ok(replaced) => Ok(publish_replacement_routes(&registry, replaced)),
-                Err(rejected) => {
-                    candidate = Some(rejected.capsule);
-                    Err(anyhow::anyhow!(rejected.error))
-                },
-            }
+            prepared.capsule.transfer(|runtime| {
+                let replaced = match owner {
+                    None => registry.try_replace_system_runtime_reserved(
+                        &current_runtime,
+                        runtime,
+                        prepared.runtime_id,
+                    ),
+                    Some(uid) => registry.try_replace_principal_runtime_reserved(
+                        &current_runtime,
+                        runtime,
+                        prepared.runtime_id,
+                        principal,
+                        uid,
+                    ),
+                };
+                let replaced = replaced
+                    .map_err(|rejected| (rejected.capsule, anyhow::anyhow!(rejected.error)))?;
+                Ok(publish_replacement_routes(&registry, replaced))
+            })
         });
         drop(registry);
         drop(load_guard);
-        if let Some(runtime) = candidate {
-            runtime.retire();
-            super::capsule_removal::unload_rejected_runtime(runtime, id).await;
-        }
+        prepared.capsule.cleanup_rejected().await;
         let (mut previous, replacement) = publication?;
         capsule_audit::record_capsule_loaded(self, principal, identity, "replace").await;
 

@@ -817,3 +817,6 @@ mod elicit_reply_address;
 
 #[path = "../crates/astrid-events/src/bus/hosted_elicit/address.rs"]
 mod hosted_elicit_handoff;
+
+#[path = "../crates/astrid-kernel/src/capsule_candidate/ownership.rs"]
+mod capsule_candidate_ownership;

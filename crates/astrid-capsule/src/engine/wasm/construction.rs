@@ -63,6 +63,7 @@ impl WasmEngine {
             pool: None,
             inbound_rx: None,
             run_handles: Vec::new(),
+            process_service_handles: Vec::new(),
             activation_tx: None,
             defer_activation: false,
             route_admission_gate: astrid_events::RouteAdmissionGate::default(),

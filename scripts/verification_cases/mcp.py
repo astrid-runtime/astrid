@@ -5,6 +5,13 @@ from .common import replace_once
 
 
 def defects():
+    candidate = Path("crates/astrid-kernel/src/capsule_candidate/ownership.rs")
+    yield (
+        "Rejected runtime registration may lose the cleanup owner",
+        candidate,
+        lambda text: replace_once(text, "            *slot = Some((runtime, permit));", ""),
+        candidate,
+    )
     publication = Path("crates/astrid-storage/src/capsule_registry/identity.rs")
     for description, original, weakened in [
         ("ignore expected archive", "self.archive.same(&other.archive)", "true"),

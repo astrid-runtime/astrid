@@ -6,9 +6,9 @@ use std::sync::atomic::Ordering;
 #[cfg(target_os = "linux")]
 use astrid_capsule::engine::mcp::NativePackageEntries;
 
-use super::{Kernel, PrincipalId, explicit_workspace_portal_root};
 #[cfg(test)]
-use super::{capsule_adversarial_tests, ingress_readiness};
+use super::capsule_adversarial_tests;
+use super::{Kernel, PrincipalId, explicit_workspace_portal_root};
 
 pub(super) fn capture_native_log_root(
     home: &astrid_core::dirs::AstridHome,
@@ -64,6 +64,27 @@ impl Kernel {
         Ok(Some(Arc::new(entries)))
     }
 
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    fn construct_capsule_candidate(
+        &self,
+        loader: &astrid_capsule::loader::CapsuleLoader,
+        manifest: astrid_capsule_types::manifest::CapsuleManifest,
+        dir: &std::path::Path,
+        build_permit: Option<astrid_capsule_install::InstallPermit>,
+    ) -> anyhow::Result<super::capsule_candidate::CapsuleCandidate> {
+        let executor = tokio::runtime::Handle::try_current()?;
+        let work = self
+            .runtime_work
+            .admit_owned()
+            .ok_or_else(|| anyhow::anyhow!("kernel is closing runtime work"))?;
+        Ok(super::capsule_candidate::CapsuleCandidate::new(
+            executor,
+            work,
+            loader.create_capsule(manifest, dir.to_path_buf())?,
+            build_permit,
+        ))
+    }
+
     /// Build and load one mutable runtime. `Some(principal)` installs that
     /// principal's concrete KV/home/env authority from construction onward.
     /// `None` is reserved for an explicitly classified `SystemResident` service
@@ -79,11 +100,15 @@ impl Kernel {
         manifest: astrid_capsule_types::manifest::CapsuleManifest,
         dir: &std::path::Path,
         principal: Option<&PrincipalId>,
-        runtime_id: astrid_capsule::registry::RuntimeId,
+        admission: (
+            astrid_capsule::registry::RuntimeId,
+            Option<astrid_capsule_install::InstallPermit>,
+        ),
         package_origin: Option<Arc<astrid_capsule::capsule::RuntimePackageOrigin>>,
         #[cfg(target_os = "linux")] archive: Option<Arc<NativePackageEntries>>,
-    ) -> Result<Box<dyn astrid_capsule::capsule::Capsule>, anyhow::Error> {
+    ) -> Result<super::capsule_candidate::CapsuleCandidate, anyhow::Error> {
         self.verify_workspace_capsule_tree(dir)?;
+        let (runtime_id, build_permit) = admission;
         let load_principal = principal.cloned().unwrap_or_default();
 
         let loader = astrid_capsule::loader::CapsuleLoader::new(
@@ -101,14 +126,14 @@ impl Kernel {
         .with_deferred_background_activation();
         #[cfg(target_os = "linux")]
         let loader = loader.with_native_package_entries(archive);
-        let mut capsule = loader.create_capsule(manifest, dir.to_path_buf())?;
-        let capsule_name = capsule.id().to_string();
+        let capsule = self.construct_capsule_candidate(&loader, manifest, dir, build_permit)?;
+        let capsule_name = capsule.runtime().id().to_string();
 
         let kv = astrid_storage::ScopedKvStore::new(
             Arc::clone(&self.kv),
             principal.map_or_else(
-                || format!("system:capsule:{}", capsule.id()),
-                |principal| format!("{principal}:capsule:{}", capsule.id()),
+                || format!("system:capsule:{}", capsule.runtime().id()),
+                |principal| format!("{principal}:capsule:{}", capsule.runtime().id()),
             ),
         )?;
 
@@ -191,9 +216,6 @@ impl Kernel {
         }
         #[cfg(test)]
         capsule_adversarial_tests::record_capsule_context(&capsule_name, &ctx);
-        capsule.load(&ctx).await?;
-        #[cfg(test)]
-        ingress_readiness::tests::pause_after_load(&capsule_name).await;
-        Ok(capsule)
+        capsule.load(&ctx).await
     }
 }

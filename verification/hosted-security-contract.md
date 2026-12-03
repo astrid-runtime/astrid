@@ -225,8 +225,27 @@ An unbound workspace package can reuse an unbound runtime under
 the workspace compatibility rules. A durable package with different metadata
 or authority files is refused even if its executable hash matches. Existing
 dependent views during system runtime replacement, inventory refresh hooks,
-cancellation of detached readiness work, original HTTP bearer lifetime and
+readiness host effects before publication, original HTTP bearer lifetime and
 durable environment reconciliation after failed activation remain open.
+
+An unpublished initial or replacement candidate now owns its runtime, a
+kernel work permit and the admitted install device permit from before runtime
+construction and engine load. The production ownership transition transfers the exact runtime to
+the synchronous registry operation. On normal rejection the slot retains the
+returned runtime and its original permit. The native registry's rejection
+contract supplies that runtime. Trusted synchronous registry and lifecycle
+callbacks must return normally for this ownership argument. An abandoned candidate
+retires its delivery routes and requests cancellation before transferring
+unload to a task on the captured kernel executor that retains both drain
+permits. Dropping the activation
+future or the explicit cleanup waiter leaves that task owned by the runtime
+work fence. A regression holds unload open and independently observes that
+kernel close and originating device retirement both wait. The Wasm unload
+keeps run-loop and process-service join handles until each task returns, even
+if an earlier unload attempt is cancelled. The verified transfer covers the
+candidate slot and permit; the existing verified work fence covers close and
+drain counting. Tokio scheduling, engine teardown including process
+descendants, and joining everything after a crash remain native obligations.
 
 The directory installer selects install or upgrade from the same verified package observation it uses to bind the later catalog change. A mismatched wire generation stops before the installer stores the WASM or invokes a hook. The catalog check refuses publication if the selected package has since been replaced. Effects that occur between those points, including the hook, still need a proof of their own admission and target at the moment they act. Remaining coverage includes the selected source and phase, the target principal and installation at the point each effect is admitted, the staged and restored environment values, the hook’s actual capabilities and effect destinations, and the behavior when the install task is cancelled or the daemon restarts. The final activation and any rollback must preserve ownership of their exact artifacts.
 

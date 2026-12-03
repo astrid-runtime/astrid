@@ -42,6 +42,8 @@ mod capsule_adversarial_tests;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod capsule_audit;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+mod capsule_candidate;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod capsule_materialization;
 mod capsule_removal;
 #[cfg(test)]
@@ -599,7 +601,7 @@ impl KernelResources {
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 struct PreparedRuntimeReplacement {
-    capsule: Box<dyn astrid_capsule::capsule::Capsule>,
+    capsule: capsule_candidate::CapsuleCandidate,
     runtime_id: astrid_capsule::registry::RuntimeId,
     principal_uid: Option<astrid_core::identity::PrincipalUid>,
     system_runtime: bool,
@@ -1881,7 +1883,7 @@ impl Kernel {
                 )
             })?;
         let scope = astrid_capsule::registry::RuntimeScope::from_owner(principal_uid);
-        let (runtime_id, _build_permit) = {
+        let (runtime_id, build_permit) = {
             let mut registry = self.capsules.write().await;
             let permit = activation
                 .map(capsule_restart::InstallRoute::permit)
@@ -1891,26 +1893,24 @@ impl Kernel {
                 permit,
             )
         };
-        let mut capsule = self
-            .build_capsule_runtime(
-                manifest,
-                &runtime_dir,
-                (!system_runtime).then_some(principal),
-                runtime_id.clone(),
-                package_origin,
-                #[cfg(target_os = "linux")]
-                archive,
-            )
-            .await?;
+        let mut capsule = Box::pin(self.build_capsule_runtime(
+            manifest,
+            &runtime_dir,
+            (!system_runtime).then_some(principal),
+            (runtime_id.clone(), build_permit.flatten()),
+            package_origin,
+            #[cfg(target_os = "linux")]
+            archive,
+        ))
+        .await?;
 
-        if let Err(error) = admit_runtime_readiness(&id, capsule.as_mut(), activation).await {
-            capsule_removal::unload_rejected_runtime(capsule, &id).await;
+        if let Err(error) = admit_runtime_readiness(&id, capsule.runtime_mut(), activation).await {
+            capsule.cleanup_rejected().await;
             return Err(error);
         }
 
         if !manifest_path.exists() {
-            unload_loaded_capsule_after_source_disappeared(capsule, &id, principal, &manifest_path)
-                .await;
+            cleanup_missing_capsule_source(capsule, &id, principal, &manifest_path).await;
             return Ok(());
         }
 
@@ -1950,24 +1950,21 @@ impl Kernel {
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     async fn publish_initial_runtime(
         &self,
-        candidate: Box<dyn astrid_capsule::capsule::Capsule>,
+        mut candidate: capsule_candidate::CapsuleCandidate,
         runtime_id: astrid_capsule::registry::RuntimeId,
         principal: &PrincipalId,
         viewer_uid: Option<astrid_core::PrincipalUid>,
         activation: Option<&capsule_restart::InstallRoute<'_>>,
     ) -> Result<(), anyhow::Error> {
-        let id = candidate.id().clone();
-        let identity = capsule_audit::CapsuleIdentity::of(candidate.as_ref());
-        let mut candidate = Some(candidate);
+        let id = candidate.runtime().id().clone();
+        let identity = capsule_audit::CapsuleIdentity::of(candidate.runtime());
         let mut registry = self.capsules.write().await;
         let scope = runtime_id.key().scope();
         let uid = match scope {
             astrid_capsule::registry::RuntimeScope::Principal(uid) => Some(uid),
             astrid_capsule::registry::RuntimeScope::SystemResident => viewer_uid,
         };
-        let package = candidate
-            .as_ref()
-            .and_then(|capsule| capsule.package_origin());
+        let package = candidate.runtime().package_origin();
         let attached = self.attach_existing_capsule(
             &mut registry,
             shared_capsule_view::ViewAttachment {
@@ -1985,29 +1982,26 @@ impl Kernel {
                 return Ok(false);
             }
             self.while_publishing_capsule(principal, uid, &id, activation, || {
-                let runtime = candidate.take().expect("candidate is unpublished");
-                if let Err(rejected) = registry.try_register_reserved_runtime(
-                    runtime,
-                    runtime_id,
-                    principal,
-                    Some(principal.clone()),
-                ) {
-                    candidate = Some(rejected.capsule);
-                    return Err(anyhow::anyhow!(rejected.error));
-                }
-                let runtime = registry
-                    .get_for(principal, &id)
-                    .expect("successful registration installed the principal view");
-                runtime.resume_for(principal);
-                runtime.publish();
-                Ok(true)
+                candidate.transfer(|runtime| {
+                    registry
+                        .try_register_reserved_runtime(
+                            runtime,
+                            runtime_id,
+                            principal,
+                            Some(principal.clone()),
+                        )
+                        .map_err(|rejected| (rejected.capsule, anyhow::anyhow!(rejected.error)))?;
+                    let runtime = registry
+                        .get_for(principal, &id)
+                        .expect("successful registration installed the principal view");
+                    runtime.resume_for(principal);
+                    runtime.publish();
+                    Ok(true)
+                })
             })
         });
         drop(registry);
-        if let Some(runtime) = candidate {
-            runtime.retire();
-            capsule_removal::unload_rejected_runtime(runtime, &id).await;
-        }
+        candidate.cleanup_rejected().await;
         if published? {
             capsule_audit::record_capsule_loaded(self, principal, identity, "load").await;
         }
@@ -2110,7 +2104,7 @@ impl Kernel {
         if let Some(bound) = bound.as_ref() {
             self.confirm_published_materialization(&runtime_dir, principal, &manifest, bound)?;
         }
-        let (runtime_id, _build_permit) = {
+        let (runtime_id, build_permit) = {
             let mut registry = self.capsules.write().await;
             let permit = activation
                 .map(capsule_restart::InstallRoute::permit)
@@ -2120,28 +2114,25 @@ impl Kernel {
                 permit,
             )
         };
-        let mut capsule = self
-            .build_capsule_runtime(
-                manifest,
-                &runtime_dir,
-                (!system_runtime).then_some(principal),
-                runtime_id.clone(),
-                bound.as_ref().map(|bound| bound.runtime_origin(principal)),
-                #[cfg(target_os = "linux")]
-                archive,
-            )
-            .await?;
+        let mut capsule = Box::pin(self.build_capsule_runtime(
+            manifest,
+            &runtime_dir,
+            (!system_runtime).then_some(principal),
+            (runtime_id.clone(), build_permit.flatten()),
+            bound.as_ref().map(|bound| bound.runtime_origin(principal)),
+            #[cfg(target_os = "linux")]
+            archive,
+        ))
+        .await?;
         if !manifest_path.exists() {
+            capsule.cleanup_rejected().await;
             anyhow::bail!(
                 "capsule source disappeared while preparing replacement: {}",
                 manifest_path.display()
             );
         }
-        if let Err(error) = admit_runtime_readiness(id, capsule.as_mut(), activation).await {
-            capsule.request_cancel();
-            if let Err(cleanup) = capsule.unload().await {
-                tracing::warn!(capsule_id = %id, error = %cleanup, "Failed to unload rejected replacement candidate");
-            }
+        if let Err(error) = admit_runtime_readiness(id, capsule.runtime_mut(), activation).await {
+            capsule.cleanup_rejected().await;
             return Err(error);
         }
         Ok(PreparedRuntimeReplacement {
@@ -3293,26 +3284,16 @@ fn explicit_workspace_portal_root(installed_dir: &Path) -> Option<PathBuf> {
         .then(|| project_root.to_path_buf())
 }
 
-async fn unload_loaded_capsule_after_source_disappeared(
-    mut capsule: Box<dyn astrid_capsule::capsule::Capsule>,
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+async fn cleanup_missing_capsule_source(
+    capsule: capsule_candidate::CapsuleCandidate,
     id: &astrid_capsule_types::CapsuleId,
     principal: &PrincipalId,
     manifest_path: &Path,
 ) {
-    capsule.request_cancel();
-    if let Err(e) = capsule.unload().await {
-        tracing::warn!(
-            capsule_id = %id,
-            principal = %principal,
-            path = %manifest_path.display(),
-            error = %e,
-            "Capsule unload failed after source disappeared before registration"
-        );
-    }
+    capsule.cleanup_rejected().await;
     tracing::warn!(
-        capsule_id = %id,
-        principal = %principal,
-        path = %manifest_path.display(),
+        capsule_id = %id, %principal, path = %manifest_path.display(),
         "Skipping capsule registration because the source disappeared during load"
     );
 }
@@ -5610,7 +5591,13 @@ mod tests {
             cancelled_for: Arc::default(),
         });
         let error = kernel
-            .publish_initial_runtime(candidate, runtime, &principal, Some(uid), None)
+            .publish_initial_runtime(
+                capsule_candidate::CapsuleCandidate::for_test(&kernel, candidate),
+                runtime,
+                &principal,
+                Some(uid),
+                None,
+            )
             .await
             .unwrap_err();
         assert!(
@@ -5713,7 +5700,7 @@ mod tests {
         }
         let error = kernel
             .publish_initial_runtime(
-                candidate,
+                capsule_candidate::CapsuleCandidate::for_test(kernel, candidate),
                 runtime_id,
                 &principal,
                 Some(uid),

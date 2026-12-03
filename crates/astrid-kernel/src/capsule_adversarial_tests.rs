@@ -286,7 +286,7 @@ async fn workspace_portal_discovery_and_runtime_keep_the_selected_hosted_portal(
             manifest,
             &portal_capsule,
             Some(&PrincipalId::default()),
-            runtime_id,
+            (runtime_id, None),
             None,
             #[cfg(target_os = "linux")]
             None,
@@ -309,7 +309,7 @@ async fn workspace_portal_discovery_and_runtime_keep_the_selected_hosted_portal(
         challenge.bind(key, None),
         Err(astrid_core::profile::device_sessions::DeviceSessionError::Retired)
     ));
-    let Some(mut capsule) = runtime.ok() else {
+    let Some(capsule) = runtime.ok() else {
         // An implementation may reject a portal it cannot isolate. That is
         // secure; only a successful load is required to preserve the selected
         // HostedPortal source.
@@ -324,7 +324,7 @@ async fn workspace_portal_discovery_and_runtime_keep_the_selected_hosted_portal(
             panic!("workspace runtime must retain the selected HostedPortal, got {other:?}")
         },
     }
-    capsule.unload().await.expect("unload static test capsule");
+    capsule.cleanup().await.expect("unload static test capsule");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

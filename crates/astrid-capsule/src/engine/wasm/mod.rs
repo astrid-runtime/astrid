@@ -235,6 +235,8 @@ pub struct WasmEngine {
     /// bound listener. Empty for non-run-loop capsules. `unload` aborts every
     /// handle after the shared `cancel_token` fires.
     run_handles: Vec<tokio::task::JoinHandle<()>>,
+    /// Cooperative process cancel listener and persistent-process reaper.
+    process_service_handles: Vec<tokio::task::JoinHandle<()>>,
     /// Activation edge for a prepared run loop. Kernel-created runtimes wait
     /// here until their exact generation is published in the registry. ONE
     /// sender; every worker holds its own `subscribe()` receiver, so a single
@@ -2692,7 +2694,7 @@ impl ExecutionEngine for WasmEngine {
             let ct = cancel_token.clone();
             let capsule_name = self.manifest.package.name.clone();
             let runtime_principal = ctx.principal.to_string();
-            tokio::task::spawn(async move {
+            self.process_service_handles.push(tokio::task::spawn(async move {
                 let mut receiver = if system_runtime {
                     bus.subscribe_topic_routed(
                         uuid::Uuid::new_v4(),
@@ -2732,7 +2734,7 @@ impl ExecutionEngine for WasmEngine {
                         }
                     }
                 }
-            });
+            }));
 
             // Persistent-process reaper: sweep idle / over-lifetime /
             // exit-retention-elapsed entries on a timer, and reap the whole
@@ -2740,22 +2742,23 @@ impl ExecutionEngine for WasmEngine {
             // the cancel listener — only those capsules have a live registry.
             let registry = persistent_registry_for_reaper;
             let ct = cancel_token.clone();
-            tokio::task::spawn(async move {
-                let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
-                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                loop {
-                    tokio::select! {
-                        biased;
-                        () = ct.cancelled() => {
-                            registry.shutdown();
-                            break;
-                        }
-                        _ = tick.tick() => {
-                            registry.reap_sweep();
+            self.process_service_handles
+                .push(tokio::task::spawn(async move {
+                    let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+                    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            () = ct.cancelled() => {
+                                registry.shutdown();
+                                break;
+                            }
+                            _ = tick.tick() => {
+                                registry.reap_sweep();
+                            }
                         }
                     }
-                }
-            });
+                }));
         }
 
         if has_run {
@@ -2899,11 +2902,23 @@ impl ExecutionEngine for WasmEngine {
         if let Some(token) = self.cancel_token.take() {
             token.cancel();
         }
-        for handle in self.run_handles.drain(..) {
+        for handle in &self.run_handles {
             handle.abort();
-            // Join so unload does not return while worker Stores still hold
-            // the shared listener (N=1 must actually close the OS socket).
+        }
+        while let Some(handle) = self.run_handles.last_mut() {
+            // Keep the handle in the engine until its Store is gone, even
+            // when an earlier unload attempt is cancelled while joining.
             let _ = handle.await;
+            self.run_handles.pop();
+        }
+        while let Some(handle) = self.process_service_handles.last_mut() {
+            let _ = handle.await;
+            self.process_service_handles.pop();
+        }
+        if let Some(processes) = self.persistent_processes.take() {
+            // A run worker can finish process registration as the reaper
+            // observes cancellation. Sweep again after all producers joined.
+            processes.shutdown();
         }
         // Drop the pool — releases every pooled Store's WASM memory. (Run-loop
         // capsules have `pool == None`; their worker Stores are owned by the

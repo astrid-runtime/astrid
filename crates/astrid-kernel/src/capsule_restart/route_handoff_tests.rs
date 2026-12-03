@@ -1,4 +1,5 @@
 use super::*;
+use crate::capsule_candidate::CapsuleCandidate;
 use astrid_capsule::capsule::{Capsule, CapsuleId, CapsuleState, RuntimePackageOrigin};
 use astrid_capsule::context::CapsuleContext;
 use astrid_capsule::error::CapsuleResult;
@@ -213,7 +214,7 @@ async fn installed_replacement_holds_owner_binding_and_package_through_route_pub
             &principal,
             current,
             crate::PreparedRuntimeReplacement {
-                capsule: Box::new(candidate),
+                capsule: CapsuleCandidate::for_test(&kernel, Box::new(candidate)),
                 runtime_id: reserved,
                 principal_uid: Some(uid),
                 system_runtime: false,
@@ -396,7 +397,10 @@ async fn system_replacement_resumes_each_attached_view_before_publishing() {
             &principal,
             current,
             crate::PreparedRuntimeReplacement {
-                capsule: Box::new(TestCapsule::new(&id, Arc::clone(&steps))),
+                capsule: CapsuleCandidate::for_test(
+                    &kernel,
+                    Box::new(TestCapsule::new(&id, Arc::clone(&steps))),
+                ),
                 runtime_id: reserved,
                 principal_uid: None,
                 system_runtime: true,
@@ -471,7 +475,10 @@ async fn install_replacement_rejects_a_newer_receipt_and_preserves_the_old_route
         (current, reserved)
     };
     let candidate = crate::PreparedRuntimeReplacement {
-        capsule: Box::new(TestCapsule::new(&id, Arc::clone(&new_steps))),
+        capsule: CapsuleCandidate::for_test(
+            &kernel,
+            Box::new(TestCapsule::new(&id, Arc::clone(&new_steps))),
+        ),
         runtime_id: reserved,
         principal_uid: Some(uid),
         system_runtime: false,
@@ -565,7 +572,10 @@ async fn initial_install_does_not_adopt_a_competing_live_runtime() {
     };
     let error = kernel
         .publish_initial_runtime(
-            Box::new(TestCapsule::new(&id, Arc::clone(&new_steps))),
+            CapsuleCandidate::for_test(
+                &kernel,
+                Box::new(TestCapsule::new(&id, Arc::clone(&new_steps))),
+            ),
             reserved,
             &principal,
             Some(uid),
