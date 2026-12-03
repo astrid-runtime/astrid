@@ -173,6 +173,10 @@ mod tests {
         };
         assert_eq!(bus.publish(event.clone()), 0);
         assert_eq!(
+            bus.publish_reserved(event.clone(), None, None, Vec::new()),
+            0
+        );
+        assert_eq!(
             bus.publish_guarded::<()>(event.clone(), || panic!(
                 "private admission is refused before the callback"
             )),

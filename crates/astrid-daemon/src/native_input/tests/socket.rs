@@ -150,7 +150,7 @@ fn spawn_private(
         )),
         session_token: token.clone(),
         home: native.home.clone(),
-        event_bus: bus.clone(),
+        event_bus: Arc::clone(&bus),
         shutdown: rx,
     }
     .spawn_with_private_elicits(Arc::new(handler));
@@ -296,7 +296,42 @@ async fn signed_socket_delivers_only_to_private_waiter() {
     let request_id = waiter.id().as_uuid();
     let (server, token, shutdown, bus) = spawn_private(&native, live_handler(registry, &native));
     let mut observed = bus.subscribe_topic(REPLY_TOPIC);
+    let mut connected = bus.subscribe_topic(Topic::client_connect().as_str());
     let mut stream = connect_signed(&native, &token).await;
+    tokio::time::timeout(Duration::from_secs(2), connected.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let topic = Topic::private_elicit_request();
+    let mut message = IpcMessage::new(
+        topic.clone(),
+        IpcPayload::ElicitRequest {
+            request_id,
+            capsule_id: "demo".into(),
+            field: OnboardingField {
+                key: "token".into(),
+                prompt: "Token".into(),
+                description: None,
+                field_type: OnboardingFieldType::Secret,
+                default: None,
+                placeholder: None,
+            },
+        },
+        Uuid::nil(),
+    )
+    .with_principal(native.identity.principal().as_str())
+    .with_device_key_id(native.device.key_id.clone());
+    message.device_registration_id = native.device.registration_id.map(Into::into);
+    assert!(bus.publish_native_prompt(
+        &AstridEvent::Ipc {
+            metadata: EventMetadata::new("test"),
+            message
+        },
+        waiter.prompt_lease(),
+    ));
+    let prompt: serde_json::Value = serde_json::from_slice(&read_frame(&mut stream).await).unwrap();
+    assert_eq!(prompt["topic"], topic.as_str());
+    assert_eq!(prompt["payload"]["request_id"], request_id.to_string());
     let response = exchange(&mut stream, &secret_frame(request_id)).await;
     assert_eq!(status(&response), "delivered");
     assert!(!String::from_utf8_lossy(&response).contains("private-socket-sentinel"));

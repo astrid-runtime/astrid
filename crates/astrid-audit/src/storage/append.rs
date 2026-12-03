@@ -61,17 +61,20 @@ impl KvAuditStorage {
         expected: Option<&AuditEntryId>,
     ) -> AuditResult<bool> {
         let guard = DURABLE_APPEND_LOCK.lock().await;
-        let result = self.append_if_head_durable_locked(entry, expected).await;
+        self.recover_append_intents().await?;
+        let result = self
+            .append_if_head_durable_locked(&guard, entry, expected)
+            .await;
         drop(guard);
         result
     }
 
-    async fn append_if_head_durable_locked(
+    pub(super) async fn append_if_head_durable_locked(
         &self,
+        _guard: &tokio::sync::MutexGuard<'_, ()>,
         entry: &AuditEntry,
         expected: Option<&AuditEntryId>,
     ) -> AuditResult<bool> {
-        self.recover_append_intents().await?;
         self.check_registry_state([entry]).await?;
         let Some(prepared) = self.prepare_append(entry, expected).await? else {
             return Ok(false);
