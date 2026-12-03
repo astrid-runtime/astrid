@@ -547,12 +547,16 @@ async fn stage_env_values(
         });
     }
     let (agent, shared) = partition_env_snapshots(snapshots);
-    let stage = async |group: &[EnvSnapshot]| {
-        let _permit = admission
-            .map(|gate| gate.permit(uid))
-            .transpose()
-            .map_err(|error| error.to_string())?;
-        apply_env_snapshot_group(kernel, group, EnvEdit::Stage).await
+    let stage = |group| {
+        let worker_admission = admission.cloned().map(|gate| {
+            let admit: astrid_storage::kv::KvWriteAdmission = Box::new(move || {
+                gate.permit(uid)
+                    .ok()
+                    .map(|permit| Box::new(permit) as Box<dyn Send>)
+            });
+            admit
+        });
+        apply_env_snapshot_group(kernel, group, EnvEdit::Stage, worker_admission)
     };
     if !stage(&agent).await? {
         return Err(
@@ -678,6 +682,7 @@ async fn apply_env_snapshot_group(
     kernel: &Arc<crate::Kernel>,
     snapshots: &[EnvSnapshot],
     edit: EnvEdit,
+    admission: Option<astrid_storage::kv::KvWriteAdmission>,
 ) -> Result<bool, String> {
     if snapshots.is_empty() {
         return Ok(true);
@@ -701,11 +706,12 @@ async fn apply_env_snapshot_group(
     }
     let batch = KvMutationBatch::new(conditions, mutations)
         .map_err(|error| format!("construct environment mutation batch: {error}"))?;
-    let outcome = kernel
-        .kv
-        .apply_batch(&batch)
-        .await
-        .map_err(|error| format!("stage install environment values atomically: {error}"))?;
+    let outcome = match admission {
+        Some(admit) => kernel.kv.apply_batch_with_admission(&batch, admit).await,
+        None => kernel.kv.apply_batch(&batch).await.map(Some),
+    }
+    .map_err(|error| format!("stage install environment values atomically: {error}"))?
+    .ok_or_else(|| "hosted install environment write was not admitted".to_owned())?;
     Ok(outcome.applied)
 }
 
@@ -718,8 +724,13 @@ async fn rollback_env_snapshot_group(
     // independently. One changed key must not strand unrelated staged values.
     // Each single-key batch still atomically compares and restores its snapshot.
     for snapshot in snapshots {
-        match apply_env_snapshot_group(kernel, std::slice::from_ref(&snapshot), EnvEdit::Restore)
-            .await
+        match apply_env_snapshot_group(
+            kernel,
+            std::slice::from_ref(&snapshot),
+            EnvEdit::Restore,
+            None,
+        )
+        .await
         {
             Ok(true) => {},
             Ok(false) => tracing::warn!(

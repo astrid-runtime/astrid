@@ -359,6 +359,17 @@ async fn delayed_successful_checkpoint_cannot_evict_newer_checkpoint_validation(
 
 #[tokio::test]
 async fn admitted_write_retains_permit_after_waiter_is_cancelled() {
+    check_cancelled_waiter(false).await;
+}
+
+#[tokio::test]
+async fn admitted_batch_retains_permit_after_waiter_is_cancelled() {
+    check_cancelled_waiter(true).await;
+}
+
+async fn check_cancelled_waiter(batch: bool) {
+    use crate::kv::{KvBatchMutation, KvEntryKey, KvMutationBatch, KvWriteAdmission};
+
     struct Permit(Option<tokio::sync::oneshot::Sender<()>>);
 
     impl Drop for Permit {
@@ -378,14 +389,26 @@ async fn admitted_write_retains_permit_after_waiter_is_cancelled() {
     let (dropped, mut dropped_receiver) = tokio::sync::oneshot::channel();
     let writer = Arc::clone(&store);
     let waiter = tokio::spawn(async move {
-        writer
-            .set_with_admission(
-                namespace,
-                key,
-                b"new".to_vec(),
-                Box::new(move || Some(Box::new(Permit(Some(dropped))))),
+        let admit: KvWriteAdmission = Box::new(move || Some(Box::new(Permit(Some(dropped)))));
+        if batch {
+            let batch = KvMutationBatch::new(
+                [],
+                [KvBatchMutation::Set {
+                    key: KvEntryKey::new(namespace, key).unwrap(),
+                    value: b"new".to_vec(),
+                }],
             )
-            .await
+            .unwrap();
+            writer
+                .apply_batch_with_admission(&batch, admit)
+                .await
+                .unwrap();
+        } else {
+            writer
+                .set_with_admission(namespace, key, b"new".to_vec(), admit)
+                .await
+                .unwrap();
+        }
     });
     tokio::task::spawn_blocking(move || entered.recv_timeout(Duration::from_secs(30)).unwrap())
         .await

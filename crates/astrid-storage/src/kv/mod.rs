@@ -381,6 +381,18 @@ pub trait KvStore: Send + Sync {
         ))
     }
 
+    /// Run an atomic batch only when its effect worker owns an admission permit.
+    ///
+    /// `None` denotes denied admission or an unsupported backend. A condition
+    /// mismatch is a separate outcome from a batch that was never admitted.
+    async fn apply_batch_with_admission(
+        &self,
+        _batch: &KvMutationBatch,
+        _admit: KvWriteAdmission,
+    ) -> StorageResult<Option<KvBatchOutcome>> {
+        Ok(None)
+    }
+
     /// Whether this backend implements [`Self::apply_batch`] atomically.
     ///
     /// Legacy adapters retain the default `false`; callers can choose a

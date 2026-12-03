@@ -237,6 +237,17 @@ impl KvStore for MemoryKvStore {
         })
     }
 
+    async fn apply_batch_with_admission(
+        &self,
+        batch: &KvMutationBatch,
+        admit: KvWriteAdmission,
+    ) -> StorageResult<Option<KvBatchOutcome>> {
+        let Some(_permit) = admit() else {
+            return Ok(None);
+        };
+        self.apply_batch(batch).await.map(Some)
+    }
+
     async fn clear_namespace(&self, namespace: &str) -> StorageResult<u64> {
         validate_namespace(namespace)?;
         let mut data = self

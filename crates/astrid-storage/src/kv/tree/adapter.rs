@@ -276,6 +276,23 @@ where
         run_blocking(move || apply_batch_blocking(&blocking, &owner, &batch)).await
     }
 
+    async fn apply_batch_with_admission(
+        &self,
+        batch: &KvMutationBatch,
+        admit: KvWriteAdmission,
+    ) -> StorageResult<Option<KvBatchOutcome>> {
+        let owner = resolve_batch_owner(self, batch)?;
+        let blocking = self.blocking_store();
+        let batch = batch.clone();
+        run_blocking(move || {
+            super::write_admission::run(admit(), (owner, batch), |(owner, batch)| {
+                apply_batch_blocking(&blocking, &owner, &batch)
+            })
+            .transpose()
+        })
+        .await
+    }
+
     async fn clear_namespace(&self, namespace: &str) -> StorageResult<u64> {
         validate_namespace(namespace)?;
         let owner = self.resolver.resolve(namespace)?;
