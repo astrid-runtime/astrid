@@ -628,6 +628,7 @@ async fn device_retirement_drains_wasmtime_socket_and_captured_publication() {
         state.ipc_publish_patterns = vec!["client.v1.*".into()];
         let registry = state.device_sessions.clone();
         let principal = astrid_core::PrincipalId::new("alice").unwrap();
+        let uid = state.principal_directory.uid_for(&principal).unwrap();
         let key = DeviceKeyId::new("a".repeat(16)).unwrap();
         let generation = uuid::Uuid::new_v4();
         let session = registry
@@ -641,7 +642,12 @@ async fn device_retirement_drains_wasmtime_socket_and_captured_publication() {
         let rep = super::super::unix_listener::install_accepted(
             &mut state,
             socket,
-            Some((principal.clone(), key.as_str().to_owned(), session)),
+            Some(super::super::handshake::VerifiedHandshake {
+                principal: principal.clone(),
+                uid,
+                key_id: key.as_str().to_owned(),
+                session,
+            }),
         )
         .unwrap()
         .rep();

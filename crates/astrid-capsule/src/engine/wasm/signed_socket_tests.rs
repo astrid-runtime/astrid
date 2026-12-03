@@ -19,6 +19,7 @@ fn connection(
             server,
             session,
             ConnectionIdentity::new(owner.clone(), Some(key.as_str().to_owned())),
+            astrid_core::PrincipalUid::from_bytes([1; 32]),
             &tokio::runtime::Handle::current(),
         ),
         peer,

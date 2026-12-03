@@ -22,6 +22,7 @@ struct LiveSocket {
 pub(crate) struct SocketAuthority {
     session: Weak<DeviceSession>,
     pub(crate) registration: Option<uuid::Uuid>,
+    pub(crate) principal_uid: astrid_core::PrincipalUid,
     pub(crate) identity: Arc<ConnectionIdentity>,
     _owner: Arc<oneshot::Sender<()>>,
 }
@@ -47,6 +48,7 @@ impl SignedSocket {
         stream: LocalStream,
         session: DeviceSession,
         identity: ConnectionIdentity,
+        principal_uid: astrid_core::PrincipalUid,
         runtime: &tokio::runtime::Handle,
     ) -> Self {
         let session = Arc::new(session);
@@ -65,6 +67,7 @@ impl SignedSocket {
                 session: Arc::downgrade(&session),
                 registration: session.registration().map(Into::into),
                 identity,
+                principal_uid,
                 _owner: Arc::new(frame_owner),
             },
             _owner: Arc::new(socket_owner),

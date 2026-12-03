@@ -29,6 +29,7 @@
 //! signature FAILS the handshake. A bad signature is an attack, not a
 //! fallback to unauthenticated.
 
+use astrid_core::PrincipalUid;
 use astrid_core::local_transport::{self, LocalStream};
 use astrid_core::principal::PrincipalId;
 use astrid_core::profile::device_sessions::{DeviceSession, DeviceSessions};
@@ -36,6 +37,7 @@ use astrid_core::profile::{DeviceKey, DeviceKeyId, DeviceRegistrationId};
 use astrid_core::session_token::{
     HandshakeRequest, HandshakeResponse, PRINCIPAL_AUTH_NONCE_LEN, PROTOCOL_VERSION, SessionToken,
 };
+use astrid_storage::PrincipalDirectory;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Timeout for individual handshake read/write operations (server-side).
@@ -43,6 +45,15 @@ pub(super) const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::f
 
 /// Maximum allowed size of a handshake request payload (bytes).
 const MAX_HANDSHAKE_SIZE: usize = 4096;
+
+/// Device authority captured by the signed challenge.
+#[derive(Debug)]
+pub(crate) struct VerifiedHandshake {
+    pub(crate) principal: PrincipalId,
+    pub(crate) uid: PrincipalUid,
+    pub(crate) key_id: String,
+    pub(crate) session: DeviceSession,
+}
 
 /// Validate the client handshake: read the [`HandshakeRequest`], verify the
 /// token and protocol version, optionally run the principal
@@ -53,7 +64,7 @@ const MAX_HANDSHAKE_SIZE: usize = 4096;
 /// challenge path is unit-testable against a tempdir-backed home (the crate
 /// is `#![deny(unsafe_code)]`, so env mutation in tests is impossible).
 ///
-/// Returns `Ok(Some((principal, key_id, session)))` when the client signed a valid
+/// Returns `Ok(Some(verified))` when the client signed a valid
 /// challenge for a registered key (`key_id` is the matched [`DeviceKey`]'s
 /// fingerprint, carried forward so the cap-gate can apply that device's
 /// scope, and `session` carries the retirement signal), `Ok(None)` for a legacy/unauthenticated handshake, or
@@ -63,7 +74,8 @@ pub(crate) async fn validate_handshake<S>(
     expected_token: &SessionToken,
     home: &astrid_core::dirs::AstridHome,
     sessions: &DeviceSessions,
-) -> Result<Option<(PrincipalId, String, DeviceSession)>, String>
+    directory: &PrincipalDirectory,
+) -> Result<Option<VerifiedHandshake>, String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -106,7 +118,9 @@ where
     // principal restructures the flow into two frames; absence keeps the
     // legacy single round trip.
     let verified_principal = match request.claimed_principal.clone() {
-        Some(claimed) => Some(run_principal_challenge(stream, &claimed, home, sessions).await?),
+        Some(claimed) => {
+            Some(run_principal_challenge(stream, &claimed, home, sessions, directory).await?)
+        },
         None => None,
     };
 
@@ -168,7 +182,8 @@ async fn run_principal_challenge<S>(
     claimed: &str,
     home: &astrid_core::dirs::AstridHome,
     sessions: &DeviceSessions,
-) -> Result<(PrincipalId, String, DeviceSession), String>
+    directory: &PrincipalDirectory,
+) -> Result<VerifiedHandshake, String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -185,6 +200,10 @@ where
     let admission = sessions
         .challenge(principal.clone())
         .map_err(|e| e.to_string())?;
+    let Ok(uid) = directory.uid_for(&principal) else {
+        send_auth_failed(stream).await;
+        return Err("principal has no live identity binding".to_owned());
+    };
     // Issue the challenge nonce. Source straight from the OS CSPRNG, matching
     // `sys::random_bytes` and `SessionToken::generate`.
     let nonce_hex = match generate_nonce_hex() {
@@ -217,6 +236,10 @@ where
             },
         };
 
+    if directory.bound_uid(&principal, Some(uid)).is_err() {
+        send_auth_failed(stream).await;
+        return Err("principal identity changed during handshake".to_owned());
+    }
     let session = match admission.bind(DeviceKeyId::new(key_id.clone())?, registration) {
         Ok(session) => session,
         Err(error) => {
@@ -224,7 +247,12 @@ where
             return Err(error.to_string());
         },
     };
-    Ok((principal, key_id, session))
+    Ok(VerifiedHandshake {
+        principal,
+        uid,
+        key_id,
+        session,
+    })
 }
 
 /// Verify `signature_hex` over the challenge message for `principal` against

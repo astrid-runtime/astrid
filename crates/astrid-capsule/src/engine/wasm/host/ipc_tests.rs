@@ -774,19 +774,40 @@ async fn fanout_preserves_transport_uid_and_refuses_a_rebound_alias() {
             caller = message.clone();
         }
 
-        state
-            .principal_directory
-            .rename(
-                original,
-                &principal,
-                PrincipalId::new("previous-fanout-owner").unwrap(),
-            )
-            .unwrap();
-        state
-            .principal_directory
-            .register(principal, PrincipalUid::from_bytes([12; 32]))
+        let directory = state.principal_directory.clone();
+        let count = state.io_semaphore.available_permits().try_into().unwrap();
+        let held = state
+            .io_semaphore
+            .clone()
+            .acquire_many_owned(count)
+            .await
             .unwrap();
         state.caller_context = Some(caller);
+        let racing = {
+            let mut forward = std::pin::pin!(IpcHost::publish(
+                &mut state,
+                "capsule.v1.ping".to_owned(),
+                "{}".to_owned(),
+            ));
+            tokio::select! {
+                biased;
+                outcome = &mut forward => panic!("publication bypassed delivery admission: {outcome:?}"),
+                () = std::future::ready(()) => {}
+            }
+            directory
+                .rename(
+                    original,
+                    &principal,
+                    PrincipalId::new("previous-fanout-owner").unwrap(),
+                )
+                .unwrap();
+            directory
+                .register(principal, PrincipalUid::from_bytes([12; 32]))
+                .unwrap();
+            drop(held);
+            forward.await
+        };
+        assert!(matches!(racing, Err(ErrorCode::CapabilityDenied)));
         let stale =
             IpcHost::publish(&mut state, "capsule.v1.ping".to_owned(), "{}".to_owned()).await;
         assert!(matches!(stale, Err(ErrorCode::CapabilityDenied)));

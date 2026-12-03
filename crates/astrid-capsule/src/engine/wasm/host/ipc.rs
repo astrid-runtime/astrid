@@ -382,10 +382,12 @@ async fn publish_inner(
     if cancel_token.is_cancelled() {
         return Err(ErrorCode::CapabilityDenied);
     }
-    require_live_transport(state)?;
-    publication
-        .publish()
-        .map_err(|_| ErrorCode::CapabilityDenied)?;
+    let published = match transport_binding {
+        Some((principal, uid)) => publication
+            .publish_guarded(|| state.principal_directory.try_guard_binding(&principal, uid)),
+        None => publication.publish(),
+    };
+    published.map_err(|_| ErrorCode::CapabilityDenied)?;
     if let Some(result) = tool_result {
         state.tool_result = Some(result);
     }
@@ -571,7 +573,7 @@ impl ipc::Host for HostState {
                     },
                     request_owner,
                     origin,
-                    transport_uid: None,
+                    transport_uid: authority.as_ref().map(|socket| socket.principal_uid),
                 },
             );
             match guard {

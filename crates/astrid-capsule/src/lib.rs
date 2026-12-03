@@ -71,10 +71,12 @@ pub use tool_discovery::{
 ))]
 #[doc(hidden)]
 pub mod test_support {
+    use astrid_core::PrincipalUid;
     use astrid_core::local_transport::LocalStream;
     use astrid_core::principal::PrincipalId;
     use astrid_core::profile::device_sessions::{DeviceSession, DeviceSessions};
     use astrid_core::session_token::SessionToken;
+    use astrid_storage::PrincipalDirectory;
 
     /// Run the production inbound session-token and signed-principal validator.
     ///
@@ -86,13 +88,18 @@ pub mod test_support {
         expected_token: &SessionToken,
         home: &astrid_core::dirs::AstridHome,
         sessions: &DeviceSessions,
-    ) -> Result<Option<(PrincipalId, String, DeviceSession)>, String> {
+        directory: &PrincipalDirectory,
+    ) -> Result<Option<(PrincipalId, PrincipalUid, String, DeviceSession)>, String> {
         crate::engine::wasm::host::net::handshake::validate_handshake(
             stream,
             expected_token,
             home,
             sessions,
+            directory,
         )
         .await
+        .map(|verified| {
+            verified.map(|signed| (signed.principal, signed.uid, signed.key_id, signed.session))
+        })
     }
 }

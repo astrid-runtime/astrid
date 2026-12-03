@@ -13,7 +13,7 @@ use wasmtime::component::Resource;
 use wasmtime_wasi::p2::DynPollable;
 
 use super::client_lifecycle;
-use super::handshake::{validate_handshake, verify_peer_credentials};
+use super::handshake::{VerifiedHandshake, validate_handshake, verify_peer_credentials};
 use super::{HostState, MAX_ACTIVE_STREAMS, NetStream, UnixListenerSlot, audit_net, map_io_err};
 use crate::engine::wasm::bindings::astrid::net::host::{
     ErrorCode, HostUnixListener, TcpStream, UnixListener,
@@ -33,16 +33,18 @@ fn handshake_home(state: &HostState) -> std::io::Result<astrid_core::dirs::Astri
 pub(super) fn install_accepted(
     state: &mut HostState,
     stream: local_transport::LocalStream,
-    identity: Option<(
-        astrid_core::PrincipalId,
-        String,
-        astrid_core::profile::device_sessions::DeviceSession,
-    )>,
+    identity: Option<VerifiedHandshake>,
 ) -> Result<Resource<TcpStream>, ErrorCode> {
     let (stream, signed) = match identity {
-        Some((principal, key, session)) => {
-            let identity = ConnectionIdentity::new(principal, Some(key));
-            let socket = SignedSocket::new(stream, session, identity, &state.runtime_handle);
+        Some(verified) => {
+            let identity = ConnectionIdentity::new(verified.principal, Some(verified.key_id));
+            let socket = SignedSocket::new(
+                stream,
+                verified.session,
+                identity,
+                verified.uid,
+                &state.runtime_handle,
+            );
             (NetStream::Signed(socket.clone()), Some(socket))
         },
         None => (
@@ -108,7 +110,7 @@ impl HostUnixListener for HostState {
             None
         };
 
-        // The handshake yields `Some((principal, device_key_id, session))` for a
+        // The handshake yields a durable principal, device key and live session for a
         // crypto-authenticated connection — the device id rides forward so the
         // cap-gate can scope it — or `None` for a legacy/unauthenticated peer.
         let (stream, verified_identity) = loop {
@@ -155,7 +157,13 @@ impl HostUnixListener for HostState {
                     &rt_handle,
                     &blocking_semaphore,
                     &cancel_token,
-                    validate_handshake(&mut stream, token, home, &self.device_sessions),
+                    validate_handshake(
+                        &mut stream,
+                        token,
+                        home,
+                        &self.device_sessions,
+                        &self.principal_directory,
+                    ),
                 );
                 match handshake_result {
                     None => return Err(ErrorCode::Closed),
@@ -263,7 +271,13 @@ impl HostUnixListener for HostState {
                 &rt_handle,
                 &blocking_semaphore,
                 &cancel_token,
-                validate_handshake(&mut stream, token, &home, &self.device_sessions),
+                validate_handshake(
+                    &mut stream,
+                    token,
+                    &home,
+                    &self.device_sessions,
+                    &self.principal_directory,
+                ),
             );
             match handshake_result {
                 None => return Ok(None),

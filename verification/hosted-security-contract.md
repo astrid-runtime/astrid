@@ -965,9 +965,12 @@ at ingress and subsequent consumer effects is still required.
 Both Wasmtime socket accept methods read device registrations from the
 profile home captured by the kernel cache when supplied. A signed socket test
 exercises both methods with an explicit temporary home. Each method registers
-a challenge with the kernel's device registry before issuing the nonce and bind the verified key before handshake
-success. The signed resource owns the resulting principal, key and request
-owner. Each raw or framed I/O operation holds the session while touching the
+a challenge with the kernel's device registry and captures the principal's
+durable UID before issuing the nonce. After signature verification it refuses
+a changed UID and binds the verified key to its exact device registration
+before reporting success. A signed handshake without a durable principal
+fails closed. The unsigned handshake retains its anonymous path. The signed
+resource owns the captured principal, UID, key and request owner. Each raw or framed I/O operation holds the session while touching the
 socket. A captured frame retains forwarding authority across ordinary socket
 release. Retirement closes the transport, emits its disconnect, cancels pending
 forwards and prevents future operations on the old grant after re-pairing.
@@ -981,15 +984,19 @@ tests cover retirement on both WIT accept paths, sibling isolation, an active
 read, a forward blocked on I/O admission, a frame held over socket release,
 and the ordering of disconnect and acknowledgement. The concurrent argument
 still relies on the semantics of Rust futures and field destruction, Tokio
-watch and mutexes, bus publication, and OS socket close. For ordinary guest IPC fan-out, the checked attribution selector carries the
-original transport UID only when the incoming envelope names a principal and
-carries a local-socket or remote-gateway origin. The native publisher checks
-the UID against that alias after reserving delivery capacity and preserves it
-in the outgoing envelope. Management dispatch checks the carried UID at
-admission. A two-hop regression preserves the same UID and then rejects an
-alias rebound to a replacement UID. The UID lookup and bus publication are
-separate native operations. Capturing the UID at Wasmtime socket ingress and
-checking already-published work across all downstream sinks remain open.
+watch and mutexes, bus publication, and OS socket close. Signed Wasmtime
+publication stamps the UID from its captured socket lease. Ordinary guest IPC
+fan-out carries the original transport UID only when the incoming envelope
+names a principal and carries a local-socket or remote-gateway origin. The
+publisher checks the UID before quota accounting. At reserved bus commit it
+acquires the exact forward and reverse directory binding after waiting for
+capacity and retains the read guard through enqueue, releasing it before
+observers run. The checked composition joins the signature-time UID selector,
+the commit-time directory predicate and the bus admission gate. Native
+regressions exercise a replacement during the signed challenge, stamps from
+both Wasmtime listener imports, and stale fan-out. Management dispatch
+checks the carried UID at admission. Checking already-published work across
+all downstream sinks remains open.
 
 | Native effect | Production path | Outstanding refinement |
 | --- | --- | --- |
