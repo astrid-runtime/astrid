@@ -1063,8 +1063,20 @@ directory binding, profile and retirement fence. Registered requesters are
 matched by durable UID. Profile-only management requesters are matched by
 alias. Disable, deletion and failed initialization close matching reservations
 and issued leases. Publication and retirement share a lock. Re-enable requires
-a fresh lease. Integration tests exercise the management handlers, failed late
-publication, and survival of an unrelated requester's lease.
+a fresh lease. The disable handler captures the requester before saving the
+alias-keyed profile. It runs the checked profile-save gate under the directory
+read lock, so a mismatched binding prevents the write. The same checked
+comparison selects the scope for retirement. A changed binding with a captured
+UID retires that UID's mounts without including a replacement UID or an
+alias-only management replacement. A matching binding includes the alias's
+management mounts, as deletion does. A captured management-only identity
+continues to match by alias. The proof composes profile-save refusal with
+selection of the captured registered UID and rejection of both replacement
+forms. The native handler test rebinds the alias before the profile commit and
+confirms that the old leases close, the replacement lease survives and the
+replacement profile stays enabled. The pre-drain sample and final directory
+recheck are observations. Enumeration and signalling under the native mount
+locks still need refinement against a concurrent directory change.
 
 The production reservation transitions are checked. A matching retirement
 closes a reservation; a publication claim consumes it. A closed reservation

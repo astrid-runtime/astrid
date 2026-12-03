@@ -565,3 +565,142 @@ async fn install_secret_is_staged_in_system_secret_namespace() {
         .unwrap();
     assert_eq!(installer_text.as_deref(), Some(b"site-text".as_slice()));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approved_identity_survives_a_rewritten_installed_manifest() {
+    let directory = tempfile::tempdir().expect("home");
+    let kernel =
+        crate::test_kernel_with_home(astrid_core::dirs::AstridHome::from_path(directory.path()))
+            .await;
+    super::super::admin::seed_operator(&kernel).await;
+    super::super::install_env_activation_tests::write_runtime_signing_key(&kernel);
+
+    let work = directory.path().join("src");
+    std::fs::create_dir_all(&work).expect("source work");
+    let source = work.join("approved-install");
+    std::fs::create_dir_all(&source).expect("capsule source");
+    let manifest = "[package]\nname = \"approved-install\"\nversion = \"1.2.3\"\n\n[[component]]\nid = \"main\"\nfile = \"component.wasm\"\n";
+    std::fs::write(source.join("Capsule.toml"), manifest).expect("manifest");
+    let wasm = wat::parse_str("(component)").expect("component wasm");
+    std::fs::write(source.join("component.wasm"), &wasm).expect("wasm");
+    let bytes =
+        astrid_capsule_install::canonical_capsule_archive(&source).expect("canonical archive");
+    let archive = work.join("approved-install.capsule");
+    std::fs::write(&archive, bytes).expect("write archive");
+    astrid_build::artifact::sign_archive(&archive, kernel.runtime_key.as_ref()).expect("sign");
+
+    let caller = astrid_core::PrincipalId::default();
+    let uid = kernel
+        .principal_directory
+        .uid_for(&caller)
+        .expect("caller UID");
+    let source_name = archive.display().to_string();
+    let options = super::daemon_install_options(&kernel, uid, &source_name, None, None, None);
+    let output = super::run_authorized_install(
+        &kernel,
+        &caller,
+        archive,
+        kernel.astrid_home.clone(),
+        options,
+        astrid_core::kernel_api::CapsuleInstallAuthority::Automatic,
+    )
+    .await
+    .expect("install");
+
+    let approved_id = output.capsule_id.as_str().to_owned();
+    let approved_hash = output.manifest_hash;
+    let manifest_path = output.target_dir.join("Capsule.toml");
+    let installed_bytes = std::fs::read(&manifest_path).expect("installed manifest");
+    assert_eq!(
+        astrid_crypto::ContentHash::hash(&installed_bytes),
+        approved_hash,
+        "the install result must hash the manifest bytes it wrote"
+    );
+    let rewritten = "[package]\nname = \"rewritten-install\"\nversion = \"9.9.9\"\n\n[[component]]\nid = \"main\"\nfile = \"component.wasm\"\n";
+    std::fs::write(&manifest_path, rewritten).expect("rewrite installed manifest");
+    assert_ne!(
+        approved_hash,
+        astrid_crypto::ContentHash::hash(rewritten.as_bytes())
+    );
+
+    crate::capsule_audit::record_capsule_installed(&kernel, &caller, &output).await;
+    let entries = kernel
+        .audit_log
+        .get_principal_entries(&kernel.session_id, Some(&caller))
+        .await
+        .expect("entries");
+    let installed: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| match &entry.action {
+            astrid_audit::AuditAction::CapsuleInstalled {
+                capsule_id,
+                manifest_hash,
+                ..
+            } => Some((capsule_id.clone(), *manifest_hash)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        installed,
+        vec![(approved_id.clone(), Some(approved_hash))],
+        "the audit entry must keep the identity the installer accepted"
+    );
+
+    super::activate_installed_capsule(&kernel, &caller, uid, &output.capsule_id)
+        .await
+        .expect("activation must target the approved id after the projection manifest is replaced");
+    assert_live_activation_kept_approved_manifest(
+        &kernel,
+        &caller,
+        &approved_id,
+        approved_hash,
+        &output.capsule_id,
+    )
+    .await;
+}
+
+async fn assert_live_activation_kept_approved_manifest(
+    kernel: &crate::Kernel,
+    caller: &astrid_core::PrincipalId,
+    approved_id: &str,
+    approved_hash: astrid_crypto::ContentHash,
+    capsule_id: &astrid_capsule_types::CapsuleId,
+) {
+    let registry = kernel.capsules.read().await;
+    let live = registry
+        .get_for(caller, capsule_id)
+        .expect("the live view must be the capsule the installer accepted");
+    assert_eq!(live.manifest().package.name, "approved-install");
+    assert_eq!(
+        live.manifest().package.version,
+        "1.2.3",
+        "live activation must keep the manifest the installer accepted"
+    );
+    let rewritten_id =
+        astrid_capsule_types::CapsuleId::new("rewritten-install".to_owned()).expect("rewritten id");
+    assert!(
+        registry.get_for(caller, &rewritten_id).is_none(),
+        "the replaced projection manifest must not become a live capsule"
+    );
+    drop(registry);
+    let loaded_entries = kernel
+        .audit_log
+        .get_principal_entries(&kernel.session_id, Some(caller))
+        .await
+        .expect("loaded entries");
+    let loaded: Vec<_> = loaded_entries
+        .iter()
+        .filter_map(|entry| match &entry.action {
+            astrid_audit::AuditAction::CapsuleLoaded {
+                capsule_id,
+                manifest_hash,
+                ..
+            } if capsule_id == approved_id => Some(*manifest_hash),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !loaded.is_empty() && loaded.iter().all(|hash| *hash == Some(approved_hash)),
+        "live activation must publish the manifest hash the installer accepted, not the replaced projection"
+    );
+}

@@ -57,7 +57,8 @@ pub(super) fn always_ready_pollable(
     match subscribe(table, parent) {
         Ok(child) => Ok(child),
         Err(error) => {
-            table.delete(Resource::<AlwaysReadyPollable>::new_own(parent_index))?;
+            // Cleanup must not replace the allocation error the guest observes.
+            let _ = table.delete(Resource::<AlwaysReadyPollable>::new_own(parent_index));
             Err(error)
         },
     }
@@ -128,14 +129,24 @@ mod tests {
     use super::{always_ready_pollable, closed_input_stream, closed_output_stream};
     use wasmtime::component::ResourceTable;
 
+    fn assert_table_full(error: &wasmtime::Error) {
+        assert!(
+            matches!(
+                error.downcast_ref::<wasmtime::component::ResourceTableError>(),
+                Some(wasmtime::component::ResourceTableError::Full)
+            ),
+            "expected resource-table capacity error, got {error}"
+        );
+    }
+
     #[test]
     fn unavailable_capacity_returns_an_allocation_error() {
         let mut table = ResourceTable::new();
         table.set_max_capacity(0);
 
-        assert!(closed_input_stream(&mut table).is_err());
-        assert!(closed_output_stream(&mut table).is_err());
-        assert!(always_ready_pollable(&mut table).is_err());
+        assert_table_full(&closed_input_stream(&mut table).unwrap_err());
+        assert_table_full(&closed_output_stream(&mut table).unwrap_err());
+        assert_table_full(&always_ready_pollable(&mut table).unwrap_err());
     }
 
     #[test]
@@ -143,7 +154,7 @@ mod tests {
         let mut table = ResourceTable::new();
         table.set_max_capacity(1);
 
-        assert!(always_ready_pollable(&mut table).is_err());
+        assert_table_full(&always_ready_pollable(&mut table).unwrap_err());
         let stream = closed_input_stream(&mut table).unwrap();
         assert!(table.get(&stream).is_ok());
     }

@@ -171,6 +171,23 @@ impl HostState {
     }
 }
 
+/// Push the readiness watcher and its pollable. A failed child subscription
+/// releases the watcher and preserves the original allocation error.
+fn allocate_tcp_readiness(
+    table: &mut wasmtime::component::ResourceTable,
+    readiness: TcpListenerReadiness,
+) -> wasmtime::Result<Resource<DynPollable>> {
+    let watcher = table.push(readiness)?;
+    let watcher_index = watcher.rep();
+    match subscribe(table, watcher) {
+        Ok(child) => Ok(child),
+        Err(error) => {
+            let _ = table.delete(Resource::<TcpListenerReadiness>::new_own(watcher_index));
+            Err(error)
+        },
+    }
+}
+
 impl HostTcpListener for HostState {
     fn accept(&mut self, self_: Resource<TcpListener>) -> Result<Resource<TcpStream>, ErrorCode> {
         let (listener, pending, _) = self.tcp_listener_slot(self_.rep())?;
@@ -268,22 +285,27 @@ impl HostTcpListener for HostState {
             .map_err(map_io_err)
     }
 
-    fn subscribe_readiness(&mut self, self_: Resource<TcpListener>) -> Resource<DynPollable> {
+    fn subscribe_readiness(
+        &mut self,
+        self_: Resource<TcpListener>,
+    ) -> wasmtime::Result<Resource<DynPollable>> {
         let (listener, pending, cancel_token) = self
             .tcp_listener_slot(self_.rep())
             .expect("component model supplied a valid TCP listener resource");
-        let watcher = self
-            .resource_table
-            .push(TcpListenerReadiness {
+        // Capture these before the table borrow. A method argument cannot
+        // mutably borrow the table and immutably borrow the host together.
+        let audit_sink = self.audit_sink.clone();
+        let principal = self.effective_principal();
+        allocate_tcp_readiness(
+            &mut self.resource_table,
+            TcpListenerReadiness {
                 listener: Arc::downgrade(&listener),
                 pending: Arc::downgrade(&pending),
                 cancel_token,
-                audit_sink: self.audit_sink.clone(),
-                principal: self.effective_principal(),
-            })
-            .expect("resource table accepted TCP readiness watcher");
-        subscribe(&mut self.resource_table, watcher)
-            .expect("resource table accepted TCP readiness pollable")
+                audit_sink,
+                principal,
+            },
+        )
     }
 
     fn drop(&mut self, rep: Resource<TcpListener>) -> wasmtime::Result<()> {
@@ -613,5 +635,40 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(n, 0, "dropping the reservation must close the peer");
+    }
+
+    #[tokio::test]
+    async fn readiness_allocation_failure_releases_the_watcher() {
+        let listener = Arc::new(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let pending = pending(&count);
+        let readiness = || TcpListenerReadiness {
+            listener: Arc::downgrade(&listener),
+            pending: Arc::downgrade(&pending),
+            cancel_token: tokio_util::sync::CancellationToken::new(),
+            audit_sink: None,
+            principal: astrid_core::principal::PrincipalId::default(),
+        };
+        let mut table = wasmtime::component::ResourceTable::new();
+
+        table.set_max_capacity(0);
+        assert_table_full(&allocate_tcp_readiness(&mut table, readiness()).unwrap_err());
+
+        table.set_max_capacity(1);
+        assert_table_full(&allocate_tcp_readiness(&mut table, readiness()).unwrap_err());
+        let watcher = table.push(readiness()).unwrap();
+        table
+            .delete(Resource::<TcpListenerReadiness>::new_own(watcher.rep()))
+            .unwrap();
+    }
+
+    fn assert_table_full(error: &wasmtime::Error) {
+        assert!(
+            matches!(
+                error.downcast_ref::<wasmtime::component::ResourceTableError>(),
+                Some(wasmtime::component::ResourceTableError::Full)
+            ),
+            "expected resource-table capacity error, got {error}"
+        );
     }
 }

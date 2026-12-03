@@ -1,7 +1,7 @@
 //! Trace of a single kernel-issued native mount identity. A fresh issue starts a new trace.
 use vstd::prelude::*;
 
-use crate::mount_reservation::Reservation;
+use crate::mount_reservation::{RequesterKey, RequesterRetirement, Reservation};
 use crate::storage_callback::{self, Admission, ClockObservation, Effect, Issued, OperationClass};
 use crate::storage_filesystem::StorageFilesystemOperationV1;
 
@@ -50,6 +50,27 @@ proof fn no_admission_after_close(events: Seq<Event>, i: int, count: int)
 proof fn publication_opens_a_fresh_identity()
     ensures step(Phase::Preparing, Event::Publish) == Phase::Published,
 {}
+
+/// A rebound alias provides neither a profile write nor retirement of its
+/// replacement leases. The original UID still selects its own leases.
+fn disable_after_registered_alias_rebind(
+    alias: &str,
+    original: [u8; 32],
+    replacement: [u8; 32],
+) -> (effects: (Option<()>, bool, bool, bool))
+    requires original@ != replacement@,
+    ensures effects == (None, true, false, false),
+{
+    let captured = Some(original);
+    let observed = Some(replacement);
+    let scope = RequesterRetirement::for_disable(captured, observed);
+    (
+        RequesterRetirement::admit_profile_save(captured, observed, || ()),
+        RequesterKey::Registered(original).retires(alias, captured, scope),
+        RequesterKey::Registered(replacement).retires(alias, captured, scope),
+        RequesterKey::Management(alias).retires(alias, captured, scope),
+    )
+}
 
 // Interpret the issue map entry, listener publication and per-lease revoked bit.
 // Their synchronization and the transport's process lifetime are adapter obligations.
