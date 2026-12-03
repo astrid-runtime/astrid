@@ -88,6 +88,7 @@ mod mount_selection;
 mod native_logs;
 mod principal_tracker;
 mod private_reply;
+mod recv_authority;
 mod request_identity;
 pub use native_logs::NativeLogRoot;
 #[cfg(test)]

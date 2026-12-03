@@ -173,6 +173,29 @@ impl HostState {
         }
     }
 
+    fn restrict_recv_authority(
+        &mut self,
+        message: Option<&astrid_events::ipc::IpcMessage>,
+        publisher: Option<&astrid_core::PrincipalId>,
+    ) {
+        self.caller_context = message.cloned();
+        self.invocation_profile_authorized = false;
+        self.invocation_storage_uid = None;
+        self.invocation_profile = Some(Arc::new(astrid_core::profile::PrincipalProfile {
+            groups: vec![astrid_core::groups::BUILTIN_RESTRICTED.to_string()],
+            ..Default::default()
+        }));
+        self.invocation_env_overlay = None;
+        self.invocation_kv = None;
+        self.invocation_secret_store = None;
+        self.invocation_capsule_log = None;
+        self.deferred_logs.clear_invocation();
+        self.invocation_home = None;
+        self.invocation_workspace = None;
+        self.invocation_tmp = None;
+        self.install_invocation_cancel_token(publisher);
+    }
+
     /// Install per-invocation context from an inbound IPC message picked
     /// up via [`ipc::Host::ipc_recv`](crate::engine::wasm::host::ipc) /
     /// [`ipc::Host::ipc_poll`].
@@ -239,8 +262,19 @@ impl HostState {
         // (or the empty-batch clear path below) would silently flip
         // every subsequent `publish_json` away from the principal the
         // interceptor was dispatched under.
-        if self.interceptor_active {
-            return;
+        use crate::engine::wasm::recv_authority::{self, RecvAuthority};
+
+        match recv_authority::select(
+            self.interceptor_active,
+            self.event_bus.has_hosted_elicitation(),
+            msg.topic.as_str() == astrid_events::ipc::Topic::AUDIT_ENTRY,
+        ) {
+            RecvAuthority::Preserve => return,
+            RecvAuthority::Restrict => {
+                self.restrict_recv_authority(None, None);
+                return;
+            },
+            RecvAuthority::FromPublisher => {},
         }
 
         let parsed = msg
@@ -263,22 +297,7 @@ impl HostState {
                     .runtime_owner_uid
                     .is_some_and(|owner| Some(owner) != current_uid))
         {
-            self.caller_context = Some(msg.clone());
-            self.invocation_profile_authorized = false;
-            self.invocation_storage_uid = None;
-            self.invocation_profile = Some(Arc::new(astrid_core::profile::PrincipalProfile {
-                groups: vec![astrid_core::groups::BUILTIN_RESTRICTED.to_string()],
-                ..Default::default()
-            }));
-            self.invocation_env_overlay = None;
-            self.invocation_kv = None;
-            self.invocation_secret_store = None;
-            self.invocation_capsule_log = None;
-            self.deferred_logs.clear_invocation();
-            self.invocation_home = None;
-            self.invocation_workspace = None;
-            self.invocation_tmp = None;
-            self.install_invocation_cancel_token(publisher.as_ref());
+            self.restrict_recv_authority(Some(msg), publisher.as_ref());
             tracing::warn!(
                 owner = %self.principal,
                 publisher = ?publisher,

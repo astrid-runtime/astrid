@@ -14,6 +14,22 @@ async fn hosted_audit_poll_uses_the_runtime_owner_uid() {
     state.runtime_owner_uid = Some(owner);
     state.event_bus = bus;
     state.ipc_subscribe_patterns = vec!["astrid.v1.*".into()];
+    state.ipc_publish_patterns = vec!["astrid.v1.followup".into()];
+    state.caller_context = Some(
+        InternalIpcMessage::new(
+            Topic::from_raw("astrid.v1.previous"),
+            IpcPayload::RawJson(serde_json::Value::Null),
+            uuid::Uuid::nil(),
+        )
+        .with_principal("alice"),
+    );
+    state.invocation_storage_uid = Some(owner);
+    state.invocation_profile_authorized = true;
+    state.invocation_kv = Some(state.kv.clone());
+    let topic = "astrid.v1.followup";
+    IpcHost::publish(&mut state, topic.into(), "{}".into())
+        .await
+        .expect("the prior invocation can publish");
     let subscription = IpcHost::subscribe(&mut state, "astrid.v1.*".into()).unwrap();
 
     for (uid, marker) in [(previous, "previous"), (owner, "current")] {
@@ -34,6 +50,14 @@ async fn hosted_audit_poll_uses_the_runtime_owner_uid() {
         HostSubscription::poll(&mut state, Resource::new_borrow(subscription.rep())).unwrap();
     assert_eq!(envelope.messages.len(), 1);
     assert_eq!(envelope.messages[0].payload, r#"{"record":"current"}"#);
+    assert!(state.caller_context.is_none());
+    assert!(state.invocation_storage_uid.is_none());
+    assert!(state.invocation_kv.is_none());
+    assert!(!state.invocation_authority_active());
+    assert!(matches!(
+        IpcHost::publish(&mut state, topic.into(), "{}".into()).await,
+        Err(ErrorCode::CapabilityDenied)
+    ));
     let envelope =
         HostSubscription::poll(&mut state, Resource::new_borrow(subscription.rep())).unwrap();
     assert!(envelope.messages.is_empty());

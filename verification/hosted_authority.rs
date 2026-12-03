@@ -207,6 +207,8 @@ use storage_lease_requester as requester;
 
 #[path = "../crates/astrid-capsule/src/engine/wasm/invocation_owner/admission.rs"]
 mod invocation_owner_admission;
+#[path = "../crates/astrid-capsule/src/engine/wasm/recv_authority.rs"]
+mod guest_recv_authority;
 
 #[path = "../crates/astrid-kernel/src/kernel_router/admin/pair_issue_result.rs"]
 mod pair_issue_result;
