@@ -34,6 +34,8 @@ mod gateway_fences {
 }
 #[path = "../crates/astrid-gateway/src/startup.rs"]
 mod gateway_startup;
+#[path = "../crates/astrid-gateway/src/revocations/observer_policy.rs"]
+mod gateway_revocation_observers;
 #[path = "../crates/astrid-kernel/src/kernel_router/caller_uid.rs"]
 mod management_caller_uid;
 #[path = "../crates/astrid-gateway/src/auth/revocation_ack/selection.rs"]

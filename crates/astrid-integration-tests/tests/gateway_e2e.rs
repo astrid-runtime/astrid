@@ -306,8 +306,8 @@ async fn assert_live_audit_revocation(
         "device revocation returned {revoke:?}"
     );
 
-    // The kernel reply and the gateway's audit watcher run independently.
-    // Synchronize on HTTP refusal before testing the already-open connection.
+    // The gateway shares the native retirement fence. Check HTTP refusal
+    // before inspecting the already-open connection.
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let auth = client
@@ -726,7 +726,7 @@ async fn kernel_and_gateway_boot_against_shared_home() {
         listen: gateway_address.to_string(),
         ..GatewayConfig::default()
     };
-    let state = GatewayState::new(
+    let mut state = GatewayState::new(
         gateway_config,
         None,
         Some(Arc::clone(&kernel.event_bus)),
@@ -736,6 +736,12 @@ async fn kernel_and_gateway_boot_against_shared_home() {
         Some(kernel.capsule_topic_probe()),
     )
     .expect("gateway state");
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .use_kernel_revocation_fences(
+            kernel.gateway_principal_fences(),
+            kernel.gateway_device_fences(),
+        );
     let key_path = home.root().join("keys").join("gateway.ed25519");
     assert!(
         key_path.exists(),

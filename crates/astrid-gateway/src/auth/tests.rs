@@ -45,6 +45,7 @@ pub(crate) fn test_state() -> Arc<GatewayState> {
         )),
         audit_log: None,
         session_id: None,
+        kernel_principal_fences: false,
         kernel_device_fences: false,
         active_registration: None,
         response_authority: None,

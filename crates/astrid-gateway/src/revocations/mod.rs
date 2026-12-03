@@ -434,9 +434,11 @@ pub async fn migrate_legacy_file(store: &dyn KvStore) -> anyhow::Result<bool> {
 /// Own a permit for an accepted revocation until its durable and live effects finish.
 pub type RevocationWorkAdmission = Arc<dyn Fn() -> Option<Box<dyn Send>> + Send + Sync>;
 
+mod observer_policy;
+
 /// Live receivers are captured before the startup snapshot can yield.
 pub(crate) struct Subscriptions {
-    principals: astrid_events::EventReceiver,
+    principals: Option<astrid_events::EventReceiver>,
     devices: Option<astrid_events::EventReceiver>,
     admission: Option<RevocationWorkAdmission>,
 }
@@ -446,14 +448,16 @@ impl Subscriptions {
         state: &crate::GatewayState,
         admission: Option<RevocationWorkAdmission>,
     ) -> Option<Self> {
+        let (principals, devices) =
+            observer_policy::observers(state.kernel_principal_fences, state.kernel_device_fences);
+        if !principals && !devices {
+            return None;
+        }
         let bus = state.event_bus.as_ref()?;
         let audit = crate::routes::events::AUDIT_TOPIC;
         Some(Self {
-            principals: bus.subscribe_topic_as(audit, "revocation_watcher"),
-            // The device observer filters only pair-device revocations.
-            // The co-located handler already publishes those before ACK.
-            devices: (!state.kernel_device_fences)
-                .then(|| bus.subscribe_topic_as(audit, "key_revocation_watcher")),
+            principals: principals.then(|| bus.subscribe_topic_as(audit, "revocation_watcher")),
+            devices: devices.then(|| bus.subscribe_topic_as(audit, "key_revocation_watcher")),
             admission,
         })
     }
@@ -463,20 +467,24 @@ impl Subscriptions {
         subscriptions: Option<Self>,
     ) -> Option<RunningObservers> {
         let Some(receivers) = subscriptions else {
-            tracing::warn!(
-                "gateway running without a kernel event bus; live revocation events are unavailable"
-            );
+            if state.event_bus.is_none() {
+                tracing::warn!(
+                    "gateway running without a kernel event bus; live revocation observers are unavailable"
+                );
+            }
             return None;
         };
         let (stop, stopping) = tokio::sync::watch::channel(false);
         Some(RunningObservers {
-            principals: watch_principals(
-                receivers.principals,
-                Arc::clone(&state.revoked_at),
-                state.storage_kv.clone(),
-                Some(stopping.clone()),
-                receivers.admission.clone(),
-            ),
+            principals: receivers.principals.map(|receiver| {
+                watch_principals(
+                    receiver,
+                    Arc::clone(&state.revoked_at),
+                    state.storage_kv.clone(),
+                    Some(stopping.clone()),
+                    receivers.admission.clone(),
+                )
+            }),
             devices: receivers.devices.map(|receiver| {
                 watch_devices(
                     receiver,
@@ -493,7 +501,7 @@ impl Subscriptions {
 
 /// Keep the subscriptions attached to the lifetime of the listener that uses them.
 pub(crate) struct RunningObservers {
-    principals: tokio::task::JoinHandle<()>,
+    principals: Option<tokio::task::JoinHandle<()>>,
     devices: Option<tokio::task::JoinHandle<()>>,
     stop: tokio::sync::watch::Sender<bool>,
 }
@@ -510,7 +518,9 @@ impl RunningObservers {
         let result = serving.await;
         if let Some(mut observers) = observers {
             observers.stop();
-            let _ = (&mut observers.principals).await;
+            if let Some(principals) = &mut observers.principals {
+                let _ = principals.await;
+            }
             if let Some(devices) = &mut observers.devices {
                 let _ = devices.await;
             }

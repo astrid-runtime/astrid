@@ -665,9 +665,10 @@ fn spawn_gateway(
     let registration_kernel = std::sync::Arc::clone(kernel);
     let unshared = std::sync::Arc::get_mut(&mut state)
         .context("gateway state shared before identity lookup was installed")?;
-    unshared.revoked_at = kernel.gateway_principal_fences();
-    unshared.revoked_key_ids = kernel.gateway_device_fences();
-    unshared.kernel_device_fences = true;
+    unshared.use_kernel_revocation_fences(
+        kernel.gateway_principal_fences(),
+        kernel.gateway_device_fences(),
+    );
     unshared.principal_directory = Some(kernel.principal_directory().clone());
     let response_kernel = std::sync::Arc::clone(kernel);
     unshared.response_authority =

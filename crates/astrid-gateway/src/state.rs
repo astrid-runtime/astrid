@@ -226,6 +226,9 @@ pub struct GatewayState {
     /// The co-located kernel durably publishes device fences into this map
     /// before it acknowledges retirement.
     pub kernel_device_fences: bool,
+    /// The co-located kernel publishes durable principal retirement fences
+    /// into `revoked_at` before completing retirement.
+    pub kernel_principal_fences: bool,
     /// Authoritative registration lookup supplied by the co-located kernel.
     /// Standalone gateways may omit it and use their local fence maps.
     pub active_registration: Option<ActiveRegistrationProbe>,
@@ -302,6 +305,7 @@ impl std::fmt::Debug for GatewayState {
             .field("revoked_at", &self.revoked_at)
             .field("revoked_key_ids", &self.revoked_key_ids)
             .field("kernel_device_fences", &self.kernel_device_fences)
+            .field("kernel_principal_fences", &self.kernel_principal_fences)
             .field("active_registration", &self.active_registration.as_ref().map(|_| "<probe>"))
             .field("response_authority", &self.response_authority.is_some())
             .field("principal_directory", &self.principal_directory.is_some())
@@ -369,6 +373,7 @@ impl GatewayState {
             revoked_key_ids: Arc::new(RwLock::new(HashMap::new())),
             audit_log,
             session_id,
+            kernel_principal_fences: false,
             kernel_device_fences: false,
             active_registration: None,
             response_authority: None,
@@ -378,6 +383,18 @@ impl GatewayState {
             topic_probe,
             registry_timeout: None,
         }))
+    }
+
+    /// Share the co-located kernel's authoritative retirement maps.
+    pub fn use_kernel_revocation_fences(
+        &mut self,
+        principals: astrid_storage::gateway_fences::PrincipalFences,
+        devices: astrid_storage::gateway_fences::DeviceFences,
+    ) {
+        self.revoked_at = principals;
+        self.revoked_key_ids = devices;
+        self.kernel_principal_fences = true;
+        self.kernel_device_fences = true;
     }
 
     /// Hydrate principal and device revocation epochs from the authoritative

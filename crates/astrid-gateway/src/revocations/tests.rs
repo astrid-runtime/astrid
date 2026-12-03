@@ -437,3 +437,41 @@ async fn disagreeing_audit_records_a_global_fence_only() {
     let (_, devices) = load_from_store(&store).await.unwrap();
     assert_eq!(devices, HashMap::from([("device-a".to_owned(), 9)]));
 }
+
+#[tokio::test]
+async fn kernel_owned_fences_skip_audit_observers_and_apply_to_http() {
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode, header},
+    };
+    use tower::ServiceExt;
+
+    let (bus, _publisher) = astrid_events::EventBus::new_hosted_kernel();
+    let mut state = crate::auth::test_state();
+    let principal_fences = astrid_storage::gateway_fences::PrincipalFences::default();
+    let devices = astrid_storage::gateway_fences::DeviceFences::default();
+    let setup = Arc::get_mut(&mut state).unwrap();
+    setup.event_bus = Some(Arc::new(bus));
+    assert!(Subscriptions::capture(setup, None).is_some());
+    setup.use_kernel_revocation_fences(Arc::clone(&principal_fences), devices);
+    assert!(Subscriptions::capture(setup, None).is_none());
+
+    let principal = PrincipalId::new("alice").unwrap();
+    let bearer = crate::auth::mint_bearer(&state.signing.signer, &principal, 60);
+    let issued = crate::auth::verify_bearer(&state, &bearer)
+        .unwrap()
+        .issued_at_epoch;
+    let request = || {
+        Request::get("/api/auth/me")
+            .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let app = crate::routes::build(state);
+    let before = app.clone().oneshot(request()).await.unwrap();
+    assert_eq!(before.status(), StatusCode::OK);
+    astrid_storage::gateway_fences::publish_principal(&principal_fences, principal, issued)
+        .unwrap();
+    let after = app.oneshot(request()).await.unwrap();
+    assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
+}
