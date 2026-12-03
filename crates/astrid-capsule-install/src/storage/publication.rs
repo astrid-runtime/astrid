@@ -122,7 +122,7 @@ pub(crate) fn publish_directory_package_for_uid(
     match admission {
         Some(admission) => admission.run(uid, commit)?,
         None => commit(uid)?,
-    };
+    }
     read_verified_durable_package(store, uid, &id)?
         .ok_or_else(|| anyhow::anyhow!("durable capsule {id} disappeared after publish"))?;
     Ok(())

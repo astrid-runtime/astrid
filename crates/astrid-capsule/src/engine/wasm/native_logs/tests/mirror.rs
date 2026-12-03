@@ -20,8 +20,29 @@ impl<F: Fn() + Send + Sync + 'static> tracing::Subscriber for OnGuestError<F> {
     }
 }
 
+#[test]
+fn owner_and_caller_remain_admitted_until_the_mirrored_record_returns() {
+    // Tracing callsite interest is process-global. Use a child so unrelated
+    // parallel tests cannot change the subscriber configuration for this check.
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "engine::wasm::native_logs::tests::mirror::admitted_mirror_child",
+            "--ignored",
+        ])
+        .output()
+        .expect("run isolated tracing subscriber test");
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success() && stdout.contains("1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
 #[tokio::test]
-async fn owner_and_caller_remain_admitted_until_the_mirrored_record_returns() {
+#[ignore = "run by the native log mirror test in an isolated process"]
+async fn admitted_mirror_child() {
     let (_parent, root, mut state, tracker) = fixture();
     let pending = Arc::clone(state.deferred_logs.owner.as_ref().unwrap());
     let owner = state.principal.clone();
@@ -46,9 +67,8 @@ async fn owner_and_caller_remain_admitted_until_the_mirrored_record_returns() {
             assert!(tracker.begin(&owner).is_none());
         }
     });
-    tracing::subscriber::with_default(subscriber, || {
-        state.log(LogLevel::Error, "mirrored record".into());
-    });
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+    state.log(LogLevel::Error, "mirrored record".into());
 
     assert!(
         tracker.begin(&owner).is_none(),

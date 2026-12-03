@@ -16,11 +16,8 @@ pub(super) fn run<U, P, T, C, F>(owner: U, check: C, effect: F) -> (output: Opti
             &&& effect.ensures((owner,), result)
         },
 {
-    if let Some(_permit) = check(owner) {
-        Some(effect(owner))
-    } else {
-        None
-    }
+    let _permit = check(owner)?;
+    Some(effect(owner))
 }
 
 }
