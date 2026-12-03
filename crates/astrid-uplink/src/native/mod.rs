@@ -73,7 +73,8 @@ const CANCEL_FORWARD_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 const EVENT_SOURCE: &str = astrid_events::ipc::NATIVE_UPLINK_SOURCE;
 
 pub use write_authority::{
-    DeviceWriteScope, PrincipalAuthority, PrincipalBindingProbe, PrincipalWriteScope,
+    AuditWriteScope, DeviceWriteScope, PrincipalAuthority, PrincipalBindingProbe,
+    PrincipalWriteScope,
 };
 
 struct ReservedResponse {

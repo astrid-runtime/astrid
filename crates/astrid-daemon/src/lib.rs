@@ -432,12 +432,24 @@ async fn run_with_args(
     };
     let lookup_directory = kernel.principal_directory().clone();
     let write_kernel = std::sync::Arc::clone(&kernel);
+    let audit_kernel = std::sync::Arc::clone(&kernel);
     let authority = astrid_uplink::native::PrincipalAuthority::with_device_scope(
         std::sync::Arc::new(move |principal| lookup_directory.bound_uid(principal, None).ok()),
         std::sync::Arc::new(move |principal, uid, stamp, operation| {
             write_kernel.with_native_socket_authority(principal, uid, stamp, operation);
         }),
-    );
+    )
+    .with_audit_scope(std::sync::Arc::new(
+        move |principal, uid, stamp, capability, operation| {
+            audit_kernel.with_gateway_response_authority(
+                principal,
+                Some(uid),
+                stamp,
+                Some(capability),
+                operation,
+            );
+        },
+    ));
     let native_uplink_task = native_uplink.spawn_with_principal_binding(
         kernel.capsule_ingress_readiness(),
         private_inputs,

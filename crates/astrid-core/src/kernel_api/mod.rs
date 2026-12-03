@@ -12,6 +12,8 @@ mod admin_route;
 mod agent;
 mod audit_anchor;
 mod audit_export;
+mod audit_reply_capability;
+pub use audit_reply_capability::audit_reply_capability;
 mod capsule_metadata;
 mod impls;
 mod install;

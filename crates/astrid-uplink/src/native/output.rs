@@ -3,10 +3,26 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use astrid_events::AstridEvent;
+use astrid_core::kernel_api::audit_reply_capability;
+use astrid_events::{
+    AstridEvent,
+    ipc::{IpcMessage, IpcPayload},
+};
 use tokio::io::AsyncWrite;
 
 use super::{NativeDeliveryBinding, egress, routing, write_authority, write_message};
+
+pub(super) fn protected_audit_capability(message: &IpcMessage) -> Option<&'static str> {
+    if matches!(&message.payload, IpcPayload::RawJson(body)
+    if body.as_object().is_some_and(|fields| {
+        fields.get("status").and_then(serde_json::Value::as_str) == Some("Error")
+            && fields.get("data").is_some_and(serde_json::Value::is_string)
+            && fields.keys().all(|key| matches!(key.as_str(), "status" | "data" | "request_id"))
+    })) {
+        return None;
+    }
+    audit_reply_capability(message.topic.as_str())
+}
 
 pub(super) async fn forward_connection_egress(
     writer: &mut write_authority::ScopedWriter<'_, impl AsyncWrite + Unpin>,
@@ -63,6 +79,27 @@ pub(super) async fn forward_queued(
     binding: &NativeDeliveryBinding<'_>,
     accumulators: &mut HashMap<String, Option<String>>,
 ) -> std::io::Result<()> {
+    if binding.lookup.is_some()
+        && let AstridEvent::Ipc { message, .. } = &*frame.event
+        && let Some(capability) = protected_audit_capability(message)
+    {
+        if frame.prompt.is_some()
+            || message.transport_principal_uid.is_none()
+            || message.request_owner != Some(binding.identity.request_owner)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "native audit reply is not bound to this connection",
+            ));
+        }
+        return forward_outbound(
+            &mut writer.for_audit(capability),
+            &frame.event,
+            binding,
+            accumulators,
+        )
+        .await;
+    }
     let Some(lease) = frame.prompt.as_ref() else {
         return forward_outbound(writer, &frame.event, binding, accumulators).await;
     };

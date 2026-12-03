@@ -222,7 +222,25 @@ impl Registry {
             active_turns: Mutex::new(HashMap::new()),
         });
         let weak_registry = Arc::downgrade(&registry);
+        let weak_bus = Arc::downgrade(event_bus);
         event_bus.observe_permanently(EVENT_SOURCE, move |event| {
+            let Some(bus) = weak_bus.upgrade() else {
+                return;
+            };
+            if bus.has_hosted_elicitation()
+                && let Some(message) = event_message(event)
+                && astrid_core::kernel_api::audit_reply_capability(message.topic.as_str()).is_some()
+            {
+                if !bus.is_kernel_reply(event) {
+                    return;
+                }
+                if super::output::protected_audit_capability(message).is_some()
+                    && (message.transport_principal_uid.is_none()
+                        || message.request_owner.is_none())
+                {
+                    return;
+                }
+            }
             if let Some(registry) = weak_registry.upgrade() {
                 registry.route_event(event, None);
             }

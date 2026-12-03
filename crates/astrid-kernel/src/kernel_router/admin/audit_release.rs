@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use astrid_core::kernel_api::{AdminKernelResponse, AdminRequestKind, AdminResponseBody};
+use astrid_core::kernel_api::{
+    AdminKernelResponse, AdminRequestKind, AdminResponseBody, audit_reply_capability,
+};
 use astrid_events::ipc::{DeviceStamp, RequestOwnerId, Topic};
 
 use crate::{
@@ -47,40 +49,42 @@ pub(super) fn publish(kernel: &Arc<Kernel>, authorization: &AuthorizedRequest, r
     let Ok(value) = serde_json::to_value(&response) else {
         return;
     };
-    if decision::publish_bound(owner, value, |uid, value| {
-        let event = response_event(
-            kernel,
-            topic.clone(),
-            caller.as_str(),
-            device,
-            request_owner,
-            Some(uid),
-            value,
-        );
-        kernel
-            .reply_publisher
-            .publish_guarded(&kernel.event_bus, event, || {
-                let administration = kernel.admin_write_lock.try_lock().ok()?;
-                if !Arc::ptr_eq(&authorization.groups, &kernel.groups.load_full()) {
-                    return None;
-                }
-                let retirement = kernel.capabilities.try_hold_unfenced_principal(caller)?;
-                let binding = kernel.principal_directory.try_guard_binding(caller, uid)?;
-                let profile = kernel
-                    .profile_cache
-                    .try_hold_snapshot(caller, &authorization.profile)?;
-                if !authorization.capability_check().has(required_capability) {
-                    return None;
-                }
-                let device = if device.fingerprint.is_some() {
-                    Some(kernel.native_device_fences.try_hold_unfenced(uid, device)?)
-                } else {
-                    None
-                };
-                Some((administration, retirement, binding, profile, device))
-            })
-            .is_some()
-    }) {
+    if audit_reply_capability(topic.as_str()) == Some(required_capability)
+        && decision::publish_bound(owner, value, |uid, value| {
+            let event = response_event(
+                kernel,
+                topic.clone(),
+                caller.as_str(),
+                device,
+                request_owner,
+                Some(uid),
+                value,
+            );
+            kernel
+                .reply_publisher
+                .publish_guarded(&kernel.event_bus, event, || {
+                    let administration = kernel.admin_write_lock.try_lock().ok()?;
+                    if !Arc::ptr_eq(&authorization.groups, &kernel.groups.load_full()) {
+                        return None;
+                    }
+                    let retirement = kernel.capabilities.try_hold_unfenced_principal(caller)?;
+                    let binding = kernel.principal_directory.try_guard_binding(caller, uid)?;
+                    let profile = kernel
+                        .profile_cache
+                        .try_hold_snapshot(caller, &authorization.profile)?;
+                    if !authorization.capability_check().has(required_capability) {
+                        return None;
+                    }
+                    let device = if device.fingerprint.is_some() {
+                        Some(kernel.native_device_fences.try_hold_unfenced(uid, device)?)
+                    } else {
+                        None
+                    };
+                    Some((administration, retirement, binding, profile, device))
+                })
+                .is_some()
+        })
+    {
         return;
     }
     let denied = AdminKernelResponse::for_request(

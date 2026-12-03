@@ -24,11 +24,16 @@ pub type PrincipalWriteScope =
 pub type DeviceWriteScope =
     Arc<dyn Fn(&PrincipalId, PrincipalUid, DeviceStamp<'_>, &mut dyn FnMut()) + Send + Sync>;
 
+/// Revalidate the capability for a native audit frame at each socket poll.
+pub type AuditWriteScope =
+    Arc<dyn Fn(&PrincipalId, PrincipalUid, DeviceStamp<'_>, &str, &mut dyn FnMut()) + Send + Sync>;
+
 /// Hosted authority for signed native connections.
 #[derive(Clone)]
 pub struct PrincipalAuthority {
     pub(super) lookup: PrincipalBindingProbe,
     write: DeviceWriteScope,
+    audit_write: Option<AuditWriteScope>,
 }
 
 impl PrincipalAuthority {
@@ -46,7 +51,18 @@ impl PrincipalAuthority {
     /// Supply the directory lookup and the guard for the active registration.
     #[must_use]
     pub fn with_device_scope(lookup: PrincipalBindingProbe, write: DeviceWriteScope) -> Self {
-        Self { lookup, write }
+        Self {
+            lookup,
+            write,
+            audit_write: None,
+        }
+    }
+
+    /// Set the live policy guard used for protected audit replies.
+    #[must_use]
+    pub fn with_audit_scope(mut self, scope: AuditWriteScope) -> Self {
+        self.audit_write = Some(scope);
+        self
     }
 }
 
@@ -115,6 +131,7 @@ enum WriteAuthority<'a> {
         principal: &'a PrincipalId,
         uid: PrincipalUid,
         scope: &'a DeviceWriteScope,
+        audit_scope: Option<&'a AuditWriteScope>,
         stamp: DeviceStamp<'a>,
         device_session: &'a DeviceSession,
     },
@@ -173,6 +190,7 @@ impl<'a, W> ScopedWriter<'a, W> {
                     principal,
                     uid,
                     scope: &authority.write,
+                    audit_scope: authority.audit_write.as_ref(),
                     stamp,
                     device_session,
                 }
@@ -198,11 +216,27 @@ impl<'a, W> ScopedWriter<'a, W> {
         }
     }
 
+    pub(super) fn for_audit(&mut self, capability: &'static str) -> AuditWriter<'_, 'a, W> {
+        AuditWriter {
+            writer: self,
+            capability,
+        }
+    }
+
     fn poll_authorized<T>(
         &mut self,
         operation: impl FnOnce(&mut W) -> Poll<io::Result<T>>,
     ) -> Poll<io::Result<T>> {
+        self.poll_scoped(None, operation)
+    }
+
+    fn poll_scoped<T>(
+        &mut self,
+        capability: Option<&str>,
+        operation: impl FnOnce(&mut W) -> Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
         match &self.authority {
+            WriteAuthority::Standalone(_) if capability.is_some() => refused(),
             WriteAuthority::Standalone(None) => operation(&mut self.writer),
             WriteAuthority::Standalone(Some(session)) => session
                 .with_live_poll(|| operation(&mut self.writer))
@@ -212,16 +246,25 @@ impl<'a, W> ScopedWriter<'a, W> {
                 principal,
                 uid,
                 scope,
+                audit_scope,
                 stamp,
                 device_session,
             } => {
                 let mut operation = Some(operation);
                 let mut outcome = None;
-                scope(principal, *uid, *stamp, &mut || {
+                let mut poll = || {
                     if let Some(operation) = transport_identity::take_poll(&mut operation) {
                         outcome = device_session.with_live_poll(|| operation(&mut self.writer));
                     }
-                });
+                };
+                if let Some(capability) = capability {
+                    let Some(audit_scope) = audit_scope else {
+                        return refused();
+                    };
+                    audit_scope(principal, *uid, *stamp, capability, &mut poll);
+                } else {
+                    scope(principal, *uid, *stamp, &mut poll);
+                }
                 outcome.unwrap_or_else(refused)
             },
         }
@@ -246,6 +289,38 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for ScopedWriter<'_, W> {
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.get_mut()
             .poll_authorized(|writer| Pin::new(writer).poll_shutdown(cx))
+    }
+}
+
+/// A single audit frame, scoped through every socket write poll.
+pub(super) struct AuditWriter<'s, 'a, W> {
+    writer: &'s mut ScopedWriter<'a, W>,
+    capability: &'static str,
+}
+
+impl<W: AsyncWrite + Unpin> AsyncWrite for AuditWriter<'_, '_, W> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let capability = self.capability;
+        self.writer.poll_scoped(Some(capability), |writer| {
+            Pin::new(writer).poll_write(cx, buf)
+        })
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let capability = self.capability;
+        self.writer
+            .poll_scoped(Some(capability), |writer| Pin::new(writer).poll_flush(cx))
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let capability = self.capability;
+        self.writer.poll_scoped(Some(capability), |writer| {
+            Pin::new(writer).poll_shutdown(cx)
+        })
     }
 }
 

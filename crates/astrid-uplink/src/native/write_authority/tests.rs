@@ -431,3 +431,78 @@ async fn retiring_a_partially_written_prompt_refuses_the_next_socket_poll() {
     );
     assert_eq!(socket_polls.load(Ordering::Relaxed), 2);
 }
+
+#[tokio::test]
+async fn queued_audit_frame_cannot_resume_after_export_permission_is_revoked() {
+    use astrid_events::{
+        EventMetadata,
+        ipc::{IpcMessage, IpcPayload, Topic},
+    };
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let identity = identity(uid);
+    let live = Arc::new(Mutex::new(true));
+    let policy = Arc::clone(&live);
+    let uid_probe = Arc::new(move |_: &PrincipalId| Some(uid));
+    let authority = PrincipalAuthority::with_device_scope(
+        uid_probe.clone(),
+        Arc::new(|_, _, _, _| panic!("an audit frame must use its audit capability")),
+    )
+    .with_audit_scope(Arc::new(
+        move |principal, admitted, device, capability, operation| {
+            assert_eq!(principal.as_str(), "alice");
+            assert_eq!(admitted, uid);
+            assert_eq!(device.fingerprint, Some("aaaaaaaaaaaaaaaa"));
+            assert_eq!(capability, "audit:export");
+            let guard = policy.lock().unwrap();
+            if *guard {
+                operation();
+            }
+        },
+    ));
+    let sessions = DeviceSessions::default();
+    let session = session_for(&sessions, &identity);
+    let backend_polls = Arc::new(AtomicUsize::new(0));
+    let socket = RecordingSocket {
+        live: Arc::clone(&live),
+        writes: Arc::clone(&backend_polls),
+        flushes: Arc::new(AtomicUsize::new(0)),
+        shutdowns: Arc::new(AtomicUsize::new(0)),
+        suspend_body: true,
+    };
+    let mut writer = ScopedWriter::new(socket, &identity, Some(&authority), Some(&session));
+    let binding = NativeDeliveryBinding {
+        identity: &identity,
+        lookup: Some(&authority.lookup),
+    };
+    let mut message = IpcMessage::new(
+        Topic::admin_response("audit.export"),
+        IpcPayload::RawJson(serde_json::json!({ "status": "AuditExport", "data": [] })),
+        uuid::Uuid::nil(),
+    )
+    .with_principal("alice")
+    .with_request_owner(identity.request_owner);
+    message.transport_principal_uid = Some(*uid.as_bytes());
+    let frame = super::egress::QueuedFrame {
+        event: Arc::new(AstridEvent::Ipc {
+            metadata: EventMetadata::new("kernel_router"),
+            message,
+        }),
+        prompt: None,
+    };
+    let mut accumulators = std::collections::HashMap::new();
+    let mut pending = pin!(crate::native::output::forward_queued(
+        &mut writer,
+        &frame,
+        &binding,
+        &mut accumulators,
+    ));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(pending.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(backend_polls.load(Ordering::Relaxed), 2);
+    *live.try_lock().expect("no authority guard across Pending") = false;
+    let Poll::Ready(Err(error)) = pending.as_mut().poll(&mut cx) else {
+        panic!("the export must not resume writing after revocation");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(backend_polls.load(Ordering::Relaxed), 2);
+}

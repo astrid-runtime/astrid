@@ -476,3 +476,44 @@ fn private_prompt_queue_is_bound_to_owner_and_device() {
     publish(Some(replacement), stamp.fingerprint);
     assert!(recreated.try_recv().is_ok());
 }
+
+#[test]
+fn hosted_audit_egress_requires_a_kernel_reply_and_the_request_owner() {
+    let (bus, publisher) = EventBus::new_hosted_kernel();
+    let bus = Arc::new(bus);
+    let registry = Registry::install(&bus);
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let owner = RequestOwnerId::generate();
+    let device = DeviceStamp::default();
+    let selected = registry.subscribe_bound("alice".into(), Some(uid), device, owner);
+    let other = RequestOwnerId::generate();
+    let peer = registry.subscribe_bound("alice".into(), Some(uid), device, other);
+    let selected_queue = selected
+        .egress_queue(owner, "alice", Some(uid), device)
+        .unwrap();
+    let peer_queue = peer
+        .egress_queue(other, "alice", Some(uid), device)
+        .unwrap();
+    let mut message = IpcMessage::new(
+        Topic::admin_response("audit.export"),
+        IpcPayload::RawJson(serde_json::json!({ "status": "AuditExport", "data": [] })),
+        uuid::Uuid::nil(),
+    )
+    .with_principal("alice")
+    .with_request_owner(owner);
+    message.transport_principal_uid = Some(*uid.as_bytes());
+    let event = AstridEvent::Ipc {
+        metadata: EventMetadata::new("audit fixture"),
+        message,
+    };
+
+    let _ = bus.publish(event.clone());
+    assert!(matches!(
+        selected_queue.try_recv(),
+        Err(TryRecvError::Empty)
+    ));
+    assert!(matches!(peer_queue.try_recv(), Err(TryRecvError::Empty)));
+    let _ = publisher.publish(&bus, event);
+    assert!(selected_queue.try_recv().is_ok());
+    assert!(matches!(peer_queue.try_recv(), Err(TryRecvError::Empty)));
+}
