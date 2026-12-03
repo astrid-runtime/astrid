@@ -113,6 +113,17 @@ mod tests {
         let forwarded = receive.recv().await.expect("ordinary publication");
         assert!(!bus.is_kernel_reply(&forwarded));
 
+        assert!(
+            bus.publish_guarded((*received).clone(), || Some(()))
+                .is_some()
+        );
+        let guarded = receive.recv().await.expect("guarded publication");
+        assert!(!bus.is_kernel_reply(&guarded));
+        let reserved = bus.reserve_publication((*received).clone()).await.unwrap();
+        assert!(reserved.publish().unwrap() > 0);
+        let enqueued = receive.recv().await.expect("reserved publication");
+        assert!(!bus.is_kernel_reply(&enqueued));
+
         // Wire representations do not carry this process-local authority.
         let bytes = serde_json::to_vec(&*received).expect("serializable event");
         let restored = serde_json::from_slice(&bytes).expect("event round trip");

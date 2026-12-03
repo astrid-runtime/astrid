@@ -222,7 +222,7 @@ fn publish_bound_reply(
         value,
     );
     if kernel
-        .kernel_reply_publisher
+        .reply_publisher
         .publish_guarded(&kernel.event_bus, event, || {
             let policy = try_hold_diagnostic_policy(kernel, authorization)?;
             let directory = kernel
@@ -272,7 +272,7 @@ fn publish_notice(
     response: KernelResponse,
 ) {
     if let Ok(value) = serde_json::to_value(response) {
-        let _ = kernel.kernel_reply_publisher.publish(
+        let _ = kernel.reply_publisher.publish(
             &kernel.event_bus,
             response_event(kernel, topic, principal, device, request_owner, None, value),
         );

@@ -41,7 +41,7 @@ pub(crate) fn publish_response_value(
     device: DeviceStamp<'_>,
     val: serde_json::Value,
 ) {
-    let _ = kernel.kernel_reply_publisher.publish(
+    let _ = kernel.reply_publisher.publish(
         &kernel.event_bus,
         response_event(kernel, response_topic, principal, device, None, None, val),
     );

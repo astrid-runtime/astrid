@@ -240,7 +240,7 @@ pub struct Kernel {
     pub session_id: SessionId,
     /// The global IPC message bus.
     pub event_bus: Arc<EventBus>,
-    kernel_reply_publisher: astrid_events::KernelReplyPublisher,
+    reply_publisher: astrid_events::KernelReplyPublisher,
     /// The process manager (loaded WASM capsules).
     pub capsules: Arc<RwLock<CapsuleRegistry>>,
     /// The secure MCP client with capability-based authorization and audit
@@ -1024,13 +1024,13 @@ impl Kernel {
         let workspace_root = workspace_selection.project_root().to_path_buf();
 
         #[cfg(not(target_family = "wasm"))]
-        let (event_bus, kernel_reply_publisher) = if principal_store.is_some() {
+        let (event_bus, reply_publisher) = if principal_store.is_some() {
             EventBus::new_hosted_kernel()
         } else {
             EventBus::new_kernel()
         };
         #[cfg(target_family = "wasm")]
-        let (event_bus, kernel_reply_publisher) = EventBus::new_kernel();
+        let (event_bus, reply_publisher) = EventBus::new_kernel();
         let event_bus = Arc::new(event_bus);
         let capsules = Arc::new(RwLock::new(CapsuleRegistry::new()));
 
@@ -1355,7 +1355,7 @@ impl Kernel {
         let kernel = Arc::new(Self {
             session_id: session_id.clone(),
             event_bus,
-            kernel_reply_publisher,
+            reply_publisher,
             capsules,
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             mcp,
@@ -3420,7 +3420,7 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
         .expect("test kernel: ensure astrid home dir tree");
 
     let session_id = SessionId::SYSTEM;
-    let (event_bus, kernel_reply_publisher) = EventBus::new_kernel();
+    let (event_bus, reply_publisher) = EventBus::new_kernel();
     let event_bus = Arc::new(event_bus);
     let capsules = Arc::new(RwLock::new(CapsuleRegistry::new()));
 
@@ -3498,7 +3498,7 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
     let kernel = Arc::new(Kernel {
         session_id: session_id.clone(),
         event_bus,
-        kernel_reply_publisher,
+        reply_publisher,
         capsules,
         mcp,
         capabilities,
