@@ -366,7 +366,7 @@ where
     /// its identity from its own batch outcome, without rereading the catalog.
     ///
     /// # Errors
-    /// Returns the same errors as [Self::install] or an inconsistent batch receipt.
+    /// Returns the same errors as [`Self::install`] or an inconsistent batch receipt.
     pub fn install_publication(
         &self,
         owner: &P,

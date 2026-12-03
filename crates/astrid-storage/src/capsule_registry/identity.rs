@@ -69,6 +69,10 @@ impl CapsulePublicationIdentity {
         Self { generation, installation }
     }
 
+    pub(super) closed spec fn files(self) -> (ObjectId, ObjectId, ObjectId, Option<ObjectId>) {
+        (self.generation.archive, self.generation.metadata, self.generation.authority, self.installation)
+    }
+
     /// The batch reports entries in name order: installation, authority,
     /// metadata, archive. Compare every name before assigning its file ID.
     pub(super) fn from_committed_entries(
@@ -78,12 +82,8 @@ impl CapsulePublicationIdentity {
         ensures
             identity.is_some() == (entries[0].0@ == names[3]@ && entries[1].0@ == names[2]@
                 && entries[2].0@ == names[1]@ && entries[3].0@ == names[0]@),
-            identity matches Some(receipt) ==> (
-                receipt.generation.archive == entries[3].1
-                && receipt.generation.metadata == entries[2].1
-                && receipt.generation.authority == entries[1].1
-                && receipt.installation == Some(entries[0].1)
-            ),
+            identity matches Some(receipt) ==> receipt.files()
+                == (entries[3].1, entries[2].1, entries[1].1, Some(entries[0].1)),
     {
         let [archive, metadata, authority, installation] = names;
         let [marker_entry, authority_entry, metadata_entry, archive_entry] = entries;
@@ -92,10 +92,14 @@ impl CapsulePublicationIdentity {
         {
             return None;
         }
-        Some(Self::new(
-            CapsulePackageGeneration::new(archive_entry.1, metadata_entry.1, authority_entry.1),
-            Some(marker_entry.1),
-        ))
+        Some(Self {
+            generation: CapsulePackageGeneration {
+                archive: archive_entry.1,
+                metadata: metadata_entry.1,
+                authority: authority_entry.1,
+            },
+            installation: Some(marker_entry.1),
+        })
     }
 
     pub(super) closed spec fn content_generation(self) -> CapsulePackageGeneration {
