@@ -32,7 +32,7 @@ pub use astrid_types::llm;
 pub use admission::{
     DeliveryAdmissionError, EventDeliveryAdmitter, ReservedEventDelivery, ReservedPublication,
 };
-pub use bus::{EventBus, EventReceiver};
+pub use bus::{AuditPublisher, EventBus, EventReceiver};
 pub use event::{AstridEvent, EventMetadata};
 pub use ipc::IpcMessage;
 pub use ipc::IpcPayload;

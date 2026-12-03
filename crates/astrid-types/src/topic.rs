@@ -110,10 +110,13 @@ impl Topic {
 
     // --- audit family ----------------------------------------------------
 
+    /// Wire name of the cross-principal audit feed.
+    pub const AUDIT_ENTRY: &str = "astrid.v1.audit.entry";
+
     /// The cross-principal audit feed topic: `astrid.v1.audit.entry`.
     #[must_use]
     pub fn audit_entry() -> Self {
-        Self("astrid.v1.audit.entry".to_string())
+        Self(Self::AUDIT_ENTRY.to_string())
     }
 
     // --- user / agent / client families ----------------------------------
