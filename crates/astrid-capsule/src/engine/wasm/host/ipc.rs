@@ -248,6 +248,19 @@ async fn publish_inner(
         transport_uid,
     } = authority;
 
+    let transport_binding = transport_uid.map(|uid| (principal.clone(), uid));
+    let require_live_transport = |state: &HostState| {
+        if let Some((principal, uid)) = &transport_binding
+            && state
+                .principal_directory
+                .bound_uid(principal, Some(*uid))
+                .is_err()
+        {
+            return Err(ErrorCode::CapabilityDenied);
+        }
+        Ok(())
+    };
+    require_live_transport(state)?;
     // View retirement is an authority fence, not merely a liveness hint. A
     // guest invocation that raced unregister retains a cancelled per-principal
     // token and may no longer publish effects onto the bus.
@@ -320,7 +333,6 @@ async fn publish_inner(
 
     // Bindgen boundary IN: the guest supplies the topic as `string`; wrap it
     // explicitly (validation already ran above on the raw `&str`).
-    let transport_binding = transport_uid.map(|uid| (principal.clone(), uid));
     let mut message = InternalIpcMessage::new(Topic::from_raw(topic), ipc_payload, state.capsule_uuid)
             .with_principal(principal.into_inner())
             // Carry the host-stamped transport origin of the originating request.
@@ -370,14 +382,7 @@ async fn publish_inner(
     if cancel_token.is_cancelled() {
         return Err(ErrorCode::CapabilityDenied);
     }
-    if let Some((principal, uid)) = transport_binding
-        && state
-            .principal_directory
-            .bound_uid(&principal, Some(uid))
-            .is_err()
-    {
-        return Err(ErrorCode::CapabilityDenied);
-    }
+    require_live_transport(state)?;
     publication
         .publish()
         .map_err(|_| ErrorCode::CapabilityDenied)?;
