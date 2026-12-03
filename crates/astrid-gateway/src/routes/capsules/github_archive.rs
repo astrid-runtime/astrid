@@ -80,10 +80,13 @@ pub(super) async fn resolve(
 
     let latest = Target::latest(org, repo)?;
     let response = fetch(&authority, &client, latest, "release lookup").await?;
-    let json: serde_json::Value = authority
-        .poll(response.json())
+    let release = authority
+        .poll(response.bytes())
         .await?
-        .map_err(|e| internal(format!("decode GitHub release JSON: {}", e.without_url())))?;
+        .map_err(|e| internal(format!("read GitHub release JSON: {}", e.without_url())))?;
+    let json: serde_json::Value = serde_json::from_slice(&release)
+        .map_err(|e| internal(format!("decode GitHub release JSON: {e}")))?;
+
     let assets = json
         .get("assets")
         .and_then(serde_json::Value::as_array)

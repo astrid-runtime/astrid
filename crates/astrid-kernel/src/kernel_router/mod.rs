@@ -328,7 +328,6 @@ async fn handle_request(
     };
     let batch_reservation = match &req {
         KernelRequest::InstallCapsule {
-            source,
             provenance,
             batch: Some(context),
             ..
@@ -337,9 +336,8 @@ async fn handle_request(
                 install_owners.as_ref(),
                 &kernel.principal_directory,
             )
-            .and_then(|owners| {
-                install_batches.reserve(owners, context, source, provenance.as_ref())
-            }) {
+            .and_then(|owners| install_batches.reserve(owners, context, provenance.as_ref()))
+            {
                 Ok(member) => Some(member),
                 Err(reason) => {
                     record_admin_audit(
@@ -484,19 +482,26 @@ async fn handle_request(
             if let Some(install_batch::InstallBatchReservation::Completed(member)) =
                 batch_reservation.as_ref()
             {
-                match install_batch::InstallOwners::current(
+                let observed = match install_batch::InstallOwners::current(
                     install_owners.as_ref(),
                     &kernel.principal_directory,
-                )
-                .and_then(|owners| {
-                    let observed = install_batch::verified_installed_member(
-                        kernel,
-                        owners.target_uid(),
-                        member,
-                    )?;
-                    owners.ensure_current(&kernel.principal_directory)?;
-                    Ok(observed)
-                }) {
+                ) {
+                    Ok(owners) => {
+                        let admission = install::policy::capture(
+                            kernel,
+                            owners,
+                            &authorization,
+                            device,
+                            install_transport,
+                        );
+                        install::verify_completed_batch_install(
+                            kernel, owners, &source, member, admission,
+                        )
+                        .await
+                    },
+                    Err(error) => Err(error),
+                };
+                match observed {
                     Ok(Some(installed)) => KernelResponse::Success(installed.response_json()),
                     Ok(None) => KernelResponse::Error(format!(
                         "completed capsule install batch member '{}' no longer matches its durable package",

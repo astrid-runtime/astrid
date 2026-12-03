@@ -78,6 +78,7 @@ async fn queued_http_install_rechecks_its_original_verified_bearer() {
             .is_err()
     );
     let staged = Arc::new(tempfile::TempDir::new().unwrap());
+    let receipt_guard = Arc::downgrade(&staged);
     let staged_path = staged.path().join("fixture.capsule");
     std::fs::write(&staged_path, b"fixture").unwrap();
     let source = staged_path.to_str().unwrap().to_owned();
@@ -132,9 +133,16 @@ async fn queued_http_install_rechecks_its_original_verified_bearer() {
     };
     assert!(!expired.install_authority(&state, None).is_live());
 
+    // Keep only the already published event after the HTTP waiter exits.
+    drop(original);
     request.abort();
     assert!(request.await.unwrap_err().is_cancelled());
-    assert_eq!(std::fs::read(staged_path).unwrap(), b"fixture");
+    assert_eq!(std::fs::read(&staged_path).unwrap(), b"fixture");
+    drop(event);
+    drop(requests);
+    drop(bus);
+    assert!(receipt_guard.upgrade().is_none());
+    assert!(!staged_path.exists());
 }
 
 #[test]

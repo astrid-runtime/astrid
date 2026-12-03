@@ -51,6 +51,7 @@ ENV_REFRESH_TICKET = Path("crates/astrid-kernel/src/kernel_router/admin/handlers
 ACTIVATION_ENV_OWNER = Path("crates/astrid-capsule/src/engine/env_owner.rs")
 ROUTE_HANDOFF = Path("crates/astrid-kernel/src/capsule_restart/route_handoff.rs")
 INPUTS = [
+    Path("crates/astrid-kernel/src/kernel_router/install_batch_archive/snapshot_decision.rs"),
     Path("verification/hosted_gateway_install_source.rs"),
     Path("crates/astrid-gateway/src/routes/capsules/github_archive/decision.rs"),
     Path("crates/astrid-events/src/event/install_envelope.rs"),

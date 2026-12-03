@@ -75,6 +75,19 @@ pub(super) fn open_batch_archive_source(
     source: &Path,
     expected: &CapsuleInstallBatchMember,
 ) -> Result<File, String> {
+    let (file, size) = open_install_archive_source(source)?;
+    if size != expected.source_bytes {
+        return Err(format!(
+            "capsule '{}' batch source size or type does not match its declaration",
+            expected.id
+        ));
+    }
+    Ok(file)
+}
+
+/// Open one regular archive and measure that descriptor without following
+/// its final path component.
+pub(super) fn open_install_archive_source(source: &Path) -> Result<(File, u64), String> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -92,20 +105,44 @@ pub(super) fn open_batch_archive_source(
     }
     let file = options
         .open(source)
-        .map_err(|error| format!("open batch capsule source {}: {error}", source.display()))?;
+        .map_err(|error| format!("open capsule source {}: {error}", source.display()))?;
     let metadata = file
         .metadata()
-        .map_err(|error| format!("inspect batch capsule source {}: {error}", source.display()))?;
-    if metadata.file_type().is_symlink()
-        || !metadata.is_file()
-        || metadata.len() != expected.source_bytes
+        .map_err(|error| format!("inspect capsule source {}: {error}", source.display()))?;
+    #[cfg(windows)]
     {
+        use std::os::windows::fs::MetadataExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(format!(
+                "capsule source {} is a reparse point",
+                source.display()
+            ));
+        }
+    }
+    if !metadata.is_file() {
         return Err(format!(
-            "capsule '{}' batch source size or type does not match its declaration",
+            "capsule source {} is not a regular file",
+            source.display()
+        ));
+    }
+    Ok((file, metadata.len()))
+}
+
+pub(super) fn verify_completed_archive_source(
+    source: &Path,
+    expected: &CapsuleInstallBatchMember,
+) -> Result<(), String> {
+    let file = open_batch_archive_source(source, expected)?;
+    let digest = digest_open_batch_archive_source(source, file, expected)?;
+    if digest != expected.source_digest {
+        return Err(format!(
+            "capsule '{}' completed batch source no longer matches its declaration",
             expected.id
         ));
     }
-    Ok(file)
+    Ok(())
 }
 
 fn digest_open_batch_archive_source(
@@ -234,7 +271,6 @@ impl InstallBatchRegistry {
         &mut self,
         owners: &InstallOwners,
         context: &CapsuleInstallBatchContext,
-        source: &str,
         provenance: Option<&CapsuleInstallProvenance>,
     ) -> Result<InstallBatchReservation, String> {
         self.prune_expired();
@@ -256,7 +292,6 @@ impl InstallBatchRegistry {
                 context.member_id
             ));
         }
-        let source_path = Path::new(source.strip_prefix("file://").unwrap_or(source));
         if member.completed {
             if member.recovery_attempted {
                 return Err(format!(
@@ -267,15 +302,6 @@ impl InstallBatchRegistry {
             // Consume the recovery slot before hashing. A same-size tampered
             // source must not provide an unmetered hashing oracle.
             member.recovery_attempted = true;
-            let source_file = open_batch_archive_source(source_path, &member.declaration)?;
-            let exact_digest =
-                digest_open_batch_archive_source(source_path, source_file, &member.declaration)?;
-            if exact_digest != member.declaration.source_digest {
-                return Err(format!(
-                    "capsule '{}' completed batch source no longer matches its declaration",
-                    context.member_id
-                ));
-            }
             return Ok(InstallBatchReservation::Completed(
                 member.declaration.clone(),
             ));
@@ -286,7 +312,6 @@ impl InstallBatchRegistry {
                 context.member_id
             ));
         }
-        open_batch_archive_source(source_path, &member.declaration)?;
         member.attempts = member.attempts.saturating_add(1);
         Ok(InstallBatchReservation::Pending(member.declaration.clone()))
     }
@@ -401,7 +426,9 @@ fn validate_member(member: &CapsuleInstallBatchMember) -> Result<(), String> {
             member.id
         ));
     }
-    if member.source_bytes == 0 || member.source_bytes > 64 * 1024 * 1024 {
+    if member.source_bytes == 0
+        || member.source_bytes > super::install_batch_archive::MAX_SOURCE_BYTES
+    {
         return Err(format!(
             "capsule '{}' batch source size must be 1..=67108864 bytes",
             member.id
@@ -510,7 +537,7 @@ mod tests {
 
         let error = open_batch_archive_source(&source, &member("one", 0))
             .expect_err("FIFO must never be accepted as an archive source");
-        assert!(error.contains("size or type"), "{error}");
+        assert!(error.contains("not a regular file"), "{error}");
     }
 
     #[test]
@@ -614,7 +641,6 @@ mod tests {
                 .reserve(
                     &InstallOwners::test_pair(("other", 3), ("worker", 2)),
                     &context,
-                    source.path().to_str().unwrap(),
                     Some(&provenance),
                 )
                 .unwrap_err()
@@ -625,7 +651,6 @@ mod tests {
                 .reserve(
                     &InstallOwners::test_pair(("default", 1), ("other-target", 3)),
                     &context,
-                    source.path().to_str().unwrap(),
                     Some(&provenance),
                 )
                 .unwrap_err()
@@ -653,7 +678,7 @@ mod tests {
             assert_ne!(new_lease.batch_id, lease.batch_id);
             assert!(
                 registry
-                    .reserve(&replacement, &context, "unused", None)
+                    .reserve(&replacement, &context, None)
                     .unwrap_err()
                     .contains("does not belong")
             );
@@ -707,52 +732,26 @@ mod tests {
         };
         assert!(
             registry
-                .reserve(
-                    &owners,
-                    &context,
-                    source.path().to_str().unwrap(),
-                    Some(&wrong),
-                )
+                .reserve(&owners, &context, Some(&wrong),)
                 .unwrap_err()
                 .contains("digest")
         );
         let wrong_size = tempfile::NamedTempFile::new().expect("wrong-size source");
         std::fs::write(wrong_size.path(), b"xx").expect("wrong-size bytes");
         assert!(
-            registry
-                .reserve(
-                    &owners,
-                    &context,
-                    wrong_size.path().to_str().unwrap(),
-                    Some(&provenance),
-                )
+            open_batch_archive_source(wrong_size.path(), &member("one", 1))
                 .unwrap_err()
                 .contains("size or type")
         );
         registry
-            .reserve(
-                &owners,
-                &context,
-                source.path().to_str().unwrap(),
-                Some(&provenance),
-            )
+            .reserve(&owners, &context, Some(&provenance))
             .expect("first bounded attempt");
         registry
-            .reserve(
-                &owners,
-                &context,
-                source.path().to_str().unwrap(),
-                Some(&provenance),
-            )
+            .reserve(&owners, &context, Some(&provenance))
             .expect("second bounded attempt");
         assert!(
             registry
-                .reserve(
-                    &owners,
-                    &context,
-                    source.path().to_str().unwrap(),
-                    Some(&provenance),
-                )
+                .reserve(&owners, &context, Some(&provenance),)
                 .unwrap_err()
                 .contains("attempt budget")
         );
@@ -785,46 +784,26 @@ mod tests {
 
         assert!(matches!(
             registry
-                .reserve(
-                    &owners,
-                    &context,
-                    source.path().to_str().unwrap(),
-                    Some(&provenance),
-                )
+                .reserve(&owners, &context, Some(&provenance),)
                 .expect("first install attempt"),
             InstallBatchReservation::Pending(_)
         ));
         assert!(matches!(
             registry
-                .reserve(
-                    &owners,
-                    &context,
-                    source.path().to_str().unwrap(),
-                    Some(&provenance),
-                )
+                .reserve(&owners, &context, Some(&provenance),)
                 .expect("second install attempt"),
             InstallBatchReservation::Pending(_)
         ));
         registry.complete(&owners, &context).expect("mark complete");
         assert!(matches!(
             registry
-                .reserve(
-                    &owners,
-                    &context,
-                    source.path().to_str().unwrap(),
-                    Some(&provenance),
-                )
+                .reserve(&owners, &context, Some(&provenance),)
                 .expect("completed reservation"),
             InstallBatchReservation::Completed(_)
         ));
         assert!(
             registry
-                .reserve(
-                    &owners,
-                    &context,
-                    source.path().to_str().unwrap(),
-                    Some(&provenance),
-                )
+                .reserve(&owners, &context, Some(&provenance),)
                 .unwrap_err()
                 .contains("recovery budget")
         );
@@ -855,35 +834,22 @@ mod tests {
             member_id: "one".to_owned(),
         };
         registry
-            .reserve(
-                &owners,
-                &context,
-                source.path().to_str().unwrap(),
-                Some(&provenance),
-            )
+            .reserve(&owners, &context, Some(&provenance))
             .expect("install attempt");
         registry.complete(&owners, &context).expect("mark complete");
         std::fs::write(source.path(), b"y").expect("tampered source bytes");
+        let reservation = registry
+            .reserve(&owners, &context, Some(&provenance))
+            .expect("one recovery attempt");
         assert!(
-            registry
-                .reserve(
-                    &owners,
-                    &context,
-                    source.path().to_str().unwrap(),
-                    Some(&provenance),
-                )
+            verify_completed_archive_source(source.path(), reservation.member())
                 .unwrap_err()
                 .contains("no longer matches")
         );
         std::fs::write(source.path(), b"x").expect("restore source bytes");
         assert!(
             registry
-                .reserve(
-                    &owners,
-                    &context,
-                    source.path().to_str().unwrap(),
-                    Some(&provenance),
-                )
+                .reserve(&owners, &context, Some(&provenance),)
                 .unwrap_err()
                 .contains("recovery budget")
         );
@@ -911,12 +877,7 @@ mod tests {
         registry.expire_for_test(reserve_batch);
         assert!(
             registry
-                .reserve(
-                    &owners,
-                    &context,
-                    source.path().to_str().unwrap(),
-                    Some(&provenance),
-                )
+                .reserve(&owners, &context, Some(&provenance),)
                 .unwrap_err()
                 .contains("absent or expired")
         );

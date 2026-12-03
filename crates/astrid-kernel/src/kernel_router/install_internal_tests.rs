@@ -4,6 +4,19 @@ use super::*;
 use astrid_core::PrincipalId;
 use std::fmt::Write as _;
 
+async fn stage_fixture_env(
+    kernel: &Arc<crate::Kernel>,
+    target: &PrincipalId,
+    uid: astrid_core::PrincipalUid,
+    source: &Path,
+    values: &[CapsuleInstallEnv],
+    admission: Option<&InstallAdmission>,
+) -> Result<Option<EnvTransaction>, String> {
+    let manifest = astrid_capsule::discovery::load_manifest(&source.join("Capsule.toml"))
+        .map_err(|error| error.to_string())?;
+    super::stage_env_values(kernel, target, uid, &manifest, values, admission).await
+}
+
 #[tokio::test]
 async fn installs_without_env_changes_keep_the_publication_fence() {
     let root = tempfile::tempdir().unwrap();
@@ -25,7 +38,7 @@ async fn installs_without_env_changes_keep_the_publication_fence() {
     }];
     let stale_uid = astrid_core::PrincipalUid::from_bytes([0x6c; 32]);
     assert!(
-        matches!(stage_env_values(&kernel, &principal, stale_uid, &source, None, &values, None).await,
+        matches!(stage_fixture_env(&kernel, &principal, stale_uid, &source, &values, None).await,
         Err(error) if error.contains("changed owners"))
     );
     assert!(
@@ -39,19 +52,19 @@ async fn installs_without_env_changes_keep_the_publication_fence() {
             .unwrap()
             .is_none()
     );
-    let first = stage_env_values(&kernel, &principal, uid, &source, None, &values, None)
+    let first = stage_fixture_env(&kernel, &principal, uid, &source, &values, None)
         .await
         .unwrap();
     drop(first); // Successful publication keeps the staged value.
     for values in [&[][..], values.as_slice()] {
-        let transaction = stage_env_values(&kernel, &principal, uid, &source, None, values, None)
+        let transaction = stage_fixture_env(&kernel, &principal, uid, &source, values, None)
             .await
             .unwrap()
             .expect("even a no-op environment must fence package publication");
         assert!(transaction.snapshots.is_empty());
         assert!(kernel.env_install_fence.try_write().is_err());
         assert!(
-            stage_env_values(&kernel, &principal, uid, &source, None, values, None)
+            stage_fixture_env(&kernel, &principal, uid, &source, values, None)
                 .await
                 .is_err()
         );
@@ -83,16 +96,15 @@ async fn overlapping_failed_installs_cannot_restore_another_staged_value() {
             value: "first-staged".into(),
             kind,
         }];
-        let first = stage_env_values(&kernel, &principal, uid, &source, None, &values, None)
+        let first = stage_fixture_env(&kernel, &principal, uid, &source, &values, None)
             .await
             .unwrap()
             .unwrap();
         values[0].value = "second-staged".into();
-        let overlap =
-            stage_env_values(&kernel, &principal, uid, &source, None, &values, None).await;
+        let overlap = stage_fixture_env(&kernel, &principal, uid, &source, &values, None).await;
         assert!(matches!(overlap, Err(error) if error.contains("retry the install")));
         first.rollback(&kernel).await;
-        let second = stage_env_values(&kernel, &principal, uid, &source, None, &values, None)
+        let second = stage_fixture_env(&kernel, &principal, uid, &source, &values, None)
             .await
             .unwrap()
             .unwrap();
@@ -149,7 +161,7 @@ async fn rollback_restores_other_keys_after_concurrent_set_and_delete() {
                 .await
                 .unwrap();
         }
-        let transaction = stage_env_values(&kernel, &principal, uid, &source, None, &values, None)
+        let transaction = stage_fixture_env(&kernel, &principal, uid, &source, &values, None)
             .await
             .unwrap()
             .unwrap();
@@ -232,7 +244,7 @@ async fn conditional_defaults_retry_after_failed_install_rollback() {
             value: "temporary".into(),
             kind,
         }];
-        let transaction = stage_env_values(&kernel, &principal, uid, &source, None, &values, None)
+        let transaction = stage_fixture_env(&kernel, &principal, uid, &source, &values, None)
             .await
             .unwrap()
             .unwrap();
@@ -332,7 +344,7 @@ async fn install_env_transaction_restores_existing_text_and_secret_values() {
             kind: EnvValueKind::Secret,
         },
     ];
-    let transaction = stage_env_values(&kernel, &principal, uid, &source, None, &values, None)
+    let transaction = stage_fixture_env(&kernel, &principal, uid, &source, &values, None)
         .await
         .unwrap()
         .unwrap();
@@ -427,7 +439,7 @@ async fn env_rollback_does_not_clobber_a_concurrent_edit() {
             kind: EnvValueKind::Secret,
         },
     ];
-    let transaction = stage_env_values(&kernel, &principal, uid, &source, None, &values, None)
+    let transaction = stage_fixture_env(&kernel, &principal, uid, &source, &values, None)
         .await
         .unwrap()
         .unwrap();
@@ -450,15 +462,57 @@ async fn env_rollback_does_not_clobber_a_concurrent_edit() {
 
 #[test]
 fn provenance_source_digest_is_checked_before_install_mutation() {
-    let root = tempfile::tempdir().unwrap();
-    let source = root.path().join("fixture.capsule");
-    std::fs::write(&source, b"capsule-bytes").unwrap();
     let provenance = CapsuleInstallProvenance {
         distro: Some("sealed-distro".into()),
         source_digest: Some(format!("blake3:{}", blake3::hash(b"different").to_hex())),
     };
-    let error = validate_install_provenance(&source, None, Some(&provenance)).unwrap_err();
+    let error = validate_install_provenance(Some(b"capsule-bytes"), Some(&provenance)).unwrap_err();
     assert!(error.contains("source_digest mismatch"), "{error}");
+}
+
+#[tokio::test]
+async fn single_archive_worker_requires_authority_and_keeps_its_original_snapshot() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("fixture.capsule");
+    let source_name = source.to_str().unwrap();
+    let uid = astrid_core::PrincipalUid::from_bytes([17; 32]);
+    let allowed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gate = InstallAdmission::new({
+        let allowed = Arc::clone(&allowed);
+        move |owner| {
+            assert_eq!(owner, uid);
+            allowed
+                .load(std::sync::atomic::Ordering::Acquire)
+                .then_some(astrid_capsule_install::InstallPermit::Policy)
+        }
+    });
+    let denied = prepare_install_source(source_name, uid, Some(&gate), None)
+        .await
+        .err()
+        .expect("authority is checked before the nonexistent path");
+    assert!(denied.contains("authority is no longer live"), "{denied}");
+
+    let unpacked = root.path().join("unpacked");
+    std::fs::create_dir(&unpacked).unwrap();
+    std::fs::write(
+        unpacked.join("Capsule.toml"),
+        "[package]\nname = 'fixture'\nversion = '1.0.0'\n",
+    )
+    .unwrap();
+    let bytes = astrid_capsule_install::canonical_capsule_archive(&unpacked).unwrap();
+    std::fs::write(&source, &bytes).unwrap();
+    let provenance = CapsuleInstallProvenance {
+        distro: None,
+        source_digest: Some(format!("blake3:{}", blake3::hash(&bytes).to_hex())),
+    };
+    allowed.store(true, std::sync::atomic::Ordering::Release);
+    let prepared = prepare_install_source(source_name, uid, Some(&gate), None)
+        .await
+        .unwrap();
+    std::fs::write(&source, b"replacement").unwrap();
+    assert_eq!(prepared.manifest().package.name, "fixture");
+    assert_eq!(prepared.archive_bytes(), Some(bytes.as_slice()));
+    validate_install_provenance(prepared.archive_bytes(), Some(&provenance)).unwrap();
 }
 
 #[test]
@@ -529,7 +583,7 @@ async fn install_secret_is_staged_in_system_secret_namespace() {
         },
     ];
     let uid = kernel.principal_directory.uid_for(&principal).unwrap();
-    stage_env_values(&kernel, &principal, uid, &source, None, &values, None)
+    stage_fixture_env(&kernel, &principal, uid, &source, &values, None)
         .await
         .unwrap()
         .unwrap();
@@ -592,10 +646,11 @@ async fn install_without_activation(
         .expect("caller UID");
     let source_name = archive.display().to_string();
     let options = super::daemon_install_options(kernel, uid, &source_name, None, None, None);
-    super::run_authorized_install(
+    let prepared = install_batch_archive::prepare_archive(&archive, None).expect("prepare archive");
+    install_batch_archive::run_authorized_archive_install(
         kernel,
         caller,
-        archive,
+        prepared,
         kernel.astrid_home.clone(),
         options,
         astrid_core::kernel_api::CapsuleInstallAuthority::Automatic,

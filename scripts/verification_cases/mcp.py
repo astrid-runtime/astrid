@@ -5,6 +5,18 @@ from .common import replace_once
 
 
 def defects():
+    snapshot = Path("crates/astrid-kernel/src/kernel_router/install_batch_archive/snapshot_decision.rs")
+    for description, original, weakened in [
+        ("read an archive over the source ceiling", "    if measured <= MAX_SOURCE_BYTES {", "    if true {"),
+        ("accept a different archive length", "if measured == copied { Some(snapshot) } else { None }\n}", "Some(snapshot)\n}"),
+        ("start a cancelled archive read", "if waiting { Some(read()) } else { None }", "Some(read())"),
+    ]:
+        yield (
+            f"Kernel install source may {description}",
+            snapshot,
+            lambda text, original=original, weakened=weakened: replace_once(text, original, weakened),
+            snapshot,
+        )
     source = Path("crates/astrid-gateway/src/routes/capsules/github_archive/decision.rs")
     for description, original, weakened in [
         ("admit a release CDN as the initial URL",

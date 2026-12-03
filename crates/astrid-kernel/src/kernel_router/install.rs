@@ -23,12 +23,12 @@
 //! [`InstallOutput`]: astrid_capsule_install::InstallOutput
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use astrid_capsule_install::{
-    AuthorityDecision, InstallOptions, InstallOutput, InstallPhase,
-    inspect_archive_for_principal_with_layout, inspect_directory_for_principal_with_layout,
-    read_archive_manifest,
+    AuthorityDecision, InstallAdmission, InstallOptions, InstallOutput, InstallPhase,
+    inspect_directory_for_principal_with_layout,
 };
 use astrid_core::kernel_api::{
     CapsuleInstallAuthority, CapsuleInstallBatchMember, CapsuleInstallEnv,
@@ -40,6 +40,7 @@ use astrid_storage::{KvBatchCondition, KvBatchMutation, KvEntryKey, KvMutationBa
 mod env_edit;
 pub(super) mod policy;
 
+use super::install_batch_archive::{self, ArchiveSnapshot};
 use env_edit::EnvEdit;
 
 struct EnvSnapshot {
@@ -69,7 +70,7 @@ pub(super) struct InstallCapsuleRequest<'a> {
     pub(super) caller: &'a astrid_core::principal::PrincipalId,
     pub(super) requested_target: Option<&'a astrid_core::principal::PrincipalId>,
     pub(super) captured_target_uid: astrid_core::PrincipalUid,
-    pub(super) admission: Option<astrid_capsule_install::InstallAdmission>,
+    pub(super) admission: Option<InstallAdmission>,
     pub(super) source: &'a str,
     pub(super) workspace: bool,
     pub(super) provenance: Option<&'a CapsuleInstallProvenance>,
@@ -118,28 +119,18 @@ pub(super) async fn handle_install_capsule(
             Err(error) => return KernelResponse::Error(error),
         };
 
-    let path = match local_install_path(source) {
-        Ok(path) => path,
+    let package = match prepare_install_source(
+        source,
+        admitted_uid,
+        admission.as_ref(),
+        batch_member,
+    )
+    .await
+    {
+        Ok(package) => package,
         Err(error) => return KernelResponse::Error(error),
     };
-
-    // Batch callers control the source pathname. Copy its one safely-opened
-    // file description into memory before any digest, manifest, authority,
-    // environment, or install work. Every later archive stage consumes these
-    // immutable bytes and never reopens a temporary pathname.
-    let batch_archive =
-        match super::install_batch_archive::prepare_batch_archive(&path, batch_member) {
-            Ok(archive) => archive,
-            Err(error) => return KernelResponse::Error(error),
-        };
-
-    if let Err(error) = validate_install_provenance(
-        &path,
-        batch_archive
-            .as_ref()
-            .map(|archive| archive.bytes.as_slice()),
-        provenance,
-    ) {
+    if let Err(error) = validate_install_provenance(package.archive_bytes(), provenance) {
         return KernelResponse::Error(error);
     }
     let lifecycle_cpu = match crate::user_resources::execution_throttle(
@@ -157,8 +148,7 @@ pub(super) async fn handle_install_capsule(
         kernel,
         target,
         admitted_uid,
-        &path,
-        batch_archive.as_ref().map(|archive| &archive.manifest),
+        package.manifest(),
         env,
         admission.as_ref(),
     )
@@ -173,8 +163,7 @@ pub(super) async fn handle_install_capsule(
         target,
         admitted_uid,
         source,
-        path,
-        batch_archive,
+        package,
         provenance,
         authority,
         env_transaction,
@@ -213,8 +202,7 @@ async fn install_and_activate(
     target: &astrid_core::principal::PrincipalId,
     admitted_uid: astrid_core::PrincipalUid,
     source: &str,
-    path: std::path::PathBuf,
-    batch_archive: Option<super::install_batch_archive::BatchArchive>,
+    package: InstallSource,
     provenance: Option<&CapsuleInstallProvenance>,
     authority: CapsuleInstallAuthority,
     env_transaction: Option<EnvTransaction>,
@@ -232,19 +220,16 @@ async fn install_and_activate(
         lifecycle_cpu,
     );
     options.hosted_admission.clone_from(&admission);
-    let install = match batch_archive {
-        Some(archive) => {
-            super::install_batch_archive::run_authorized_archive_install(
-                kernel,
-                target,
-                archive.bytes,
-                home,
-                options,
-                authority,
+    let install = match package {
+        InstallSource::Archive(archive) => {
+            install_batch_archive::run_authorized_archive_install(
+                kernel, target, *archive, home, options, authority,
             )
             .await
         },
-        None => run_authorized_install(kernel, target, path, home, options, authority).await,
+        InstallSource::Directory { path, .. } => {
+            run_authorized_directory_install(kernel, target, path, home, options, authority).await
+        },
     };
     let output = match install {
         Ok(output) => output,
@@ -300,7 +285,32 @@ fn daemon_install_options(
     }
 }
 
-fn local_install_path(source: &str) -> Result<std::path::PathBuf, String> {
+enum InstallSource {
+    Archive(Box<ArchiveSnapshot>),
+    Directory {
+        path: PathBuf,
+        manifest: Box<astrid_capsule::manifest::CapsuleManifest>,
+    },
+}
+
+impl InstallSource {
+    fn manifest(&self) -> &astrid_capsule::manifest::CapsuleManifest {
+        match self {
+            Self::Archive(archive) => archive.manifest(),
+            Self::Directory { manifest, .. } => manifest,
+        }
+    }
+
+    fn archive_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Archive(archive) => Some(archive.bytes()),
+            Self::Directory { .. } => None,
+        }
+    }
+}
+
+/// Parse the transport spelling without performing a pathname operation.
+fn local_install_path(source: &str) -> Result<PathBuf, String> {
     let is_remote = source.starts_with("https://")
         || source.starts_with("http://")
         || source.starts_with("github.com/")
@@ -312,18 +322,74 @@ fn local_install_path(source: &str) -> Result<std::path::PathBuf, String> {
              gateway registry route first (the daemon never fetches URLs)"
         ));
     }
-    let path = std::path::PathBuf::from(source.strip_prefix("file://").unwrap_or(source));
-    if path.exists() {
-        Ok(path)
-    } else {
-        Err(format!("source path does not exist: {}", path.display()))
-    }
+    Ok(PathBuf::from(
+        source.strip_prefix("file://").unwrap_or(source),
+    ))
 }
 
-async fn run_authorized_install(
+/// A replay may disclose the completed package only after reading and
+/// verifying the declared source with a fresh receipt. Re-observe the package
+/// under a separate live receipt after this potentially slow read.
+pub(super) async fn verify_completed_batch_install(
+    kernel: &Arc<crate::Kernel>,
+    owners: &super::install_batch::InstallOwners,
+    source: &str,
+    member: &CapsuleInstallBatchMember,
+    admission: InstallAdmission,
+) -> Result<Option<super::install_batch::VerifiedInstalledBatchMember>, String> {
+    let path = local_install_path(source)?;
+    let owner = owners.target_uid();
+    let declared = member.clone();
+    install_batch_archive::read_source(owner, Some(admission.clone()), move || {
+        super::install_batch::verify_completed_archive_source(&path, &declared)
+    })
+    .await?;
+    let _permit = admission.permit(owner).map_err(|error| error.to_string())?;
+    owners.ensure_current(&kernel.principal_directory)?;
+    let observed = super::install_batch::verified_installed_member(kernel, owner, member)?;
+    owners.ensure_current(&kernel.principal_directory)?;
+    Ok(observed)
+}
+
+async fn prepare_install_source(
+    source: &str,
+    owner: astrid_core::PrincipalUid,
+    admission: Option<&InstallAdmission>,
+    member: Option<&CapsuleInstallBatchMember>,
+) -> Result<InstallSource, String> {
+    let path = local_install_path(source)?;
+    let admission = admission.cloned();
+    let member = member.cloned();
+    install_batch_archive::read_source(owner, admission, move || {
+        if member.is_some()
+            || path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("capsule"))
+        {
+            return install_batch_archive::prepare_archive(&path, member.as_ref())
+                .map(Box::new)
+                .map(InstallSource::Archive);
+        }
+        if !path.is_dir() {
+            return Err(format!(
+                "source must be a directory containing Capsule.toml or a *.capsule archive: {}",
+                path.display(),
+            ));
+        }
+        let manifest = astrid_capsule::discovery::load_manifest(&path.join("Capsule.toml"))
+            .map_err(|error| format!("validate capsule manifest: {error}"))?;
+        Ok(InstallSource::Directory {
+            path,
+            manifest: Box::new(manifest),
+        })
+    })
+    .await
+}
+
+async fn run_authorized_directory_install(
     kernel: &Arc<crate::Kernel>,
     principal: &astrid_core::principal::PrincipalId,
-    path: std::path::PathBuf,
+    path: PathBuf,
     home: astrid_core::dirs::AstridHome,
     options: InstallOptions,
     authority: CapsuleInstallAuthority,
@@ -331,67 +397,38 @@ async fn run_authorized_install(
     let workspace_layout = kernel.workspace_layout.clone();
     let workspace_root = kernel.workspace_root.clone();
     let principal = principal.clone();
-    let is_archive = path.is_file()
-        && path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("capsule"));
-    let source_display = path.display().to_string();
-    let authority =
-        daemon_authority_decision(&path, &home, &principal, &workspace_layout, authority)?;
-    let task = if is_archive {
-        tokio::task::spawn_blocking(move || {
-            let _worker_permit = options.worker_admission()?;
-            astrid_capsule_install::unpack_and_install_authorized_for_principal_in_workspace(
-                &path,
-                &home,
-                options,
-                &principal,
-                Some(&workspace_root),
-                &authority,
-                &workspace_layout,
-            )
-        })
-    } else if path.is_dir() {
-        tokio::task::spawn_blocking(move || {
-            let _worker_permit = options.worker_admission()?;
-            astrid_capsule_install::install_from_local_path_authorized_for_principal_in_workspace(
-                &path,
-                &home,
-                options,
-                &principal,
-                Some(&workspace_root),
-                &authority,
-                &workspace_layout,
-            )
-        })
-    } else {
-        return Err(format!(
-            "source must be a directory containing Capsule.toml or a *.capsule archive: \
-             {source_display}"
-        ));
-    };
-    task.await
-        .map_err(|error| format!("install task panicked: {error}"))?
-        .map_err(|error| format!("install failed: {error:#}"))
+    tokio::task::spawn_blocking(move || {
+        let _worker_permit = options.worker_admission()?;
+        let authority =
+            daemon_directory_authority(&path, &home, &principal, &workspace_layout, authority)?;
+        astrid_capsule_install::install_from_local_path_authorized_for_principal_in_workspace(
+            &path,
+            &home,
+            options,
+            &principal,
+            Some(&workspace_root),
+            &authority,
+            &workspace_layout,
+        )
+    })
+    .await
+    .map_err(|error| format!("install task panicked: {error}"))?
+    .map_err(|error| format!("install failed: {error:#}"))
 }
 
-fn daemon_authority_decision(
-    path: &std::path::Path,
+fn daemon_directory_authority(
+    path: &Path,
     home: &astrid_core::dirs::AstridHome,
     principal: &astrid_core::principal::PrincipalId,
     workspace_layout: &astrid_core::dirs::WorkspaceLayout,
     authority: CapsuleInstallAuthority,
-) -> Result<AuthorityDecision, String> {
+) -> anyhow::Result<AuthorityDecision> {
     if authority == CapsuleInstallAuthority::Automatic {
         return Ok(AuthorityDecision::Automatic);
     }
-    let inspection = if path.is_file() {
-        inspect_archive_for_principal_with_layout(path, home, principal, false, workspace_layout)
-    } else {
+    let inspection =
         inspect_directory_for_principal_with_layout(path, home, principal, false, workspace_layout)
-    }
-    .map_err(|error| format!("inspect capsule install authority: {error:#}"))?;
+            .map_err(|error| anyhow::anyhow!("inspect capsule install authority: {error:#}"))?;
     Ok(match authority {
         CapsuleInstallAuthority::Automatic => AuthorityDecision::Automatic,
         CapsuleInstallAuthority::ExplicitApproval => AuthorityDecision::ExplicitApproval {
@@ -404,14 +441,13 @@ fn daemon_authority_decision(
 }
 
 const MAX_PROVENANCE_TEXT_BYTES: usize = 128;
-const MAX_SOURCE_DIGEST_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_SOURCE_DIGEST_BYTES: u64 = install_batch_archive::MAX_SOURCE_BYTES;
 
 /// Validate and, when supplied, bind source provenance to the exact local
 /// archive bytes before the install transaction stages env or publishes a
 /// durable package. The wire accepts only canonical lowercase BLAKE3 text;
 /// callers cannot use a path or an arbitrary label as a digest.
 fn validate_install_provenance(
-    source: &std::path::Path,
     archive: Option<&[u8]>,
     provenance: Option<&CapsuleInstallProvenance>,
 ) -> Result<(), String> {
@@ -442,33 +478,15 @@ fn validate_install_provenance(
                 .to_owned(),
         );
     }
-    let bytes = if let Some(bytes) = archive {
-        std::borrow::Cow::Borrowed(bytes)
-    } else {
-        let metadata = std::fs::metadata(source)
-            .map_err(|error| format!("inspect provenance source {}: {error}", source.display()))?;
-        if !metadata.is_file() {
-            return Err(
-                "install provenance source_digest is supported only for a local capsule archive"
-                    .to_owned(),
-            );
-        }
-        if metadata.len() > MAX_SOURCE_DIGEST_BYTES {
-            return Err(format!(
-                "install provenance source exceeds {MAX_SOURCE_DIGEST_BYTES}-byte digest limit"
-            ));
-        }
-        std::borrow::Cow::Owned(
-            std::fs::read(source)
-                .map_err(|error| format!("read provenance source {}: {error}", source.display()))?,
-        )
-    };
+    let bytes = archive.ok_or_else(|| {
+        "install provenance source_digest is supported only for a local capsule archive".to_owned()
+    })?;
     if bytes.len() as u64 > MAX_SOURCE_DIGEST_BYTES {
         return Err(format!(
             "install provenance source exceeds {MAX_SOURCE_DIGEST_BYTES}-byte digest limit"
         ));
     }
-    let actual = format!("blake3:{}", blake3::hash(bytes.as_ref()).to_hex());
+    let actual = format!("blake3:{}", blake3::hash(bytes).to_hex());
     if actual != expected {
         return Err(format!(
             "install provenance source_digest mismatch: expected {expected}, got {actual}"
@@ -481,24 +499,10 @@ async fn stage_env_values(
     kernel: &Arc<crate::Kernel>,
     target: &astrid_core::principal::PrincipalId,
     admitted_uid: astrid_core::PrincipalUid,
-    source: &std::path::Path,
-    batch_manifest: Option<&astrid_capsule::manifest::CapsuleManifest>,
+    manifest: &astrid_capsule::manifest::CapsuleManifest,
     values: &[CapsuleInstallEnv],
     admission: Option<&astrid_capsule_install::InstallAdmission>,
 ) -> Result<Option<EnvTransaction>, String> {
-    let loaded_manifest;
-    let manifest = if let Some(manifest) = batch_manifest {
-        manifest
-    } else {
-        loaded_manifest = if source.is_dir() {
-            astrid_capsule::discovery::load_manifest(&source.join("Capsule.toml"))
-                .map_err(|error| format!("validate capsule manifest: {error}"))?
-        } else {
-            read_archive_manifest(source)
-                .map_err(|error| format!("validate capsule manifest: {error:#}"))?
-        };
-        &loaded_manifest
-    };
     let capsule = manifest.package.name.clone();
     validate_env_values(manifest, values)?;
 

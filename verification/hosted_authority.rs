@@ -830,3 +830,6 @@ mod install_envelope;
 #[path = "../crates/astrid-gateway/src/routes/capsules/github_archive/decision.rs"]
 mod github_install_source_decision;
 mod hosted_gateway_install_source;
+
+#[path = "../crates/astrid-kernel/src/kernel_router/install_batch_archive/snapshot_decision.rs"]
+mod install_source_snapshot;

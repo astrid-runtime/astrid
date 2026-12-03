@@ -115,6 +115,46 @@ fn gateway_install_receipt(
     }
 }
 
+/// Compose the initial source worker decision with exact copy acceptance.
+fn admit_install_archive_snapshot(
+    owner: u64,
+    policy_live: bool,
+    waiting: bool,
+    measured: u64,
+    copied: u64,
+    exact_snapshot: u64,
+) -> (out: Option<u64>)
+    ensures out == if policy_live && waiting
+        && measured <= crate::install_source_snapshot::MAX_SOURCE_BYTES && measured == copied {
+        Some(exact_snapshot)
+    } else { None },
+{
+    let selected = run(owner,
+        |candidate: u64| -> (permit: Option<u64>)
+            requires candidate == owner,
+            ensures permit == if policy_live { Some(owner) } else { None },
+        { if policy_live { Some(owner) } else { None } },
+        |candidate: u64| -> (effect: Option<u64>)
+            requires candidate == owner,
+            ensures effect == if waiting && measured <= crate::install_source_snapshot::MAX_SOURCE_BYTES
+                && measured == copied { Some(exact_snapshot) } else { None },
+        {
+            let copy = crate::install_source_snapshot::queued_read(waiting,
+                || -> (snapshot: Option<u64>)
+                    ensures snapshot == if measured <= crate::install_source_snapshot::MAX_SOURCE_BYTES
+                        && measured == copied { Some(exact_snapshot) } else { None },
+                {
+                    if crate::install_source_snapshot::read_limit(measured).is_none() {
+                        None
+                    } else {
+                        crate::install_source_snapshot::accept(measured, copied, exact_snapshot)
+                    }
+                });
+            match copy { Some(snapshot) => snapshot, None => None }
+        });
+    match selected { Some(snapshot) => snapshot, None => None }
+}
+
 /// Compose production admission with the exact receipt entries and the
 /// durable root observed again while the writer guard is held.
 fn admit_install_route(
