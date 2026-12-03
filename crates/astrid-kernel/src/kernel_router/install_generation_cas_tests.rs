@@ -46,6 +46,7 @@ async fn install(
         InstallCapsuleRequest {
             caller,
             requested_target: None,
+            captured_target_uid: kernel.principal_directory.uid_for(caller).unwrap(),
             source,
             workspace: false,
             provenance: None,

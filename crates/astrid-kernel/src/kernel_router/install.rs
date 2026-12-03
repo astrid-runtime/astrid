@@ -67,6 +67,7 @@ impl EnvTransaction {
 pub(super) struct InstallCapsuleRequest<'a> {
     pub(super) caller: &'a astrid_core::principal::PrincipalId,
     pub(super) requested_target: Option<&'a astrid_core::principal::PrincipalId>,
+    pub(super) captured_target_uid: astrid_core::PrincipalUid,
     pub(super) source: &'a str,
     pub(super) workspace: bool,
     pub(super) provenance: Option<&'a CapsuleInstallProvenance>,
@@ -90,6 +91,7 @@ pub(super) async fn handle_install_capsule(
     let InstallCapsuleRequest {
         caller,
         requested_target,
+        captured_target_uid,
         source,
         workspace,
         provenance,
@@ -106,6 +108,18 @@ pub(super) async fn handle_install_capsule(
         );
     }
 
+    let target = requested_target.unwrap_or(caller);
+    // Validate the captured directory binding before reading the source or staging package state.
+    let admitted_uid = match kernel
+        .principal_directory
+        .bound_uid(target, Some(captured_target_uid))
+    {
+        Ok(uid) => uid,
+        Err(error) => {
+            return KernelResponse::Error(format!("resolve target principal {target}: {error}"));
+        },
+    };
+
     let path = match local_install_path(source) {
         Ok(path) => path,
         Err(error) => return KernelResponse::Error(error),
@@ -121,7 +135,6 @@ pub(super) async fn handle_install_capsule(
             Err(error) => return KernelResponse::Error(error),
         };
 
-    let target = requested_target.unwrap_or(caller);
     if let Err(error) = validate_install_provenance(
         &path,
         batch_archive
@@ -131,16 +144,6 @@ pub(super) async fn handle_install_capsule(
     ) {
         return KernelResponse::Error(error);
     }
-    // Resolve the immutable UID before any environment or package mutation.
-    // A caller may name only a principal already present in the authenticated
-    // directory; aliases never become durable package authorities.
-    let admitted_uid = match kernel.principal_directory.uid_for(target) {
-        Ok(uid) => uid,
-        Err(error) => {
-            return KernelResponse::Error(format!("resolve target principal {target}: {error}"));
-        },
-    };
-
     let lifecycle_cpu = match crate::user_resources::execution_throttle(
         &kernel.user_cpu,
         &kernel.profile_cache,

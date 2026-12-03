@@ -223,6 +223,12 @@ async fn handle_request(
         .as_ref()
         .filter(|_| scope == AuthorityScope::Global);
     let required_cap = required_capability(&req, scope);
+    let captured_install_owners = install_batch::InstallOwners::for_request(
+        &kernel.principal_directory,
+        &caller,
+        expected_uid,
+        &req,
+    );
     let install_authorization =
         admit_management_request(kernel, &caller, expected_uid, device, required_cap).await;
     // Install secrets are staged in the host-wide Shared namespace, not the
@@ -279,6 +285,19 @@ async fn handle_request(
         },
     };
 
+    let install_owners = match captured_install_owners {
+        Ok(owners) => owners,
+        Err(error) => {
+            publish_response(
+                kernel,
+                response_topic,
+                caller.as_str(),
+                device,
+                KernelResponse::Error(error),
+            );
+            return;
+        },
+    };
     let authorization_proof = AuthorizationProof::System {
         reason: format!("policy allow: {caller} holds {required_cap}"),
     };
@@ -289,8 +308,13 @@ async fn handle_request(
             batch: Some(context),
             ..
         } => {
-            let target = explicit.as_ref().unwrap_or(&caller);
-            match install_batches.reserve(&caller, target, context, source, provenance.as_ref()) {
+            match install_batch::InstallOwners::current(
+                install_owners.as_ref(),
+                &kernel.principal_directory,
+            )
+            .and_then(|owners| {
+                install_batches.reserve(owners, context, source, provenance.as_ref())
+            }) {
                 Ok(member) => Some(member),
                 Err(reason) => {
                     record_admin_audit(
@@ -378,6 +402,19 @@ async fn handle_request(
         .await;
     }
 
+    if let Some(owners) = install_owners.as_ref()
+        && let Err(error) = owners.ensure_current(&kernel.principal_directory)
+    {
+        publish_response(
+            kernel,
+            response_topic,
+            caller.as_str(),
+            device,
+            KernelResponse::Error(error),
+        );
+        return;
+    }
+
     // Keepalive pinger: from here until the terminal response is published, emit
     // a `KernelResponse::Working` frame every `KEEPALIVE_INTERVAL` so a waiting
     // uplink treats a slow-but-live handler (chiefly `InstallCapsule`, which
@@ -390,18 +427,17 @@ async fn handle_request(
     let pinger = KeepalivePinger::spawn(kernel, response_topic.clone(), &caller, device);
     let res = match req {
         KernelRequest::BeginCapsuleInstallBatch { members, .. } => {
-            let target = explicit.as_ref().unwrap_or(&caller);
-            match kernel.principal_directory.uid_for(target) {
-                Err(error) => KernelResponse::Error(format!(
-                    "resolve capsule install batch target {target}: {error}"
-                )),
-                Ok(_) => match install_batches.begin(&caller, target, members) {
-                    Ok(lease) => KernelResponse::CapsuleInstallBatchStarted {
-                        batch_id: lease.batch_id,
-                        expires_in_secs: lease.expires_in_secs,
-                    },
-                    Err(error) => KernelResponse::Error(error),
+            match install_batch::InstallOwners::current(
+                install_owners.as_ref(),
+                &kernel.principal_directory,
+            )
+            .and_then(|owners| install_batches.begin(owners, members))
+            {
+                Ok(lease) => KernelResponse::CapsuleInstallBatchStarted {
+                    batch_id: lease.batch_id,
+                    expires_in_secs: lease.expires_in_secs,
                 },
+                Err(error) => KernelResponse::Error(error),
             }
         },
         KernelRequest::InstallCapsule {
@@ -420,11 +456,22 @@ async fn handle_request(
                 target = ?explicit,
                 "Kernel received install request"
             );
-            let target = explicit.as_ref().unwrap_or(&caller);
             if let Some(install_batch::InstallBatchReservation::Completed(member)) =
                 batch_reservation.as_ref()
             {
-                match install_batch::verified_installed_member(kernel, target, member) {
+                match install_batch::InstallOwners::current(
+                    install_owners.as_ref(),
+                    &kernel.principal_directory,
+                )
+                .and_then(|owners| {
+                    let observed = install_batch::verified_installed_member(
+                        kernel,
+                        owners.target_uid(),
+                        member,
+                    )?;
+                    owners.ensure_current(&kernel.principal_directory)?;
+                    Ok(observed)
+                }) {
                     Ok(Some(installed)) => KernelResponse::Success(installed.response_json()),
                     Ok(None) => KernelResponse::Error(format!(
                         "completed capsule install batch member '{}' no longer matches its durable package",
@@ -432,12 +479,13 @@ async fn handle_request(
                     )),
                     Err(error) => KernelResponse::Error(error),
                 }
-            } else {
+            } else if let Some(owners) = install_owners.as_ref() {
                 let response = install::handle_install_capsule(
                     kernel,
                     install::InstallCapsuleRequest {
                         caller: &caller,
                         requested_target: explicit.as_ref(),
+                        captured_target_uid: owners.target_uid(),
                         source: &source,
                         workspace,
                         provenance: provenance.as_ref(),
@@ -452,18 +500,32 @@ async fn handle_request(
                 .await;
                 if matches!(response, KernelResponse::Success(_))
                     && let Some(context) = batch.as_ref()
-                    && let Err(error) = install_batches.complete(context)
+                    && let Err(error) = install_batch::InstallOwners::current(
+                        install_owners.as_ref(),
+                        &kernel.principal_directory,
+                    )
+                    .and_then(|owners| install_batches.complete(owners, context))
                 {
                     KernelResponse::Error(error)
                 } else {
                     response
                 }
+            } else {
+                KernelResponse::Error("missing admitted install owners".to_owned())
             }
         },
         KernelRequest::FinishCapsuleInstallBatch { batch_id, .. } => {
-            let target = explicit.as_ref().unwrap_or(&caller);
-            match install_batches.finish(&caller, target, batch_id, |target, member| {
-                install_batch::installed_member_matches(kernel, target, member)
+            match install_batch::InstallOwners::current(
+                install_owners.as_ref(),
+                &kernel.principal_directory,
+            )
+            .and_then(|owners| {
+                install_batches.finish(owners, batch_id, |target, member| {
+                    let installed =
+                        install_batch::installed_member_matches(kernel, target, member)?;
+                    owners.ensure_current(&kernel.principal_directory)?;
+                    Ok(installed)
+                })
             }) {
                 Ok(()) => KernelResponse::Success(serde_json::json!({"status": "complete"})),
                 Err(error) => KernelResponse::Error(error),

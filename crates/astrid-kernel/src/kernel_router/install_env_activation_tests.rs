@@ -340,6 +340,7 @@ async fn install_applies_complete_env_before_one_activation() {
         InstallCapsuleRequest {
             caller: &caller,
             requested_target: None,
+            captured_target_uid: kernel.principal_directory.uid_for(&caller).unwrap(),
             source: &source,
             workspace: false,
             provenance: None,
@@ -454,6 +455,7 @@ async fn failed_unsigned_install_rolls_back_staged_env_without_activation() {
         InstallCapsuleRequest {
             caller: &caller,
             requested_target: None,
+            captured_target_uid: kernel.principal_directory.uid_for(&caller).unwrap(),
             source: &source,
             workspace: false,
             provenance: None,

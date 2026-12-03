@@ -801,6 +801,10 @@ mod hosted_runtime_work;
 mod install_env_edit;
 mod hosted_install_env;
 
+#[path = "../crates/astrid-kernel/src/kernel_router/install_batch/owners/identity.rs"]
+mod install_batch_identity;
+mod hosted_install_batch_identity;
+
 #[path = "../crates/astrid-capsule/src/engine/wasm/private_reply/frame.rs"]
 mod private_reply_frame;
 
