@@ -45,7 +45,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use astrid_core::PrincipalId;
-use astrid_events::ipc::RequestOwnerId;
+use astrid_events::ipc::{IpcMessage, MessageOrigin, RequestOwnerId};
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
@@ -83,6 +83,19 @@ pub struct CallerContext {
     /// observe or answer each other's approval prompts. Reusing the same bearer
     /// intentionally means reusing the same authenticated session.
     pub request_owner: RequestOwnerId,
+}
+
+impl CallerContext {
+    /// Bind a gateway-originated publication to this authenticated bearer.
+    /// Downstream capability checks use the device and transport origin, and
+    /// interactive replies use the request owner to reach the issuing client.
+    pub(crate) fn stamp_ipc(&self, mut message: IpcMessage) -> IpcMessage {
+        message.device_key_id.clone_from(&self.device_key_id);
+        message
+            .with_principal(self.principal.to_string())
+            .with_request_owner(self.request_owner)
+            .with_origin(MessageOrigin::RemoteGateway)
+    }
 }
 
 /// Stable, non-secret comparison handle for one authenticated bearer.
@@ -145,6 +158,35 @@ pub fn mint_bearer_scoped(
     let k_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key_id);
     let s_hex = hex::encode(sig.to_bytes());
     format!("{p_b64}.{i_b64}.{e_b64}.{k_b64}.{request_owner}.{s_hex}")
+}
+
+/// Reject a device bearer covered by a legacy global fence or this
+/// principal's own fence.
+///
+/// The legacy lock is released before the owner map is read. Holding both
+/// would couple unrelated writers on the authentication path.
+fn device_revocation_rejects(
+    state: &GatewayState,
+    principal: &PrincipalId,
+    key_id: &str,
+    issued_at_epoch: u64,
+) -> bool {
+    let legacy_epoch = state
+        .revoked_key_ids
+        .read()
+        .expect("revoked-key-id map poisoned — fail-stop on the auth path")
+        .get(key_id)
+        .copied();
+    if legacy_epoch.is_some_and(|revoked_at| issued_at_epoch <= revoked_at) {
+        return true;
+    }
+    let owner_epoch = state
+        .revoked_owner_devices
+        .read()
+        .expect("revoked-owner-device map poisoned — fail-stop on the auth path")
+        .get(principal)
+        .and_then(|devices| devices.get(key_id).copied());
+    owner_epoch.is_some_and(|revoked_at| issued_at_epoch <= revoked_at)
 }
 
 /// Parse and verify a bearer token. Returns the [`CallerContext`] on
@@ -280,21 +322,10 @@ impl CallerContext {
             return Err(GatewayError::Unauthorized);
         }
 
-        // Per-device revocation: a device-scoped bearer minted at-or-before the
-        // moment its `key_id` was revoked (`PairDeviceRevoke`) is a dead session —
-        // stop it immediately rather than waiting for its TTL. Defense in depth: the
-        // key is already gone from the principal's `public_keys`, so every kernel
-        // request would fail closed anyway, but this rejects the HTTP bearer at the
-        // edge. The `iat <= revoked_at` comparison (mirroring principal revocation)
-        // means a bearer minted *after* the same deterministic key was re-paired
-        // still authenticates — the map is not a permanent deny-list.
-        if let Some(key_id) = &self.device_key_id
-            && let Some(&revoked_at) = state
-                .revoked_key_ids
-                .read()
-                .expect("revoked-key-id map poisoned — fail-stop on the auth path")
-                .get(key_id)
-            && self.issued_at_epoch <= revoked_at
+        // Check both the owner-specific fence and the legacy global fence
+        // at initial authentication and on every stream lifetime check.
+        if let Some(key_id) = self.device_key_id.as_deref()
+            && device_revocation_rejects(state, &self.principal, key_id, self.issued_at_epoch)
         {
             return Err(GatewayError::Unauthorized);
         }
@@ -408,6 +439,9 @@ mod tests {
             revoked_key_ids: std::sync::Arc::new(std::sync::RwLock::new(
                 std::collections::HashMap::new(),
             )),
+            revoked_owner_devices: std::sync::Arc::new(std::sync::RwLock::new(
+                std::collections::HashMap::new(),
+            )),
             audit_log: None,
             session_id: None,
             gateway_route_uuid: uuid::Uuid::new_v4(),
@@ -450,6 +484,30 @@ mod tests {
         assert_eq!(raw.split('.').count(), 6);
         let caller = verify_bearer(&state, &raw).expect("verify");
         assert_eq!(caller.device_key_id, None);
+    }
+
+    #[test]
+    fn stamp_ipc_leaves_unscoped_device_key_unset() {
+        let state = test_state();
+        let principal = PrincipalId::new("alice").unwrap();
+        let raw = mint_bearer(&state.signing.signer, &principal, 3600);
+        let caller = verify_bearer(&state, &raw).expect("unscoped bearer verifies");
+        assert_eq!(caller.device_key_id, None);
+
+        // `with_device_key_id` can only set Some. The preset proves stamp_ipc
+        // copies None rather than leaving a previous device key in place.
+        let preset = IpcMessage::new(
+            astrid_events::ipc::Topic::from_raw("astrid.v1.elicit.response.test"),
+            astrid_events::ipc::IpcPayload::RawJson(serde_json::json!({})),
+            uuid::Uuid::nil(),
+        )
+        .with_device_key_id("should-not-survive");
+
+        let stamped = caller.stamp_ipc(preset);
+        assert_eq!(stamped.device_key_id, None);
+        assert_eq!(stamped.principal.as_deref(), Some("alice"));
+        assert_eq!(stamped.request_owner, Some(caller.request_owner));
+        assert_eq!(stamped.origin, MessageOrigin::RemoteGateway);
     }
 
     #[test]

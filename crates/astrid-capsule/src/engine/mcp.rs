@@ -88,6 +88,17 @@ impl McpHostEngine {
         self.runtime_id = runtime_id;
         self
     }
+
+    /// Network switch stored by a successful `load`.
+    ///
+    /// `None` means preparation did not finish, so activation has no server
+    /// to start. Supported native stdio manifests store `false`.
+    #[cfg(test)]
+    pub(crate) fn prepared_allow_network(&self) -> Option<bool> {
+        self.pending_config
+            .as_ref()
+            .map(|config| config.allow_network)
+    }
 }
 
 #[async_trait]
@@ -115,6 +126,20 @@ impl ExecutionEngine for McpHostEngine {
                 "Security Check Failed: host_process capability for '{}' was not declared in the manifest.",
                 original_command_str
             )));
+        }
+
+        // Native process sandboxes expose only an on/off network switch.
+        // Domain, bind, and outbound TCP grants name destinations this
+        // switch cannot enforce, so they are refused before any process
+        // configuration is stored. Uplink is not a destination grant: a
+        // supported manifest still prepares, with the switch left off.
+        if !self.manifest.capabilities.net.is_empty()
+            || !self.manifest.capabilities.net_bind.is_empty()
+            || !self.manifest.capabilities.net_connect.is_empty()
+        {
+            return Err(CapsuleError::UnsupportedEntryPoint(
+                "native stdio MCP cannot enforce destination-scoped network access; use an Astrid WASM component for network requests".into(),
+            ));
         }
 
         let mut command_str = original_command_str.clone();
@@ -196,11 +221,6 @@ impl ExecutionEngine for McpHostEngine {
         let server_id =
             runtime_server_id(&self.manifest.package.name, &self.server_def.id, runtime_id);
 
-        // Determine network access from the capsule's `net` capability.
-        // If the capsule declared any net domains, allow network access.
-        let allow_network =
-            !self.manifest.capabilities.net.is_empty() || self.manifest.capabilities.uplink;
-
         let config = astrid_mcp::ServerConfig {
             name: server_id.clone(),
             command: Some(command_str),
@@ -208,7 +228,7 @@ impl ExecutionEngine for McpHostEngine {
             env: resolved_env,
             cwd: Some(self.capsule_dir.clone()),
             restart_policy: astrid_mcp::RestartPolicy::Always, // Host engines should restart on crash
-            allow_network,
+            allow_network: false,
             ..Default::default()
         };
 

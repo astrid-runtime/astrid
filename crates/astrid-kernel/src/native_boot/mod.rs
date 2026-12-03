@@ -65,7 +65,6 @@ fn prepare_home(home: &AstridHome, layout: StartupLayout) -> io::Result<()> {
 }
 
 fn prepare_ordinary_storage(home: &AstridHome) -> io::Result<()> {
-    home.clear_runtime_principal_scratch()?;
     if home.layout_version()?.as_deref() == Some(astrid_core::dirs::LEGACY_LAYOUT_VERSION) {
         let target = astrid_core::dirs::LayoutMigrationTarget::for_current_executable(
             astrid_storage::RUNTIME_STORE_FORMAT_ID,

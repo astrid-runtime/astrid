@@ -83,14 +83,14 @@ impl super::WasmEngine {
 #[derive(Default)]
 pub(super) struct DeferredBindings {
     root: Option<Arc<NativeLogRoot>>,
-    owner: Option<Arc<PendingLog>>,
-    invocation: Option<Arc<PendingLog>>,
+    owner: Option<Arc<BoundLog>>,
+    invocation: Option<Arc<BoundLog>>,
 }
 
 impl DeferredBindings {
     pub(super) fn for_factory(
         root: Option<Arc<NativeLogRoot>>,
-        owner: Option<Arc<PendingLog>>,
+        owner: Option<Arc<BoundLog>>,
     ) -> Self {
         Self {
             root,
@@ -111,40 +111,75 @@ impl DeferredBindings {
 #[derive(Default)]
 pub(super) struct Binding {
     pub(super) file: Option<LogFile>,
-    pub(super) pending: Option<Arc<PendingLog>>,
+    pub(super) bound: Option<Arc<BoundLog>>,
 }
 
-pub(super) struct PendingLog {
+pub(super) struct BoundLog {
     uid: PrincipalUid,
+    source: LogSource,
+    directory: PrincipalDirectory,
+    tracker: Arc<PrincipalInvocationTracker>,
+}
+
+enum LogSource {
+    Eager(LogFile),
+    Deferred(DeferredFile),
+}
+
+struct DeferredFile {
     // Immutable relative target pins the UTC date at binding installation.
     target: PathBuf,
     root: Arc<NativeLogRoot>,
-    directory: PrincipalDirectory,
-    tracker: Arc<PrincipalInvocationTracker>,
     opened: OnceLock<Option<LogFile>>,
 }
 
 pub(super) fn bind(
     root: Option<&Arc<NativeLogRoot>>,
     directory: &PrincipalDirectory,
-    principal: &PrincipalId,
     capsule: &str,
     prune: bool,
     tracker: &Arc<PrincipalInvocationTracker>,
     captured_uid: Option<PrincipalUid>,
 ) -> Binding {
-    let Some(root) = root else {
-        return Binding {
-            file: super::open_capsule_log(directory, principal, capsule, prune),
-            pending: None,
-        };
-    };
     let Some(uid) = captured_uid else {
         return Binding::default();
     };
     if !valid_name(capsule) {
         return Binding::default();
     }
+    let eager_binding = || {
+        let file = directory
+            .with_live_uid_binding(uid, |current| {
+                let Some(_operation) = tracker.begin(current) else {
+                    return Ok(None);
+                };
+                let log_dir = match root {
+                    Some(root) => root.home.log_dir(),
+                    None => AstridHome::resolve()?.log_dir(),
+                };
+                Ok(eager::open_capsule_log_at_uid(
+                    &log_dir, uid, capsule, prune,
+                ))
+            })
+            .ok()
+            .flatten()
+            .flatten();
+        let binding = file.as_ref().map(|file| {
+            Arc::new(BoundLog {
+                uid,
+                directory: directory.clone(),
+                tracker: Arc::clone(tracker),
+                source: LogSource::Eager(Arc::clone(file)),
+            })
+        });
+        Binding {
+            file,
+            bound: binding,
+        }
+    };
+    let Some(root) = root else {
+        return eager_binding();
+    };
     let group = Path::new("log")
         .join("principals")
         .join(uid.to_string())
@@ -155,69 +190,39 @@ pub(super) fn bind(
     let absent = std::fs::symlink_metadata(root.home.root().join(&group))
         .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
     if !absent {
-        let file = directory
-            .with_live_uid_binding(uid, |current| {
-                let Some(_operation) = tracker.begin(current) else {
-                    return Ok(None);
-                };
-                Ok(eager::open_capsule_log_at_uid(
-                    &root.home.log_dir(),
-                    uid,
-                    capsule,
-                    prune,
-                ))
-            })
-            .ok()
-            .flatten()
-            .flatten();
-        return Binding {
-            file,
-            pending: None,
-        };
+        return eager_binding();
     }
     Binding {
         file: None,
-        pending: Some(Arc::new(PendingLog {
+        bound: Some(Arc::new(BoundLog {
             uid,
-            target: group.join(format!("{}.log", super::today_date_string())),
-            root: Arc::clone(root),
             directory: directory.clone(),
             tracker: Arc::clone(tracker),
-            opened: OnceLock::new(),
+            source: LogSource::Deferred(DeferredFile {
+                target: group.join(format!("{}.log", super::today_date_string())),
+                root: Arc::clone(root),
+                opened: OnceLock::new(),
+            }),
         })),
     }
 }
 
-pub(super) fn install_invocation(
-    state: &mut HostState,
-    principal: &PrincipalId,
-    uid: PrincipalUid,
-) {
+pub(super) fn install_invocation(state: &mut HostState, uid: PrincipalUid) {
     state.deferred_logs.clear_invocation();
-    let Some(root) = state.deferred_logs.root.as_ref() else {
-        state.invocation_capsule_log = super::open_capsule_log(
-            &state.principal_directory,
-            principal,
-            state.capsule_id.as_str(),
-            false,
-        );
-        return;
-    };
     let Some(tracker) = state.principal_invocations.as_ref() else {
         state.invocation_capsule_log = None;
         return;
     };
     let binding = bind(
-        Some(root),
+        state.deferred_logs.root.as_ref(),
         &state.principal_directory,
-        principal,
         state.capsule_id.as_str(),
         false,
         tracker,
         Some(uid),
     );
     state.invocation_capsule_log = binding.file;
-    state.deferred_logs.invocation = binding.pending;
+    state.deferred_logs.invocation = binding.bound;
 }
 
 pub(super) struct ResolvedLog {
@@ -227,7 +232,7 @@ pub(super) struct ResolvedLog {
     _owner_operation: Option<PrincipalInvocationGuard>,
 }
 
-impl PendingLog {
+impl BoundLog {
     fn admit(
         &self,
         principal: &PrincipalId,
@@ -254,13 +259,19 @@ impl PendingLog {
                 // Admission failure deliberately does not initialize the cache:
                 // a resumed view can retry. Only an attempted filesystem open is
                 // cached, and no lifecycle guard is retained beyond this write.
-                let opened = self.opened.get_or_init(|| {
-                    #[cfg(test)]
-                    tests::before_open().ok()?;
-                    let file = self.root.open(&self.target).ok()?;
-                    Some(Arc::new(Mutex::new(file)))
-                });
-                Ok(opened.as_ref().map(|opened| ResolvedLog {
+                let opened = match &self.source {
+                    LogSource::Eager(file) => Some(file),
+                    LogSource::Deferred(deferred) => deferred
+                        .opened
+                        .get_or_init(|| {
+                            #[cfg(test)]
+                            tests::before_open().ok()?;
+                            let file = deferred.root.open(&deferred.target).ok()?;
+                            Some(Arc::new(Mutex::new(file)))
+                        })
+                        .as_ref(),
+                };
+                Ok(opened.map(|opened| ResolvedLog {
                     file: Some(Arc::clone(opened)),
                     _owner_operation: operation,
                 }))
@@ -281,6 +292,7 @@ pub(super) fn resolve(
         return resolve_file(file, state.deferred_logs.invocation.as_ref(), admitted);
     }
     if let Some(pending) = &state.deferred_logs.invocation
+        && matches!(pending.source, LogSource::Deferred(_))
         && let Some(resolved) = pending.resolve(admitted)
     {
         state.invocation_capsule_log = resolved.file.clone();
@@ -290,6 +302,7 @@ pub(super) fn resolve(
         return resolve_file(file, state.deferred_logs.owner.as_ref(), admitted);
     }
     if let Some(pending) = &state.deferred_logs.owner
+        && matches!(pending.source, LogSource::Deferred(_))
         && let Some(resolved) = pending.resolve(admitted)
     {
         state.capsule_log = resolved.file.clone();
@@ -303,17 +316,17 @@ pub(super) fn resolve(
 
 fn resolve_file(
     file: &LogFile,
-    pending: Option<&Arc<PendingLog>>,
+    pending: Option<&Arc<BoundLog>>,
     admitted: Option<&PrincipalInvocationGuard>,
 ) -> ResolvedLog {
-    // Only files known to originate in our private cache carry its owner fence.
+    // All engine-bound handles carry their owner fence on every write.
     // Arbitrary explicit File injections retain the existing eager interface.
     let cached = pending.filter(|pending| {
-        pending
-            .opened
-            .get()
-            .and_then(Option::as_ref)
-            .is_some_and(|opened| Arc::ptr_eq(opened, file))
+        let managed = match &pending.source {
+            LogSource::Eager(file) => Some(file),
+            LogSource::Deferred(deferred) => deferred.opened.get().and_then(Option::as_ref),
+        };
+        managed.is_some_and(|opened| Arc::ptr_eq(opened, file))
     });
     if let Some(pending) = cached {
         // The FD stays UID-bound, but aliases and their lifecycle views can

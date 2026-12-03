@@ -377,6 +377,7 @@ pub struct Kernel {
     local_egress: std::sync::RwLock<Option<std::collections::HashMap<String, Vec<String>>>>,
     #[cfg(not(target_family = "wasm"))]
     native_secret_inputs: OnceLock<Arc<astrid_capsule::elicitation::PendingSecretElicits>>,
+    device_sessions: astrid_core::profile::device_sessions::DeviceSessions,
     /// Operator-declared capsule IDs permitted to run as explicit system
     /// singletons. Manifest fields can request uplink behavior but cannot grant
     /// this cross-principal authority themselves.
@@ -434,6 +435,9 @@ pub struct Kernel {
     ownership_store: Arc<astrid_storage::OwnershipStore>,
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     user_cpu: Arc<astrid_capsule::user_cpu::UserCpuAccounting>,
+    /// Native lease preparations ordered against requester retirement.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    pub(crate) pending_mount_issues: storage_mount::PendingMountIssues,
     /// Live native filesystem leases, each fixed to one authenticated caller
     /// and one typed storage owner.
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -983,7 +987,23 @@ impl Kernel {
         #[cfg(not(unix))]
         let _ = token_path;
 
-        home.clear_runtime_principal_scratch().map_err(|error| {
+        // An opened store already froze its scratch root. Clearing through a
+        // fresh run-dir lookup can target a different directory than that root.
+        let cleared_scratch = {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                if let Some(store) = principal_store.as_ref() {
+                    store.clear_captured_principal_scratch()
+                } else {
+                    home.clear_runtime_principal_scratch()
+                }
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                home.clear_runtime_principal_scratch()
+            }
+        };
+        cleared_scratch.map_err(|error| {
             std::io::Error::other(format!(
                 "Failed to clear stale principal runtime scratch: {error}"
             ))
@@ -1342,6 +1362,7 @@ impl Kernel {
             local_egress: std::sync::RwLock::new(None),
             #[cfg(not(target_family = "wasm"))]
             native_secret_inputs: OnceLock::new(),
+            device_sessions: astrid_core::profile::device_sessions::DeviceSessions::default(),
             system_capsules: RwLock::new(std::collections::HashSet::new()),
             http_limits,
             full_reload_in_flight: AtomicBool::new(false),
@@ -1359,6 +1380,8 @@ impl Kernel {
             ownership_store,
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             user_cpu,
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            pending_mount_issues: storage_mount::PendingMountIssues::default(),
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             storage_mounts: Arc::new(DashMap::new()),
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -2848,11 +2871,14 @@ impl Kernel {
     ///
     /// If the capsule is already registered, [`Self::restart_capsule`] re-reads
     /// its source directory — picking up the new content-addressed bytes a
-    /// reinstall wrote (a live upgrade / hot-swap). If it isn't registered yet,
-    /// the currently-installed set is discovered and loaded (a fresh add;
-    /// already-loaded capsules are skipped by `load_capsule`'s guard). Either
-    /// way `astrid.v1.capsules_loaded` is published so the tool surface
-    /// refreshes. Backs [`astrid_core::kernel_api::KernelRequest::ReloadCapsule`].
+    /// reinstall wrote (a live upgrade / hot-swap). The restart is bound to the
+    /// runtime generation observed under the view lock. `Clean`,
+    /// `OldInstanceLingering`, and `OldInstanceUnloadFailed` publish
+    /// `astrid.v1.capsules_loaded`. `Superseded` returns before that
+    /// publication. If it isn't registered yet, the currently-installed set is
+    /// discovered and loaded (a fresh add; already-loaded capsules are skipped
+    /// by `load_capsule`'s guard) and `astrid.v1.capsules_loaded` is published.
+    /// Backs [`astrid_core::kernel_api::KernelRequest::ReloadCapsule`].
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub(crate) async fn reload_one_capsule(
         &self,
@@ -2877,19 +2903,28 @@ impl Kernel {
         principal: &PrincipalId,
     ) -> Result<bool, anyhow::Error> {
         let view_guard = self.lock_capsule_view(principal, id).await;
-        let registered = self.capsules.read().await.runtime_id_for(principal, id);
-        if let Some(runtime) = registered {
+        let observed_runtime = self.capsules.read().await.runtime_id_for(principal, id);
+        if let Some(runtime) = observed_runtime {
             if self.capabilities.is_principal_retiring(principal).await {
                 anyhow::bail!("cannot reload capsule '{id}' for retiring principal '{principal}'");
             }
-            let outcome = self.restart_capsule(id, principal, Some(&runtime)).await?;
-            if matches!(outcome, RestartOutcome::Superseded) {
-                anyhow::bail!("capsule '{id}' changed generation during reload");
-            }
-            self.publish_capsules_loaded().await;
-            if let RestartOutcome::OldInstanceUnloadFailed(error) = outcome {
-                tracing::warn!(capsule_id = %id, %principal, %error,
-                    "Capsule reloaded but the old runtime failed to unload");
+            match self.restart_capsule(id, principal, Some(&runtime)).await? {
+                RestartOutcome::Clean | RestartOutcome::OldInstanceLingering => {
+                    self.publish_capsules_loaded().await;
+                },
+                RestartOutcome::OldInstanceUnloadFailed(error) => {
+                    self.publish_capsules_loaded().await;
+                    tracing::warn!(
+                        capsule_id = %id,
+                        %principal,
+                        %error,
+                        "Capsule reloaded but the old runtime failed to unload"
+                    );
+                },
+                RestartOutcome::Superseded => anyhow::bail!(
+                    "capsule '{id}' for principal '{principal}' observed generation {generation} was superseded during reload",
+                    generation = runtime.generation()
+                ),
             }
         } else {
             drop(view_guard);
@@ -3432,6 +3467,7 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
         local_egress: std::sync::RwLock::new(None),
         #[cfg(not(target_family = "wasm"))]
         native_secret_inputs: OnceLock::new(),
+        device_sessions: astrid_core::profile::device_sessions::DeviceSessions::default(),
         system_capsules: RwLock::new(std::collections::HashSet::new()),
         http_limits: astrid_capsule_types::HttpLimits::default(),
         full_reload_in_flight: AtomicBool::new(false),
@@ -3454,6 +3490,8 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
             std::collections::BTreeMap::default(),
         )),
         ownership_store,
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        pending_mount_issues: storage_mount::PendingMountIssues::default(),
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         storage_mounts: Arc::new(DashMap::new()),
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -4918,18 +4956,15 @@ fn mint_default_principal_keypair(
     // with the principal's full authority. Dedup by canonical pubkey.
     let pubkey_hex = keypair.export_public_key().to_hex();
     if profile.auth.device_by_pubkey(&pubkey_hex).is_none() {
-        profile
-            .auth
-            .public_keys
-            .push(astrid_core::profile::DeviceKey::new(
-                pubkey_hex,
-                astrid_core::profile::DeviceScope::Full,
-                None,
-                // Stamp the real mint epoch — `0` is the migrated-legacy-key
-                // sentinel, so using it for a freshly minted key would show a
-                // 1970 timestamp in `pair-device list` / audit.
-                i64::try_from(crate::invite::now_epoch()).unwrap_or(0),
-            ));
+        profile.add_device(astrid_core::profile::DeviceKey::new(
+            pubkey_hex,
+            astrid_core::profile::DeviceScope::Full,
+            None,
+            // Stamp the real mint epoch — `0` is the migrated-legacy-key
+            // sentinel, so using it for a freshly minted key would show a
+            // 1970 timestamp in `pair-device list` / audit.
+            i64::try_from(crate::invite::now_epoch()).unwrap_or(0),
+        ));
     }
     if !profile.auth.methods.contains(&AuthMethod::Keypair) {
         profile.auth.methods.push(AuthMethod::Keypair);
@@ -6760,6 +6795,7 @@ mod tests {
         let default = astrid_core::PrincipalId::default();
 
         let existing = astrid_core::PrincipalProfile {
+            profile_version: 1,
             grants: vec!["system:status".to_string()],
             ..Default::default()
         };
@@ -6770,6 +6806,16 @@ mod tests {
         seed_default_principal_admin_profile(&home).unwrap();
 
         let profile = astrid_core::PrincipalProfile::load_from_path(&path).unwrap();
+        assert_eq!(profile.profile_version, 2);
+        let registration = profile.auth.public_keys[0]
+            .registration_id
+            .expect("bootstrap registration");
+        seed_default_principal_admin_profile(&home).unwrap();
+        let reloaded = astrid_core::PrincipalProfile::load_from_path(&path).unwrap();
+        assert_eq!(
+            reloaded.auth.public_keys[0].registration_id,
+            Some(registration)
+        );
         // admin not auto-added because grants are non-empty.
         assert!(profile.groups.is_empty());
         assert_eq!(profile.grants, vec!["system:status".to_string()]);

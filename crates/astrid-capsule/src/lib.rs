@@ -72,15 +72,26 @@ pub use tool_discovery::{
 pub mod test_support {
     use astrid_core::local_transport::LocalStream;
     use astrid_core::principal::PrincipalId;
+    use astrid_core::profile::device_sessions::{DeviceSession, DeviceSessions};
     use astrid_core::session_token::SessionToken;
 
     /// Run the production inbound session-token and signed-principal validator.
+    ///
+    /// `sessions` is the same retirement registry the listener passes to the
+    /// production handshake. The returned session stays live until that
+    /// registry retires the device.
     pub async fn validate_local_handshake(
         stream: &mut LocalStream,
         expected_token: &SessionToken,
         home: &astrid_core::dirs::AstridHome,
-    ) -> Result<Option<(PrincipalId, String)>, String> {
-        crate::engine::wasm::host::net::handshake::validate_handshake(stream, expected_token, home)
-            .await
+        sessions: &DeviceSessions,
+    ) -> Result<Option<(PrincipalId, String, DeviceSession)>, String> {
+        crate::engine::wasm::host::net::handshake::validate_handshake(
+            stream,
+            expected_token,
+            home,
+            sessions,
+        )
+        .await
     }
 }

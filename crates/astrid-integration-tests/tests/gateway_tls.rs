@@ -28,9 +28,7 @@ use astrid_gateway::{
 };
 
 /// Write a self-signed cert + private key into the tempdir and
-/// return the paths. The cert covers `localhost` so a `reqwest`
-/// client with rustls' usual hostname checks (disabled in our test
-/// via `danger_accept_invalid_certs`) parses it cleanly either way.
+/// return the paths. The certificate covers `localhost`.
 fn mint_self_signed(dir: &std::path::Path) -> (PathBuf, PathBuf) {
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])
         .expect("rcgen self-signed cert");
@@ -60,10 +58,13 @@ fn tls_state(bind_addr: SocketAddr, cert_path: PathBuf, key_path: PathBuf) -> Ar
         onboarding: Arc::new(OnboardingFields::default()),
         redeem_limiter: tokio::sync::Mutex::default(),
         metrics_handle: astrid_gateway::metrics::install_recorder().expect("recorder"),
-        event_bus: None,
+        event_bus: Some(Arc::new(astrid_events::EventBus::new())),
         storage_kv: None,
         revoked_at: std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         revoked_key_ids: std::sync::Arc::new(std::sync::RwLock::new(
+            std::collections::HashMap::new(),
+        )),
+        revoked_owner_devices: std::sync::Arc::new(std::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
         audit_log: None,
@@ -85,12 +86,23 @@ async fn gateway_terminates_tls_for_openapi_endpoint() {
 
     let tempdir = tempfile::tempdir().expect("tempdir");
     let (cert_path, key_path) = mint_self_signed(tempdir.path());
+    let certificate =
+        reqwest::Certificate::from_pem(&std::fs::read(&cert_path).expect("read test certificate"))
+            .expect("parse test certificate");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .resolve("localhost", addr)
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(certificate)
+        .build()
+        .expect("build reqwest");
 
     let state = tls_state(addr, cert_path, key_path);
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
+    let serving = Arc::clone(&state);
     let server = tokio::spawn(async move {
-        astrid_gateway::run(state, async move {
+        astrid_gateway::run(serving, async move {
             let _ = shutdown_rx.await;
         })
         .await
@@ -100,16 +112,7 @@ async fn gateway_terminates_tls_for_openapi_endpoint() {
     // ready-signal, so poll a short loop. The TLS handshake itself is
     // what proves readiness — pre-TLS the TCP accept may succeed but
     // the rustls layer would reject.
-    let client = reqwest::Client::builder()
-        // Self-signed cert means we have to skip cert chain
-        // verification *in the test* — this is the standard pattern
-        // for in-process TLS smoke tests; production callers
-        // present a real cert.
-        .danger_accept_invalid_certs(true)
-        .build()
-        .expect("build reqwest");
-
-    let url = format!("https://{addr}/api/openapi.json");
+    let url = format!("https://localhost:{}/api/openapi.json", addr.port());
     let mut last_err: Option<reqwest::Error> = None;
     let mut response = None;
     for _ in 0..50 {
@@ -121,6 +124,9 @@ async fn gateway_terminates_tls_for_openapi_endpoint() {
             Err(e) => last_err = Some(e),
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    if response.is_some() {
+        check_live_revocations(&state, &client, addr).await;
     }
     // Drain the gateway *before* asserting so an assert-panic doesn't
     // leak the server task. `let _` on the send is fine — if shutdown
@@ -150,6 +156,93 @@ async fn gateway_terminates_tls_for_openapi_endpoint() {
         hsts.contains("max-age=") && hsts.contains("includeSubDomains"),
         "HSTS must carry max-age + includeSubDomains: {hsts}"
     );
+}
+
+async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, addr: SocketAddr) {
+    use astrid_events::{
+        AstridEvent, EventMetadata,
+        ipc::{IpcMessage, IpcPayload, Topic},
+    };
+    use astrid_gateway::auth::{mint_bearer, mint_bearer_scoped, verify_bearer};
+
+    let bus = state.event_bus.as_ref().unwrap();
+    let alice = astrid_core::PrincipalId::new("alice").unwrap();
+    let bob = astrid_core::PrincipalId::new("bob").unwrap();
+    let key = "cafecafe";
+    let bearer = mint_bearer(&state.signing.signer, &alice, 3600);
+    let device = mint_bearer_scoped(&state.signing.signer, &bob, key, 3600);
+    let peer = mint_bearer(&state.signing.signer, &bob, 3600);
+    let issued = verify_bearer(state, &bearer).unwrap().issued_at_epoch;
+    let paired = verify_bearer(state, &device).unwrap().issued_at_epoch;
+    let url = format!("https://{addr}/api/auth/me");
+    for token in [&bearer, &device] {
+        assert_eq!(
+            client
+                .get(&url)
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::OK
+        );
+    }
+    for record in [
+        serde_json::json!({"method":"admin.agent.delete","outcome":"success","target_principal":"alice","ts_epoch":issued}),
+        serde_json::json!({"method":"admin.auth.pair.revoke","outcome":"success","target_principal":"bob","ts_epoch":paired,"params":{"params":{"key_id":key}}}),
+    ] {
+        let message = IpcMessage::new(
+            Topic::from_raw(astrid_gateway::routes::events::AUDIT_TOPIC),
+            IpcPayload::RawJson(record),
+            uuid::Uuid::new_v4(),
+        )
+        .with_principal("admin".to_owned());
+        let delivered = bus.publish(AstridEvent::Ipc {
+            metadata: EventMetadata::new("gateway-tls-test"),
+            message,
+        });
+        assert!(delivered > 0, "audit event must reach a subscription");
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let principal_epoch = state.revoked_at.read().unwrap().get(&alice).copied();
+            let device_epoch = state
+                .revoked_owner_devices
+                .read()
+                .unwrap()
+                .get(&bob)
+                .and_then(|devices| devices.get(key))
+                .copied();
+            if principal_epoch.is_some_and(|epoch| epoch >= issued)
+                && device_epoch.is_some_and(|epoch| epoch >= paired)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("both revocation watchers must update the serving TLS gateway");
+    assert!(
+        state.revoked_key_ids.read().unwrap().get(key).is_none(),
+        "an unambiguous owner must not install a global device fence"
+    );
+    for (token, expected) in [
+        (&bearer, reqwest::StatusCode::UNAUTHORIZED),
+        (&device, reqwest::StatusCode::UNAUTHORIZED),
+        (&peer, reqwest::StatusCode::OK),
+    ] {
+        assert_eq!(
+            client
+                .get(&url)
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            expected
+        );
+    }
 }
 
 #[tokio::test]
@@ -201,6 +294,9 @@ async fn plain_http_path_still_works_when_no_tls_block() {
         storage_kv: None,
         revoked_at: std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         revoked_key_ids: std::sync::Arc::new(std::sync::RwLock::new(
+            std::collections::HashMap::new(),
+        )),
+        revoked_owner_devices: std::sync::Arc::new(std::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
         audit_log: None,

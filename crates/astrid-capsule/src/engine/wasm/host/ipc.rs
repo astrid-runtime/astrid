@@ -360,6 +360,82 @@ async fn publish_inner(
     Ok(())
 }
 
+fn deny_publish_as(
+    state: &HostState,
+    topic: &str,
+    bytes: u64,
+    error: ErrorCode,
+) -> Result<(String, String), ErrorCode> {
+    let result = Err(error);
+    audit_ipc(state, "astrid:ipc/host.publish-as", topic, bytes, &result);
+    result
+}
+
+fn authorize_publish_as(
+    state: &mut HostState,
+    topic: String,
+    payload: String,
+) -> Result<(String, String), ErrorCode> {
+    let attempted_topic = topic.clone();
+    let attempted_bytes = payload.len() as u64;
+    if !state.has_uplink_capability {
+        return deny_publish_as(
+            state,
+            &attempted_topic,
+            attempted_bytes,
+            ErrorCode::CapabilityDenied,
+        );
+    }
+    if state.ingress_principal.is_none() {
+        return Ok((topic, payload));
+    }
+    // A single authenticated frame authorizes one matching forward. Take
+    // its operation before the first await, including on rejected attempts.
+    let Some(frame) = state.ingress_publication.take() else {
+        return deny_publish_as(
+            state,
+            &attempted_topic,
+            attempted_bytes,
+            ErrorCode::CapabilityDenied,
+        );
+    };
+    if topic.len() > 256 || payload.len() > MAX_PAYLOAD_BYTES {
+        return deny_publish_as(
+            state,
+            &attempted_topic,
+            attempted_bytes,
+            ErrorCode::InvalidInput,
+        );
+    }
+    let Ok(mut value) = serde_json::from_str(&payload) else {
+        return deny_publish_as(
+            state,
+            &attempted_topic,
+            attempted_bytes,
+            ErrorCode::InvalidInput,
+        );
+    };
+    let Some(body) =
+        crate::engine::wasm::host_state::IngressPublication::canonical_payload(&mut value)
+    else {
+        return deny_publish_as(
+            state,
+            &attempted_topic,
+            attempted_bytes,
+            ErrorCode::InvalidInput,
+        );
+    };
+    if frame.topic != topic || frame.payload != body {
+        return deny_publish_as(
+            state,
+            &attempted_topic,
+            attempted_bytes,
+            ErrorCode::CapabilityDenied,
+        );
+    }
+    Ok((frame.topic, frame.payload))
+}
+
 impl ipc::Host for HostState {
     async fn publish(&mut self, topic: String, payload: String) -> Result<(), ErrorCode> {
         let principal_str = self
@@ -417,9 +493,7 @@ impl ipc::Host for HostState {
         payload: String,
         _principal: String,
     ) -> Result<(), ErrorCode> {
-        if !self.has_uplink_capability {
-            return Err(ErrorCode::CapabilityDenied);
-        }
+        let (topic, payload) = authorize_publish_as(self, topic, payload)?;
         // The principal is DERIVED from the source connection, never named by
         // the capsule (issue #45/#852). A connection the kernel verified at the
         // handshake — recorded by the framed `tcp-stream.read` that pulled this
@@ -452,7 +526,16 @@ impl ipc::Host for HostState {
             .unwrap_or(astrid_events::ipc::MessageOrigin::System);
         let bytes = payload.len() as u64;
         let topic_for_audit = topic.clone();
-        let result = publish_inner(
+        let authority = self.ingress_socket.clone();
+        match &authority {
+            Some(socket)
+                if socket.identity.principal.as_str() == effective.as_str()
+                    && socket.identity.device_key_id == device_key_id
+                    && Some(socket.identity.request_owner) == request_owner => {},
+            None if device_key_id.is_none() => {},
+            _ => return Err(ErrorCode::CapabilityDenied),
+        }
+        let publication = publish_inner(
             self,
             topic,
             payload,
@@ -460,8 +543,14 @@ impl ipc::Host for HostState {
             device_key_id.as_deref(),
             request_owner,
             origin,
-        )
-        .await;
+        );
+        let result = match authority {
+            Some(authority) => authority
+                .run(publication)
+                .await
+                .unwrap_or(Err(ErrorCode::CapabilityDenied)),
+            None => publication.await,
+        };
         audit_ipc(
             self,
             "astrid:ipc/host.publish-as",
@@ -784,7 +873,10 @@ impl HostSubscription for HostState {
         result
     }
 
-    fn subscribe_readiness(&mut self, _self_: Resource<Subscription>) -> Resource<DynPollable> {
+    fn subscribe_readiness(
+        &mut self,
+        _self_: Resource<Subscription>,
+    ) -> wasmtime::Result<Resource<DynPollable>> {
         // Real pollable wiring (sourced from the receiver's notify
         // channel) lands with the dedicated pollable commit. Until
         // then, hand out an always-ready sentinel so guests get a

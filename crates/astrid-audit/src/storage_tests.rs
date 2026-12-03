@@ -14,6 +14,8 @@ struct FailOneMutationStore {
 
 #[derive(Clone, Copy, Debug)]
 enum AppendFailureStage {
+    /// Intent durable, session counter still at its old value.
+    Sequence,
     /// The entry, session index, chain head, and commit marker are durable;
     /// the metadata stage is rejected before it can apply.
     EntryHead,
@@ -96,6 +98,12 @@ impl KvStore for FailAfterAppendStageStore {
     ) -> StorageResult<bool> {
         // Reject before the metadata write for the entry/head fault: all
         // earlier entry/head mutations have already completed.
+        if matches!(self.stage, AppendFailureStage::Sequence)
+            && namespace == NS_SESSION_SEQUENCE
+            && self.should_fire()
+        {
+            return Err(Self::injected(self.stage));
+        }
         if matches!(self.stage, AppendFailureStage::EntryHead)
             && namespace == NS_CHAIN_METADATA
             && self.should_fire()
@@ -114,7 +122,9 @@ impl KvStore for FailAfterAppendStageStore {
         let fail_after = match self.stage {
             AppendFailureStage::Metadata => namespace == NS_CHAIN_METADATA,
             AppendFailureStage::Global => namespace == NS_GLOBAL_METADATA && key == "current",
-            AppendFailureStage::EntryHead | AppendFailureStage::Segment => false,
+            AppendFailureStage::Sequence
+            | AppendFailureStage::EntryHead
+            | AppendFailureStage::Segment => false,
         };
         if fail_after && self.should_fire() {
             return Err(Self::injected(self.stage));
@@ -334,6 +344,25 @@ async fn failed_precommit_writes_remain_invisible_and_reopen_cleanly() {
             vec![session_id.clone()]
         );
         assert!(reopened.verify_chain(&session_id).await.unwrap().valid);
+    }
+}
+
+#[path = "storage_tests/session_sequence.rs"]
+mod session_sequence;
+
+impl dyn AuditStorage {
+    // Chain-verification tests inject damaged bytes beneath the append API.
+    pub(crate) async fn overwrite_entry_for_test(&self, entry: &AuditEntry) {
+        self.as_kv_audit_storage()
+            .unwrap()
+            .store
+            .set(
+                NS_ENTRIES,
+                &entry.id.0.to_string(),
+                serde_json::to_vec(entry).unwrap(),
+            )
+            .await
+            .unwrap();
     }
 }
 
@@ -692,6 +721,43 @@ async fn legacy_and_append_only_indexes_merge_without_duplicates_in_order() {
     );
     assert_eq!(storage.count_session(&session_id).await.unwrap(), 3);
     assert_eq!(storage.list_sessions().await.unwrap(), vec![session_id]);
+}
+
+#[tokio::test]
+async fn damaged_legacy_session_index_is_not_an_empty_history() {
+    let storage = KvAuditStorage::in_memory();
+    let session = SessionId::new();
+    let key = session.0.to_string();
+    assert!(
+        storage
+            .get_session_entries(&session)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    storage
+        .store
+        .set(NS_SESSION_INDEX, &key, b"[]".to_vec())
+        .await
+        .unwrap();
+    assert_eq!(storage.count_session(&session).await.unwrap(), 0);
+    storage
+        .store
+        .set(NS_SESSION_INDEX, &key, b"[".to_vec())
+        .await
+        .unwrap();
+    assert!(matches!(
+        storage.get_session_entries(&session).await,
+        Err(AuditError::SerializationError(_))
+    ));
+    assert!(matches!(
+        storage.get_session_entries_page(&session, None, 1).await,
+        Err(AuditError::SerializationError(_))
+    ));
+    assert!(matches!(
+        storage.count_session(&session).await,
+        Err(AuditError::SerializationError(_))
+    ));
 }
 
 #[tokio::test]
