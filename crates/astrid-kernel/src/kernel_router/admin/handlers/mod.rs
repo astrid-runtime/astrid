@@ -71,6 +71,30 @@ pub(super) async fn dispatch(
     caller: &PrincipalId,
     req: AdminRequestKind,
 ) -> AdminResponseBody {
+    #[cfg(test)]
+    if let AdminRequestKind::AgentEnable { principal }
+    | AdminRequestKind::AgentDisable { principal } = &req
+    {
+        let context = super::request_authorization::AdminAuthorizationContext {
+            caller,
+            device_key_id: None,
+            method: super::admin_request_method(&req),
+            required_cap: super::required_capability_for_admin_request(
+                &req,
+                super::resolve_admin_scope(&req, caller),
+            ),
+            target_principal: Some(principal),
+            audit_params: None,
+        };
+        let admitted =
+            match super::request_authorization::authorize_admin_request(kernel, &context, &req)
+                .await
+            {
+                Ok(admitted) => admitted,
+                Err(error) => return AdminResponseBody::Error(error),
+            };
+        return dispatch_authorized(kernel, &admitted, req).await;
+    }
     dispatch_with_device(kernel, caller, None, req).await
 }
 

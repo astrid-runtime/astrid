@@ -5,8 +5,6 @@ use astrid_core::principal::PrincipalId;
 use astrid_core::profile::PrincipalProfile;
 use astrid_events::kernel_api::AdminResponseBody;
 
-#[cfg(test)]
-use super::super::profile_state::ProfileStateTarget;
 use crate::kernel_router::AuthorizedRequest;
 
 use super::{
@@ -31,26 +29,18 @@ pub(super) async fn agent_set_enabled(
         );
     }
 
-    #[cfg(test)]
-    let fallback;
-    let target = if let Some(authorization) = authorization {
-        let Some(target) = authorization.profile_state_target.as_ref() else {
-            return err_internal("profile state target was not captured".to_owned());
-        };
-        if !target.matches(&principal, enabled) {
-            return err_internal("profile state target differs from authorization".to_owned());
-        }
-        target
-    } else {
-        #[cfg(not(test))]
+    let Some(authorization) = authorization else {
         return AdminResponseBody::Error("profile mutation has no admission".to_owned());
-        #[cfg(test)]
-        {
-            fallback =
-                ProfileStateTarget::capture(&kernel.principal_directory, &principal, enabled);
-            &fallback
-        }
     };
+    let Some(target) = authorization.profile_state_target.as_ref() else {
+        return err_internal("profile state target was not captured".to_owned());
+    };
+    if !target.matches(&principal, enabled) {
+        return err_internal("profile state target differs from authorization".to_owned());
+    }
+
+    // Only tests can install this pause. Runtime retirement closes pending
+    // mount issues through the requester reservation, not through this hook.
     #[cfg(all(test, not(all(target_arch = "wasm32", target_os = "unknown"))))]
     if !enabled {
         kernel.pending_mount_issues.wait_for_disable_lookup().await;
