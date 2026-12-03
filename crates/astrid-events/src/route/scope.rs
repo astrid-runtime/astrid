@@ -66,4 +66,26 @@ pub(super) fn accepts_audit(
     }
 }
 
+
+/// Use a live firehose decision only for an authenticated foreign record.
+pub(super) fn accepts_audit_with_live_scope<F>(
+    authenticated: bool,
+    owner: Option<&[u8; 32]>,
+    actor: Option<&[u8; 32]>,
+    firehose: F,
+) -> (admitted: bool)
+    where F: FnOnce() -> bool,
+    requires firehose.requires(()),
+    ensures
+        !authenticated ==> !admitted,
+        authenticated && (owner matches Some(expected) &&
+            (actor matches Some(actual) && expected@ == actual@)) ==> admitted,
+        authenticated && !(owner matches Some(expected) &&
+            (actor matches Some(actual) && expected@ == actual@))
+            ==> firehose.ensures((), admitted),
+{
+    if !authenticated { return false; }
+    accepts_audit(true, false, owner, actor) || firehose()
+}
+
 }

@@ -6,6 +6,7 @@ use astrid_core::{PrincipalId, PrincipalUid};
 use uuid::Uuid;
 
 use super::EventBus;
+use crate::route::audit::FirehoseProbe;
 use crate::route::{
     RouteAdmissionGate, RouteEntry, RouteKey, RoutedEventReceiver, TopicMatcher,
     audit::AuditAdmission,
@@ -41,6 +42,12 @@ impl EventBus {
             subscription_rep: self.next_subscription_rep.next(),
         };
         let matcher = TopicMatcher::new(topic_pattern);
+        let audit_owner = match scope {
+            GuestRouteScope::All => None,
+            GuestRouteScope::Invocation(principal) | GuestRouteScope::Runtime(principal) => {
+                Some(principal.clone())
+            },
+        };
         let entry = match scope {
             GuestRouteScope::All => RouteEntry::new(matcher, capsule_label, None),
             GuestRouteScope::Invocation(principal) => {
@@ -52,11 +59,8 @@ impl EventBus {
         };
         let audit = self.has_hosted_elicitation().then(|| AuditAdmission {
             publisher: self.kernel_reply_stamp.clone(),
-            firehose: matches!(audit, GuestAuditScope::Firehose),
-            owner: match audit {
-                GuestAuditScope::Own(uid) => uid,
-                GuestAuditScope::Firehose => None,
-            },
+            owner: audit_owner.zip(audit.owner),
+            firehose: audit.firehose,
         });
         let entry = Arc::new(parking_lot::Mutex::new(
             entry
@@ -80,12 +84,28 @@ impl EventBus {
 }
 
 /// Audit authority captured when a guest subscribes.
-#[derive(Clone, Copy)]
-pub enum GuestAuditScope {
+pub struct GuestAuditScope {
+    owner: Option<PrincipalUid>,
+    firehose: Option<FirehoseProbe>,
+}
+
+impl GuestAuditScope {
     /// Observe only records bound to this UID. Absent ownership admits none.
-    Own(Option<PrincipalUid>),
-    /// Observe the authenticated audit firehose.
-    Firehose,
+    #[must_use]
+    pub fn own(owner: Option<PrincipalUid>) -> Self {
+        Self {
+            owner,
+            firehose: None,
+        }
+    }
+
+    /// Add a nonblocking live policy check for cross-owner queue admission.
+    /// The probe must not publish or re-enter route locks.
+    #[must_use]
+    pub fn with_firehose_probe(mut self, probe: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.firehose = Some(Arc::new(probe));
+        self
+    }
 }
 
 #[cfg(test)]
@@ -118,7 +138,7 @@ mod tests {
             "test".into(),
             GuestRouteScope::Runtime(&owner),
             RouteAdmissionGate::default(),
-            GuestAuditScope::Own(Some(current)),
+            GuestAuditScope::own(Some(current)),
         );
 
         let _ = publisher.publish(

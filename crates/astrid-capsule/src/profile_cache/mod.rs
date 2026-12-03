@@ -349,6 +349,19 @@ impl PrincipalProfileCache {
         }
     }
 
+    /// Inspect the current profile without loading it or waiting for a writer.
+    pub(crate) fn try_with_current_profile<R>(
+        &self,
+        principal: &PrincipalId,
+        inspect: impl FnOnce(&PrincipalProfile) -> R,
+    ) -> Option<R> {
+        let state = self.state.try_read().ok()?;
+        state
+            .profiles
+            .get(principal)
+            .map(|profile| inspect(profile))
+    }
+
     /// Drop the cached entry for `principal`, forcing a reload on the next
     /// [`resolve`](Self::resolve) call.
     ///

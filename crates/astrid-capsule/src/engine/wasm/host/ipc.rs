@@ -681,7 +681,8 @@ impl ipc::Host for HostState {
         let firehose = covers_audit && self.audit_firehose && (!hosted || !self.interceptor_active);
         let audit_reader = hosted.then(|| audit_release::Reader::capture(self, firehose));
         let invocation_principal = self.interceptor_active.then(|| self.effective_principal());
-        let unscoped = firehose || (invocation_principal.is_none() && self.system_runtime);
+        let unscoped =
+            (!hosted && firehose) || (invocation_principal.is_none() && self.system_runtime);
         if covers_audit {
             tracing::info!(
                 target: "astrid.audit.ipc",
@@ -711,15 +712,10 @@ impl ipc::Host for HostState {
         } else {
             astrid_events::GuestRouteScope::Runtime(&self.principal)
         };
-        let audit = if firehose {
-            astrid_events::GuestAuditScope::Firehose
-        } else {
-            astrid_events::GuestAuditScope::Own(
-                audit_reader
-                    .as_ref()
-                    .and_then(audit_release::Reader::own_uid),
-            )
-        };
+        let audit = audit_reader.as_ref().map_or_else(
+            || astrid_events::GuestAuditScope::own(None),
+            |reader| reader.enqueue_scope(self),
+        );
         let receiver = self.event_bus.subscribe_guest_topic(
             self.capsule_uuid,
             topic_pattern.clone(),

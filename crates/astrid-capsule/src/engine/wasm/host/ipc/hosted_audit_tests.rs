@@ -74,7 +74,7 @@ async fn queued_firehose_records_recheck_live_permission_at_guest_release() {
     let owner = state.principal_directory.uid_for(&state.principal).unwrap();
     state.runtime_owner_uid = Some(owner);
     state.event_bus = bus;
-    state.ipc_subscribe_patterns = vec![AUDIT_TOPIC.to_owned()];
+    state.ipc_subscribe_patterns = vec!["astrid.v1.*".into()];
     state.audit_firehose = true;
     state.audit_groups = Some(Arc::new(arc_swap::ArcSwap::from_pointee(
         GroupConfig::default(),
@@ -91,7 +91,7 @@ async fn queued_firehose_records_recheck_live_permission_at_guest_release() {
     let cache = Arc::new(crate::profile_cache::PrincipalProfileCache::with_home(home));
     state.profile_cache = Some(cache.clone());
 
-    let subscription = IpcHost::subscribe(&mut state, AUDIT_TOPIC.to_owned()).unwrap();
+    let subscription = IpcHost::subscribe(&mut state, "astrid.v1.*".into()).unwrap();
     let record = |alias: &str, uid: PrincipalUid| AstridEvent::Ipc {
         metadata: astrid_events::EventMetadata::new("test_admin_audit")
             .with_audit_principal_uid(Some(uid)),
@@ -112,6 +112,27 @@ async fn queued_firehose_records_recheck_live_permission_at_guest_release() {
     profile.revokes.push("audit:read_all".into());
     profile.save_to_path(&path).unwrap();
     cache.invalidate(&state.principal);
+    // If either new foreign record enters the route, it can evict the
+    // previously queued own record from the shared byte budget.
+    let foreign = |topic: Topic| AstridEvent::Ipc {
+        metadata: astrid_events::EventMetadata::new("test_admin_audit")
+            .with_audit_principal_uid(Some(other)),
+        message: InternalIpcMessage::new(
+            topic,
+            IpcPayload::RawJson(serde_json::json!({
+                "record": "x".repeat(astrid_events::MAX_SUBSCRIPTION_BUDGET_BYTES * 3 / 4)
+            })),
+            uuid::Uuid::nil(),
+        )
+        .with_principal("bob"),
+    };
+    for _ in 0..2 {
+        let _ = publisher.publish(&state.event_bus, foreign(Topic::audit_entry()));
+        let _ = publisher.publish(
+            &state.event_bus,
+            foreign(Topic::from_raw("astrid.v1.other")),
+        );
+    }
 
     let denied = HostSubscription::recv(&mut state, Resource::new_borrow(subscription.rep()), 100)
         .await

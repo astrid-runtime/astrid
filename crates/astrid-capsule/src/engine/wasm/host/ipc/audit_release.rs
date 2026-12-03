@@ -33,8 +33,41 @@ impl Reader {
         }
     }
 
-    pub(super) fn own_uid(&self) -> Option<PrincipalUid> {
-        self.uid
+    pub(super) fn enqueue_scope(&self, state: &HostState) -> astrid_events::GuestAuditScope {
+        let scope = astrid_events::GuestAuditScope::own(self.uid);
+        let (Some(uid), Some(groups), Some(cache)) = (
+            self.uid,
+            state.audit_groups.as_ref(),
+            state.profile_cache.as_ref(),
+        ) else {
+            return scope;
+        };
+        if !decision::may_prepare_firehose(self.firehose, self.invocation) {
+            return scope;
+        }
+        // Warm a cold profile here, before the route can receive events.
+        let _ = cache.resolve(&self.principal);
+        let principal = self.principal.clone();
+        let directory = state.principal_directory.clone();
+        let groups = groups.clone();
+        let cache = cache.clone();
+        scope.with_firehose_probe(move || {
+            let Some(_binding) = directory.try_guard_binding(&principal, uid) else {
+                return false;
+            };
+            cache
+                .try_with_current_profile(&principal, |profile| {
+                    let snapshot = groups.load_full();
+                    profile.enabled
+                        && crate::engine::wasm::resolve_audit_firehose(
+                            Some(profile),
+                            Some(&snapshot),
+                            &principal,
+                        )
+                        && std::sync::Arc::ptr_eq(&snapshot, &groups.load_full())
+                })
+                .unwrap_or(false)
+        })
     }
 
     fn still_owns_subscription(&self, state: &HostState) -> bool {

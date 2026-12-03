@@ -264,11 +264,13 @@ impl RouteEntry {
         let AstridEvent::Ipc { metadata, message } = event else {
             return None;
         };
-        (self.accepts(&message.principal)
-            && self
-                .audit_admission
-                .as_ref()
-                .is_none_or(|audit| audit.accepts(metadata, message))
+        let publisher_allowed = match &self.audit_admission {
+            Some(audit) if message.topic.as_str() == crate::ipc::Topic::AUDIT_ENTRY => {
+                self.gate.is_published() && audit.accepts(metadata, message)
+            },
+            _ => self.accepts(&message.principal),
+        };
+        (publisher_allowed
             && super::scope::accepts_owner(
                 self.request_owner.map(RequestOwnerId::as_u128),
                 message.request_owner.map(RequestOwnerId::as_u128),
