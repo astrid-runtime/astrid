@@ -6,13 +6,14 @@ use astrid_capsule_install::{InstallAdmission, InstallPermit};
 use astrid_core::profile::device_sessions::DeviceSessionError;
 use astrid_events::ipc::{DeviceStamp, OwnedDeviceStamp};
 
-use super::super::{AuthorizedRequest, install_batch::InstallOwners};
+use super::super::{AuthorizedRequest, InstallTransport, install_batch::InstallOwners};
 
 pub(in crate::kernel_router) fn capture(
     kernel: &Arc<crate::Kernel>,
     owners: &InstallOwners,
     authorization: &AuthorizedRequest,
     device: DeviceStamp<'_>,
+    transport: InstallTransport,
 ) -> InstallAdmission {
     let kernel = Arc::downgrade(kernel);
     let owners = owners.clone();
@@ -59,6 +60,12 @@ pub(in crate::kernel_router) fn capture(
                 });
             admitted
         };
+
+        if let InstallTransport::SignedNative(session) = &transport {
+            let session = session.as_ref()?.admit()?;
+            return (current() && !session.is_retired())
+                .then_some(InstallPermit::Registered(session));
+        }
 
         match key.as_ref() {
             Some(key) => {
@@ -126,7 +133,30 @@ mod tests {
         )
         .await
         .unwrap();
-        let admission = capture(&kernel, &owners, &authorization, stamp);
+        let admission = capture(
+            &kernel,
+            &owners,
+            &authorization,
+            stamp,
+            InstallTransport::Other,
+        );
+        let original = kernel
+            .device_sessions
+            .bind_current(&caller, key.clone(), |_, _| {
+                Ok(authorization.device_registration)
+            })
+            .unwrap();
+        let signed = capture(
+            &kernel,
+            &owners,
+            &authorization,
+            stamp,
+            InstallTransport::SignedNative(Some(original.defer_effect())),
+        );
+        let signed_permit = signed.permit(uid).unwrap();
+        drop(original);
+        assert!(signed.permit(uid).is_err());
+        drop(signed_permit);
         let InstallPermit::Registered(session) = admission.permit(uid).unwrap() else {
             panic!("registered install must participate in the device drain");
         };

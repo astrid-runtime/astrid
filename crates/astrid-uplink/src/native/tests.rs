@@ -1011,3 +1011,67 @@ async fn native_ingress_rechecks_the_device_after_waiting_for_capacity() {
     drop(session);
     retiring.await.unwrap();
 }
+
+#[tokio::test]
+async fn queued_install_retains_only_its_original_native_authority() {
+    let bus = EventBus::new();
+    let topic = "astrid.v1.request.install.native_authority";
+    let mut observed = bus.subscribe_topic(topic);
+    let principal = PrincipalId::new("alice").unwrap();
+    let key = astrid_core::profile::DeviceKeyId::new("a".repeat(16)).unwrap();
+    let sessions = DeviceSessions::default();
+    let session = sessions
+        .challenge(principal.clone())
+        .unwrap()
+        .bind(key.clone(), None)
+        .unwrap();
+    let identity = AuthenticatedIdentity {
+        principal,
+        principal_uid: Some(PrincipalUid::from_bytes([1; 32])),
+        device_key_id: Some(key.as_str().to_owned()),
+        registration: None,
+        request_owner: astrid_types::ipc::RequestOwnerId::generate(),
+    };
+    let input = IpcMessage::new(
+        Topic::from_raw(topic),
+        IpcPayload::RawJson(serde_json::json!({
+            "method": "InstallCapsule",
+            "params": {"source": "/one.capsule", "workspace": false}
+        })),
+        Uuid::new_v4(),
+    );
+    publish_trusted_ingress(
+        &bus,
+        &identity,
+        identity.request_owner,
+        input,
+        Some(&session),
+    )
+    .await
+    .unwrap();
+
+    let queued = observed.try_recv().unwrap();
+    let AstridEvent::Ipc { metadata, message } = &*queued else {
+        panic!("expected native install event");
+    };
+    let deferred = metadata.native_install_session(message).unwrap();
+    assert!(deferred.admit().is_some());
+    let mut substituted = message.clone();
+    substituted.payload = IpcPayload::RawJson(serde_json::json!({
+        "method": "InstallCapsule",
+        "params": {"source": "/two.capsule", "workspace": false}
+    }));
+    assert!(metadata.native_install_session(&substituted).is_none());
+    let round_trip: EventMetadata =
+        serde_json::from_slice(&serde_json::to_vec(metadata).unwrap()).unwrap();
+    assert!(round_trip.native_install_session(message).is_none());
+
+    drop(session);
+    let replacement = sessions
+        .challenge(identity.principal.clone())
+        .unwrap()
+        .bind(key.clone(), None)
+        .unwrap();
+    assert!(!replacement.is_retired());
+    assert!(deferred.admit().is_none());
+}

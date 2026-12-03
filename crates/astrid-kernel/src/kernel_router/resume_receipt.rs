@@ -225,10 +225,7 @@ mod tests {
                 &mut limits,
                 &mut batches,
                 Topic::kernel_request(alias),
-                ManagementCaller {
-                    principal: owner.clone(),
-                    expected_uid: None
-                },
+                ManagementCaller::from(owner.clone()),
                 astrid_events::ipc::DeviceStamp::default(),
                 request
             ));

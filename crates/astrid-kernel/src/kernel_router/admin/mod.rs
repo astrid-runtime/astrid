@@ -845,6 +845,7 @@ async fn handle_admin_request(
     let super::ManagementCaller {
         principal: caller,
         expected_uid,
+        ..
     } = caller;
     let response_topic = admin_response_topic(&topic);
     let request_id = req.request_id.clone();

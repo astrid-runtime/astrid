@@ -39,9 +39,15 @@ pub(super) fn resolve_caller(message: &IpcMessage) -> Result<PrincipalId, Caller
 }
 
 /// Carry the exact authenticated UID across the queue and recheck it at admission.
+pub(super) enum InstallTransport {
+    Other,
+    SignedNative(Option<astrid_core::profile::device_sessions::DeferredDeviceSession>),
+}
+
 pub(super) struct ManagementCaller {
     pub(super) principal: PrincipalId,
     pub(super) expected_uid: Option<astrid_core::identity::PrincipalUid>,
+    pub(super) install_transport: InstallTransport,
 }
 
 #[cfg(test)]
@@ -50,6 +56,7 @@ impl From<PrincipalId> for ManagementCaller {
         Self {
             principal,
             expected_uid: None,
+            install_transport: InstallTransport::Other,
         }
     }
 }
@@ -72,6 +79,13 @@ pub(super) fn resolve_management_caller(
         expected_uid: message
             .transport_principal_uid
             .map(astrid_core::identity::PrincipalUid::from_bytes),
+        install_transport: if message.origin == astrid_events::ipc::MessageOrigin::LocalSocket
+            && message.device_key_id.is_some()
+        {
+            InstallTransport::SignedNative(None)
+        } else {
+            InstallTransport::Other
+        },
     })
 }
 

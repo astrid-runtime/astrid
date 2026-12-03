@@ -106,6 +106,7 @@ async fn handle_request(
     let super::super::ManagementCaller {
         principal: caller,
         expected_uid,
+        ..
     } = caller;
     let Some(_work) = kernel.runtime_work.admit() else {
         publish(

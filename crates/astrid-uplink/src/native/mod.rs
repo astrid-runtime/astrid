@@ -440,8 +440,12 @@ async fn publish_trusted_ingress(
     } else {
         MessageOrigin::System
     };
+    let mut metadata = EventMetadata::new(EVENT_SOURCE);
+    if let Some(session) = device_session {
+        metadata = metadata.with_native_install(&trusted, session);
+    }
     let event = AstridEvent::Ipc {
-        metadata: EventMetadata::new(EVENT_SOURCE),
+        metadata,
         message: trusted,
     };
     if event_bus.has_hosted_elicitation()

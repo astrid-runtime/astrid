@@ -54,8 +54,8 @@ async fn retire_waits_for_every_matching_session_and_fences_earlier_challenges()
         Err(DeviceSessionError::Retired)
     ));
     assert!(pending_sibling.bind(other, None).is_ok());
-    assert!(!foreign.signal.has_changed().unwrap());
-    assert!(!sibling.signal.has_changed().unwrap());
+    assert!(!foreign.signal.retirement.has_changed().unwrap());
+    assert!(!sibling.signal.retirement.has_changed().unwrap());
     // A new challenge may authenticate the same key after an authorized re-pair.
     assert!(sessions.challenge(alice).unwrap().bind(key, None).is_ok());
 }
@@ -187,8 +187,8 @@ async fn exact_retirement_waits_only_for_the_removed_registration() {
         _ = &mut retirement => panic!("retired before releasing the removed registration"),
         () = old_session.retired() => {}
     }
-    assert!(!new_session.signal.has_changed().unwrap());
-    assert!(!legacy_session.signal.has_changed().unwrap());
+    assert!(!new_session.signal.retirement.has_changed().unwrap());
+    assert!(!legacy_session.signal.retirement.has_changed().unwrap());
     drop(old_session);
     let receipt = tokio::time::timeout(std::time::Duration::from_secs(2), retirement)
         .await
@@ -251,4 +251,37 @@ async fn principal_session_retirement_survives_a_cancelled_drain() {
     sessions.retire_principal(&alice).await.unwrap();
     sessions.finish_principal_retirement(&alice).unwrap();
     assert!(sessions.challenge(alice).is_ok());
+}
+
+#[tokio::test]
+async fn queued_effects_follow_the_original_connection_and_only_actual_permits_drain() {
+    let sessions = DeviceSessions::default();
+    let principal = PrincipalId::new("alice").unwrap();
+    let key = DeviceKeyId::new("a".repeat(16)).unwrap();
+    let session = sessions
+        .challenge(principal.clone())
+        .unwrap()
+        .bind(key.clone(), None)
+        .unwrap();
+    let queued = session.defer_effect();
+    let mut admitted = queued.admit().unwrap();
+    assert_eq!(admitted.subject(), session.subject());
+    assert_eq!(admitted.registration(), session.registration());
+
+    // Simulate an admission observer paused while holding a strong upgrade.
+    let observing = queued.signal.upgrade().unwrap();
+    drop(session);
+    assert!(queued.admit().is_none());
+    drop(observing);
+    assert!(queued.admit().is_none());
+
+    let mut retiring = std::pin::pin!(sessions.retire(&principal, &key));
+    tokio::select! {
+        biased;
+        _ = &mut retiring => panic!("retirement completed with an admitted effect alive"),
+        () = admitted.retired() => {}
+    }
+    drop(admitted);
+    retiring.await.unwrap();
+    assert!(queued.admit().is_none());
 }

@@ -16,6 +16,20 @@ pub(super) fn poll_live<T, F: FnOnce() -> T>(retired: bool, effect: F) -> (resul
 }
 
 
+/// Claim this exact connection's drain receipt only before close or retirement.
+pub(super) fn poll_deferred_live<T, F: FnOnce() -> T>(
+    closed: bool,
+    retired: bool,
+    claim: F,
+) -> (result: Option<T>)
+    requires !closed && !retired ==> claim.requires(()),
+    ensures
+        closed || retired ==> result.is_none(),
+        !closed && !retired ==> (result matches Some(value) && claim.ensures((), value)),
+{
+    poll_live(closed || retired, claim)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RetirementScope {
     Fingerprint,

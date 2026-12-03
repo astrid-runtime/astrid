@@ -1,7 +1,7 @@
 //! Lifetime of signed device sessions served by the local daemon.
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use tokio::sync::watch;
 
@@ -50,8 +50,59 @@ pub struct DeviceChallenge {
 pub struct DeviceSession {
     principal: PrincipalId,
     fingerprint: DeviceKeyId,
-    signal: watch::Receiver<bool>,
+    signal: Arc<SessionSignal>,
     registration: Option<DeviceRegistrationId>,
+}
+
+#[derive(Debug)]
+struct SessionSignal {
+    retirement: watch::Receiver<bool>,
+    closed: Mutex<bool>,
+}
+
+impl SessionSignal {
+    fn new(retirement: watch::Receiver<bool>) -> Arc<Self> {
+        Arc::new(Self {
+            retirement,
+            closed: Mutex::new(false),
+        })
+    }
+}
+
+/// A queued effect may attempt to borrow the original live connection.
+/// Keeping this handle does not participate in the retirement drain.
+#[derive(Clone, Debug)]
+pub struct DeferredDeviceSession {
+    principal: PrincipalId,
+    fingerprint: DeviceKeyId,
+    signal: Weak<SessionSignal>,
+    registration: Option<DeviceRegistrationId>,
+}
+
+impl DeferredDeviceSession {
+    /// Admit against the original connection and retain its retirement channel.
+    #[must_use]
+    pub fn admit(&self) -> Option<DeviceSession> {
+        let signal = self.signal.upgrade()?;
+        // Serialize close with receipt construction. The watch read guard
+        // independently orders receipt construction against retirement.
+        let closed = signal.closed.lock().ok()?;
+        let retired = signal.retirement.borrow();
+        phase::poll_deferred_live(*closed, *retired, || DeviceSession {
+            principal: self.principal.clone(),
+            fingerprint: self.fingerprint.clone(),
+            signal: SessionSignal::new(signal.retirement.clone()),
+            registration: self.registration,
+        })
+    }
+}
+
+impl Drop for DeviceSession {
+    fn drop(&mut self) {
+        if let Ok(mut closed) = self.signal.closed.lock() {
+            *closed = true;
+        }
+    }
 }
 
 impl DeviceSessions {
@@ -307,7 +358,7 @@ impl DeviceChallenge {
         Ok(DeviceSession {
             principal: self.principal,
             fingerprint: key,
-            signal: self.receiver,
+            signal: SessionSignal::new(self.receiver),
             registration,
         })
     }
@@ -394,7 +445,18 @@ impl DeviceSession {
         Self {
             principal: self.principal.clone(),
             fingerprint: self.fingerprint.clone(),
-            signal: self.signal.clone(),
+            signal: SessionSignal::new(self.signal.retirement.clone()),
+            registration: self.registration,
+        }
+    }
+
+    /// Capture this session without retaining it while waiting in a queue.
+    #[must_use]
+    pub fn defer_effect(&self) -> DeferredDeviceSession {
+        DeferredDeviceSession {
+            principal: self.principal.clone(),
+            fingerprint: self.fingerprint.clone(),
+            signal: Arc::downgrade(&self.signal),
             registration: self.registration,
         }
     }
@@ -403,28 +465,28 @@ impl DeviceSession {
     /// session throughout a synchronous effect admitted by this observation.
     #[must_use]
     pub fn is_retired(&self) -> bool {
-        *self.signal.borrow()
+        *self.signal.retirement.borrow()
     }
 
     /// Retain the retirement read guard through a short synchronous enqueue.
     /// Release it before notifying observers or re-entering session management.
     #[must_use]
     pub fn hold_live(&self) -> Option<impl Sized + use<'_>> {
-        let signal = self.signal.borrow();
+        let signal = self.signal.retirement.borrow();
         phase::poll_live(*signal, || signal)
     }
 
     /// Poll one synchronous effect while holding this session's retirement signal.
     /// The effect must not call back into session management or suspend.
     pub fn with_live_poll<T>(&self, effect: impl FnOnce() -> T) -> Option<T> {
-        let signal = self.signal.borrow();
+        let signal = self.signal.retirement.borrow();
         phase::poll_live(*signal, effect)
     }
 
     /// Run one operation under this session. Retirement cancels the operation,
     /// and the receiver stays live until its future has been dropped.
     pub async fn while_live<F: Future>(&self, operation: F) -> Option<F::Output> {
-        let mut signal = self.signal.clone();
+        let mut signal = self.signal.retirement.clone();
         tokio::select! {
             biased;
             _ = signal.wait_for(|retired| *retired) => None,
@@ -434,7 +496,12 @@ impl DeviceSession {
 
     /// Resolves on retirement, including retirement before the first poll.
     pub async fn retired(&mut self) {
-        let _ = self.signal.wait_for(|retired| *retired).await;
+        let _ = self
+            .signal
+            .retirement
+            .clone()
+            .wait_for(|retired| *retired)
+            .await;
     }
 }
 

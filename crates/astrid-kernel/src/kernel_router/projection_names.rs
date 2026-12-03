@@ -105,6 +105,7 @@ async fn handle(
     let super::ManagementCaller {
         principal: caller,
         expected_uid,
+        ..
     } = caller;
     // Retain the immutable owner before the authorization or audit can yield.
     let captured = kernel.principal_directory.bound_uid(&caller, expected_uid);

@@ -1,9 +1,28 @@
 //! Event types for the Astrid event bus.
 
+use std::sync::Arc;
+
+use astrid_core::profile::device_sessions::{DeferredDeviceSession, DeviceSession};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
+
+use crate::ipc::{IpcMessage, IpcPayload, MessageOrigin};
+
+struct NativeInstallAuthority {
+    envelope: IpcMessage,
+    session: DeferredDeviceSession,
+}
+
+impl std::fmt::Debug for NativeInstallAuthority {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The bound payload can contain staged secrets.
+        formatter
+            .debug_struct("NativeInstallAuthority")
+            .finish_non_exhaustive()
+    }
+}
 
 /// Metadata attached to every event.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -20,6 +39,8 @@ pub struct EventMetadata {
     pub user_id: Option<Uuid>,
     /// Source component that generated the event.
     pub source: String,
+    #[serde(skip)]
+    native_install: Option<Arc<NativeInstallAuthority>>,
 }
 
 impl EventMetadata {
@@ -33,7 +54,44 @@ impl EventMetadata {
             session_id: None,
             user_id: None,
             source: source.into(),
+            native_install: None,
         }
+    }
+
+    /// Bind a signed native install to the connection that authenticated it.
+    /// A copied or serialized request cannot substitute another operation or target.
+    #[must_use]
+    pub fn with_native_install(mut self, message: &IpcMessage, session: &DeviceSession) -> Self {
+        let (principal, key) = session.subject();
+        if message.origin == MessageOrigin::LocalSocket
+            && message.transport_principal_uid.is_some()
+            && message.principal.as_deref() == Some(principal.as_str())
+            && message.device_key_id.as_deref() == Some(key.as_str())
+            && message.device_registration_id == session.registration().map(Into::into)
+            && let IpcPayload::RawJson(value) = &message.payload
+            && value.get("method").and_then(Value::as_str) == Some("InstallCapsule")
+        {
+            self.native_install = Some(Arc::new(NativeInstallAuthority {
+                envelope: message.clone(),
+                session: session.defer_effect(),
+            }));
+        }
+        self
+    }
+
+    /// Recover the original connection only for the request bound at ingress.
+    #[must_use]
+    pub fn native_install_session(&self, message: &IpcMessage) -> Option<DeferredDeviceSession> {
+        let NativeInstallAuthority { envelope, session } = self.native_install.as_deref()?;
+        (message.topic == envelope.topic
+            && message.payload == envelope.payload
+            && message.origin == envelope.origin
+            && message.source_id == envelope.source_id
+            && message.principal == envelope.principal
+            && message.transport_principal_uid == envelope.transport_principal_uid
+            && message.device_stamp() == envelope.device_stamp()
+            && message.request_owner == envelope.request_owner)
+            .then(|| session.clone())
     }
 
     /// Set correlation ID.

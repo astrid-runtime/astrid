@@ -48,7 +48,9 @@ use tracing::{debug, info, warn};
 
 #[cfg(test)]
 use caller::{CallerResolutionError, resolve_connection_principal};
-use caller::{MANAGEMENT_CALLER_REQUIRED, ManagementCaller, resolve_management_caller};
+use caller::{
+    InstallTransport, MANAGEMENT_CALLER_REQUIRED, ManagementCaller, resolve_management_caller,
+};
 use caller::{ManagementAdmissionError, admit_management_request};
 use connection_tracker::register_connection_tracker;
 #[cfg(test)]
@@ -101,7 +103,7 @@ pub(crate) fn spawn_kernel_router(kernel: Arc<crate::Kernel>) -> astrid_runtime:
         let mut install_batches = install_batch::InstallBatchRegistry::default();
 
         while let Some(event) = receiver.recv().await {
-            let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
+            let astrid_events::AstridEvent::Ipc { message, metadata } = &*event else {
                 continue;
             };
 
@@ -116,7 +118,7 @@ pub(crate) fn spawn_kernel_router(kernel: Arc<crate::Kernel>) -> astrid_runtime:
 
             match serde_json::from_value::<KernelRequest>(val.clone()) {
                 Ok(req) => {
-                    let caller = match resolve_management_caller(message) {
+                    let mut caller = match resolve_management_caller(message) {
                         Ok(caller) => caller,
                         Err(error) => {
                             warn!(
@@ -135,6 +137,9 @@ pub(crate) fn spawn_kernel_router(kernel: Arc<crate::Kernel>) -> astrid_runtime:
                             continue;
                         },
                     };
+                    if let InstallTransport::SignedNative(session) = &mut caller.install_transport {
+                        *session = metadata.native_install_session(message);
+                    }
                     handle_request(
                         &kernel,
                         &mut rate_limiter,
@@ -190,6 +195,7 @@ async fn handle_request(
     let ManagementCaller {
         principal: caller,
         expected_uid,
+        install_transport,
     } = caller;
     let device_key_id = device.fingerprint;
     let response_topic = response_topic_for(&topic);
@@ -298,6 +304,23 @@ async fn handle_request(
             return;
         },
     };
+    if matches!(&req, KernelRequest::InstallCapsule { .. })
+        && let InstallTransport::SignedNative(session) = &install_transport
+        && session
+            .as_ref()
+            .and_then(astrid_core::profile::device_sessions::DeferredDeviceSession::admit)
+            .is_none()
+    {
+        publish_response(
+            kernel,
+            response_topic,
+            caller.as_str(),
+            device,
+            KernelResponse::Error("original native install session is no longer live".to_owned()),
+        );
+        return;
+    }
+
     let authorization_proof = AuthorizationProof::System {
         reason: format!("policy allow: {caller} holds {required_cap}"),
     };
@@ -491,6 +514,7 @@ async fn handle_request(
                             owners,
                             &authorization,
                             device,
+                            install_transport,
                         )),
                         source: &source,
                         workspace,
