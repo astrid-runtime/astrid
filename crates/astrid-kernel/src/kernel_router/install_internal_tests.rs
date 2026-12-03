@@ -52,16 +52,30 @@ async fn installs_without_env_changes_keep_the_publication_fence() {
             .unwrap()
             .is_none()
     );
-    let first = stage_fixture_env(&kernel, &principal, uid, &source, &values, None)
+    kernel
+        .kv
+        .set(
+            &env_namespace(uid, "fixture", EnvValueKind::Text, EnvStorageScope::Agent),
+            &env_storage_key(&values[0]),
+            b"unchanged".to_vec(),
+        )
         .await
         .unwrap();
-    drop(first); // Successful publication keeps the staged value.
     for values in [&[][..], values.as_slice()] {
         let transaction = stage_fixture_env(&kernel, &principal, uid, &source, values, None)
             .await
             .unwrap()
             .expect("even a no-op environment must fence package publication");
-        assert!(transaction.journal.is_none());
+        assert!(
+            transaction
+                .journal
+                .as_ref()
+                .unwrap()
+                .lock()
+                .await
+                .package_attempt()
+                .is_some()
+        );
         assert!(kernel.env_install_fence.try_write().is_err());
         assert!(
             stage_fixture_env(&kernel, &principal, uid, &source, values, None)

@@ -799,6 +799,8 @@ mod hosted_runtime_work;
 
 #[path = "../crates/astrid-kernel/src/kernel_router/install/env_edit.rs"]
 mod install_env_edit;
+#[path = "../crates/astrid-storage/src/capsule_registry/install_attempt/decision.rs"]
+mod install_attempt_decision;
 mod hosted_install_env;
 
 #[path = "../crates/astrid-kernel/src/kernel_router/install_batch/owners/identity.rs"]

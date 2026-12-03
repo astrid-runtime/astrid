@@ -44,7 +44,7 @@ pub fn publish_directory_package(
     let snapshot = store.capsules().get_snapshot(&owner, id)?;
     let expected = expectation::install_expectation(id, snapshot.as_ref(), expected_generation)?;
     publish_directory_package_for_uid(
-        store, uid, source_dir, target_dir, meta, authority, expected, None,
+        store, uid, source_dir, target_dir, meta, authority, expected, None, None,
     )
     .map(|_| ())
 }
@@ -59,6 +59,7 @@ pub(crate) fn publish_directory_package_for_uid(
     authority: &InstalledAuthority,
     expected: CapsuleInstallExpectation,
     admission: Option<&crate::InstallAdmission>,
+    attempt: Option<uuid::Uuid>,
 ) -> anyhow::Result<astrid_storage::CapsulePublicationIdentity> {
     let (manifest_id, manifest_version) = manifest_identity(source_dir)?;
     if authority.capsule_id != manifest_id
@@ -119,9 +120,14 @@ pub(crate) fn publish_directory_package_for_uid(
             return Err(error).context("publish verified capsule materialization");
         }
 
-        registry
-            .install_publication(&StateOwner::Principal(uid), &id, &package, expected)
-            .with_context(|| format!("publish durable capsule package {id} for {uid}"))
+        let owner = StateOwner::Principal(uid);
+        match attempt {
+            Some(attempt) => {
+                registry.install_publication_for_attempt(&owner, &id, &package, expected, attempt)
+            },
+            None => registry.install_publication(&owner, &id, &package, expected),
+        }
+        .with_context(|| format!("publish durable capsule package {id} for {uid}"))
     };
     match admission {
         Some(admission) => admission.run(uid, commit),

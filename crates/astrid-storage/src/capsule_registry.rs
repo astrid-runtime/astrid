@@ -29,6 +29,7 @@ const META_BASENAME: &str = "meta.json";
 const AUTHORITY_BASENAME: &str = "authority.json";
 
 mod identity;
+mod install_attempt;
 pub use identity::{CapsulePackageGeneration, CapsulePublicationIdentity};
 
 #[cfg(not(target_family = "wasm"))]
@@ -647,7 +648,7 @@ mod tests {
         assert!(parse_reserved_name("capsules/demo-cap/meta.json/trailing").is_err());
     }
 
-    fn unlimited_quota() -> Arc<dyn KvQuotaResolver<StateOwner>> {
+    pub(super) fn unlimited_quota() -> Arc<dyn KvQuotaResolver<StateOwner>> {
         Arc::new(|owner: &StateOwner| {
             Ok(match owner {
                 StateOwner::System => None,
@@ -656,11 +657,11 @@ mod tests {
         })
     }
 
-    fn owner(byte: u8) -> StateOwner {
+    pub(super) fn owner(byte: u8) -> StateOwner {
         StateOwner::Principal(PrincipalUid::from_bytes([byte; 32]))
     }
 
-    fn package(byte: u8) -> CapsulePackage {
+    pub(super) fn package(byte: u8) -> CapsulePackage {
         CapsulePackage::new(vec![byte, 1], vec![byte, 2], vec![byte, 3])
     }
 

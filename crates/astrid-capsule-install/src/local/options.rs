@@ -43,6 +43,8 @@ pub struct InstallOptions {
     pub provenance_distro: Option<String>,
     /// Canonical source-artifact digest copied into durable metadata.
     pub provenance_source_digest: Option<String>,
+    /// Daemon journal attempt to publish with durable prior-package custody.
+    pub publication_attempt: Option<uuid::Uuid>,
     /// Observed package generation; filtered refresh fail-closes on mismatch.
     pub expected_package_generation: Option<astrid_storage::CapsulePackageGeneration>,
     /// Host-audit sink for the lifecycle hook's host calls. The daemon passes

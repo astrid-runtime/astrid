@@ -30,8 +30,7 @@ use super::catalog::{
 use super::component_labels;
 use super::kv_projection::PrincipalKvAdapter;
 use super::{
-    ContentBatchExpectation, ContentEntry, ContentName, ContentReadBatchEntry, ContentWriteOutcome,
-    PrincipalContentError,
+    ContentBatchExpectation, ContentEntry, ContentName, ContentWriteOutcome, PrincipalContentError,
 };
 use crate::kv::{KvQuotaResolver, KvValidationCache, validated_projection_quota};
 use crate::principal_graph::{LEGACY_PRINCIPAL_GRAPH_VERSION, PRINCIPAL_GRAPH_VERSION};
@@ -621,6 +620,21 @@ where
         moves: &[(ContentName, ContentName)],
         replacements: &[ContentName],
     ) -> Result<bool, PrincipalContentError> {
+        self.rename_batch_replacing_checked(
+            principal,
+            moves,
+            replacements,
+            &ContentBatchExpectation::Any,
+        )
+    }
+
+    pub(crate) fn rename_batch_replacing_checked(
+        &self,
+        principal: &P,
+        moves: &[(ContentName, ContentName)],
+        replacements: &[ContentName],
+        expectation: &ContentBatchExpectation,
+    ) -> Result<bool, PrincipalContentError> {
         if moves.is_empty() {
             return Ok(true);
         }
@@ -630,6 +644,7 @@ where
         loop {
             let epoch = self.validated_kv.memo_epoch();
             let mut header = self.header_at_epoch(principal, epoch)?.as_ref().clone();
+            self.check_batch_preconditions(principal, &header, Some(expectation).into())?;
             let mut values = Vec::with_capacity(moves.len());
             for (source, destination) in moves {
                 let Some(value) = self.catalog_lookup(principal, header.catalog, source)? else {
@@ -854,45 +869,6 @@ where
         handle.read().map(Some)
     }
 
-    /// Read several names from one immutable owner-root snapshot.
-    ///
-    /// Each returned descriptor and byte vector is tied to the same decoded
-    /// catalog header. Callers can use the descriptors as a conditional batch
-    /// expectation without a preflight race between separate reads.
-    ///
-    /// # Errors
-    ///
-    /// Returns a content, graph, projection, or verification error without
-    /// returning partial results.
-    pub fn read_batch(
-        &self,
-        principal: &P,
-        names: &[ContentName],
-    ) -> Result<Vec<Option<ContentReadBatchEntry>>, PrincipalContentError> {
-        let header = self.header(principal)?;
-        let source = EngineSource::<P, E>::new(self.engine.as_ref(), principal);
-        let mut result = Vec::with_capacity(names.len());
-        for name in names {
-            let Some(entry) = self.catalog_lookup(principal, header.catalog, name)? else {
-                result.push(None);
-                continue;
-            };
-            let opened = open_content(&source, entry.file).map_err(map_read_error)?;
-            let descriptor = opened.descriptor();
-            if descriptor.logical_bytes() != entry.logical_bytes {
-                return Err(invalid(
-                    entry.file,
-                    "catalog and file logical lengths disagree",
-                ));
-            }
-            let (bytes, verified) =
-                read_opened_content_and_verify(&source, opened).map_err(map_read_error)?;
-            self.mark_verified(principal, verified);
-            result.push(Some(ContentReadBatchEntry { descriptor, bytes }));
-        }
-        Ok(result)
-    }
-
     /// Reconstruct an exact range of one named value.
     ///
     /// # Errors
@@ -941,6 +917,9 @@ where
 }
 
 mod append;
+mod catalog_observation;
+pub(crate) use catalog_observation::CatalogObservation;
+
 mod bulk;
 mod commit_candidate;
 mod components;

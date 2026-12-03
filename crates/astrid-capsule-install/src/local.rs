@@ -859,6 +859,7 @@ pub(crate) fn install_from_local_path_internal(
                 &installed_authority,
                 expected,
                 options.hosted_admission.as_ref(),
+                options.publication_attempt,
             ) {
                 Ok(receipt) => Some(receipt),
                 Err(error) => {

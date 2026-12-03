@@ -61,6 +61,7 @@ INPUTS = [
     Path("crates/astrid-kernel/src/capsule_retirement/scope.rs"),
     Path("crates/astrid-kernel/src/capsule_candidate/ownership.rs"),
     Path("verification/hosted_install_env.rs"),
+    Path("crates/astrid-storage/src/capsule_registry/install_attempt/decision.rs"),
     Path("verification/hosted_install_batch_identity.rs"),
     Path("verification/hosted_install_admission.rs"),
     Path("crates/astrid-kernel/src/native_device_fences/address.rs"),

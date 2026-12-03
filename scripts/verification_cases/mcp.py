@@ -51,6 +51,19 @@ def defects():
         lambda text: replace_once(text, "\n    !required || authorized\n", "\n    true\n"),
         env_edit,
     )
+    attempt = Path("crates/astrid-storage/src/capsule_registry/install_attempt/decision.rs")
+    yield (
+        "Install recovery may restore a different package publication",
+        attempt,
+        lambda text: replace_once(text, "if !ours { AttemptAction::Refuse }", "if false { AttemptAction::Refuse }"),
+        attempt,
+    )
+    yield (
+        "Install recovery may restore a released package",
+        attempt,
+        lambda text: replace_once(text, "else if released { AttemptAction::Forget }", "else if false { AttemptAction::Forget }"),
+        attempt,
+    )
     transaction = Path("crates/astrid-kernel/src/kernel_router/install/transaction_owner.rs")
     yield (
         "Detached install may lose the exact request or its shutdown permit",

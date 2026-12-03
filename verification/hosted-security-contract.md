@@ -390,13 +390,25 @@ the values. The checked production decision distinguishes refusal,
 compensation, and cleanup. The boot adapter's native catalogue lookup and
 durability remain refinement boundaries.
 
-The recovery proof relies on native atomic batch durability, logical-to-durable
-KV resolution and exact value comparison. Package and hook effects still
-need a proof that relates them to the environment decision across crashes. A crash
-after package publication and before recording the activation receipt can
-leave the package published while startup compensates the environment. Recovery can
-also block startup if the recorded principal was reclaimed before its undo row
-could be inspected.
+Both hosted source routes carry the durable attempt to catalogue publication,
+including requests that leave the environment unchanged. In the same owner-root CAS that writes a new
+package and its attempt marker, the store retains exact prior file identities
+under reserved names. The same commit records the new file identities and
+the retained file identities. Recovery selects the exact owner, capsule
+and attempt from the journal and compares both sets of file identities
+before any catalogue update. It removes a first publication or reinstates all prior
+catalogue entries in an exact conditional mutation, then compensates the
+environment. A released attempt drops its retained custody. A superseding
+package blocks recovery without being overwritten. Because these names keep
+the prior generation reachable until settlement, upgrades reserve quota for
+that retained state. A byte-identical install reuses an existing marked
+publication. An older markerless publication acquires its first marker while
+retaining the exact prior entries.
+
+The checked selector determines when matching custody can be restored, retired,
+or left untouched. The recovery proof relies on native atomic batch durability,
+catalogue name resolution, UUID uniqueness and exact value comparison. Lifecycle hook effects before readiness still need crash refinement. Recovery can also block startup if the recorded principal
+was reclaimed before its undo row could be inspected.
 
 The directory installer selects install or upgrade from the same verified package observation it uses to bind the later catalog change. A mismatched wire generation stops before the installer stores the WASM or invokes a hook. The catalog check refuses publication if the selected package has since been replaced. Effects that occur between those points, including the hook, still need a proof of their own admission and target at the moment they act. Remaining coverage includes the selected source and phase, the target principal and installation at the point each effect is admitted, the staged and restored environment values, the hook’s actual capabilities and effect destinations, and the behavior when the install task is cancelled or the daemon restarts. The final activation and any rollback must preserve ownership of their exact artifacts.
 

@@ -64,7 +64,7 @@ impl EnvTransaction {
         if let Some(journal) = self.journal {
             journal
                 .into_inner()
-                .rollback(kernel.kv.as_ref())
+                .rollback(kernel.kv.as_ref(), kernel.principal_store.as_ref())
                 .await
                 .map_err(|error| error.to_string())?;
         }
@@ -97,7 +97,10 @@ impl EnvTransaction {
 
     async fn finish_activation(self, kernel: &crate::Kernel) {
         if let Some(journal) = self.journal
-            && let Err(error) = journal.into_inner().finish(kernel.kv.as_ref()).await
+            && let Err(error) = journal
+                .into_inner()
+                .finish_with_store(kernel.kv.as_ref(), kernel.principal_store.as_ref())
+                .await
         {
             tracing::error!(%error, "activated install environment journal still requires cleanup");
         }
@@ -261,7 +264,7 @@ async fn execute_install_transaction(
         package,
         authority,
         env,
-        options,
+        mut options,
     } = transaction;
     let target = &target;
     let admitted_uid = owner;
@@ -276,6 +279,10 @@ async fn execute_install_transaction(
         admission.as_ref(),
     )
     .await?;
+    options.publication_attempt = env_transaction
+        .as_mut()
+        .and_then(|transaction| transaction.journal.as_mut())
+        .and_then(|journal| journal.get_mut().package_attempt());
     let install = match package {
         InstallSource::Archive(archive) => {
             install_batch_archive::run_authorized_archive_install(
@@ -359,6 +366,7 @@ fn daemon_install_options(
         storage: kernel.principal_store.clone().map(Arc::new),
         admitted_uid: Some(admitted_uid),
         hosted_admission: None,
+        publication_attempt: None,
         provenance_distro: provenance.and_then(|value| value.distro.clone()),
         provenance_source_digest: provenance.and_then(|value| value.source_digest.clone()),
         expected_package_generation,
@@ -630,13 +638,9 @@ async fn stage_env_values(
     }
     drop(read_permit);
     let (agent, shared) = partition_env_snapshots(snapshots);
-    let journal = if agent.is_empty() && shared.is_empty() {
-        None
-    } else {
-        Some(stage_env_groups(kernel, uid, &capsule, admission, &agent, &shared).await?)
-    };
+    let journal = stage_env_groups(kernel, uid, &capsule, admission, &agent, &shared).await?;
     Ok(Some(EnvTransaction {
-        journal: journal.map(tokio::sync::Mutex::new),
+        journal: Some(tokio::sync::Mutex::new(journal)),
         _default_fence: default_fence,
     }))
 }
@@ -656,6 +660,7 @@ async fn stage_env_groups(
         !agent.is_empty(),
         !shared.is_empty(),
         env_write_admission(admission, uid),
+        true,
     )
     .await
     .map_err(|error| format!("begin install environment intent: {error}"))?;

@@ -1,4 +1,5 @@
 //! Compose the production stage and restore selectors on one addressed value.
+use crate::install_attempt_decision::{AttemptAction, recover_action};
 use crate::install_env_edit::{
     BootAction, Destination, EnvEdit, Recovery, boot_action, destination, recovery, restoration,
 };
@@ -71,6 +72,35 @@ fn decide_boot_install_restore<K, T>(
         BootAction::Refuse => None,
         BootAction::Compensate => Some(recover_install_value(false, true, key, previous, staged)),
         BootAction::Finish => Some(recover_install_value(authorized == Some(true), true, key, previous, staged)),
+    }
+}
+
+fn decide_catalogue_and_environment_recovery(
+    receipt: bool,
+    authorized: Option<bool>,
+    exact_publication: bool,
+    our_attempt: bool,
+    retained: bool,
+) -> (out: Option<(bool, bool)>)
+    ensures
+        (!our_attempt && retained) ==> out is None,
+        match out {
+            Some((restore_package, restore_env)) =>
+                restore_package == (our_attempt && retained && authorized != Some(true))
+                    && restore_env == (authorized != Some(true)),
+            None => true,
+        },
+{
+    match boot_action(receipt, authorized, exact_publication) {
+        BootAction::Refuse => None,
+        BootAction::Compensate | BootAction::Finish => {
+            let released = authorized == Some(true);
+            match recover_action(our_attempt, retained, released) {
+                AttemptAction::Refuse => None,
+                AttemptAction::Restore => Some((true, !released)),
+                AttemptAction::Nothing | AttemptAction::Forget => Some((false, !released)),
+            }
+        }
     }
 }
 
