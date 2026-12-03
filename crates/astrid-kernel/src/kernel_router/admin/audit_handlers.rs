@@ -17,6 +17,9 @@ use astrid_core::kernel_api::{
     AuditHeadsSnapshot, AuditHealth, AuditPruneResult, AuditStats,
 };
 use astrid_core::{PrincipalId, SessionId, Timestamp};
+use astrid_crypto::KeyPair;
+
+use self::export_cursor::CursorScope;
 
 use crate::Kernel;
 
@@ -27,6 +30,12 @@ mod evidence_delivery;
 #[cfg(all(test, not(target_family = "wasm")))]
 #[path = "audit_handlers/evidence_tests.rs"]
 mod evidence_tests;
+
+#[path = "audit_handlers/export_cursor.rs"]
+mod export_cursor;
+
+#[path = "audit_handlers/export_window.rs"]
+mod export_window;
 
 /// Default entries per `audit.export` page.
 const EXPORT_DEFAULT_LIMIT: u32 = 500;
@@ -154,7 +163,7 @@ fn rfc3339(timestamp: Timestamp) -> String {
 
 /// Return one bounded page of a chain's raw signed entries in chain order.
 pub(super) async fn export(kernel: &Arc<Kernel>, request: AuditExportRequest) -> AdminResponseBody {
-    match export_page(kernel.audit_log.as_ref(), request).await {
+    match export_page(kernel.audit_log.as_ref(), &kernel.runtime_key, request).await {
         Ok(page) => AdminResponseBody::AuditExport(Box::new(page)),
         Err(error) => AdminResponseBody::Error(format!("audit export failed: {error}")),
     }
@@ -162,6 +171,7 @@ pub(super) async fn export(kernel: &Arc<Kernel>, request: AuditExportRequest) ->
 
 async fn export_page(
     log: &AuditLog,
+    runtime_key: &KeyPair,
     request: AuditExportRequest,
 ) -> Result<AuditExportPage, String> {
     let AuditExportRequest {
@@ -173,13 +183,15 @@ async fn export_page(
         receipts_from,
     } = request;
     let principal = principal.as_ref();
-    let limit = usize::try_from(
-        limit
-            .unwrap_or(EXPORT_DEFAULT_LIMIT)
-            .clamp(1, EXPORT_MAX_LIMIT),
-    )
-    .map_err(|error| error.to_string())?;
+    let limit = limit
+        .unwrap_or(EXPORT_DEFAULT_LIMIT)
+        .clamp(1, EXPORT_MAX_LIMIT);
     let prune_before = settled_prune_state(log, &session, principal).await?;
+    let scope = CursorScope {
+        session: &session,
+        principal,
+        prune_hash: prune_before.as_ref().map(|state| &state.receipt_hash),
+    };
     let chain = log
         .chain_stats(&session, principal)
         .await
@@ -187,23 +199,34 @@ async fn export_page(
         .ok_or_else(|| "audit chain not found".to_owned())?;
     let (from, after) = match cursor {
         Some(cursor) => {
-            let (index, key) = resume_export_cursor(log, &session, principal, &cursor).await?;
+            let (index, key) = scope.open(runtime_key, &cursor)?;
+            check_export_anchor(log, &session, principal, key).await?;
             if index > chain.count {
                 return Err(
                     "audit export cursor is past the retained chain; restart from an index"
                         .to_owned(),
                 );
             }
-            (index, Some(key))
+            (index, Some(key.to_owned()))
         },
-        None => skip_to_index(log, &session, principal, from).await?,
+        None => skip_to_index(log, &session, principal, from.min(chain.count)).await?,
     };
-    let ExportedEntries {
-        entries,
-        after,
-        complete,
-    } = read_export_entries(log, &session, principal, from, after, limit).await?;
-    let next_index = from.saturating_add(u64::try_from(entries.len()).unwrap_or(u64::MAX));
+    let limit = usize::try_from(export_window::available(chain.count, from, limit))
+        .map_err(|error| error.to_string())?;
+    let ExportedEntries { entries, after } =
+        read_export_entries(log, &session, principal, from, after, limit).await?;
+    let next_index = from
+        .checked_add(u64::try_from(entries.len()).map_err(|error| error.to_string())?)
+        .ok_or_else(|| "audit export index overflow".to_owned())?;
+    let complete = next_index == chain.count;
+    let chain_head_hash_hex = chain.head_hash.to_hex();
+    if complete
+        && entries
+            .last()
+            .is_some_and(|entry| entry.content_hash_hex != chain_head_hash_hex)
+    {
+        return Err("audit export did not reach the sampled chain head; retry".to_owned());
+    }
     let (prune_receipts, next_receipts_from) = match receipts_from {
         Some(from_generation) => export_receipts(log, &session, principal, from_generation).await?,
         None => (Vec::new(), None),
@@ -221,10 +244,10 @@ async fn export_page(
         from,
         entries,
         next_index,
-        next_cursor: after.map(|key| format!("{next_index}:{key}")),
+        next_cursor: after.map(|key| scope.issue(runtime_key, next_index, &key)),
         complete,
         chain_count: chain.count,
-        chain_head_hash_hex: chain.head_hash.to_hex(),
+        chain_head_hash_hex,
         prune_receipt: receipt.receipt,
         prune_receipt_hash_hex: receipt.hash_hex,
         prune_receipt_signing_data_hex: receipt.signing_data_hex,
@@ -273,16 +296,12 @@ struct ExportedEntries {
     /// Storage cursor of the last exported entry, or the starting cursor
     /// when the page is empty.
     after: Option<String>,
-    /// Whether no further entry existed when the page was read.
-    complete: bool,
 }
 
 /// Read up to `limit` entries after `after`, numbered from `from`, stopping
 /// at the page byte budget.
 ///
-/// Entries are read [`EXPORT_READ_BATCH`] at a time, one more than the page
-/// still needs when that fits, so reading stops as soon as the page is full
-/// and a following entry, if any, shows the page is not complete.
+/// Never read past the count sampled with the chain head.
 async fn read_export_entries(
     log: &AuditLog,
     session: &SessionId,
@@ -293,35 +312,23 @@ async fn read_export_entries(
 ) -> Result<ExportedEntries, String> {
     let mut entries = Vec::new();
     let mut page_bytes = 0_usize;
-    loop {
-        let want = limit
-            .saturating_sub(entries.len())
-            .saturating_add(1)
-            .min(EXPORT_READ_BATCH);
+    while entries.len() < limit {
+        let want = limit.saturating_sub(entries.len()).min(EXPORT_READ_BATCH);
         let batch = log
             .chain_entries_page(session, principal, after.as_deref(), want)
             .await
             .map_err(|error| error.to_string())?;
-        let exhausted = batch.len() < want;
+        if batch.len() != want {
+            return Err("audit export did not reach its sampled entry count; retry".to_owned());
+        }
         for (key, entry) in batch {
-            if entries.len() == limit {
-                return Ok(ExportedEntries {
-                    entries,
-                    after,
-                    complete: false,
-                });
-            }
             let index = from.saturating_add(u64::try_from(entries.len()).unwrap_or(u64::MAX));
             let exported = export_entry(index, &entry)?;
             let size = serde_json::to_vec(&exported)
                 .map_err(|error| error.to_string())?
                 .len();
             if !entries.is_empty() && page_bytes.saturating_add(size) > EXPORT_PAGE_BYTES {
-                return Ok(ExportedEntries {
-                    entries,
-                    after,
-                    complete: false,
-                });
+                return Ok(ExportedEntries { entries, after });
             }
             if size > EXPORT_ENTRY_MAX_BYTES {
                 return Err(format!(
@@ -334,14 +341,8 @@ async fn read_export_entries(
             after = Some(key);
             entries.push(exported);
         }
-        if exhausted {
-            return Ok(ExportedEntries {
-                entries,
-                after,
-                complete: true,
-            });
-        }
     }
+    Ok(ExportedEntries { entries, after })
 }
 
 /// A chain's latest prune receipt as an export page carries it.
@@ -400,28 +401,13 @@ async fn settled_prune_state(
         .map_err(|error| error.to_string())
 }
 
-/// Split an export cursor `"<next index>:<storage cursor>"` and check that
-/// the storage cursor is a stored index key of an entry of the requested
-/// chain.
-///
-/// The storage cursor is a session-index key `"<session>:<sequence>:<entry
-/// id>"` shared by every chain of the session and compared lexically when
-/// paging, so a cursor taken from another principal's export, or one with an
-/// altered sequence, would silently skip entries of this chain. The index is
-/// carried by the caller and is not authenticated; entry hashes and links
-/// are what a verifier relies on.
-async fn resume_export_cursor(
+/// Check that the authenticated cursor still names the exact retained entry.
+async fn check_export_anchor(
     log: &AuditLog,
     session: &SessionId,
     principal: Option<&PrincipalId>,
-    cursor: &str,
-) -> Result<(u64, String), String> {
-    let malformed = || "malformed audit export cursor".to_owned();
-    let (index, key) = cursor.split_once(':').ok_or_else(malformed)?;
-    let index = index.parse::<u64>().map_err(|_| malformed())?;
-    if !key.starts_with(&format!("{}:", session.0)) {
-        return Err("audit export cursor does not belong to this session".to_owned());
-    }
+    key: &str,
+) -> Result<(), String> {
     let entry = log
         .chain_cursor_entry(key)
         .await
@@ -432,7 +418,7 @@ async fn resume_export_cursor(
     if &entry.session_id != session || entry.principal.as_ref() != principal {
         return Err("audit export cursor belongs to another chain".to_owned());
     }
-    Ok((index, key.to_owned()))
+    Ok(())
 }
 
 /// Walk the chain to retained index `from` and return the reached index with

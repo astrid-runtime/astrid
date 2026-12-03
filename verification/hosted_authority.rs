@@ -57,6 +57,8 @@ mod audit_disclosure;
 #[path = "../crates/astrid-gateway/src/routes/audit/position.rs"]
 mod audit_position;
 mod hosted_audit_cursor;
+#[path = "../crates/astrid-kernel/src/kernel_router/admin/audit_handlers/export_window.rs"]
+mod native_audit_export_window;
 #[path = "../crates/astrid-gateway/src/routes/audit/page.rs"]
 mod audit_page;
 use audit_page as page;
