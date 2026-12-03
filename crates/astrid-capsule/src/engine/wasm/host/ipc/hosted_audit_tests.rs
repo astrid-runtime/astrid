@@ -8,9 +8,9 @@ use astrid_core::PrincipalUid;
 async fn hosted_audit_poll_uses_the_runtime_owner_uid() {
     let (bus, publisher) = astrid_events::EventBus::new_hosted_kernel();
     let mut state = minimal_host_state(tokio::runtime::Handle::current());
-    let owner = PrincipalUid::from_bytes([1; 32]);
     let previous = PrincipalUid::from_bytes([2; 32]);
     state.principal = astrid_core::PrincipalId::new("alice").unwrap();
+    let owner = state.principal_directory.uid_for(&state.principal).unwrap();
     state.runtime_owner_uid = Some(owner);
     state.event_bus = bus;
     state.ipc_subscribe_patterns = vec!["astrid.v1.*".into()];
@@ -61,4 +61,63 @@ async fn hosted_audit_poll_uses_the_runtime_owner_uid() {
     let envelope =
         HostSubscription::poll(&mut state, Resource::new_borrow(subscription.rep())).unwrap();
     assert!(envelope.messages.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_firehose_records_recheck_live_permission_at_guest_release() {
+    use astrid_core::{GroupConfig, dirs::AstridHome, profile::PrincipalProfile};
+
+    let (bus, publisher) = astrid_events::EventBus::new_hosted_kernel();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let other = PrincipalUid::from_bytes([2; 32]);
+    state.principal = astrid_core::PrincipalId::new("alice").unwrap();
+    let owner = state.principal_directory.uid_for(&state.principal).unwrap();
+    state.runtime_owner_uid = Some(owner);
+    state.event_bus = bus;
+    state.ipc_subscribe_patterns = vec![AUDIT_TOPIC.to_owned()];
+    state.audit_firehose = true;
+    state.audit_groups = Some(Arc::new(arc_swap::ArcSwap::from_pointee(
+        GroupConfig::default(),
+    )));
+
+    let temporary = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(temporary.path());
+    let path = home.profile_path(&state.principal);
+    let mut profile = PrincipalProfile {
+        groups: vec!["admin".into()],
+        ..PrincipalProfile::default()
+    };
+    profile.save_to_path(&path).unwrap();
+    let cache = Arc::new(crate::profile_cache::PrincipalProfileCache::with_home(home));
+    state.profile_cache = Some(cache.clone());
+
+    let subscription = IpcHost::subscribe(&mut state, AUDIT_TOPIC.to_owned()).unwrap();
+    let record = |alias: &str, uid: PrincipalUid| AstridEvent::Ipc {
+        metadata: astrid_events::EventMetadata::new("test_admin_audit")
+            .with_audit_principal_uid(Some(uid)),
+        message: InternalIpcMessage::new(
+            Topic::audit_entry(),
+            IpcPayload::RawJson(serde_json::json!({ "principal": alias })),
+            uuid::Uuid::nil(),
+        )
+        .with_principal(alias),
+    };
+    let _ = publisher.publish(&state.event_bus, record("bob", other));
+    let first =
+        HostSubscription::poll(&mut state, Resource::new_borrow(subscription.rep())).unwrap();
+    assert_eq!(first.messages.len(), 1);
+
+    let _ = publisher.publish(&state.event_bus, record("bob", other));
+    let _ = publisher.publish(&state.event_bus, record("alice", owner));
+    profile.revokes.push("audit:read_all".into());
+    profile.save_to_path(&path).unwrap();
+    cache.invalidate(&state.principal);
+
+    let denied = HostSubscription::recv(&mut state, Resource::new_borrow(subscription.rep()), 100)
+        .await
+        .unwrap();
+    assert!(denied.messages.is_empty());
+    let own = HostSubscription::poll(&mut state, Resource::new_borrow(subscription.rep())).unwrap();
+    assert_eq!(own.messages.len(), 1);
+    assert_eq!(own.messages[0].payload, r#"{"principal":"alice"}"#);
 }

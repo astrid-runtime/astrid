@@ -106,17 +106,11 @@ fn pattern_covers_audit(pattern: &str) -> bool {
 pub(super) struct SubscriptionEntry {
     pub(super) receiver: Arc<Mutex<RoutedEventReceiver>>,
     pub(super) topic_pattern: String,
+    audit_reader: Option<audit_release::Reader>,
 }
 
-/// Convert an `AstridEvent::Ipc` arc into the internal message clone the
-/// WIT translation layer expects. Returns `None` for non-IPC events;
-/// the routed demux already filters non-IPC, so this is just defensive.
-fn extract_message(event: &Arc<AstridEvent>) -> Option<InternalIpcMessage> {
-    match &**event {
-        AstridEvent::Ipc { message, .. } => Some(message.clone()),
-        _ => None,
-    }
-}
+#[path = "ipc/audit_release.rs"]
+mod audit_release;
 
 /// Map an internal message's principal string into the typed
 /// `PrincipalAttribution` variant emitted to the guest.
@@ -683,7 +677,9 @@ impl ipc::Host for HostState {
         // synthetic probe event, so evaluate it once and reuse for both the
         // scope decision and the audit log line.
         let covers_audit = pattern_covers_audit(&topic_pattern);
-        let firehose = covers_audit && self.audit_firehose;
+        let hosted = self.event_bus.has_hosted_elicitation();
+        let firehose = covers_audit && self.audit_firehose && (!hosted || !self.interceptor_active);
+        let audit_reader = hosted.then(|| audit_release::Reader::capture(self, firehose));
         let invocation_principal = self.interceptor_active.then(|| self.effective_principal());
         let unscoped = firehose || (invocation_principal.is_none() && self.system_runtime);
         if covers_audit {
@@ -718,14 +714,11 @@ impl ipc::Host for HostState {
         let audit = if firehose {
             astrid_events::GuestAuditScope::Firehose
         } else {
-            let owner = if invocation_principal.is_some() {
-                self.invocation_storage_uid
-            } else if self.system_runtime {
-                None
-            } else {
-                self.runtime_owner_uid
-            };
-            astrid_events::GuestAuditScope::Own(owner)
+            astrid_events::GuestAuditScope::Own(
+                audit_reader
+                    .as_ref()
+                    .and_then(audit_release::Reader::own_uid),
+            )
         };
         let receiver = self.event_bus.subscribe_guest_topic(
             self.capsule_uuid,
@@ -738,6 +731,7 @@ impl ipc::Host for HostState {
         let entry = SubscriptionEntry {
             receiver: Arc::new(Mutex::new(receiver)),
             topic_pattern: topic_pattern.clone(),
+            audit_reader,
         };
         let res = self
             .resource_table
@@ -783,24 +777,20 @@ impl HostSubscription for HostState {
             .map_err(|_| ErrorCode::Closed)?;
         let topic_for_audit = entry.topic_pattern.clone();
         let receiver_arc = Arc::clone(&entry.receiver);
+        let audit_reader = entry.audit_reader.clone();
 
         // Pop at most one routed event per host envelope. The host installs
         // one invocation context for the envelope below; returning multiple
         // messages would let a later message from another principal execute
         // under the first message's KV/env/secret/publish context.
-        let messages: Vec<InternalIpcMessage> = {
-            let mut receiver = receiver_arc
-                .try_lock()
-                .expect("Subscription receiver Arc accessed across threads");
-            receiver
-                .try_recv_one()
-                .iter()
-                .filter_map(extract_message)
-                .filter(|message| {
-                    astrid_events::ipc::delivery_failure::visible_to(message, self.capsule_uuid)
-                })
-                .collect()
-        };
+        let event = receiver_arc
+            .try_lock()
+            .expect("Subscription receiver Arc accessed across threads")
+            .try_recv_one();
+        let messages: Vec<_> = event
+            .and_then(|event| audit_release::select_message(self, &event, audit_reader.as_ref()))
+            .into_iter()
+            .collect();
         let lagged = {
             let mut receiver = receiver_arc
                 .try_lock()
@@ -854,12 +844,16 @@ impl HostSubscription for HostState {
         let timeout_ms = timeout_ms.min(MAX_RECV_TIMEOUT_MS);
         let rep = self_.rep();
 
-        let (receiver_arc, topic_for_audit) = {
+        let (receiver_arc, topic_for_audit, audit_reader) = {
             let entry = self
                 .resource_table
                 .get_mut::<SubscriptionEntry>(&Resource::new_borrow(rep))
                 .map_err(|_| ErrorCode::Closed)?;
-            (Arc::clone(&entry.receiver), entry.topic_pattern.clone())
+            (
+                Arc::clone(&entry.receiver),
+                entry.topic_pattern.clone(),
+                entry.audit_reader.clone(),
+            )
         };
 
         // Wait for at most one event up to `timeout_ms`. This is an `async`
@@ -891,8 +885,7 @@ impl HostSubscription for HostState {
 
         let mut messages: Vec<InternalIpcMessage> = Vec::new();
         if let Some(event) = first
-            && let Some(msg) = extract_message(&event)
-            && astrid_events::ipc::delivery_failure::visible_to(&msg, self.capsule_uuid)
+            && let Some(msg) = audit_release::select_message(self, &event, audit_reader.as_ref())
         {
             messages.push(msg);
         }

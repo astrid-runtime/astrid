@@ -2222,6 +2222,7 @@ impl ExecutionEngine for WasmEngine {
             let capsule_net_stream_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let st_route_admission_gate = self.route_admission_gate.clone();
             let hosted_workspace_root = workspace_root.clone();
+            let audit_groups = crate::context::live_group_config_for(&ctx.group_config);
             let make_state: Arc<dyn Fn() -> HostState + Send + Sync> = Arc::new(move || HostState {
                 wasi_ctx: build_wasi_ctx(),
                 resource_table: wasmtime::component::ResourceTable::new(),
@@ -2323,6 +2324,7 @@ impl ExecutionEngine for WasmEngine {
                 local_egress: local_egress.clone(),
                 http_limits,
                 audit_firehose,
+                audit_groups: audit_groups.clone(),
                 inbound_tx: tx.clone(),
                 registered_uplinks: Vec::new(),
                 lifecycle_phase: None,
@@ -3785,6 +3787,7 @@ async fn build_lifecycle_host_state(
         http_limits: cfg.http_limits,
         // Lifecycle hooks never subscribe to the audit feed; fail-secure.
         audit_firehose: false,
+        audit_groups: None,
         inbound_tx: None,
         registered_uplinks: Vec::new(),
         cli_socket_listener: None,

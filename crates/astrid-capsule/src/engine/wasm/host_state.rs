@@ -557,6 +557,7 @@ pub struct HostState {
     /// flip this via its `Capsule.toml` — it chooses neither its load
     /// principal nor that principal's operator-owned capabilities.
     pub audit_firehose: bool,
+    pub(crate) audit_groups: Option<Arc<arc_swap::ArcSwap<astrid_core::GroupConfig>>>,
     /// Sender for inbound messages from uplink plugins.
     ///
     /// Set during plugin loading when the manifest declares

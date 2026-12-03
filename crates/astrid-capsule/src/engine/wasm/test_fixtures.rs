@@ -157,6 +157,7 @@ pub(crate) fn minimal_host_state(rt: tokio::runtime::Handle) -> HostState {
         local_egress: Vec::new(),
         http_limits: super::limits::HttpLimits::default(),
         audit_firehose: false,
+        audit_groups: None,
         inbound_tx: None,
         registered_uplinks: Vec::new(),
         cli_socket_listener: None,

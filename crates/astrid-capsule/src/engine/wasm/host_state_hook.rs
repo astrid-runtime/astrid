@@ -121,6 +121,7 @@ impl HostState {
             // Transient hook execution never subscribes to the audit feed;
             // fail-secure to scoped.
             audit_firehose: false,
+            audit_groups: None,
             inbound_tx: None,
             registered_uplinks: Vec::new(),
             cli_socket_listener: None,
