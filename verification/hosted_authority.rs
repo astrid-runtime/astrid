@@ -873,3 +873,7 @@ mod install_transaction_owner;
 #[path = "../crates/astrid-kernel/src/kernel_router/admin/profile_state/profile_binding.rs"]
 mod profile_state_binding;
 mod hosted_profile_state_binding;
+
+#[path = "../crates/astrid-kernel/src/kernel_router/admin/handlers/inheritance_journal/decision.rs"]
+mod profile_inheritance_recovery;
+mod hosted_profile_inheritance_recovery;

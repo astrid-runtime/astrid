@@ -4,12 +4,13 @@ use std::sync::Arc;
 use astrid_core::PrincipalId;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use astrid_core::PrincipalUid;
-use astrid_core::profile::{CapsuleGrant, GroupName, PrincipalProfile};
+use astrid_core::profile::{CapsuleGrant, GroupName, PrincipalProfile, ProfileReplacement};
 use astrid_events::kernel_api::{AdminRequestKind, AdminResponseBody};
 
 use super::super::profile_state::{ProfileChanges, ProfileCommit, ProfileStateTarget};
 use super::agent_enabled::{err_unauthorized, require_current_authority};
 use super::capsule_assignment::materialize_added_capsule_installs;
+use super::inheritance_journal::InheritanceJournal;
 use super::{
     apply_set_delta, err_bad_input, err_internal, err_profile, require_principal_exists,
     success_json,
@@ -80,36 +81,36 @@ async fn execute(
         return Ok(modify_response(principal, &prepared.after, false));
     }
 
-    if prepared.capsules_changed && !prepared.added_capsules.is_empty() {
-        let uid = target
-            .uid()
-            .ok_or_else(|| err_internal("capsule grant has no durable owner".to_owned()))?;
-        materialize_added_capsule_installs(kernel, principal, uid, &prepared.added_capsules)
-            .await
-            .map_err(err_internal)?;
-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-        project_publications(kernel, principal, uid, &prepared.added_capsules)
+    let mut install_fence = None;
+    let journal = if prepared.capsules_changed && !prepared.added_capsules.is_empty() {
+        // Never wait for an installer that can itself be waiting on admin_write_lock.
+        install_fence = Some(
+            Arc::clone(&kernel.env_install_fence)
+                .try_write_owned()
+                .map_err(|_| {
+                    err_internal("capsule install in progress; retry the grant".to_owned())
+                })?,
+        );
+        Some(stage_inheritance(kernel, principal, target, &prepared).await?)
+    } else {
+        None
+    };
+
+    let mut write_attempted = false;
+    let outcome = applied(
+        target.commit(&kernel.principal_directory, authorize, |owner, _| {
+            prepared.persist(kernel, owner, journal.is_some(), &mut write_attempted)
+        }),
+    );
+    if let Some(journal) = journal
+        && (outcome.is_ok() || !write_attempted)
+    {
+        finish_inheritance(kernel, journal)
             .await
             .map_err(err_internal)?;
     }
-
-    applied(
-        target.commit(&kernel.principal_directory, authorize, |owner, _| {
-            let current = PrincipalProfile::load_required(&kernel.astrid_home, owner)
-                .map_err(|error| err_profile(owner, &error))?;
-            if current != prepared.before {
-                return Err(err_internal(
-                    "profile changed before modification commit".to_owned(),
-                ));
-            }
-            prepared
-                .after
-                .save(&kernel.astrid_home, owner)
-                .map_err(|error| err_profile(owner, &error))?;
-            kernel.profile_cache.invalidate(owner);
-            Ok(())
-        }),
-    )?;
+    outcome?;
+    drop(install_fence);
     audit_changes(kernel, principal, &prepared).await;
 
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -145,6 +146,120 @@ struct PreparedUpdate {
     after: PrincipalProfile,
     added_capsules: Vec<String>,
     capsules_changed: bool,
+}
+
+impl PreparedUpdate {
+    fn persist(
+        &self,
+        kernel: &crate::Kernel,
+        owner: &PrincipalId,
+        durable: bool,
+        write_attempted: &mut bool,
+    ) -> Result<(), AdminResponseBody> {
+        if durable {
+            let destination =
+                ProfileReplacement::open(PrincipalProfile::path_for(&kernel.astrid_home, owner))
+                    .map_err(|error| err_profile(owner, &error))?;
+            if destination
+                .load()
+                .map_err(|error| err_profile(owner, &error))?
+                != self.before
+            {
+                return Err(err_internal(
+                    "profile changed before modification commit".to_owned(),
+                ));
+            }
+            *write_attempted = true;
+            destination
+                .save(&self.after)
+                .map_err(|error| err_profile(owner, &error))?;
+            kernel.profile_cache.invalidate(owner);
+            destination
+                .confirm()
+                .map_err(|error| err_internal(format!("confirm inherited profile: {error}")))?;
+        } else {
+            let current = PrincipalProfile::load_required(&kernel.astrid_home, owner)
+                .map_err(|error| err_profile(owner, &error))?;
+            if current != self.before {
+                return Err(err_internal(
+                    "profile changed before modification commit".to_owned(),
+                ));
+            }
+            *write_attempted = true;
+            self.after
+                .save(&kernel.astrid_home, owner)
+                .map_err(|error| err_profile(owner, &error))?;
+            kernel.profile_cache.invalidate(owner);
+        }
+        Ok(())
+    }
+}
+
+async fn stage_inheritance(
+    kernel: &Arc<crate::Kernel>,
+    principal: &PrincipalId,
+    target: &ProfileStateTarget<ProfileChanges>,
+    prepared: &PreparedUpdate,
+) -> Result<InheritanceJournal, AdminResponseBody> {
+    let uid = target
+        .uid()
+        .ok_or_else(|| err_internal("capsule grant has no durable owner".to_owned()))?;
+    if kernel.principal_store.is_none() {
+        return Err(err_internal(
+            "authoritative principal store is unavailable".to_owned(),
+        ));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let capsules = prepared
+        .added_capsules
+        .iter()
+        .filter(|id| seen.insert(*id))
+        .cloned()
+        .collect();
+    let journal = InheritanceJournal::begin(
+        kernel.kv.as_ref(),
+        uid,
+        capsules,
+        prepared.before.clone(),
+        prepared.after.clone(),
+    )
+    .await
+    .map_err(|error| err_internal(error.to_string()))?;
+    let result = async {
+        materialize_added_capsule_installs(kernel, principal, &journal, &prepared.added_capsules)
+            .await?;
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        project_publications(kernel, principal, uid, &prepared.added_capsules).await?;
+        Ok::<(), String>(())
+    }
+    .await;
+    if let Err(error) = result {
+        let result = finish_inheritance(kernel, journal).await;
+        return Err(err_internal(match result {
+            Ok(()) => error,
+            Err(recovery) => format!("{error}. Inheritance recovery is pending: {recovery}"),
+        }));
+    }
+    Ok(journal)
+}
+
+async fn finish_inheritance(
+    kernel: &crate::Kernel,
+    journal: InheritanceJournal,
+) -> Result<(), String> {
+    let store = kernel
+        .principal_store
+        .as_ref()
+        .ok_or_else(|| "authoritative principal store is unavailable".to_owned())?;
+    journal
+        .finish(
+            kernel.kv.as_ref(),
+            store,
+            &kernel.principal_directory,
+            &kernel.astrid_home,
+        )
+        .await
+        .map_err(|error| error.to_string())
 }
 
 fn prepare_update(

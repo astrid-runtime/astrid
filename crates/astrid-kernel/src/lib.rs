@@ -1117,6 +1117,20 @@ impl Kernel {
             })?;
 
         #[cfg(not(target_family = "wasm"))]
+        kernel_router::admin::handlers::recover_profile_inheritance(
+            kv.as_ref(),
+            principal_store.as_ref(),
+            &principal_directory,
+            &home,
+        )
+        .await
+        .map_err(|error| {
+            std::io::Error::other(format!(
+                "Failed to recover inherited capsule publication: {error}"
+            ))
+        })?;
+
+        #[cfg(not(target_family = "wasm"))]
         if let Some(store) = &principal_store {
             pair_token::DurablePairTokenStore::new(store.kv())
                 .map_err(|error| {

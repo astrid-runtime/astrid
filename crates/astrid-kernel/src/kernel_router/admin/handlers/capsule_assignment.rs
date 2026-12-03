@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use astrid_core::PrincipalId;
 
+use super::inheritance_journal::InheritanceJournal;
+
 use astrid_core::identity::PrincipalUid;
 use astrid_storage::env::{env_key, principal_capsule_namespace, principal_env_store, read_env};
 use astrid_storage::{
@@ -14,17 +16,13 @@ use astrid_storage::{
 pub(super) async fn materialize_added_capsule_installs(
     kernel: &Arc<crate::Kernel>,
     principal: &PrincipalId,
-    target_uid: PrincipalUid,
+    journal: &InheritanceJournal,
     add_capsules: &[String],
 ) -> Result<(), String> {
     if add_capsules.is_empty() {
         return Ok(());
     }
-    // The caller holds admin_write_lock. Never wait for this fence: an install
-    // can already own it while waiting to stage environment under that lock.
-    let _install_fence = Arc::clone(&kernel.env_install_fence)
-        .try_write_owned()
-        .map_err(|_| "capsule install in progress; retry the grant".to_owned())?;
+    let target_uid = journal.owner();
     let store = kernel
         .principal_store
         .as_ref()
@@ -60,25 +58,33 @@ pub(super) async fn materialize_added_capsule_installs(
         // Copy before publishing the inherited install. A failed copy must not
         // leave a snapshot that a retry mistakes for a configured local install.
         // The existing strict copy keeps conflicts and secrets fail-closed.
-        inherit_and_publish(kernel, source_uid, target_uid, capsule, || {
-            kernel
-                .principal_directory
-                .with_alias_binding_for(Some((principal, Some(target_uid))), principal, |_| {
-                    store
-                        .capsules()
-                        .install(
-                            &target_owner,
-                            capsule,
-                            snapshot.package(),
-                            astrid_storage::CapsuleInstallExpectation::Absent,
-                        )
-                        .map(|_| ())
-                        .map_err(|error| {
-                            format!("copy durable capsule '{capsule}' for {principal}: {error}")
-                        })
-                })
-                .ok_or_else(|| "capsule inheritance target binding changed".to_owned())?
-        })
+        inherit_and_publish(
+            kernel,
+            source_uid,
+            target_uid,
+            capsule,
+            Some(journal),
+            || {
+                kernel
+                    .principal_directory
+                    .with_alias_binding_for(Some((principal, Some(target_uid))), principal, |_| {
+                        store
+                            .capsules()
+                            .install_publication_for_attempt(
+                                &target_owner,
+                                capsule,
+                                snapshot.package(),
+                                astrid_storage::CapsuleInstallExpectation::Absent,
+                                journal.attempt(),
+                            )
+                            .map(|_| ())
+                            .map_err(|error| {
+                                format!("copy durable capsule '{capsule}' for {principal}: {error}")
+                            })
+                    })
+                    .ok_or_else(|| "capsule inheritance target binding changed".to_owned())?
+            },
+        )
         .await?;
     }
     Ok(())
@@ -90,6 +96,7 @@ async fn inherit_and_publish(
     source: PrincipalUid,
     target: PrincipalUid,
     capsule: &str,
+    journal: Option<&InheritanceJournal>,
     publish: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let source_scope = principal_env_store(Arc::clone(&kernel.kv), source, capsule)
@@ -117,8 +124,8 @@ async fn inherit_and_publish(
             inserted.push((key, value));
         }
     }
-    let batches = inheritance_batches(inserted)?;
-    apply_inheritance(kernel.kv.as_ref(), &batches, publish).await
+    let batches = inheritance_batches(inserted, journal.map(|j| (j, capsule)))?;
+    apply_inheritance(kernel.kv.as_ref(), &batches, journal.is_some(), publish).await
 }
 
 /// Partition by the storage contract, not by an independent environment cap.
@@ -128,20 +135,32 @@ async fn inherit_and_publish(
 /// every batch succeeds. This is staged publication, not a multi-batch KV transaction.
 fn inheritance_batches(
     entries: Vec<(KvEntryKey, Vec<u8>)>,
+    journal: Option<(&InheritanceJournal, &str)>,
 ) -> Result<Vec<KvMutationBatch>, String> {
     let mut batches = Vec::new();
     let mut conditions = Vec::new();
     let mut mutations = Vec::new();
     let mut payload = 0_usize;
     for (key, value) in entries {
-        let entry = KvMutationBatch::new(
-            [KvBatchCondition::ValueEquals {
-                key: key.clone(),
-                expected: None,
-            }],
-            [KvBatchMutation::Set { key, value }],
-        )
-        .map_err(|error| error.to_string())?;
+        let mut expected = vec![KvBatchCondition::ValueEquals {
+            key: key.clone(),
+            expected: None,
+        }];
+        let mut staged = Vec::new();
+        if let Some((journal, capsule)) = journal {
+            let field = astrid_storage::env::env_field(key.key())
+                .ok_or_else(|| "invalid inherited environment field".to_owned())?;
+            if key.namespace() != principal_capsule_namespace(journal.owner(), capsule) {
+                return Err("inherited field differs from admitted owner".to_owned());
+            }
+            let (condition, mutation) = journal
+                .record_field(capsule, field, &value)
+                .map_err(|error| error.to_string())?;
+            expected.push(condition);
+            staged.push(mutation);
+        }
+        staged.push(KvBatchMutation::Set { key, value });
+        let entry = KvMutationBatch::new(expected, staged).map_err(|error| error.to_string())?;
         if conditions
             .len()
             .strict_add(mutations.len())
@@ -172,6 +191,7 @@ fn inheritance_batches(
 async fn apply_inheritance(
     kv: &dyn KvStore,
     batches: &[KvMutationBatch],
+    journalled: bool,
     publish: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     for (index, batch) in batches.iter().enumerate() {
@@ -180,15 +200,19 @@ async fn apply_inheritance(
             Ok(_) => "destination environment changed during inheritance; retry the grant".into(),
             Err(error) => format!("copy inherited environment: {error}"),
         };
-        rollback_inheritance(kv, &batches[..index])
-            .await
-            .map_err(|rollback| format!("{result}; {rollback}"))?;
+        if !journalled {
+            rollback_inheritance(kv, &batches[..index])
+                .await
+                .map_err(|rollback| format!("{result}; {rollback}"))?;
+        }
         return Err(result);
     }
     if let Err(error) = publish() {
-        rollback_inheritance(kv, batches)
-            .await
-            .map_err(|rollback| format!("{error}; {rollback}"))?;
+        if !journalled {
+            rollback_inheritance(kv, batches)
+                .await
+                .map_err(|rollback| format!("{error}; {rollback}"))?;
+        }
         return Err(error);
     }
     Ok(())

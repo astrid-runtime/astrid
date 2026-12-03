@@ -42,6 +42,9 @@ mod capsule_assignment;
 pub(super) mod creation_authority;
 mod distro_dispatch;
 mod env_handlers;
+mod inheritance_journal;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use inheritance_journal::recover as recover_profile_inheritance;
 mod responses;
 pub(super) use responses::{err_bad_input, err_internal, err_profile, success_json};
 mod user_principals;

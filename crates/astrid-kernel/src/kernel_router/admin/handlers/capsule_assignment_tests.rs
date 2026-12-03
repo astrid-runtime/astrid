@@ -47,7 +47,7 @@ async fn failed_publication_rolls_back_only_new_environment() {
         .try_write_owned()
         .unwrap();
     for _ in 0..2 {
-        let result = inherit_and_publish(&kernel, source, target, capsule, || {
+        let result = inherit_and_publish(&kernel, source, target, capsule, None, || {
             kernel
                 .principal_store
                 .as_ref()
@@ -74,7 +74,7 @@ async fn failed_publication_rolls_back_only_new_environment() {
             Some("keep")
         );
     }
-    inherit_and_publish(&kernel, source, target, capsule, || Ok(()))
+    inherit_and_publish(&kernel, source, target, capsule, None, || Ok(()))
         .await
         .unwrap();
     assert_eq!(
@@ -91,14 +91,23 @@ async fn revocation_does_not_require_the_install_fence() {
     let _fence = Arc::clone(&kernel.env_install_fence)
         .try_write_owned()
         .unwrap();
-    materialize_added_capsule_installs(
+    crate::kernel_router::admin::test_support::seed_operator(&kernel).await;
+    let response = super::super::dispatch(
         &kernel,
         &PrincipalId::default(),
-        PrincipalUid::from_bytes([0; 32]),
-        &[],
+        astrid_core::kernel_api::AdminRequestKind::AgentModify {
+            principal: PrincipalId::default(),
+            add_groups: Vec::new(),
+            remove_groups: Vec::new(),
+            add_capsules: Vec::new(),
+            remove_capsules: vec!["missing-capsule".to_owned()],
+        },
     )
-    .await
-    .unwrap();
+    .await;
+    assert!(matches!(
+        response,
+        astrid_core::kernel_api::AdminResponseBody::Success(_)
+    ));
 }
 
 fn inheritance_entries(count: usize, bytes: usize) -> Vec<(KvEntryKey, Vec<u8>)> {
@@ -132,11 +141,11 @@ async fn inheritance_exceeds_one_batch_operation_and_payload_limits() {
             )
             .is_err()
         );
-        let batches = inheritance_batches(entries).unwrap();
+        let batches = inheritance_batches(entries, None).unwrap();
         assert_eq!(batches.len(), 2);
         let kv = astrid_storage::MemoryKvStore::new();
         let mut published = false;
-        apply_inheritance(&kv, &batches, || {
+        apply_inheritance(&kv, &batches, false, || {
             published = true;
             Ok(())
         })
@@ -160,12 +169,12 @@ async fn inheritance_exceeds_one_batch_operation_and_payload_limits() {
 #[tokio::test]
 async fn late_batch_conflict_rolls_back_earlier_batches_without_publication() {
     let kv = astrid_storage::MemoryKvStore::new();
-    let batches = inheritance_batches(inheritance_entries(513, 1)).unwrap();
+    let batches = inheritance_batches(inheritance_entries(513, 1), None).unwrap();
     let conflicting = batches[1].mutations()[0].key();
     kv.set(conflicting.namespace(), conflicting.key(), b"keep".to_vec())
         .await
         .unwrap();
-    let result = apply_inheritance(&kv, &batches, || {
+    let result = apply_inheritance(&kv, &batches, false, || {
         panic!("must not publish partial environment")
     })
     .await;
@@ -187,19 +196,23 @@ async fn late_batch_conflict_rolls_back_earlier_batches_without_publication() {
     kv.delete(conflicting.namespace(), conflicting.key())
         .await
         .unwrap();
-    apply_inheritance(&kv, &batches, || Ok(())).await.unwrap();
+    apply_inheritance(&kv, &batches, false, || Ok(()))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
 async fn failed_publication_rolls_back_multiple_batches() {
     let kv = astrid_storage::MemoryKvStore::new();
-    let batches = inheritance_batches(inheritance_entries(513, 1)).unwrap();
+    let batches = inheritance_batches(inheritance_entries(513, 1), None).unwrap();
     assert_eq!(
-        apply_inheritance(&kv, &batches, || Err("publication failed".into()))
+        apply_inheritance(&kv, &batches, false, || Err("publication failed".into()))
             .await
             .unwrap_err(),
         "publication failed"
     );
     assert!(kv.list_keys("test:control:env").await.unwrap().is_empty());
-    apply_inheritance(&kv, &batches, || Ok(())).await.unwrap();
+    apply_inheritance(&kv, &batches, false, || Ok(()))
+        .await
+        .unwrap();
 }
