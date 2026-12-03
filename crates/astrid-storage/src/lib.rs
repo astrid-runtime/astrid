@@ -137,9 +137,9 @@ pub use principal_state::{
     NativeContentStagingArea, NativePrincipalContentStore, RUNTIME_STORE_FORMAT_ID,
     ReadyStagedContent, RuntimePrincipalStore, RuntimeProjectionEdit, RuntimeProjectionRecovery,
     RuntimeTreeAdmission, RuntimeTreeEntry, StagedContentId, StagedContentWriter, StateOwner,
-    StateOwnerCodecV1, StateOwnerCodecV2, StateOwnerResolver, StateOwnerV1, open_runtime_kv,
-    open_runtime_kv_with_directory, open_runtime_principal_store,
-    open_runtime_principal_store_recovering_projection,
+    StateOwnerCodecV1, StateOwnerCodecV2, StateOwnerResolver, StateOwnerV1,
+    SystemProjectionMutation, open_runtime_kv, open_runtime_kv_with_directory,
+    open_runtime_principal_store, open_runtime_principal_store_recovering_projection,
     open_runtime_principal_store_with_directory, open_runtime_principal_store_with_object_cache,
     open_runtime_principal_store_with_policy,
 };

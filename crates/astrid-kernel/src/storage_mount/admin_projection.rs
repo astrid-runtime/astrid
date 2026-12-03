@@ -7,6 +7,7 @@
 
 use super::filesystem::CallbackFilesystem;
 use super::*;
+use astrid_storage::SystemProjectionMutation;
 use cap_std::fs::{Dir, OpenOptions};
 use std::io::Write;
 
@@ -29,21 +30,29 @@ pub(super) fn execute(
         commit::bind(&operation, |path| BoundPath::open(&directory, path)).ok_or_else(|| {
             FilesystemError::Staging("administrative projection requires a mutation".into())
         })??;
-    let file = match &edit {
-        commit::Edit::Replace(path) => Some(path.logical.as_str()),
+    let mutation = match &edit {
+        commit::Edit::Replace(path) => {
+            Some(SystemProjectionMutation::ReplaceFile(path.logical.as_str()))
+        },
+        commit::Edit::CreateDirectory(path) => Some(SystemProjectionMutation::CreateDirectory(
+            path.logical.as_str(),
+        )),
+        commit::Edit::Remove(path)
+            if filesystem.stat(&path.logical)?.kind() == FilesystemEntryKind::File =>
+        {
+            Some(SystemProjectionMutation::RemoveFile(path.logical.as_str()))
+        },
         _ => None,
     };
     let intent = store
-        .begin_runtime_projection_edit(home, file)
+        .begin_runtime_projection_edit(home, mutation)
         .map_err(|error| FilesystemError::Staging(error.to_string()))?;
     let staging = intent.staging_scope();
     commit::apply(
         (operation, edit),
         |(operation, edit)| {
             #[cfg(test)]
-            let interrupt = matches!(&operation, StorageFilesystemOperationV1::Write { .. })
-                && std::env::var_os(INTERRUPT_AFTER_LOGICAL_EDIT).as_deref()
-                    == Some(std::ffi::OsStr::new("yes"));
+            let interrupt = interrupt_requested(&operation);
             let result = execute_blocking(&filesystem, operation)?;
             #[cfg(test)]
             if interrupt {
@@ -63,6 +72,20 @@ pub(super) fn execute(
             Ok(result)
         },
     )
+}
+
+#[cfg(test)]
+fn interrupt_requested(operation: &StorageFilesystemOperationV1) -> bool {
+    let label = match operation {
+        StorageFilesystemOperationV1::Write { .. } => "write",
+        StorageFilesystemOperationV1::Create {
+            kind: StorageFilesystemEntryKindV1::Directory,
+            ..
+        } => "mkdir",
+        StorageFilesystemOperationV1::Remove { .. } => "unlink",
+        _ => return false,
+    };
+    std::env::var_os(INTERRUPT_AFTER_LOGICAL_EDIT).as_deref() == Some(std::ffi::OsStr::new(label))
 }
 
 fn apply_host_edit(

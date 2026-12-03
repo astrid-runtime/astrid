@@ -80,7 +80,7 @@ mod runtime_root_admission;
 #[cfg(test)]
 mod runtime_tests;
 mod runtime_tree;
-pub use runtime_tree::file_edit::RuntimeProjectionEdit;
+pub use runtime_tree::file_edit::{RuntimeProjectionEdit, SystemProjectionMutation};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use runtime_tree::operation_counts::{
@@ -741,9 +741,9 @@ impl RuntimePrincipalStore {
     pub fn begin_runtime_projection_edit<'a>(
         &'a self,
         home: &'a AstridHome,
-        file: Option<&str>,
+        mutation: Option<SystemProjectionMutation<'_>>,
     ) -> StorageResult<RuntimeProjectionEdit<'a>> {
-        RuntimeProjectionEdit::begin(self, home, file)
+        RuntimeProjectionEdit::begin(self, home, mutation)
     }
 
     /// Re-establish the private ACTIVE projection inventory after boot writes.

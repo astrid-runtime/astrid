@@ -599,22 +599,17 @@ fn receipt_ingest(
     ))
 }
 
-fn rotate_active_receipt(
-    home: &AstridHome,
-    store: &RuntimePrincipalStore,
-    entries: &[ActiveProjectionEntry],
-) -> StorageResult<()> {
-    let receipt = receipt_ingest(home, ReceiptPhase::Active, entries, None)?;
-    store.replace_contiguous_files_removing_exact(StateOwner::System, [receipt], &[], None)?;
-    store
-        .content()
-        .flush()
-        .map_err(|error| tree_error(home.root(), format!("flush active receipt: {error}")))
-}
-
 pub(super) fn establish_active_receipt(
     home: &AstridHome,
     store: &RuntimePrincipalStore,
+) -> StorageResult<()> {
+    establish_active_receipt_and_finish_edit(home, store, None)
+}
+
+fn establish_active_receipt_and_finish_edit(
+    home: &AstridHome,
+    store: &RuntimePrincipalStore,
+    intent: Option<(ContentName, crate::storage_model::ObjectId)>,
 ) -> StorageResult<()> {
     // ACTIVE records what was actually materialized, not everything owned by
     // System. Capsule installs can add volume-only WASM while a host projection
@@ -632,7 +627,24 @@ pub(super) fn establish_active_receipt(
                 || projection::surviving_directory(home.root(), entry.name.as_str())
         })
         .collect::<Vec<_>>();
-    rotate_active_receipt(home, store, &entries)
+    let receipt = receipt_ingest(home, ReceiptPhase::Active, &entries, None)?;
+    if let Some((marker, file)) = intent {
+        let expectation =
+            crate::content::ContentBatchExpectation::exact([(marker.clone(), Some(file))]);
+        store.replace_contiguous_files_with_expectation(
+            StateOwner::System,
+            [receipt],
+            &[marker],
+            None,
+            Some(&expectation).into(),
+        )?;
+    } else {
+        store.replace_contiguous_files_removing_exact(StateOwner::System, [receipt], &[], None)?;
+    }
+    store
+        .content()
+        .flush()
+        .map_err(|error| tree_error(home.root(), format!("flush active receipt: {error}")))
 }
 
 fn publish_active_projection(

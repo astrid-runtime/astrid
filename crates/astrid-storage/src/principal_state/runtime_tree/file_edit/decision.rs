@@ -1,38 +1,66 @@
-//! Select exactly the recorded file and its retained current generation.
+//! Select exactly the recorded entry and its retained current generation.
 use vstd::prelude::*;
 
 verus! {
 
-pub(super) enum Recovery<P,F> {
-    Unchanged,
-    Restore(P,F),
-    Missing,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    ReplaceFile,
+    CreateDirectory,
+    RemoveFile,
 }
 
-pub(super) fn select<P,F>(target:P,previous:Option<[u8;32]>,current:Option<([u8;32],F)>)
+pub(super) enum Recovery<P,F> {
+    Unchanged,
+    RestoreFile(P,F),
+    EnsureDirectory(P,F),
+    RemoveFile(P),
+    Unexpected,
+}
+
+pub(super) fn select<P,F>(target:P,mode:Mode,previous:Option<[u8;32]>,current:Option<([u8;32],F)>)
     -> (result:Recovery<P,F>)
     ensures match result {
         Recovery::Unchanged => match current {
             None => previous.is_none(),
             Some((id,_)) => previous == Some(id),
         },
-        Recovery::Restore(path,file) => path == target &&
+        Recovery::RestoreFile(path,file) => mode == Mode::ReplaceFile && path == target &&
             (current matches Some((id,value)) && previous != Some(id) && file == value),
-        Recovery::Missing => previous.is_some() && current.is_none(),
+        Recovery::EnsureDirectory(path,file) => mode == Mode::CreateDirectory && path == target &&
+            previous.is_none() && (current matches Some((_,value)) && file == value),
+        Recovery::RemoveFile(path) => mode == Mode::RemoveFile && path == target &&
+            previous.is_some() && current.is_none(),
+        Recovery::Unexpected => true,
     },
 {
     match current {
-        None => if previous.is_none() { Recovery::Unchanged } else { Recovery::Missing },
-        Some((id,file)) => {
-            if let Some(old)=previous {
+        None => match previous {
+            None => Recovery::Unchanged,
+            Some(_) => match mode {
+                Mode::RemoveFile => Recovery::RemoveFile(target),
+                _ => Recovery::Unexpected,
+            }
+        },
+        Some((id,file)) => match previous {
+            None => match mode {
+                Mode::ReplaceFile => Recovery::RestoreFile(target,file),
+                Mode::CreateDirectory => Recovery::EnsureDirectory(target,file),
+                Mode::RemoveFile => Recovery::Unexpected,
+            },
+            Some(old) => {
                 if old.as_slice() == id.as_slice() {
                     assert(old =~= id);
-                    return Recovery::Unchanged;
+                    Recovery::Unchanged
+                } else {
+                    assert(old != id);
+                    match mode {
+                        Mode::ReplaceFile => Recovery::RestoreFile(target,file),
+                        _ => Recovery::Unexpected,
+                    }
                 }
-                assert(old != id);
-            }
-            Recovery::Restore(target,file)
-        },
+            },
+        }
     }
 }
 

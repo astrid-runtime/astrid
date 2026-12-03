@@ -364,25 +364,31 @@ phases remain separate obligations. The system-mount restart test exits
 after acknowledgement and sync and checks the recovered file on both the
 host projection and the fresh mount.
 
-For system mount file replacements, the live adapter persists the exact
-catalogue name, prior file digest and staging epoch before changing either
-view. It retains one store-local projection lock through the logical edit,
-host write and ACTIVE receipt. Receipt publication and shutdown packing use
-the same lock. The write holds the intent's staging epoch under the selected
-parent, and success retires the intent only after the ACTIVE receipt flush.
-Startup inspects the intent before the surviving host tree can be imported.
-If the catalogue file has changed, the checked selector releases only the
-captured name and the authenticated current handle for restoration. An
-unchanged identity skips replacement, and an unexpected missing replacement
-fails closed. The rooted recovery writer removes only private temporaries
-from the recorded epoch and parent, refuses a staged name also present in
-durable content, syncs the restored file, and refreshes its ACTIVE receipt
-before clearing the intent. The subprocess test
-exits after flushing the logical write but before host publication and checks
-that recovery restores the exact volume bytes while preserving an unrelated
-host edit. Directory create, remove and rename still lack durable edit-intent
-recovery. OS durability and potential same-name writes outside the projection
-lock remain separate obligations.
+For system mount file replacement, empty directory creation and regular
+file removal, the live adapter persists the exact catalogue name, prior
+digest, operation kind and staging epoch before changing either view. It
+retains one store-local projection lock through the logical edit, host
+publication and ACTIVE receipt. Receipt publication and shutdown packing
+use the same lock. A successful edit publishes the ACTIVE receipt and
+deletes the exact retained intent in one conditional System catalog update.
+The previous root retains the intent, so recovery may retry if interruption
+occurs before publication. The receipt and marker remain separate entries;
+the protected `run` marker never enters the host projection inventory.
+
+Startup inspects the intent before importing the surviving host tree. The
+checked selector can restore a changed file only from the retained current
+handle at the recorded name, materialize a newly committed directory
+marker, or unlink the recorded regular file after its logical deletion.
+An unchanged identity skips the host edit. Unexpected catalog transitions
+fail closed. The rooted recovery writer removes only private temporaries
+from the recorded epoch and parent, refuses a staged name that is also
+durable content, and syncs before the conditional receipt update. The
+subprocess regressions cut off logical file replacement, directory creation
+and file removal before host publication, then inspect the fresh native
+mount and the host tree. An unrelated host edit survives and the recovered
+catalog has no pending marker. Directory removal and rename still need
+intent recovery. OS durability and writes to the same name outside the
+projection lock remain separate obligations.
 
 
 At lease issue, the native subtree selector accepts the exact spellings

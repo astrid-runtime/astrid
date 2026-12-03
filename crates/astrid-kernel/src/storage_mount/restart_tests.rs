@@ -42,16 +42,27 @@ async fn exit_with_a_published_mount() {
     let home = astrid_core::dirs::AstridHome::from_path(root.join("runtime"));
     let kernel = crate::test_kernel_with_home(home.clone()).await;
     let lease = issue(&kernel, &root, system, StorageProviderAccessV1::ReadWrite).await;
+    std::fs::write(root.join("issued-id"), lease.mount_id.to_string()).unwrap();
+    let interrupt = std::env::var(admin_projection::INTERRUPT_AFTER_LOGICAL_EDIT).unwrap();
+    if !interrupt.is_empty() {
+        std::fs::write(home.root().join(UNRELATED), b"keep the unrelated host edit").unwrap();
+    }
+    if interrupt == "mkdir" {
+        let outcome = callback(
+            &lease,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Create {
+                path: FILE.to_owned(),
+                kind: StorageFilesystemEntryKindV1::Directory,
+            },
+        )
+        .await;
+        panic!("expected mkdir subprocess exit, received {outcome:?}");
+    }
     assert_eq!(
         callback(&lease, &lease.lease_token, create(FILE)).await,
         StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
     );
-    std::fs::write(root.join("issued-id"), lease.mount_id.to_string()).unwrap();
-    if std::env::var_os(admin_projection::INTERRUPT_AFTER_LOGICAL_EDIT)
-        .is_some_and(|value| value == "yes")
-    {
-        std::fs::write(home.root().join(UNRELATED), b"keep the unrelated host edit").unwrap();
-    }
     assert_eq!(
         callback(
             &lease,
@@ -67,6 +78,17 @@ async fn exit_with_a_published_mount() {
             u64::try_from(BYTES.len()).unwrap()
         ))
     );
+    if interrupt == "unlink" {
+        let outcome = callback(
+            &lease,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Remove {
+                path: FILE.to_owned(),
+            },
+        )
+        .await;
+        panic!("expected unlink subprocess exit, received {outcome:?}");
+    }
     assert_eq!(
         lease_status(&kernel, &PrincipalId::default(), system, lease.mount_id).unwrap()["dirty"],
         true
@@ -92,20 +114,30 @@ async fn exit_with_a_published_mount() {
 
 #[tokio::test]
 async fn reopening_the_same_home_recovers_synced_bytes_and_requires_a_new_credential() {
-    check_mount_restart(false, false).await;
+    check_mount_restart(false, "").await;
 }
 
 #[tokio::test]
 async fn reopening_an_acknowledged_system_projection_preserves_host_and_volume_bytes() {
-    check_mount_restart(true, false).await;
+    check_mount_restart(true, "").await;
 }
 
 #[tokio::test]
 async fn system_mount_recovers_logical_write_before_host_publication() {
-    check_mount_restart(true, true).await;
+    check_mount_restart(true, "write").await;
 }
 
-async fn check_mount_restart(system: bool, interrupt: bool) {
+#[tokio::test]
+async fn system_mount_recovers_directory_creation_before_host_publication() {
+    check_mount_restart(true, "mkdir").await;
+}
+
+#[tokio::test]
+async fn system_mount_recovers_file_removal_before_host_publication() {
+    check_mount_restart(true, "unlink").await;
+}
+
+async fn check_mount_restart(system: bool, interrupt: &str) {
     let root = tempfile::tempdir().unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -116,18 +148,15 @@ async fn check_mount_restart(system: bool, interrupt: bool) {
         ])
         .env(CHILD_HOME, root.path())
         .env(CHILD_SYSTEM_MOUNT, if system { "yes" } else { "no" })
-        .env(
-            admin_projection::INTERRUPT_AFTER_LOGICAL_EDIT,
-            if interrupt { "yes" } else { "no" },
-        )
+        .env(admin_projection::INTERRUPT_AFTER_LOGICAL_EDIT, interrupt)
         .output()
         .unwrap();
     assert_eq!(
         output.status.code(),
-        Some(if interrupt {
-            admin_projection::INTERRUPTED
-        } else {
+        Some(if interrupt.is_empty() {
             ISSUED
+        } else {
+            admin_projection::INTERRUPTED
         }),
         "{}",
         String::from_utf8_lossy(&output.stderr)
@@ -139,10 +168,29 @@ async fn check_mount_restart(system: bool, interrupt: bool) {
         serde_json::from_slice(&std::fs::read(resource.join(LEASE_MANIFEST_NAME)).unwrap())
             .unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(root.path().join("runtime"));
-    if interrupt {
-        assert_eq!(std::fs::read(home.root().join(FILE)).unwrap(), b"");
+    let file = home.root().join(FILE);
+    match interrupt {
+        "write" => assert_eq!(std::fs::read(&file).unwrap(), b""),
+        "mkdir" => assert!(!file.exists()),
+        "unlink" => assert_eq!(std::fs::read(&file).unwrap(), BYTES),
+        _ => {},
     }
     let kernel = crate::test_kernel_with_home(home.clone()).await;
+    if system {
+        let marker =
+            astrid_storage::ContentName::new("run/.system-mount-file-edit-v1.json").unwrap();
+        assert!(
+            kernel
+                .principal_store
+                .as_ref()
+                .unwrap()
+                .content()
+                .describe(&StateOwner::System, &marker)
+                .unwrap()
+                .is_none(),
+            "the recovered ACTIVE root must not retain the system mount intent"
+        );
+    }
     assert!(lease_status(&kernel, &PrincipalId::default(), system, old.mount_id).is_err());
     assert!(
         astrid_core::local_transport::connect(&old.callback_path)
@@ -170,9 +218,50 @@ async fn check_mount_restart(system: bool, interrupt: bool) {
         .await,
         StorageFilesystemOutcomeV1::Success(_)
     ));
+    check_reopened_entry(&fresh, &file, system, interrupt).await;
+    if !interrupt.is_empty() {
+        assert_eq!(
+            std::fs::read(home.root().join(UNRELATED)).unwrap(),
+            b"keep the unrelated host edit"
+        );
+    }
+    revoke_lease(&kernel, &PrincipalId::default(), system, fresh.mount_id)
+        .await
+        .unwrap();
+    cleanup_resource(&old.resource_path, &old.callback_path);
+}
+
+async fn check_reopened_entry(
+    fresh: &StorageMountLeaseV1,
+    file: &Path,
+    system: bool,
+    interrupt: &str,
+) {
+    if matches!(interrupt, "mkdir" | "unlink") {
+        let result = callback(
+            fresh,
+            &fresh.lease_token,
+            StorageFilesystemOperationV1::Stat {
+                path: FILE.to_owned(),
+            },
+        )
+        .await;
+        if interrupt == "mkdir" {
+            assert!(matches!(result, StorageFilesystemOutcomeV1::Success(
+                StorageFilesystemSuccessV1::Entry(entry)
+            ) if entry.kind == StorageFilesystemEntryKindV1::Directory));
+            assert!(file.is_dir());
+        } else {
+            assert!(
+                matches!(result, StorageFilesystemOutcomeV1::Failure(error) if error.code == "not-found")
+            );
+            assert!(!file.exists());
+        }
+        return;
+    }
     assert_eq!(
         callback(
-            &fresh,
+            fresh,
             &fresh.lease_token,
             StorageFilesystemOperationV1::Read {
                 path: FILE.to_owned(),
@@ -184,16 +273,6 @@ async fn check_mount_restart(system: bool, interrupt: bool) {
         StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(BYTES.to_vec()))
     );
     if system {
-        assert_eq!(std::fs::read(home.root().join(FILE)).unwrap(), BYTES);
-        if interrupt {
-            assert_eq!(
-                std::fs::read(home.root().join(UNRELATED)).unwrap(),
-                b"keep the unrelated host edit"
-            );
-        }
+        assert_eq!(std::fs::read(file).unwrap(), BYTES);
     }
-    revoke_lease(&kernel, &PrincipalId::default(), system, fresh.mount_id)
-        .await
-        .unwrap();
-    cleanup_resource(&old.resource_path, &old.callback_path);
 }

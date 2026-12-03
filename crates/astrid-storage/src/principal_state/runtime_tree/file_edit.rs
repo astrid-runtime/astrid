@@ -2,14 +2,53 @@
 use super::{
     AstridHome, ContentName, RuntimePrincipalStore, StateOwner, StorageResult, tree_error,
 };
+use crate::storage_model::ObjectId;
 use astrid_core::platform_fs::{PrivateFileProjection, StagingScope};
 use std::{io, path::Path};
 
 mod decision;
-use decision::Recovery;
+use decision::{Mode, Recovery};
 
 const MARKER: &str = "run/.system-mount-file-edit-v1.json";
 const MAX_MARKER_BYTES: u64 = 64 * 1024;
+
+/// Exact single-name system projection operation with restart recovery.
+pub enum SystemProjectionMutation<'a> {
+    /// Reconcile the current authenticated file generation.
+    ReplaceFile(&'a str),
+    /// Materialize the new explicit empty directory.
+    CreateDirectory(&'a str),
+    /// Remove the regular host file after its catalog entry is deleted.
+    RemoveFile(&'a str),
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    #[default]
+    ReplaceFile,
+    CreateDirectory,
+    RemoveFile,
+}
+
+impl Kind {
+    fn mode(self) -> Mode {
+        match self {
+            Self::ReplaceFile => Mode::ReplaceFile,
+            Self::CreateDirectory => Mode::CreateDirectory,
+            Self::RemoveFile => Mode::RemoveFile,
+        }
+    }
+
+    fn catalogue_name(self, home: &AstridHome, name: ContentName) -> StorageResult<ContentName> {
+        if self == Self::CreateDirectory {
+            ContentName::new(format!("{}/", name.as_str()))
+                .map_err(|error| tree_error(home.root(), error))
+        } else {
+            Ok(name)
+        }
+    }
+}
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +56,8 @@ struct Intent {
     name: String,
     previous: Option<[u8; 32]>,
     scope: String,
+    #[serde(default)]
+    kind: Kind,
 }
 
 fn marker_name(home: &AstridHome) -> StorageResult<ContentName> {
@@ -41,7 +82,7 @@ fn target(home: &AstridHome, name: &str) -> StorageResult<ContentName> {
 fn describe_intent(
     home: &AstridHome,
     store: &RuntimePrincipalStore,
-) -> StorageResult<Option<Intent>> {
+) -> StorageResult<Option<(Intent, ObjectId)>> {
     let Some(handle) = store
         .content
         .open_read(&StateOwner::System, &marker_name(home)?)
@@ -59,22 +100,24 @@ fn describe_intent(
     let bytes = handle
         .read_range(0, length)
         .map_err(|error| tree_error(home.root(), error))?;
-    serde_json::from_slice(&bytes).map_err(|error| tree_error(home.root(), error))
+    let intent = serde_json::from_slice(&bytes).map_err(|error| tree_error(home.root(), error))?;
+    Ok(Some((intent, handle.descriptor().file())))
 }
 
-fn clear(home: &AstridHome, store: &RuntimePrincipalStore, expected: &Intent) -> StorageResult<()> {
-    if describe_intent(home, store)?.as_ref() != Some(expected) {
-        return Err(tree_error(home.root(), "system mount file intent changed"));
-    }
+fn clear(
+    home: &AstridHome,
+    store: &RuntimePrincipalStore,
+    expected: ObjectId,
+) -> StorageResult<()> {
+    let marker = marker_name(home)?;
+    let expectation =
+        crate::content::ContentBatchExpectation::exact([(marker.clone(), Some(expected))]);
     let removed = store
         .content
-        .delete(&StateOwner::System, &marker_name(home)?)
+        .delete_batch_with_preconditions(&StateOwner::System, &[marker], Some(&expectation).into())
         .map_err(|error| tree_error(home.root(), error))?;
     if !removed {
-        return Err(tree_error(
-            home.root(),
-            "system mount file intent disappeared",
-        ));
+        return Err(tree_error(home.root(), "system mount intent disappeared"));
     }
     store
         .content
@@ -118,7 +161,7 @@ pub(in crate::principal_state) fn recover(
     home: &AstridHome,
     store: &RuntimePrincipalStore,
 ) -> StorageResult<()> {
-    let Some(intent) = describe_intent(home, store)? else {
+    let Some((intent, intent_id)) = describe_intent(home, store)? else {
         return Ok(());
     };
     store.require_volume_binding(home)?;
@@ -129,22 +172,20 @@ pub(in crate::principal_state) fn recover(
         .ok_or_else(|| tree_error(home.root(), "invalid system mount target"))?;
     let scope =
         StagingScope::parse(&intent.scope).map_err(|error| tree_error(home.root(), error))?;
+    let catalogue_name = intent.kind.catalogue_name(home, name.clone())?;
     let current = store
         .content
-        .open_read(&StateOwner::System, &name)
+        .open_read(&StateOwner::System, &catalogue_name)
         .map_err(|error| tree_error(home.root(), error))?;
     let current = current.map(|file| (*file.descriptor().file().as_bytes(), file));
-    let repair = match decision::select(relative, intent.previous, current) {
-        Recovery::Unchanged => None,
-        Recovery::Restore(path, file) => Some((path, file)),
-        Recovery::Missing => {
-            return Err(tree_error(
-                home.root(),
-                "system mount file intent target was removed",
-            ));
-        },
-    };
-    let update_receipt = repair.is_some();
+    let repair = decision::select(relative, intent.kind.mode(), intent.previous, current);
+    if matches!(repair, Recovery::Unexpected) {
+        return Err(tree_error(
+            home.root(),
+            "system mount intent catalog changed unexpectedly",
+        ));
+    }
+    let update_receipt = !matches!(repair, Recovery::Unchanged);
     let staging = staged_leaves(home, parent, scope)?;
     if update_receipt || !staging.is_empty() {
         let writer = PrivateFileProjection::open_with_staging(home.root(), scope)
@@ -170,20 +211,44 @@ pub(in crate::principal_state) fn recover(
                 .remove_staging(&staged, scope)
                 .map_err(|error| tree_error(home.root(), error))?;
         }
-        if let Some((path, file)) = repair {
-            let mut reader = super::restoration::AuthenticatedContentReader::new(&file);
-            writer
-                .write_from(path, &mut reader, file.descriptor().logical_bytes())
-                .map_err(|error| tree_error(home.root(), error))?;
+        match repair {
+            Recovery::Unchanged | Recovery::Unexpected => {},
+            Recovery::RestoreFile(path, file) => {
+                let mut reader = super::restoration::AuthenticatedContentReader::new(&file);
+                writer
+                    .write_from(path, &mut reader, file.descriptor().logical_bytes())
+                    .map_err(|error| tree_error(home.root(), error))?;
+            },
+            Recovery::EnsureDirectory(path, marker) => {
+                if marker.descriptor().logical_bytes() != 0 {
+                    return Err(tree_error(
+                        home.root(),
+                        "system mount directory marker contains bytes",
+                    ));
+                }
+                writer
+                    .ensure_directory(path)
+                    .map_err(|error| tree_error(home.root(), error))?;
+            },
+            Recovery::RemoveFile(path) => {
+                writer
+                    .remove(path)
+                    .map_err(|error| tree_error(home.root(), error))?;
+            },
         }
         writer
             .sync()
             .map_err(|error| tree_error(home.root(), error))?;
     }
     if update_receipt {
-        super::establish_active_receipt(home, store)?;
+        super::establish_active_receipt_and_finish_edit(
+            home,
+            store,
+            Some((marker_name(home)?, intent_id)),
+        )
+    } else {
+        clear(home, store, intent_id)
     }
-    clear(home, store, &intent)
 }
 
 /// Exclusive live system projection edit. A file replacement retains its
@@ -192,7 +257,7 @@ pub(in crate::principal_state) fn recover(
 pub struct RuntimeProjectionEdit<'a> {
     store: &'a RuntimePrincipalStore,
     home: &'a AstridHome,
-    intent: Option<(Intent, StagingScope)>,
+    intent: Option<(ObjectId, StagingScope)>,
     _guard: parking_lot::MutexGuard<'a, ()>,
 }
 
@@ -200,13 +265,18 @@ impl<'a> RuntimeProjectionEdit<'a> {
     pub(in crate::principal_state) fn begin(
         store: &'a RuntimePrincipalStore,
         home: &'a AstridHome,
-        path: Option<&str>,
+        mutation: Option<SystemProjectionMutation<'_>>,
     ) -> StorageResult<Self> {
         store.require_volume_binding(home)?;
         let guard = store.projection_edit.lock();
         recover(home, store)?;
-        let intent = if let Some(path) = path {
-            let name = target(home, path)?;
+        let intent = if let Some(mutation) = mutation {
+            let (kind, path) = match mutation {
+                SystemProjectionMutation::ReplaceFile(path) => (Kind::ReplaceFile, path),
+                SystemProjectionMutation::CreateDirectory(path) => (Kind::CreateDirectory, path),
+                SystemProjectionMutation::RemoveFile(path) => (Kind::RemoveFile, path),
+            };
+            let name = kind.catalogue_name(home, target(home, path)?)?;
             let previous = store
                 .content
                 .describe(&StateOwner::System, &name)
@@ -217,6 +287,7 @@ impl<'a> RuntimeProjectionEdit<'a> {
                 name: path.to_owned(),
                 previous,
                 scope: scope.as_hex(),
+                kind,
             };
             let bytes =
                 serde_json::to_vec(&intent).map_err(|error| tree_error(home.root(), error))?;
@@ -229,7 +300,7 @@ impl<'a> RuntimeProjectionEdit<'a> {
                     "system mount file intent is too long",
                 ));
             }
-            store
+            let marker = store
                 .content
                 .put(&StateOwner::System, &marker_name(home)?, &bytes)
                 .map_err(|error| tree_error(home.root(), error))?;
@@ -237,7 +308,7 @@ impl<'a> RuntimeProjectionEdit<'a> {
                 .content
                 .flush()
                 .map_err(|error| tree_error(home.root(), error))?;
-            Some((intent, scope))
+            Some((marker.descriptor().file(), scope))
         } else {
             None
         };
@@ -260,10 +331,10 @@ impl<'a> RuntimeProjectionEdit<'a> {
     /// # Errors
     /// Returns a storage error on a failed receipt or marker update.
     pub fn publish(self) -> StorageResult<()> {
-        super::establish_active_receipt(self.home, self.store)?;
-        if let Some((intent, _)) = &self.intent {
-            clear(self.home, self.store, intent)?;
-        }
-        Ok(())
+        let marker = self
+            .intent
+            .map(|(file, _)| marker_name(self.home).map(|name| (name, file)))
+            .transpose()?;
+        super::establish_active_receipt_and_finish_edit(self.home, self.store, marker)
     }
 }
