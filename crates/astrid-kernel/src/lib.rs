@@ -1853,6 +1853,7 @@ impl Kernel {
                     &id,
                     &wasm_hash,
                     system_runtime,
+                    activation.is_some(),
                 )
             })? {
                 return Ok(());
@@ -1933,6 +1934,7 @@ impl Kernel {
                 id,
                 artifact,
                 system_runtime,
+                false,
             )
         })
     }
@@ -1945,8 +1947,13 @@ impl Kernel {
         id: &astrid_capsule_types::CapsuleId,
         artifact: &astrid_capsule::registry::WasmHash,
         system_runtime: bool,
+        require_vacant_view: bool,
     ) -> anyhow::Result<bool> {
         if let Some(runtime) = registry.runtime_id_for(principal, id) {
+            anyhow::ensure!(
+                !require_vacant_view,
+                "capsule '{id}' acquired a live generation during initial install activation"
+            );
             if viewer_uid.is_some_and(|uid| !runtime.key().scope().matches_view_owner(uid)) {
                 anyhow::bail!("capsule '{id}' belongs to a different principal UID");
             }
@@ -2017,6 +2024,7 @@ impl Kernel {
                 &id,
                 runtime_id.key().artifact(),
                 scope == astrid_capsule::registry::RuntimeScope::SystemResident,
+                activation.is_some(),
             )? {
                 return Ok(false);
             }

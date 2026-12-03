@@ -205,7 +205,9 @@ and rechecks the root in the writer critical section. A changed installation
 marker refuses publication even when the same bytes were reinstalled. Native
 tests interpose changed authority or package state after a candidate has been
 prepared and check that it neither opens its route nor displaces the prior
-runtime on replacement. Rejected candidates are cancelled and unloaded.
+runtime on replacement. First activation also refuses a competing runtime
+that appears in the initially vacant view. Rejected candidates are cancelled
+and unloaded.
 The runtime registry still matches a reusable shared system instance by its
 existing artifact key. Exact package correspondence for that already-running
 instance, inventory refresh hooks, cancellation of detached readiness work,

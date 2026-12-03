@@ -381,3 +381,73 @@ async fn install_replacement_rejects_a_newer_receipt_and_preserves_the_old_route
         [RouteStep::Retired, RouteStep::Cancelled]
     );
 }
+
+#[tokio::test]
+async fn initial_install_does_not_adopt_a_competing_live_runtime() {
+    use astrid_storage::{CapsuleInstallExpectation, CapsulePackage, StateOwner};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(dir.path());
+    let kernel = crate::test_kernel_with_home(home).await;
+    let id = CapsuleId::new("initial-install-race").unwrap();
+    let principal = PrincipalId::default();
+    let uid = kernel.principal_directory.uid_for(&principal).unwrap();
+    let store = kernel.principal_store.as_ref().unwrap();
+    let publication = store
+        .capsules()
+        .install_publication(
+            &StateOwner::Principal(uid),
+            id.as_str(),
+            &CapsulePackage::new(vec![1], vec![2], vec![3]),
+            CapsuleInstallExpectation::Absent,
+        )
+        .unwrap();
+    let activation = InstallRoute::new(&kernel, &principal, uid, &id, publication, None).unwrap();
+    let old_steps = Arc::new(Mutex::new(Vec::new()));
+    let new_steps = Arc::new(Mutex::new(Vec::new()));
+    let (reserved, competing) = {
+        let mut registry = kernel.capsules.write().await;
+        let reserved = registry
+            .reserve_runtime_id(
+                id.clone(),
+                WasmHash::from_raw("prepared"),
+                RuntimeScope::Principal(uid),
+            )
+            .unwrap();
+        let competing = registry
+            .register_principal_runtime(
+                Box::new(TestCapsule::new(&id, Arc::clone(&old_steps))),
+                WasmHash::from_raw("competing"),
+                &principal,
+                uid,
+            )
+            .unwrap();
+        (reserved, competing)
+    };
+    let error = kernel
+        .publish_initial_runtime(
+            Box::new(TestCapsule::new(&id, Arc::clone(&new_steps))),
+            reserved,
+            &principal,
+            Some(uid),
+            Some(&activation),
+        )
+        .await
+        .expect_err("a vacant-view install must not acknowledge a different runtime");
+    assert!(
+        error.to_string().contains("acquired a live generation"),
+        "{error}"
+    );
+    assert!(
+        kernel
+            .capsules
+            .read()
+            .await
+            .is_current_runtime(&principal, &id, &competing)
+    );
+    assert!(old_steps.lock().unwrap().is_empty());
+    assert_eq!(
+        *new_steps.lock().unwrap(),
+        [RouteStep::Retired, RouteStep::Cancelled]
+    );
+}
