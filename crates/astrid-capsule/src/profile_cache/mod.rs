@@ -345,6 +345,8 @@ impl PrincipalProfileCache {
 
     /// Remove a paired device while serializing the full profile update with consent writes.
     ///
+    /// Both miss results invalidate the cache so the next read reloads disk.
+    ///
     /// # Errors
     ///
     /// Returns a profile error if the existing file cannot be read, validated or saved.
@@ -381,11 +383,13 @@ impl PrincipalProfileCache {
         let path = self.astrid_home.profile_path(principal);
         let mut profile = match PrincipalProfile::load_required_from_path(&path) {
             Err(ProfileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                state.invalidate(principal);
                 return Ok(DeviceRemoval::PrincipalMissing);
             },
             result => result?,
         };
         let Some(removed) = remove(&mut profile.auth) else {
+            state.invalidate(principal);
             return Ok(DeviceRemoval::DeviceMissing);
         };
         let published = PublishedRemoval::publish(
