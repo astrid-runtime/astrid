@@ -212,10 +212,23 @@ that same connection. A native queue regression changes the source, correlation,
 owner, principal UID, device fingerprint and registration independently.
 The kernel regression inspects the delivered failure event after the original
 connection closes while waiting for the writer. It confirms that the
-replacement connection did not change the result's address. This covers the
-native queue and its existing guarded writer. Ordinary bus visibility,
-gateway result delivery, terminal audit attribution and crash persistence
-remain separate obligations. A pending approval is process-local.
+replacement connection did not change the result's address.
+
+Grant results use a dedicated native handoff. The ordinary publisher, guarded
+publisher and reservation path reject both a typed result and the reserved
+topic family. Dedicated native observers receive an intact kernel envelope
+for a signed native origin with a UID and device key or for the existing
+system-origin socket path without a transport UID. A gateway approval reply
+keeps its existing HTTP acceptance response. The runtime no longer broadcasts
+the terminal grant result for that caller. The checked handoff permits only
+the native transport and an exact envelope. A bus regression tests native
+and system handoff alongside empty ordinary broadcast, exact and wildcard
+guest routes, synchronous observers and the ordered inbox. The native queue
+regression exercises the dedicated observer, and a system-origin result
+still serializes for the standalone socket client. Native observer
+registration and the guarded socket poll remain production integrations.
+A gateway delivery channel for terminal results, terminal audit attribution
+and crash persistence remain open. A pending approval is process-local.
 
 ## Hosted management IPC inventory
 

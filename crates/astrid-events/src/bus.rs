@@ -15,6 +15,7 @@ pub use hosted_elicit::{
 };
 mod kernel_reply;
 pub use kernel_reply::KernelReplyPublisher;
+mod native_grant_result;
 mod native_prompt;
 pub use native_prompt::{NativePromptLease, NativePromptLifetime};
 mod publication;
@@ -99,6 +100,7 @@ pub struct EventBus {
     /// Registry for synchronous subscribers.
     registry: Arc<SubscriberRegistry>,
     native_prompts: Arc<native_prompt::NativePromptObservers>,
+    native_grant_results: Arc<native_grant_result::NativeGrantResultObservers>,
     hosted_elicits: Option<Arc<hosted_elicit::Waiters>>,
     /// Channel capacity.
     capacity: usize,
@@ -140,6 +142,7 @@ impl EventBus {
             ordered_delivery: Arc::new(parking_lot::Mutex::new(None)),
             registry: Arc::new(SubscriberRegistry::new()),
             native_prompts: Arc::default(),
+            native_grant_results: Arc::default(),
             hosted_elicits: None,
             capacity,
             ipc_seq: Arc::new(AtomicU64::new(1)),
@@ -191,6 +194,7 @@ impl EventBus {
 
     fn requires_private_transport(&self, event: &AstridEvent) -> bool {
         native_prompt::is_private_prompt(event)
+            || matches!(event, AstridEvent::Ipc { message, .. } if crate::grant_result::is_reserved(message))
             || (self.has_hosted_elicitation()
                 && matches!(event, AstridEvent::Ipc { message, .. }
                     if matches!(message.payload, crate::ipc::IpcPayload::ElicitResponse { .. })))
@@ -803,6 +807,7 @@ impl Clone for EventBus {
             ordered_delivery: Arc::clone(&self.ordered_delivery),
             registry: Arc::clone(&self.registry),
             native_prompts: Arc::clone(&self.native_prompts),
+            native_grant_results: Arc::clone(&self.native_grant_results),
             hosted_elicits: self.hosted_elicits.clone(),
             capacity: self.capacity,
             ipc_seq: Arc::clone(&self.ipc_seq),

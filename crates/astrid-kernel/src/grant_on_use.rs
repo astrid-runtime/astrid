@@ -489,17 +489,20 @@ async fn complete_grant(
     };
     let mut message = IpcMessage::new(Topic::grant_result(request_id), payload, uuid::Uuid::nil())
         .with_principal(entry.principal)
-        .with_request_owner(entry.request_owner);
+        .with_request_owner(entry.request_owner)
+        .with_origin(entry.origin);
     let device = entry.device.as_stamp();
     message.device_key_id = device.fingerprint.map(str::to_owned);
     message.device_registration_id = device.registration;
     if entry.origin != MessageOrigin::System {
         message.transport_principal_uid = Some(*entry.principal_uid.as_bytes());
     }
-    let _ = kernel.event_bus.publish(AstridEvent::Ipc {
-        message,
-        metadata: EventMetadata::new("grant-on-use"),
-    });
+    let _ = kernel
+        .event_bus
+        .publish_native_grant_result(&AstridEvent::Ipc {
+            message,
+            metadata: EventMetadata::new("grant-on-use"),
+        });
     // The applied grant is appended after the result is published, keeping
     // that durable append off the caller's path.
     if applied == Some(true)

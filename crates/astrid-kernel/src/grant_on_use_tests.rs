@@ -197,6 +197,22 @@ fn approve_set_matches_host_approval() {
     assert!(!is_approved("APPROVE"));
 }
 
+fn observe_grant_result(
+    bus: &astrid_events::EventBus,
+    request: &str,
+) -> tokio::sync::mpsc::UnboundedReceiver<AstridEvent> {
+    let (send, recv) = tokio::sync::mpsc::unbounded_channel();
+    let topic = Topic::grant_result(request);
+    bus.observe_native_grant_results(move |event| {
+        if let AstridEvent::Ipc { message, .. } = event
+            && message.topic == topic
+        {
+            let _ = send.send(event.clone());
+        }
+    });
+    recv
+}
+
 /// Test #2: APPROVE grants the capsule end-to-end. After the response the
 /// principal's persisted grant set contains the capsule, the cache was
 /// invalidated, and `is_capsule_allowed` reflects the new grant.
@@ -206,9 +222,7 @@ async fn approve_grants_capsule_end_to_end() {
     seed_profile(&home, "x", &[]);
 
     let rid = "rid-approve-1";
-    let mut completion = kernel
-        .event_bus
-        .subscribe_topic_as(Topic::grant_result(rid).as_str(), "grant_result_test");
+    let mut completion = observe_grant_result(&kernel.event_bus, rid);
     publish_grant_required(&kernel, rid, "x", "cap");
     settle().await;
     publish_response(&kernel, rid, "approve");
@@ -222,7 +236,7 @@ async fn approve_grants_capsule_end_to_end() {
         .await
         .expect("grant result timeout")
         .expect("grant result event");
-    let AstridEvent::Ipc { message, .. } = &*completion else {
+    let AstridEvent::Ipc { message, .. } = &completion else {
         panic!("grant result must be IPC");
     };
     assert_eq!(message.source_id, uuid::Uuid::nil());
@@ -864,10 +878,7 @@ async fn queued_device_grant_refuses_closed_original_session() {
         .unwrap();
     let responder = astrid_events::GrantReplyAuthority::Native(session.defer_effect());
     let request_id = "original-session-result";
-    let mut completion = kernel.event_bus.subscribe_topic_as(
-        Topic::grant_result(request_id).as_str(),
-        "bound_grant_result",
-    );
+    let mut completion = observe_grant_result(&kernel.event_bus, request_id);
     let owner = test_request_owner();
     let pending = super::PendingGrant {
         principal: principal.to_string(),
@@ -903,7 +914,7 @@ async fn queued_device_grant_refuses_closed_original_session() {
     drop(writer);
     grant.await;
     let result = completion.try_recv().expect("published terminal result");
-    let AstridEvent::Ipc { message, .. } = &*result else {
+    let AstridEvent::Ipc { message, .. } = &result else {
         panic!("grant result must be IPC");
     };
     assert_eq!(message.transport_principal_uid, Some(*uid.as_bytes()));

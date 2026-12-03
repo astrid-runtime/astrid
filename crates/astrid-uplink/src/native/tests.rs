@@ -23,7 +23,10 @@ fn egress_event(principal: &str, payload_bytes: usize) -> AstridEvent {
 
 #[test]
 fn native_wire_frame_preserves_request_owner() {
+    let bus = Arc::new(EventBus::new());
+    let registry = egress::Registry::install(&bus);
     let owner = astrid_types::ipc::RequestOwnerId::generate();
+    let mut receiver = registry.subscribe("alice".into(), DeviceStamp::default(), owner);
     let message = IpcMessage::new(
         Topic::grant_result("request-1"),
         IpcPayload::GrantResult {
@@ -38,7 +41,17 @@ fn native_wire_frame_preserves_request_owner() {
     .with_principal("alice")
     .with_request_owner(owner);
 
-    let frame = message_frame(&message).expect("serialize native frame");
+    assert!(bus.publish_native_grant_result(&AstridEvent::Ipc {
+        metadata: EventMetadata::new("test"),
+        message,
+    }));
+    let result = receiver
+        .try_recv()
+        .expect("legacy socket received its grant result");
+    let AstridEvent::Ipc { message, .. } = result.as_ref() else {
+        panic!("expected a grant result");
+    };
+    let frame = message_frame(message).expect("serialize native frame");
     assert_eq!(frame["request_owner"], owner.to_string());
     assert_eq!(frame["principal"], "alice");
     assert_eq!(frame["payload"]["request_owner"], owner.to_string());
@@ -99,15 +112,16 @@ fn native_grant_results_require_the_exact_request_owner_and_envelope() {
         Uuid::nil(),
     )
     .with_principal("alice")
-    .with_request_owner(owner);
+    .with_request_owner(owner)
+    .with_origin(MessageOrigin::LocalSocket);
     message.transport_principal_uid = Some(*uid.as_bytes());
     message.device_key_id = device.fingerprint.map(str::to_owned);
     message.device_registration_id = device.registration;
     let publish = |message| {
-        bus.publish(AstridEvent::Ipc {
+        bus.publish_native_grant_result(&AstridEvent::Ipc {
             metadata: EventMetadata::new("test"),
             message,
-        });
+        })
     };
     let mut ownerless = message.clone();
     ownerless.request_owner = None;
@@ -130,12 +144,12 @@ fn native_grant_results_require_the_exact_request_owner_and_envelope() {
         wrong_payload_owner,
         message.clone().with_principal("bob"),
     ] {
-        publish(rejected);
+        assert!(!publish(rejected));
     }
     assert!(exact.try_recv().is_err());
     assert!(peer.try_recv().is_err());
     assert!(wrong_principal.try_recv().is_err());
-    publish(message);
+    assert!(publish(message));
     assert!(exact.try_recv().is_ok());
     assert!(peer.try_recv().is_err());
     assert!(wrong_principal.try_recv().is_err());

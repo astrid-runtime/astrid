@@ -8,7 +8,7 @@ use super::delivery_queue::{DeliveryQueue, Receipt};
 use super::reply_claim::Phase;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
-use astrid_events::ipc::{IpcMessage, IpcPayload, RequestOwnerId, Topic};
+use astrid_events::ipc::{IpcMessage, RequestOwnerId, Topic};
 use astrid_events::{AstridEvent, EventBus, NativePromptLease};
 
 use super::{CLIENT_EGRESS_CAPACITY, EVENT_SOURCE, MAX_PAYLOAD_BYTES, event_topic, routing};
@@ -16,31 +16,8 @@ use super::{CLIENT_EGRESS_CAPACITY, EVENT_SOURCE, MAX_PAYLOAD_BYTES, event_topic
 const CLIENT_EGRESS_BYTE_BUDGET: usize = 4 * MAX_PAYLOAD_BYTES;
 
 fn request_owner_allows(message: &IpcMessage, client_owner: RequestOwnerId) -> bool {
-    let grant_result_id = message.topic.grant_result_request_id();
-    if let IpcPayload::GrantResult {
-        request_id,
-        request_owner,
-        principal,
-        ..
-    } = &message.payload
-    {
-        return super::recipient::grant_result_owner(
-            message.source_id.as_u128(),
-            message.request_owner.map(RequestOwnerId::as_u128),
-            client_owner.as_u128(),
-            (
-                request_owner.as_bytes(),
-                client_owner.to_string().as_bytes(),
-            ),
-            (grant_result_id.map(str::as_bytes), request_id.as_bytes()),
-            (
-                message.principal.as_deref().map(str::as_bytes),
-                principal.as_bytes(),
-            ),
-        );
-    }
-    if grant_result_id.is_some() {
-        return false;
+    if astrid_events::grant_result::is_reserved(message) {
+        return astrid_events::grant_result::matches_recipient(message, client_owner);
     }
     if message.topic == Topic::approval_request() {
         let expected_owner = client_owner.to_string();
@@ -254,6 +231,12 @@ impl Registry {
         event_bus.observe_native_prompts(move |event, lease| {
             if let Some(registry) = weak_registry.upgrade() {
                 registry.route_event(event, Some(lease));
+            }
+        });
+        let weak_registry = Arc::downgrade(&registry);
+        event_bus.observe_native_grant_results(move |event| {
+            if let Some(registry) = weak_registry.upgrade() {
+                registry.route_event(event, None);
             }
         });
         registry

@@ -142,8 +142,8 @@ fn hosted_result_recipient(
     requires uid_projection(offer_uid, offered.uid), uid_projection(socket_uid, socket.uid),
     ensures admitted == (
         source == 0 && stamp == Some(socket_owner) && owner.0@ == owner.1@
-        && crate::native_recipient::present_equal(request.0, Some(request.1))
-        && crate::native_recipient::present_equal(offered.principal, Some(payload_principal))
+        && crate::grant_result_selection::present_equal(request.0, request.1)
+        && crate::grant_result_selection::present_equal(offered.principal, payload_principal)
         && crate::native_recipient::present_equal(offered.principal, socket.principal)
         && (match offered.device {
             Some(_) => crate::native_recipient::present_equal(offered.device, socket.device)
@@ -157,13 +157,39 @@ fn hosted_result_recipient(
         })
     ),
 {
-    crate::native_recipient::grant_result_owner(
+    crate::grant_result_selection::owner_matches(
         source, stamp, socket_owner, owner, request, (offered.principal, payload_principal),
     ) && crate::native_recipient::admits(
         offered, socket, true, false, crate::native_recipient::FrameKind::Ordinary,
     ) && crate::native_transport_identity::allows(
         socket_uid, live_uid, offer_uid, must_capture,
     )
+}
+
+/// A result never enters ordinary publication. A native handoff uses only
+/// an eligible transport and an intact kernel envelope.
+fn terminal_result_lane<T, F: FnOnce() -> T>(
+    origin: crate::grant_result_selection::ResultOrigin,
+    topic: bool,
+    payload: bool,
+    exact: bool,
+    uid: bool,
+    key: bool,
+    generation: bool,
+    send: F,
+) -> (out: Option<T>)
+    requires exact ==> topic && payload,
+        exact && ((origin is LocalSocket && uid && key)
+            || (origin is System && !uid && (key || !generation))) ==> send.requires(()),
+    ensures
+        if exact && ((origin is LocalSocket && uid && key)
+            || (origin is System && !uid && (key || !generation))) {
+            out matches Some(result) && send.ensures((), result)
+        } else { out.is_none() },
+{
+    let reserved = crate::grant_result_selection::reserves_result(topic, payload);
+    let native = crate::grant_result_selection::accepts_native(origin, uid, key, generation);
+    crate::grant_result_selection::deliver_native(native, exact && reserved, send)
 }
 
 }

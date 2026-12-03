@@ -594,6 +594,8 @@ mod grant_reply_once;
 mod grant_profile_write;
 #[path = "../crates/astrid-events/src/grant_response_authority.rs"]
 mod grant_response_authority;
+#[path = "../crates/astrid-events/src/grant_result/selection.rs"]
+mod grant_result_selection;
 mod hosted_projection_diagnostic;
 #[path = "../crates/astrid-events/src/bus/native_prompt/topic.rs"]
 mod native_prompt_topic;

@@ -79,24 +79,6 @@ pub(super) fn approval_owner(
     source == 0 && stamp == Some(client) && same(Some(payload_owner), Some(client_text))
 }
 
-/// Require the exact result correlation and recipient before socket queueing.
-pub(super) fn grant_result_owner(
-    source: u128,
-    stamp: Option<u128>,
-    client: u128,
-    owner: (&[u8], &[u8]),
-    request: (Option<&[u8]>, &[u8]),
-    principal: (Option<&[u8]>, &[u8]),
-) -> (allowed: bool)
-    ensures allowed == (source == 0 && stamp == Some(client) && owner.0@ == owner.1@
-        && present_equal(request.0, Some(request.1))
-        && present_equal(principal.0, Some(principal.1))),
-{
-    approval_owner(source, stamp, client, owner.0, owner.1)
-        && same(request.0, Some(request.1))
-        && same(principal.0, Some(principal.1))
-}
-
 pub(super) fn ordinary_owner(stamp: Option<u128>, expected: u128) -> (allowed: bool)
     ensures allowed == (stamp.is_none() || stamp == Some(expected)),
 {

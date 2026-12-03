@@ -14,6 +14,7 @@
 
 /// Shared authority match for grant offer delivery and approval response.
 pub mod grant_response_authority;
+pub mod grant_result;
 pub mod prelude;
 
 mod admission;
