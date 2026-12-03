@@ -20,6 +20,7 @@ use super::runtime_tree_active as active;
 mod active_receipt;
 pub(super) mod admission;
 mod empty_logs;
+pub(super) mod file_edit;
 #[cfg(test)]
 mod key_recovery_tests;
 #[cfg(test)]
@@ -514,6 +515,8 @@ pub(super) fn pack_and_retire_projection(
     home: &AstridHome,
     store: &RuntimePrincipalStore,
 ) -> StorageResult<()> {
+    let _edit = store.projection_edit.lock();
+    file_edit::recover(home, store)?;
     // Reserve first so new staging ops cannot start during RETIRING. Commit
     // after the durable receipt and before host delete; Drop restores Open on
     // failure so retry keeps live staging.
@@ -727,6 +730,8 @@ pub(super) fn reconcile_running_projection(
     store: &RuntimePrincipalStore,
     allow_receiptless_bootstrap: bool,
 ) -> StorageResult<()> {
+    let _edit = store.projection_edit.lock();
+    file_edit::recover(home, store)?;
     let layout_version = home
         .layout_version()
         .map_err(|error| tree_io_error(&error))?;
@@ -922,6 +927,8 @@ pub(super) fn publish_running_projection(
     home: &AstridHome,
     store: &RuntimePrincipalStore,
 ) -> StorageResult<()> {
+    let _edit = store.projection_edit.lock();
+    file_edit::recover(home, store)?;
     if home
         .layout_version()
         .map_err(|error| tree_io_error(&error))?

@@ -364,6 +364,26 @@ phases remain separate obligations. The system-mount restart test exits
 after acknowledgement and sync and checks the recovered file on both the
 host projection and the fresh mount.
 
+For system mount file replacements, the live adapter persists the exact
+catalogue name, prior file digest and staging epoch before changing either
+view. It retains one store-local projection lock through the logical edit,
+host write and ACTIVE receipt. Receipt publication and shutdown packing use
+the same lock. The write holds the intent's staging epoch under the selected
+parent, and success retires the intent only after the ACTIVE receipt flush.
+Startup inspects the intent before the surviving host tree can be imported.
+If the catalogue file has changed, the checked selector releases only the
+captured name and the authenticated current handle for restoration. An
+unchanged identity skips replacement, and an unexpected missing replacement
+fails closed. The rooted recovery writer removes only private temporaries
+from the recorded epoch and parent, refuses a staged name also present in
+durable content, syncs the restored file, and refreshes its ACTIVE receipt
+before clearing the intent. The subprocess test
+exits after flushing the logical write but before host publication and checks
+that recovery restores the exact volume bytes while preserving an unrelated
+host edit. Directory create, remove and rename still lack durable edit-intent
+recovery. OS durability and potential same-name writes outside the projection
+lock remain separate obligations.
+
 
 At lease issue, the native subtree selector accepts the exact spellings
 `home` and `shared`. The checked binding function carries the original

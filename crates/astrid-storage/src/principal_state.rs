@@ -80,6 +80,7 @@ mod runtime_root_admission;
 #[cfg(test)]
 mod runtime_tests;
 mod runtime_tree;
+pub use runtime_tree::file_edit::RuntimeProjectionEdit;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use runtime_tree::operation_counts::{
@@ -470,6 +471,7 @@ pub struct RuntimePrincipalStore {
     volume_binding: std::sync::Weak<crate::volume::HostedFileVolume>,
     engine: Arc<RuntimeEngine>,
     directory_cutover_receipt: Arc<str>,
+    projection_edit: Arc<parking_lot::Mutex<()>>,
     runtime_kv: Arc<RuntimeStore>,
     kv: Arc<dyn KvStore>,
     content: Arc<NativePrincipalContentStore>,
@@ -730,6 +732,20 @@ impl RuntimePrincipalStore {
         runtime_tree::publish_running_projection(home, self)
     }
 
+    /// Begin a serialized system mount projection edit. File replacement must
+    /// name the volume entry before making any logical or native changes.
+    ///
+    /// # Errors
+    /// Returns an error if pending recovery, volume binding, or durable
+    /// preparation fails.
+    pub fn begin_runtime_projection_edit<'a>(
+        &'a self,
+        home: &'a AstridHome,
+        file: Option<&str>,
+    ) -> StorageResult<RuntimeProjectionEdit<'a>> {
+        RuntimeProjectionEdit::begin(self, home, file)
+    }
+
     /// Re-establish the private ACTIVE projection inventory after boot writes.
     ///
     /// Boot components can author durable host files (for example migration
@@ -744,6 +760,8 @@ impl RuntimePrincipalStore {
     /// Returns a storage error when the current projection cannot be
     /// inventoried or its ACTIVE receipt cannot be published transactionally.
     pub fn establish_runtime_projection_receipt(&self, home: &AstridHome) -> StorageResult<()> {
+        let _edit = self.projection_edit.lock();
+        runtime_tree::file_edit::recover(home, self)?;
         runtime_tree::establish_active_receipt(home, self)
     }
 

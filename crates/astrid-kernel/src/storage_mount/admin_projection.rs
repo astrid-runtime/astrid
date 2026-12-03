@@ -12,6 +12,11 @@ use std::io::Write;
 
 mod commit;
 
+#[cfg(test)]
+pub(super) const INTERRUPT_AFTER_LOGICAL_EDIT: &str = "ASTRID_TEST_SYSTEM_MOUNT_INTERRUPTED";
+#[cfg(test)]
+pub(super) const INTERRUPTED: i32 = 76;
+
 pub(super) fn execute(
     home: &astrid_core::dirs::AstridHome,
     store: &astrid_storage::RuntimePrincipalStore,
@@ -24,19 +29,36 @@ pub(super) fn execute(
         commit::bind(&operation, |path| BoundPath::open(&directory, path)).ok_or_else(|| {
             FilesystemError::Staging("administrative projection requires a mutation".into())
         })??;
+    let file = match &edit {
+        commit::Edit::Replace(path) => Some(path.logical.as_str()),
+        _ => None,
+    };
+    let intent = store
+        .begin_runtime_projection_edit(home, file)
+        .map_err(|error| FilesystemError::Staging(error.to_string()))?;
+    let staging = intent.staging_scope();
     commit::apply(
         (operation, edit),
         |(operation, edit)| {
+            #[cfg(test)]
+            let interrupt = matches!(&operation, StorageFilesystemOperationV1::Write { .. })
+                && std::env::var_os(INTERRUPT_AFTER_LOGICAL_EDIT).as_deref()
+                    == Some(std::ffi::OsStr::new("yes"));
             let result = execute_blocking(&filesystem, operation)?;
+            #[cfg(test)]
+            if interrupt {
+                filesystem.sync()?;
+                std::process::exit(INTERRUPTED);
+            }
             Ok((edit, result))
         },
         |(edit, result)| {
-            apply_host_edit(edit, &filesystem)?;
+            apply_host_edit(edit, &filesystem, staging)?;
             Ok(result)
         },
         |result| {
-            store
-                .establish_runtime_projection_receipt(home)
+            intent
+                .publish()
                 .map_err(|error| FilesystemError::Staging(error.to_string()))?;
             Ok(result)
         },
@@ -46,9 +68,15 @@ pub(super) fn execute(
 fn apply_host_edit(
     edit: commit::Edit<BoundPath>,
     filesystem: &impl CallbackFilesystem,
+    staging: Option<astrid_core::platform_fs::StagingScope>,
 ) -> Result<(), FilesystemError> {
     match edit {
-        commit::Edit::Replace(path) => project_file(&path, filesystem),
+        commit::Edit::Replace(path) => {
+            let staging = staging.ok_or_else(|| {
+                FilesystemError::Staging("missing system mount file intent".into())
+            })?;
+            project_file(&path, filesystem, staging)
+        },
         commit::Edit::CreateDirectory(path) => {
             path.parent
                 .create_dir(&path.leaf)
@@ -176,10 +204,11 @@ fn check_protected(path: &str) -> Result<(), FilesystemError> {
 fn project_file(
     path: &BoundPath,
     filesystem: &impl CallbackFilesystem,
+    staging: astrid_core::platform_fs::StagingScope,
 ) -> Result<(), FilesystemError> {
     let length = filesystem.stat(&path.logical)?.logical_bytes();
     let bytes = filesystem.read(&path.logical, 0, length)?;
-    let temporary = format!(".astrid-edit-{}", uuid::Uuid::new_v4());
+    let temporary = staging.temporary_basename();
     let mut file = path
         .parent
         .open_with(&temporary, OpenOptions::new().write(true).create_new(true))

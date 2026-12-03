@@ -4,6 +4,7 @@ use super::*;
 const CHILD_HOME: &str = "ASTRID_MOUNT_RESTART_TEST_HOME";
 const CHILD_SYSTEM_MOUNT: &str = "ASTRID_MOUNT_RESTART_TEST_SYSTEM";
 const ISSUED: i32 = 75;
+const UNRELATED: &str = "unrelated-host-edit.txt";
 const FILE: &str = "synced-before-process-exit.txt";
 const BYTES: &[u8] = b"native mount sync survived process exit";
 
@@ -45,6 +46,12 @@ async fn exit_with_a_published_mount() {
         callback(&lease, &lease.lease_token, create(FILE)).await,
         StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
     );
+    std::fs::write(root.join("issued-id"), lease.mount_id.to_string()).unwrap();
+    if std::env::var_os(admin_projection::INTERRUPT_AFTER_LOGICAL_EDIT)
+        .is_some_and(|value| value == "yes")
+    {
+        std::fs::write(home.root().join(UNRELATED), b"keep the unrelated host edit").unwrap();
+    }
     assert_eq!(
         callback(
             &lease,
@@ -61,7 +68,7 @@ async fn exit_with_a_published_mount() {
         ))
     );
     assert_eq!(
-        lease_status(&kernel, &PrincipalId::default(), false, lease.mount_id).unwrap()["dirty"],
+        lease_status(&kernel, &PrincipalId::default(), system, lease.mount_id).unwrap()["dirty"],
         true
     );
     assert!(matches!(
@@ -74,27 +81,31 @@ async fn exit_with_a_published_mount() {
         StorageFilesystemOutcomeV1::Success(_)
     ));
     assert_eq!(
-        lease_status(&kernel, &PrincipalId::default(), false, lease.mount_id).unwrap()["dirty"],
+        lease_status(&kernel, &PrincipalId::default(), system, lease.mount_id).unwrap()["dirty"],
         false
     );
     if system {
         assert_eq!(std::fs::read(home.root().join(FILE)).unwrap(), BYTES);
     }
-    std::fs::write(root.join("issued-id"), lease.mount_id.to_string()).unwrap();
     std::process::exit(ISSUED);
 }
 
 #[tokio::test]
 async fn reopening_the_same_home_recovers_synced_bytes_and_requires_a_new_credential() {
-    check_mount_restart(false).await;
+    check_mount_restart(false, false).await;
 }
 
 #[tokio::test]
 async fn reopening_an_acknowledged_system_projection_preserves_host_and_volume_bytes() {
-    check_mount_restart(true).await;
+    check_mount_restart(true, false).await;
 }
 
-async fn check_mount_restart(system: bool) {
+#[tokio::test]
+async fn system_mount_recovers_logical_write_before_host_publication() {
+    check_mount_restart(true, true).await;
+}
+
+async fn check_mount_restart(system: bool, interrupt: bool) {
     let root = tempfile::tempdir().unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -105,11 +116,19 @@ async fn check_mount_restart(system: bool) {
         ])
         .env(CHILD_HOME, root.path())
         .env(CHILD_SYSTEM_MOUNT, if system { "yes" } else { "no" })
+        .env(
+            admin_projection::INTERRUPT_AFTER_LOGICAL_EDIT,
+            if interrupt { "yes" } else { "no" },
+        )
         .output()
         .unwrap();
     assert_eq!(
         output.status.code(),
-        Some(ISSUED),
+        Some(if interrupt {
+            admin_projection::INTERRUPTED
+        } else {
+            ISSUED
+        }),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -120,8 +139,11 @@ async fn check_mount_restart(system: bool) {
         serde_json::from_slice(&std::fs::read(resource.join(LEASE_MANIFEST_NAME)).unwrap())
             .unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(root.path().join("runtime"));
+    if interrupt {
+        assert_eq!(std::fs::read(home.root().join(FILE)).unwrap(), b"");
+    }
     let kernel = crate::test_kernel_with_home(home.clone()).await;
-    assert!(lease_status(&kernel, &PrincipalId::default(), false, old.mount_id).is_err());
+    assert!(lease_status(&kernel, &PrincipalId::default(), system, old.mount_id).is_err());
     assert!(
         astrid_core::local_transport::connect(&old.callback_path)
             .await
@@ -163,8 +185,14 @@ async fn check_mount_restart(system: bool) {
     );
     if system {
         assert_eq!(std::fs::read(home.root().join(FILE)).unwrap(), BYTES);
+        if interrupt {
+            assert_eq!(
+                std::fs::read(home.root().join(UNRELATED)).unwrap(),
+                b"keep the unrelated host edit"
+            );
+        }
     }
-    revoke_lease(&kernel, &PrincipalId::default(), false, fresh.mount_id)
+    revoke_lease(&kernel, &PrincipalId::default(), system, fresh.mount_id)
         .await
         .unwrap();
     cleanup_resource(&old.resource_path, &old.callback_path);
