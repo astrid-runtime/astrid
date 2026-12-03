@@ -112,22 +112,11 @@ pub(super) async fn handle_install_capsule(
     }
 
     let target = requested_target.unwrap_or(caller);
-    // Validate the captured directory binding before reading the source or staging package state.
-    let admitted_uid = match kernel
-        .principal_directory
-        .bound_uid(target, Some(captured_target_uid))
-    {
-        Ok(uid) => uid,
-        Err(error) => {
-            return KernelResponse::Error(format!("resolve target principal {target}: {error}"));
-        },
-    };
-
-    if let Some(admission) = admission.as_ref()
-        && let Err(error) = admission.check(admitted_uid)
-    {
-        return KernelResponse::Error(error.to_string());
-    }
+    let admitted_uid =
+        match validate_install_target(kernel, target, captured_target_uid, admission.as_ref()) {
+            Ok(uid) => uid,
+            Err(error) => return KernelResponse::Error(error),
+        };
 
     let path = match local_install_path(source) {
         Ok(path) => path,
@@ -198,6 +187,23 @@ pub(super) async fn handle_install_capsule(
         Ok(output) => KernelResponse::Success(install_output_json(&output)),
         Err(error) => KernelResponse::Error(error),
     }
+}
+
+/// Validate the captured directory binding before reading or staging the source.
+fn validate_install_target(
+    kernel: &crate::Kernel,
+    target: &astrid_core::PrincipalId,
+    captured_uid: astrid_core::PrincipalUid,
+    admission: Option<&astrid_capsule_install::InstallAdmission>,
+) -> Result<astrid_core::PrincipalUid, String> {
+    let uid = kernel
+        .principal_directory
+        .bound_uid(target, Some(captured_uid))
+        .map_err(|error| format!("resolve target principal {target}: {error}"))?;
+    if let Some(admission) = admission {
+        admission.check(uid).map_err(|error| error.to_string())?;
+    }
+    Ok(uid)
 }
 
 /// Install against the kernel-bound home, then activate once, rolling env back on failure.
