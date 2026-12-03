@@ -350,6 +350,10 @@ pub async fn require_session(
         .strip_prefix("Bearer ")
         .ok_or(GatewayError::Unauthorized)?;
     let caller = verify_bearer(&state, raw)?;
+    let wake = req
+        .extensions()
+        .get::<crate::revocations::StreamWake>()
+        .cloned();
     req.extensions_mut().insert(caller.clone());
     let response = next.run(req).await;
     let is_event_stream = response
@@ -361,18 +365,43 @@ pub async fn require_session(
     if !is_event_stream {
         return Ok(response);
     }
-    Ok(response.map(|body| {
-        use futures::StreamExt;
-        let mut source = body.into_data_stream();
-        Body::from_stream(async_stream::stream! {
-            while caller.check_lifetime(&state).is_ok() {
-                let Some(frame) = source.next().await else { break };
-                // A fence may have advanced while the producer was pending.
-                if caller.check_lifetime(&state).is_err() { break; }
-                yield frame;
+    let wake = wake.map(|signal| signal.subscribe());
+    Ok(response.map(move |body| guard_event_stream(body, caller, state, wake)))
+}
+
+fn guard_event_stream(
+    body: Body,
+    caller: CallerContext,
+    state: Arc<GatewayState>,
+    mut wake: Option<tokio::sync::watch::Receiver<()>>,
+) -> Body {
+    use futures::StreamExt;
+    let mut source = body.into_data_stream();
+    Body::from_stream(async_stream::stream! {
+        while caller.check_lifetime(&state).is_ok() {
+            let frame = if let Some(wake) = &mut wake {
+                tokio::select! {
+                    biased;
+                    // Ready data still passes the lifetime check below.
+                    frame = source.next() => frame,
+                    changed = wake.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        // The signal carries no authority. Re-check this bearer.
+                        continue;
+                    },
+                }
+            } else {
+                source.next().await
+            };
+            let Some(frame) = frame else { break };
+            if caller.check_lifetime(&state).is_err() {
+                break;
             }
-        })
-    }))
+            yield frame;
+        }
+    })
 }
 
 /// Extract the caller from request extensions. Panics if the
@@ -449,6 +478,117 @@ mod tests {
             topic_probe: None,
             registry_timeout: None,
         })
+    }
+
+    #[tokio::test]
+    async fn idle_event_stream_closes_when_its_device_is_revoked() {
+        use futures::StreamExt;
+
+        let state = test_state();
+        let principal = PrincipalId::new("alice").expect("valid principal");
+        let bearer = mint_legacy_bearer(&state.signing.signer, &principal, Some("device-pending"));
+        let caller = verify_bearer(&state, &bearer).expect("valid bearer");
+        let issued = caller.issued_at_epoch;
+        let wake = crate::revocations::StreamWake::new();
+        let body = Body::from_stream(futures::stream::pending::<
+            Result<axum::body::Bytes, std::convert::Infallible>,
+        >());
+        let mut guarded =
+            guard_event_stream(body, caller, Arc::clone(&state), Some(wake.subscribe()))
+                .into_data_stream();
+        let mut next = std::pin::pin!(guarded.next());
+        assert!(futures::poll!(next.as_mut()).is_pending());
+
+        state
+            .revoked_key_ids
+            .write()
+            .expect("revocation map")
+            .insert("other-device".to_owned(), issued);
+        wake.published();
+        assert!(futures::poll!(next.as_mut()).is_pending());
+
+        state
+            .revoked_key_ids
+            .write()
+            .expect("revocation map")
+            .insert("device-pending".to_owned(), issued);
+        wake.published();
+        let end = tokio::time::timeout(std::time::Duration::from_secs(1), next)
+            .await
+            .expect("revocation must wake the blocked body");
+        assert!(end.is_none());
+    }
+
+    #[tokio::test]
+    async fn idle_event_stream_closes_when_its_owner_device_is_revoked() {
+        use futures::StreamExt;
+
+        let state = test_state();
+        let principal = PrincipalId::new("alice").expect("valid principal");
+        let bearer = mint_legacy_bearer(&state.signing.signer, &principal, Some("device-pending"));
+        let caller = verify_bearer(&state, &bearer).expect("valid bearer");
+        let issued = caller.issued_at_epoch;
+        let owner = caller.principal.clone();
+        let wake = crate::revocations::StreamWake::new();
+        let body = Body::from_stream(futures::stream::pending::<
+            Result<axum::body::Bytes, std::convert::Infallible>,
+        >());
+        let mut guarded =
+            guard_event_stream(body, caller, Arc::clone(&state), Some(wake.subscribe()))
+                .into_data_stream();
+        let mut next = std::pin::pin!(guarded.next());
+        assert!(futures::poll!(next.as_mut()).is_pending());
+
+        state
+            .revoked_owner_devices
+            .write()
+            .expect("revocation map")
+            .entry(owner.clone())
+            .or_default()
+            .insert("other-device".to_owned(), issued);
+        wake.published();
+        assert!(futures::poll!(next.as_mut()).is_pending());
+
+        state
+            .revoked_owner_devices
+            .write()
+            .expect("revocation map")
+            .entry(owner)
+            .or_default()
+            .insert("device-pending".to_owned(), issued);
+        wake.published();
+        let end = tokio::time::timeout(std::time::Duration::from_secs(1), next)
+            .await
+            .expect("revocation must wake the blocked body");
+        assert!(end.is_none());
+    }
+
+    #[tokio::test]
+    async fn event_stream_delivers_a_ready_frame_after_an_unrelated_revocation() {
+        use futures::StreamExt;
+
+        let state = test_state();
+        let principal = PrincipalId::new("alice").expect("valid principal");
+        let bearer = mint_legacy_bearer(&state.signing.signer, &principal, None);
+        let caller = verify_bearer(&state, &bearer).expect("valid bearer");
+        let wake = crate::revocations::StreamWake::new();
+        let mut stream = guard_event_stream(
+            Body::from("data: retained\n\n"),
+            caller,
+            Arc::clone(&state),
+            Some(wake.subscribe()),
+        )
+        .into_data_stream();
+
+        state
+            .revoked_at
+            .write()
+            .expect("revocation map")
+            .insert(PrincipalId::new("bob").expect("valid principal"), u64::MAX);
+        wake.published();
+        let frame = stream.next().await.expect("retained frame").expect("body");
+        assert_eq!(frame, "data: retained\n\n");
+        assert!(stream.next().await.is_none());
     }
 
     #[test]
