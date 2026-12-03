@@ -3,21 +3,17 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Keep the acquired socket alive while checking its session and reading its identity.
-pub(super) fn observe<S,I,R,P>(socket:Option<S>, retired:R, identity:P) -> (out:Option<I>)
-    where R:FnOnce(&S)->bool, P:FnOnce(&S)->I,
-    requires forall|s:&S| #[trigger] retired.requires((s,)),
-        forall|s:&S| #[trigger] identity.requires((s,)),
+/// Keep the acquired socket alive through the guarded identity projection.
+pub(super) fn observe<S,I,P>(socket:Option<S>, project:P) -> (out:Option<I>)
+    where P:FnOnce(&S)->Option<I>,
+    requires forall|s:&S| #[trigger] project.requires((s,)),
     ensures match socket {
         None=>out.is_none(),
-        Some(s)=>match out {
-            None=>retired.ensures((&s,),true),
-            Some(i)=>retired.ensures((&s,),false) && identity.ensures((&s,),i),
-        },
+        Some(s)=>project.ensures((&s,),out),
     },
 {
     let socket=socket?;
-    if retired(&socket) {None} else {Some(identity(&socket))}
+    project(&socket)
 }
 
 pub(super) enum Source<I> {

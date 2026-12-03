@@ -1,4 +1,6 @@
 //! Disclosure for a borrowed slot in a fixed store and socket-liveness observation.
+use crate::device_session_phase::poll_live;
+use crate::principal_binding::matches_pair;
 use crate::request_identity::{resolve, observe, Source};
 use vstd::prelude::*;
 
@@ -8,10 +10,13 @@ verus! {
 /// The registry observation is independent of the socket and may contain a
 /// conflicting entry for the same slot, including after a socket is retired.
 fn read_field(borrowed:u32, typed_slot:u32, signed:bool, acquired:bool, retired:bool, socket:(u128,u128),
+    alias:&[u8], uid:&[u8;32], forward:Option<&[u8;32]>, reverse:Option<&[u8]>,
     registered_slot:u32, registered:Option<(u128,u128)>, owner:bool)
     -> (out:Result<Option<u128>,()>)
     ensures out == if borrowed != typed_slot { Err(()) } else {
-        let identity = if signed { if acquired && !retired {Some(socket)} else {None} }
+        let bound = (forward matches Some(current) && current@ == uid@)
+            && (reverse matches Some(current) && current@ == alias@);
+        let identity = if signed { if acquired && !retired && bound {Some(socket)} else {None} }
             else if borrowed == registered_slot {registered} else {None};
         Ok(match identity {Some(pair)=>Some(if owner {pair.0} else {pair.1}),None=>None})
     },
@@ -19,10 +24,11 @@ fn read_field(borrowed:u32, typed_slot:u32, signed:bool, acquired:bool, retired:
     let project=|pair:(u128,u128)| -> (v:u128)
         ensures v == if owner {pair.0} else {pair.1},
         { if owner {pair.0} else {pair.1} };
+    let bound=matches_pair(alias,uid,forward,reverse);
     resolve(borrowed,
         |slot:u32| -> (r:Result<Source<u128>,()>)
             ensures r == if slot != typed_slot {Err(())}
-                else if signed {Ok(Source::Signed(if acquired && !retired {
+                else if signed {Ok(Source::Signed(if acquired && !retired && bound {
                     Some(if owner {socket.0} else {socket.1})
                 } else {None}))}
                 else {Ok(Source::Registered)},
@@ -30,10 +36,14 @@ fn read_field(borrowed:u32, typed_slot:u32, signed:bool, acquired:bool, retired:
             if slot != typed_slot {return Err(());}
             if !signed {return Ok(Source::Registered);}
             let held=if acquired {Some((retired,socket))} else {None};
-            let value=observe(held,
-                |s:&(bool,(u128,u128))| -> (v:bool) ensures v==s.0 {s.0},
-                |s:&(bool,(u128,u128))| -> (v:u128) ensures v==if owner {s.1.0} else {s.1.1}
-                    {project(s.1)});
+            let value=observe(held, |s:&(bool,(u128,u128))| -> (v:Option<u128>)
+                ensures v == if !bound || s.0 {None} else {Some(if owner {s.1.0} else {s.1.1})},
+                {
+                    if !bound { return None; }
+                    poll_live(s.0, || -> (field:u128)
+                        ensures field == if owner {s.1.0} else {s.1.1}
+                        { project(s.1) })
+                });
             Ok(Source::Signed(value))
         },
         |slot:u32| -> (r:Option<u128>)

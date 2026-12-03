@@ -21,15 +21,10 @@ impl SignedSocketIo<'_> {
         operation: impl FnOnce(Pin<&mut LocalStream>) -> Poll<io::Result<T>>,
     ) -> Poll<io::Result<T>> {
         let refused = || Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
-        let Some(_binding) = self.socket.directory.try_guard_binding(
-            &self.socket.identity.principal,
-            self.authority.principal_uid,
-        ) else {
-            return refused();
-        };
         self.socket
-            .session
-            .with_live_poll(|| operation(Pin::new(&mut *self.stream)))
+            .with_authority(self.authority.principal_uid, || {
+                operation(Pin::new(&mut *self.stream))
+            })
             .unwrap_or_else(refused)
     }
 }

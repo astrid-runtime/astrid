@@ -141,43 +141,46 @@ async fn retirement_waits_for_the_admitted_request_identity_projection() {
         })
     });
     projecting.await.unwrap();
-    let mut retire = std::pin::pin!(registry.retire_with_receipt(&principal, &key));
-    tokio::select! {
-        biased;
-        _ = &mut retire => panic!("retirement acknowledged an active projection"),
-        () = std::future::ready(()) => {}
-    }
-    // Let the serving task drop its LiveSocket. The projection now holds the
-    // only remaining strong reference, and its session still prevents a receipt.
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while socket.socket.strong_count() > 1 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(socket.socket.strong_count(), 1);
-    assert!(socket.read_identity(|_| ()).is_none());
-    tokio::select! {
-        biased;
-        _ = &mut retire => panic!("the projection's receiver failed to hold retirement"),
-        () = std::future::ready(()) => {}
-    }
+    let retirement_runtime = tokio::runtime::Handle::current();
+    let retiring_principal = principal.clone();
+    let retiring_key = key.clone();
+    let (started, retiring) = oneshot::channel();
+    let mut retire = tokio::task::spawn_blocking(move || {
+        started.send(()).unwrap();
+        retirement_runtime.block_on(async {
+            let receipt = registry
+                .retire_with_receipt(&retiring_principal, &retiring_key)
+                .await
+                .unwrap();
+            (receipt.principal().to_owned(), receipt.key_id().to_owned())
+        })
+    });
+    retiring.await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), &mut retire)
+            .await
+            .is_err(),
+        "retirement acknowledged while the identity projection held the session"
+    );
     release.send(()).unwrap();
     assert_eq!(read.await.unwrap(), Some(expected_owner.to_string()));
     let receipt = tokio::time::timeout(Duration::from_secs(5), retire)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(receipt.principal(), principal.as_str());
-    assert_eq!(receipt.key_id(), key.as_str());
+    assert_eq!(receipt.0, principal.as_str());
+    assert_eq!(receipt.1, key.as_str());
     assert!(socket.read_identity(|_| ()).is_none());
 }
 
 #[tokio::test]
 async fn live_device_socket_refuses_native_io_after_alias_rebind() {
+    use crate::engine::wasm::bindings::astrid::request_context::host::Host;
+    use crate::engine::wasm::host_state::NetStream;
+    use crate::engine::wasm::test_fixtures::minimal_host_state;
     use std::time::Duration;
     use tokio::io::AsyncWriteExt;
+    use wasmtime::component::Resource;
 
     let registry = DeviceSessions::default();
     let principal = PrincipalId::new("alice").unwrap();
@@ -185,6 +188,21 @@ async fn live_device_socket_refuses_native_io_after_alias_rebind() {
     let (socket, mut peer) = connection(&registry, &principal, &key);
     let directory = socket.socket.upgrade().unwrap().directory.clone();
     let original = socket.authority().principal_uid;
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let slot = state
+        .resource_table
+        .push(NetStream::Signed(socket.clone()))
+        .unwrap()
+        .rep();
+    state.bind_connection_principal(slot, PrincipalId::new("bob").unwrap(), None);
+    assert_eq!(
+        Host::connection_principal(&mut state, Resource::new_borrow(slot)).unwrap(),
+        Some(principal.to_string())
+    );
+    assert_eq!(
+        Host::connection_owner(&mut state, Resource::new_borrow(slot)).unwrap(),
+        Some(socket.authority().identity.request_owner.to_string())
+    );
     socket
         .io(async |s| s.write_u8(7).await)
         .await
@@ -203,6 +221,14 @@ async fn live_device_socket_refuses_native_io_after_alias_rebind() {
         .register(principal, astrid_core::PrincipalUid::from_bytes([2; 32]))
         .unwrap();
     assert!(!socket.authority().session().unwrap().is_retired());
+    assert_eq!(
+        Host::connection_principal(&mut state, Resource::new_borrow(slot)).unwrap(),
+        None
+    );
+    assert_eq!(
+        Host::connection_owner(&mut state, Resource::new_borrow(slot)).unwrap(),
+        None
+    );
 
     let write = socket.io(async |s| s.write_u8(8).await).await.unwrap();
     assert_eq!(
