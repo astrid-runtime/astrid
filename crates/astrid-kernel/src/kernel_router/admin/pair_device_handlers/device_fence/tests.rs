@@ -7,6 +7,7 @@ use astrid_core::dirs::AstridHome;
 use astrid_core::kernel_api::AdminRequestKind;
 use astrid_core::profile::{AuthMethod, DeviceKey, DeviceKeyId, DeviceScope, PrincipalProfile};
 use astrid_core::{PrincipalId, PrincipalUid};
+use astrid_events::ipc::DeviceStamp;
 use std::sync::Arc;
 
 async fn fixture() -> (
@@ -86,7 +87,7 @@ async fn fenced_removal_cannot_use_authorization_for_the_replacement_uid() {
     let context = AdminAuthorizationContext {
         caller: &owner,
         expected_uid: Some(original_uid),
-        device: Default::default(),
+        device: DeviceStamp::default(),
         method: "admin.auth.pair.revoke",
         required_cap: "self:auth:pair",
         target_principal: Some(&owner),
