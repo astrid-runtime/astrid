@@ -52,18 +52,21 @@ pub(super) fn collect(
         async move {
             // Publish only after admission to the blocking-operation budget.
             // The owned waiter is dropped on timeout or capsule cancellation.
-            bus.publish(event);
+            if !bus.publish_native_prompt(&event) {
+                return Err(ErrorCode::InvalidInput);
+            }
             tokio::time::timeout(
                 Duration::from_millis(super::MAX_ELICIT_TIMEOUT_MS),
                 waiter.recv(),
             )
             .await
+            .map_err(|_| ErrorCode::Timeout)
         },
     );
     let reply = match reply {
-        Some(Ok(reply)) => reply,
+        Some(result) => result?,
         None if cancellation.is_cancelled() => return Err(ErrorCode::Cancelled),
-        None | Some(Err(_)) => return Err(ErrorCode::Timeout),
+        None => return Err(ErrorCode::Timeout),
     };
     into_guest_response(state, request, &field, reply)
 }

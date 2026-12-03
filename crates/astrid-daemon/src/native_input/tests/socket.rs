@@ -9,9 +9,9 @@ use astrid_core::session_token::{
     principal_auth_challenge_message,
 };
 use astrid_crypto::KeyPair;
-use astrid_events::EventBus;
+use astrid_events::{AstridEvent, EventBus, EventMetadata};
 use astrid_types::Topic;
-use astrid_types::ipc::{IpcMessage, IpcPayload};
+use astrid_types::ipc::{IpcMessage, IpcPayload, OnboardingField, OnboardingFieldType};
 use astrid_uplink::native::{NativeUplink, private_elicit::REPLY_TOPIC};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -99,6 +99,10 @@ async fn exchange(stream: &mut LocalStream, bytes: &[u8]) -> Vec<u8> {
         .unwrap();
     stream.write_all(bytes).await.unwrap();
     stream.flush().await.unwrap();
+    read_frame(stream).await
+}
+
+async fn read_frame(stream: &mut LocalStream) -> Vec<u8> {
     tokio::time::timeout(Duration::from_secs(2), async {
         let len = stream.read_u32().await.unwrap();
         assert!(len < 64 * 1024, "unexpected test response size");
@@ -137,11 +141,10 @@ fn spawn_private(
     tokio::task::JoinHandle<()>,
     Arc<SessionToken>,
     tokio::sync::watch::Sender<bool>,
-    astrid_events::EventReceiver,
+    Arc<EventBus>,
 ) {
     let token = Arc::new(SessionToken::generate());
     let bus = Arc::new(EventBus::new());
-    let observed = bus.subscribe_topic(REPLY_TOPIC);
     let (shutdown, rx) = tokio::sync::watch::channel(false);
     let server = NativeUplink {
         listener: Arc::new(tokio::sync::Mutex::new(
@@ -149,11 +152,11 @@ fn spawn_private(
         )),
         session_token: token.clone(),
         home: native.home.clone(),
-        event_bus: bus,
+        event_bus: Arc::clone(&bus),
         shutdown: rx,
     }
     .spawn_with_private_elicits(Arc::new(handler));
-    (server, token, shutdown, observed)
+    (server, token, shutdown, bus)
 }
 
 #[tokio::test]
@@ -225,9 +228,41 @@ async fn signed_socket_delivers_only_to_private_waiter() {
     let registry = Arc::new(PendingSecretElicits::new(NonZeroUsize::new(1).unwrap()));
     let waiter = registry.register(native.identity.clone()).unwrap();
     let request_id = waiter.id().as_uuid();
-    let (server, token, shutdown, mut observed) =
-        spawn_private(&native, live_handler(registry, &native));
+    let (server, token, shutdown, bus) = spawn_private(&native, live_handler(registry, &native));
+    let mut observed = bus.subscribe_topic(REPLY_TOPIC);
+    let mut connected = bus.subscribe_topic(Topic::client_connect().as_str());
     let mut stream = connect_signed(&native, &token).await;
+    tokio::time::timeout(Duration::from_secs(2), connected.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let topic = Topic::private_elicit_request();
+    assert!(
+        bus.publish_native_prompt(&AstridEvent::Ipc {
+            metadata: EventMetadata::new("test"),
+            message: IpcMessage::new(
+                topic.clone(),
+                IpcPayload::ElicitRequest {
+                    request_id,
+                    capsule_id: "demo".into(),
+                    field: OnboardingField {
+                        key: "token".into(),
+                        prompt: "Token".into(),
+                        description: None,
+                        field_type: OnboardingFieldType::Secret,
+                        default: None,
+                        placeholder: None,
+                    },
+                },
+                Uuid::nil(),
+            )
+            .with_principal(native.identity.principal().as_str())
+            .with_device_key_id(native.device.key_id.clone()),
+        })
+    );
+    let prompt: serde_json::Value = serde_json::from_slice(&read_frame(&mut stream).await).unwrap();
+    assert_eq!(prompt["topic"], topic.as_str());
+    assert_eq!(prompt["payload"]["request_id"], request_id.to_string());
     let response = exchange(&mut stream, &secret_frame(request_id)).await;
     assert_eq!(status(&response), "delivered");
     assert!(!String::from_utf8_lossy(&response).contains("private-socket-sentinel"));
@@ -258,8 +293,8 @@ async fn pending_socket_after_profile_change(mutate: impl FnOnce(&mut PrincipalP
     let registry = Arc::new(PendingSecretElicits::new(NonZeroUsize::new(1).unwrap()));
     let waiter = registry.register(native.identity.clone()).unwrap();
     let request_id = waiter.id().as_uuid();
-    let (server, token, shutdown, mut observed) =
-        spawn_private(&native, live_handler(registry, &native));
+    let (server, token, shutdown, bus) = spawn_private(&native, live_handler(registry, &native));
+    let mut observed = bus.subscribe_topic(REPLY_TOPIC);
     let mut stream = connect_signed(&native, &token).await;
     let mut profile = load_profile(&native);
     mutate(&mut profile);
