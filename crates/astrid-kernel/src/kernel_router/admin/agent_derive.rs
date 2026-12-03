@@ -6,7 +6,8 @@ use astrid_audit::{AuditOutcome, AuthorizationProof};
 use astrid_core::principal::PrincipalId;
 use astrid_events::ipc::{IpcMessage, Topic};
 use astrid_events::kernel_api::{
-    AdminKernelResponse, AdminResponseBody, AgentDeriveKernelRequest, AgentDeriveRequest,
+    AGENT_DERIVE_TOPIC_SUFFIX, AdminKernelResponse, AdminResponseBody, AgentDeriveKernelRequest,
+    AgentDeriveRequest,
 };
 use serde_json::Value;
 use tracing::warn;
@@ -22,7 +23,12 @@ pub(super) fn try_dispatch(
     message: &IpcMessage,
     value: &Value,
 ) -> bool {
-    if message.topic.as_str() != "astrid.v1.admin.agent.derive" {
+    if message
+        .topic
+        .as_str()
+        .strip_prefix(super::ADMIN_TOPIC_PREFIX)
+        != Some(AGENT_DERIVE_TOPIC_SUFFIX)
+    {
         return false;
     }
     let Ok(request) = serde_json::from_value::<AgentDeriveKernelRequest>(value.clone()) else {

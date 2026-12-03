@@ -8,6 +8,7 @@
 //! has no dependency on `astrid-core` — it must compile on
 //! `wasm32-unknown-unknown` without dragging in the kernel).
 
+mod admin_route;
 mod agent;
 mod audit_anchor;
 mod audit_export;
@@ -21,7 +22,8 @@ mod projection_names;
 mod readiness;
 mod response_types;
 mod status;
-pub use agent::{AgentDeriveKernelRequest, AgentDeriveRequest};
+pub use admin_route::{admin_request_method, admin_topic_suffix};
+pub use agent::{AGENT_DERIVE_TOPIC_SUFFIX, AgentDeriveKernelRequest, AgentDeriveRequest};
 pub use audit_anchor::{
     AUDIT_ANCHOR_MARK_MAX_CHAINS, AuditAnchorChainStatus, AuditAnchorEvidence,
     AuditAnchorMarkChain, AuditAnchorMarkOutcome, AuditAnchorMarkRequest, AuditAnchorMarkResult,

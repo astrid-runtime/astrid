@@ -43,6 +43,9 @@ mod hosted_self_retirement;
 mod gateway_admin_reply;
 #[path = "../crates/astrid-events/src/bus/kernel_reply/selection.rs"]
 mod kernel_reply_stamp;
+#[path = "../crates/astrid-kernel/src/kernel_router/admin/request_route.rs"]
+mod admin_request_route;
+mod hosted_admin_request_route;
 mod hosted_gateway_admin_reply;
 mod hosted_event_frame;
 #[path = "../crates/astrid-kernel/src/kernel_router/admin/self_device_revocation.rs"]

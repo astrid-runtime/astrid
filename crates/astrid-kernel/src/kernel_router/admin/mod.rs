@@ -47,6 +47,7 @@ mod pair_profile_effect;
 mod principal_ownership;
 mod quota;
 mod request_authorization;
+mod request_route;
 mod self_device_revocation;
 #[cfg(test)]
 mod state_tests;
@@ -85,6 +86,8 @@ mod tests;
 use std::sync::Arc;
 
 use astrid_audit::{AuditOutcome, AuthorizationProof};
+pub use astrid_core::kernel_api::admin_request_method;
+use astrid_core::kernel_api::admin_topic_suffix;
 use astrid_core::principal::PrincipalId;
 use astrid_events::ipc::{IpcPayload, Topic};
 use astrid_events::kernel_api::{
@@ -170,6 +173,22 @@ pub(crate) fn spawn_admin_router(kernel: Arc<crate::Kernel>) -> astrid_runtime::
                             continue;
                         },
                     };
+                    let expected = Topic::admin_request(admin_topic_suffix(&req.kind));
+                    let req =
+                        match request_route::select(message.topic.as_str(), expected.as_str(), req)
+                        {
+                            Ok(matched) => matched,
+                            Err(mismatched) => {
+                                reject_mismatched_topic(
+                                    &kernel,
+                                    message,
+                                    &expected,
+                                    &caller.principal,
+                                    mismatched.request_id,
+                                );
+                                continue;
+                            },
+                        };
                     let kernel = Arc::clone(&kernel);
                     let topic = message.topic.clone();
 
@@ -189,6 +208,31 @@ pub(crate) fn spawn_admin_router(kernel: Arc<crate::Kernel>) -> astrid_runtime::
             }
         }
     })
+}
+
+fn reject_mismatched_topic(
+    kernel: &Arc<crate::Kernel>,
+    message: &astrid_events::IpcMessage,
+    expected: &Topic,
+    caller: &PrincipalId,
+    request_id: Option<String>,
+) {
+    warn!(
+        security_event = true,
+        topic = %message.topic,
+        expected = %expected,
+        "Rejected admin request on a topic for a different operation"
+    );
+    publish_response(
+        kernel,
+        admin_response_topic(&message.topic),
+        caller.as_str(),
+        message.device_stamp(),
+        AdminKernelResponse::for_request(
+            request_id,
+            AdminResponseBody::Error("admin request topic does not match its operation".into()),
+        ),
+    );
 }
 
 /// Record and reject an admin request that crossed the IPC boundary without a
@@ -558,62 +602,6 @@ fn storage_mount_required_capability(
             "storage:mount:write"
         },
         _ => "self:storage:mount",
-    }
-}
-
-/// Stable wire-name identifier for an [`AdminRequestKind`] — used as
-/// the `method` field on every [`AuditAction::AdminRequest`] entry.
-#[must_use]
-pub fn admin_request_method(req: &AdminRequestKind) -> &'static str {
-    match req {
-        AdminRequestKind::AgentCreate { .. } => "admin.agent.create",
-        AdminRequestKind::AgentDelete { .. } => "admin.agent.delete",
-        AdminRequestKind::AgentEnable { .. } => "admin.agent.enable",
-        AdminRequestKind::AgentDisable { .. } => "admin.agent.disable",
-        AdminRequestKind::AgentModify { .. } => "admin.agent.modify",
-        AdminRequestKind::AgentList => "admin.agent.list",
-        AdminRequestKind::UserPrincipalList => "admin.user.principals",
-        AdminRequestKind::UserPrincipalClaim { .. } => "admin.user.principal.claim",
-        AdminRequestKind::QuotaSet { .. } => "admin.quota.set",
-        AdminRequestKind::QuotaUserList => "admin.quota.user_list",
-        AdminRequestKind::QuotaAssignUser { .. } => "admin.quota.assign_user",
-        AdminRequestKind::QuotaGet { .. } => "admin.quota.get",
-        AdminRequestKind::UsageGet { .. } => "admin.usage.get",
-        AdminRequestKind::EnvSet { .. } => "admin.env.set",
-        AdminRequestKind::EnvSetIfAbsent { .. } => "admin.env.set_if_absent",
-        AdminRequestKind::EnvList { .. } => "admin.env.list",
-        AdminRequestKind::EnvDelete { .. } => "admin.env.delete",
-        AdminRequestKind::DistroLockGet { .. } => "admin.distro.lock.get",
-        AdminRequestKind::DistroLockSet { .. } => "admin.distro.lock.set",
-        AdminRequestKind::DistroSelfGrant => "admin.distro.self.grant",
-        AdminRequestKind::GroupCreate { .. } => "admin.group.create",
-        AdminRequestKind::GroupDelete { .. } => "admin.group.delete",
-        AdminRequestKind::GroupModify { .. } => "admin.group.modify",
-        AdminRequestKind::GroupList => "admin.group.list",
-        AdminRequestKind::CapsGrant { .. } => "admin.caps.grant",
-        AdminRequestKind::CapsRevoke { .. } => "admin.caps.revoke",
-        AdminRequestKind::CapsTokenMint { .. } => "admin.caps.token.mint",
-        AdminRequestKind::CapsTokenRevoke { .. } => "admin.caps.token.revoke",
-        AdminRequestKind::CapsTokenList { .. } => "admin.caps.token.list",
-        AdminRequestKind::InviteIssue { .. } => "admin.invite.issue",
-        AdminRequestKind::InviteRedeem { .. } => "admin.invite.redeem",
-        AdminRequestKind::InviteList => "admin.invite.list",
-        AdminRequestKind::InviteRevoke { .. } => "admin.invite.revoke",
-        AdminRequestKind::PairDeviceIssue { .. } => "admin.auth.pair.issue",
-        AdminRequestKind::PairDeviceRedeem { .. } => "admin.auth.pair.redeem",
-        AdminRequestKind::PairDeviceList { .. } => "admin.auth.pair.list",
-        AdminRequestKind::PairDeviceRevoke { .. } => "admin.auth.pair.revoke",
-        AdminRequestKind::AuditStats => "admin.audit.stats",
-        AdminRequestKind::AuditPrune { .. } => "admin.audit.prune",
-        AdminRequestKind::AuditHealth => "admin.audit.health",
-        AdminRequestKind::AuditHeads => "admin.audit.heads",
-        AdminRequestKind::AuditExport(_) => "admin.audit.export",
-        AdminRequestKind::AuditAnchorMark(_) => "admin.audit.anchor_mark",
-        AdminRequestKind::AuditAnchorStatus => "admin.audit.anchor_status",
-        AdminRequestKind::StorageMountIssue { .. } => "admin.storage.mount.issue",
-        AdminRequestKind::StorageMountStatus { .. } => "admin.storage.mount.status",
-        AdminRequestKind::StorageMountSync { .. } => "admin.storage.mount.sync",
-        AdminRequestKind::StorageMountRevoke { .. } => "admin.storage.mount.revoke",
     }
 }
 

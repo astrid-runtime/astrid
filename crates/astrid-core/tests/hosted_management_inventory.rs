@@ -1,7 +1,9 @@
 //! Keep the hosted contract's management inventory in step with both wire decoders.
 use std::{collections::BTreeSet, fmt};
 
-use astrid_core::kernel_api::{AdminRequestKind, KernelRequest};
+use astrid_core::kernel_api::{
+    AGENT_DERIVE_TOPIC_SUFFIX, AdminRequestKind, KernelRequest, PROJECTION_NAME_DIAGNOSTIC_METHOD,
+};
 use serde::de::{self, DeserializeOwned, value::MapDeserializer};
 
 #[derive(Debug, thiserror::Error)]
@@ -63,6 +65,10 @@ fn each_management_method_has_a_target_obligation_on_its_subscriber() {
             assert!(entries.insert(name), "duplicate {subscriber} method {name}");
         }
     }
-    assert_eq!(kernel, wire_methods::<KernelRequest>());
-    assert_eq!(admin, wire_methods::<AdminRequestKind>());
+    let mut expected_kernel = wire_methods::<KernelRequest>();
+    expected_kernel.insert(PROJECTION_NAME_DIAGNOSTIC_METHOD);
+    let mut expected_admin = wire_methods::<AdminRequestKind>();
+    expected_admin.insert(AGENT_DERIVE_TOPIC_SUFFIX);
+    assert_eq!(kernel, expected_kernel);
+    assert_eq!(admin, expected_admin);
 }

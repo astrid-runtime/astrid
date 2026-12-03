@@ -192,7 +192,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn self_ack_requires_the_signed_uid_and_exact_owner() {
+    async fn self_ack_requires_the_signed_owner_and_generation() {
         use crate::auth::{mint_bound_device_bearer, tests::test_state, verify_bearer};
         use astrid_core::PrincipalUid;
 
@@ -202,10 +202,12 @@ mod tests {
         let other_uid = PrincipalUid::from_bytes([2; 32]);
         let key = "0123456789abcdef";
         let generation = Some(uuid::Uuid::new_v4().to_string().parse().unwrap());
-        for (retired_owner, retired_uid, acknowledged) in [
-            (&owner, uid, true),
-            (&peer, uid, false),
-            (&owner, other_uid, false),
+        let other_generation = Some(uuid::Uuid::new_v4().to_string().parse().unwrap());
+        for (retired_owner, retired_uid, retired_generation, acknowledged) in [
+            (&owner, uid, generation, true),
+            (&peer, uid, generation, false),
+            (&owner, other_uid, generation, false),
+            (&owner, uid, other_generation, false),
         ] {
             let mut state = test_state();
             let directory = astrid_storage::PrincipalDirectory::default();
@@ -227,7 +229,7 @@ mod tests {
             let evidence = SelfDeviceRetirement {
                 principal: retired_owner.clone(),
                 principal_uid: retired_uid,
-                registration_id: generation,
+                registration_id: retired_generation,
             };
             let mut response = finish_retirement(
                 &state,

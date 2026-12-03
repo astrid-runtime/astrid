@@ -23,8 +23,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 use astrid_core::PrincipalId;
 use astrid_core::kernel_api::{
-    AdminKernelRequest, AdminKernelResponse, AdminRequestKind, AdminResponseBody,
-    AgentDeriveKernelRequest, AgentDeriveRequest,
+    AGENT_DERIVE_TOPIC_SUFFIX, AdminKernelRequest, AdminKernelResponse, AdminRequestKind,
+    AdminResponseBody, AgentDeriveKernelRequest, AgentDeriveRequest,
 };
 use astrid_types::Topic;
 use astrid_types::ipc::{IpcMessage, IpcPayload};
@@ -33,65 +33,7 @@ use uuid::Uuid;
 
 use crate::socket_client::SocketClient;
 
-/// Stable wire-name suffix for an [`AdminRequestKind`].
-///
-/// Mirrors `admin_request_method` on the kernel side — the suffix is
-/// the part after `astrid.v1.admin.`. This is the exact string the
-/// kernel router uses to derive the response topic, so the suffix MUST
-/// match between sides.
-#[must_use]
-pub const fn topic_suffix(req: &AdminRequestKind) -> &'static str {
-    match req {
-        AdminRequestKind::AgentCreate { .. } => "agent.create",
-        AdminRequestKind::AgentDelete { .. } => "agent.delete",
-        AdminRequestKind::AgentEnable { .. } => "agent.enable",
-        AdminRequestKind::AgentDisable { .. } => "agent.disable",
-        AdminRequestKind::AgentModify { .. } => "agent.modify",
-        AdminRequestKind::AgentList => "agent.list",
-        AdminRequestKind::UserPrincipalList => "user.principals",
-        AdminRequestKind::UserPrincipalClaim { .. } => "user.principal.claim",
-        AdminRequestKind::QuotaSet { .. } => "quota.set",
-        AdminRequestKind::QuotaAssignUser { .. } => "quota.assign_user",
-        AdminRequestKind::QuotaUserList => "quota.user_list",
-        AdminRequestKind::QuotaGet { .. } => "quota.get",
-        AdminRequestKind::UsageGet { .. } => "usage.get",
-        AdminRequestKind::EnvSet { .. } => "env.set",
-        AdminRequestKind::EnvSetIfAbsent { .. } => "env.set_if_absent",
-        AdminRequestKind::EnvList { .. } => "env.list",
-        AdminRequestKind::EnvDelete { .. } => "env.delete",
-        AdminRequestKind::DistroLockGet { .. } => "distro.lock.get",
-        AdminRequestKind::DistroLockSet { .. } => "distro.lock.set",
-        AdminRequestKind::DistroSelfGrant => "distro.self.grant",
-        AdminRequestKind::GroupCreate { .. } => "group.create",
-        AdminRequestKind::GroupDelete { .. } => "group.delete",
-        AdminRequestKind::GroupModify { .. } => "group.modify",
-        AdminRequestKind::GroupList => "group.list",
-        AdminRequestKind::CapsGrant { .. } => "caps.grant",
-        AdminRequestKind::CapsRevoke { .. } => "caps.revoke",
-        AdminRequestKind::CapsTokenMint { .. } => "caps.token.mint",
-        AdminRequestKind::CapsTokenRevoke { .. } => "caps.token.revoke",
-        AdminRequestKind::CapsTokenList { .. } => "caps.token.list",
-        AdminRequestKind::InviteIssue { .. } => "invite.issue",
-        AdminRequestKind::InviteRedeem { .. } => "invite.redeem",
-        AdminRequestKind::InviteList => "invite.list",
-        AdminRequestKind::InviteRevoke { .. } => "invite.revoke",
-        AdminRequestKind::PairDeviceIssue { .. } => "auth.pair.issue",
-        AdminRequestKind::PairDeviceRedeem { .. } => "auth.pair.redeem",
-        AdminRequestKind::PairDeviceList { .. } => "auth.pair.list",
-        AdminRequestKind::PairDeviceRevoke { .. } => "auth.pair.revoke",
-        AdminRequestKind::AuditStats => "audit.stats",
-        AdminRequestKind::AuditPrune { .. } => "audit.prune",
-        AdminRequestKind::AuditHealth => "audit.health",
-        AdminRequestKind::AuditHeads => "audit.heads",
-        AdminRequestKind::AuditExport(_) => "audit.export",
-        AdminRequestKind::AuditAnchorMark(_) => "audit.anchor_mark",
-        AdminRequestKind::AuditAnchorStatus => "audit.anchor_status",
-        AdminRequestKind::StorageMountIssue { .. } => "storage.mount.issue",
-        AdminRequestKind::StorageMountStatus { .. } => "storage.mount.status",
-        AdminRequestKind::StorageMountSync { .. } => "storage.mount.sync",
-        AdminRequestKind::StorageMountRevoke { .. } => "storage.mount.revoke",
-    }
-}
+pub use astrid_core::kernel_api::admin_topic_suffix as topic_suffix;
 
 /// Build the request topic for an [`AdminRequestKind`].
 #[must_use]
@@ -273,8 +215,8 @@ impl AdminClient {
         request: AgentDeriveRequest,
     ) -> Result<AdminResponseBody> {
         let request_id = Uuid::new_v4().to_string();
-        let topic = Topic::admin_request("agent.derive");
-        let want_response = Topic::admin_response("agent.derive");
+        let topic = Topic::admin_request(AGENT_DERIVE_TOPIC_SUFFIX);
+        let want_response = Topic::admin_response(AGENT_DERIVE_TOPIC_SUFFIX);
         let payload = serde_json::to_value(AgentDeriveKernelRequest {
             request_id: Some(request_id.clone()),
             request,

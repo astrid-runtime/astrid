@@ -153,9 +153,11 @@ Both bus-direct gateway clients require native reply publication authority befor
 
 ## Hosted management IPC inventory
 
+For a tagged administrative request, the kernel checks that the exact inbound topic names the operation decoded from its body before invoking caller authorization or dispatch. The caller receives a correlated rejection for mismatches. Gateway and native admin clients and the kernel audit method share the exhaustive operation mapping. Verus checks that the ingress selector returns the original request, including all target data, only after exact topic equality. Topic construction, Serde decoding, native authorization and individual effect handoffs have separate refinement obligations.
+
 The request bus has two management subscribers. The kernel subscriber decodes
-20 variants of `KernelRequest`, and the admin subscriber decodes 48 variants
-of `AdminRequestKind`. The table lists the methods to account for at the
+20 variants of `KernelRequest` and the separately decoded projection diagnostic. The admin subscriber decodes 48 variants
+of `AdminRequestKind` and the separately routed derived-principal request. The table lists the methods to account for at the
 effect boundary. A read also has an effect when data leaves its owner's
 domain. The authority for a response must cover its recipient.
 
@@ -166,6 +168,8 @@ domain. The authority for a response must cover its recipient.
 | Kernel | Workspace changes | `PromoteWorkspace`, `RollbackWorkspace` | Workspace owner, source generation and resulting directory state |
 | Kernel | Runtime visibility | `ListCapsules`, `GetCommands`, `GetCapsuleMetadata`, `GetCapsuleMetadataForPrincipal`, `GetAgentReadiness` | Caller-visible runtime set and recipient of the response |
 | Kernel | Daemon operations | `Shutdown`, `GetStatus`, `ApproveCapability` | Daemon shutdown, status recipient or exact pending approval |
+| Kernel | Projection diagnostics | `ProjectionNameDiagnosticV1` | Caller UID, requested native projection policy and private diagnostic output recipient |
+| Admin | Restricted principal derivation | `agent.derive` | New target principal, bound source UID, selected capsules and state, and delegated egress |
 | Admin | Principal management | `AgentCreate`, `AgentDelete`, `AgentEnable`, `AgentDisable`, `AgentList`, `AgentModify`, `UserPrincipalList`, `UserPrincipalClaim` | Principal alias and UID, source and target of inheritance, ownership and retirement |
 | Admin | Quota and usage | `QuotaUserList`, `QuotaAssignUser`, `QuotaSet`, `QuotaGet`, `UsageGet` | Resource ledger owner and assigned user |
 | Admin | Environment and secrets | `EnvSet`, `EnvSetIfAbsent`, `EnvList`, `EnvDelete` | Owner, capsule, key, kind and visibility of returned data |
@@ -178,8 +182,7 @@ domain. The authority for a response must cover its recipient.
 | Admin | Storage mounts | `StorageMountIssue`, `StorageMountStatus`, `StorageMountSync`, `StorageMountRevoke` | Mount owner, mount identity, sync target and revocation state |
 
 The `hosted_management_inventory` integration test reads the supported method
-names from both production Serde decoders and compares each subscriber with
-the table. Each method occurs once and has a target obligation. This checks
+names from both production Serde decoders, adds the explicitly declared diagnostic method and derivation topic, and compares each subscriber with the table. Each method occurs once and has a target obligation. This checks
 wire coverage; the handler and sink refinement obligations are tracked separately.
 
 The `InstallCapsule` route has effects before durable package publication. `kernel_router/install.rs::stage_env_values` validates the proposed values against the selected manifest, binds the target alias to its admitted UID, and writes the selected Agent and Shared environment scopes. Its explicit error paths can attempt compensating writes. The scoped install task now owns compensation through waiter cancellation. The package and environment journal covers their conditional recovery after process loss under the native durability assumptions below. The installer stages the target directory and may call `astrid-install` or `astrid-upgrade` on the selected WASM component before publishing the package. That one-shot engine uses the common kernel linker with a separate host state, an admitted logical home and KV view, and a native target directory for the hook workspace. Its available imports and host-owned resources require refinement for that configuration as well as for a live capsule.
