@@ -294,7 +294,9 @@ async fn open_idle_event_stream(client: &reqwest::Client, url: &str, token: &str
             .map_err(|error| error.to_string())
     }));
     let mut collected = String::new();
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    let deadline = tokio::time::Instant::now()
+        .checked_add(std::time::Duration::from_secs(3))
+        .expect("idle stream deadline");
     while !collected.contains("event: ready") {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         assert!(
@@ -315,7 +317,9 @@ async fn assert_streams_after_revocation(
     revoked: &mut [&mut IdleEventBody],
     survivor: &mut IdleEventBody,
 ) {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    let deadline = tokio::time::Instant::now()
+        .checked_add(std::time::Duration::from_secs(3))
+        .expect("idle stream deadline");
     let close_revoked = async {
         for body in revoked.iter_mut() {
             stream_ends_before(body, deadline).await;
@@ -334,8 +338,9 @@ async fn stream_ends_before(body: &mut IdleEventBody, deadline: tokio::time::Ins
             "revoked idle event stream stayed open"
         );
         match tokio::time::timeout(remaining, body.chunks.next()).await {
-            Err(_) => panic!("revoked idle event stream stayed open"),
-            Ok(None) | Ok(Some(Err(_))) => return,
+            Err(elapsed) => panic!("revoked idle event stream stayed open: {elapsed}"),
+            Ok(None) => return,
+            Ok(Some(Err(_error))) => return,
             Ok(Some(Ok(bytes))) => {
                 let text = String::from_utf8_lossy(&bytes);
                 assert!(
@@ -356,8 +361,9 @@ async fn stream_stays_open(body: &mut IdleEventBody, deadline: tokio::time::Inst
             return;
         }
         match tokio::time::timeout(remaining, body.chunks.next()).await {
-            Err(_) => return,
-            Ok(None) | Ok(Some(Err(_))) => panic!("unrelated bearer stream closed"),
+            Err(_elapsed) => return,
+            Ok(None) => panic!("unrelated bearer stream closed"),
+            Ok(Some(Err(error))) => panic!("unrelated bearer stream closed: {error}"),
             Ok(Some(Ok(bytes))) => {
                 let text = String::from_utf8_lossy(&bytes);
                 assert!(
@@ -500,6 +506,10 @@ async fn idle_event_stream_closes_after_device_delete() {
         .expect("delete device");
     assert_eq!(deleted.status(), reqwest::StatusCode::NO_CONTENT);
     assert_streams_after_revocation(&mut [&mut device_events], &mut peer_events).await;
+    // The surviving stream is still open. Drop both clients before shutdown
+    // so graceful stop is not held by the idle peer connection.
+    drop(device_events);
+    drop(peer_events);
 
     let _ = shutdown_tx.send(());
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), server)
