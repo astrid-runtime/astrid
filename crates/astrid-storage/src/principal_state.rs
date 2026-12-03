@@ -69,6 +69,7 @@ mod native_io;
 mod native_kv_scale_probe_tests;
 mod owner_migration;
 mod projection_diagnostic;
+mod projection_work;
 
 pub use projection_diagnostic::{ProjectionCatalogNames, ProjectionCatalogRead};
 #[cfg(test)]

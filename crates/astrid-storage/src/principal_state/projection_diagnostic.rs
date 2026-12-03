@@ -6,7 +6,7 @@ use astrid_core::identity::PrincipalUid;
 use astrid_core::kernel_api::{ProjectionNameDiagnostic, ProjectionNamePolicyPreset};
 use astrid_core::principal::PrincipalId;
 
-use super::{NativePrincipalContentStore, RuntimePrincipalStore, StateOwner};
+use super::{NativePrincipalContentStore, RuntimePrincipalStore, StateOwner, projection_work};
 use crate::PrincipalDirectory;
 use crate::content::{ContentName, ProjectionNamePolicy, plan_projection_names};
 use crate::error::{StorageError, StorageResult};
@@ -108,9 +108,32 @@ impl RuntimePrincipalStore {
         + Send
         + 'static,
     ) -> StorageResult<ProjectionNameDiagnostic> {
+        self.projection_name_diagnostic_for_alias_retaining(alias, uid, preset, (), with_authority)
+            .await
+    }
+
+    /// Inspect the captured catalog and retain work admission on the blocking worker.
+    ///
+    /// The worker retains admission through the policy adapter, disk read and
+    /// projection plan, even if the async waiter drops its future.
+    ///
+    /// # Errors
+    /// Returns a policy, catalog read or projection planning error.
+    pub async fn projection_name_diagnostic_for_alias_retaining(
+        &self,
+        alias: PrincipalId,
+        uid: PrincipalUid,
+        preset: ProjectionNamePolicyPreset,
+        work: impl Send + 'static,
+        with_authority: impl for<'read> FnOnce(
+            ProjectionCatalogRead<'read>,
+        ) -> StorageResult<ProjectionCatalogNames<'read>>
+        + Send
+        + 'static,
+    ) -> StorageResult<ProjectionNameDiagnostic> {
         let content = Arc::clone(&self.content);
         let directory = self.principal_directory();
-        tokio::task::spawn_blocking(move || {
+        projection_work::run(work, move || {
             let read = ProjectionCatalogRead {
                 content: &content,
                 directory: &directory,
@@ -122,7 +145,6 @@ impl RuntimePrincipalStore {
             plan_diagnostic(&result.names, result.preset)
         })
         .await
-        .map_err(|error| worker_error(&error))?
     }
 }
 

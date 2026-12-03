@@ -15,6 +15,8 @@ use astrid_events::kernel_api::{
 };
 use tracing::warn;
 
+use crate::runtime_work::OwnedWorkPermit;
+
 use super::caller::MANAGEMENT_CALLER_REQUIRED;
 use super::response::response_event;
 use super::{AdminAuditEntry, admit_management_request, record_admin_audit, response_topic_for};
@@ -47,7 +49,7 @@ pub(super) async fn try_handle(
         return false;
     }
 
-    let Some(_work) = kernel.runtime_work.admit() else {
+    let Some(work) = kernel.runtime_work.admit_owned() else {
         publish_notice(
             kernel,
             response_topic_for(&message.topic),
@@ -101,6 +103,7 @@ pub(super) async fn try_handle(
         message.device_stamp(),
         message.request_owner,
         request.params.policy,
+        &Arc::new(work),
     )
     .await;
     true
@@ -113,6 +116,7 @@ async fn handle(
     device: astrid_events::ipc::DeviceStamp<'_>,
     request_owner: Option<RequestOwnerId>,
     policy: ProjectionNamePolicyPreset,
+    #[cfg_attr(target_family = "wasm", allow(unused_variables))] work: &Arc<OwnedWorkPermit>,
 ) {
     let super::ManagementCaller {
         principal: caller,
@@ -181,7 +185,8 @@ async fn handle(
     #[cfg(not(target_family = "wasm"))]
     if let (Some(store), Ok(_)) = (kernel.principal_store.as_ref(), &captured) {
         let authorization = Arc::new(authorization);
-        let reply = read_bound_report(kernel, store, &authorization, pinned_device, policy).await;
+        let reply =
+            read_bound_report(kernel, store, &authorization, pinned_device, policy, work).await;
         publish_bound_reply(
             kernel,
             &authorization,
@@ -298,9 +303,10 @@ async fn read_bound_report(
     authorization: &Arc<super::AuthorizedRequest>,
     device: astrid_events::ipc::DeviceStamp<'_>,
     policy: ProjectionNamePolicyPreset,
+    work: &Arc<OwnedWorkPermit>,
 ) -> Result<serde_json::Value, String> {
     let caller = &authorization.principal;
-    let response = read_bound_catalog(kernel, store, authorization, policy)
+    let response = read_bound_catalog(kernel, store, authorization, policy, Arc::clone(work))
         .await
         .map_err(|error| error.to_string())
         .and_then(|report| {
@@ -327,6 +333,7 @@ async fn read_bound_catalog(
     store: &astrid_storage::RuntimePrincipalStore,
     authorization: &Arc<super::AuthorizedRequest>,
     policy: ProjectionNamePolicyPreset,
+    work: Arc<OwnedWorkPermit>,
 ) -> astrid_storage::StorageResult<astrid_core::kernel_api::ProjectionNameDiagnostic> {
     let uid = authorization.expected_uid.ok_or_else(|| {
         astrid_storage::StorageError::InvalidKey(
@@ -336,10 +343,11 @@ async fn read_bound_catalog(
     let worker_kernel = Arc::clone(kernel);
     let worker_authorization = Arc::clone(authorization);
     store
-        .projection_name_diagnostic_for_alias_with(
+        .projection_name_diagnostic_for_alias_retaining(
             authorization.principal.clone(),
             uid,
             policy,
+            work,
             move |read| {
                 let _admission = try_hold_diagnostic_policy(&worker_kernel, &worker_authorization)
                     .ok_or_else(|| {
@@ -360,6 +368,65 @@ mod tests {
     use astrid_core::identity::PrincipalUid;
     use astrid_core::principal::PrincipalId;
     use astrid_core::profile::{AuthConfig, AuthMethod, DeviceKey, DeviceKeyId, DeviceScope};
+
+    #[tokio::test]
+    async fn diagnostic_shutdown_waits_for_the_worker_after_waiter_cancellation() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let kernel = crate::test_kernel_with_home(AstridHome::from_path(home.path())).await;
+        let alias = PrincipalId::default();
+        let uid = kernel
+            .principal_directory
+            .uid_for(&alias)
+            .expect("principal UID");
+        let store = kernel
+            .principal_store
+            .as_ref()
+            .expect("runtime storage")
+            .clone();
+        let (started, entered) = tokio::sync::oneshot::channel();
+        let (release, released) = mpsc::channel();
+        let runtime_work = Arc::clone(&kernel.runtime_work);
+        let timeout = Duration::from_secs(5);
+        let waiter = tokio::spawn(async move {
+            let work = Arc::new(runtime_work.admit_owned().expect("runtime open"));
+            store
+                .projection_name_diagnostic_for_alias_retaining(
+                    alias,
+                    uid,
+                    ProjectionNamePolicyPreset::UnicodeCanonicalCaselessV1,
+                    Arc::clone(&work),
+                    move |read| {
+                        started.send(()).expect("diagnostic worker entered");
+                        released
+                            .recv_timeout(timeout)
+                            .expect("release diagnostic worker");
+                        read.read()
+                    },
+                )
+                .await
+        });
+
+        tokio::time::timeout(timeout, entered)
+            .await
+            .unwrap()
+            .unwrap();
+        waiter.abort();
+        assert!(waiter.await.expect_err("cancelled waiter").is_cancelled());
+
+        let mut close = std::pin::pin!(kernel.runtime_work.close());
+        assert!(
+            std::future::poll_fn(|cx| std::task::Poll::Ready(close.as_mut().poll(cx).is_pending()))
+                .await
+        );
+        assert!(kernel.runtime_work.admit_owned().is_none());
+        release.send(()).expect("release diagnostic worker");
+        tokio::time::timeout(timeout, close)
+            .await
+            .expect("shutdown resumes after the blocking worker releases admission");
+    }
 
     enum PolicyChange {
         RetirePrincipal,
@@ -418,8 +485,9 @@ mod tests {
         );
         let store = kernel.principal_store.as_ref().expect("runtime storage");
         let policy = ProjectionNamePolicyPreset::UnicodeCanonicalCaselessV1;
+        let work = Arc::new(kernel.runtime_work.admit_owned().expect("running"));
         assert!(
-            read_bound_catalog(&kernel, store, &authorization, policy)
+            read_bound_catalog(&kernel, store, &authorization, policy, Arc::clone(&work))
                 .await
                 .is_ok()
         );
@@ -456,7 +524,7 @@ mod tests {
                 .expect("live binding"),
             uid
         );
-        let read = read_bound_catalog(&kernel, store, &authorization, policy).await;
+        let read = read_bound_catalog(&kernel, store, &authorization, policy, work).await;
         assert!(
             matches!(read, Err(astrid_storage::StorageError::InvalidKey(reason))
             if reason == "projection diagnostic policy unavailable")
