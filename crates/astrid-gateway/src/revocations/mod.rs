@@ -43,7 +43,10 @@ use astrid_core::PrincipalId;
 use astrid_storage::KvStore;
 
 mod legacy;
+mod wake;
+
 pub use legacy::{apply_device_revocation, record_device_max};
+pub(crate) use wake::StreamWake;
 
 /// Subscribe before reading persisted state, then process buffered events only
 /// after hydration succeeds so installing the snapshot cannot overwrite them.
@@ -64,18 +67,24 @@ impl Subscriptions {
         Ok(subscriptions)
     }
 
-    pub(crate) fn start(subscriptions: Option<Self>, state: &crate::GatewayState) {
+    pub(crate) fn start(
+        subscriptions: Option<Self>,
+        state: &crate::GatewayState,
+        stream_wake: StreamWake,
+    ) {
         if let Some(receivers) = subscriptions {
             watch_principals(
                 receivers.principals,
                 Arc::clone(&state.revoked_at),
                 state.storage_kv.clone(),
+                Some(stream_wake.clone()),
             );
             watch_devices(
                 receivers.devices,
                 Arc::clone(&state.revoked_key_ids),
                 Arc::clone(&state.revoked_owner_devices),
                 state.storage_kv.clone(),
+                Some(stream_wake),
             );
         } else {
             tracing::warn!(
@@ -565,6 +574,7 @@ pub fn spawn_watcher(
         bus.subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "revocation_watcher"),
         revoked_at,
         storage,
+        None,
     );
 }
 
@@ -572,6 +582,7 @@ fn watch_principals(
     mut receiver: astrid_events::EventReceiver,
     revoked_at: Arc<RwLock<HashMap<PrincipalId, u64>>>,
     storage: Option<Arc<dyn KvStore>>,
+    stream_wake: Option<StreamWake>,
 ) {
     tokio::spawn(async move {
         while let Some(event) = receiver.recv().await {
@@ -645,7 +656,7 @@ fn watch_principals(
                 u64::MAX
             };
 
-            {
+            let advanced = {
                 let mut guard = revoked_at
                     .write()
                     .expect("revocation map poisoned — fail-stop");
@@ -654,9 +665,17 @@ fn watch_principals(
                 // epoch backward.
                 let prev = guard.get(&principal).copied().unwrap_or(0);
                 if durable_epoch <= prev {
-                    continue;
+                    false
+                } else {
+                    guard.insert(principal.clone(), durable_epoch);
+                    true
                 }
-                guard.insert(principal.clone(), durable_epoch);
+            };
+            if !advanced {
+                continue;
+            }
+            if let Some(wake) = &stream_wake {
+                wake.published();
             }
             tracing::info!(
                 principal = %principal,
@@ -886,6 +905,7 @@ pub fn spawn_key_revocation_watcher(
         revoked_key_ids,
         revoked_owner_devices,
         storage,
+        None,
     );
 }
 
@@ -894,6 +914,7 @@ fn watch_devices(
     revoked_key_ids: Arc<RwLock<HashMap<String, u64>>>,
     revoked_owner_devices: Arc<RwLock<OwnerDeviceEpochs>>,
     storage: Option<Arc<dyn KvStore>>,
+    stream_wake: Option<StreamWake>,
 ) {
     tokio::spawn(async move {
         while let Some(event) = receiver.recv().await {
@@ -907,6 +928,10 @@ fn watch_devices(
                 &audit,
             )
             .await;
+            // Persistence errors still install a process-local fence.
+            if let Some(wake) = &stream_wake {
+                wake.published();
+            }
         }
     });
 }

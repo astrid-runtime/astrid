@@ -529,6 +529,10 @@ pub async fn delete_principal_device(
     // The admin request consumes the owner. The fence uses that same principal,
     // not the caller's session nonce.
     let owner = principal.clone();
+    let wake = req
+        .extensions()
+        .get::<crate::revocations::StreamWake>()
+        .cloned();
     let caller = caller_from(&req)?;
     let client = state.admin_client_for(caller)?;
     let resp = client
@@ -540,7 +544,12 @@ pub async fn delete_principal_device(
             let epoch = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |duration| duration.as_secs());
-            acknowledge_owner_device_revocation(&state, &owner, &key_id, epoch).await
+            let result = acknowledge_owner_device_revocation(&state, &owner, &key_id, epoch).await;
+            // A persistence error still installs the process-local fence.
+            if let Some(wake) = &wake {
+                wake.published();
+            }
+            result
         },
         // The kernel returns a bad-input error for an unknown key_id or a
         // missing principal — both surface to the client as 404.
