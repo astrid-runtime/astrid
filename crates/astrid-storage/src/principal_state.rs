@@ -70,6 +70,7 @@ mod native_kv_scale_probe_tests;
 mod owner_migration;
 #[cfg(test)]
 mod projection_name_tests;
+mod projection_work;
 #[cfg(all(test, feature = "legacy-surrealkv"))]
 mod release_fixture_tests;
 #[cfg(windows)]
@@ -860,8 +861,23 @@ impl RuntimePrincipalStore {
         owner: StateOwner,
         preset: ProjectionNamePolicyPreset,
     ) -> StorageResult<ProjectionNameDiagnostic> {
+        self.projection_name_diagnostic_retaining(owner, preset, ())
+            .await
+    }
+
+    /// Inspect one owner's names and retain the admission guard on the blocking worker.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage or projection policy error.
+    pub async fn projection_name_diagnostic_retaining(
+        &self,
+        owner: StateOwner,
+        preset: ProjectionNamePolicyPreset,
+        work: impl Send + 'static,
+    ) -> StorageResult<ProjectionNameDiagnostic> {
         let content = Arc::clone(&self.content);
-        tokio::task::spawn_blocking(move || {
+        projection_work::run(work, move || {
             let entries = content.list(&owner).map_err(|error| {
                 StorageError::Internal(format!(
                     "read principal content names for projection diagnosis: {error}"
@@ -878,9 +894,6 @@ impl RuntimePrincipalStore {
                 })
         })
         .await
-        .map_err(|error| {
-            StorageError::Internal(format!("projection-name diagnostic worker failed: {error}"))
-        })?
     }
 
     /// Publish one sealed native write through the authoritative content store.

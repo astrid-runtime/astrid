@@ -51,7 +51,7 @@ pub(super) async fn try_handle(
     }
     let recipient = ResponseRecipient::from_message(message);
 
-    let Some(_work) = kernel.runtime_work.admit() else {
+    let Some(work) = kernel.runtime_work.admit_owned() else {
         publish_response_for(
             kernel,
             response_topic_for(&message.topic),
@@ -105,6 +105,7 @@ pub(super) async fn try_handle(
         resolve_device_key_id(message),
         recipient,
         request.params.policy,
+        &Arc::new(work),
     )
     .await;
     true
@@ -117,6 +118,9 @@ async fn handle(
     device_key_id: Option<String>,
     recipient: ResponseRecipient,
     policy: ProjectionNamePolicyPreset,
+    #[cfg_attr(target_family = "wasm", allow(unused_variables))] work: &Arc<
+        crate::runtime_work::OwnedWorkPermit,
+    >,
 ) {
     let audit_params = Some(serde_json::json!({ "policy": policy }));
     let response_topic = response_topic_for(&topic);
@@ -179,7 +183,11 @@ async fn handle(
             let directory = store.principal_directory();
             match directory.uid_for(&caller) {
                 Ok(uid) => match store
-                    .projection_name_diagnostic(astrid_storage::StateOwner::Principal(uid), policy)
+                    .projection_name_diagnostic_retaining(
+                        astrid_storage::StateOwner::Principal(uid),
+                        policy,
+                        Arc::clone(work),
+                    )
                     .await
                 {
                     Ok(report) => match serde_json::to_value(report) {
