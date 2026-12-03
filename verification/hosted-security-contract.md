@@ -225,8 +225,9 @@ An unbound workspace package can reuse an unbound runtime under
 the workspace compatibility rules. A durable package with different metadata
 or authority files is refused even if its executable hash matches. Existing
 dependent views during system runtime replacement, inventory refresh hooks,
-readiness host effects before publication, gateway source download and
-durable environment reconciliation after failed activation remain open.
+readiness host effects before publication, native progress after an admitted
+gateway source poll, and durable environment reconciliation after failed
+activation remain open.
 
 An unpublished initial or replacement candidate now owns its runtime, a
 kernel work permit and the admitted install device permit from before runtime
