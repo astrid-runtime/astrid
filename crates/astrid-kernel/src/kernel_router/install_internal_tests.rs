@@ -588,7 +588,7 @@ async fn install_without_activation(
 
     let uid = kernel
         .principal_directory
-        .uid_for(&caller)
+        .uid_for(caller)
         .expect("caller UID");
     let source_name = archive.display().to_string();
     let options = super::daemon_install_options(kernel, uid, &source_name, None, None, None);

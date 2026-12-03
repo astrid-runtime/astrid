@@ -386,6 +386,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn version_one_profile_with_legacy_key_is_not_rewritten() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = AstridHome::from_path(temp.path());
+        let alias = PrincipalId::new("legacy-keyed").unwrap();
+        let mut bare = DeviceKey::new("ab".repeat(32), DeviceScope::Full, None, 0);
+        bare.registration_id = None;
+        let mut legacy = PrincipalProfile {
+            profile_version: 1,
+            ..Default::default()
+        };
+        legacy.auth.methods.push(AuthMethod::Keypair);
+        legacy.auth.public_keys.push(bare);
+        legacy.save(&home, &alias).unwrap();
+        super::ensure_profile_with_genesis_key(&home, &alias).unwrap();
+        let loaded = PrincipalProfile::load_required(&home, &alias).unwrap();
+        assert_eq!(loaded.profile_version, 1);
+        assert_eq!(loaded.auth.public_keys.len(), 1);
+        assert!(loaded.auth.public_keys[0].registration_id.is_none());
+        assert_eq!(loaded, legacy);
+    }
+
     #[tokio::test]
     async fn leftover_alias_home_and_capsule_kv_import_without_prior_identity() {
         let directory = tempfile::tempdir().unwrap();
