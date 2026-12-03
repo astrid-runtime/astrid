@@ -206,6 +206,7 @@ async fn handle_request(
         principal: caller,
         expected_uid,
         install_transport,
+        ..
     } = caller;
     let device_key_id = device.fingerprint;
     let response_topic = response_topic_for(&topic);

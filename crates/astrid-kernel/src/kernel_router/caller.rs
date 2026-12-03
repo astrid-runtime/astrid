@@ -66,6 +66,7 @@ pub(super) struct ManagementCaller {
     pub(super) principal: PrincipalId,
     pub(super) expected_uid: Option<astrid_core::identity::PrincipalUid>,
     pub(super) install_transport: InstallTransport,
+    pub(super) request_owner: Option<astrid_events::ipc::RequestOwnerId>,
 }
 
 #[cfg(test)]
@@ -75,6 +76,7 @@ impl From<PrincipalId> for ManagementCaller {
             principal,
             expected_uid: None,
             install_transport: InstallTransport::Other,
+            request_owner: None,
         }
     }
 }
@@ -97,6 +99,7 @@ pub(super) fn resolve_management_caller(
         expected_uid: message
             .transport_principal_uid
             .map(astrid_core::identity::PrincipalUid::from_bytes),
+        request_owner: message.request_owner,
         install_transport: match message.origin {
             astrid_events::ipc::MessageOrigin::LocalSocket if message.device_key_id.is_some() => {
                 InstallTransport::SignedNative(None)

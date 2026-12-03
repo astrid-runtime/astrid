@@ -711,6 +711,7 @@ async fn queued_pair_refusal(change: QueuedPairChange) {
             principal: caller.clone(),
             expected_uid,
             install_transport: crate::kernel_router::InstallTransport::Other,
+            request_owner: None,
         },
         astrid_events::ipc::DeviceStamp::default(),
         request.into(),

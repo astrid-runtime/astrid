@@ -48,6 +48,21 @@ impl NativeDeviceFences {
         Ok(PublishedFence { key })
     }
 
+    /// Hold the exact device generation until a protected reply is queued.
+    pub(super) fn try_hold_unfenced(
+        &self,
+        owner: PrincipalUid,
+        stamp: DeviceStamp<'_>,
+    ) -> Option<impl Sized + use<'_>> {
+        let fingerprint = stamp.fingerprint?;
+        let registrations = self.0.try_read().ok()?;
+        let retired = registrations
+            .get(&owner)
+            .and_then(|keys| keys.get(fingerprint))
+            .is_some_and(|generations| generations.contains(&stamp.registration));
+        address::release_pair(false, retired, || registrations)
+    }
+
     pub(super) fn with_unfenced(
         &self,
         owner: PrincipalUid,

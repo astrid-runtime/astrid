@@ -650,6 +650,8 @@ mod hosted_route_retirement;
 #[path = "../crates/astrid-events/src/route/scope.rs"]
 mod route_scope;
 mod hosted_guest_audit;
+#[path = "../crates/astrid-kernel/src/kernel_router/admin/audit_release/decision.rs"]
+mod native_audit_release;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/ipc/audit_release/decision.rs"]
 mod guest_audit_release;
 

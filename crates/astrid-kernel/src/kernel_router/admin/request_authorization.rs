@@ -138,6 +138,14 @@ pub(super) async fn authorize_admin_request(
     context: &AdminAuthorizationContext<'_>,
     kind: &AdminRequestKind,
 ) -> Result<AuthorizedRequest, String> {
+    if context.expected_uid.is_none()
+        && kernel.event_bus.has_hosted_elicitation()
+        && super::audit_release::protects(kind)
+    {
+        let reason = "audit request has no current principal binding";
+        record_admin_authorization_failure(kernel, context, reason).await;
+        return Err(reason.into());
+    }
     // Capture the requested incarnation before an asynchronous policy check.
     let profile_capture = capture_profile_operation(kernel, context, kind);
     let mut authorization = match admit_management_request(

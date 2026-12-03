@@ -28,6 +28,7 @@ mod agent_delete;
 mod agent_derive;
 mod audit_anchor_handlers;
 mod audit_handlers;
+mod audit_release;
 mod caps_tokens;
 mod distro_handlers;
 #[cfg(test)]
@@ -871,6 +872,7 @@ async fn handle_admin_request(
     let super::ManagementCaller {
         principal: caller,
         expected_uid,
+        request_owner,
         ..
     } = caller;
     let response_topic = admin_response_topic(&topic);
@@ -897,6 +899,13 @@ async fn handle_admin_request(
         return;
     }
 
+    let protected_audit =
+        kernel.event_bus.has_hosted_elicitation() && audit_release::protects(&req.kind);
+    let expected_uid = if protected_audit {
+        expected_uid.or_else(|| kernel.principal_directory.uid_for(&caller).ok())
+    } else {
+        expected_uid
+    };
     let method = admin_request_method(&req.kind);
     let scope = resolve_admin_scope(&req.kind, &caller);
     let required_cap = required_capability_for_admin_request(&req.kind, scope);
@@ -933,35 +942,24 @@ async fn handle_admin_request(
     };
 
     let success_row_skipped = audit_handlers::omit_success_admin_audit(&req.kind);
-    let (body, self_retirement) = match req.kind {
-        AdminRequestKind::PairDeviceRevoke { principal, key_id } => {
-            let reply = pair_device_handlers::pair_device_revoke(
-                kernel,
-                Some(&authorization),
-                &principal,
-                &key_id,
-                Some(&context),
-            )
-            .await;
-            (reply.body, reply.self_retirement)
-        },
-        AdminRequestKind::PairDeviceList { principal } => (
-            pair_device_handlers::pair_device_list(
-                kernel,
-                Some(&authorization),
-                &principal,
-                Some(&context),
-            )
-            .await,
-            None,
-        ),
-        kind => (
-            handlers::dispatch_authorized(kernel, &authorization, kind).await,
-            None,
-        ),
-    };
+    let (body, self_retirement) =
+        handlers::dispatch_terminal(kernel, &authorization, &context, req.kind).await;
     if success_row_skipped && let Some(error) = audit_handlers::skipped_row_failure(&body) {
         record_admin_request_failure(kernel, &context, &error).await;
+    }
+    if protected_audit {
+        audit_release::publish(
+            kernel,
+            &authorization,
+            audit_release::Reply {
+                topic: response_topic,
+                device,
+                request_owner,
+                required_capability: required_cap,
+                response: AdminKernelResponse::for_request(request_id, body),
+            },
+        );
+        return;
     }
     publish_response(
         kernel,

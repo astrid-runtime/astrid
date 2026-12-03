@@ -421,6 +421,42 @@ async fn dispatch_services(
     }
 }
 
+/// Dispatch a management request and retain native device retirement evidence.
+pub(super) async fn dispatch_terminal(
+    kernel: &Arc<crate::Kernel>,
+    authorization: &crate::kernel_router::AuthorizedRequest,
+    context: &super::request_authorization::AdminAuthorizationContext<'_>,
+    kind: AdminRequestKind,
+) -> (
+    AdminResponseBody,
+    Option<astrid_core::kernel_api::SelfDeviceRetirement>,
+) {
+    match kind {
+        AdminRequestKind::PairDeviceRevoke { principal, key_id } => {
+            let reply = super::pair_device_handlers::pair_device_revoke(
+                kernel,
+                Some(authorization),
+                &principal,
+                &key_id,
+                Some(context),
+            )
+            .await;
+            (reply.body, reply.self_retirement)
+        },
+        AdminRequestKind::PairDeviceList { principal } => (
+            super::pair_device_handlers::pair_device_list(
+                kernel,
+                Some(authorization),
+                &principal,
+                Some(context),
+            )
+            .await,
+            None,
+        ),
+        kind => (dispatch_authorized(kernel, authorization, kind).await, None),
+    }
+}
+
 /// Dispatch the four pair-device variants. Split from the main `dispatch`
 /// router to keep that function under the per-function line cap; the caller
 /// guarantees the variant, so the fallback is unreachable in practice.
