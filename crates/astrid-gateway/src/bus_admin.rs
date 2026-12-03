@@ -35,9 +35,9 @@
 //! resolved `caller: PrincipalId`. We stamp that on the outgoing message; the
 //! kernel's `resolve_caller` reads the IPC envelope's `principal` field for
 //! cap-gating. On the response side, request-id correlation is not enough:
-//! responses are accepted only when `source_id` matches the live kernel session
-//! id captured by [`GatewayState`](crate::state::GatewayState), so another
-//! publisher cannot satisfy an admin route with a forged same-correlation reply.
+//! reply selection requires the live kernel session ID captured by
+//! [`GatewayState`](crate::state::GatewayState), the exact operation's response
+//! topic, and the request ID in the same envelope as the decoded body.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,6 +52,9 @@ use astrid_events::{AstridEvent, EventBus, EventMetadata};
 use astrid_uplink::{request_topic, response_topic};
 use serde_json::Value;
 use uuid::Uuid;
+
+mod reply;
+use reply::ExpectedReply;
 
 /// Match the socket client's default so timeouts behave the same
 /// from the operator's perspective.
@@ -125,6 +128,11 @@ impl BusAdminClient {
         let request_id = Uuid::new_v4().to_string();
         let want_response = response_topic(&kind);
         let topic = request_topic(&kind);
+        let expected_reply = ExpectedReply {
+            source: self.expected_source_id.as_u128(),
+            topic: want_response.as_str(),
+            request_id: &request_id,
+        };
 
         // Subscribe FIRST. A fast kernel handler can publish the
         // response on the same tokio task that processes the
@@ -183,41 +191,146 @@ impl BusAdminClient {
             let AstridEvent::Ipc { message, .. } = &*event else {
                 continue;
             };
-            if message.source_id != self.expected_source_id {
-                continue;
+            if let Some(response) = select_admin_response(&expected_reply, message) {
+                return Ok(response);
             }
-            // The kernel's `publish_response` wraps the
-            // `AdminKernelResponse` in `IpcPayload::RawJson`, with
-            // an explicit `request_id` for correlation.
-            let value: Value = match &message.payload {
-                IpcPayload::RawJson(v) => v.clone(),
-                other => match serde_json::to_value(other) {
-                    Ok(v) => v,
-                    Err(_) => continue,
-                },
-            };
-            if let Some(req_id) = value.get("request_id").and_then(Value::as_str) {
-                if req_id != request_id {
-                    continue;
-                }
-            } else {
-                // No request_id on the envelope — older shape or
-                // foreign payload. Skip rather than mis-assign.
-                continue;
-            }
-
-            let resp: AdminKernelResponse = match serde_json::from_value(value) {
-                Ok(r) => r,
-                Err(_) => continue,
-            };
-            return Ok(resp.body);
         }
     }
+}
+
+fn select_admin_response(
+    expected: &ExpectedReply<'_>,
+    message: &IpcMessage,
+) -> Option<AdminResponseBody> {
+    // publish_response emits the typed management envelope as RawJson.
+    let IpcPayload::RawJson(value) = &message.payload else {
+        return None;
+    };
+    expected.select(
+        message.source_id.as_u128(),
+        message.topic.as_str(),
+        value,
+        |payload| payload.get("request_id").and_then(Value::as_str),
+        |payload| {
+            serde_json::from_value::<AdminKernelResponse>(payload.clone())
+                .ok()
+                .map(|response| response.body)
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_selection_binds_source_operation_and_request() {
+        let source = Uuid::from_u128(17);
+        let topic = response_topic(&AdminRequestKind::AgentList);
+        let request_id = "current-request";
+        let expected = ExpectedReply {
+            source: source.as_u128(),
+            topic: topic.as_str(),
+            request_id,
+        };
+        let make_message = |source, topic, id: Option<&str>| {
+            let response = AdminKernelResponse::for_request(
+                id.map(str::to_owned),
+                AdminResponseBody::AgentList(Vec::new()),
+            );
+            IpcMessage::new(
+                topic,
+                IpcPayload::RawJson(serde_json::to_value(response).expect("serializable envelope")),
+                source,
+            )
+        };
+
+        let current = make_message(source, topic.clone(), Some(request_id));
+        assert!(matches!(
+            select_admin_response(&expected, &current),
+            Some(AdminResponseBody::AgentList(agents)) if agents.is_empty()
+        ));
+        let wrong_source = make_message(Uuid::from_u128(18), topic.clone(), Some(request_id));
+        let wrong_topic = make_message(
+            source,
+            request_topic(&AdminRequestKind::AgentList),
+            Some(request_id),
+        );
+        let wrong_request = make_message(source, topic.clone(), Some("other-request"));
+        let missing_request = make_message(source, topic.clone(), None);
+        let malformed = IpcMessage::new(
+            topic.clone(),
+            IpcPayload::RawJson(serde_json::json!({ "request_id": request_id })),
+            source,
+        );
+        for message in [
+            wrong_source,
+            wrong_topic,
+            wrong_request,
+            missing_request,
+            malformed,
+        ] {
+            assert!(select_admin_response(&expected, &message).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_requests_keep_their_replies_when_delivered_in_reverse() {
+        let bus = Arc::new(EventBus::new());
+        let source = Uuid::from_u128(17);
+        let kind = AdminRequestKind::AgentList;
+        let mut requests = bus.subscribe_topic(request_topic(&kind).as_str());
+        let alice = BusAdminClient::new(
+            Arc::clone(&bus),
+            PrincipalId::new("alice").expect("valid principal"),
+            source,
+        );
+        let bob = BusAdminClient::new(
+            Arc::clone(&bus),
+            PrincipalId::new("bob").expect("valid principal"),
+            source,
+        );
+
+        let respond = async {
+            let first = requests.recv().await.expect("first request");
+            let second = requests.recv().await.expect("second request");
+            for event in [second, first] {
+                let AstridEvent::Ipc { message, .. } = &*event else {
+                    panic!("expected IPC request");
+                };
+                let IpcPayload::RawJson(value) = &message.payload else {
+                    panic!("expected management envelope");
+                };
+                let request_id = value["request_id"].as_str().expect("request ID");
+                let principal = message.principal.as_deref().expect("request principal");
+                let response = AdminKernelResponse::for_request(
+                    Some(request_id.to_owned()),
+                    AdminResponseBody::Error(principal.to_owned()),
+                );
+                bus.publish(AstridEvent::Ipc {
+                    metadata: EventMetadata::new("test::admin-response"),
+                    message: IpcMessage::new(
+                        response_topic(&kind),
+                        IpcPayload::RawJson(
+                            serde_json::to_value(response).expect("serializable envelope"),
+                        ),
+                        source,
+                    ),
+                });
+            }
+        };
+        let (alice_reply, bob_reply, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                alice.request(kind.clone()),
+                bob.request(kind.clone()),
+                respond
+            )
+        })
+        .await
+        .expect("both requests and replies complete");
+        assert!(matches!(alice_reply, Ok(AdminResponseBody::Error(owner)) if owner == "alice"));
+        assert!(matches!(bob_reply, Ok(AdminResponseBody::Error(owner)) if owner == "bob"));
+    }
 
     #[tokio::test]
     async fn request_ignores_wrong_source_admin_response() {

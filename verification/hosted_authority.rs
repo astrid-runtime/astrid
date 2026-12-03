@@ -38,6 +38,9 @@ mod gateway_startup;
 mod management_caller_uid;
 #[path = "../crates/astrid-gateway/src/auth/revocation_ack/selection.rs"]
 mod gateway_revocation_ack;
+#[path = "../crates/astrid-gateway/src/bus_admin/reply.rs"]
+mod gateway_admin_reply;
+mod hosted_gateway_admin_reply;
 mod hosted_event_frame;
 #[path = "../crates/astrid-kernel/src/kernel_router/admin/self_device_revocation.rs"]
 mod self_device_revocation;
