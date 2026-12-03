@@ -1,14 +1,13 @@
 //! Order lease publication against disable and deletion without holding a lock
 //! while a provider callback path is being prepared.
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use astrid_core::storage_provider::StorageMountId;
 use astrid_core::{PrincipalId, PrincipalUid};
 
 use super::lease_authority::reservation::{RequesterKey, RequesterRetirement, Reservation};
-use super::{Kernel, StorageMountLeaseState, cleanup_resource};
+use super::{Kernel, StorageMountLeaseState, retire_lease};
 
 #[derive(Clone)]
 pub(super) enum Requester {
@@ -112,7 +111,7 @@ impl PendingMountIssues {
 }
 
 impl PendingMountIssues {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Reservations> {
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, Reservations> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -299,20 +298,14 @@ async fn retire_matching(
         let mut retired = Vec::new();
         for lease in kernel.storage_mounts.iter() {
             if lease.issued.scope.requester.retiring(alias, uid, scope) {
-                lease.revoked.store(true, Ordering::Release);
-                let _ = lease.shutdown_tx.send(true);
+                lease.seal_callbacks();
                 retired.push(Arc::clone(lease.value()));
             }
         }
         retired
     };
-    if retired.is_empty() {
-        return;
-    }
-    let _drain = kernel.storage_mount_mutations.lock().await;
     for state in retired {
-        kernel.storage_mounts.remove(&state.issued.scope.id);
-        cleanup_resource(&state.resource_path, &state.callback_path);
+        retire_lease(Some(kernel), &state).await;
     }
 }
 

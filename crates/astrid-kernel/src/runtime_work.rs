@@ -56,8 +56,12 @@ impl RuntimeWork {
         }
     }
 
-    pub(crate) async fn close(&self) {
+    pub(crate) fn seal(&self) {
         self.state().close();
+    }
+
+    pub(crate) async fn close(&self) {
+        self.seal();
         loop {
             // Register before testing the count so the last drop cannot be lost.
             let notified = self.drained.notified();

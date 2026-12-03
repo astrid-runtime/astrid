@@ -1,6 +1,12 @@
 #[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 
+use astrid_core::storage_filesystem::{
+    StorageFilesystemOperationV2, StorageFilesystemOutcomeV2, StorageFilesystemRequestV1,
+    StorageFilesystemRequestV2, StorageFilesystemResponseV2, StorageFilesystemSuccessV2,
+};
+use base64::Engine as _;
+
 use super::*;
 
 #[cfg(unix)]
@@ -1502,6 +1508,79 @@ async fn revoke_drains_a_worker_after_its_waiter_is_cancelled() {
     check_worker_drain(WorkerCase::CancelledWrite).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_revocation_still_drains_an_admitted_read() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    let gate = Arc::new(WorkerTestGate {
+        entered: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    *state.effect_test_gate.lock().unwrap() = Some(Arc::clone(&gate));
+
+    let read = tokio::spawn({
+        let state = Arc::clone(&state);
+        let token = lease.lease_token.clone();
+        async move {
+            dispatch_v1_operation(
+                &state,
+                &token,
+                StorageFilesystemOperationV1::ReadDirectory {
+                    path: String::new(),
+                },
+            )
+            .await
+        }
+    });
+    gate.entered.acquire().await.unwrap().forget();
+
+    {
+        let mut revoke = std::pin::pin!(revoke_lease(&kernel, &caller, false, lease.mount_id));
+        std::future::poll_fn(|cx| {
+            assert!(revoke.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+    }
+    assert!(kernel.storage_mount_mutations.try_lock().is_ok());
+    assert!(lease.callback_path.exists());
+    assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
+    assert!(matches!(
+        dispatch_v1_operation(&state, &lease.lease_token, StorageFilesystemOperationV1::VolumeInfo)
+            .await,
+        StorageFilesystemOutcomeV1::Failure(error) if error.code == "stale-lease"
+    ));
+
+    gate.release.add_permits(1);
+    assert!(matches!(
+        read.await.unwrap(),
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Entries(_))
+    ));
+    // The listener still owns cleanup after the revoke future was dropped.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while kernel.storage_mounts.contains_key(&lease.mount_id) || lease.callback_path.exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("listener must finish revocation after the accepted read drains");
+}
+
 async fn dispatch_v1_operation(
     state: &Arc<StorageMountLeaseState>,
     token: &str,
@@ -1539,8 +1618,8 @@ enum WorkerCase {
     CancelledAdminSync,
 }
 
-fn hold_worker(state: &StorageMountLeaseState) -> Arc<MutationTestGate> {
-    let gate = Arc::new(MutationTestGate {
+fn hold_worker(state: &StorageMountLeaseState) -> Arc<WorkerTestGate> {
+    let gate = Arc::new(WorkerTestGate {
         entered: tokio::sync::Semaphore::new(0),
         release: tokio::sync::Semaphore::new(0),
     });
@@ -1644,12 +1723,13 @@ async fn check_worker_drain(case: WorkerCase) {
     if let Some(waiter) = waiter {
         assert!(matches!(
             waiter.await.unwrap(),
-            StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(64))
+            StorageFilesystemOutcomeV1::Failure(StorageFilesystemFailureV1 { code, .. })
+                if code == "stale-lease"
         ));
     }
     revocation.await.unwrap().unwrap();
     assert_eq!(state.in_flight_mutations.load(Ordering::Acquire), 0);
-    assert_eq!(state.dirty.load(Ordering::Acquire), !sync);
+    assert_eq!(state.dirty.load(Ordering::Acquire), sync);
     assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
     assert!(!lease.callback_path.exists());
     let fenced =

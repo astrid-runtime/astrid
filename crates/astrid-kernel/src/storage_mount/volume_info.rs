@@ -6,14 +6,10 @@
 
 use super::{StorageFilesystemOutcomeV1, StorageFilesystemSuccessV1, failure, io};
 
-pub(super) async fn read(home: &astrid_core::dirs::AstridHome) -> StorageFilesystemOutcomeV1 {
-    let home = home.clone();
-    match tokio::task::spawn_blocking(move || snapshot(home.root())).await {
-        Ok(Ok(bytes)) => {
-            StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(bytes))
-        },
-        Ok(Err(error)) => failure("unavailable", &error.to_string()),
-        Err(error) => failure("internal", &error.to_string()),
+pub(super) fn read(home: &astrid_core::dirs::AstridHome) -> StorageFilesystemOutcomeV1 {
+    match snapshot(home.root()) {
+        Ok(bytes) => StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(bytes)),
+        Err(error) => failure("unavailable", &error.to_string()),
     }
 }
 

@@ -291,11 +291,24 @@ checked synchronous handoff invokes its sink with the admitted work and a
 borrow of the guard. The sink performs the filesystem operation and publishes
 the dirty bit before returning. The trace consumer connects the sink's result
 to the issued scope and operation under the observed phase, liveness and
-credential conditions. The concrete sink implementation, Tokio mutex semantics
-and the order of revocation acknowledgement remain refinement obligations. The worker-drain integration test cancels the async waiter while the worker
-is active and exercises revocation before and after release. This is execution
-evidence. Concurrent refinement still requires proving the correspondence
-between the lock, lifecycle transitions, worker effects and durable storage.
+credential conditions.
+
+Each issued mount has a distinct lifecycle fence. The callback retains the
+owned permit on that fence while waiting for serialization and transfers it
+into the blocking worker. The filesystem worker, volume worker and
+administrative sync independently acquire a second permit at backend entry,
+after serialization and before using the issued target. A denied worker does
+not call the backend or update the dirty bit. Explicit revocation, requester
+retirement and idle expiry seal the fence and drain without holding either the
+mutation lock or the issuance lock. Cleanup removes only the matching lease
+under the issuance lock that excludes reuse of its ID. The listener can finish
+cleanup if the revocation request is dropped after it seals the fence. Verus
+checks the production fence state transitions for sealing both before and
+after the second admission. The regressions exercise cancellation of a
+blocking worker's waiter and cancellation of a revocation that is draining
+an admitted read. The mutex and permit lifetime, listener cleanup, native
+socket response writes and durable backend execution remain refinement
+obligations.
 
 
 At lease issue, the native subtree selector accepts the exact spellings
