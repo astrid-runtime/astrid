@@ -123,6 +123,7 @@ pub(crate) fn spawn_grant_on_use_handler(kernel: Arc<Kernel>) -> astrid_runtime:
 
 struct PendingGrant {
     principal: String,
+    principal_uid: astrid_core::PrincipalUid,
     request_owner: astrid_events::ipc::RequestOwnerId,
     capsule_id: String,
     deadline: astrid_runtime::time::Instant,
@@ -139,7 +140,7 @@ fn process_event(
     let Some(_work) = kernel.runtime_work.admit() else {
         return;
     };
-    let AstridEvent::Ipc { message, .. } = event else {
+    let AstridEvent::Ipc { message, metadata } = event else {
         return;
     };
 
@@ -155,7 +156,7 @@ fn process_event(
             message,
             request_id,
             request_owner,
-            principal,
+            (principal, metadata.grant_principal_uid()),
             capsule_id,
         ),
         IpcPayload::ApprovalResponse {
@@ -207,9 +208,15 @@ fn record_grant_request(
     message: &IpcMessage,
     request_id: &str,
     request_owner: &str,
-    principal: &str,
+    subject: (&str, Option<astrid_core::PrincipalUid>),
     capsule_id: &str,
 ) {
+    let (principal, Some(principal_uid)) = subject else {
+        return;
+    };
+    if message.principal.as_deref() != Some(principal) {
+        return;
+    }
     if message.source_id != uuid::Uuid::nil() {
         warn!(
             security_event = true,
@@ -268,6 +275,7 @@ fn record_grant_request(
         request_id.to_owned(),
         PendingGrant {
             principal: principal.to_owned(),
+            principal_uid,
             request_owner: stamped_owner,
             capsule_id: capsule_id.to_owned(),
             deadline,
@@ -390,7 +398,13 @@ async fn complete_grant(kernel: &Arc<Kernel>, request_id: &str, entry: PendingGr
     let Some(_work) = kernel.runtime_work.admit() else {
         return;
     };
-    let applied = grant_capsule(kernel, &entry.principal, &entry.capsule_id).await;
+    let applied = grant_capsule(
+        kernel,
+        &entry.principal,
+        entry.principal_uid,
+        &entry.capsule_id,
+    )
+    .await;
     let granted = applied.is_some();
     // The decision is durable before the result is published, as for other
     // answered prompts: a shutdown right after the result cannot lose it, and
@@ -451,11 +465,12 @@ async fn complete_grant(kernel: &Arc<Kernel>, request_id: &str, entry: PendingGr
 ///
 /// `None` when no grant was made; `Some(changed)` when the capsule is granted,
 /// with `changed` false if it already was.
-async fn grant_capsule(kernel: &Arc<Kernel>, principal: &str, capsule_id: &str) -> Option<bool> {
-    use crate::kernel_router::admin::handlers::{
-        apply_set_delta, principal_profile_path, require_principal_exists,
-    };
-
+async fn grant_capsule(
+    kernel: &Arc<Kernel>,
+    principal: &str,
+    uid: astrid_core::PrincipalUid,
+    capsule_id: &str,
+) -> Option<bool> {
     let Ok(pid) = PrincipalId::new(principal) else {
         warn!(
             security_event = true,
@@ -468,23 +483,27 @@ async fn grant_capsule(kernel: &Arc<Kernel>, principal: &str, capsule_id: &str) 
 
     // Serialize with `agent modify` (#993) so the load-modify-save is atomic.
     let _guard = kernel.admin_write_lock.lock().await;
+    kernel
+        .principal_directory
+        .with_live_uid_binding(uid, |current| {
+            Ok(if current == &pid {
+                apply_capsule_grant(kernel, current, capsule_id)
+            } else {
+                None
+            })
+        })
+        .ok()
+        .flatten()
+        .flatten()
+}
 
-    let path = principal_profile_path(kernel, &pid);
-    // A grant for a principal with no profile on disk is a fail-closed no-op,
-    // NOT a create — never materialize a phantom principal with a grant.
-    if let Err(msg) = require_principal_exists(&pid, &path) {
-        warn!(
-            security_event = true,
-            principal = %pid,
-            capsule = %capsule_id,
-            error = %msg,
-            "grant-on-use: principal has no profile; no grant (fail-closed)"
-        );
-        return None;
-    }
+fn apply_capsule_grant(kernel: &Arc<Kernel>, pid: &PrincipalId, capsule_id: &str) -> Option<bool> {
+    use crate::kernel_router::admin::handlers::{apply_set_delta, principal_profile_path};
 
-    let mut profile = match PrincipalProfile::load_from_path(&path) {
-        Ok(p) => p,
+    let path = principal_profile_path(kernel, pid);
+    let mut profile = match PrincipalProfile::load_required(&kernel.astrid_home, pid) {
+        Ok(profile) if profile.enabled => profile,
+        Ok(_) => return None,
         Err(e) => {
             warn!(
                 security_event = true,
@@ -516,7 +535,7 @@ async fn grant_capsule(kernel: &Arc<Kernel>, principal: &str, capsule_id: &str) 
     };
     if !changed {
         // Already granted — idempotent. Invalidate to be safe; no save needed.
-        kernel.profile_cache.invalidate(&pid);
+        kernel.profile_cache.invalidate(pid);
         return Some(false);
     }
 
@@ -542,7 +561,7 @@ async fn grant_capsule(kernel: &Arc<Kernel>, principal: &str, capsule_id: &str) 
         );
         return None;
     }
-    kernel.profile_cache.invalidate(&pid);
+    kernel.profile_cache.invalidate(pid);
 
     info!(
         security_event = true,

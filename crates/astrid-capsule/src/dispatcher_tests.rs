@@ -1100,7 +1100,16 @@ mod access_enforcement {
         let home = AstridHome::from_path(dir.path());
         let cache = Arc::new(PrincipalProfileCache::with_home(home.clone()));
         let groups = Arc::new(ArcSwap::from_pointee(GroupConfig::builtin_only()));
-        let resolver = CapsuleAccessResolver::new(cache, groups);
+        let directory = astrid_storage::PrincipalDirectory::default();
+        for (index, name) in ["alice", "bob", "default", "root"].into_iter().enumerate() {
+            directory
+                .register(
+                    astrid_core::PrincipalId::new(name).unwrap(),
+                    astrid_core::PrincipalUid::from_bytes([u8::try_from(index).unwrap(); 32]),
+                )
+                .unwrap();
+        }
+        let resolver = CapsuleAccessResolver::new(cache, groups).with_grant_directory(directory);
         (dir, home, resolver)
     }
 
@@ -1263,7 +1272,7 @@ mod access_enforcement {
         while std::time::Instant::now() < deadline {
             let next = tokio::time::timeout(Duration::from_millis(200), receiver.recv()).await;
             let Ok(Some(event)) = next else { continue };
-            if let AstridEvent::Ipc { message, .. } = &*event
+            if let AstridEvent::Ipc { message, metadata } = &*event
                 && let IpcPayload::GrantRequired {
                     request_id,
                     request_owner,
@@ -1280,6 +1289,7 @@ mod access_enforcement {
                     Some(request_owner),
                     "payload owner must match host-stamped metadata"
                 );
+                assert!(metadata.grant_principal_uid().is_some());
                 return Some((
                     request_id.clone(),
                     request_owner.clone(),
@@ -1324,6 +1334,62 @@ mod access_enforcement {
             uuid::Uuid::parse_str(&request_id).is_ok() && !request_id.is_empty(),
             "request_id must be a non-empty UUID, got {request_id:?}"
         );
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn reserved_grant_offer_carries_the_principal_sampled_before_commit() {
+        let (_dir, home, resolver) = resolver_fixture();
+        write_profile(&home, "bob", &agent_with_capsules(&[]));
+        let directory = astrid_storage::PrincipalDirectory::default();
+        let principal = PrincipalId::new("bob").unwrap();
+        let original = astrid_core::PrincipalUid::from_bytes([10; 32]);
+        directory.register(principal.clone(), original).unwrap();
+        let topic = "tool.v1.execute.do_thing";
+        let (_invoked, bus, handle) = spawn_with_capsule_in_views(
+            resolver.with_grant_directory(directory.clone()),
+            "secret-tool",
+            topic,
+            &["bob"],
+        );
+        let mut approval = bus.subscribe_topic("astrid.v1.approval");
+        tokio::task::yield_now().await;
+        let event = AstridEvent::Ipc {
+            metadata: astrid_events::EventMetadata::new("test"),
+            message: astrid_events::ipc::IpcMessage::new(
+                Topic::from_raw(topic),
+                IpcPayload::Custom {
+                    data: serde_json::json!({}),
+                },
+                uuid::Uuid::nil(),
+            )
+            .with_principal("bob")
+            .with_request_owner(astrid_events::ipc::RequestOwnerId::generate()),
+        };
+        let reserved = bus.reserve_publication(event).await.unwrap();
+        directory
+            .rename(
+                original,
+                &principal,
+                PrincipalId::new("former-bob").unwrap(),
+            )
+            .unwrap();
+        directory
+            .register(principal, astrid_core::PrincipalUid::from_bytes([11; 32]))
+            .unwrap();
+        reserved.publish().unwrap();
+
+        let event = tokio::time::timeout(Duration::from_secs(2), approval.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let AstridEvent::Ipc { metadata, message } = &*event else {
+            panic!("expected a grant request");
+        };
+        assert!(
+            matches!(&message.payload, IpcPayload::GrantRequired { principal, .. } if principal == "bob")
+        );
+        assert_eq!(metadata.grant_principal_uid(), Some(original));
         handle.abort();
     }
 
