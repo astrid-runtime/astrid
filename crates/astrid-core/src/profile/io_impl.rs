@@ -89,7 +89,7 @@ impl PrincipalProfile {
         Self::parse_document(&content)
     }
 
-    fn parse_document(content: &str) -> ProfileResult<Self> {
+    pub(super) fn parse_document(content: &str) -> ProfileResult<Self> {
         let mut profile: Self = toml::from_str(content)?;
         profile.quotas.coerce_legacy_zero_cpu_fuel();
         profile.validate()?;

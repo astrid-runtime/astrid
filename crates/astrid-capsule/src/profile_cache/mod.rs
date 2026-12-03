@@ -31,7 +31,7 @@ use astrid_core::dirs::AstridHome;
 use astrid_core::principal::PrincipalId;
 use astrid_core::profile::{
     AuthConfig, CommandAlwaysGrant, DeviceKeyId, DeviceRevocationTarget, PrincipalProfile,
-    ProfileError, ProfileResult,
+    ProfileError, ProfileReplacement, ProfileResult,
 };
 use astrid_events::ipc::DeviceStamp;
 
@@ -48,13 +48,13 @@ fn current_consent_device(profile: &PrincipalProfile, stamp: DeviceStamp<'_>) ->
 
 /// Outcome of removing a key from an existing principal profile.
 #[derive(Debug, PartialEq, Eq)]
-pub enum DeviceRemoval {
+pub enum DeviceRemoval<P = std::path::PathBuf> {
     /// The profile file did not exist when the update began.
     PrincipalMissing,
     /// The profile exists and has no matching key.
     DeviceMissing,
     /// The updated file is published and the cached principal invalidated.
-    Removed(PublishedRemoval<std::path::PathBuf, (PrincipalId, DeviceRevocationTarget)>),
+    Removed(PublishedRemoval<P, (PrincipalId, DeviceRevocationTarget)>),
 }
 
 /// Lazy, process-lifetime cache of resolved [`PrincipalProfile`] values.
@@ -111,6 +111,24 @@ impl PairProfilePublication<'_> {
         selected: &DeviceRevocationTarget,
     ) -> ProfileResult<DeviceRemoval> {
         self.cache.remove_captured_device(principal, selected)
+    }
+
+    /// Remove the exact device and retain the profile destination for confirmation.
+    ///
+    /// # Errors
+    /// Fails if the existing profile cannot be opened, validated or replaced.
+    pub fn remove_captured_device_for_confirmation(
+        &self,
+        principal: &PrincipalId,
+        selected: &DeviceRevocationTarget,
+    ) -> ProfileResult<DeviceRemoval<ProfileReplacement>> {
+        self.cache.remove_device_at(
+            principal,
+            |auth| auth.remove_captured_device(selected),
+            ProfileReplacement::open,
+            ProfileReplacement::load,
+            ProfileReplacement::save,
+        )
     }
 
     /// Publish a committed pairing profile and invalidate cached authority.
@@ -376,28 +394,42 @@ impl PrincipalProfileCache {
         principal: &PrincipalId,
         remove: impl FnOnce(&mut AuthConfig) -> Option<DeviceRevocationTarget>,
     ) -> ProfileResult<DeviceRemoval> {
+        self.remove_device_at(
+            principal,
+            remove,
+            Ok,
+            |path| PrincipalProfile::load_required_from_path(path),
+            |path, profile| profile.save_to_path(path),
+        )
+    }
+
+    fn remove_device_at<P>(
+        &self,
+        principal: &PrincipalId,
+        remove: impl FnOnce(&mut AuthConfig) -> Option<DeviceRevocationTarget>,
+        open: impl FnOnce(std::path::PathBuf) -> ProfileResult<P>,
+        read: impl FnOnce(&P) -> ProfileResult<PrincipalProfile>,
+        save: impl FnOnce(&P, &PrincipalProfile) -> ProfileResult<()>,
+    ) -> ProfileResult<DeviceRemoval<P>> {
         let mut state = self
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let path = self.astrid_home.profile_path(principal);
-        let mut profile = match PrincipalProfile::load_required_from_path(&path) {
-            Err(ProfileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-                state.invalidate(principal);
-                return Ok(DeviceRemoval::PrincipalMissing);
-            },
-            result => result?,
-        };
+        let (target, mut profile) =
+            match open(path).and_then(|target| read(&target).map(|profile| (target, profile))) {
+                Err(ProfileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                    state.invalidate(principal);
+                    return Ok(DeviceRemoval::PrincipalMissing);
+                },
+                result => result?,
+            };
         let Some(removed) = remove(&mut profile.auth) else {
             state.invalidate(principal);
             return Ok(DeviceRemoval::DeviceMissing);
         };
-        let published = PublishedRemoval::publish(
-            path,
-            (principal.clone(), removed),
-            &profile,
-            |path, updated| updated.save_to_path(path),
-        )?;
+        let published =
+            PublishedRemoval::publish(target, (principal.clone(), removed), &profile, save)?;
         state.invalidate(principal);
         Ok(DeviceRemoval::Removed(published))
     }

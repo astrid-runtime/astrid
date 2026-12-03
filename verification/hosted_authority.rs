@@ -664,6 +664,8 @@ mod hosted_device_profile;
 mod hosted_profile_replace;
 #[path = "../crates/astrid-capsule/src/profile_cache/published_removal.rs"]
 mod published_removal;
+#[path = "../crates/astrid-core/src/profile/replacement_barrier.rs"]
+mod profile_replacement_barrier;
 #[path = "../crates/astrid-core/src/profile/staged_replace.rs"]
 mod staged_replace;
 #[path = "../crates/astrid-core/src/profile/document_io.rs"]

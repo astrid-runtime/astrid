@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use astrid_capsule::profile_cache::{DeviceRemoval, PairProfilePublication};
-use astrid_core::profile::{DeviceKeyId, DeviceRevocationTarget, ProfileError, ProfileResult};
+use astrid_core::profile::{
+    DeviceKeyId, DeviceRevocationTarget, ProfileError, ProfileReplacement, ProfileResult,
+};
 use astrid_core::{PrincipalId, PrincipalUid};
 use astrid_storage::gateway_fences::{publish_owned_device, record_owned_device_max};
 
@@ -106,7 +108,7 @@ pub(super) fn remove_after_fences(
     authorization: Option<&AuthorizedRequest>,
     publication: &PairProfilePublication<'_>,
     subject: RetirementSubject,
-) -> Result<ProfileResult<DeviceRemoval>, PairIssueError> {
+) -> Result<ProfileResult<DeviceRemoval<ProfileReplacement>>, PairIssueError> {
     let RetirementSubject {
         owner,
         uid,
@@ -125,13 +127,13 @@ pub(super) fn remove_after_fences(
                 ));
             }
             run_pair_profile_effect(kernel, Some(authorization), &owner, |target| {
-                publication.remove_captured_device(target, &registration)
+                publication.remove_captured_device_for_confirmation(target, &registration)
             })
         },
         None => kernel
             .principal_directory
             .with_bound_input(&owner, uid, (), |()| {
-                publication.remove_captured_device(&owner, &registration)
+                publication.remove_captured_device_for_confirmation(&owner, &registration)
             })
             .map_err(|()| PairIssueError::Unauthorized("native retirement owner changed".into())),
     }

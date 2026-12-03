@@ -50,6 +50,10 @@ pub mod device_sessions;
 mod document_io;
 mod field;
 mod io_impl;
+mod replacement;
+#[cfg(unix)]
+mod replacement_barrier;
+pub use replacement::ProfileReplacement;
 #[cfg(unix)]
 mod staged_replace;
 mod validation;

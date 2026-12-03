@@ -35,7 +35,7 @@ use astrid_core::kernel_api::{
 };
 use astrid_core::profile::{
     AuthMethod, CapabilityPattern, DeviceKey, DeviceKeyId, DevicePubkey, DeviceRevocationTarget,
-    DeviceScope, PrincipalProfile, ProfileError,
+    DeviceScope, PrincipalProfile, ProfileError, ProfileReplacement,
 };
 use tracing::{info, warn};
 
@@ -711,10 +711,7 @@ pub(super) async fn pair_device_revoke(
     key_id: &str,
     audit: Option<&super::request_authorization::AdminAuthorizationContext<'_>>,
 ) -> AdminResponseBody {
-    #[cfg(unix)]
-    let confirm = confirm_profile_publication;
-    #[cfg(not(unix))]
-    let confirm = |_: &std::path::Path| Ok(());
+    let confirm = ProfileReplacement::confirm;
     let _guard = kernel.admin_write_lock.lock().await;
     let body =
         revoke_with_publication_barrier(kernel, authorization, principal, key_id, confirm).await;
@@ -722,16 +719,6 @@ pub(super) async fn pair_device_revoke(
         super::request_authorization::record_pair_profile_outcome(kernel, context, &body).await;
     }
     body.unwrap_or_else(PairIssueError::into_body)
-}
-
-// The replacement file has already been synced. Unix filesystems also
-// require the containing directory to be synced to commit the rename.
-#[cfg(unix)]
-fn confirm_profile_publication(path: &std::path::Path) -> std::io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("profile has no parent"))?;
-    std::fs::File::open(parent)?.sync_all()
 }
 
 #[cfg(all(test, unix))]
@@ -742,7 +729,7 @@ pub(super) async fn revoke_with_failed_directory_sync(
 ) -> AdminResponseBody {
     let _guard = kernel.admin_write_lock.lock().await;
     revoke_with_publication_barrier(kernel, None, principal, key_id, |path| {
-        assert_eq!(path, kernel.astrid_home.profile_path(principal));
+        assert_eq!(path.path(), kernel.astrid_home.profile_path(principal));
         Err(std::io::Error::other("test directory sync failure"))
     })
     .await
@@ -754,7 +741,7 @@ async fn revoke_with_publication_barrier(
     authorization: Option<&AuthorizedRequest>,
     principal: &PrincipalId,
     key_id: &str,
-    confirm: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
+    confirm: impl FnOnce(&ProfileReplacement) -> std::io::Result<()>,
 ) -> Result<AdminResponseBody, PairIssueError> {
     let key_id = DeviceKeyId::new(key_id).map_err(PairIssueError::BadInput)?;
     let publication = kernel.profile_cache.lock_pair_publication().await;
@@ -827,8 +814,8 @@ async fn revoke_with_publication_barrier(
 async fn confirm_device_retirement(
     kernel: &Arc<crate::Kernel>,
     authorization: Option<&AuthorizedRequest>,
-    published: PublishedRemoval<std::path::PathBuf, (PrincipalId, DeviceRevocationTarget)>,
-    confirm: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
+    published: PublishedRemoval<ProfileReplacement, (PrincipalId, DeviceRevocationTarget)>,
+    confirm: impl FnOnce(&ProfileReplacement) -> std::io::Result<()>,
 ) -> Result<AdminResponseBody, PairIssueError> {
     let (owner, registration) = published.subject();
     let retired_generation = registration
