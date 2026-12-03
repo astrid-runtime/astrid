@@ -5,6 +5,7 @@ use astrid_core::principal::PrincipalId;
 use astrid_core::profile::PrincipalProfile;
 use astrid_events::kernel_api::AdminResponseBody;
 
+#[cfg(test)]
 use super::super::profile_state::ProfileStateTarget;
 use crate::kernel_router::AuthorizedRequest;
 
@@ -30,6 +31,7 @@ pub(super) async fn agent_set_enabled(
         );
     }
 
+    #[cfg(test)]
     let fallback;
     let target = if let Some(authorization) = authorization {
         let Some(target) = authorization.profile_state_target.as_ref() else {
@@ -40,8 +42,14 @@ pub(super) async fn agent_set_enabled(
         }
         target
     } else {
-        fallback = ProfileStateTarget::capture(&kernel.principal_directory, &principal, enabled);
-        &fallback
+        #[cfg(not(test))]
+        return AdminResponseBody::Error("profile mutation has no admission".to_owned());
+        #[cfg(test)]
+        {
+            fallback =
+                ProfileStateTarget::capture(&kernel.principal_directory, &principal, enabled);
+            &fallback
+        }
     };
     #[cfg(all(test, not(all(target_arch = "wasm32", target_os = "unknown"))))]
     if !enabled {
@@ -49,8 +57,6 @@ pub(super) async fn agent_set_enabled(
     }
 
     let _guard = kernel.admin_write_lock.lock().await;
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    let captured_requester = if enabled { None } else { target.uid() };
     let changed = match target.commit(&kernel.principal_directory, |owner, enabled| {
         let path = principal_profile_path(kernel, owner);
         require_principal_exists(owner, &path).map_err(err_bad_input)?;
@@ -70,12 +76,9 @@ pub(super) async fn agent_set_enabled(
         None => {
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             if !enabled
-                && let Err(message) = crate::storage_mount::retire_disabled_alias(
-                    kernel,
-                    &principal,
-                    captured_requester,
-                )
-                .await
+                && let Err(message) =
+                    crate::storage_mount::retire_disabled_alias(kernel, &principal, target.uid())
+                        .await
             {
                 return err_internal(message);
             }
@@ -86,8 +89,7 @@ pub(super) async fn agent_set_enabled(
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     if !enabled
         && let Err(message) =
-            crate::storage_mount::retire_disabled_alias(kernel, &principal, captured_requester)
-                .await
+            crate::storage_mount::retire_disabled_alias(kernel, &principal, target.uid()).await
     {
         // The profile commit already happened under the captured binding.
         // Do not write the previous enabled bit onto a later replacement.
