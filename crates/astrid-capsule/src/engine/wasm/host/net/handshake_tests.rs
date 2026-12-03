@@ -183,8 +183,8 @@ async fn handshake_unsigned_returns_no_principal() {
     assert!(response.challenge.is_none(), "no challenge without a claim");
 
     let verified = server_task.await.unwrap().expect("handshake ok");
-    assert_eq!(
-        verified, None,
+    assert!(
+        verified.is_none(),
         "unsigned handshake yields no verified principal"
     );
 }
