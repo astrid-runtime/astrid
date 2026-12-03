@@ -48,7 +48,7 @@ pub(crate) use requester_lifecycle::{
 use requester_lifecycle::{Issue, Requester};
 mod callback_frame;
 mod lease_authority;
-use lease_authority::{LeaseAuthority, resolve_owner};
+use lease_authority::{LeaseAuthority, admitted_requester_uid, resolve_owner};
 #[cfg(target_os = "macos")]
 mod callback_resolver;
 mod expiry;
@@ -259,29 +259,7 @@ async fn issue_bound_lease(
     if !mountpoint.is_absolute() {
         return Err("native storage mountpoint must be absolute".to_owned());
     }
-    let allow_cross_owner = matches!(
-        authority,
-        LeaseAuthority::Management {
-            allow_cross_owner: true,
-        },
-    );
-    let requester_uid = match authority {
-        LeaseAuthority::Process(expected) => {
-            let observed = kernel
-                .principal_directory
-                .uid_for(&caller)
-                .map_err(|error| format!("resolve storage lease requester: {error}"))?;
-            if expected != observed {
-                return Err("process projection owner changed".to_owned());
-            }
-            Some(observed)
-        },
-        LeaseAuthority::Management { .. } => match kernel.principal_directory.uid_for(&caller) {
-            Ok(uid) => Some(uid),
-            Err(_) if allow_cross_owner => None,
-            Err(error) => return Err(format!("resolve storage lease requester: {error}")),
-        },
-    };
+    let requester_uid = admitted_requester_uid(kernel, &caller, authority)?;
     let mount_id = StorageMountId::new();
     let requester = Requester::new(&caller, requester_uid);
     let issue = Issue::admit(kernel, mount_id, &caller, &requester).await?;

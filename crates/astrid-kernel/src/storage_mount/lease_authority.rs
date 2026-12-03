@@ -11,6 +11,36 @@ pub(super) enum LeaseAuthority {
     Process(astrid_core::PrincipalUid),
 }
 
+pub(super) fn admitted_requester_uid(
+    kernel: &Kernel,
+    caller: &PrincipalId,
+    authority: LeaseAuthority,
+) -> Result<Option<astrid_core::PrincipalUid>, String> {
+    let allow_cross_owner = matches!(
+        authority,
+        LeaseAuthority::Management {
+            allow_cross_owner: true,
+        },
+    );
+    match authority {
+        LeaseAuthority::Process(expected) => {
+            let observed = kernel
+                .principal_directory
+                .uid_for(caller)
+                .map_err(|error| format!("resolve storage lease requester: {error}"))?;
+            if expected != observed {
+                return Err("process projection owner changed".to_owned());
+            }
+            Ok(Some(observed))
+        },
+        LeaseAuthority::Management { .. } => match kernel.principal_directory.uid_for(caller) {
+            Ok(uid) => Ok(Some(uid)),
+            Err(_) if allow_cross_owner => Ok(None),
+            Err(error) => Err(format!("resolve storage lease requester: {error}")),
+        },
+    }
+}
+
 pub(super) async fn resolve_owner(
     kernel: &Kernel,
     caller: &PrincipalId,
