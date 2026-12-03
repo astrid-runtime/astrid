@@ -39,6 +39,7 @@ use astrid_storage::{KvBatchCondition, KvBatchMutation, KvEntryKey, KvMutationBa
 
 mod directory_source;
 mod env_edit;
+pub(super) mod env_journal;
 pub(super) mod policy;
 mod transaction_owner;
 
@@ -54,16 +55,32 @@ struct EnvSnapshot {
 }
 
 struct EnvTransaction {
-    capsule: String,
-    snapshots: Vec<EnvSnapshot>,
+    journal: Option<env_journal::Journal>,
     _default_fence: tokio::sync::OwnedRwLockWriteGuard<()>,
 }
 
 impl EnvTransaction {
-    async fn rollback(self, kernel: &Arc<crate::Kernel>) {
-        let (agent, shared) = partition_env_snapshots(self.snapshots);
-        rollback_env_snapshot_group(kernel, &self.capsule, agent).await;
-        rollback_env_snapshot_group(kernel, &self.capsule, shared).await;
+    async fn rollback(self, kernel: &Arc<crate::Kernel>) -> Result<(), String> {
+        if let Some(journal) = self.journal {
+            journal
+                .finish(kernel.kv.as_ref())
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    async fn commit(self, kernel: &crate::Kernel, output: &InstallOutput) -> Result<(), String> {
+        if let Some(journal) = self.journal {
+            let publication = output.publication.ok_or_else(|| {
+                "install with environment intent returned no publication receipt".to_owned()
+            })?;
+            journal
+                .commit(kernel.kv.as_ref(), publication)
+                .await
+                .map_err(|error| format!("commit install environment intent: {error}"))?;
+        }
+        Ok(())
     }
 }
 
@@ -254,10 +271,7 @@ async fn execute_install_transaction(
     let output = match install {
         Ok(output) => output,
         Err(error) => {
-            if let Some(transaction) = env_transaction {
-                transaction.rollback(kernel).await;
-            }
-            return Err(error);
+            return Err(rollback_failed_install(kernel, env_transaction, error).await);
         },
     };
 
@@ -268,13 +282,26 @@ async fn execute_install_transaction(
     if let Err(error) =
         activate_installed_capsule(kernel, target, admitted_uid, &output, admission.as_ref()).await
     {
-        if let Some(transaction) = env_transaction {
-            transaction.rollback(kernel).await;
-        }
-        return Err(error);
+        return Err(rollback_failed_install(kernel, env_transaction, error).await);
+    }
+    if let Some(transaction) = env_transaction {
+        transaction.commit(kernel, &output).await?;
     }
     crate::capsule_audit::record_capsule_installed(kernel, target, &output).await;
     Ok(output)
+}
+
+async fn rollback_failed_install(
+    kernel: &Arc<crate::Kernel>,
+    transaction: Option<EnvTransaction>,
+    error: String,
+) -> String {
+    if let Some(transaction) = transaction
+        && let Err(rollback) = transaction.rollback(kernel).await
+    {
+        return format!("{error}; install environment recovery pending: {rollback}");
+    }
+    error
 }
 
 fn daemon_install_options(
@@ -566,44 +593,77 @@ async fn stage_env_values(
     }
     drop(read_permit);
     let (agent, shared) = partition_env_snapshots(snapshots);
-    let stage = |group| {
-        let worker_admission = admission.cloned().map(|gate| {
-            let admit: astrid_storage::kv::KvWriteAdmission = Box::new(move || {
-                gate.permit(uid)
-                    .ok()
-                    .map(|permit| Box::new(permit) as Box<dyn Send>)
-            });
-            admit
-        });
-        apply_env_snapshot_group(kernel, group, EnvEdit::Stage, worker_admission)
+    let journal = if agent.is_empty() && shared.is_empty() {
+        None
+    } else {
+        Some(stage_env_groups(kernel, uid, &capsule, admission, &agent, &shared).await?)
     };
-    if !stage(&agent).await? {
-        return Err(
-            "stage install environment values lost a concurrent update; retry the install"
-                .to_owned(),
-        );
-    }
-    match stage(&shared).await {
-        Ok(true) => {},
-        Ok(false) => {
-            rollback_env_snapshot_group(kernel, &capsule, agent).await;
-            return Err(
-                "stage install environment values lost a concurrent update; retry the install"
-                    .to_owned(),
-            );
-        },
-        Err(error) => {
-            rollback_env_snapshot_group(kernel, &capsule, agent).await;
-            return Err(error);
-        },
-    }
-    let mut snapshots = agent;
-    snapshots.extend(shared);
     Ok(Some(EnvTransaction {
-        capsule,
-        snapshots,
+        journal,
         _default_fence: default_fence,
     }))
+}
+
+async fn stage_env_groups(
+    kernel: &Arc<crate::Kernel>,
+    uid: astrid_core::PrincipalUid,
+    capsule: &str,
+    admission: Option<&InstallAdmission>,
+    agent: &[EnvSnapshot],
+    shared: &[EnvSnapshot],
+) -> Result<env_journal::Journal, String> {
+    let journal = env_journal::Journal::begin(
+        kernel.kv.as_ref(),
+        uid,
+        capsule,
+        !agent.is_empty(),
+        !shared.is_empty(),
+        env_write_admission(admission, uid),
+    )
+    .await
+    .map_err(|error| format!("begin install environment intent: {error}"))?;
+    for (scope, group) in [
+        (EnvStorageScope::Agent, agent),
+        (EnvStorageScope::Shared, shared),
+    ] {
+        let result = apply_env_snapshot_group(
+            kernel,
+            group,
+            env_write_admission(admission, uid),
+            &journal,
+            scope,
+        )
+        .await;
+        let error = match result {
+            Ok(true) => continue,
+            Ok(false) => {
+                "stage install environment values lost a concurrent update; retry the install"
+                    .to_owned()
+            },
+            Err(error) => error,
+        };
+        if let Err(recovery) = journal.finish(kernel.kv.as_ref()).await {
+            return Err(format!(
+                "{error}; install environment recovery pending: {recovery}"
+            ));
+        }
+        return Err(error);
+    }
+    Ok(journal)
+}
+
+fn env_write_admission(
+    admission: Option<&InstallAdmission>,
+    uid: astrid_core::PrincipalUid,
+) -> Option<astrid_storage::kv::KvWriteAdmission> {
+    admission.cloned().map(|gate| {
+        let admit: astrid_storage::kv::KvWriteAdmission = Box::new(move || {
+            gate.permit(uid)
+                .ok()
+                .map(|permit| Box::new(permit) as Box<dyn Send>)
+        });
+        admit
+    })
 }
 
 fn validate_env_values(
@@ -733,8 +793,9 @@ fn partition_env_snapshots(snapshots: Vec<EnvSnapshot>) -> (Vec<EnvSnapshot>, Ve
 async fn apply_env_snapshot_group(
     kernel: &Arc<crate::Kernel>,
     snapshots: &[EnvSnapshot],
-    edit: EnvEdit,
     admission: Option<astrid_storage::kv::KvWriteAdmission>,
+    journal: &env_journal::Journal,
+    scope: EnvStorageScope,
 ) -> Result<bool, String> {
     if snapshots.is_empty() {
         return Ok(true);
@@ -742,7 +803,7 @@ async fn apply_env_snapshot_group(
     let mut conditions = Vec::with_capacity(snapshots.len());
     let mut mutations = Vec::with_capacity(snapshots.len());
     for snapshot in snapshots {
-        let (key, expected, replacement) = edit.operands(
+        let (key, expected, replacement) = EnvEdit::Stage.operands(
             snapshot.key.clone(),
             snapshot.previous.clone(),
             snapshot.staged.clone(),
@@ -756,6 +817,9 @@ async fn apply_env_snapshot_group(
             None => KvBatchMutation::Delete { key },
         });
     }
+    journal
+        .record_scope(scope, snapshots, &mut conditions, &mut mutations)
+        .map_err(|error| format!("record install environment undo: {error}"))?;
     let batch = KvMutationBatch::new(conditions, mutations)
         .map_err(|error| format!("construct environment mutation batch: {error}"))?;
     let outcome = match admission {
@@ -765,37 +829,6 @@ async fn apply_env_snapshot_group(
     .map_err(|error| format!("stage install environment values atomically: {error}"))?
     .ok_or_else(|| "hosted install environment write was not admitted".to_owned())?;
     Ok(outcome.applied)
-}
-
-async fn rollback_env_snapshot_group(
-    kernel: &Arc<crate::Kernel>,
-    capsule: &str,
-    snapshots: Vec<EnvSnapshot>,
-) {
-    // Staging is all-or-nothing, but rollback must preserve each later edit
-    // independently. One changed key must not strand unrelated staged values.
-    // Each single-key batch still atomically compares and restores its snapshot.
-    for snapshot in snapshots {
-        match apply_env_snapshot_group(
-            kernel,
-            std::slice::from_ref(&snapshot),
-            EnvEdit::Restore,
-            None,
-        )
-        .await
-        {
-            Ok(true) => {},
-            Ok(false) => tracing::warn!(
-                capsule = %capsule,
-                "environment rollback preserved a concurrently changed key"
-            ),
-            Err(error) => tracing::error!(
-                capsule = %capsule,
-                error = %error,
-                "failed to restore a pre-install environment value"
-            ),
-        }
-    }
 }
 
 async fn activate_installed_capsule(

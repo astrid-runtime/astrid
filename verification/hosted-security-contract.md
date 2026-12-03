@@ -359,13 +359,31 @@ compensation. A native regression detaches the install observer after
 staging, checks that shutdown and concurrent configuration remain fenced,
 and observes rollback of the installed environment value after denial at
 the native install worker. Tokio task retention and ordered runtime
-shutdown are native boundaries. In-memory compensation cannot reconcile
-persistent environment edits after process failure; a durable intent and
-replay argument remain open.
+shutdown are native boundaries.
+
+Hosted install now persists one environment intent before staging either
+owner’s values. Each owner writes its undo row atomically with its own
+environment edits. The system intent holds the attempt identifier, immutable
+principal UID, capsule identifier, and expected scopes. The undo values stay
+in the namespace of their original durable owner. Successful activation
+records the exact package publication receipt before clearing the undo rows.
+Native startup resolves the intent before opening ingress. Pending recovery
+restores each value only when it still equals the recorded staged value.
+Committed recovery clears the records and retains the staged values. A
+failed recovery blocks startup. The Verus consumer checks the recovery
+decision and preserves the exact target, expected value, and replacement.
+
+The recovery proof relies on native atomic batch durability, logical-to-durable
+KV resolution and exact value comparison. Package and hook effects still
+need a proof that relates them to the environment decision across crashes. A crash
+after package publication and before the environment commit can leave the
+package published while startup compensates the environment. Recovery can
+also block startup if the recorded principal was reclaimed before its undo row
+could be inspected.
 
 The directory installer selects install or upgrade from the same verified package observation it uses to bind the later catalog change. A mismatched wire generation stops before the installer stores the WASM or invokes a hook. The catalog check refuses publication if the selected package has since been replaced. Effects that occur between those points, including the hook, still need a proof of their own admission and target at the moment they act. Remaining coverage includes the selected source and phase, the target principal and installation at the point each effect is admitted, the staged and restored environment values, the hook’s actual capabilities and effect destinations, and the behavior when the install task is cancelled or the daemon restarts. The final activation and any rollback must preserve ownership of their exact artifacts.
 
-Install environment staging and compensation build conditional KV writes from the same snapshot structure. The production Verus selector sends the previous value as the comparison and the staged value as the replacement. Compensation reverses those operands, keeping absence as an ordinary value in either position. The snapshot retains the validated logical key used to read the previous value. Stage and restore use that key for both the condition and mutation, without rebuilding it from an alias, UID or capsule name at compensation time. The consumer proves that a single captured key passes unchanged through both directions. A verified destination selector retains the exact principal, capsule, and field for text and chooses the exact system scope for a site secret. Its composed consumer preserves the resulting address through stage and restore. Store atomicity and native logical-to-durable key resolution remain refinement boundaries. An unexpected task or process failure between individual batches still needs durable recovery.
+Install environment staging and compensation build conditional KV writes from the same snapshot structure. The production Verus selector sends the previous value as the comparison and the staged value as the replacement. Compensation reverses those operands, keeping absence as an ordinary value in either position. The snapshot retains the validated logical key used to read the previous value. Stage and restore use that key for both the condition and mutation, without rebuilding it from an alias, UID or capsule name at compensation time. The consumer proves that a single captured key passes unchanged through both directions. A verified destination selector retains the exact principal, capsule, and field for text and chooses the exact system scope for a site secret. Its composed consumer preserves the resulting address through stage and restore. Store atomicity and native logical-to-durable key resolution remain refinement boundaries. The durable recovery path reconstructs the same UID- or system-owned namespace from the intent and the field from the undo row. That reconstruction and the ordering of writes across owners remain native refinement obligations.
 
 Principal reclamation follows a separate administrative route. It first reserves the alias for deletion, then takes the capsule loader lock to publish retirement. Install activation also takes a loader lock. Earlier installer effects already run on a blocking worker, including filesystem staging and the lifecycle hook. The hook receives an admitted UID when durable storage is configured, but its host state has no principal invocation tracker. The loader lock therefore gives no ordering between this worker and reclamation. The batch archive, local archive and local directory workers each need an install lifetime retained by the worker independently of the async waiter. The retirement reservation must exclude new work for that alias, including after recovery, before any route can reclaim it. This is an open production refinement obligation.
 

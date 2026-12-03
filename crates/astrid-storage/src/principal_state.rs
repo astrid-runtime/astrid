@@ -296,25 +296,31 @@ impl KvPrincipalResolver<StateOwner> for StateOwnerResolver {
     fn resolve(&self, namespace: &str) -> StorageResult<StateOwner> {
         if let Some((principal, control)) = namespace.split_once(":control:") {
             if principal == "system"
-                && matches!(control, "audit" | "audit-lane" | "invites" | "pair-tokens")
+                && matches!(
+                    control,
+                    "audit" | "audit-lane" | "invites" | "pair-tokens" | "install-env-journal"
+                )
             {
                 return Ok(StateOwner::System);
             }
             // Fixed principal control projections have no capsule suffix. They
             // remain distinct from env/secret views so ordinary capsule code
             // cannot address distro provenance or install-resume receipts.
-            if matches!(control, "distro" | "capsule-install-resume") {
+            if matches!(
+                control,
+                "distro" | "capsule-install-resume" | "install-env-journal"
+            ) {
                 let uid_text = principal.strip_prefix("principal-uid:").ok_or_else(|| {
                     StorageError::InvalidKey(
-                        "principal distro namespace must use immutable principal-uid".to_owned(),
+                        "principal control namespace must use immutable principal-uid".to_owned(),
                     )
                 })?;
                 let uid = uid_text.parse::<PrincipalUid>().map_err(|error| {
-                    StorageError::InvalidKey(format!("invalid principal distro UID: {error}"))
+                    StorageError::InvalidKey(format!("invalid principal control UID: {error}"))
                 })?;
                 if !self.principals.contains_uid(uid) {
                     return Err(StorageError::InvalidKey(
-                        "principal distro UID is not an admitted durable identity".to_owned(),
+                        "principal control UID is not an admitted durable identity".to_owned(),
                     ));
                 }
                 return Ok(StateOwner::Principal(uid));

@@ -1,5 +1,5 @@
 //! Compose the production stage and restore selectors on one addressed value.
-use crate::install_env_edit::{Destination, EnvEdit, destination};
+use crate::install_env_edit::{Destination, EnvEdit, Recovery, destination, recovery, restoration};
 use vstd::prelude::*;
 
 verus! {
@@ -29,6 +29,25 @@ fn restore_selected_install_value(
     let address = destination(is_secret, owner, capsule, field);
     let (address, expected, replacement) = EnvEdit::Stage.operands(address, previous, staged);
     EnvEdit::Restore.operands(address, expected, replacement)
+}
+
+fn recover_install_value<K, T>(
+    committed: bool,
+    exact_staged_value: bool,
+    key: K,
+    previous: T,
+    staged: T,
+) -> (restore: Option<(K, T, T)>)
+    ensures restore == if !committed && exact_staged_value {
+        Some((key, staged, previous))
+    } else {
+        None
+    },
+{
+    match recovery(committed) {
+        Recovery::Clear => None,
+        Recovery::Inspect => restoration(exact_staged_value, key, previous, staged),
+    }
 }
 
 }

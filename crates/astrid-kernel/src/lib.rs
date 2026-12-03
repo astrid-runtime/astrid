@@ -1107,6 +1107,13 @@ impl Kernel {
             &device_sessions,
         )?;
 
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        kernel_router::recover_install_environment(kv.as_ref())
+            .await
+            .map_err(|error| {
+                std::io::Error::other(format!("Failed to recover install environment: {error}"))
+            })?;
+
         #[cfg(not(target_family = "wasm"))]
         if let Some(store) = &principal_store {
             pair_token::DurablePairTokenStore::new(store.kv())

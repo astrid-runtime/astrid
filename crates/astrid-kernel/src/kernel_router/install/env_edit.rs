@@ -49,4 +49,27 @@ impl EnvEdit {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Recovery {
+    Clear,
+    Inspect,
+}
+
+pub(super) fn recovery(committed: bool) -> (out: Recovery)
+    ensures (out is Clear) == committed,
+{
+    if committed { Recovery::Clear } else { Recovery::Inspect }
+}
+
+pub(super) fn restoration<K, T>(
+    current_matches_staged: bool,
+    key: K,
+    previous: T,
+    staged: T,
+) -> (out: Option<(K, T, T)>)
+    ensures out == if current_matches_staged { Some((key, staged, previous)) } else { None },
+{
+    if current_matches_staged { Some(EnvEdit::Restore.operands(key, previous, staged)) } else { None }
+}
+
 }

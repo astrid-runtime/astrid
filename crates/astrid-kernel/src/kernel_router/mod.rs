@@ -8,6 +8,7 @@ mod device_scope;
 /// `astrid-capsule-install` library so the daemon and the CLI reach
 /// disk through the same code path.
 mod install;
+pub(crate) use install::env_journal::recover as recover_install_environment;
 mod install_batch;
 mod install_batch_archive;
 mod install_generation;

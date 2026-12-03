@@ -61,14 +61,14 @@ async fn installs_without_env_changes_keep_the_publication_fence() {
             .await
             .unwrap()
             .expect("even a no-op environment must fence package publication");
-        assert!(transaction.snapshots.is_empty());
+        assert!(transaction.journal.is_none());
         assert!(kernel.env_install_fence.try_write().is_err());
         assert!(
             stage_fixture_env(&kernel, &principal, uid, &source, values, None)
                 .await
                 .is_err()
         );
-        transaction.rollback(&kernel).await;
+        transaction.rollback(&kernel).await.unwrap();
         assert!(kernel.env_install_fence.try_write().is_ok());
     }
 }
@@ -103,12 +103,12 @@ async fn overlapping_failed_installs_cannot_restore_another_staged_value() {
         values[0].value = "second-staged".into();
         let overlap = stage_fixture_env(&kernel, &principal, uid, &source, &values, None).await;
         assert!(matches!(overlap, Err(error) if error.contains("retry the install")));
-        first.rollback(&kernel).await;
+        first.rollback(&kernel).await.unwrap();
         let second = stage_fixture_env(&kernel, &principal, uid, &source, &values, None)
             .await
             .unwrap()
             .unwrap();
-        second.rollback(&kernel).await;
+        second.rollback(&kernel).await.unwrap();
         assert_eq!(
             kernel
                 .kv
@@ -188,7 +188,7 @@ async fn rollback_restores_other_keys_after_concurrent_set_and_delete() {
                 AdminResponseBody::Success(_)
             ));
         }
-        transaction.rollback(&kernel).await;
+        transaction.rollback(&kernel).await.unwrap();
         for (value, expected) in values.iter().zip([
             Some(b"operator".to_vec()),
             None,
@@ -259,7 +259,7 @@ async fn conditional_defaults_retry_after_failed_install_rollback() {
         assert!(
             matches!(response, AdminResponseBody::Error(error) if error.contains("retry initialization"))
         );
-        transaction.rollback(&kernel).await;
+        transaction.rollback(&kernel).await.unwrap();
         let response = dispatch_as_operator(&kernel, &principal, request).await;
         assert!(
             matches!(response, AdminResponseBody::Success(value) if value == serde_json::json!({}))
@@ -362,7 +362,7 @@ async fn install_env_transaction_restores_existing_text_and_secret_values() {
             .unwrap(),
         Some(b"new-secret".to_vec())
     );
-    transaction.rollback(&kernel).await;
+    transaction.rollback(&kernel).await.unwrap();
     assert_eq!(
         plain
             .get(&astrid_storage::env::env_key("PLAIN"))
@@ -448,7 +448,7 @@ async fn env_rollback_does_not_clobber_a_concurrent_edit() {
         .set(&plain_namespace, &plain_key, b"operator-edit".to_vec())
         .await
         .unwrap();
-    transaction.rollback(&kernel).await;
+    transaction.rollback(&kernel).await.unwrap();
     assert_eq!(
         kernel.kv.get(&plain_namespace, &plain_key).await.unwrap(),
         Some(b"operator-edit".to_vec())
@@ -659,9 +659,9 @@ async fn dropping_install_observer_keeps_environment_rollback_and_shutdown_permi
     let calls = AtomicUsize::new(0);
     let admission = InstallAdmission::new(move |owner| {
         assert_eq!(owner, uid);
-        // Initial binding, source read, env snapshots and env write succeed.
+        // Initial binding, source read, env snapshots, intent and env write succeed.
         // The native install worker then waits before declining its permit.
-        if calls.fetch_add(1, Ordering::SeqCst) == 4 {
+        if calls.fetch_add(1, Ordering::SeqCst) == 5 {
             worker_entered
                 .lock()
                 .unwrap()

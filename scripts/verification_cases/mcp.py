@@ -12,6 +12,18 @@ def defects():
         lambda text: replace_once(text, "    if is_secret {", "    if true {"),
         env_edit,
     )
+    for description, original, weakened in [
+        ("restore a committed value", "if committed { Recovery::Clear", "if false { Recovery::Clear"),
+        ("overwrite a divergent value", "if current_matches_staged { Some(", "if true { Some("),
+    ]:
+        yield (
+            f"Install environment recovery may {description}",
+            env_edit,
+            lambda text, original=original, weakened=weakened: replace_once(
+                text, "\n    " + original, "\n    " + weakened
+            ),
+            env_edit,
+        )
     transaction = Path("crates/astrid-kernel/src/kernel_router/install/transaction_owner.rs")
     yield (
         "Detached install may lose the exact request or its shutdown permit",

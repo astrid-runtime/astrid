@@ -69,7 +69,7 @@ impl CapsulePublicationIdentity {
         Self { generation, installation }
     }
 
-    pub(super) closed spec fn files(self) -> (ObjectId, ObjectId, ObjectId, Option<ObjectId>) {
+    pub closed spec fn files(self) -> (ObjectId, ObjectId, ObjectId, Option<ObjectId>) {
         (self.generation.archive, self.generation.metadata, self.generation.authority, self.installation)
     }
 
@@ -109,12 +109,18 @@ impl CapsulePublicationIdentity {
             && out[2] == Some(self.files().2)
             && out[3] == self.files().3,
     {
-        [
-            Some(self.generation.archive),
-            Some(self.generation.metadata),
-            Some(self.generation.authority),
-            self.installation,
-        ]
+        self.object_ids()
+    }
+
+    /// The exact durable files and installation marker in this receipt.
+    #[must_use]
+    pub const fn object_ids(self) -> (out: [Option<ObjectId>; 4])
+        ensures out[0] == Some(self.files().0)
+            && out[1] == Some(self.files().1)
+            && out[2] == Some(self.files().2)
+            && out[3] == self.files().3,
+    {
+        [Some(self.generation.archive), Some(self.generation.metadata), Some(self.generation.authority), self.installation]
     }
 
     pub closed spec fn content_generation(self) -> CapsulePackageGeneration {
