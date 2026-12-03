@@ -1581,6 +1581,79 @@ async fn cancelled_revocation_still_drains_an_admitted_read() {
     .expect("listener must finish revocation after the accepted read drains");
 }
 
+#[tokio::test]
+async fn mount_reply_withholds_the_body_after_expiry_or_revocation() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    for expire in [true, false] {
+        let lease = issue_lease(
+            &kernel,
+            caller.clone(),
+            false,
+            StorageProviderViewV1::Principal(caller.clone()),
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadOnly,
+            "test-provider".to_owned(),
+            temporary.path().join("mount"),
+        )
+        .await
+        .unwrap();
+        let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+        let outcome = dispatch_v1_operation(
+            &state,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::ReadDirectory {
+                path: String::new(),
+            },
+        )
+        .await;
+        assert!(matches!(outcome, StorageFilesystemOutcomeV1::Success(_)));
+        let response = StorageFilesystemResponseV1 {
+            protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
+            request_id: "buffered-mount-reply".to_owned(),
+            outcome,
+        };
+        let response = if expire {
+            CallbackResponse::V1(response)
+        } else {
+            CallbackResponse::V2(response_v2(response))
+        };
+        // The prefix fits exactly, so the actual production framing function
+        // suspends before any result bytes can enter this transport.
+        let (mut writer, mut reader) = tokio::io::duplex(4);
+        {
+            let mut write = std::pin::pin!(write_response(&mut writer, &state, response));
+            std::future::poll_fn(|cx| {
+                assert!(write.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            let prefix = reader.read_u32().await.unwrap();
+            assert!(prefix > 0);
+            if expire {
+                state.expiry.elapse_idle_for_test();
+            } else {
+                revoke_lease(&kernel, &caller, false, lease.mount_id)
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(
+                write.await.unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+        drop(writer);
+        let mut body = Vec::new();
+        reader.read_to_end(&mut body).await.unwrap();
+        assert!(body.is_empty());
+        revoke_lease_if_present(&kernel, &caller, false, lease.mount_id)
+            .await
+            .unwrap();
+    }
+}
+
 async fn dispatch_v1_operation(
     state: &Arc<StorageMountLeaseState>,
     token: &str,

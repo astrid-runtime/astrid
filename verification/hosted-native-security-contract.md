@@ -306,9 +306,22 @@ cleanup if the revocation request is dropped after it seals the fence. Verus
 checks the production fence state transitions for sealing both before and
 after the second admission. The regressions exercise cancellation of a
 blocking worker's waiter and cancellation of a revocation that is draining
-an admitted read. The mutex and permit lifetime, listener cleanup, native
-socket response writes and durable backend execution remain refinement
-obligations.
+an admitted read.
+
+The transport uses the lease that handled the request for every response
+write and flush poll. A synchronous fence observation holds the lease
+admission mutex through one raw poll. Polls of a backend response also hold
+the lease's deadline mutex. Only the fixed stale response can be written
+after expiry, and even that frame is refused once the fence is sealed.
+Retirement signals the connection and cancels a pending read or write.
+The checked fence transition consumes a supplied poll only when open.
+Its composition admits one prefix poll, seals the same fence, and
+refuses the body poll. The native regression exercises the production
+V1 and V2 framing with the length prefix already accepted, then expires
+or revokes the lease before the reply body can enter the transport.
+Bytes accepted before sealing, response encoding, mutex and timer
+correspondence, and durable backend execution remain outside these
+transport checks.
 
 
 At lease issue, the native subtree selector accepts the exact spellings

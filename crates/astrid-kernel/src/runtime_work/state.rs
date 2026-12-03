@@ -57,6 +57,16 @@ impl State {
         Some(active == 0)
     }
 
+    /// Order one synchronous transport poll against sealing this fence.
+    pub(super) fn while_open<T, F: FnOnce() -> T>(&self, poll: F) -> (result: Option<T>)
+        requires !self.parts().0 ==> poll.requires(()),
+        ensures
+            self.parts().0 ==> result.is_none(),
+            !self.parts().0 ==> (result matches Some(value) && poll.ensures((), value)),
+    {
+        if self.closing { None } else { Some(poll()) }
+    }
+
     pub(super) fn drained(&self) -> (drained: bool)
         ensures drained == (self.parts().0 && self.parts().1 == 0),
     {

@@ -81,6 +81,11 @@ impl LeaseExpiry {
         self.lock().live(Clock::now())
     }
 
+    pub(super) fn while_live<T>(&self, poll: impl FnOnce() -> T) -> Option<T> {
+        let mut deadline = self.lock();
+        deadline.live(Clock::now()).then(poll)
+    }
+
     pub(super) fn renew(&self) {
         self.lock().renew(Clock::now());
     }

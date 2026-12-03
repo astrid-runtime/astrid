@@ -56,6 +56,10 @@ impl RuntimeWork {
         }
     }
 
+    pub(crate) fn while_open<T>(&self, poll: impl FnOnce() -> T) -> Option<T> {
+        self.state().while_open(poll)
+    }
+
     pub(crate) fn seal(&self) {
         self.state().close();
     }

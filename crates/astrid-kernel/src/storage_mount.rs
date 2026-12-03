@@ -159,6 +159,19 @@ impl StorageMountLeaseState {
         self.is_live().then_some(permit)
     }
 
+    fn with_reply_poll<T>(&self, requires_live: bool, poll: impl FnOnce() -> T) -> Option<T> {
+        self.callbacks
+            .while_open(|| {
+                if requires_live {
+                    self.expiry.while_live(poll)
+                } else {
+                    // The fixed stale notice carries no backend result.
+                    Some(poll())
+                }
+            })
+            .flatten()
+    }
+
     #[cfg(test)]
     pub(crate) fn mark_revoked_for_test(&self) {
         self.revoked.store(true, Ordering::Release);
@@ -611,14 +624,21 @@ async fn handle_connection(
     state: Arc<StorageMountLeaseState>,
     mut stream: LocalStream,
 ) {
-    loop {
-        let Ok(Some(request)) = read_request(&mut stream).await else {
-            return;
-        };
-        let response = dispatch_request(&state, request).await;
-        if write_response(&mut stream, response).await.is_err() {
-            return;
-        }
+    let mut shutdown = state.shutdown_tx.subscribe();
+    tokio::select! {
+        biased;
+        _ = shutdown.wait_for(|closed| *closed) => {},
+        () = async {
+            loop {
+                let Ok(Some(request)) = read_request(&mut stream).await else {
+                    return;
+                };
+                let response = dispatch_request(&state, request).await;
+                if write_response(&mut stream, &state, response).await.is_err() {
+                    return;
+                }
+            }
+        } => {},
     }
 }
 

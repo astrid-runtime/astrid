@@ -67,4 +67,20 @@ fn close_during_mount_effect(state: &mut State)
     assert(drained);
 }
 
+// A successful prefix poll accepted by the transport does not authorize
+// another poll for the body after this lease's fence has closed.
+fn seal_between_reply_polls<T, U, P: FnOnce() -> T, B: FnOnce() -> U>(
+    state: &mut State, prefix: P, body: B,
+) -> (result: Option<T>)
+    requires !old(state).parts().0, prefix.requires(()),
+    ensures final(state).parts() == (true, old(state).parts().1),
+        result matches Some(value) && prefix.ensures((), value),
+{
+    let prefix_result = state.while_open(prefix);
+    state.close();
+    let body_result = state.while_open(body);
+    assert(body_result.is_none());
+    prefix_result
+}
+
 }
