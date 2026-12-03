@@ -139,6 +139,24 @@ fn authorize(
 // ── Full cross-tenant matrix ─────────────────────────────────────────
 
 #[test]
+fn admin_client_topics_match_the_kernel_audit_method() {
+    use astrid_uplink::admin_client::{request_topic, response_topic, topic_suffix};
+
+    for kind in all_admin_variants() {
+        let method = admin_request_method(&kind);
+        let suffix = method
+            .strip_prefix("admin.")
+            .expect("canonical audit prefix");
+        assert_eq!(topic_suffix(&kind), suffix);
+        assert_eq!(request_topic(&kind).as_str(), format!("astrid.v1.{method}"));
+        assert_eq!(
+            response_topic(&kind).as_str(),
+            format!("astrid.v1.admin.response.{suffix}")
+        );
+    }
+}
+
+#[test]
 fn admin_group_passes_every_admin_topic() {
     let groups = GroupConfig::builtin_only();
     let profile = admin_profile();

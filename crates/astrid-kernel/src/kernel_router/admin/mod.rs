@@ -48,6 +48,8 @@ mod principal_ownership;
 mod quota;
 mod request_authorization;
 mod request_route;
+#[cfg(test)]
+mod request_route_tests;
 mod self_device_revocation;
 #[cfg(test)]
 mod state_tests;
@@ -183,8 +185,8 @@ pub(crate) fn spawn_admin_router(kernel: Arc<crate::Kernel>) -> astrid_runtime::
                                     &kernel,
                                     message,
                                     &expected,
-                                    &caller.principal,
-                                    mismatched.request_id,
+                                    caller.principal,
+                                    mismatched,
                                 );
                                 continue;
                             },
@@ -214,25 +216,56 @@ fn reject_mismatched_topic(
     kernel: &Arc<crate::Kernel>,
     message: &astrid_events::IpcMessage,
     expected: &Topic,
-    caller: &PrincipalId,
-    request_id: Option<String>,
+    caller: PrincipalId,
+    req: AdminKernelRequest,
 ) {
+    const REASON: &str = "admin request topic does not match its operation";
+    const AUDITED_TOPIC_CHARS: usize = 256;
     warn!(
         security_event = true,
         topic = %message.topic,
         expected = %expected,
         "Rejected admin request on a topic for a different operation"
     );
-    publish_response(
-        kernel,
-        admin_response_topic(&message.topic),
-        caller.as_str(),
-        message.device_stamp(),
-        AdminKernelResponse::for_request(
-            request_id,
-            AdminResponseBody::Error("admin request topic does not match its operation".into()),
-        ),
-    );
+    let actual_topic: String = message
+        .topic
+        .as_str()
+        .chars()
+        .take(AUDITED_TOPIC_CHARS)
+        .collect();
+    let expected_topic = expected.as_str().to_owned();
+    let response_topic = admin_response_topic(&message.topic);
+    let device = astrid_events::ipc::OwnedDeviceStamp::from(message.device_stamp());
+    let kernel = Arc::clone(kernel);
+    astrid_runtime::spawn(async move {
+        let device = device.as_stamp();
+        if let Some(_work) = kernel.runtime_work.admit() {
+            record_admin_audit(
+                &kernel,
+                AdminAuditEntry {
+                    caller: &caller,
+                    method: admin_request_method(&req.kind),
+                    required_cap: required_capability_for_admin_request(&req.kind, resolve_admin_scope(&req.kind, &caller)),
+                    device_key_id: device.fingerprint,
+                    target_principal: admin_target_principal(&req.kind).cloned(),
+                    params: Some(serde_json::json!({ "topic": actual_topic, "expected_topic": expected_topic })),
+                    authorization: AuthorizationProof::Denied { reason: REASON.to_owned() },
+                    outcome: AuditOutcome::failure(REASON),
+                },
+            )
+            .await;
+        }
+        publish_response(
+            &kernel,
+            response_topic,
+            caller.as_str(),
+            device,
+            AdminKernelResponse::for_request(
+                req.request_id,
+                AdminResponseBody::Error(REASON.into()),
+            ),
+        );
+    });
 }
 
 /// Record and reject an admin request that crossed the IPC boundary without a

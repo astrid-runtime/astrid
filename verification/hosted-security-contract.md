@@ -153,7 +153,7 @@ Both bus-direct gateway clients require native reply publication authority befor
 
 ## Hosted management IPC inventory
 
-For a tagged administrative request, the kernel checks that the exact inbound topic names the operation decoded from its body before invoking caller authorization or dispatch. The caller receives a correlated rejection for mismatches. Gateway and native admin clients and the kernel audit method share the exhaustive operation mapping. Verus checks that the ingress selector returns the original request, including all target data, only after exact topic equality. Topic construction, Serde decoding, native authorization and individual effect handoffs have separate refinement obligations.
+For a tagged administrative request, the kernel checks that the exact inbound topic names the operation decoded from its body before invoking caller authorization or dispatch. When runtime work admission is available, the kernel awaits the normal audit append for a mismatch denial before sending the correlated rejection. The denial includes the received and expected topics. Audit storage failure does not permit dispatch. Gateway and native admin clients and the kernel audit method share an exhaustive operation mapping with compile-time rejection of duplicate suffixes. Verus checks that the ingress selector returns the original request, including all target data, only after exact topic equality. Topic construction, Serde decoding, native authorization and individual effect handoffs have separate refinement obligations.
 
 The request bus has two management subscribers. The kernel subscriber decodes
 20 variants of `KernelRequest` and the separately decoded projection diagnostic. The admin subscriber decodes 48 variants

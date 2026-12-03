@@ -2,64 +2,85 @@
 
 use super::AdminRequestKind;
 
-/// Stable wire-name identifier for an [`AdminRequestKind`] — used as
-/// the `method` field on administrative audit entries and IPC routing.
+// The exhaustive table constructs both wire spellings and rejects duplicate
+// suffix literals at compile time.
+macro_rules! admin_routes {
+    ($($kind:pat => $suffix:literal),+ $(,)?) => {
+        const fn admin_route(req: &AdminRequestKind) -> (&'static str, &'static str) {
+            match req {
+                $($kind => (concat!("admin.", $suffix), $suffix)),+
+            }
+        }
+
+        const _: fn(&str) = |suffix| {
+            #[deny(unreachable_patterns)]
+            match suffix {
+                $($suffix => ()),+,
+                _ => (),
+            }
+        };
+    };
+}
+
+admin_routes! {
+    AdminRequestKind::AgentCreate { .. } => "agent.create",
+    AdminRequestKind::AgentDelete { .. } => "agent.delete",
+    AdminRequestKind::AgentEnable { .. } => "agent.enable",
+    AdminRequestKind::AgentDisable { .. } => "agent.disable",
+    AdminRequestKind::AgentModify { .. } => "agent.modify",
+    AdminRequestKind::AgentList => "agent.list",
+    AdminRequestKind::UserPrincipalList => "user.principals",
+    AdminRequestKind::UserPrincipalClaim { .. } => "user.principal.claim",
+    AdminRequestKind::QuotaSet { .. } => "quota.set",
+    AdminRequestKind::QuotaUserList => "quota.user_list",
+    AdminRequestKind::QuotaAssignUser { .. } => "quota.assign_user",
+    AdminRequestKind::QuotaGet { .. } => "quota.get",
+    AdminRequestKind::UsageGet { .. } => "usage.get",
+    AdminRequestKind::EnvSet { .. } => "env.set",
+    AdminRequestKind::EnvSetIfAbsent { .. } => "env.set_if_absent",
+    AdminRequestKind::EnvList { .. } => "env.list",
+    AdminRequestKind::EnvDelete { .. } => "env.delete",
+    AdminRequestKind::DistroLockGet { .. } => "distro.lock.get",
+    AdminRequestKind::DistroLockSet { .. } => "distro.lock.set",
+    AdminRequestKind::DistroSelfGrant => "distro.self.grant",
+    AdminRequestKind::GroupCreate { .. } => "group.create",
+    AdminRequestKind::GroupDelete { .. } => "group.delete",
+    AdminRequestKind::GroupModify { .. } => "group.modify",
+    AdminRequestKind::GroupList => "group.list",
+    AdminRequestKind::CapsGrant { .. } => "caps.grant",
+    AdminRequestKind::CapsRevoke { .. } => "caps.revoke",
+    AdminRequestKind::CapsTokenMint { .. } => "caps.token.mint",
+    AdminRequestKind::CapsTokenRevoke { .. } => "caps.token.revoke",
+    AdminRequestKind::CapsTokenList { .. } => "caps.token.list",
+    AdminRequestKind::InviteIssue { .. } => "invite.issue",
+    AdminRequestKind::InviteRedeem { .. } => "invite.redeem",
+    AdminRequestKind::InviteList => "invite.list",
+    AdminRequestKind::InviteRevoke { .. } => "invite.revoke",
+    AdminRequestKind::PairDeviceIssue { .. } => "auth.pair.issue",
+    AdminRequestKind::PairDeviceRedeem { .. } => "auth.pair.redeem",
+    AdminRequestKind::PairDeviceList { .. } => "auth.pair.list",
+    AdminRequestKind::PairDeviceRevoke { .. } => "auth.pair.revoke",
+    AdminRequestKind::AuditStats => "audit.stats",
+    AdminRequestKind::AuditPrune { .. } => "audit.prune",
+    AdminRequestKind::AuditHealth => "audit.health",
+    AdminRequestKind::AuditHeads => "audit.heads",
+    AdminRequestKind::AuditExport(_) => "audit.export",
+    AdminRequestKind::AuditAnchorMark(_) => "audit.anchor_mark",
+    AdminRequestKind::AuditAnchorStatus => "audit.anchor_status",
+    AdminRequestKind::StorageMountIssue { .. } => "storage.mount.issue",
+    AdminRequestKind::StorageMountStatus { .. } => "storage.mount.status",
+    AdminRequestKind::StorageMountSync { .. } => "storage.mount.sync",
+    AdminRequestKind::StorageMountRevoke { .. } => "storage.mount.revoke",
+}
+
+/// Stable administrative method recorded by the kernel audit log.
 #[must_use]
-pub const fn admin_request_method(req: &AdminRequestKind) -> &'static str {
-    match req {
-        AdminRequestKind::AgentCreate { .. } => "admin.agent.create",
-        AdminRequestKind::AgentDelete { .. } => "admin.agent.delete",
-        AdminRequestKind::AgentEnable { .. } => "admin.agent.enable",
-        AdminRequestKind::AgentDisable { .. } => "admin.agent.disable",
-        AdminRequestKind::AgentModify { .. } => "admin.agent.modify",
-        AdminRequestKind::AgentList => "admin.agent.list",
-        AdminRequestKind::UserPrincipalList => "admin.user.principals",
-        AdminRequestKind::UserPrincipalClaim { .. } => "admin.user.principal.claim",
-        AdminRequestKind::QuotaSet { .. } => "admin.quota.set",
-        AdminRequestKind::QuotaUserList => "admin.quota.user_list",
-        AdminRequestKind::QuotaAssignUser { .. } => "admin.quota.assign_user",
-        AdminRequestKind::QuotaGet { .. } => "admin.quota.get",
-        AdminRequestKind::UsageGet { .. } => "admin.usage.get",
-        AdminRequestKind::EnvSet { .. } => "admin.env.set",
-        AdminRequestKind::EnvSetIfAbsent { .. } => "admin.env.set_if_absent",
-        AdminRequestKind::EnvList { .. } => "admin.env.list",
-        AdminRequestKind::EnvDelete { .. } => "admin.env.delete",
-        AdminRequestKind::DistroLockGet { .. } => "admin.distro.lock.get",
-        AdminRequestKind::DistroLockSet { .. } => "admin.distro.lock.set",
-        AdminRequestKind::DistroSelfGrant => "admin.distro.self.grant",
-        AdminRequestKind::GroupCreate { .. } => "admin.group.create",
-        AdminRequestKind::GroupDelete { .. } => "admin.group.delete",
-        AdminRequestKind::GroupModify { .. } => "admin.group.modify",
-        AdminRequestKind::GroupList => "admin.group.list",
-        AdminRequestKind::CapsGrant { .. } => "admin.caps.grant",
-        AdminRequestKind::CapsRevoke { .. } => "admin.caps.revoke",
-        AdminRequestKind::CapsTokenMint { .. } => "admin.caps.token.mint",
-        AdminRequestKind::CapsTokenRevoke { .. } => "admin.caps.token.revoke",
-        AdminRequestKind::CapsTokenList { .. } => "admin.caps.token.list",
-        AdminRequestKind::InviteIssue { .. } => "admin.invite.issue",
-        AdminRequestKind::InviteRedeem { .. } => "admin.invite.redeem",
-        AdminRequestKind::InviteList => "admin.invite.list",
-        AdminRequestKind::InviteRevoke { .. } => "admin.invite.revoke",
-        AdminRequestKind::PairDeviceIssue { .. } => "admin.auth.pair.issue",
-        AdminRequestKind::PairDeviceRedeem { .. } => "admin.auth.pair.redeem",
-        AdminRequestKind::PairDeviceList { .. } => "admin.auth.pair.list",
-        AdminRequestKind::PairDeviceRevoke { .. } => "admin.auth.pair.revoke",
-        AdminRequestKind::AuditStats => "admin.audit.stats",
-        AdminRequestKind::AuditPrune { .. } => "admin.audit.prune",
-        AdminRequestKind::AuditHealth => "admin.audit.health",
-        AdminRequestKind::AuditHeads => "admin.audit.heads",
-        AdminRequestKind::AuditExport(_) => "admin.audit.export",
-        AdminRequestKind::AuditAnchorMark(_) => "admin.audit.anchor_mark",
-        AdminRequestKind::AuditAnchorStatus => "admin.audit.anchor_status",
-        AdminRequestKind::StorageMountIssue { .. } => "admin.storage.mount.issue",
-        AdminRequestKind::StorageMountStatus { .. } => "admin.storage.mount.status",
-        AdminRequestKind::StorageMountSync { .. } => "admin.storage.mount.sync",
-        AdminRequestKind::StorageMountRevoke { .. } => "admin.storage.mount.revoke",
-    }
+pub const fn admin_request_method(kind: &AdminRequestKind) -> &'static str {
+    admin_route(kind).0
 }
 
 /// Stable suffix shared by administrative request and response topics.
 #[must_use]
 pub const fn admin_topic_suffix(kind: &AdminRequestKind) -> &'static str {
-    admin_request_method(kind).split_at("admin.".len()).1
+    admin_route(kind).1
 }
