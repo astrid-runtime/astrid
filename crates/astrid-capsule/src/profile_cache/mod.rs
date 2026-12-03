@@ -429,9 +429,11 @@ impl PrincipalProfileCache {
             return Ok(DeviceRemoval::DeviceMissing);
         };
         let published =
-            PublishedRemoval::publish(target, (principal.clone(), removed), &profile, save)?;
+            PublishedRemoval::publish(target, (principal.clone(), removed), &profile, save);
+        // A publication error may follow the rename. Resolve the profile
+        // again before admitting any caller against cached device data.
         state.invalidate(principal);
-        Ok(DeviceRemoval::Removed(published))
+        Ok(DeviceRemoval::Removed(published?))
     }
 
     /// Serialize checks and effects that retire a pairing journal or publish its profile.

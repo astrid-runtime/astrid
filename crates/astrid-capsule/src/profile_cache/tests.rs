@@ -736,6 +736,41 @@ fn revocation_and_consent_updates_survive_a_fresh_profile_cache() {
 }
 
 #[test]
+fn publication_failure_after_replacement_invalidates_the_cached_device() {
+    use astrid_core::profile::{AuthMethod, DeviceKey, DeviceScope};
+
+    let (_dir, cache) = fixture();
+    let alice = principal("alice");
+    let device = DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0);
+    let key = DeviceKeyId::new(device.key_id.clone()).unwrap();
+    let mut profile = PrincipalProfile::default();
+    profile.auth.methods.push(AuthMethod::Keypair);
+    profile.add_device(device);
+    profile.save(&cache.astrid_home, &alice).unwrap();
+    assert_eq!(cache.resolve(&alice).unwrap().auth.public_keys.len(), 1);
+
+    let result = cache.remove_device_at(
+        &alice,
+        |auth| auth.remove_device_registration(&key),
+        Ok,
+        |path| PrincipalProfile::load_required_from_path(path),
+        |path, updated| {
+            updated.save_to_path(path)?;
+            Err(ProfileError::Io(std::io::Error::other(
+                "post-publication failure",
+            )))
+        },
+    );
+    assert!(
+        matches!(result, Err(ProfileError::Io(error)) if error.to_string() == "post-publication failure")
+    );
+
+    let reloaded = cache.resolve(&alice).unwrap();
+    assert!(reloaded.auth.public_keys.is_empty());
+    assert!(!reloaded.auth.methods.contains(&AuthMethod::Keypair));
+}
+
+#[test]
 fn session_install_excludes_the_device_removal_writer_through_the_callback() {
     use astrid_core::profile::{AuthMethod, DeviceKey, DeviceScope};
 
