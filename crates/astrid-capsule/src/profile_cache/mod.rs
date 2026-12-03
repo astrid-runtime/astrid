@@ -25,7 +25,7 @@ mod command;
 mod load;
 mod published_removal;
 use load::{ProfileLoad, ProfileLoadToken};
-pub use published_removal::PublishedRemoval;
+pub use published_removal::{PublishedRemoval, RemovalConfirmationError};
 
 use astrid_core::dirs::AstridHome;
 use astrid_core::principal::PrincipalId;

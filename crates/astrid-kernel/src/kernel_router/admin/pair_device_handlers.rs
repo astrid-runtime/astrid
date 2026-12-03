@@ -25,7 +25,9 @@ use super::pair_issue_result::{self, Inserted};
 use std::sync::Arc;
 
 use astrid_capabilities::{CapabilityCheck, device_scope_within};
-use astrid_capsule::profile_cache::{DeviceRemoval, PairProfilePublication, PublishedRemoval};
+use astrid_capsule::profile_cache::{
+    DeviceRemoval, PairProfilePublication, PublishedRemoval, RemovalConfirmationError,
+};
 use astrid_core::PrincipalId;
 use astrid_core::groups::GroupConfig;
 use astrid_core::kernel_api::{
@@ -841,17 +843,27 @@ async fn confirm_device_retirement(
                 "device removed but session retirement failed: {error}"
             ))
         })?;
-    if receipt.principal() != owner.as_str() || !receipt.certifies_registration(registration) {
-        return Err(PairIssueError::Internal(
-            "device session retirement returned a different registration".to_owned(),
-        ));
-    }
     let receipt = published
-        .confirm(receipt, |path| confirm(path))
-        .map_err(|error| {
-            PairIssueError::Internal(format!(
+        .confirm_matching(
+            receipt,
+            |(owner, registration), candidate| {
+                candidate.certifies_subject(
+                    owner.as_str(),
+                    registration.key().as_str(),
+                    registration
+                        .registration()
+                        .map(|id| uuid::Uuid::from(id).as_u128()),
+                )
+            },
+            |path| confirm(path),
+        )
+        .map_err(|error| match error {
+            RemovalConfirmationError::ReceiptMismatch => PairIssueError::Internal(
+                "device session retirement returned a different registration".to_owned(),
+            ),
+            RemovalConfirmationError::Barrier(error) => PairIssueError::Internal(format!(
                 "device removed from live profile but persistence is unconfirmed: {error}"
-            ))
+            )),
         })?;
 
     info!(

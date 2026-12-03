@@ -383,10 +383,25 @@ impl<'a> DeviceRetirement<'a> {
         ensures key == self.identity().1,
     { self.key }
 
+    pub closed spec fn covers_registration(&self, generation: Option<u128>) -> bool {
+        self.scope == RetirementScope::Registration(generation)
+    }
+
+    /// Check the owner, key and exact registration covered by the drain.
+    #[must_use]
+    pub fn certifies_subject(&self, owner: &str, key: &str, generation: Option<u128>)
+        -> (certified: bool)
+        ensures certified == (owner@ == self.identity().0@ && key@ == self.identity().1@
+            && self.covers_registration(generation)),
+    {
+        self.owner == owner && self.key == key && self.certifies_generation(generation)
+    }
+
     /// Check that the receipt certifies this exact registration, including legacy rows.
     #[must_use]
     pub(super) fn certifies_generation(&self, generation: Option<u128>) -> (certified: bool)
         ensures certified == (self.scope() == RetirementScope::Registration(generation)),
+        certified == self.covers_registration(generation),
     {
         match self.scope {
             RetirementScope::Fingerprint => false,

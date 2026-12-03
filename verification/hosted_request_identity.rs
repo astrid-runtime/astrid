@@ -133,8 +133,21 @@ fn acknowledge_removal<F,W,S>(directory:u64,owner:&str,key:&str,generation:Optio
     let receipt=match certify_registry(entries,subject.0,subject.1,crate::device_session_phase::RetirementScope::Registration(subject.2),closed,Ghost(open)) {
         Some(r)=>r,None=>return (PublicationResult::Pending,Ghost(at)),
     };
-    let outcome=match published.confirm(receipt,sync) {
-        Err(())=>PublicationResult::SyncFailed,
+    use crate::published_removal::RemovalConfirmationError;
+    use crate::device_session_phase::DeviceRetirement;
+    let certified_generation = receipt.certifies_generation(generation);
+    assert(certified_generation && receipt.covers_registration(generation));
+    let outcome=match published.confirm_matching(
+        receipt,
+        |subject: &(&str,&str,Option<u128>), candidate: &DeviceRetirement<'_>| -> (matched: bool)
+            ensures matched == (subject.0@ == candidate.identity().0@
+                && subject.1@ == candidate.identity().1@
+                && candidate.covers_registration(subject.2)),
+        { candidate.certifies_subject(subject.0,subject.1,subject.2) },
+        sync,
+    ) {
+        Err(RemovalConfirmationError::ReceiptMismatch)=>{ assert(false); return (PublicationResult::SyncFailed,Ghost(at)); },
+        Err(RemovalConfirmationError::Barrier(()))=>PublicationResult::SyncFailed,
         Ok(confirmed)=>{
             assert(confirmed.scope()==crate::device_session_phase::RetirementScope::Registration(generation));
             let certified = confirmed.certifies_generation(generation);
