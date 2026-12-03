@@ -385,7 +385,11 @@ impl KvAuditStorage {
             .await
             .map_err(|e| AuditError::StorageError(e.to_string()))?;
         match data {
-            Some(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+            Some(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+                AuditError::SerializationError(format!(
+                    "invalid legacy audit index for session {session_id}: {error}"
+                ))
+            }),
             None => Ok(Vec::new()),
         }
     }

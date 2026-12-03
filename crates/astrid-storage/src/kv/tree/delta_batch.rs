@@ -36,7 +36,8 @@ pub(super) fn read<E,F:Fn(&[u8])->Option<E>+Copy>(bytes:&[u8],refs:&[ObjectRefer
         Err(e) => exists|rows:Seq<Mutation>,path:Seq<usize>,finish:usize| #[trigger] stopped(bytes,refs,start,count,validate,rows,path,finish,e),
     },
 {
-    let mut rows = Vec::with_capacity(count);
+    // Grow only after decoding a complete row. The declared count comes from the record.
+    let mut rows = Vec::new();
     let mut cursor = start;
     let ghost mut path = seq![start];
     while rows.len() < count
