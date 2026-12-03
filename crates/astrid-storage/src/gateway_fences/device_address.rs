@@ -37,6 +37,78 @@ fn rejects_at<S: BuildHasher>(live: &HashMap<String, u64, S>, address: &str, iss
     }
 }
 
+/// Publish the maximum epoch at exactly the supplied device address.
+pub(super) fn publish_device_epoch<S: BuildHasher>(
+    live: &mut HashMap<String,u64,S>, address: String, epoch: u64,
+)
+    requires hash_map_inv(old(live)), builds_valid_hashers::<S>(),
+    ensures hash_map_inv(final(live)), fenced_at(final(live),address@,epoch),
+        forall |key: Seq<char>, issued: u64|
+            #[trigger] fenced_at(final(live),key,issued)
+                == (fenced_at(old(live),key,issued) || (key == address@ && issued <= epoch)),
+{
+    if rejects_at(live,address.as_str(),epoch) {
+        proof {
+            let key = choose |w: String| #[trigger] live@.contains_key(w)
+                && w@ == address@ && epoch <= live@[w];
+            assert forall |issued: u64| issued <= epoch implies
+                #[trigger] fenced_at(live,address@,issued) by {
+                assert(issued <= live@[key]);
+            }
+        }
+        return;
+    }
+    let ghost before = live@;
+    let ghost name = address@;
+    let ghost written = address;
+    let _replaced = live.insert(address, epoch);
+    proof {
+        let key = match _replaced {
+            Some(previous) => choose |key: String| #[trigger] before.contains_key(key)
+                && key@ == name && before[key] == previous && live@ == before.insert(key,epoch),
+            None => written,
+        };
+        assert(live@ == before.insert(key,epoch) && key@ == name);
+        assert(live@.contains_key(key) && live@[key] == epoch);
+        assert(fenced_at(live,name,epoch));
+        assert forall |issued: u64| #[trigger] fenced_at(live,name,issued) == (issued <= epoch)
+            && (fenced_at(old(live),name,issued) ==> issued <= epoch) by {
+            if fenced_at(live,name,issued) {
+                let w = choose |w: String| #[trigger] live@.contains_key(w)
+                    && w@ == name && issued <= live@[w];
+                assert(w == key);
+            }
+            if fenced_at(old(live),name,issued) && issued > epoch {
+                let w = choose |w: String| #[trigger] before.contains_key(w)
+                    && w@ == name && issued <= before[w];
+                assert(epoch <= before[w]);
+                assert(fenced_at(old(live),name,epoch));
+            }
+        }
+        assert forall |other: Seq<char>, issued: u64| other != name implies
+            #[trigger] fenced_at(live,other,issued) == fenced_at(old(live),other,issued) by {
+            if fenced_at(live,other,issued) {
+                let witness = choose |w: String| #[trigger] live@.contains_key(w)
+                    && w@ == other && issued <= live@[w];
+                assert(witness != key && before.contains_key(witness) && before[witness] == live@[witness]);
+            }
+            if fenced_at(old(live),other,issued) {
+                let witness = choose |w: String| #[trigger] before.contains_key(w)
+                    && w@ == other && issued <= before[w];
+                assert(witness != key && live@.contains_key(witness) && live@[witness] == before[witness]);
+            }
+        }
+    };
+}
+
+pub open spec fn device_rejected<S: BuildHasher>(
+    live: &HashMap<String, u64, S>, owner: Seq<char>, fingerprint: Seq<char>, issued: u64,
+) -> bool {
+    fenced_at(live, DEVICE_OWNER_PREFIX@ + owner + "/"@ + fingerprint, issued)
+        || (!vstd::utf8::encode_utf8(fingerprint).contains(b'/')
+            && fenced_at(live, fingerprint, issued))
+}
+
 /// Reject at the exact owner's epoch, or at a historical global-device
 /// epoch for a plain fingerprint. A scoped storage address cannot be
 /// interpreted as a legacy fingerprint.
@@ -45,11 +117,7 @@ pub fn rejects_device_bearer<S: BuildHasher>(
     live: &HashMap<String, u64, S>, owner: &str, fingerprint: &str, issued: u64,
 ) -> (denied: bool)
     requires hash_map_inv(live), builds_valid_hashers::<S>(),
-    ensures denied == (
-        fenced_at(live, DEVICE_OWNER_PREFIX@ + owner@ + "/"@ + fingerprint@, issued)
-        || (!vstd::utf8::encode_utf8(fingerprint@).contains(b'/')
-            && fenced_at(live, fingerprint@, issued))
-    ),
+    ensures denied == device_rejected(live,owner@,fingerprint@,issued),
 {
     let scoped = device_address(owner, fingerprint);
     rejects_at(live, scoped.as_str(), issued)

@@ -434,6 +434,43 @@ fn publish_and_check<K: Eq + std::hash::Hash>(
     { lookup(live,principal) }, |_: &K, _: &str, _: u64| false)
 }
 
+/// Publishing the acknowledged epoch for this signed owner refuses the
+/// bearer through the production map-backed lifetime check.
+fn publish_device_and_check<'a, K: Eq + std::hash::Hash>(
+    live: &mut std::collections::HashMap<String,u64>,
+    principals: &std::collections::HashMap<K,u64>,
+    bearer: &Lifetime<'a,K>, owner: &'a str, fingerprint: &str, epoch: u64, now: u64,
+) -> (allowed: bool)
+    requires vstd::std_specs::hash::hash_map_inv(old(live)),
+        vstd::std_specs::hash::hash_map_inv(principals),
+        vstd::std_specs::hash::obeys_key_model::<K>(), vstd::laws_eq::obeys_concrete_eq::<K>(),
+        bearer.device == Some(fingerprint), bearer.issued <= epoch,
+    ensures !allowed,
+{
+    use crate::gateway_device_address::{device_address, device_rejected, fenced_at, publish_device_epoch};
+    let row = device_address(owner, fingerprint);
+    let ghost address = row@;
+    publish_device_epoch(live,row,epoch);
+    proof {
+        assert(fenced_at(live,address,epoch));
+        let key = choose |key: String| #[trigger] live@.contains_key(key)
+            && key@ == address && epoch <= live@[key];
+        assert( bearer.issued <= live@[key]);
+        assert(fenced_at(live,address,bearer.issued));
+        assert(device_rejected(live,owner@,fingerprint@,bearer.issued));
+    }
+    let spelling = |_: &'a K| -> (at: &'a str) ensures at == owner, { owner };
+    let allowed = bearer.live_in_maps(now, principals, live, spelling);
+    proof {
+        if allowed {
+            let witness = choose |at: &'a str| spelling.ensures((bearer.principal,),at)
+                && !device_rejected(live,at@,fingerprint@,bearer.issued);
+            assert(witness == owner);
+        }
+    }
+    allowed
+}
+
 /// Success starts the same captured observers for the hydrated state.
 fn listener_handoff<'a, S, O: Copy, E>(gateway: &'a S, observers: O, observed: Result<(), E>)
     -> (out: Result<(&'a S, O),E>)

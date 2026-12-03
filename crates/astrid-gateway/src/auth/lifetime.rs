@@ -1,5 +1,13 @@
 //! Evaluate the authenticated bearer's clock and revocation observations.
+use std::{
+    collections::HashMap,
+    hash::{BuildHasher, Hash},
+};
 use vstd::prelude::*;
+
+use astrid_storage::gateway_fences::{self as device_fences, fences as principal_fences};
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::hash::{builds_valid_hashers, hash_map_inv, obeys_key_model};
 
 verus! {
 pub(super) struct Lifetime<'a, P> {
@@ -57,6 +65,34 @@ pub(super) fn take_handoff<T>(handoff: &mut Option<T>) -> (out: Option<T>)
     ensures out == *old(handoff), final(handoff).is_none(),
 {
     handoff.take()
+}
+
+impl<'a, P: Eq + Hash> Lifetime<'a, P> {
+    /// Evaluate both supplied fence maps for the original signed subject.
+    pub(super) fn live_in_maps<S: BuildHasher, F: FnOnce(&'a P) -> &'a str>(
+        &self, now: u64, principals: &HashMap<P, u64>, devices: &HashMap<String, u64, S>,
+        spelling: F,
+    ) -> (allowed: bool)
+        requires hash_map_inv(principals), hash_map_inv(devices), obeys_key_model::<P>(),
+            vstd::laws_eq::obeys_concrete_eq::<P>(), builds_valid_hashers::<S>(),
+            spelling.requires((self.principal,)),
+        ensures exists |owner: &'a str| #[trigger] spelling.ensures((self.principal,),owner)
+            && allowed == (now < self.expires
+                && !(principals@.contains_key(*self.principal) && self.issued <= principals@[*self.principal])
+                && !(self.device matches Some(key) && device_fences::device_rejected(devices,owner@,key@,self.issued))),
+    {
+        let owner = spelling(self.principal);
+        assert(spelling.ensures((self.principal,),owner));
+        self.live(
+            now,
+            |principal: &P| -> (at: Option<u64>)
+                ensures at == if principals@.contains_key(*principal) { Some(principals@[*principal]) } else { None },
+            { principal_fences::lookup(principals,principal) },
+            |_: &P, key: &str, issued: u64| -> (denied: bool)
+                ensures denied == device_fences::device_rejected(devices,owner@,key@,issued),
+            { device_fences::rejects_device_bearer(devices,owner,key,issued) },
+        )
+    }
 }
 
 impl<P> Lifetime<'_, P> {

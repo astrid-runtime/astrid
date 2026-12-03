@@ -1,6 +1,7 @@
 // Verus entry point for transitions used by hosted Astrid.
 
 extern crate self as astrid_core;
+extern crate self as astrid_storage;
 #[path = "../crates/astrid-audit/src/storage/replay.rs"]
 mod audit_replay;
 mod hosted_audit_replay;
@@ -23,7 +24,12 @@ mod gateway_record;
 #[path = "../crates/astrid-storage/src/gateway_fences/principal_key.rs"]
 mod gateway_principal_key;
 #[path = "../crates/astrid-storage/src/gateway_fences/fences.rs"]
-mod gateway_fences;
+pub mod gateway_fence_map;
+mod gateway_fences {
+    pub use crate::gateway_device_address::{device_rejected, rejects_device_bearer};
+    pub use crate::gateway_fence_map as fences;
+    pub use crate::gateway_fence_map::*;
+}
 #[path = "../crates/astrid-gateway/src/startup.rs"]
 mod gateway_startup;
 #[path = "../crates/astrid-kernel/src/kernel_router/caller_uid.rs"]

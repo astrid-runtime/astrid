@@ -482,18 +482,7 @@ impl CallerContext {
             issued: self.issued_at_epoch,
             expires: self.expires_at_epoch,
         };
-        Ok(bearer.live(
-            now,
-            |principal| crate::revocations::fences::lookup(principals, principal),
-            |owner, key, issued| {
-                astrid_storage::gateway_fences::rejects_device_bearer(
-                    devices,
-                    owner.as_str(),
-                    key,
-                    issued,
-                )
-            },
-        ))
+        Ok(bearer.live_in_maps(now, principals, devices, PrincipalId::as_str))
     }
 
     fn registration_is_live(&self, state: &GatewayState) -> bool {

@@ -254,6 +254,13 @@ async fn bearer_rechecks_the_same_device_fence_after_compatibility_rows_reload()
         .await
         .unwrap();
     publish_owned_device(&state.revoked_key_ids, &owner, &key, durable).unwrap();
+    publish_owned_device(
+        &state.revoked_key_ids,
+        &owner,
+        &key,
+        durable.checked_sub(1).unwrap(),
+    )
+    .unwrap();
     assert!(verify_bearer(&state, &owner_token).is_err());
     assert!(verify_bearer(&state, &peer_token).is_ok());
     assert!(verify_bearer(&state, &address_token).is_ok());

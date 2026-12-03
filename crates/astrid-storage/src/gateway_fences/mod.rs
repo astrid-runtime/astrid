@@ -5,6 +5,8 @@ pub mod fences;
 mod principal_key;
 mod record;
 
+#[cfg(verus_keep_ghost)]
+pub use device_address::device_rejected;
 pub use device_address::{DEVICE_OWNER_PREFIX, device_address, rejects_device_bearer};
 pub use epoch::{Update, decode, encode, update};
 pub use principal_key::{PREFIX as PRINCIPAL_PREFIX, owner as principal_owner};
@@ -50,7 +52,7 @@ pub fn publish_owned_device(
     let mut live = live
         .write()
         .map_err(|_| StorageError::Internal("device revocation map poisoned".into()))?;
-    fences::publish_one(&mut live, key, epoch);
+    device_address::publish_device_epoch(&mut live, key, epoch);
     Ok(())
 }
 
