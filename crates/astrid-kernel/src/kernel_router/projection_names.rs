@@ -49,6 +49,17 @@ pub(super) async fn try_handle(
         return false;
     }
 
+    let Some(_work) = kernel.runtime_work.admit() else {
+        publish_response(
+            kernel,
+            response_topic_for(&message.topic),
+            message.principal.as_deref().unwrap_or("anonymous"),
+            message.device_key_id.as_deref(),
+            KernelResponse::Error("runtime is shutting down".to_owned()),
+        );
+        return true;
+    };
+
     let request = match serde_json::from_value::<WireRequest>(value.clone()) {
         Ok(request) if request.method == PROJECTION_NAME_DIAGNOSTIC_METHOD => request,
         Ok(_) | Err(_) => {
