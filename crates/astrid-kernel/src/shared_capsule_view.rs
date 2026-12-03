@@ -32,6 +32,27 @@ impl BoundMaterialization {
 }
 
 impl Kernel {
+    pub(super) async fn try_attach_ready_view(
+        &self,
+        view: ViewAttachment<'_>,
+        activation: Option<&InstallRoute<'_>>,
+    ) -> anyhow::Result<bool> {
+        if view.system_runtime
+            && let (Some(activation), Some(viewer)) = (activation, view.package)
+        {
+            let ready_to_attach = self
+                .capsules
+                .read()
+                .await
+                .shared_package_match(view.id, view.artifact, viewer.publication)
+                .is_some();
+            if ready_to_attach {
+                activation.authorize_environment_release(self).await?;
+            }
+        }
+        self.attach_existing_capsule(&mut *self.capsules.write().await, view, activation)
+    }
+
     /// The live registry write guard is held until this exact view is attached.
     pub(super) fn attach_existing_capsule(
         &self,

@@ -24,6 +24,8 @@ struct Intent {
     capsule: String,
     #[serde(rename = "committed")]
     activation_receipt: Option<[String; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    release_authorized: Option<bool>,
     agent: bool,
     shared: bool,
 }
@@ -43,7 +45,7 @@ struct Undo {
     staged: Option<String>,
 }
 
-pub(super) struct Journal {
+pub(crate) struct Journal {
     intent: Intent,
     encoded: Vec<u8>,
     uncertain: Option<Vec<u8>>,
@@ -66,6 +68,7 @@ impl Journal {
             owner,
             capsule: capsule.to_owned(),
             activation_receipt: None,
+            release_authorized: Some(false),
             agent,
             shared,
         };
@@ -139,7 +142,17 @@ impl Journal {
             ));
         }
         let receipt = encode_publication(publication)?;
-        self.write_decision(kv, Some(receipt)).await
+        self.write_decision(kv, Some(receipt), false).await
+    }
+
+    pub(crate) async fn authorize_release(
+        &mut self,
+        kv: &dyn astrid_storage::KvStore,
+    ) -> Result<()> {
+        let receipt = self.intent.activation_receipt.clone().ok_or_else(|| {
+            journal_error("cannot authorize a route without its prepared install receipt")
+        })?;
+        self.write_decision(kv, Some(receipt), true).await
     }
 
     /// On an activation failure, persist the decision to compensate before
@@ -147,7 +160,7 @@ impl Journal {
     pub(super) async fn rollback(mut self, kv: &dyn astrid_storage::KvStore) -> Result<()> {
         self.resolve_uncertain(kv).await?;
         if self.intent.activation_receipt.is_some()
-            && let Err(error) = self.write_decision(kv, None).await
+            && let Err(error) = self.write_decision(kv, None, false).await
             && !self.resolve_uncertain(kv).await?
         {
             return Err(error);
@@ -159,11 +172,14 @@ impl Journal {
         &mut self,
         kv: &dyn astrid_storage::KvStore,
         decision: Option<[String; 4]>,
+        authorized: bool,
     ) -> Result<()> {
         let previous = std::mem::replace(&mut self.intent.activation_receipt, decision);
+        let previous_release = self.intent.release_authorized.replace(authorized);
         let next = encode(&self.intent);
         // A failed or ambiguous write must not change the in-memory decision.
         let decision = std::mem::replace(&mut self.intent.activation_receipt, previous);
+        self.intent.release_authorized = previous_release;
         let next = next?;
         match kv
             .compare_and_swap(INDEX, ACTIVE, Some(&self.encoded), next.clone())
@@ -171,6 +187,7 @@ impl Journal {
         {
             Ok(true) => {
                 self.intent.activation_receipt = decision;
+                self.intent.release_authorized = Some(authorized);
                 self.encoded = next;
                 Ok(())
             },
@@ -236,7 +253,7 @@ impl Journal {
             let row: ScopeRow = decode(&encoded)?;
             let fields = self.validate_scope(scope, row)?;
             if let env_edit::Recovery::Inspect =
-                env_edit::recovery(self.intent.activation_receipt.is_some())
+                env_edit::recovery(self.intent.release_authorized == Some(true))
             {
                 for (key, previous, staged) in fields {
                     restore_one(kv, key, previous, staged).await?;
@@ -410,18 +427,23 @@ pub(crate) async fn recover(
     } else {
         false
     };
-    if !env_edit::admit_recovery(intent.activation_receipt.is_some(), matched) {
-        return Err(journal_error(
-            "install publication changed before environment recovery",
-        ));
-    }
-    Journal {
+    let action = env_edit::boot_action(
+        intent.activation_receipt.is_some(),
+        intent.release_authorized,
+        matched,
+    );
+    let journal = Journal {
         intent,
         encoded,
         uncertain: None,
+    };
+    match action {
+        env_edit::BootAction::Refuse => Err(journal_error(
+            "install publication changed or its release decision cannot be established",
+        )),
+        env_edit::BootAction::Compensate => journal.rollback(kv).await,
+        env_edit::BootAction::Finish => journal.finish(kv).await,
     }
-    .finish(kv)
-    .await
 }
 
 fn prefix(scope: EnvStorageScope) -> &'static str {
@@ -625,6 +647,7 @@ mod tests {
             .prepare_activation(kv.as_ref(), owner, id, publication)
             .await
             .unwrap();
+        journal.authorize_release(kv.as_ref()).await.unwrap();
         drop(registry);
         drop(kv);
         drop(store);
@@ -648,6 +671,7 @@ mod tests {
             .prepare_activation(kv.as_ref(), owner, id, publication)
             .await
             .unwrap();
+        retry.authorize_release(kv.as_ref()).await.unwrap();
         assert!(
             registry
                 .remove_checked(
@@ -680,7 +704,7 @@ mod tests {
             .unwrap();
         let key = stage(&journal, &kv, EnvStorageScope::Agent, "URL", b"staged").await;
         journal
-            .write_decision(&kv, Some(std::array::from_fn(|_| "a".repeat(64))))
+            .write_decision(&kv, Some(std::array::from_fn(|_| "a".repeat(64))), false)
             .await
             .unwrap();
         journal.rollback(&kv).await.unwrap();
@@ -702,7 +726,7 @@ mod tests {
             uncertain: None,
         };
         durable
-            .write_decision(&kv, Some(std::array::from_fn(|_| "a".repeat(64))))
+            .write_decision(&kv, Some(std::array::from_fn(|_| "a".repeat(64))), false)
             .await
             .unwrap();
         assert!(journal.rollback(&kv).await.is_err());
@@ -736,5 +760,124 @@ mod tests {
         recover(&kv, None).await.unwrap();
         assert_eq!(kv.get(key.namespace(), key.key()).await.unwrap(), None);
         assert_eq!(kv.get(INDEX, ACTIVE).await.unwrap(), None);
+    }
+    const PREPARE_ONLY_HOME: &str = "ASTRID_TEST_PREPARE_ONLY_INSTALL_HOME";
+    const PREPARED_EXIT: i32 = 77;
+
+    #[tokio::test]
+    #[ignore = "subprocess fixture for restart after prepare-only install"]
+    async fn exit_after_preparing_install_environment() {
+        let home = AstridHome::from_path(std::env::var_os(PREPARE_ONLY_HOME).unwrap());
+        home.ensure().unwrap();
+        let store = open(&home).await;
+        let kv = store.kv();
+        let alias = PrincipalId::default();
+        KvIdentityStore::with_principal_directory(
+            ScopedKvStore::new(Arc::clone(&kv), "system:identity").unwrap(),
+            store.principal_directory(),
+        )
+        .create_principal(alias.clone(), [51; 32])
+        .await
+        .unwrap();
+        let owner = store.principal_directory().uid_for(&alias).unwrap();
+        let capsule = "install-fixture";
+        let mut journal = Journal::begin(kv.as_ref(), owner, capsule, true, false, None)
+            .await
+            .unwrap();
+        stage(
+            &journal,
+            kv.as_ref(),
+            EnvStorageScope::Agent,
+            "URL",
+            b"staged",
+        )
+        .await;
+        let publication = store
+            .capsules()
+            .install_publication(
+                &StateOwner::Principal(owner),
+                capsule,
+                &astrid_storage::CapsulePackage::new(vec![1], vec![2], vec![3]),
+                astrid_storage::CapsuleInstallExpectation::Absent,
+            )
+            .unwrap();
+        journal
+            .prepare_activation(kv.as_ref(), owner, capsule, publication)
+            .await
+            .unwrap();
+        std::process::exit(PREPARED_EXIT);
+    }
+
+    #[tokio::test]
+    async fn abrupt_exit_after_prepare_compensates_before_startup() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                &format!("{module}::exit_after_preparing_install_environment"),
+            ])
+            .env(PREPARE_ONLY_HOME, scratch.path())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(PREPARED_EXIT), "{output:?}");
+
+        let home = AstridHome::from_path(scratch.path());
+        let store = open(&home).await;
+        let kv = store.kv();
+        let owner = store
+            .principal_directory()
+            .uid_for(&PrincipalId::default())
+            .unwrap();
+        let namespace = astrid_storage::env::principal_capsule_namespace(owner, "install-fixture");
+        let key = format!("{}URL", prefix(EnvStorageScope::Agent));
+        assert_eq!(
+            kv.get(&namespace, &key).await.unwrap().as_deref(),
+            Some(b"staged".as_slice())
+        );
+        recover(kv.as_ref(), Some(&store)).await.unwrap();
+        assert_eq!(kv.get(&namespace, &key).await.unwrap(), None);
+        assert_eq!(kv.get(INDEX, ACTIVE).await.unwrap(), None);
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_release_decision_keeps_the_candidate_out_of_the_live_registry() {
+        use super::super::{activate_installed_capsule, tests::install_without_activation};
+        let scratch = tempfile::tempdir().unwrap();
+        let kernel = crate::test_kernel_with_home(AstridHome::from_path(scratch.path())).await;
+        crate::kernel_router::admin::seed_operator(&kernel).await;
+        crate::kernel_router::install_env_activation_tests::write_runtime_signing_key(&kernel);
+        let source = scratch.path().join("src");
+        std::fs::create_dir_all(&source).unwrap();
+        let principal = PrincipalId::default();
+        let uid = kernel.principal_directory.uid_for(&principal).unwrap();
+        let output =
+            install_without_activation(&kernel, &principal, &source, "refused-release").await;
+        let id = output.capsule_id.as_str();
+        let mut journal = Journal::begin(kernel.kv.as_ref(), uid, id, true, false, None)
+            .await
+            .unwrap();
+        journal
+            .prepare_activation(kernel.kv.as_ref(), uid, id, output.publication.unwrap())
+            .await
+            .unwrap();
+        assert!(kernel.kv.delete(INDEX, ACTIVE).await.unwrap());
+        let journal = tokio::sync::Mutex::new(journal);
+        let error =
+            activate_installed_capsule(&kernel, &principal, uid, &output, None, Some(&journal))
+                .await
+                .unwrap_err();
+        assert!(
+            error.contains("intent changed before activation decision"),
+            "{error}"
+        );
+        assert!(
+            kernel
+                .capsules
+                .read()
+                .await
+                .get_for(&principal, &output.capsule_id)
+                .is_none()
+        );
     }
 }

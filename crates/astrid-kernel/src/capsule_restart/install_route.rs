@@ -1,12 +1,18 @@
 //! Admission for preparation and publication of the exact committed install.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use anyhow::{Context, ensure};
 use astrid_capsule_install::InstallAdmission;
 use astrid_capsule_types::CapsuleId;
 use astrid_core::{PrincipalId, PrincipalUid};
 use astrid_storage::{CapsulePublicationIdentity, PackageLaunchAuthority};
 
-use crate::{BoundMaterialization, Kernel, capsule_materialization::LoadSource};
+use crate::{
+    BoundMaterialization, Kernel,
+    capsule_materialization::LoadSource,
+    kernel_router::{InstallEnvironmentJournal, route_release_allowed},
+};
 
 pub(crate) struct InstallRoute<'a> {
     pub(super) principal: &'a PrincipalId,
@@ -15,6 +21,8 @@ pub(crate) struct InstallRoute<'a> {
     publication: CapsulePublicationIdentity,
     package: PackageLaunchAuthority,
     admission: Option<&'a InstallAdmission>,
+    environment: Option<&'a tokio::sync::Mutex<InstallEnvironmentJournal>>,
+    release_authorized: AtomicBool,
 }
 
 impl<'a> InstallRoute<'a> {
@@ -37,7 +45,52 @@ impl<'a> InstallRoute<'a> {
             publication,
             package: store.package_publication_authority(uid, id.as_str(), publication)?,
             admission,
+            environment: None,
+            release_authorized: AtomicBool::new(false),
         })
+    }
+
+    pub(crate) fn with_environment(
+        mut self,
+        environment: Option<&'a tokio::sync::Mutex<InstallEnvironmentJournal>>,
+    ) -> Self {
+        self.environment = environment;
+        self
+    }
+
+    /// Called after candidate readiness, before taking registry or catalogue
+    /// custody for the final route exchange. Publication still rechecks both.
+    pub(crate) async fn authorize_environment_release(
+        &self,
+        kernel: &Kernel,
+    ) -> anyhow::Result<()> {
+        let Some(environment) = self.environment else {
+            return Ok(());
+        };
+        let mut journal = environment.lock().await;
+        if !self.release_authorized.load(Ordering::Acquire) {
+            let _permit = self.permit()?;
+            kernel
+                .principal_directory
+                .bound_uid(self.principal, Some(self.uid))?;
+            self.package
+                .while_current(|| ())?
+                .context("installed capsule publication changed before the release decision")?;
+            journal.authorize_release(kernel.kv.as_ref()).await?;
+            self.release_authorized.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    pub(super) fn require_environment_release(&self) -> anyhow::Result<()> {
+        ensure!(
+            route_release_allowed(
+                self.environment.is_some(),
+                self.release_authorized.load(Ordering::Acquire)
+            ),
+            "installed capsule environment has no durable route release decision"
+        );
+        Ok(())
     }
 
     pub(crate) fn matches(
@@ -101,6 +154,7 @@ impl<'a> InstallRoute<'a> {
         id: &CapsuleId,
         attach: impl FnOnce(PrincipalUid) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
+        self.require_environment_release()?;
         ensure!(
             self.matches(&viewer.principal, Some(viewer.uid), id)
                 && self.publication.same(viewer.publication),
@@ -120,6 +174,7 @@ impl<'a> InstallRoute<'a> {
         kernel: &Kernel,
         effect: impl FnOnce() -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
+        self.require_environment_release()?;
         let publish = |uid| {
             kernel
                 .principal_directory

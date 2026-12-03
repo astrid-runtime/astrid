@@ -366,21 +366,25 @@ owner’s values. Each owner writes its undo row atomically with its own
 environment edits. The system intent holds the attempt identifier, immutable
 principal UID, capsule identifier, and expected scopes. The undo values stay
 in the namespace of their original durable owner. The install task records
-the exact package publication receipt before starting live activation. If
-a write reports an error, the task reads the record back and accepts only
-the exact bytes it attempted to store. An unresolved receipt write prevents
-activation. A failed activation resolves an uncertain receipt, then durably
-selects compensation before restoring values. Successful activation only
-needs to clear the undo records. If storage prevents both decision writes
-and read-back, native restart must resolve the history from durable state.
+the exact package publication receipt before preparing activation. An
+interruption after that write leaves a prepare-only record. For a newly
+prepared runtime, the install route records a distinct release decision
+after readiness. A shared attachment records it only after observing a
+ready matching runtime. The initial, replacement, and shared route sinks
+require that decision and recheck their original authority and package
+guards at publication. The durable write runs outside registry and
+catalogue custody. Rejection resets the decision before compensation.
+A decision write that reports an error is reconciled against only its
+exact previous and attempted bytes.
 
-Native startup resolves the intent before opening ingress. Pending recovery
-restores each value only when it still equals the recorded staged value.
-Recovery of a prepared activation requires the current publication to
-match all four recorded object identities. It clears the records and
-retains the staged values if the exact publication still exists. A missing
-or replaced publication blocks startup. The Verus consumer distinguishes a
-refused recovery, cleanup with no restore, and exact conditional restore.
+Native startup resolves the intent before opening ingress. With an exact
+prepare-only receipt, it records compensation before restoring each value
+that still equals the staged value. An exact release receipt keeps the
+values and clears the undo records. An absent or replaced package, or an
+older receipt that has no release field, blocks recovery without editing
+the values. The checked production decision distinguishes refusal,
+compensation, and cleanup. The boot adapter's native catalogue lookup and
+durability remain refinement boundaries.
 
 The recovery proof relies on native atomic batch durability, logical-to-durable
 KV resolution and exact value comparison. Package and hook effects still

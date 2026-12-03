@@ -1856,18 +1856,20 @@ impl Kernel {
 
         let viewer_uid = expected_uid.or_else(|| bound.as_ref().map(|b| b.uid));
         let package_origin = bound.as_ref().map(|bound| bound.runtime_origin(principal));
-        if self.attach_existing_capsule(
-            &mut *self.capsules.write().await,
-            shared_capsule_view::ViewAttachment {
-                principal,
-                uid: viewer_uid,
-                id: &id,
-                artifact: &wasm_hash,
-                system_runtime,
-                package: package_origin.as_deref(),
-            },
-            activation,
-        )? {
+        if self
+            .try_attach_ready_view(
+                shared_capsule_view::ViewAttachment {
+                    principal,
+                    uid: viewer_uid,
+                    id: &id,
+                    artifact: &wasm_hash,
+                    system_runtime,
+                    package: package_origin.as_deref(),
+                },
+                activation,
+            )
+            .await?
+        {
             return Ok(());
         }
         if system_runtime && principal != &PrincipalId::default() {
@@ -1966,6 +1968,13 @@ impl Kernel {
     ) -> Result<(), anyhow::Error> {
         let id = candidate.runtime().id().clone();
         let identity = capsule_audit::CapsuleIdentity::of(candidate.runtime());
+        if let Some(activation) = activation
+            && let Err(error) = activation.authorize_environment_release(self).await
+        {
+            candidate.cleanup_rejected().await;
+            return Err(error);
+        }
+
         let mut registry = self.capsules.write().await;
         let scope = runtime_id.key().scope();
         let uid = match scope {

@@ -27,7 +27,8 @@ def defects():
     yield (
         "Install recovery may clear a prepared intent after publication changes",
         env_edit,
-        lambda text: replace_once(text, "\n    !prepared || exact_publication\n", "\n    true\n"),
+        lambda text: replace_once(text, "if !exact || authorized.is_none() {",
+                                  "if authorized.is_none() {"),
         env_edit,
     )
     yield (
@@ -35,6 +36,19 @@ def defects():
         env_edit,
         lambda text: replace_once(text, "if exact_candidate { DecisionReadback::Adopt }",
                                   "if true { DecisionReadback::Adopt }"),
+        env_edit,
+    )
+    yield (
+        "Install restart may retain a prepared environment without release authorization",
+        env_edit,
+        lambda text: replace_once(text, "else if authorized == Some(false) {\n            BootAction::Compensate",
+                                  "else if authorized == Some(false) {\n            BootAction::Finish"),
+        env_edit,
+    )
+    yield (
+        "Live install route may skip its required durable environment release",
+        env_edit,
+        lambda text: replace_once(text, "\n    !required || authorized\n", "\n    true\n"),
         env_edit,
     )
     transaction = Path("crates/astrid-kernel/src/kernel_router/install/transaction_owner.rs")

@@ -778,7 +778,7 @@ async fn authorized_directory_install_uses_the_captured_tree() {
     assert_eq!(installed.capsule_id.as_str(), "captured");
 }
 
-async fn install_without_activation(
+pub(super) async fn install_without_activation(
     kernel: &Arc<crate::Kernel>,
     caller: &astrid_core::PrincipalId,
     work: &std::path::Path,
@@ -872,7 +872,7 @@ async fn approved_identity_survives_a_rewritten_installed_manifest() {
         "the audit entry must keep the identity the installer accepted"
     );
 
-    super::activate_installed_capsule(&kernel, &caller, uid, &output, None)
+    super::activate_installed_capsule(&kernel, &caller, uid, &output, None, None)
         .await
         .expect("activation must target the approved id after the projection manifest is replaced");
     assert_live_activation_kept_approved_manifest(
@@ -903,7 +903,7 @@ async fn assert_activation_rejects_stale_install(
     output: &astrid_capsule_install::InstallOutput,
 ) {
     let denied = astrid_capsule_install::InstallAdmission::new(|_| None);
-    let error = super::activate_installed_capsule(kernel, caller, uid, output, Some(&denied))
+    let error = super::activate_installed_capsule(kernel, caller, uid, output, Some(&denied), None)
         .await
         .expect_err("a committed install must still admit its activation");
     assert!(
@@ -927,7 +927,7 @@ async fn assert_activation_rejects_stale_install(
         )
         .unwrap();
     assert_ne!(output.publication, Some(replaced));
-    let error = super::activate_installed_capsule(kernel, caller, uid, output, None)
+    let error = super::activate_installed_capsule(kernel, caller, uid, output, None, None)
         .await
         .expect_err("even an identical reinstall must not inherit this activation request");
     assert!(

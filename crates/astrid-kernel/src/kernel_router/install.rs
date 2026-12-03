@@ -38,7 +38,7 @@ use astrid_events::kernel_api::KernelResponse;
 use astrid_storage::{KvBatchCondition, KvBatchMutation, KvEntryKey, KvMutationBatch};
 
 mod directory_source;
-mod env_edit;
+pub(super) mod env_edit;
 pub(super) mod env_journal;
 pub(super) mod policy;
 mod transaction_owner;
@@ -55,7 +55,7 @@ struct EnvSnapshot {
 }
 
 struct EnvTransaction {
-    journal: Option<env_journal::Journal>,
+    journal: Option<tokio::sync::Mutex<env_journal::Journal>>,
     _default_fence: tokio::sync::OwnedRwLockWriteGuard<()>,
 }
 
@@ -63,6 +63,7 @@ impl EnvTransaction {
     async fn rollback(self, kernel: &Arc<crate::Kernel>) -> Result<(), String> {
         if let Some(journal) = self.journal {
             journal
+                .into_inner()
                 .rollback(kernel.kv.as_ref())
                 .await
                 .map_err(|error| error.to_string())?;
@@ -81,6 +82,7 @@ impl EnvTransaction {
                 "install with environment intent returned no publication receipt".to_owned()
             })?;
             journal
+                .get_mut()
                 .prepare_activation(
                     kernel.kv.as_ref(),
                     owner,
@@ -95,7 +97,7 @@ impl EnvTransaction {
 
     async fn finish_activation(self, kernel: &crate::Kernel) {
         if let Some(journal) = self.journal
-            && let Err(error) = journal.finish(kernel.kv.as_ref()).await
+            && let Err(error) = journal.into_inner().finish(kernel.kv.as_ref()).await
         {
             tracing::error!(%error, "activated install environment journal still requires cleanup");
         }
@@ -305,8 +307,17 @@ async fn execute_install_transaction(
     // must create a new runtime generation even when its bytes/hash are
     // unchanged (configuration and lifecycle state may have changed); merely
     // calling `ensure_principal_loaded` would return early on the old view.
-    if let Err(error) =
-        activate_installed_capsule(kernel, target, admitted_uid, &output, admission.as_ref()).await
+    if let Err(error) = activate_installed_capsule(
+        kernel,
+        target,
+        admitted_uid,
+        &output,
+        admission.as_ref(),
+        env_transaction
+            .as_ref()
+            .and_then(|transaction| transaction.journal.as_ref()),
+    )
+    .await
     {
         return Err(rollback_failed_install(kernel, env_transaction, error).await);
     }
@@ -625,7 +636,7 @@ async fn stage_env_values(
         Some(stage_env_groups(kernel, uid, &capsule, admission, &agent, &shared).await?)
     };
     Ok(Some(EnvTransaction {
-        journal,
+        journal: journal.map(tokio::sync::Mutex::new),
         _default_fence: default_fence,
     }))
 }
@@ -863,6 +874,7 @@ async fn activate_installed_capsule(
     admitted_uid: astrid_core::PrincipalUid,
     output: &InstallOutput,
     admission: Option<&astrid_capsule_install::InstallAdmission>,
+    env: Option<&tokio::sync::Mutex<env_journal::Journal>>,
 ) -> Result<(), String> {
     let activate = async {
         let publication = output.publication.ok_or_else(|| {
@@ -875,7 +887,8 @@ async fn activate_installed_capsule(
             &output.capsule_id,
             publication,
             admission,
-        )?;
+        )?
+        .with_environment(env);
         // Keep the management dispatch future small while Wasmtime prepares
         // and publishes this install's candidate.
         Box::pin(kernel.activate_install_route(route)).await

@@ -72,10 +72,36 @@ pub(super) fn resolve_decision(exact_previous: bool, exact_candidate: bool) -> (
     else { DecisionReadback::Refuse }
 }
 
-pub(super) fn admit_recovery(prepared: bool, exact_publication: bool) -> (admitted: bool)
-    ensures admitted == (!prepared || exact_publication),
+pub(crate) fn route_release_allowed(required: bool, authorized: bool) -> (allowed: bool)
+    ensures allowed == (!required || authorized),
 {
-    !prepared || exact_publication
+    !required || authorized
+}
+
+pub(super) enum BootAction {
+    Finish,
+    Compensate,
+    Refuse,
+}
+
+pub(super) fn boot_action(receipt: bool, authorized: Option<bool>, exact: bool) -> (out: BootAction)
+    ensures
+        (out is Refuse) == (if receipt { !exact || authorized.is_none() } else { authorized == Some(true) }),
+        (out is Compensate) == (receipt && exact && authorized == Some(false)),
+{
+    if receipt {
+        if !exact || authorized.is_none() {
+            BootAction::Refuse
+        } else if authorized == Some(false) {
+            BootAction::Compensate
+        } else {
+            BootAction::Finish
+        }
+    } else if authorized == Some(true) {
+        BootAction::Refuse
+    } else {
+        BootAction::Finish
+    }
 }
 
 pub(super) fn recovery(committed: bool) -> (out: Recovery)

@@ -1,6 +1,6 @@
 //! Compose the production stage and restore selectors on one addressed value.
 use crate::install_env_edit::{
-    Destination, EnvEdit, Recovery, admit_recovery, destination, recovery, restoration,
+    BootAction, Destination, EnvEdit, Recovery, boot_action, destination, recovery, restoration,
 };
 use vstd::prelude::*;
 
@@ -52,21 +52,26 @@ fn recover_install_value<K, T>(
     }
 }
 
-fn prepared_recovery_refuses_a_replaced_publication<K, T>(
-    prepared: bool,
+fn decide_boot_install_restore<K, T>(
+    receipt: bool,
+    authorized: Option<bool>,
     exact_publication: bool,
     key: K,
     previous: T,
     staged: T,
 ) -> (out: Option<Option<(K, T, T)>>)
-    ensures out == if prepared {
-        if exact_publication { Some(None) } else { None }
+    ensures out == if receipt && (!exact_publication || authorized.is_none())
+                      || !receipt && authorized == Some(true) {
+        None
+    } else if authorized == Some(true) {
+        Some(None)
     } else { Some(Some((key, staged, previous))) },
 {
-    if !admit_recovery(prepared, exact_publication) {
-        return None;
+    match boot_action(receipt, authorized, exact_publication) {
+        BootAction::Refuse => None,
+        BootAction::Compensate => Some(recover_install_value(false, true, key, previous, staged)),
+        BootAction::Finish => Some(recover_install_value(authorized == Some(true), true, key, previous, staged)),
     }
-    Some(recover_install_value(prepared, true, key, previous, staged))
 }
 
 }

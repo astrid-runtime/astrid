@@ -187,6 +187,7 @@ impl Kernel {
                 anyhow::bail!("installed capsule '{id}' was not published");
             }
         }
+        activation.require_environment_release()?;
         self.publish_capsules_loaded().await;
         Ok(())
     }
@@ -277,6 +278,23 @@ impl Kernel {
             drop(load_guard);
             prepared.capsule.cleanup_rejected().await;
             anyhow::bail!("cannot replace capsule '{id}' for retiring principal '{principal}'");
+        }
+        if let Some(activation) = activation {
+            if !self
+                .capsules
+                .read()
+                .await
+                .is_current_runtime(principal, id, &current_runtime)
+            {
+                drop(load_guard);
+                prepared.capsule.cleanup().await?;
+                return Ok(RestartOutcome::Superseded);
+            }
+            if let Err(error) = activation.authorize_environment_release(self).await {
+                drop(load_guard);
+                prepared.capsule.cleanup_rejected().await;
+                return Err(error);
+            }
         }
         let mut registry = self.capsules.write().await;
         if !registry.is_current_runtime(principal, id, &current_runtime) {
