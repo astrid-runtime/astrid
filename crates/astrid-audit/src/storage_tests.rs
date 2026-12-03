@@ -14,6 +14,8 @@ struct FailOneMutationStore {
 
 #[derive(Clone, Copy, Debug)]
 enum AppendFailureStage {
+    /// Intent durable, session counter still at its old value.
+    Sequence,
     /// The entry, session index, chain head, and commit marker are durable;
     /// the metadata stage is rejected before it can apply.
     EntryHead,
@@ -96,6 +98,12 @@ impl KvStore for FailAfterAppendStageStore {
     ) -> StorageResult<bool> {
         // Reject before the metadata write for the entry/head fault: all
         // earlier entry/head mutations have already completed.
+        if matches!(self.stage, AppendFailureStage::Sequence)
+            && namespace == NS_SESSION_SEQUENCE
+            && self.should_fire()
+        {
+            return Err(Self::injected(self.stage));
+        }
         if matches!(self.stage, AppendFailureStage::EntryHead)
             && namespace == NS_CHAIN_METADATA
             && self.should_fire()
@@ -114,7 +122,9 @@ impl KvStore for FailAfterAppendStageStore {
         let fail_after = match self.stage {
             AppendFailureStage::Metadata => namespace == NS_CHAIN_METADATA,
             AppendFailureStage::Global => namespace == NS_GLOBAL_METADATA && key == "current",
-            AppendFailureStage::EntryHead | AppendFailureStage::Segment => false,
+            AppendFailureStage::Sequence
+            | AppendFailureStage::EntryHead
+            | AppendFailureStage::Segment => false,
         };
         if fail_after && self.should_fire() {
             return Err(Self::injected(self.stage));
@@ -334,6 +344,25 @@ async fn failed_precommit_writes_remain_invisible_and_reopen_cleanly() {
             vec![session_id.clone()]
         );
         assert!(reopened.verify_chain(&session_id).await.unwrap().valid);
+    }
+}
+
+#[path = "storage_tests/session_sequence.rs"]
+mod session_sequence;
+
+impl dyn AuditStorage {
+    // Chain-verification tests inject damaged bytes beneath the append API.
+    pub(crate) async fn overwrite_entry_for_test(&self, entry: &AuditEntry) {
+        self.as_kv_audit_storage()
+            .unwrap()
+            .store
+            .set(
+                NS_ENTRIES,
+                &entry.id.0.to_string(),
+                serde_json::to_vec(entry).unwrap(),
+            )
+            .await
+            .unwrap();
     }
 }
 

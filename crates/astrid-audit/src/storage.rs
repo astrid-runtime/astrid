@@ -459,7 +459,7 @@ impl KvAuditStorage {
                 .await
                 .map_err(|e| AuditError::StorageError(e.to_string()))?
             {
-                return Ok(sequence.value());
+                return Ok(next.value());
             }
         }
     }
@@ -808,11 +808,50 @@ impl AuditStorage for KvAuditStorage {
 
     async fn store(&self, entry: &AuditEntry) -> AuditResult<()> {
         let entry_key = entry.id.0.to_string();
-        let session_key = entry.session_id.0.to_string();
 
         let entry_data =
             serde_json::to_vec(entry).map_err(|e| AuditError::SerializationError(e.to_string()))?;
 
+        // Replay may still own the next sequence after a cancelled append.
+        // Finish it under the same writer lock before reserving another slot.
+        let guard = DURABLE_APPEND_LOCK.lock().await;
+        self.recover_append_intents().await?;
+        let stored = self
+            .store
+            .get(NS_ENTRIES, &entry_key)
+            .await
+            .map_err(|error| AuditError::StorageError(error.to_string()))?;
+        if stored.as_ref().is_some_and(|bytes| bytes != &entry_data) {
+            return Err(AuditError::StorageError(
+                "direct audit write conflicts with a stored record".to_owned(),
+            ));
+        }
+        if let (_, Some(metadata)) = self
+            .load_chain_metadata(&entry.session_id, entry.principal.as_ref())
+            .await?
+        {
+            if metadata.head.as_ref() == Some(&entry.id) {
+                return if stored.is_some() {
+                    Ok(())
+                } else {
+                    Err(AuditError::StorageError(
+                        "direct audit write found a missing head record".to_owned(),
+                    ))
+                };
+            }
+            if stored.is_none()
+                && metadata.head_hash == entry.previous_hash
+                && self
+                    .append_if_head_durable_locked(&guard, entry, metadata.head.as_ref())
+                    .await?
+            {
+                return Ok(());
+            }
+            return Err(AuditError::StorageError(
+                "direct audit write does not extend the current chain".to_owned(),
+            ));
+        }
+        let session_key = entry.session_id.0.to_string();
         self.store
             .set(NS_ENTRIES, &entry_key, entry_data)
             .await

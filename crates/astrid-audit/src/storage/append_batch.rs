@@ -27,7 +27,7 @@ struct ChainState {
 
 struct SequenceState {
     expected: Option<Vec<u8>>,
-    next: SessionSequence,
+    last_reserved: SessionSequence,
 }
 
 struct PreparedBatch {
@@ -290,11 +290,10 @@ impl KvAuditStorage {
         session_key: &str,
     ) -> AuditResult<SessionSequence> {
         if let Some(state) = sequences.get_mut(session_key) {
-            let sequence = state.next;
-            state.next = sequence.checked_next().map_err(|error| {
+            state.last_reserved = state.last_reserved.checked_next().map_err(|error| {
                 AuditError::StorageError(format!("{error} for session index key {session_key}"))
             })?;
-            return Ok(sequence);
+            return Ok(state.last_reserved);
         }
         let expected = self
             .store
@@ -309,8 +308,14 @@ impl KvAuditStorage {
         let next = sequence.checked_next().map_err(|error| {
             AuditError::StorageError(format!("{error} for session index key {session_key}"))
         })?;
-        sequences.insert(session_key.to_owned(), SequenceState { expected, next });
-        Ok(sequence)
+        sequences.insert(
+            session_key.to_owned(),
+            SequenceState {
+                expected,
+                last_reserved: next,
+            },
+        );
+        Ok(next)
     }
 
     #[cfg(test)]
@@ -511,7 +516,7 @@ fn append_sequence_changes(
         });
         mutations.push(KvBatchMutation::Set {
             key: kv_key(NS_SESSION_SEQUENCE, &session_key)?,
-            value: sequence.next.bytes().to_vec(),
+            value: sequence.last_reserved.bytes().to_vec(),
         });
     }
     Ok(())
@@ -659,6 +664,47 @@ mod tests {
             previous,
             keypair,
         )
+    }
+
+    #[tokio::test]
+    async fn mixed_writers_allocate_distinct_ordered_session_positions() {
+        let storage = KvAuditStorage::in_memory();
+        let session = SessionId::new();
+        let keypair = KeyPair::generate();
+        let entries = ["alice", "bob", "carol", "dave"].map(|name| {
+            let principal = PrincipalId::new(name).unwrap();
+            sample_entry(&session, &principal, "/read", ContentHash::zero(), &keypair)
+        });
+        assert!(storage.append_if_head(&entries[0], None).await.unwrap());
+        assert_eq!(
+            storage
+                .append_batch_if_heads(&[(&entries[1], None), (&entries[2], None)])
+                .await
+                .unwrap(),
+            [true, true]
+        );
+        storage.store(&entries[3]).await.unwrap();
+
+        let page = storage
+            .get_session_entries_page(&session, None, entries.len())
+            .await
+            .unwrap();
+        let expected: Vec<_> = entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let position = i + 1;
+                (
+                    format!("{}:{position:020}:{}", session.0, entry.id.0),
+                    &entry.id,
+                )
+            })
+            .collect();
+        let actual: Vec<_> = page
+            .iter()
+            .map(|(key, entry)| (key.clone(), &entry.id))
+            .collect();
+        assert_eq!(actual, expected);
     }
 
     #[tokio::test]
