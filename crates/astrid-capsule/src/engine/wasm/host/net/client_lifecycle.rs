@@ -125,7 +125,6 @@ impl Drop for SignedLifecycle {
     }
 }
 
-
 /// Publish a lifecycle event on the kernel event bus stamped with the
 /// host-verified `principal`. The host is trusted, so this bypasses the
 /// guest-facing publish capability/quota gates — but the principal is never
