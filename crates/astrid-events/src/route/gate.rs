@@ -96,6 +96,11 @@ impl RouteAdmissionGate {
         let guard = self.commit.lock_arc();
         state::release(self.state.observe(), RouteCommitGuard { _guard: guard })
     }
+    /// Acquire the route generation for a short queue commit without waiting.
+    pub(crate) fn try_commit_guard(&self) -> Option<RouteCommitGuard> {
+        let guard = self.commit.try_lock_arc()?;
+        state::release(self.state.observe(), RouteCommitGuard { _guard: guard })
+    }
 }
 
 impl Default for RouteAdmissionGate {

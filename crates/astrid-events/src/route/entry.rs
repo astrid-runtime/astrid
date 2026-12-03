@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::event::AstridEvent;
 use crate::ipc::RequestOwnerId;
 use crate::route::RouteAdmissionGate;
-use crate::route::audit::AuditAdmission;
+use crate::route::audit::{AuditAdmission, AuditDecision};
 use crate::route::matcher::{TopicMatcher, ipc_size_of, principal_class_label};
 
 /// Maximum bytes a single subscription will hold across all its
@@ -239,7 +239,7 @@ impl RouteEntry {
     /// route. Unscoped routes (`scope == None`) admit every publisher;
     /// scoped routes admit only their own principal. This is the single
     /// named home of the authz rule — both the [`dispatch_to_routes`]
-    /// notify-skip and the [`push_with_eviction`](Self::push_with_eviction)
+    /// notify-skip and the [`enqueue`](Self::enqueue)
     /// defence-in-depth guard consult it.
     ///
     /// [`dispatch_to_routes`]: crate::bus::EventBus
@@ -257,48 +257,79 @@ impl RouteEntry {
         scope.accepts(publisher.as_deref().map(str::as_bytes))
     }
 
-    pub(crate) fn admitted_message<'a>(
+    fn admission<'a>(
         &self,
         event: &'a AstridEvent,
-    ) -> Option<&'a crate::ipc::IpcMessage> {
+    ) -> Option<(&'a crate::ipc::IpcMessage, Option<AuditDecision>)> {
         let AstridEvent::Ipc { metadata, message } = event else {
             return None;
         };
-        let publisher_allowed = match &self.audit_admission {
-            Some(audit) if message.topic.as_str() == crate::ipc::Topic::AUDIT_ENTRY => {
-                self.gate.is_published() && audit.accepts(metadata, message)
-            },
-            _ => self.accepts(&message.principal),
-        };
-        (publisher_allowed
-            && super::scope::accepts_owner(
-                self.request_owner.map(RequestOwnerId::as_u128),
-                message.request_owner.map(RequestOwnerId::as_u128),
-            )
-            && self
-                .receipt_publisher
-                .is_none_or(|owner| crate::ipc::delivery_failure::visible_to(message, owner)))
-        .then_some(message)
+        if !super::scope::accepts_owner(
+            self.request_owner.map(RequestOwnerId::as_u128),
+            message.request_owner.map(RequestOwnerId::as_u128),
+        ) || !self
+            .receipt_publisher
+            .is_none_or(|owner| crate::ipc::delivery_failure::visible_to(message, owner))
+        {
+            return None;
+        }
+        if let Some(audit) = &self.audit_admission
+            && message.topic.as_str() == crate::ipc::Topic::AUDIT_ENTRY
+        {
+            return Some((message, Some(audit.decision(metadata, message)?)));
+        }
+        self.accepts(&message.principal).then_some((message, None))
     }
 
-    /// Push an event into the route, applying oldest-head eviction under
-    /// the global byte budget. Returns the number of evictions that
-    /// happened to make room.
+    pub(crate) fn matches_admission(&self, event: &AstridEvent) -> bool {
+        self.gate.is_published() && self.admission(event).is_some()
+    }
+
+    /// Recheck authority at the queue lock. For hosted audit the runtime
+    /// generation is held through the mutation, and a foreign record can
+    /// change the queue only inside the firehose authority callback.
+    pub(crate) fn enqueue(
+        &mut self,
+        event: Arc<AstridEvent>,
+        budget_bytes: usize,
+    ) -> Option<usize> {
+        let (message, audit) = self.admission(&event)?;
+        let principal = message.principal.clone();
+        let _generation = match audit {
+            Some(_) => Some(self.gate.try_commit_guard()?),
+            None => None,
+        };
+        match audit {
+            Some(AuditDecision::Firehose(firehose)) => {
+                let mut pending = Some((event, principal));
+                let mut evictions = None;
+                firehose(&mut || {
+                    if let Some((event, principal)) = super::scope::take_audit_commit(&mut pending)
+                    {
+                        evictions = Some(self.push_admitted(event, principal, budget_bytes));
+                    }
+                });
+                evictions
+            },
+            _ => Some(self.push_admitted(event, principal, budget_bytes)),
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn push_with_eviction(
         &mut self,
         event: Arc<AstridEvent>,
         budget_bytes: usize,
     ) -> usize {
-        // Defence in depth: enforce the self-scope at the very TOP, before
-        // the oversize reject and the eviction loop, so a foreign-principal
-        // event never touches `total_bytes`, `fanout`, or `principal_order`
-        // even if a future caller forgets the `accepts()` gate in
-        // `dispatch_to_routes`. A scoped route's budget is therefore only
-        // ever consumable by its own principal.
-        let Some(message) = self.admitted_message(&event) else {
-            return 0;
-        };
-        let principal = message.principal.clone();
+        self.enqueue(event, budget_bytes).unwrap_or_default()
+    }
+
+    fn push_admitted(
+        &mut self,
+        event: Arc<AstridEvent>,
+        principal: PrincipalKey,
+        budget_bytes: usize,
+    ) -> usize {
         let msg_size = ipc_size_of(&event);
 
         if msg_size > budget_bytes {

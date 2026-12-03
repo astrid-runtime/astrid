@@ -99,10 +99,14 @@ impl GuestAuditScope {
         }
     }
 
-    /// Add a nonblocking live policy check for cross-owner queue admission.
-    /// The probe must not publish or re-enter route locks.
+    /// Install a nonblocking cross-owner admission gate. The callback may
+    /// commit once while holding the authority guards. It must not publish or
+    /// re-enter route locks.
     #[must_use]
-    pub fn with_firehose_probe(mut self, probe: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+    pub fn with_firehose_probe(
+        mut self,
+        probe: impl Fn(&mut dyn FnMut()) + Send + Sync + 'static,
+    ) -> Self {
         self.firehose = Some(Arc::new(probe));
         self
     }
@@ -157,5 +161,34 @@ mod tests {
         assert_eq!(delivered.metadata().audit_principal_uid(), Some(current));
         assert!(route.try_recv_one().is_none());
         assert_eq!(route.drain_lagged(), 0);
+    }
+
+    #[test]
+    fn firehose_authority_can_commit_the_pending_event_only_once() {
+        let (bus, publisher) = EventBus::new_hosted_kernel();
+        let owner = PrincipalId::new("alice").unwrap();
+        let uid = PrincipalUid::from_bytes([1; 32]);
+        let other = PrincipalUid::from_bytes([2; 32]);
+        let mut route = bus.subscribe_guest_topic(
+            Uuid::new_v4(),
+            Topic::AUDIT_ENTRY.into(),
+            "test".into(),
+            GuestRouteScope::Runtime(&owner),
+            RouteAdmissionGate::default(),
+            GuestAuditScope::own(Some(uid)).with_firehose_probe(|commit| {
+                commit();
+                commit();
+            }),
+        );
+        let _ = publisher.publish(&bus, audit(Some(other), 32));
+        assert_eq!(
+            route
+                .try_recv_one()
+                .unwrap()
+                .metadata()
+                .audit_principal_uid(),
+            Some(other)
+        );
+        assert!(route.try_recv_one().is_none());
     }
 }

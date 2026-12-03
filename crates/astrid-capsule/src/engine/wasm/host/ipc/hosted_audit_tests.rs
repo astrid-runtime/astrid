@@ -76,9 +76,10 @@ async fn queued_firehose_records_recheck_live_permission_at_guest_release() {
     state.event_bus = bus;
     state.ipc_subscribe_patterns = vec!["astrid.v1.*".into()];
     state.audit_firehose = true;
-    state.audit_groups = Some(Arc::new(arc_swap::ArcSwap::from_pointee(
-        GroupConfig::default(),
-    )));
+    state.audit_groups = Some(crate::context::LiveGroupPolicy {
+        groups: Arc::new(arc_swap::ArcSwap::from_pointee(GroupConfig::default())),
+        writer: Arc::new(tokio::sync::Mutex::new(())),
+    });
 
     let temporary = tempfile::tempdir().unwrap();
     let home = AstridHome::from_path(temporary.path());
@@ -102,6 +103,14 @@ async fn queued_firehose_records_recheck_live_permission_at_guest_release() {
         )
         .with_principal(alias),
     };
+    let writer = state.audit_groups.as_ref().unwrap().writer.clone();
+    let changing = writer.lock().await;
+    let _ = publisher.publish(&state.event_bus, record("bob", other));
+    drop(changing);
+    let contended =
+        HostSubscription::poll(&mut state, Resource::new_borrow(subscription.rep())).unwrap();
+    assert!(contended.messages.is_empty());
+
     let _ = publisher.publish(&state.event_bus, record("bob", other));
     let first =
         HostSubscription::poll(&mut state, Resource::new_borrow(subscription.rep())).unwrap();

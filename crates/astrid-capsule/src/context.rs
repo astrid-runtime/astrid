@@ -656,6 +656,7 @@ static LIVE_GROUP_CONFIGS: LazyLock<Mutex<Vec<LiveGroupConfigEntry>>> =
 struct LiveGroupConfigEntry {
     snapshot: Weak<GroupConfig>,
     live: Weak<ArcSwap<GroupConfig>>,
+    writer: Option<Weak<tokio::sync::Mutex<()>>>,
 }
 
 pub(crate) fn live_group_config_for(
@@ -674,12 +675,40 @@ pub(crate) fn live_group_config_for(
     })
 }
 
-fn register_live_group_config(snapshot: &Arc<GroupConfig>, live: &Arc<ArcSwap<GroupConfig>>) {
+#[derive(Clone)]
+pub(crate) struct LiveGroupPolicy {
+    pub(crate) groups: Arc<ArcSwap<GroupConfig>>,
+    pub(crate) writer: Arc<tokio::sync::Mutex<()>>,
+}
+
+pub(crate) fn live_group_policy_for(
+    snapshot: &Option<Arc<GroupConfig>>,
+) -> Option<LiveGroupPolicy> {
+    let snapshot = snapshot.as_ref()?;
+    let entries = LIVE_GROUP_CONFIGS.lock().ok()?;
+    entries.iter().find_map(|entry| {
+        let registered = entry.snapshot.upgrade()?;
+        if !Arc::ptr_eq(&registered, snapshot) {
+            return None;
+        }
+        Some(LiveGroupPolicy {
+            groups: entry.live.upgrade()?,
+            writer: entry.writer.as_ref()?.upgrade()?,
+        })
+    })
+}
+
+fn register_live_group_config(
+    snapshot: &Arc<GroupConfig>,
+    live: &Arc<ArcSwap<GroupConfig>>,
+    writer: Option<&Arc<tokio::sync::Mutex<()>>>,
+) {
     if let Ok(mut entries) = LIVE_GROUP_CONFIGS.lock() {
         entries.retain(|entry| entry.snapshot.strong_count() > 0 && entry.live.strong_count() > 0);
         entries.push(LiveGroupConfigEntry {
             snapshot: Arc::downgrade(snapshot),
             live: Arc::downgrade(live),
+            writer: writer.map(Arc::downgrade),
         });
     }
 }
@@ -946,7 +975,20 @@ impl CapsuleContext {
     #[must_use]
     pub fn with_live_group_config(mut self, groups: Arc<ArcSwap<GroupConfig>>) -> Self {
         let snapshot = groups.load_full();
-        register_live_group_config(&snapshot, &groups);
+        register_live_group_config(&snapshot, &groups, None);
+        self.group_config = Some(snapshot);
+        self
+    }
+
+    /// Set the live group policy and the lock held by its native writer.
+    #[must_use]
+    pub fn with_guarded_group_config(
+        mut self,
+        groups: Arc<ArcSwap<GroupConfig>>,
+        writer: Arc<tokio::sync::Mutex<()>>,
+    ) -> Self {
+        let snapshot = groups.load_full();
+        register_live_group_config(&snapshot, &groups, Some(&writer));
         self.group_config = Some(snapshot);
         self
     }

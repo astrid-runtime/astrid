@@ -88,4 +88,13 @@ pub(super) fn accepts_audit_with_live_scope<F>(
     accepts_audit(true, false, owner, actor) || firehose()
 }
 
+
+/// Consume the exact pending enqueue at most once, even if a native policy
+/// bridge attempts the commit callback more than once.
+pub(super) fn take_audit_commit<T>(pending: &mut Option<T>) -> (selected: Option<T>)
+    ensures selected == *old(pending), *final(pending) == None,
+{
+    pending.take()
+}
+
 }

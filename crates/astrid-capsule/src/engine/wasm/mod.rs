@@ -2222,7 +2222,7 @@ impl ExecutionEngine for WasmEngine {
             let capsule_net_stream_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let st_route_admission_gate = self.route_admission_gate.clone();
             let hosted_workspace_root = workspace_root.clone();
-            let audit_groups = crate::context::live_group_config_for(&ctx.group_config);
+            let audit_groups = crate::context::live_group_policy_for(&ctx.group_config);
             let make_state: Arc<dyn Fn() -> HostState + Send + Sync> = Arc::new(move || HostState {
                 wasi_ctx: build_wasi_ctx(),
                 resource_table: wasmtime::component::ResourceTable::new(),

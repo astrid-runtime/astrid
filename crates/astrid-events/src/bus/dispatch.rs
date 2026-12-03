@@ -27,7 +27,7 @@ impl EventBus {
             .values()
             .filter_map(|entry| {
                 let route = entry.lock();
-                (route.admitted_message(event).is_some() && route.matcher.matches(event))
+                (route.matches_admission(event) && route.matcher.matches(event))
                     .then(|| Arc::clone(entry))
             })
             .collect()
@@ -39,10 +39,12 @@ impl EventBus {
             // A runtime may retire after the matching snapshot. Keep the
             // final fence before both queue mutation and notification; an
             // empty rejected push must not wake a retired receiver.
-            if entry.admitted_message(event).is_none() {
+            if entry
+                .enqueue(Arc::clone(event), MAX_SUBSCRIPTION_BUDGET_BYTES)
+                .is_none()
+            {
                 continue;
             }
-            entry.push_with_eviction(Arc::clone(event), MAX_SUBSCRIPTION_BUDGET_BYTES);
             let notify = Arc::clone(&entry.notify);
             drop(entry);
             notify.notify_one();

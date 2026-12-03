@@ -51,22 +51,26 @@ impl Reader {
         let directory = state.principal_directory.clone();
         let groups = groups.clone();
         let cache = cache.clone();
-        scope.with_firehose_probe(move || {
-            let Some(_binding) = directory.try_guard_binding(&principal, uid) else {
-                return false;
+        scope.with_firehose_probe(move |commit| {
+            let Ok(_groups) = groups.writer.try_lock() else {
+                return;
             };
-            cache
-                .try_with_current_profile(&principal, |profile| {
-                    let snapshot = groups.load_full();
-                    profile.enabled
-                        && crate::engine::wasm::resolve_audit_firehose(
-                            Some(profile),
-                            Some(&snapshot),
-                            &principal,
-                        )
-                        && std::sync::Arc::ptr_eq(&snapshot, &groups.load_full())
-                })
-                .unwrap_or(false)
+            let Some(_binding) = directory.try_guard_binding(&principal, uid) else {
+                return;
+            };
+            let _ = cache.try_with_current_profile(&principal, |profile| {
+                let snapshot = groups.groups.load_full();
+                let allowed = profile.enabled
+                    && crate::engine::wasm::resolve_audit_firehose(
+                        Some(profile),
+                        Some(&snapshot),
+                        &principal,
+                    )
+                    && std::sync::Arc::ptr_eq(&snapshot, &groups.groups.load_full());
+                if allowed {
+                    commit();
+                }
+            });
         })
     }
 
@@ -105,11 +109,12 @@ impl Reader {
         // Resolve before acquiring authority guards because cache misses may
         // need I/O. Re-pin that exact profile after acquiring the UID view.
         let profile = cache.resolve(&self.principal).ok()?;
+        let _groups = groups.writer.try_lock().ok()?;
         let _binding = state
             .principal_directory
             .try_guard_binding(&self.principal, uid)?;
         let _profile = cache.try_hold_snapshot(&self.principal, &profile)?;
-        let admitted_groups = groups.load_full();
+        let admitted_groups = groups.groups.load_full();
         let allowed = profile.enabled
             && crate::engine::wasm::resolve_audit_firehose(
                 Some(&profile),
@@ -120,7 +125,8 @@ impl Reader {
             return None;
         }
         let pending = live_handoff(state, message)?;
-        let groups_still_current = std::sync::Arc::ptr_eq(&admitted_groups, &groups.load_full());
+        let groups_still_current =
+            std::sync::Arc::ptr_eq(&admitted_groups, &groups.groups.load_full());
         decision::release_firehose(
             pending,
             groups_still_current,

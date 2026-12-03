@@ -496,7 +496,7 @@ pub struct Kernel {
     /// [`PrincipalProfileCache`](astrid_capsule::profile_cache::PrincipalProfileCache)
     /// cover reads. Tokio's `Mutex` is not poisonable — no
     /// `PoisonError::into_inner` dance required.
-    pub(crate) admin_write_lock: Mutex<()>,
+    pub(crate) admin_write_lock: Arc<Mutex<()>>,
     /// Admission fence for work that must finish before durable stores close.
     runtime_work: Arc<runtime_work::RuntimeWork>,
     gateway_principal_fences: astrid_storage::gateway_fences::PrincipalFences,
@@ -1449,7 +1449,7 @@ impl Kernel {
             profile_cache,
             groups,
             astrid_home: home,
-            admin_write_lock: Mutex::new(()),
+            admin_write_lock: Arc::new(Mutex::new(())),
             runtime_work: Arc::default(),
             gateway_principal_fences: Arc::default(),
             gateway_device_fences: Arc::default(),
@@ -3634,7 +3634,7 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
         profile_cache: Arc::new(PrincipalProfileCache::with_home(home.clone())),
         groups,
         astrid_home: home,
-        admin_write_lock: Mutex::new(()),
+        admin_write_lock: Arc::new(Mutex::new(())),
         runtime_work: Arc::default(),
         gateway_principal_fences: Arc::default(),
         gateway_device_fences: Arc::default(),
