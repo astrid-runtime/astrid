@@ -104,11 +104,19 @@ impl Topic {
         Self(format!("astrid.v1.approval.response.{request_id}"))
     }
 
+    const GRANT_RESULT_PREFIX: &'static str = "astrid.v1.grant.result.";
+
     /// Grant completion acknowledgement for `request_id`:
     /// `astrid.v1.grant.result.<request_id>`.
     #[must_use]
     pub fn grant_result(request_id: impl std::fmt::Display) -> Self {
-        Self(format!("astrid.v1.grant.result.{request_id}"))
+        Self(format!("{}{request_id}", Self::GRANT_RESULT_PREFIX))
+    }
+
+    /// Return the correlation suffix of a grant result topic.
+    #[must_use]
+    pub fn grant_result_request_id(&self) -> Option<&str> {
+        self.as_str().strip_prefix(Self::GRANT_RESULT_PREFIX)
     }
 
     // --- audit family ----------------------------------------------------

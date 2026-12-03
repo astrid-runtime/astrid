@@ -863,13 +863,29 @@ async fn queued_device_grant_refuses_closed_original_session() {
         .bind(key.clone(), registration)
         .unwrap();
     let responder = astrid_events::GrantReplyAuthority::Native(session.defer_effect());
+    let request_id = "original-session-result";
+    let mut completion = kernel.event_bus.subscribe_topic_as(
+        Topic::grant_result(request_id).as_str(),
+        "bound_grant_result",
+    );
+    let owner = test_request_owner();
+    let pending = super::PendingGrant {
+        principal: principal.to_string(),
+        principal_uid: uid,
+        origin: astrid_events::ipc::MessageOrigin::LocalSocket,
+        device: stamp.into(),
+        request_owner: owner,
+        capsule_id: "new-capsule".into(),
+        deadline: astrid_runtime::time::Instant::now(),
+        _permit: Arc::new(tokio::sync::Semaphore::new(1))
+            .try_acquire_owned()
+            .unwrap(),
+    };
     let writer = kernel.admin_write_lock.lock().await;
-    let mut grant = std::pin::pin!(super::grant_capsule(
+    let mut grant = std::pin::pin!(super::complete_grant(
         &kernel,
-        principal.as_str(),
-        uid,
-        "new-capsule",
-        stamp,
+        request_id,
+        pending,
         Some(&responder),
     ));
     assert!(
@@ -885,7 +901,18 @@ async fn queued_device_grant_refuses_closed_original_session() {
         .bind(key.clone(), registration)
         .unwrap();
     drop(writer);
-    assert_eq!(grant.await, None);
+    grant.await;
+    let result = completion.try_recv().expect("published terminal result");
+    let AstridEvent::Ipc { message, .. } = &*result else {
+        panic!("grant result must be IPC");
+    };
+    assert_eq!(message.transport_principal_uid, Some(*uid.as_bytes()));
+    assert_eq!(message.device_stamp(), stamp);
+    assert_eq!(message.request_owner, Some(owner));
+    assert!(matches!(
+        &message.payload,
+        IpcPayload::GrantResult { request_id: actual, granted: false, .. } if actual == request_id
+    ));
     assert!(
         !on_disk_capsules(&home, principal.as_str())
             .iter()

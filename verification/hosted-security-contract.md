@@ -198,8 +198,21 @@ denies the grant. A synchronous write that has already entered its live scope
 can finish. The checked composition rejects changed envelopes,
 closed or retired sessions, and expired or fenced bearers given faithful
 observations. The proofs assume correct path resolution, profile decoding,
-native lock correspondence and atomic persistence. Terminal audit and result
-delivery remain open. A pending approval is process-local.
+native lock correspondence and atomic persistence. The terminal result
+carries the offer's request owner, device stamp and external transport UID.
+Native queue admission requires the exact result topic and payload request,
+kernel source, stamped and payload owner, and envelope and payload principal.
+The existing recipient selector checks the captured UID and device generation.
+A composition checks both selectors and the final native writer UID lookup.
+The writer checks the connection's principal and device scope on each actual
+socket poll. A native queue regression changes the source, correlation,
+owner, principal UID, device fingerprint and registration independently.
+The kernel regression inspects the delivered failure event after the original
+connection closes while waiting for the writer. It confirms that the
+replacement connection did not change the result's address. This covers the
+native queue and its existing guarded writer. Ordinary bus visibility,
+gateway result delivery, terminal audit attribution and crash persistence
+remain separate obligations. A pending approval is process-local.
 
 ## Hosted management IPC inventory
 

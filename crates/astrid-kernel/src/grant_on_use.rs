@@ -460,9 +460,8 @@ async fn complete_grant(
     )
     .await;
     let granted = applied.is_some();
-    // The decision is durable before the result is published, as for other
-    // answered prompts: a shutdown right after the result cannot lose it, and
-    // the chain shows the approval before the grant it caused.
+    // Await the decision append before publishing the result. The audit sink
+    // reports append failures separately from the outcome of the profile write.
     let principal = PrincipalId::new(&entry.principal).ok();
     if let Some(principal) = &principal {
         let decision = HostAuditEvent::ApprovalDecided(HostApprovalDecision {
@@ -488,9 +487,15 @@ async fn complete_grant(
         capsule_id: entry.capsule_id,
         granted,
     };
-    let message = IpcMessage::new(Topic::grant_result(request_id), payload, uuid::Uuid::nil())
+    let mut message = IpcMessage::new(Topic::grant_result(request_id), payload, uuid::Uuid::nil())
         .with_principal(entry.principal)
         .with_request_owner(entry.request_owner);
+    let device = entry.device.as_stamp();
+    message.device_key_id = device.fingerprint.map(str::to_owned);
+    message.device_registration_id = device.registration;
+    if entry.origin != MessageOrigin::System {
+        message.transport_principal_uid = Some(*entry.principal_uid.as_bytes());
+    }
     let _ = kernel.event_bus.publish(AstridEvent::Ipc {
         message,
         metadata: EventMetadata::new("grant-on-use"),

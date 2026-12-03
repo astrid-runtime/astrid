@@ -4,6 +4,7 @@ use astrid_core::{PrincipalId, SessionId};
 use uuid::Uuid;
 
 use astrid_core::PrincipalUid;
+use astrid_events::ipc::DeviceStamp;
 
 use super::*;
 use crate::socket_client::{SocketClient, perform_handshake_in_home};
@@ -41,6 +42,106 @@ fn native_wire_frame_preserves_request_owner() {
     assert_eq!(frame["request_owner"], owner.to_string());
     assert_eq!(frame["principal"], "alice");
     assert_eq!(frame["payload"]["request_owner"], owner.to_string());
+}
+
+#[test]
+fn native_grant_results_require_the_exact_request_owner_and_envelope() {
+    let bus = Arc::new(EventBus::new());
+    let registry = egress::Registry::install(&bus);
+    let owner = astrid_types::ipc::RequestOwnerId::generate();
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let registration = Uuid::new_v4();
+    let device = DeviceStamp {
+        fingerprint: Some("device"),
+        registration: Some(registration),
+    };
+    let mut exact = registry.subscribe_bound("alice".into(), Some(uid), device, owner);
+    let mut wrong_principal = registry.subscribe_bound("bob".into(), Some(uid), device, owner);
+    let mut wrong_uid = registry.subscribe_bound(
+        "alice".into(),
+        Some(PrincipalUid::from_bytes([2; 32])),
+        device,
+        owner,
+    );
+    let mut wrong_registration = registry.subscribe_bound(
+        "alice".into(),
+        Some(uid),
+        DeviceStamp {
+            registration: Some(Uuid::new_v4()),
+            ..device
+        },
+        owner,
+    );
+    let mut wrong_key = registry.subscribe_bound(
+        "alice".into(),
+        Some(uid),
+        DeviceStamp {
+            fingerprint: Some("other device"),
+            ..device
+        },
+        owner,
+    );
+    let mut peer = registry.subscribe_bound(
+        "alice".into(),
+        Some(uid),
+        device,
+        astrid_types::ipc::RequestOwnerId::generate(),
+    );
+    let mut message = IpcMessage::new(
+        Topic::grant_result("request-1"),
+        IpcPayload::GrantResult {
+            request_id: "request-1".into(),
+            request_owner: owner.to_string(),
+            principal: "alice".into(),
+            capsule_id: "capsule".into(),
+            granted: true,
+        },
+        Uuid::nil(),
+    )
+    .with_principal("alice")
+    .with_request_owner(owner);
+    message.transport_principal_uid = Some(*uid.as_bytes());
+    message.device_key_id = device.fingerprint.map(str::to_owned);
+    message.device_registration_id = device.registration;
+    let publish = |message| {
+        bus.publish(AstridEvent::Ipc {
+            metadata: EventMetadata::new("test"),
+            message,
+        });
+    };
+    let mut ownerless = message.clone();
+    ownerless.request_owner = None;
+    let mut misaddressed = message.clone();
+    misaddressed.topic = Topic::grant_result("another-request");
+    let mut other_source = message.clone();
+    other_source.source_id = Uuid::new_v4();
+    let mut wrong_payload = message.clone();
+    wrong_payload.payload = IpcPayload::RawJson(serde_json::json!({}));
+    let mut wrong_payload_owner = message.clone();
+    let IpcPayload::GrantResult { request_owner, .. } = &mut wrong_payload_owner.payload else {
+        panic!("expected a grant result");
+    };
+    *request_owner = astrid_types::ipc::RequestOwnerId::generate().to_string();
+    for rejected in [
+        ownerless,
+        misaddressed,
+        other_source,
+        wrong_payload,
+        wrong_payload_owner,
+        message.clone().with_principal("bob"),
+    ] {
+        publish(rejected);
+    }
+    assert!(exact.try_recv().is_err());
+    assert!(peer.try_recv().is_err());
+    assert!(wrong_principal.try_recv().is_err());
+    publish(message);
+    assert!(exact.try_recv().is_ok());
+    assert!(peer.try_recv().is_err());
+    assert!(wrong_principal.try_recv().is_err());
+    assert!(wrong_uid.try_recv().is_err());
+    assert!(wrong_key.try_recv().is_err());
+    assert!(wrong_registration.try_recv().is_err());
 }
 
 #[test]

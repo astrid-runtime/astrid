@@ -114,4 +114,43 @@ fn deferred_response<T, F: FnOnce() -> T>(
     }
 }
 
+/// A queued grant result for one hosted recipient still needs the original
+/// native principal binding when the frame reaches the writer.
+fn hosted_result_recipient(
+    offered: &crate::native_recipient::Address<'_>,
+    socket: &crate::native_recipient::Address<'_>,
+    offer_uid: &[u8; 32],
+    socket_uid: &[u8; 32],
+    live_uid: Option<&[u8; 32]>,
+    source: u128,
+    stamp: Option<u128>,
+    socket_owner: u128,
+    owner: (&[u8], &[u8]),
+    request: (Option<&[u8]>, &[u8]),
+    payload_principal: &[u8],
+) -> (admitted: bool)
+    requires offered.uid matches Some(uid) && uid@ == offer_uid@,
+        socket.uid matches Some(uid) && uid@ == socket_uid@,
+        offered.principal.is_some(),
+        offered.device.is_some(),
+    ensures admitted == (
+        source == 0 && stamp == Some(socket_owner) && owner.0@ == owner.1@
+        && crate::native_recipient::present_equal(request.0, Some(request.1))
+        && crate::native_recipient::present_equal(offered.principal, Some(payload_principal))
+        && crate::native_recipient::present_equal(offered.principal, socket.principal)
+        && crate::native_recipient::present_equal(offered.device, socket.device)
+        && offered.registration == socket.registration
+        && offer_uid@ == socket_uid@
+        && (live_uid matches Some(uid) && uid@ == socket_uid@)
+    ),
+{
+    crate::native_recipient::grant_result_owner(
+        source, stamp, socket_owner, owner, request, (offered.principal, payload_principal),
+    ) && crate::native_recipient::admits(
+        offered, socket, true, false, crate::native_recipient::FrameKind::Ordinary,
+    ) && crate::native_transport_identity::allows(
+        Some(socket_uid), live_uid, Some(offer_uid), true,
+    )
+}
+
 }
