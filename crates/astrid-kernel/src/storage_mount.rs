@@ -47,6 +47,8 @@ pub(crate) use requester_lifecycle::{
 };
 use requester_lifecycle::{Issue, Requester};
 mod callback_frame;
+mod lease_authority;
+use lease_authority::{LeaseAuthority, admitted_requester_uid, resolve_owner};
 #[cfg(target_os = "macos")]
 mod callback_resolver;
 mod expiry;
@@ -227,29 +229,42 @@ pub(crate) async fn issue_lease(
     provider: String,
     mountpoint: PathBuf,
 ) -> Result<StorageMountLeaseV1, String> {
+    issue_bound_lease(
+        kernel,
+        caller,
+        LeaseAuthority::Management { allow_cross_owner },
+        view,
+        target,
+        access,
+        provider,
+        mountpoint,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn issue_bound_lease(
+    kernel: &Arc<Kernel>,
+    caller: PrincipalId,
+    authority: LeaseAuthority,
+    view: StorageProviderViewV1,
+    target: StorageFilesystemTargetV1,
+    access: StorageProviderAccessV1,
+    provider: String,
+    mountpoint: PathBuf,
+) -> Result<StorageMountLeaseV1, String> {
     if provider.is_empty() || provider.len() > 128 || provider.chars().any(char::is_control) {
         return Err("native storage provider identity is invalid".to_owned());
     }
     if !mountpoint.is_absolute() {
         return Err("native storage mountpoint must be absolute".to_owned());
     }
-    let requester_uid = match kernel.principal_directory.uid_for(&caller) {
-        Ok(uid) => Some(uid),
-        Err(_) if allow_cross_owner => None,
-        Err(error) => return Err(format!("resolve storage lease requester: {error}")),
-    };
+    let requester_uid = admitted_requester_uid(kernel, &caller, authority)?;
     let mount_id = StorageMountId::new();
     let requester = Requester::new(&caller, requester_uid);
     let issue = Issue::admit(kernel, mount_id, &caller, &requester).await?;
-    let (owner, target) = resolve_owner(
-        kernel,
-        &caller,
-        requester_uid,
-        allow_cross_owner,
-        &view,
-        target,
-    )
-    .await?;
+    let (owner, target) =
+        resolve_owner(kernel, &caller, authority, requester_uid, &view, target).await?;
     #[cfg(unix)]
     let resource_path = private_mount_resource_path(mount_id)?;
     #[cfg(not(unix))]
@@ -532,104 +547,6 @@ async fn expire_idle_lease(kernel: Option<&Kernel>, state: &Arc<StorageMountLeas
         cleanup_resource(&state.resource_path, &state.callback_path);
     }
     true
-}
-
-async fn resolve_owner(
-    kernel: &Kernel,
-    caller: &PrincipalId,
-    requester_uid: Option<astrid_core::PrincipalUid>,
-    allow_cross_owner: bool,
-    view: &StorageProviderViewV1,
-    target: StorageFilesystemTargetV1,
-) -> Result<(StateOwner, StorageFilesystemTargetV1), String> {
-    let caller_uid = || {
-        requester_uid
-            .ok_or_else(|| format!("principal `{caller}` has no immutable storage identity"))
-    };
-    let owner = match view {
-        StorageProviderViewV1::Principal(principal) => {
-            if principal != caller && !allow_cross_owner {
-                return Err("principal filesystem view belongs to another principal".to_owned());
-            }
-            if principal == caller {
-                StateOwner::Principal(caller_uid()?)
-            } else {
-                kernel
-                    .principal_directory
-                    .uid_for(principal)
-                    .map(StateOwner::Principal)
-                    .map_err(|error| {
-                        format!(
-                            "principal `{principal}` has no immutable storage identity: {error}"
-                        )
-                    })?
-            }
-        },
-        StorageProviderViewV1::Fleet(fleet) => {
-            if !allow_cross_owner {
-                let caller_uid = caller_uid()?;
-                let ownership = kernel
-                    .ownership_store()
-                    .load()
-                    .await
-                    .map_err(|error| format!("read fleet ownership graph: {error}"))?;
-                let admitted = ownership
-                    .principal_owner(caller_uid)
-                    .is_some_and(|owner| owner.fleet_uid == *fleet);
-                if !admitted {
-                    return Err(
-                        "requested fleet filesystem is outside the caller's fleet".to_owned()
-                    );
-                }
-            }
-            StateOwner::Fleet(*fleet)
-        },
-        StorageProviderViewV1::Admin => {
-            if !allow_cross_owner {
-                return Err("system filesystem view requires global storage authority".to_owned());
-            }
-            StateOwner::System
-        },
-    };
-
-    if let StorageFilesystemTargetV1::WorkspaceBranch { workspace } = &target {
-        let store = kernel
-            .principal_store
-            .clone()
-            .ok_or_else(|| "native principal store is unavailable".to_owned())?;
-        let branches = WorkspaceBranchStore::new(store.content());
-        let descriptor = branches
-            .describe(&owner, *workspace)
-            .map_err(|error| format!("resolve workspace branch: {error}"))?;
-        // A caller-scoped branch lease may only target the branch that the
-        // kernel's durable workspace binding assigned to that immutable UID.
-        // Fleet membership authorizes the shared base owner, not another
-        // principal's divergent branch. Global storage authority may inspect
-        // an explicitly selected branch through the administrative path.
-        if !allow_cross_owner {
-            let caller_uid = caller_uid()?;
-            if descriptor.binding_uid() != Some(caller_uid) {
-                return Err(
-                    "workspace branch is not bound to the authenticated principal".to_owned(),
-                );
-            }
-        }
-    }
-    if let StorageFilesystemTargetV1::OwnerSubtree { prefix } = &target {
-        if prefix != "home" && prefix != "shared" {
-            return Err("owner subtree prefix is not a kernel-admitted attachment".to_owned());
-        }
-        if prefix == "home" && !matches!(owner, StateOwner::Principal(_)) {
-            return Err("principal HOME must resolve to the principal owner".to_owned());
-        }
-        if prefix == "shared" && !matches!(owner, StateOwner::Fleet(_)) {
-            return Err("Fleet shared attachment requires a Fleet owner".to_owned());
-        }
-        FilesystemPath::new(prefix.clone())
-            .map_err(|error| format!("resolve owner subtree prefix: {error}"))?;
-    }
-
-    Ok((owner, target))
 }
 
 #[cfg(any(unix, windows))]
