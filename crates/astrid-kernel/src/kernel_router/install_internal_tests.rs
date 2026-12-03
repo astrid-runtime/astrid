@@ -486,7 +486,7 @@ async fn single_archive_worker_requires_authority_and_keeps_its_original_snapsho
                 .then_some(astrid_capsule_install::InstallPermit::Policy)
         }
     });
-    let denied = prepare_install_source(source_name, uid, Some(&gate), None)
+    let denied = prepare_install_source(source_name, root.path(), uid, Some(&gate), None)
         .await
         .err()
         .expect("authority is checked before the nonexistent path");
@@ -506,7 +506,7 @@ async fn single_archive_worker_requires_authority_and_keeps_its_original_snapsho
         source_digest: Some(format!("blake3:{}", blake3::hash(&bytes).to_hex())),
     };
     allowed.store(true, std::sync::atomic::Ordering::Release);
-    let prepared = prepare_install_source(source_name, uid, Some(&gate), None)
+    let prepared = prepare_install_source(source_name, root.path(), uid, Some(&gate), None)
         .await
         .unwrap();
     std::fs::write(&source, b"replacement").unwrap();
@@ -618,6 +618,56 @@ async fn install_secret_is_staged_in_system_secret_namespace() {
         .await
         .unwrap();
     assert_eq!(installer_text.as_deref(), Some(b"site-text".as_slice()));
+}
+
+#[tokio::test]
+async fn authorized_directory_install_uses_the_captured_tree() {
+    let home = tempfile::tempdir().unwrap();
+    let kernel =
+        crate::test_kernel_with_home(astrid_core::dirs::AstridHome::from_path(home.path())).await;
+    let principal = PrincipalId::default();
+    let uid = kernel.principal_directory.uid_for(&principal).unwrap();
+
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().join("source");
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(
+        path.join("Capsule.toml"),
+        "[package]\nname = 'captured'\nversion = '1.0.0'\n[[component]]\nid = 'main'\nfile = 'captured.wasm'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        path.join("captured.wasm"),
+        wat::parse_str("(component)").unwrap(),
+    )
+    .unwrap();
+    let gate = InstallAdmission::new(move |owner| {
+        (owner == uid).then_some(astrid_capsule_install::InstallPermit::Policy)
+    });
+    let source = path.to_str().unwrap();
+    let InstallSource::Directory(snapshot) =
+        prepare_install_source(source, kernel.astrid_home.root(), uid, Some(&gate), None)
+            .await
+            .unwrap()
+    else {
+        panic!("expected directory snapshot");
+    };
+    assert_eq!(snapshot.manifest().package.name, "captured");
+    std::fs::write(path.join("Capsule.toml"), b"invalid replacement manifest").unwrap();
+    std::fs::write(path.join("captured.wasm"), b"invalid replacement component").unwrap();
+    let mut options = daemon_install_options(&kernel, uid, source, None, None, None);
+    options.hosted_admission = Some(gate);
+    let installed = run_authorized_directory_install(
+        &kernel,
+        &principal,
+        *snapshot,
+        kernel.astrid_home.clone(),
+        options,
+        CapsuleInstallAuthority::ExplicitApproval,
+    )
+    .await
+    .unwrap();
+    assert_eq!(installed.capsule_id.as_str(), "captured");
 }
 
 async fn install_without_activation(

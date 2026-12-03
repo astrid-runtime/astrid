@@ -321,10 +321,31 @@ performs no filesystem operation. A completed-member replay consumes one
 recovery attempt, checks the bound source digest under a fresh worker
 permit, and rechecks live authority before observing its durable package.
 Verus checks that the admission, queued-read, and measured-copy decisions
-yield exactly the selected snapshot. Native pathname resolution, including
-ancestor directory identity, descriptor and byte correspondence, directory
-source contents re-opened by the installer, and the native transition from
-archive extraction to individual hook effects remain separate obligations.
+yield exactly the selected archive snapshot.
+
+Directory installs now also prepare a private snapshot under the admitted
+source worker. The worker walks the opened source directory capability,
+opens subdirectories without following a final link, and reads file
+descriptors relative to that tree. Contained file links become regular
+files. It refuses special entries, copies whose byte count differs from the
+descriptor measurement, and trees over the depth, entry, or byte limits.
+The limits are 64 nested levels, 65,536 entries, and 512 MiB of file content.
+The verified budget transitions preserve unused capacity and admit only a
+measured copy. The staged manifest is decoded from the owned private tree.
+A checked selector returns the same guard and the manifest produced by
+that guard. A consumer composes that binding with install admission and
+queued cancellation. Environment staging uses the selected manifest.
+Authority inspection and installation receive the same retained private
+tree under a fresh worker permit. The original directory is not reopened
+after staging.
+
+Native obligations remain for resolving the initial ambient source path,
+the descriptor-backed directory walk, concurrent edits during the source
+copy, private host filesystem isolation and cleanup after a process crash.
+The source copy need not be an atomic view of a changing directory. The
+installer validates and uses the one private tree that resulted from the
+copy. Native staging and the transition from extracted files to individual
+hook effects still require refinement.
 
 The directory installer selects install or upgrade from the same verified package observation it uses to bind the later catalog change. A mismatched wire generation stops before the installer stores the WASM or invokes a hook. The catalog check refuses publication if the selected package has since been replaced. Effects that occur between those points, including the hook, still need a proof of their own admission and target at the moment they act. Remaining coverage includes the selected source and phase, the target principal and installation at the point each effect is admitted, the staged and restored environment values, the hook’s actual capabilities and effect destinations, and the behavior when the install task is cancelled or the daemon restarts. The final activation and any rollback must preserve ownership of their exact artifacts.
 

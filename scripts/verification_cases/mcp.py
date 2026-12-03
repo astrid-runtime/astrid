@@ -5,6 +5,18 @@ from .common import replace_once
 
 
 def defects():
+    directory_budget = Path("crates/astrid-kernel/src/kernel_router/install/directory_source/budget.rs")
+    for description, original, weakened in [
+        ("continue past its entry limit", "if self.entries == 0 {", "if false {"),
+        ("copy past its byte limit", "if measured > self.bytes {", "if false {"),
+        ("accept a file with changed length", "    measured == copied\n}", "    true\n}"),
+    ]:
+        yield (
+            f"Hosted directory snapshot may {description}",
+            directory_budget,
+            lambda text, original=original, weakened=weakened: replace_once(text, original, weakened),
+            directory_budget,
+        )
     snapshot = Path("crates/astrid-kernel/src/kernel_router/install_batch_archive/snapshot_decision.rs")
     for description, original, weakened in [
         ("read an archive over the source ceiling", "    if measured <= MAX_SOURCE_BYTES {", "    if true {"),

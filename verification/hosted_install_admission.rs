@@ -155,6 +155,50 @@ fn admit_install_archive_snapshot(
     match selected { Some(snapshot) => snapshot, None => None }
 }
 
+/// The worker keeps the staging guard that supplied the manifest. Neither
+/// caller revocation nor queued cancellation can mint a second selection.
+fn admit_install_directory_snapshot(
+    owner: u64,
+    policy_live: bool,
+    waiting: bool,
+    staging_guard: u64,
+    selected_manifest: u64,
+) -> (out: Option<crate::install_directory_source_snapshot::SelectedTree<u64, u64>>)
+    ensures match out {
+        Some(tree) => policy_live && waiting
+            && tree.guard == staging_guard && tree.manifest == selected_manifest,
+        None => !policy_live || !waiting,
+    },
+{
+    use crate::install_directory_source_snapshot::{SelectedTree, read_manifest};
+    let selected = run(owner,
+        |candidate: u64| -> (permit: Option<u64>)
+            requires candidate == owner,
+            ensures permit == if policy_live { Some(owner) } else { None },
+        { if policy_live { Some(owner) } else { None } },
+        |candidate: u64| -> (effect: Option<Result<SelectedTree<u64, u64>, ()>>)
+            requires candidate == owner,
+            ensures match effect {
+                Some(Ok(tree)) => waiting
+                    && tree.guard == staging_guard && tree.manifest == selected_manifest,
+                Some(Err(_)) => false,
+                None => !waiting,
+            },
+        {
+            crate::install_source_snapshot::queued_read(waiting,
+                || -> (result: Result<SelectedTree<u64, u64>, ()>)
+                    ensures result matches Ok(tree)
+                        && tree.guard == staging_guard && tree.manifest == selected_manifest,
+                {
+                    read_manifest(staging_guard,
+                        |guard: &u64| -> (manifest: Result<u64, ()>)
+                            ensures manifest == Ok(selected_manifest),
+                        { Ok(selected_manifest) })
+                })
+        });
+    match selected { Some(Some(Ok(tree))) => Some(tree), _ => None }
+}
+
 /// Compose production admission with the exact receipt entries and the
 /// durable root observed again while the writer guard is held.
 fn admit_install_route(

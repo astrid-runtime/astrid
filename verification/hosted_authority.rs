@@ -833,3 +833,9 @@ mod hosted_gateway_install_source;
 
 #[path = "../crates/astrid-kernel/src/kernel_router/install_batch_archive/snapshot_decision.rs"]
 mod install_source_snapshot;
+
+#[path = "../crates/astrid-kernel/src/kernel_router/install/directory_source/budget.rs"]
+mod install_directory_source_budget;
+
+#[path = "../crates/astrid-kernel/src/kernel_router/install/directory_source/snapshot.rs"]
+mod install_directory_source_snapshot;

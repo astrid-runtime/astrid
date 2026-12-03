@@ -37,10 +37,12 @@ use astrid_core::kernel_api::{
 use astrid_events::kernel_api::KernelResponse;
 use astrid_storage::{KvBatchCondition, KvBatchMutation, KvEntryKey, KvMutationBatch};
 
+mod directory_source;
 mod env_edit;
 pub(super) mod policy;
 
 use super::install_batch_archive::{self, ArchiveSnapshot};
+use directory_source::DirectorySource;
 use env_edit::EnvEdit;
 
 struct EnvSnapshot {
@@ -121,6 +123,7 @@ pub(super) async fn handle_install_capsule(
 
     let package = match prepare_install_source(
         source,
+        kernel.astrid_home.root(),
         admitted_uid,
         admission.as_ref(),
         batch_member,
@@ -227,8 +230,9 @@ async fn install_and_activate(
             )
             .await
         },
-        InstallSource::Directory { path, .. } => {
-            run_authorized_directory_install(kernel, target, path, home, options, authority).await
+        InstallSource::Directory(snapshot) => {
+            run_authorized_directory_install(kernel, target, *snapshot, home, options, authority)
+                .await
         },
     };
     let output = match install {
@@ -287,24 +291,21 @@ fn daemon_install_options(
 
 enum InstallSource {
     Archive(Box<ArchiveSnapshot>),
-    Directory {
-        path: PathBuf,
-        manifest: Box<astrid_capsule::manifest::CapsuleManifest>,
-    },
+    Directory(Box<DirectorySource>),
 }
 
 impl InstallSource {
     fn manifest(&self) -> &astrid_capsule::manifest::CapsuleManifest {
         match self {
             Self::Archive(archive) => archive.manifest(),
-            Self::Directory { manifest, .. } => manifest,
+            Self::Directory(snapshot) => snapshot.manifest(),
         }
     }
 
     fn archive_bytes(&self) -> Option<&[u8]> {
         match self {
             Self::Archive(archive) => Some(archive.bytes()),
-            Self::Directory { .. } => None,
+            Self::Directory(_) => None,
         }
     }
 }
@@ -353,6 +354,7 @@ pub(super) async fn verify_completed_batch_install(
 
 async fn prepare_install_source(
     source: &str,
+    private_home: &Path,
     owner: astrid_core::PrincipalUid,
     admission: Option<&InstallAdmission>,
     member: Option<&CapsuleInstallBatchMember>,
@@ -360,6 +362,7 @@ async fn prepare_install_source(
     let path = local_install_path(source)?;
     let admission = admission.cloned();
     let member = member.cloned();
+    let private_home = private_home.to_path_buf();
     install_batch_archive::read_source(owner, admission, move || {
         if member.is_some()
             || path
@@ -370,18 +373,10 @@ async fn prepare_install_source(
                 .map(Box::new)
                 .map(InstallSource::Archive);
         }
-        if !path.is_dir() {
-            return Err(format!(
-                "source must be a directory containing Capsule.toml or a *.capsule archive: {}",
-                path.display(),
-            ));
-        }
-        let manifest = astrid_capsule::discovery::load_manifest(&path.join("Capsule.toml"))
-            .map_err(|error| format!("validate capsule manifest: {error}"))?;
-        Ok(InstallSource::Directory {
-            path,
-            manifest: Box::new(manifest),
-        })
+        DirectorySource::capture(&path, &private_home)
+            .map(Box::new)
+            .map(InstallSource::Directory)
+            .map_err(|error| format!("prepare capsule directory: {error:#}"))
     })
     .await
 }
@@ -389,7 +384,7 @@ async fn prepare_install_source(
 async fn run_authorized_directory_install(
     kernel: &Arc<crate::Kernel>,
     principal: &astrid_core::principal::PrincipalId,
-    path: PathBuf,
+    snapshot: DirectorySource,
     home: astrid_core::dirs::AstridHome,
     options: InstallOptions,
     authority: CapsuleInstallAuthority,
@@ -399,6 +394,7 @@ async fn run_authorized_directory_install(
     let principal = principal.clone();
     tokio::task::spawn_blocking(move || {
         let _worker_permit = options.worker_admission()?;
+        let path = snapshot.path();
         let authority =
             daemon_directory_authority(&path, &home, &principal, &workspace_layout, authority)?;
         astrid_capsule_install::install_from_local_path_authorized_for_principal_in_workspace(
