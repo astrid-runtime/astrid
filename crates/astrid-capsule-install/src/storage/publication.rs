@@ -105,18 +105,15 @@ pub(crate) fn publish_directory_package_for_uid(
     // intentionally omits the WASM component. Replace it with the complete
     // verified package before publication so an immediately triggered live
     // reload sees the same bytes that a restart would rematerialize.
-    if let Some(admission) = admission {
-        admission.check(uid)?;
-    }
-    let previous_target = materialization.path().join("previous");
-    fs::rename(target_dir, &previous_target)
-        .context("stage incomplete capsule install cache for replacement")?;
-    if let Err(error) = fs::rename(&staged_target, target_dir) {
-        let _ = fs::rename(&previous_target, target_dir);
-        return Err(error).context("publish verified capsule materialization");
-    }
-
     let commit = |uid| {
+        let previous_target = materialization.path().join("previous");
+        fs::rename(target_dir, &previous_target)
+            .context("stage incomplete capsule install cache for replacement")?;
+        if let Err(error) = fs::rename(&staged_target, target_dir) {
+            let _ = fs::rename(&previous_target, target_dir);
+            return Err(error).context("publish verified capsule materialization");
+        }
+
         registry
             .install(&StateOwner::Principal(uid), &id, &package, expected)
             .with_context(|| format!("publish durable capsule package {id} for {uid}"))?;

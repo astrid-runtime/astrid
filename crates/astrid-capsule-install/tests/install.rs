@@ -97,7 +97,8 @@ fn lost_admission_before_catalog_commit_publishes_no_package() {
     let observed = Arc::clone(&checks);
     let admission = astrid_capsule_install::InstallAdmission::new(move |owner| {
         assert_eq!(owner, uid);
-        observed.fetch_add(1, Ordering::Relaxed) < 2
+        (observed.fetch_add(1, Ordering::Relaxed) < 1)
+            .then_some(astrid_capsule_install::InstallPermit::Policy)
     });
     let result = install_from_local_path(
         source.path(),
@@ -109,7 +110,7 @@ fn lost_admission_before_catalog_commit_publishes_no_package() {
     );
     let error = result.unwrap_err();
     assert!(format!("{error:#}").contains("hosted install authority is no longer live"));
-    assert_eq!(checks.load(Ordering::Relaxed), 3);
+    assert_eq!(checks.load(Ordering::Relaxed), 2);
     assert!(
         read_verified_durable_package(&storage, uid, "revoked-install")
             .unwrap()

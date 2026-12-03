@@ -68,7 +68,7 @@ pub mod copy;
 pub mod github_source;
 mod install_admission;
 pub mod lifecycle;
-pub use install_admission::InstallAdmission;
+pub use install_admission::{InstallAdmission, InstallPermit};
 pub mod local;
 pub mod manifest_check;
 pub mod meta;

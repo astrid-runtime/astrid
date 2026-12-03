@@ -93,7 +93,7 @@ pub(super) async fn run_authorized_archive_install(
         }
     };
     tokio::task::spawn_blocking(move || {
-        options.check_worker_admission()?;
+        let _worker_permit = options.worker_admission()?;
         astrid_capsule_install::unpack_and_install_authorized_bytes_for_principal_in_workspace(
             &archive,
             &home,

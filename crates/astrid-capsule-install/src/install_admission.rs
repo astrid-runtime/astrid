@@ -2,17 +2,27 @@
 
 use std::sync::Arc;
 
-use astrid_core::PrincipalUid;
+use astrid_core::{PrincipalUid, profile::device_sessions::DeviceSession};
 
 mod decision;
 
+/// Retain a registered device in the revocation drain while the admitted effect runs.
+pub enum InstallPermit {
+    /// The current policy admits an unstamped compatibility request.
+    Policy,
+    /// This exact registration remains counted until the native effect returns.
+    Registered(DeviceSession),
+}
+
 /// Observe the originating daemon authority at a native install boundary.
 #[derive(Clone)]
-pub struct InstallAdmission(Arc<dyn Fn(PrincipalUid) -> bool + Send + Sync>);
+pub struct InstallAdmission(Arc<dyn Fn(PrincipalUid) -> Option<InstallPermit> + Send + Sync>);
 
 impl InstallAdmission {
     /// Use an immutable host callback. It must not hold guards across the install.
-    pub fn new(check: impl Fn(PrincipalUid) -> bool + Send + Sync + 'static) -> Self {
+    pub fn new(
+        check: impl Fn(PrincipalUid) -> Option<InstallPermit> + Send + Sync + 'static,
+    ) -> Self {
         Self(Arc::new(check))
     }
 
@@ -22,6 +32,14 @@ impl InstallAdmission {
     /// Returns an error when the originating request lost its authority.
     pub fn check(&self, owner: PrincipalUid) -> anyhow::Result<()> {
         self.run(owner, |_| Ok(()))
+    }
+
+    /// Acquire the original policy's current permit for the exact owner.
+    ///
+    /// # Errors
+    /// Returns an error when the hosted install is no longer admitted.
+    pub fn permit(&self, owner: PrincipalUid) -> anyhow::Result<InstallPermit> {
+        (self.0)(owner).ok_or_else(|| anyhow::anyhow!("hosted install authority is no longer live"))
     }
 
     pub(crate) fn run<T>(

@@ -162,14 +162,16 @@ impl InstallOptions {
     ///
     /// # Errors
     /// Returns an error for lost authority or a missing hosted owner.
-    pub fn check_worker_admission(&self) -> anyhow::Result<()> {
-        if let Some(admission) = self.hosted_admission.as_ref() {
-            let owner = self
-                .admitted_uid
-                .context("hosted install worker has no admitted owner")?;
-            admission.check(owner)?;
-        }
-        Ok(())
+    pub fn worker_admission(&self) -> anyhow::Result<Option<crate::InstallPermit>> {
+        self.hosted_admission
+            .as_ref()
+            .map(|admission| {
+                let owner = self
+                    .admitted_uid
+                    .context("hosted install worker has no admitted owner")?;
+                admission.permit(owner)
+            })
+            .transpose()
     }
 }
 

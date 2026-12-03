@@ -335,7 +335,7 @@ async fn run_authorized_install(
         daemon_authority_decision(&path, &home, &principal, &workspace_layout, authority)?;
     let task = if is_archive {
         tokio::task::spawn_blocking(move || {
-            options.check_worker_admission()?;
+            let _worker_permit = options.worker_admission()?;
             astrid_capsule_install::unpack_and_install_authorized_for_principal_in_workspace(
                 &path,
                 &home,
@@ -348,7 +348,7 @@ async fn run_authorized_install(
         })
     } else if path.is_dir() {
         tokio::task::spawn_blocking(move || {
-            options.check_worker_admission()?;
+            let _worker_permit = options.worker_admission()?;
             astrid_capsule_install::install_from_local_path_authorized_for_principal_in_workspace(
                 &path,
                 &home,
@@ -548,9 +548,10 @@ async fn stage_env_values(
     }
     let (agent, shared) = partition_env_snapshots(snapshots);
     let stage = async |group: &[EnvSnapshot]| {
-        if let Some(admission) = admission {
-            admission.check(uid).map_err(|error| error.to_string())?;
-        }
+        let _permit = admission
+            .map(|gate| gate.permit(uid))
+            .transpose()
+            .map_err(|error| error.to_string())?;
         apply_env_snapshot_group(kernel, group, EnvEdit::Stage).await
     };
     if !stage(&agent).await? {

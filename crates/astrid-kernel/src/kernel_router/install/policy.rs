@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use astrid_capsule_install::InstallAdmission;
+use astrid_capsule_install::{InstallAdmission, InstallPermit};
+use astrid_core::profile::device_sessions::DeviceSessionError;
 use astrid_events::ipc::{DeviceStamp, OwnedDeviceStamp};
 
 use super::super::{AuthorizedRequest, install_batch::InstallOwners};
@@ -18,42 +19,63 @@ pub(in crate::kernel_router) fn capture(
     let caller = authorization.principal.clone();
     let groups = Arc::clone(&authorization.groups);
     let profile = Arc::clone(&authorization.profile);
-    let device = OwnedDeviceStamp::from(device);
+    let stamp = OwnedDeviceStamp::from(device);
+    let registration = authorization.device_registration;
+    let key = authorization.device_key_id.clone();
     InstallAdmission::new(move |target| {
-        let Some(kernel) = kernel.upgrade() else {
-            return false;
-        };
-        if target != owners.target_uid()
-            || owners.ensure_current(&kernel.principal_directory).is_err()
-        {
-            return false;
+        let kernel = kernel.upgrade()?;
+        if target != owners.target_uid() {
+            return None;
         }
-        let Some(_retirement) = kernel.capabilities.try_hold_unfenced_principal(&caller) else {
-            return false;
+
+        let current = || {
+            if owners.ensure_current(&kernel.principal_directory).is_err() {
+                return false;
+            }
+            let Some(_retirement) = kernel.capabilities.try_hold_unfenced_principal(&caller) else {
+                return false;
+            };
+            let Some(_binding) = kernel
+                .principal_directory
+                .try_guard_binding(&caller, owners.caller_uid())
+            else {
+                return false;
+            };
+            let Some(_profile) = kernel.profile_cache.try_hold_snapshot(&caller, &profile) else {
+                return false;
+            };
+            if !Arc::ptr_eq(&kernel.groups.load_full(), &groups) {
+                return false;
+            }
+            let stamp = stamp.as_stamp();
+            if stamp.fingerprint.is_none() {
+                return true;
+            }
+            let mut admitted = false;
+            kernel
+                .native_device_fences
+                .with_unfenced(owners.caller_uid(), stamp, &mut || {
+                    admitted = true;
+                });
+            admitted
         };
-        let Some(_binding) = kernel
-            .principal_directory
-            .try_guard_binding(&caller, owners.caller_uid())
-        else {
-            return false;
-        };
-        let Some(_profile) = kernel.profile_cache.try_hold_snapshot(&caller, &profile) else {
-            return false;
-        };
-        if !Arc::ptr_eq(&kernel.groups.load_full(), &groups) {
-            return false;
+
+        match key.as_ref() {
+            Some(key) => {
+                let session = kernel
+                    .device_sessions
+                    .bind_current(&caller, key.clone(), |_, _| {
+                        if current() {
+                            Ok(registration)
+                        } else {
+                            Err(DeviceSessionError::Retired)
+                        }
+                    })
+                    .ok()?;
+                (!session.is_retired()).then_some(InstallPermit::Registered(session))
+            },
+            None => current().then_some(InstallPermit::Policy),
         }
-        let stamp = device.as_stamp();
-        if stamp.fingerprint.is_none() {
-            return true;
-        }
-        let mut admitted = false;
-        kernel
-            .native_device_fences
-            .with_unfenced(owners.caller_uid(), stamp, &mut || {
-                admitted = true;
-            });
-        admitted
     })
 }
 
@@ -105,6 +127,18 @@ mod tests {
         .await
         .unwrap();
         let admission = capture(&kernel, &owners, &authorization, stamp);
+        let InstallPermit::Registered(session) = admission.permit(uid).unwrap() else {
+            panic!("registered install must participate in the device drain");
+        };
+        let retire = kernel.device_sessions.retire(&caller, &key);
+        tokio::pin!(retire);
+        let pending = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(std::future::Future::poll(retire.as_mut(), cx).is_pending())
+        })
+        .await;
+        assert!(pending && session.is_retired());
+        drop(session);
+        retire.await.unwrap();
         admission.check(uid).unwrap();
         kernel
             .native_device_fences
