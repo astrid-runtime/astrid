@@ -32,13 +32,15 @@ fn scope_digest(
             .map_err(|error| tree_error(home.root(), error));
     }
     let prefix = format!("{}/", name.as_str());
-    let entries = store
+    let mut entries = store
         .content
         .list_prefix(&StateOwner::System, &prefix)
         .map_err(|error| tree_error(home.root(), error))?;
     if entries.is_empty() {
         return Ok(None);
     }
+    // Every name has the same prefix, so full-name byte order is also suffix order.
+    entries.sort_unstable_by(|left, right| left.name().as_str().cmp(right.name().as_str()));
     let mut hash = blake3::Hasher::new_derive_key("Astrid system mount directory rename v1");
     for entry in &entries {
         let suffix =

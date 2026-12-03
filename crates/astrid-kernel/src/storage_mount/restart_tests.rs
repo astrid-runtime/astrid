@@ -10,6 +10,8 @@ const RENAME_FROM: &str = "source-parent/entry";
 const RENAME_TO: &str = "target-parent/moved";
 const RENAME_FROM_CHILD: &str = "source-parent/entry/child";
 const RENAME_TO_CHILD: &str = "target-parent/moved/child";
+const RENAME_FROM_EARLY_CHILD: &str = "source-parent/entry/a-first";
+const RENAME_TO_EARLY_CHILD: &str = "target-parent/moved/a-first";
 const PREVIOUS_TARGET: &[u8] = b"previous target";
 const BYTES: &[u8] = b"native mount sync survived process exit";
 
@@ -147,6 +149,9 @@ async fn interrupt_rename(lease: &StorageMountLeaseV1, directory: bool) -> ! {
         RENAME_FROM
     };
     write_test_file(lease, payload, BYTES).await;
+    if directory {
+        write_test_file(lease, RENAME_FROM_EARLY_CHILD, PREVIOUS_TARGET).await;
+    }
     let outcome = callback(
         lease,
         &lease.lease_token,
@@ -424,19 +429,26 @@ async fn check_reopened_rename(fresh: &StorageMountLeaseV1, root: &Path, directo
     } else {
         RENAME_TO
     };
-    assert_eq!(std::fs::read(root.join(destination)).unwrap(), BYTES);
+    check_rename_payload(fresh, root, destination, BYTES).await;
+    if directory {
+        check_rename_payload(fresh, root, RENAME_TO_EARLY_CHILD, PREVIOUS_TARGET).await;
+    }
+}
+
+async fn check_rename_payload(fresh: &StorageMountLeaseV1, root: &Path, name: &str, bytes: &[u8]) {
+    assert_eq!(std::fs::read(root.join(name)).unwrap(), bytes);
     let restored = callback(
         fresh,
         &fresh.lease_token,
         StorageFilesystemOperationV1::Read {
-            path: destination.to_owned(),
+            path: name.to_owned(),
             offset: 0,
-            length: u64::try_from(BYTES.len()).unwrap(),
+            length: u64::try_from(bytes.len()).unwrap(),
         },
     )
     .await;
     assert_eq!(
         restored,
-        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(BYTES.to_vec()))
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(bytes.to_vec()))
     );
 }
