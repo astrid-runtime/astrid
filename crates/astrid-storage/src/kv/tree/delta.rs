@@ -222,7 +222,8 @@ fn decode_delta(
             Ok(reference.target())
         })
         .transpose()?;
-    let mut mutations = Vec::with_capacity(count);
+    // The header alone cannot establish how many complete rows are present.
+    let mut mutations = Vec::new();
     for index in 0..count {
         let key_length = cursor.u32_usize()?;
         let key = cursor.take(key_length)?.to_vec();
@@ -486,5 +487,36 @@ mod tests {
         .unwrap();
 
         assert!(decode_head(ObjectId::new([5; 32]), &without_reference).is_err());
+    }
+
+    #[test]
+    fn delta_decode_rejects_truncated_declared_count() {
+        let record = delta_record(
+            None,
+            0,
+            0,
+            &[inline(b"n\0a", b"x")],
+            NodeTotals {
+                entries: 1,
+                logical_bytes: 1,
+                quota_bytes: 4,
+            },
+        )
+        .unwrap();
+        let mut bytes = record.canonical_bytes().to_vec();
+        let count_at = 1 + 8 + 8 + 8 + 8;
+        assert_eq!(
+            u32::from_le_bytes(bytes[count_at..count_at + 4].try_into().unwrap()),
+            1
+        );
+
+        // The body still contains one row. A larger declaration must fail closed.
+        bytes[count_at..count_at + 4].copy_from_slice(&2_u32.to_le_bytes());
+        assert!(decode_head(ObjectId::new([6; 32]), &rewrite(&record, bytes.clone())).is_err());
+
+        // This count cannot be used as vector capacity. The short body returns
+        // the truncation error instead of reserving the declaration.
+        bytes[count_at..count_at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode_head(ObjectId::new([7; 32]), &rewrite(&record, bytes)).is_err());
     }
 }
