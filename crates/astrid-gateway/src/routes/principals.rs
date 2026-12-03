@@ -589,15 +589,10 @@ pub async fn acknowledge_device_revocation(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Complete the post-kernel acknowledgement for a successful
-/// [`AdminResponseBody::PairDeviceRevoked`] response.
-///
-/// The kernel has already removed the public key when this helper runs. The
-/// gateway only emits HTTP 204 after the same monotonic owner fence is
-/// durably published and installed in its live map. Keeping this narrow step
-/// separate also lets persistence-failure tests exercise the HTTP boundary
-/// without fabricating a kernel admin client. This path never writes the
-/// legacy global row.
+/// Publish a scoped fence for a caller-supplied cutoff and return 204 after
+/// successful publication. This compatibility helper uses an already selected
+/// epoch. The DELETE handler validates the correlated kernel receipt and selects
+/// the cutoff and clock status before using the shared scoped publisher.
 pub async fn acknowledge_owner_device_revocation(
     state: &GatewayState,
     owner: &PrincipalId,

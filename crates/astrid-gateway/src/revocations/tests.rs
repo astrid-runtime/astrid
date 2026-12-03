@@ -1,4 +1,7 @@
-use super::{device_audit::ParsedPairRevoke, *};
+use super::{
+    device_audit::{AuditDeviceKey, ParsedPairRevoke},
+    *,
+};
 use std::sync::Arc;
 
 #[test]
@@ -159,12 +162,12 @@ async fn watcher_records_agent_delete_event() {
 
     // Spawn the watcher BEFORE publishing — broadcast channels
     // don't replay history to late subscribers.
-    let bus_clone = Arc::clone(&bus);
-    let revoked_clone = Arc::clone(&revoked_at);
-    spawn_watcher_no_persist(bus_clone, revoked_clone);
-
-    // Give the watcher a tick to subscribe.
-    tokio::task::yield_now().await;
+    let storage = Arc::new(astrid_storage::MemoryKvStore::new());
+    spawn_watcher(
+        Arc::clone(&bus),
+        Arc::clone(&revoked_at),
+        Some(storage.clone()),
+    );
 
     let event = serde_json::json!({
         "ts_epoch": 1_700_000_500_u64,
@@ -205,47 +208,6 @@ async fn watcher_records_agent_delete_event() {
         Some(1_700_000_500),
         "AgentDelete should record alice's epoch"
     );
-}
-
-/// Test-only watcher that skips disk persistence — unit tests
-/// don't bind a real `$ASTRID_HOME` and we want the assertion
-/// to be about the in-memory map shape, not the file system.
-fn spawn_watcher_no_persist(
-    bus: Arc<astrid_events::EventBus>,
-    revoked_at: Arc<RwLock<HashMap<PrincipalId, u64>>>,
-) {
-    tokio::spawn(async move {
-        let mut receiver =
-            bus.subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "revocation_watcher");
-        while let Some(event) = receiver.recv().await {
-            let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
-                continue;
-            };
-            let astrid_events::ipc::IpcPayload::RawJson(val) = &message.payload else {
-                continue;
-            };
-            if val.get("method").and_then(serde_json::Value::as_str) != Some("admin.agent.delete")
-                || val.get("outcome").and_then(serde_json::Value::as_str) != Some("success")
-            {
-                continue;
-            }
-            let Some(target) = val
-                .get("target_principal")
-                .and_then(serde_json::Value::as_str)
-            else {
-                continue;
-            };
-            let Ok(principal) = PrincipalId::new(target) else {
-                continue;
-            };
-            let ts_epoch = val
-                .get("ts_epoch")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0);
-            let mut guard = revoked_at.write().expect("write");
-            guard.insert(principal, ts_epoch);
-        }
-    });
 }
 
 fn production_pair_revoke_audit(
@@ -333,7 +295,7 @@ fn pair_revoke_owner_resolution_uses_only_trusted_fields() {
             expected,
             "{target:?} {embedded:?}"
         );
-        assert_eq!(parsed.key_id, key_id);
+        assert_eq!(parsed.key_id.as_str(), key_id);
         assert_eq!(parsed.ts_epoch, 5);
     }
     let caller_only = pair_revoke_event(production_pair_revoke_audit("alice", None, None, "k", 5));
@@ -365,7 +327,7 @@ async fn ownerless_record_without_storage_publishes_global_max() {
     let keys = RwLock::new(HashMap::new());
     let audit = ParsedPairRevoke {
         owner: None,
-        key_id: "device-a".to_owned(),
+        key_id: AuditDeviceKey::parse("device-a").unwrap(),
         ts_epoch: 5,
     };
     record_watched_device_revocation(&keys, None, &audit)
@@ -383,7 +345,7 @@ async fn ownerless_record_writes_only_the_legacy_row() {
     let keys = RwLock::new(HashMap::new());
     let audit = ParsedPairRevoke {
         owner: None,
-        key_id: "device-a".to_owned(),
+        key_id: AuditDeviceKey::parse("device-a").unwrap(),
         ts_epoch: 5,
     };
     record_watched_device_revocation(&keys, Some(&store), &audit)
