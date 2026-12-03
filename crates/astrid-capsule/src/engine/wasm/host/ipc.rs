@@ -357,10 +357,11 @@ async fn publish_inner(
     message.delivery_id = delivery_id;
     message.transport_principal_uid = transport_uid.map(|uid| *uid.as_bytes());
 
-    let event = AstridEvent::Ipc {
-        metadata: EventMetadata::new("wasm_guest").with_session_id(state.capsule_uuid),
-        message,
-    };
+    let mut metadata = EventMetadata::new("wasm_guest").with_session_id(state.capsule_uuid);
+    if let Some(session) = socket_session {
+        metadata = metadata.with_native_grant_reply(&message, session);
+    }
+    let event = AstridEvent::Ipc { metadata, message };
     let bus = state.event_bus.clone();
     let cancel_token = state.effective_cancel_token();
     let publication = util::bounded_await_cancellable(

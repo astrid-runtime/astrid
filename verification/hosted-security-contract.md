@@ -180,10 +180,26 @@ checks the exact registration in the loaded profile before the mutation.
 Verus composes responder correlation and the live device-fence selector. A
 native regression publishes the retirement fence while a grant awaits the
 writer and refuses the effect even though the profile still lists the device.
-The proofs assume correct path resolution, profile decoding, native lock
-correspondence and atomic persistence. The original native connection lifetime,
-unkeyed bearer expiry, and terminal audit and result delivery remain open.
-A pending approval is process-local.
+External replies also require a host-only receipt bound to the exact topic,
+request, decision, reason, transport origin, source, principal UID, owner and
+device registration. Native ingress and signed Wasmtime attach a weak receipt
+for the original connection. The gateway uses one authenticated bearer to stamp
+the envelope and capture the expiry and revocation scope. The event adapter
+requires equality to that stamped envelope at attachment and at use. A signed
+bearer regression substitutes the principal, UID, owner, fingerprint and
+registration at both points and checks device revocation after attachment.
+The profile writer takes either scope
+after waiting for the administrative lock. It holds both close and retirement
+guards on the original native connection, or bearer fences, during the
+synchronous write. The gateway fence read guards
+are acquired without waiting, and the guarded callback does not enter gateway
+revocation or session management. Disconnect or expiry before admission
+denies the grant. A synchronous write that has already entered its live scope
+can finish. The checked composition rejects changed envelopes,
+closed or retired sessions, and expired or fenced bearers given faithful
+observations. The proofs assume correct path resolution, profile decoding,
+native lock correspondence and atomic persistence. Terminal audit and result
+delivery remain open. A pending approval is process-local.
 
 ## Hosted management IPC inventory
 

@@ -333,6 +333,7 @@ async fn approval_response_publishes_stamped_reply_on_topic() {
             decision: "approve_session".to_string(),
             reason: Some("ok for this run".to_string()),
         },
+        &crate::auth::test_state(),
     );
 
     let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
@@ -473,7 +474,25 @@ fn control_request_stream_filters_to_caller_principal() {
 
 #[tokio::test]
 async fn gateway_grant_stream_and_reply_use_the_same_bearer_generation() {
-    let caller = control_caller(RequestOwnerId::generate());
+    let mut state = crate::auth::test_state();
+    let claims = control_caller(RequestOwnerId::generate());
+    let directory = astrid_storage::PrincipalDirectory::default();
+    directory
+        .register(claims.principal.clone(), claims.principal_uid.unwrap())
+        .unwrap();
+    let bus = Arc::new(astrid_events::EventBus::new());
+    let gateway = Arc::get_mut(&mut state).unwrap();
+    gateway.principal_directory = Some(directory);
+    gateway.event_bus = Some(Arc::clone(&bus));
+    let bearer = crate::auth::mint_bound_device_bearer(
+        &state.signing.signer,
+        &claims.principal,
+        claims.device_key_id.as_deref().unwrap(),
+        claims.registration_id,
+        claims.principal_uid,
+        600,
+    );
+    let caller = crate::auth::verify_bearer(&state, &bearer).unwrap();
     let request_id = Uuid::new_v4().to_string();
     let offer = caller.stamp_ipc(IpcMessage::new(
         Topic::approval_request(),
@@ -496,19 +515,25 @@ async fn gateway_grant_stream_and_reply_use_the_same_bearer_generation() {
     };
     assert!(forward_control_request(&event, &replacement, "approval").is_none());
 
-    let bus = astrid_events::EventBus::new();
     let mut responses = bus.subscribe_topic(Topic::approval_response(&request_id).as_str());
-    publish_approval_response(
-        &bus,
-        &caller,
-        ApprovalResponseRequest {
-            request_id,
-            decision: "approve".into(),
-            reason: None,
-        },
-    );
+    let request = Request::post("/api/agent/approval-response")
+        .header("content-type", "application/json")
+        .extension(caller.clone())
+        .body(axum::body::Body::from(
+            serde_json::json!({
+                "request_id": request_id,
+                "decision": "approve"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let acknowledgment = post_approval_response(State(Arc::clone(&state)), request)
+        .await
+        .unwrap()
+        .into_response();
+    assert_eq!(acknowledgment.status(), StatusCode::ACCEPTED);
     let response = responses.try_recv().expect("published response");
-    let AstridEvent::Ipc { message, .. } = response.as_ref() else {
+    let AstridEvent::Ipc { message, metadata } = response.as_ref() else {
         panic!("expected the gateway reply event");
     };
     assert_eq!(message.request_owner, offer.request_owner);
@@ -518,6 +543,56 @@ async fn gateway_grant_stream_and_reply_use_the_same_bearer_generation() {
         offer.transport_principal_uid
     );
     assert_eq!(message.device_stamp(), offer.device_stamp());
+    let authority = metadata
+        .grant_reply_authority(message)
+        .expect("host-bound response");
+    assert_eq!(authority.with_live(|| 7), Some(7));
+    assert_grant_reply_rejects_rebinding(&state, &caller, &replacement, message, metadata);
+
+    state
+        .revoked_key_ids
+        .write()
+        .unwrap()
+        .insert(caller.device_key_id.unwrap(), u64::MAX);
+    assert_eq!(authority.with_live(|| 8), None);
+}
+
+fn assert_grant_reply_rejects_rebinding(
+    state: &Arc<GatewayState>,
+    caller: &CallerContext,
+    replacement: &CallerContext,
+    message: &IpcMessage,
+    metadata: &EventMetadata,
+) {
+    let (stamped, receipt) = caller.stamp_grant_reply(state, message.clone());
+    assert!(
+        EventMetadata::default()
+            .with_gateway_grant_reply(&stamped, receipt.clone())
+            .grant_reply_authority(&stamped)
+            .is_some()
+    );
+    let mut other_uid = message.clone();
+    other_uid.transport_principal_uid = Some([4; 32]);
+    let mut other_key = message.clone();
+    other_key.device_key_id = Some("fedcba9876543210".into());
+    let altered = [
+        replacement.stamp_ipc(message.clone()),
+        message
+            .clone()
+            .with_request_owner(RequestOwnerId::generate()),
+        message.clone().with_principal("agent-bob"),
+        other_uid,
+        other_key,
+    ];
+    for altered in altered {
+        assert!(metadata.grant_reply_authority(&altered).is_none());
+        assert!(
+            EventMetadata::default()
+                .with_gateway_grant_reply(&altered, receipt.clone())
+                .grant_reply_authority(&altered)
+                .is_none()
+        );
+    }
 }
 
 #[test]

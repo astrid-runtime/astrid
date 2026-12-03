@@ -285,3 +285,33 @@ async fn queued_effects_follow_the_original_connection_and_only_actual_permits_d
     retiring.await.unwrap();
     assert!(queued.admit().is_none());
 }
+
+#[test]
+fn deferred_effect_holds_the_original_close_guard() {
+    let sessions = DeviceSessions::default();
+    let principal = PrincipalId::new("alice").unwrap();
+    let key = DeviceKeyId::new("a".repeat(16)).unwrap();
+    let session = sessions
+        .challenge(principal)
+        .unwrap()
+        .bind(key, None)
+        .unwrap();
+    let deferred = session.defer_effect();
+    let original = deferred.signal.upgrade().unwrap();
+
+    assert_eq!(
+        deferred.with_live_poll(|| {
+            assert!(matches!(
+                original.closed.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+            7
+        }),
+        Some(7)
+    );
+    assert!(original.closed.try_lock().is_ok());
+
+    // Keep the original allocation alive to exercise its closed flag.
+    drop(session);
+    assert_eq!(deferred.with_live_poll(|| 8), None);
+}

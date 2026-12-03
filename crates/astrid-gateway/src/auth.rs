@@ -466,6 +466,25 @@ impl CallerContext {
         })
     }
 
+    /// Build the approval envelope and defer its effect under the same bearer.
+    pub(crate) fn stamp_grant_reply(
+        &self,
+        state: &Arc<GatewayState>,
+        message: IpcMessage,
+    ) -> (IpcMessage, astrid_events::GatewayGrantAuthority) {
+        let caller = self.clone();
+        let message = caller.stamp_ipc(message);
+        let state = Arc::downgrade(state);
+        let authority = astrid_events::GatewayGrantAuthority::new(&message, move |release| {
+            if let Some(state) = state.upgrade() {
+                // The grant result is set only by the callback. A refused
+                // bearer never calls it and therefore authorizes no write.
+                let _ = caller.release_with_fences(&state, release);
+            }
+        });
+        (message, authority)
+    }
+
     fn fences_allow(
         &self,
         principals: &HashMap<PrincipalId, u64>,
@@ -546,8 +565,9 @@ impl CallerContext {
             .revoked_key_ids
             .try_read()
             .map_err(|_| GatewayError::Unauthorized)?;
-        lifetime::release(self.fences_allow(&principals, &devices)?, release)
-            .ok_or(GatewayError::Unauthorized)
+        let result = lifetime::release(self.fences_allow(&principals, &devices)?, release);
+        drop((devices, principals));
+        result.ok_or(GatewayError::Unauthorized)
     }
 }
 

@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::ipc::{IpcMessage, IpcPayload, MessageOrigin};
 
+use super::grant_reply::{BoundGrantReply, GatewayGrantAuthority, GrantReplyAuthority};
 use super::install_envelope;
 
 struct InstallAuthority<T> {
@@ -105,6 +106,8 @@ pub struct EventMetadata {
     #[serde(skip)]
     grant_principal_uid: Option<astrid_core::PrincipalUid>,
     #[serde(skip)]
+    grant_reply: Option<Arc<BoundGrantReply>>,
+    #[serde(skip)]
     native_install: Option<Arc<InstallAuthority<DeferredDeviceSession>>>,
     #[serde(skip)]
     kernel_reply_stamp: Option<Arc<()>>,
@@ -124,6 +127,7 @@ impl EventMetadata {
             user_id: None,
             source: source.into(),
             grant_principal_uid: None,
+            grant_reply: None,
             native_install: None,
             kernel_reply_stamp: None,
             gateway_install: None,
@@ -215,6 +219,34 @@ impl EventMetadata {
             admission,
         } = self.gateway_install.as_deref()?;
         same_install_envelope(message, envelope).then(|| admission.clone())
+    }
+
+    /// Bind an approval response to its original, authenticated local socket.
+    #[must_use]
+    pub fn with_native_grant_reply(
+        mut self,
+        message: &IpcMessage,
+        session: &DeviceSession,
+    ) -> Self {
+        self.grant_reply = BoundGrantReply::native(message, session).map(Arc::new);
+        self
+    }
+
+    /// Bind an approval response to the bearer accepted by the gateway.
+    #[must_use]
+    pub fn with_gateway_grant_reply(
+        mut self,
+        message: &IpcMessage,
+        authority: GatewayGrantAuthority,
+    ) -> Self {
+        self.grant_reply = BoundGrantReply::gateway(message, authority).map(Arc::new);
+        self
+    }
+
+    /// Recover the host-only transport authority for the intact approval envelope.
+    #[must_use]
+    pub fn grant_reply_authority(&self, message: &IpcMessage) -> Option<GrantReplyAuthority> {
+        self.grant_reply.as_ref()?.authority(message)
     }
 
     /// Set correlation ID.

@@ -6,6 +6,8 @@
 mod delivery_queue;
 mod egress;
 mod framing;
+#[cfg(all(test, unix))]
+mod grant_reply_tests;
 mod handshake;
 mod input;
 mod output;
@@ -442,7 +444,9 @@ async fn publish_trusted_ingress(
     };
     let mut metadata = EventMetadata::new(EVENT_SOURCE);
     if let Some(session) = device_session {
-        metadata = metadata.with_native_install(&trusted, session);
+        metadata = metadata
+            .with_native_install(&trusted, session)
+            .with_native_grant_reply(&trusted, session);
     }
     let event = AstridEvent::Ipc {
         metadata,

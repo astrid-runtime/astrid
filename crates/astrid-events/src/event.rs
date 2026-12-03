@@ -4,7 +4,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+mod grant_reply;
+mod grant_reply_once;
 mod install_envelope;
+
+pub use grant_reply::{GatewayGrantAuthority, GrantReplyAuthority};
 
 mod metadata;
 

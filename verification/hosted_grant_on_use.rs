@@ -73,4 +73,45 @@ fn responsive_grant<R, F: FnOnce() -> R>(
     release_pair(false, retired_registration, apply)
 }
 
+/// Reopen only the original response's authority after the writer wait.
+/// The close, retirement and bearer observations come from native guards.
+fn deferred_response<T, F: FnOnce() -> T>(
+    expected: &crate::install_envelope::Envelope<u64, u64, u64, u64>,
+    attached: &crate::install_envelope::Envelope<u64, u64, u64, u64>,
+    response: &crate::install_envelope::Envelope<u64, u64, u64, u64>,
+    native: bool,
+    closed_at_write: bool,
+    retired_at_write: bool,
+    bearer_live: bool,
+    effect: F,
+) -> (out: Option<T>)
+    requires effect.requires(()),
+    ensures
+        if expected.route == attached.route && expected.payload == attached.payload
+            && expected.subject == attached.subject && expected.owner == attached.owner
+            && expected.route == response.route && expected.payload == response.payload
+            && expected.subject == response.subject && expected.owner == response.owner
+            && (if native { !closed_at_write && !retired_at_write }
+                else { bearer_live }) {
+            out matches Some(value) && effect.ensures((), value)
+        } else { out.is_none() },
+{
+    if !crate::install_envelope::matches(expected, attached)
+        || !crate::install_envelope::matches(expected, response) {
+        return None;
+    }
+    if native {
+        crate::device_session_phase::poll_deferred_live(closed_at_write, retired_at_write, effect)
+    } else {
+        crate::bearer_lifetime::release(bearer_live, || -> (result:T)
+            ensures effect.ensures((), result)
+        {
+            let mut pending = Some(effect);
+            let original = crate::grant_reply_once::take(&mut pending);
+            assert(pending.is_none());
+            original.unwrap()()
+        })
+    }
+}
+
 }

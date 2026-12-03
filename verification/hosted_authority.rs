@@ -588,6 +588,8 @@ mod principal_binding;
 #[path = "../crates/astrid-capsule/src/grant_owner.rs"]
 mod grant_owner;
 mod hosted_grant_on_use;
+#[path = "../crates/astrid-events/src/event/grant_reply_once.rs"]
+mod grant_reply_once;
 #[path = "../crates/astrid-kernel/src/grant_profile_write.rs"]
 mod grant_profile_write;
 #[path = "../crates/astrid-events/src/grant_response_authority.rs"]

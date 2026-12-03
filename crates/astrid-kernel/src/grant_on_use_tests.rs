@@ -652,6 +652,7 @@ async fn queued_grant_refuses_alias_reassigned_before_profile_write() {
         original,
         "cap",
         astrid_events::ipc::DeviceStamp::default(),
+        None,
     ));
     assert!(
         std::future::poll_fn(|cx| std::task::Poll::Ready(grant.as_mut().poll(cx)))
@@ -701,6 +702,7 @@ async fn queued_device_grant_refuses_retirement_with_the_registration_still_on_d
         uid,
         "new-capsule",
         stamp,
+        None,
     ));
     assert!(
         std::future::poll_fn(|cx| std::task::Poll::Ready(grant.as_mut().poll(cx)))
@@ -781,13 +783,112 @@ async fn different_device_generation_cannot_consume_a_hosted_grant_offer() {
     .with_request_owner(owner)
     .with_origin(MessageOrigin::LocalSocket);
     response.device_key_id = Some("abcdef0123456789".into());
-    response.device_registration_id = Some(uuid::Uuid::new_v4());
+    response.device_registration_id = Some(registration);
     response.transport_principal_uid = Some(*uid.as_bytes());
+    let session = kernel
+        .device_sessions
+        .challenge(principal)
+        .unwrap()
+        .bind(
+            astrid_core::profile::DeviceKeyId::new("abcdef0123456789".to_owned()).unwrap(),
+            Some(registration.to_string().parse().unwrap()),
+        )
+        .unwrap();
+    let metadata = EventMetadata::new("test-local").with_native_grant_reply(&response, &session);
 
-    super::handle_grant_response(&kernel, &mut pending, &response, request_id, "deny");
+    let mut wrong_generation = response.clone();
+    wrong_generation.device_registration_id = Some(uuid::Uuid::new_v4());
+    super::handle_grant_response(
+        &kernel,
+        &mut pending,
+        &wrong_generation,
+        &metadata,
+        request_id,
+        "deny",
+    );
     assert!(pending.contains_key(request_id));
 
-    response.device_registration_id = Some(registration);
-    super::handle_grant_response(&kernel, &mut pending, &response, request_id, "deny");
+    let mut changed_decision = response.clone();
+    changed_decision.payload = IpcPayload::ApprovalResponse {
+        request_id: request_id.into(),
+        decision: "approve".into(),
+        reason: None,
+    };
+    super::handle_grant_response(
+        &kernel,
+        &mut pending,
+        &changed_decision,
+        &metadata,
+        request_id,
+        "approve",
+    );
+    assert!(pending.contains_key(request_id));
+
+    super::handle_grant_response(
+        &kernel,
+        &mut pending,
+        &response,
+        &metadata,
+        request_id,
+        "deny",
+    );
     assert!(!pending.contains_key(request_id));
+}
+
+#[tokio::test]
+async fn queued_device_grant_refuses_closed_original_session() {
+    use astrid_core::profile::{AuthMethod, DeviceKey, DeviceKeyId, DeviceScope};
+    use astrid_events::ipc::DeviceStamp;
+
+    let (_dir, home, kernel) = fixture().await;
+    let principal = PrincipalId::default();
+    let uid = kernel.principal_directory.uid_for(&principal).unwrap();
+    let device = DeviceKey::new("ab".repeat(32), DeviceScope::Full, None, 0);
+    let key = DeviceKeyId::new(device.key_id.clone()).unwrap();
+    let registration = device.registration_id;
+    let mut profile = PrincipalProfile::load_required(&home, &principal).unwrap();
+    if !profile.auth.methods.contains(&AuthMethod::Keypair) {
+        profile.auth.methods.push(AuthMethod::Keypair);
+    }
+    profile.auth.public_keys.push(device);
+    profile.save(&home, &principal).unwrap();
+    let stamp = DeviceStamp {
+        fingerprint: Some(key.as_str()),
+        registration: registration.map(Into::into),
+    };
+    let session = kernel
+        .device_sessions
+        .challenge(principal.clone())
+        .unwrap()
+        .bind(key.clone(), registration)
+        .unwrap();
+    let responder = astrid_events::GrantReplyAuthority::Native(session.defer_effect());
+    let writer = kernel.admin_write_lock.lock().await;
+    let mut grant = std::pin::pin!(super::grant_capsule(
+        &kernel,
+        principal.as_str(),
+        uid,
+        "new-capsule",
+        stamp,
+        Some(&responder),
+    ));
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(grant.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+    drop(session);
+    let _replacement = kernel
+        .device_sessions
+        .challenge(principal.clone())
+        .unwrap()
+        .bind(key.clone(), registration)
+        .unwrap();
+    drop(writer);
+    assert_eq!(grant.await, None);
+    assert!(
+        !on_disk_capsules(&home, principal.as_str())
+            .iter()
+            .any(|capsule| capsule == "new-capsule")
+    );
 }

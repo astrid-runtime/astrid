@@ -93,6 +93,17 @@ pub struct DeferredDeviceSession {
 }
 
 impl DeferredDeviceSession {
+    /// Poll a synchronous effect under the original connection's live signal.
+    /// Keep both close and retirement guarded through the callback.
+    /// The callback must not suspend or re-enter session management.
+    #[must_use]
+    pub fn with_live_poll<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
+        let signal = self.signal.upgrade()?;
+        let closed = signal.closed.lock().ok()?;
+        let retired = signal.retirement.borrow();
+        phase::poll_deferred_live(*closed, *retired, operation)
+    }
+
     /// Admit against the original connection and retain its retirement channel.
     #[must_use]
     pub fn admit(&self) -> Option<DeviceSession> {

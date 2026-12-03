@@ -558,7 +558,7 @@ pub async fn post_approval_response(
     body.validate()
         .map_err(|m| GatewayError::BadRequest(m.to_string()))?;
 
-    publish_approval_response(&bus, &caller, body);
+    publish_approval_response(&bus, &caller, body, &state);
 
     Ok(StatusCode::ACCEPTED)
 }
@@ -587,6 +587,7 @@ fn publish_approval_response(
     bus: &astrid_events::EventBus,
     caller: &CallerContext,
     body: ApprovalResponseRequest,
+    state: &Arc<GatewayState>,
 ) {
     let request_id = body.request_id;
     let payload = IpcPayload::ApprovalResponse {
@@ -594,13 +595,13 @@ fn publish_approval_response(
         decision: body.decision,
         reason: body.reason,
     };
-    let msg = caller.stamp_ipc(IpcMessage::new(
-        Topic::approval_response(&request_id),
-        payload,
-        Uuid::nil(),
-    ));
+    let (msg, authority) = caller.stamp_grant_reply(
+        state,
+        IpcMessage::new(Topic::approval_response(&request_id), payload, Uuid::nil()),
+    );
     bus.publish(AstridEvent::Ipc {
-        metadata: astrid_events::EventMetadata::new("gateway::agent.approval_response"),
+        metadata: astrid_events::EventMetadata::new("gateway::agent.approval_response")
+            .with_gateway_grant_reply(&msg, authority),
         message: msg,
     });
 }

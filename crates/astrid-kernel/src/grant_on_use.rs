@@ -16,11 +16,10 @@
 //!   value into the per-request awaiter; the response message conveys only a
 //!   `decision` for an already-fixed `request_id → target` correlation. The
 //!   response payload's fields are never read for the target.
-//! - **Authenticity rides on the publish-ACL.** Only the uplink and broker may
-//!   publish `astrid.v1.approval.response.*`; a tool capsule cannot forge an
-//!   approve. The handler consumes the response without a separate provenance
-//!   check, exactly as `host/approval.rs` does — it reacts only to a correctly
-//!   topic'd [`IpcPayload::ApprovalResponse`].
+//! - **External replies carry the original transport authority.** The handler
+//!   checks the stamped subject, owner and registration against the offer and
+//!   requires a host-only receipt for the exact approval envelope. The writer
+//!   retains the receipt's live scope through the synchronous profile write.
 //! - **Fail-closed everywhere.** Every error path on the grant (invalid
 //!   principal, missing profile, load/validate/save error, timeout, deny,
 //!   unknown decision) is a `warn!(security_event = true)` no-op — never a
@@ -45,7 +44,7 @@ use astrid_core::profile::PrincipalProfile;
 use astrid_events::ipc::{
     DeviceStamp, IpcMessage, IpcPayload, MessageOrigin, OwnedDeviceStamp, Topic,
 };
-use astrid_events::{AstridEvent, EventMetadata, grant_response_authority};
+use astrid_events::{AstridEvent, EventMetadata, GrantReplyAuthority, grant_response_authority};
 use tracing::{info, warn};
 
 use crate::Kernel;
@@ -171,7 +170,7 @@ fn process_event(
             decision,
             ..
         } if message.topic == Topic::approval_response(request_id) => {
-            handle_grant_response(kernel, pending, message, request_id, decision);
+            handle_grant_response(kernel, pending, message, metadata, request_id, decision);
         },
         _ => {},
     }
@@ -297,6 +296,7 @@ fn handle_grant_response(
     kernel: &Arc<Kernel>,
     pending: &mut HashMap<String, PendingGrant>,
     message: &IpcMessage,
+    metadata: &EventMetadata,
     request_id: &str,
     decision: &str,
 ) {
@@ -346,22 +346,7 @@ fn handle_grant_response(
         return;
     }
 
-    let offered = entry.device.as_stamp();
-    let response = message.device_stamp();
-    if !grant_response_authority::matches(
-        entry.origin == message.origin,
-        entry.origin != MessageOrigin::System,
-        entry.principal_uid.as_bytes(),
-        message.transport_principal_uid.as_ref(),
-        (
-            offered.fingerprint,
-            offered.registration.map(|id| id.as_u128()),
-        ),
-        (
-            response.fingerprint,
-            response.registration.map(|id| id.as_u128()),
-        ),
-    ) {
+    if !reply_matches_offer(entry, message) {
         warn!(
             security_event = true,
             %request_id,
@@ -370,6 +355,15 @@ fn handle_grant_response(
         );
         return;
     }
+
+    let responder = if entry.origin == MessageOrigin::System {
+        None
+    } else {
+        let Some(authority) = metadata.grant_reply_authority(message) else {
+            return;
+        };
+        Some(authority)
+    };
 
     let entry = pending
         .remove(request_id)
@@ -396,8 +390,27 @@ fn handle_grant_response(
     let kernel = Arc::clone(kernel);
     let request_id = request_id.to_owned();
     astrid_runtime::spawn(async move {
-        complete_grant(&kernel, &request_id, entry).await;
+        complete_grant(&kernel, &request_id, entry, responder.as_ref()).await;
     });
+}
+
+fn reply_matches_offer(entry: &PendingGrant, message: &IpcMessage) -> bool {
+    let offered = entry.device.as_stamp();
+    let response = message.device_stamp();
+    grant_response_authority::matches(
+        entry.origin == message.origin,
+        entry.origin != MessageOrigin::System,
+        entry.principal_uid.as_bytes(),
+        message.transport_principal_uid.as_ref(),
+        (
+            offered.fingerprint,
+            offered.registration.map(|id| id.as_u128()),
+        ),
+        (
+            response.fingerprint,
+            response.registration.map(|id| id.as_u128()),
+        ),
+    )
 }
 
 fn expire_pending(kernel: &Kernel, pending: &mut HashMap<String, PendingGrant>) {
@@ -428,7 +441,12 @@ fn expire_pending(kernel: &Kernel, pending: &mut HashMap<String, PendingGrant>) 
     });
 }
 
-async fn complete_grant(kernel: &Arc<Kernel>, request_id: &str, entry: PendingGrant) {
+async fn complete_grant(
+    kernel: &Arc<Kernel>,
+    request_id: &str,
+    entry: PendingGrant,
+    responder: Option<&GrantReplyAuthority>,
+) {
     let Some(_work) = kernel.runtime_work.admit() else {
         return;
     };
@@ -438,6 +456,7 @@ async fn complete_grant(kernel: &Arc<Kernel>, request_id: &str, entry: PendingGr
         entry.principal_uid,
         &entry.capsule_id,
         entry.device.as_stamp(),
+        responder,
     )
     .await;
     let granted = applied.is_some();
@@ -506,6 +525,7 @@ async fn grant_capsule(
     uid: astrid_core::PrincipalUid,
     capsule_id: &str,
     device: DeviceStamp<'_>,
+    responder: Option<&GrantReplyAuthority>,
 ) -> Option<bool> {
     let Ok(pid) = PrincipalId::new(principal) else {
         warn!(
@@ -523,23 +543,40 @@ async fn grant_capsule(
     kernel
         .principal_directory
         .with_live_uid_binding(uid, |current| {
-            Ok(if current == &pid {
-                if device.fingerprint.is_some() {
-                    let mut applied = None;
-                    kernel
-                        .native_device_fences
-                        .with_unfenced(uid, device, &mut || {
-                            applied = apply_capsule_grant(kernel, current, capsule_id, device);
-                        });
-                    applied
-                } else if device.registration.is_none() {
-                    apply_capsule_grant(kernel, current, capsule_id, device)
-                } else {
-                    None
-                }
+            if current != &pid {
+                return Ok(None);
+            }
+            let apply = || apply_capsule_grant(kernel, current, capsule_id, device);
+            let authorized_apply = || match responder {
+                Some(authority) => authority.with_live(apply).flatten(),
+                None => apply(),
+            };
+            let applied = if device.fingerprint.is_some() {
+                let mut applied = None;
+                kernel
+                    .native_device_fences
+                    .with_unfenced(uid, device, &mut || {
+                        applied = authorized_apply();
+                    });
+                applied
+            } else if device.registration.is_none() {
+                authorized_apply()
             } else {
                 None
-            })
+            };
+            // Invalidate after releasing the transport and device guards.
+            if let Some(changed) = applied {
+                kernel.profile_cache.invalidate(current);
+                if changed {
+                    info!(
+                        security_event = true,
+                        principal = %current,
+                        capsule = %capsule_id,
+                        "grant-on-first-use: capsule granted via elicited consent"
+                    );
+                }
+            }
+            Ok(applied)
         })
         .ok()
         .flatten()
@@ -555,7 +592,7 @@ fn apply_capsule_grant(
     use crate::kernel_router::admin::handlers::{apply_set_delta, principal_profile_path};
 
     let path = principal_profile_path(kernel, pid);
-    let changed = grant_profile_write::apply(
+    grant_profile_write::apply(
         &path,
         capsule_id,
         |path| match PrincipalProfile::load_required_from_path(path) {
@@ -621,18 +658,7 @@ fn apply_capsule_grant(
                 None
             },
         },
-    )?;
-    kernel.profile_cache.invalidate(pid);
-
-    if changed {
-        info!(
-            security_event = true,
-            principal = %pid,
-            capsule = %capsule_id,
-            "grant-on-first-use: capsule granted via elicited consent"
-        );
-    }
-    Some(changed)
+    )
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 use std::future::poll_fn;
 
 use astrid_core::PrincipalId;
+use astrid_events::ipc::{IpcMessage, IpcPayload, Topic};
 use axum::Router;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::routing::get;
@@ -224,4 +225,45 @@ fn labeled_frames_are_consumed_only_by_the_original_request() {
     assert!(frames.take(Some(&other_admission)).is_none());
     assert!(frames.take(Some(&first_admission)).is_some());
     assert!(frames.take(Some(&first_admission)).is_none());
+}
+
+#[test]
+fn deferred_grant_holds_the_bearer_fences_and_rejects_expiry_or_revocation() {
+    let state = test_state();
+    let principal = PrincipalId::new("alice").unwrap();
+    let bearer = mint_bearer(&state.signing.signer, &principal, 600);
+    let caller = crate::auth::verify_bearer(&state, &bearer).unwrap();
+    let reply = |caller: &CallerContext| {
+        let message = IpcMessage::new(
+            Topic::approval_response("request"),
+            IpcPayload::ApprovalResponse {
+                request_id: "request".into(),
+                decision: "approve".into(),
+                reason: None,
+            },
+            uuid::Uuid::nil(),
+        );
+        let (_, authority) = caller.stamp_grant_reply(&state, message);
+        astrid_events::GrantReplyAuthority::Gateway(authority)
+    };
+    let live_reply = reply(&caller);
+    assert_eq!(
+        live_reply.with_live(|| {
+            assert!(state.revoked_at.try_write().is_err());
+            assert!(state.revoked_key_ids.try_write().is_err());
+            7
+        }),
+        Some(7)
+    );
+    let publishing = state.revoked_at.write().unwrap();
+    assert_eq!(live_reply.with_live(|| 8), None);
+    drop(publishing);
+    let expired = CallerContext {
+        expires_at_epoch: 0,
+        ..caller
+    };
+    assert_eq!(reply(&expired).with_live(|| 8), None);
+
+    fenced(&state);
+    assert_eq!(live_reply.with_live(|| 9), None);
 }
