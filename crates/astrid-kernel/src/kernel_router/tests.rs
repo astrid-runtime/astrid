@@ -633,7 +633,7 @@ async fn management_router_denies_missing_and_invalid_principals_deterministical
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn projection_name_diagnostic_uses_named_wire_and_system_status_gate() {
+async fn projection_name_diagnostic_requires_live_runtime_and_system_status() {
     let dir = tempfile::tempdir().expect("tempdir");
     let home = astrid_core::dirs::AstridHome::from_path(dir.path());
     let kernel = crate::test_kernel_with_home(home).await;
@@ -644,40 +644,47 @@ async fn projection_name_diagnostic_uses_named_wire_and_system_status_gate() {
     let request_topic = Topic::kernel_request("projection_names.test");
     let response_topic = Topic::kernel_response("projection_names.test");
     let mut receiver = kernel.event_bus.subscribe_topic(response_topic.as_str());
-    let mut message = IpcMessage::new(
-        request_topic,
-        IpcPayload::RawJson(serde_json::json!({
-            "method": PROJECTION_NAME_DIAGNOSTIC_METHOD,
-            "params": { "policy": ProjectionNamePolicyPreset::WindowsCaselessV1 },
-        })),
-        kernel.session_id.0,
-    );
-    message.principal = Some(caller.to_string());
-    let owner = astrid_events::ipc::RequestOwnerId::generate();
-    message.request_owner = Some(owner);
-    let _ = kernel.event_bus.publish(astrid_events::AstridEvent::Ipc {
-        metadata: astrid_events::EventMetadata::new("test"),
-        message,
-    });
 
-    let value = astrid_runtime::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            let event = receiver.recv().await.expect("response event");
-            if let astrid_events::AstridEvent::Ipc { message, .. } = &*event
-                && let IpcPayload::RawJson(value) = &message.payload
-            {
-                assert_eq!(message.request_owner, Some(owner));
-                return value.clone();
-            }
+    for (closing, expected) in [(false, "system:status"), (true, "runtime is shutting down")] {
+        if closing {
+            kernel.runtime_work.close().await;
         }
-    })
-    .await
-    .expect("projection diagnostic response within 2s");
-    let response: KernelResponse = serde_json::from_value(value).expect("typed kernel response");
-    assert!(
-        matches!(response, KernelResponse::Error(reason) if reason.contains("system:status")),
-        "a caller without system:status must be rejected"
-    );
+        let mut message = IpcMessage::new(
+            request_topic.clone(),
+            IpcPayload::RawJson(serde_json::json!({
+                "method": PROJECTION_NAME_DIAGNOSTIC_METHOD,
+                "params": { "policy": ProjectionNamePolicyPreset::WindowsCaselessV1 },
+            })),
+            kernel.session_id.0,
+        );
+        message.principal = Some(caller.to_string());
+        let owner = astrid_events::ipc::RequestOwnerId::generate();
+        message.request_owner = Some(owner);
+        let _ = kernel.event_bus.publish(astrid_events::AstridEvent::Ipc {
+            metadata: astrid_events::EventMetadata::new("test"),
+            message,
+        });
+
+        let value = astrid_runtime::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let event = receiver.recv().await.expect("response event");
+                if let astrid_events::AstridEvent::Ipc { message, .. } = &*event
+                    && let IpcPayload::RawJson(value) = &message.payload
+                {
+                    assert_eq!(message.request_owner, Some(owner));
+                    return value.clone();
+                }
+            }
+        })
+        .await
+        .expect("projection diagnostic response within 2s");
+        let response: KernelResponse =
+            serde_json::from_value(value).expect("typed kernel response");
+        assert!(
+            matches!(&response, KernelResponse::Error(reason) if reason.contains(expected)),
+            "expected {expected}, got {response:?}"
+        );
+    }
 }
 
 fn assert_authorization_denied(response: &KernelResponse, context: &str) {
