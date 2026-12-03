@@ -36,6 +36,7 @@ pub(crate) mod identity;
 pub(crate) mod io;
 /// Inter-Process Communication bus.
 pub(crate) mod ipc;
+mod ipc_transport_uid;
 /// Key-Value persistent storage primitives.
 pub(crate) mod kv;
 pub(crate) mod net;

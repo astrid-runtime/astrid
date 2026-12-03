@@ -743,6 +743,58 @@ async fn publish_inherits_authenticated_request_owner_from_caller_context() {
 }
 
 #[tokio::test]
+async fn fanout_preserves_transport_uid_and_refuses_a_rebound_alias() {
+    use astrid_core::{PrincipalId, PrincipalUid};
+    use astrid_events::ipc::MessageOrigin;
+
+    for origin in [MessageOrigin::LocalSocket, MessageOrigin::RemoteGateway] {
+        let mut state = minimal_host_state(tokio::runtime::Handle::current());
+        state.ipc_publish_patterns = vec!["capsule.v1.*".to_owned()];
+        let principal = PrincipalId::new("fanout-owner").unwrap();
+        let original = PrincipalUid::from_bytes([11; 32]);
+        state
+            .principal_directory
+            .register(principal.clone(), original)
+            .unwrap();
+        let mut caller = caller_with_origin(origin).with_principal(principal.as_str());
+        caller.transport_principal_uid = Some(*original.as_bytes());
+        let mut receiver = state.event_bus.subscribe_topic("capsule.v1.ping");
+
+        for _ in 0..2 {
+            state.caller_context = Some(caller);
+            IpcHost::publish(&mut state, "capsule.v1.ping".to_owned(), "{}".to_owned())
+                .await
+                .expect("bound transport caller can publish");
+            let event = receiver.try_recv().expect("one fan-out message");
+            let AstridEvent::Ipc { message, .. } = &*event else {
+                panic!("expected IPC event");
+            };
+            assert_eq!(message.transport_principal_uid, Some(*original.as_bytes()));
+            assert_eq!(message.origin, origin);
+            caller = message.clone();
+        }
+
+        state
+            .principal_directory
+            .rename(
+                original,
+                &principal,
+                PrincipalId::new("previous-fanout-owner").unwrap(),
+            )
+            .unwrap();
+        state
+            .principal_directory
+            .register(principal, PrincipalUid::from_bytes([12; 32]))
+            .unwrap();
+        state.caller_context = Some(caller);
+        let stale =
+            IpcHost::publish(&mut state, "capsule.v1.ping".to_owned(), "{}".to_owned()).await;
+        assert!(matches!(stale, Err(ErrorCode::CapabilityDenied)));
+        assert!(receiver.try_recv().is_none());
+    }
+}
+
+#[tokio::test]
 async fn invalid_caller_stamp_denies_publication_before_quota_or_delivery() {
     let mut state = minimal_host_state(tokio::runtime::Handle::current());
     state.ipc_publish_patterns = vec!["capsule.v1.*".to_owned()];

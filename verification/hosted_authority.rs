@@ -877,3 +877,7 @@ mod hosted_profile_state_binding;
 #[path = "../crates/astrid-kernel/src/kernel_router/admin/handlers/inheritance_journal/decision.rs"]
 mod profile_inheritance_recovery;
 mod hosted_profile_inheritance_recovery;
+
+#[path = "../crates/astrid-capsule/src/engine/wasm/host/ipc_transport_uid.rs"]
+mod ipc_transport_uid;
+mod hosted_ipc_transport_uid;

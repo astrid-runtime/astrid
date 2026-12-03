@@ -981,8 +981,15 @@ tests cover retirement on both WIT accept paths, sibling isolation, an active
 read, a forward blocked on I/O admission, a frame held over socket release,
 and the ordering of disconnect and acknowledgement. The concurrent argument
 still relies on the semantics of Rust futures and field destruction, Tokio
-watch and mutexes, bus publication, and OS socket close. Downstream consumption
-of work already published before retirement needs its own generation fence.
+watch and mutexes, bus publication, and OS socket close. For ordinary guest IPC fan-out, the checked attribution selector carries the
+original transport UID only when the incoming envelope names a principal and
+carries a local-socket or remote-gateway origin. The native publisher checks
+the UID against that alias after reserving delivery capacity and preserves it
+in the outgoing envelope. Management dispatch checks the carried UID at
+admission. A two-hop regression preserves the same UID and then rejects an
+alias rebound to a replacement UID. The UID lookup and bus publication are
+separate native operations. Capturing the UID at Wasmtime socket ingress and
+checking already-published work across all downstream sinks remain open.
 
 | Native effect | Production path | Outstanding refinement |
 | --- | --- | --- |

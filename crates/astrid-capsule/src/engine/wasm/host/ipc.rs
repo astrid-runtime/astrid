@@ -207,6 +207,14 @@ fn check_subscribe_acl(state: &HostState, topic_pattern: &str) -> Result<(), Err
     Ok(())
 }
 
+struct PublishAuthority<'a> {
+    principal: astrid_core::PrincipalId,
+    device: DeviceStamp<'a>,
+    request_owner: Option<astrid_events::ipc::RequestOwnerId>,
+    origin: astrid_events::ipc::MessageOrigin,
+    transport_uid: Option<astrid_core::PrincipalUid>,
+}
+
 /// Shared publish path used by [`ipc::Host::publish`] and
 /// [`ipc::Host::publish_as`].
 ///
@@ -230,11 +238,16 @@ async fn publish_inner(
     state: &mut HostState,
     topic: String,
     payload: String,
-    principal: astrid_core::PrincipalId,
-    device: DeviceStamp<'_>,
-    request_owner: Option<astrid_events::ipc::RequestOwnerId>,
-    origin: astrid_events::ipc::MessageOrigin,
+    authority: PublishAuthority<'_>,
 ) -> Result<(), ErrorCode> {
+    let PublishAuthority {
+        principal,
+        device,
+        request_owner,
+        origin,
+        transport_uid,
+    } = authority;
+
     // View retirement is an authority fence, not merely a liveness hint. A
     // guest invocation that raced unregister retains a cancelled per-principal
     // token and may no longer publish effects onto the bus.
@@ -307,6 +320,7 @@ async fn publish_inner(
 
     // Bindgen boundary IN: the guest supplies the topic as `string`; wrap it
     // explicitly (validation already ran above on the raw `&str`).
+    let transport_binding = transport_uid.map(|uid| (principal.clone(), uid));
     let mut message = InternalIpcMessage::new(Topic::from_raw(topic), ipc_payload, state.capsule_uuid)
             .with_principal(principal.into_inner())
             // Carry the host-stamped transport origin of the originating request.
@@ -327,6 +341,7 @@ async fn publish_inner(
     }
 
     message.delivery_id = delivery_id;
+    message.transport_principal_uid = transport_uid.map(|uid| *uid.as_bytes());
 
     let event = AstridEvent::Ipc {
         metadata: EventMetadata::new("wasm_guest").with_session_id(state.capsule_uuid),
@@ -355,6 +370,14 @@ async fn publish_inner(
     if cancel_token.is_cancelled() {
         return Err(ErrorCode::CapabilityDenied);
     }
+    if let Some((principal, uid)) = transport_binding
+        && state
+            .principal_directory
+            .bound_uid(&principal, Some(uid))
+            .is_err()
+    {
+        return Err(ErrorCode::CapabilityDenied);
+    }
     publication
         .publish()
         .map_err(|_| ErrorCode::CapabilityDenied)?;
@@ -369,11 +392,9 @@ async fn publish_for_caller(
     topic: String,
     payload: String,
 ) -> Result<(), ErrorCode> {
-    let principal = match state
-        .caller_context
-        .as_ref()
-        .and_then(|message| message.principal.as_deref())
-    {
+    let caller = state.caller_context.as_ref();
+    let caller_principal = caller.and_then(|message| message.principal.as_deref());
+    let principal = match caller_principal {
         Some(stamp) => {
             astrid_core::PrincipalId::new(stamp).map_err(|_| ErrorCode::CapabilityDenied)?
         },
@@ -385,39 +406,32 @@ async fn publish_for_caller(
     // request preserves that provenance downstream. A run-loop publish with
     // no caller context (load-time, self-triggered) is `System`. A guest
     // can never name this origin — it only ever inherits its caller's.
-    let origin = state
-        .caller_context
-        .as_ref()
-        .map(|m| m.origin)
+    let origin = caller
+        .map(|message| message.origin)
         .unwrap_or(astrid_events::ipc::MessageOrigin::System);
-    // Preserve the authenticating device's attenuation through capsule
-    // fan-out. The value is host-stamped on ingress and cannot be supplied
-    // by the guest. Self-triggered publishes have no caller context.
-    let device_key_id = state
-        .caller_context
-        .as_ref()
-        .and_then(|message| message.device_key_id.clone());
-    let request_owner = state
-        .caller_context
-        .as_ref()
-        .and_then(|message| message.request_owner);
-    let registration = state
-        .caller_context
-        .as_ref()
-        .and_then(|m| m.device_registration_id);
-    publish_inner(
-        state,
-        topic,
-        payload,
-        principal,
-        DeviceStamp {
-            fingerprint: device_key_id.as_deref(),
-            registration,
-        },
-        request_owner,
-        origin,
+    let transport_uid = super::ipc_transport_uid::carried_uid(
+        caller.and_then(|message| message.transport_principal_uid),
+        caller_principal.is_some(),
+        matches!(
+            origin,
+            astrid_events::ipc::MessageOrigin::LocalSocket
+                | astrid_events::ipc::MessageOrigin::RemoteGateway
+        ),
     )
-    .await
+    .map_err(|()| ErrorCode::CapabilityDenied)?
+    .map(astrid_core::PrincipalUid::from_bytes);
+    let fingerprint = caller.and_then(|message| message.device_key_id.clone());
+    let authority = PublishAuthority {
+        principal,
+        device: DeviceStamp {
+            fingerprint: fingerprint.as_deref(),
+            registration: caller.and_then(|message| message.device_registration_id),
+        },
+        request_owner: caller.and_then(|message| message.request_owner),
+        origin,
+        transport_uid,
+    };
+    publish_inner(state, topic, payload, authority).await
 }
 
 // Select and consume the exact received operation before any await.
@@ -544,13 +558,16 @@ impl ipc::Host for HostState {
                 self,
                 topic,
                 payload,
-                effective,
-                DeviceStamp {
-                    fingerprint: device_key_id.as_deref(),
-                    registration: authority.as_ref().and_then(|s| s.registration),
+                PublishAuthority {
+                    principal: effective,
+                    device: DeviceStamp {
+                        fingerprint: device_key_id.as_deref(),
+                        registration: authority.as_ref().and_then(|s| s.registration),
+                    },
+                    request_owner,
+                    origin,
+                    transport_uid: None,
                 },
-                request_owner,
-                origin,
             );
             match guard {
                 super::net::PublicationGuard::Denied => Err(ErrorCode::CapabilityDenied),
