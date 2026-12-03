@@ -15,8 +15,8 @@ use astrid_storage::{OwnershipSnapshot, PrincipalDirectory};
 ///
 /// # Errors
 ///
-/// Returns an error if an allowance fence cannot be installed. The unpublished
-/// stores are dropped with startup.
+/// Returns an error if a deletion has no alias to fence or an allowance fence
+/// cannot be installed. The unpublished stores are dropped with startup.
 pub(super) fn restore_retirement_fences(
     ownership: &OwnershipSnapshot,
     principals: &PrincipalDirectory,

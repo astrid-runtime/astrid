@@ -221,3 +221,76 @@ async fn recovery_holds_one_directory_read_across_every_callback() {
     assert_eq!(seen, vec![first, second]);
     assert!(directory.inner.try_write().is_some());
 }
+
+#[tokio::test]
+async fn recovery_rejects_a_deletion_with_no_retained_or_live_alias() {
+    use std::sync::Arc;
+
+    use crate::{MemoryKvStore, OwnershipStore, StorageError};
+
+    let directory = PrincipalDirectory::default();
+    let gone = alias("gone");
+    let kept = alias("kept");
+    let unresolved = uid(1);
+    let retained = uid(2);
+    directory.register(gone.clone(), unresolved).unwrap();
+    directory.register(kept.clone(), retained).unwrap();
+    let ownership = OwnershipStore::new(Arc::new(MemoryKvStore::new()), directory.clone()).unwrap();
+    drop(
+        ownership
+            .guard_principal_deletion(unresolved)
+            .await
+            .unwrap(),
+    );
+    drop(
+        ownership
+            .guard_principal_deletion_for_alias(retained, kept)
+            .await
+            .unwrap(),
+    );
+    directory.unregister(&gone, unresolved);
+    let snapshot = ownership.load().await.unwrap();
+
+    let error = directory
+        .replay_retirements(&snapshot, |_alias| -> Result<(), StorageError> {
+            panic!("an unresolved deletion must not install a fence or skip ahead");
+        })
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        RetirementReplayError::Unresolved(uid) if uid == unresolved
+    ));
+    assert!(directory.inner.try_write().is_some());
+}
+
+#[tokio::test]
+async fn recovery_fences_a_retained_alias_after_its_uid_leaves_the_directory() {
+    use std::sync::Arc;
+
+    use crate::{MemoryKvStore, OwnershipStore};
+
+    let directory = PrincipalDirectory::default();
+    let name = alias("retained");
+    let id = uid(4);
+    directory.register(name.clone(), id).unwrap();
+    let ownership = OwnershipStore::new(Arc::new(MemoryKvStore::new()), directory.clone()).unwrap();
+    drop(
+        ownership
+            .guard_principal_deletion_for_alias(id, name.clone())
+            .await
+            .unwrap(),
+    );
+    directory.unregister(&name, id);
+    let snapshot = ownership.load().await.unwrap();
+
+    let mut seen = Vec::new();
+    directory
+        .replay_retirements(&snapshot, |alias| {
+            assert!(directory.inner.try_write().is_none());
+            seen.push(alias);
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+    assert_eq!(seen, vec![name]);
+    assert!(directory.inner.try_write().is_some());
+}
