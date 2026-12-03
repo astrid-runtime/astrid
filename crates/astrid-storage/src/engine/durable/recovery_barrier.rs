@@ -33,6 +33,24 @@ impl<W> Prepared<W> {
     pub(super) fn finish<T,F:FnOnce(W)->T>(self,finish:F) -> (value:T)
         requires finish.requires((self.wal(),)), ensures finish.ensures((self.wal(),),value),
     { finish(self.wal) }
+
+    /// Reset the bound WAL only after the canonical fold, and keep its
+    /// guard alive through publication of the corresponding index.
+    pub(super) fn checkpoint<G,T,E,R,I>(self,reset:R,publish:I) -> (out:Result<T,E>)
+        where R:FnOnce(W)->Result<G,E>,I:FnOnce(&G)->Result<T,E>,
+        requires reset.requires((self.wal(),)),forall|guard:&G| #[trigger] publish.requires((guard,)),
+        ensures match out {
+            Ok(value) => exists|guard:G| #[trigger] reset.ensures((self.wal(),),Ok(guard)) &&
+                publish.ensures((&guard,),Ok(value)),
+            Err(error) => reset.ensures((self.wal(),),Err(error)) ||
+                exists|guard:G| #[trigger] reset.ensures((self.wal(),),Ok(guard)) &&
+                    publish.ensures((&guard,),Err(error)),
+        },
+    {
+        let guard=reset(self.wal)?;
+        publish(&guard)
+    }
+
 }
 
 /// The live checkpoint publishes any new representation before syncing the root journal.
@@ -93,6 +111,43 @@ pub(super) fn stabilize<M:Files,W>(files:&mut M,wal:W) -> (out:Result<Prepared<W
 mod tests {
     use super::stabilize_fold;
     use std::cell::RefCell;
+
+    #[test]
+    fn checkpoint_publishes_only_after_reset_and_keeps_its_guard() {
+        struct CheckpointGuard<'a>(&'a RefCell<Vec<&'static str>>);
+        impl Drop for CheckpointGuard<'_> {
+            fn drop(&mut self) {
+                self.0.borrow_mut().push("unlock");
+            }
+        }
+        for reset_fails in [false, true] {
+            let calls = RefCell::new(Vec::new());
+            let prepared = stabilize_fold(17, Ok::<_, ()>, Ok, Ok, Ok).unwrap();
+            let result = prepared.checkpoint(
+                |wal| {
+                    assert_eq!(wal, 17);
+                    calls.borrow_mut().push("reset");
+                    if reset_fails {
+                        Err("reset failed")
+                    } else {
+                        Ok(CheckpointGuard(&calls))
+                    }
+                },
+                |guard| {
+                    assert!(std::ptr::eq(guard.0, &calls));
+                    calls.borrow_mut().push("publish");
+                    Ok(())
+                },
+            );
+            if reset_fails {
+                assert_eq!(result, Err("reset failed"));
+                assert_eq!(*calls.borrow(), ["reset"]);
+            } else {
+                result.unwrap();
+                assert_eq!(*calls.borrow(), ["reset", "publish", "unlock"]);
+            }
+        }
+    }
 
     #[test]
     fn live_fold_stops_at_each_failed_sync_before_releasing_the_wal() {

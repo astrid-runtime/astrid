@@ -307,12 +307,18 @@ where
             super::checkpoint_worker::PublicationPoison::armed(self.lifecycle.as_ref());
         let result = (|| {
             let folded = self.fold_pending_wal(inner, representations.as_deref_mut(), &self.wal)?;
-            let mut wal = folded.finish(|wal| wal.lock());
-            if let Some(writer) = wal.as_mut() {
-                writer.checkpoint().map_err(wal_durable_error)?;
-            }
-            self.checkpoint_index(inner, VolumeIndexPersist::RetainDeltas)?;
-            Ok(())
+            folded.checkpoint(
+                |wal| {
+                    let mut guard = wal.lock();
+                    guard
+                        .as_mut()
+                        .ok_or(DurableError::RequiresRecovery)?
+                        .checkpoint()
+                        .map_err(wal_durable_error)?;
+                    Ok(guard)
+                },
+                |_guard| self.checkpoint_index(inner, VolumeIndexPersist::RetainDeltas),
+            )
         })();
         if result.is_err() {
             self.mark_requires_recovery(inner);

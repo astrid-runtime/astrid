@@ -116,7 +116,7 @@ impl<T,B> RuntimeLease<T,B> {
             result matches Admission::Accepted(value) ==>
                 value.binding() == (lease, operation, storage_callback::access_class(operation)),
     {
-        let active = self.published && storage_callback::live(self.revoked, clock.permits());
+        let active = self.published && !self.revoked && clock.permits();
         storage_callback::admit(lease, active, authenticated, writable, operation)
     }
 

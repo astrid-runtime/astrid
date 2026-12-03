@@ -100,7 +100,6 @@ pub(crate) struct StorageMountLeaseState {
     callback_path: PathBuf,
     token_hash: [u8; 32],
     expiry: LeaseExpiry,
-    revoked: AtomicBool,
     callbacks: Arc<RuntimeWork>,
     dirty: AtomicBool,
     in_flight_mutations: AtomicU64,
@@ -140,13 +139,12 @@ struct WorkerTestGate {
 
 impl StorageMountLeaseState {
     fn is_live(&self) -> bool {
-        lease_authority::callback::live(self.revoked.load(Ordering::Acquire), self.expiry.live())
+        self.callbacks.while_open(|| self.expiry.live()) == Some(true)
     }
 
     fn seal_callbacks(&self) {
         self.callbacks.seal();
-        self.revoked.store(true, Ordering::Release);
-        let _ = self.shutdown_tx.send(true);
+        self.shutdown_tx.send_replace(true);
     }
 
     fn accept_callback(&self) -> Option<OwnedWorkPermit> {
@@ -173,8 +171,8 @@ impl StorageMountLeaseState {
     }
 
     #[cfg(test)]
-    pub(crate) fn mark_revoked_for_test(&self) {
-        self.revoked.store(true, Ordering::Release);
+    pub(crate) fn expire_for_test(&self) {
+        self.expiry.elapse_idle_for_test();
     }
 
     fn renew(&self) {
@@ -293,7 +291,6 @@ async fn issue_bound_lease(
         callback_path: callback_path.clone(),
         token_hash,
         expiry,
-        revoked: AtomicBool::new(false),
         callbacks: Arc::new(RuntimeWork::default()),
         dirty: AtomicBool::new(false),
         in_flight_mutations: AtomicU64::new(0),

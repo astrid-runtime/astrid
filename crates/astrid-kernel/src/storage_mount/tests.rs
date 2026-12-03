@@ -56,10 +56,18 @@ async fn callback_v1(
     let mut stream = astrid_core::local_transport::connect(&lease.callback_path)
         .await
         .unwrap();
+    request_v1(&mut stream, &lease.lease_token, operation).await
+}
+
+async fn request_v1(
+    stream: &mut LocalStream,
+    token: &str,
+    operation: StorageFilesystemOperationV1,
+) -> StorageFilesystemOutcomeV1 {
     let request = StorageFilesystemRequestV1 {
         protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
         request_id: "v1-compatibility-request".to_owned(),
-        lease_token: lease.lease_token.clone(),
+        lease_token: token.to_owned(),
         operation,
     };
     let bytes = serde_json::to_vec(&request).unwrap();
@@ -1587,7 +1595,12 @@ async fn mount_reply_withholds_the_body_after_expiry_or_revocation() {
     let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
     let kernel = crate::test_kernel_with_home(home).await;
     let caller = PrincipalId::default();
-    for expire in [true, false] {
+    for (expire, v2, capacity) in [
+        (true, false, 2),
+        (true, true, 4),
+        (false, false, 4),
+        (false, true, 2),
+    ] {
         let lease = issue_lease(
             &kernel,
             caller.clone(),
@@ -1615,14 +1628,13 @@ async fn mount_reply_withholds_the_body_after_expiry_or_revocation() {
             request_id: "buffered-mount-reply".to_owned(),
             outcome,
         };
-        let response = if expire {
-            CallbackResponse::V1(response)
-        } else {
+        let response = if v2 {
             CallbackResponse::V2(response_v2(response))
+        } else {
+            CallbackResponse::V1(response)
         };
-        // The prefix fits exactly, so the actual production framing function
-        // suspends before any result bytes can enter this transport.
-        let (mut writer, mut reader) = tokio::io::duplex(4);
+        // Backpressure parks the writer after accepting part or all of the length.
+        let (mut writer, mut reader) = tokio::io::duplex(capacity);
         {
             let mut write = std::pin::pin!(write_response(&mut writer, &state, response));
             std::future::poll_fn(|cx| {
@@ -1630,8 +1642,8 @@ async fn mount_reply_withholds_the_body_after_expiry_or_revocation() {
                 std::task::Poll::Ready(())
             })
             .await;
-            let prefix = reader.read_u32().await.unwrap();
-            assert!(prefix > 0);
+            let mut written = vec![0; capacity];
+            reader.read_exact(&mut written).await.unwrap();
             if expire {
                 state.expiry.elapse_idle_for_test();
             } else {
@@ -1652,6 +1664,50 @@ async fn mount_reply_withholds_the_body_after_expiry_or_revocation() {
             .await
             .unwrap();
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn revoking_a_mount_wakes_an_idle_connection() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let mut connection = local_transport::connect(&lease.callback_path)
+        .await
+        .unwrap();
+    assert!(matches!(
+        request_v1(
+            &mut connection,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Sync
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+    ));
+    revoke_lease(&kernel, &caller, false, lease.mount_id)
+        .await
+        .unwrap();
+    let mut byte = [0];
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        connection.read(&mut byte),
+    )
+    .await
+    .expect("revocation must wake the parked transport");
+    assert_eq!(read.unwrap(), 0);
 }
 
 async fn dispatch_v1_operation(
@@ -1782,7 +1838,7 @@ async fn check_worker_drain(case: WorkerCase) {
     let revocation = tokio::spawn(async move {
         revoke_lease(&revocation_kernel, &revocation_caller, true, lease.mount_id).await
     });
-    while !state.revoked.load(Ordering::Acquire) {
+    while state.is_live() {
         tokio::task::yield_now().await;
     }
     assert!(!revocation.is_finished());

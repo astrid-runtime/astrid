@@ -26,12 +26,6 @@ impl ClockObservation {
     }
 }
 
-pub(crate) fn live(revoked: bool, within_deadlines: bool) -> (accepted: bool)
-    ensures accepted == (!revoked && within_deadlines),
-{
-    !revoked && within_deadlines
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OperationClass { Read, Write, Sync }
 

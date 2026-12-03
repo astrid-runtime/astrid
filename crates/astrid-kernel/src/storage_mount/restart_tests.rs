@@ -1,10 +1,16 @@
-//! Exercise process-local lease authority across an abrupt process exit.
+//! Exercise lease authority and synced file recovery across an abrupt process exit.
 use super::*;
 
 const CHILD_HOME: &str = "ASTRID_MOUNT_RESTART_TEST_HOME";
 const ISSUED: i32 = 75;
+const FILE: &str = "synced-before-process-exit.txt";
+const BYTES: &[u8] = b"native mount sync survived process exit";
 
-async fn issue(kernel: &Arc<Kernel>, root: &Path) -> StorageMountLeaseV1 {
+async fn issue(
+    kernel: &Arc<Kernel>,
+    root: &Path,
+    access: StorageProviderAccessV1,
+) -> StorageMountLeaseV1 {
     let principal = PrincipalId::default();
     issue_lease(
         kernel,
@@ -12,7 +18,7 @@ async fn issue(kernel: &Arc<Kernel>, root: &Path) -> StorageMountLeaseV1 {
         false,
         StorageProviderViewV1::Principal(principal),
         StorageFilesystemTargetV1::OwnerRoot,
-        StorageProviderAccessV1::ReadOnly,
+        access,
         "test-provider".to_owned(),
         root.join("mount"),
     )
@@ -26,7 +32,30 @@ async fn exit_with_a_published_mount() {
     let root = PathBuf::from(std::env::var_os(CHILD_HOME).unwrap());
     let kernel =
         crate::test_kernel_with_home(astrid_core::dirs::AstridHome::from_path(&root)).await;
-    let lease = issue(&kernel, &root).await;
+    let lease = issue(&kernel, &root, StorageProviderAccessV1::ReadWrite).await;
+    assert_eq!(
+        callback(&lease, &lease.lease_token, create(FILE)).await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+    );
+    assert_eq!(
+        callback(
+            &lease,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Write {
+                path: FILE.to_owned(),
+                offset: 0,
+                data: BYTES.to_vec(),
+            },
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(
+            u64::try_from(BYTES.len()).unwrap()
+        ))
+    );
+    assert_eq!(
+        lease_status(&kernel, &PrincipalId::default(), false, lease.mount_id).unwrap()["dirty"],
+        true
+    );
     assert!(matches!(
         callback(
             &lease,
@@ -36,12 +65,16 @@ async fn exit_with_a_published_mount() {
         .await,
         StorageFilesystemOutcomeV1::Success(_)
     ));
+    assert_eq!(
+        lease_status(&kernel, &PrincipalId::default(), false, lease.mount_id).unwrap()["dirty"],
+        false
+    );
     std::fs::write(root.join("issued-id"), lease.mount_id.to_string()).unwrap();
     std::process::exit(ISSUED);
 }
 
 #[tokio::test]
-async fn reopening_the_same_home_requires_a_new_mount_credential() {
+async fn reopening_the_same_home_recovers_synced_bytes_and_requires_a_new_credential() {
     let root = tempfile::tempdir().unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -73,7 +106,7 @@ async fn reopening_the_same_home_requires_a_new_mount_credential() {
             .await
             .is_err()
     );
-    let fresh = issue(&kernel, root.path()).await;
+    let fresh = issue(&kernel, root.path(), StorageProviderAccessV1::ReadOnly).await;
     assert_ne!(fresh.mount_id, old.mount_id);
     assert!(
         matches!(callback(&fresh, &old.lease_token, StorageFilesystemOperationV1::Sync).await,
@@ -88,6 +121,19 @@ async fn reopening_the_same_home_requires_a_new_mount_credential() {
         .await,
         StorageFilesystemOutcomeV1::Success(_)
     ));
+    assert_eq!(
+        callback(
+            &fresh,
+            &fresh.lease_token,
+            StorageFilesystemOperationV1::Read {
+                path: FILE.to_owned(),
+                offset: 0,
+                length: u64::try_from(BYTES.len()).unwrap(),
+            },
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(BYTES.to_vec()))
+    );
     revoke_lease(&kernel, &PrincipalId::default(), false, fresh.mount_id)
         .await
         .unwrap();

@@ -308,20 +308,39 @@ after the second admission. The regressions exercise cancellation of a
 blocking worker's waiter and cancellation of a revocation that is draining
 an admitted read.
 
-The transport uses the lease that handled the request for every response
-write and flush poll. A synchronous fence observation holds the lease
+The lifecycle fence is the single revocation state for backend and
+transport admission. The transport uses the lease that handled the request
+for every response write and flush poll. A synchronous fence observation holds the lease
 admission mutex through one raw poll. Polls of a backend response also hold
-the lease's deadline mutex. Only the fixed stale response can be written
-after expiry, and even that frame is refused once the fence is sealed.
-Retirement signals the connection and cancels a pending read or write.
+the lease's deadline mutex. After expiry only the fixed stale code and diagnostic, with the supplied
+request identifier, can be written. That frame is also refused after sealing.
+Explicit revocation and requester retirement signal the connection and cancel
+a pending read or write. The idle listener tick does the same after it
+observes expiration. Every subsequent non-stale output poll requires a live
+deadline even before that tick.
 The checked fence transition consumes a supplied poll only when open.
 Its composition admits one prefix poll, seals the same fence, and
-refuses the body poll. The native regression exercises the production
-V1 and V2 framing with the length prefix already accepted, then expires
-or revokes the lease before the reply body can enter the transport.
+refuses the body poll. The native regressions exercise both V1 and V2 with a partial or complete
+length prefix accepted before either expiry or revocation. They also observe
+revocation waking a connection parked on a read from the local socket.
 Bytes accepted before sealing, response encoding, mutex and timer
 correspondence, and durable backend execution remain outside these
 transport checks.
+
+A mount sync reaches the lease's issued content store. The physical flush
+covers that store's shared durable engine together with its other pending
+owners. In the WAL-backed engine, canonical arena, representations and
+root journal stabilization and the volume barrier hand the same WAL
+handle into reset. A checked continuation withholds index publication if
+reset fails and passes the resulting guard to publication. If the enabled
+WAL has no live writer, the native path fails and marks the engine for
+recovery. The process-exit regression creates a file through the mounted
+callback, checks its dirty state, waits for a successful sync reply and
+then exits without cleanup. A fresh native kernel issues a new lease,
+rejects the old credential and reads back the exact bytes. The module
+contracts retain separate obligations for the concrete media handles,
+physical durability on power loss, the system projection's host-side
+edits and all supported mount targets.
 
 
 At lease issue, the native subtree selector accepts the exact spellings

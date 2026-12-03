@@ -228,6 +228,32 @@ pub(super) fn retire_live_fold<S,A,R,J,V,Seek>(initial:S,arena:A,representations
     Ok(outcome)
 }
 
+/// Every successful live flush has reset the writer carried through the
+/// four canonical phases and published with the guard returned by that reset.
+fn finish_live_checkpoint<W,G,T,E,A,R,J,V,U,I>(
+    initial:W,arena:A,representations:R,roots:J,volume:V,reset:U,index:I,
+) -> (out:Result<T,E>)
+    where A:FnOnce(W)->Result<W,E>,R:FnOnce(W)->Result<W,E>,
+        J:FnOnce(W)->Result<W,E>,V:FnOnce(W)->Result<W,E>,
+        U:FnOnce(W)->Result<G,E>,I:FnOnce(&G)->Result<T,E>,
+    requires arena.requires((initial,)),
+        forall|w:W| #[trigger] representations.requires((w,)),
+        forall|w:W| #[trigger] roots.requires((w,)),
+        forall|w:W| #[trigger] volume.requires((w,)),
+        forall|w:W| #[trigger] reset.requires((w,)),
+        forall|g:&G| #[trigger] index.requires((g,)),
+    ensures out matches Ok(result) ==> (exists|a:W,r:W,j:W,w:W,g:G|
+        #[trigger] arena.ensures((initial,),Ok(a)) &&
+        #[trigger] representations.ensures((a,),Ok(r)) &&
+        #[trigger] roots.ensures((r,),Ok(j)) &&
+        #[trigger] volume.ensures((j,),Ok(w)) &&
+        #[trigger] reset.ensures((w,),Ok(g)) &&
+        index.ensures((&g,),Ok(result))),
+{
+    let prepared=barrier::stabilize_fold(initial,arena,representations,roots,volume)?;
+    prepared.checkpoint(reset,index)
+}
+
 /// Match the writer to the canonical handles that recovery just handed off.
 pub(crate) fn recovered_checkpoint<M:Files,W:Copy,S:crate::group_frontier::ResizeWal,F:FnOnce(W,&M)->S,R:FnOnce(S)->Result<S,S::Error>>(
     files:&mut M,wal:W,bind:F,rewind:R,target:Ghost<spec_fn(W)->(int,Seq<u8>)>)
