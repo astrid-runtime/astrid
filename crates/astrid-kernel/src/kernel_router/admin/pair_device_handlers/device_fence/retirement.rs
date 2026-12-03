@@ -71,4 +71,28 @@ impl<T> NativeDurable<T> {
     }
 }
 
+/// Authorize removal only with the alias and UID that completed the fences.
+pub(super) fn same_owner<'a, P, U, A, B>(
+    fenced: (&'a P, &'a U), admitted: Option<&'a (P,U)>, alias_eq: A, uid_eq: B,
+) -> (allowed: bool)
+    where A: FnOnce(&'a P,&'a P)->bool, B: FnOnce(&'a U,&'a U)->bool,
+    requires admitted matches Some(target) ==> alias_eq.requires((fenced.0,&target.0))
+        && uid_eq.requires((fenced.1,&target.1)),
+    ensures match admitted {
+        None => !allowed,
+        Some(target) => exists |alias_matches: bool|
+            #[trigger] alias_eq.ensures((fenced.0,&target.0),alias_matches)
+            && (if alias_matches { uid_eq.ensures((fenced.1,&target.1),allowed) } else { !allowed }),
+    },
+{
+    match admitted {
+        Some(target) => {
+            let alias_matches = alias_eq(fenced.0,&target.0);
+            assert(alias_eq.ensures((fenced.0,&target.0),alias_matches));
+            if alias_matches { uid_eq(fenced.1,&target.1) } else { false }
+        },
+        None => false,
+    }
+}
+
 }

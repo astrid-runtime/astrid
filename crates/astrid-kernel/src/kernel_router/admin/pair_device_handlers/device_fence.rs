@@ -114,6 +114,16 @@ pub(super) fn remove_after_fences(
     } = subject;
     match authorization {
         Some(authorization) => {
+            if !retirement::same_owner(
+                (&owner, &uid),
+                authorization.effect_target.as_ref(),
+                PartialEq::eq,
+                PartialEq::eq,
+            ) {
+                return Err(PairIssueError::Unauthorized(
+                    "retirement fence does not match the authorized owner".into(),
+                ));
+            }
             run_pair_profile_effect(kernel, Some(authorization), &owner, |target| {
                 publication.remove_captured_device(target, &registration)
             })
