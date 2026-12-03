@@ -20,6 +20,10 @@
 //!   error. The operator must correct the file.
 //! - Unknown keys are ignored so upgrade and rollback across binaries do not
 //!   brick a home. `profile_version` is the breaking-change gate.
+//! - A profile carrying device registration IDs requires a version-2 reader.
+//!   A version-1-only binary rejects a version-2 profile instead of dropping
+//!   registration IDs. Existing version-1 profiles upgrade when a new device
+//!   is registered.
 //! - Save is atomic on Unix (write to `.tmp` with `0o600`, then `rename`).
 //!
 //! # Defaults
@@ -44,7 +48,7 @@ mod io_impl;
 mod validation;
 
 pub use device::{
-    DEVICE_KEY_ID_HEX_LEN, DeviceKey, DeviceKeyId, DevicePubkey, DeviceScope,
+    DEVICE_KEY_ID_HEX_LEN, DeviceKey, DeviceKeyId, DevicePubkey, DeviceRegistrationId, DeviceScope,
     device_key_id_fingerprint,
 };
 pub use field::{
@@ -56,7 +60,8 @@ pub use field::{
 /// Profiles on disk with a version greater than this constant are rejected
 /// by [`PrincipalProfile::validate`] — a forward-dated profile would otherwise
 /// be silently truncated to whatever fields this binary understands.
-pub const CURRENT_PROFILE_VERSION: u32 = 1;
+pub const CURRENT_PROFILE_VERSION: u32 = DEVICE_REGISTRATION_PROFILE_VERSION;
+const DEVICE_REGISTRATION_PROFILE_VERSION: u32 = 2;
 
 /// Default per-principal memory ceiling in bytes (64 `MiB`).
 pub const DEFAULT_MAX_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
@@ -152,7 +157,7 @@ pub struct PrincipalProfile {
     /// Schema version. Bumped on breaking field changes.
     ///
     /// Values above [`CURRENT_PROFILE_VERSION`] are rejected at load time.
-    #[serde(default = "current_profile_version")]
+    #[serde(default = "legacy_profile_version")]
     pub profile_version: u32,
 
     /// Master enable switch. When `false`, the kernel will refuse every
@@ -441,8 +446,8 @@ pub struct Quotas {
 
 // ── serde default helpers ────────────────────────────────────────────────
 
-fn current_profile_version() -> u32 {
-    CURRENT_PROFILE_VERSION
+fn legacy_profile_version() -> u32 {
+    1
 }
 
 fn default_true() -> bool {
@@ -498,6 +503,17 @@ impl Default for PrincipalProfile {
 }
 
 impl PrincipalProfile {
+    /// Append a device and declare the profile format required to retain its
+    /// registration identity on disk.
+    pub fn add_device(&mut self, device: DeviceKey) {
+        if device.registration_id.is_some() {
+            self.profile_version = self
+                .profile_version
+                .max(DEVICE_REGISTRATION_PROFILE_VERSION);
+        }
+        self.auth.public_keys.push(device);
+    }
+
     /// Registered signing keys usable under this profile's current policy.
     #[must_use]
     pub fn active_keypair_keys(&self) -> Option<&[DeviceKey]> {
@@ -506,7 +522,11 @@ impl PrincipalProfile {
     }
 
     /// Resolve a transport's device stamp under the current keypair policy.
-    /// Ambiguous fingerprints confer no device authority.
+    ///
+    /// The match is the stable pubkey fingerprint, not the registration id.
+    /// A removed key is absent, and pairing that same key again is a new
+    /// registration under the same fingerprint. Two entries confer no
+    /// authority.
     #[must_use]
     pub fn active_device<S: AsRef<str>>(&self, id: &DeviceKeyId<S>) -> Option<&DeviceKey> {
         let mut matches = self
@@ -636,7 +656,7 @@ mod tests {
     #[test]
     fn roundtrip_populated() {
         let p = PrincipalProfile {
-            profile_version: 1,
+            profile_version: CURRENT_PROFILE_VERSION,
             enabled: false,
             groups: vec!["admins".into(), "ops_team".into()],
             grants: vec!["capsule:install".into()],

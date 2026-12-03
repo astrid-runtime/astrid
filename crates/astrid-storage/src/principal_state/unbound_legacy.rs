@@ -208,7 +208,7 @@ fn mint_bootstrap_keypair(
     })?;
     let pubkey_hex = keypair.export_public_key().to_hex();
     if profile.auth.device_by_pubkey(&pubkey_hex).is_none() {
-        profile.auth.public_keys.push(DeviceKey::new(
+        profile.add_device(DeviceKey::new(
             pubkey_hex,
             DeviceScope::Full,
             None,
@@ -363,6 +363,49 @@ mod tests {
         profile
             .save_to_path(&home.profile_path(alias))
             .expect("admitted profile");
+    }
+
+    #[test]
+    fn keyless_v1_profile_gains_one_durable_registration() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = AstridHome::from_path(temp.path());
+        let alias = PrincipalId::new("legacy").unwrap();
+        let legacy = PrincipalProfile {
+            profile_version: 1,
+            ..Default::default()
+        };
+        legacy.save(&home, &alias).unwrap();
+        super::ensure_profile_with_genesis_key(&home, &alias).unwrap();
+        let upgraded = PrincipalProfile::load_required(&home, &alias).unwrap();
+        assert_eq!(upgraded.profile_version, 2);
+        assert!(upgraded.auth.public_keys[0].registration_id.is_some());
+        super::ensure_profile_with_genesis_key(&home, &alias).unwrap();
+        assert_eq!(
+            PrincipalProfile::load_required(&home, &alias).unwrap(),
+            upgraded
+        );
+    }
+
+    #[test]
+    fn version_one_profile_with_legacy_key_is_not_rewritten() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = AstridHome::from_path(temp.path());
+        let alias = PrincipalId::new("legacy-keyed").unwrap();
+        let mut bare = DeviceKey::new("ab".repeat(32), DeviceScope::Full, None, 0);
+        bare.registration_id = None;
+        let mut legacy = PrincipalProfile {
+            profile_version: 1,
+            ..Default::default()
+        };
+        legacy.auth.methods.push(AuthMethod::Keypair);
+        legacy.auth.public_keys.push(bare);
+        legacy.save(&home, &alias).unwrap();
+        super::ensure_profile_with_genesis_key(&home, &alias).unwrap();
+        let loaded = PrincipalProfile::load_required(&home, &alias).unwrap();
+        assert_eq!(loaded.profile_version, 1);
+        assert_eq!(loaded.auth.public_keys.len(), 1);
+        assert!(loaded.auth.public_keys[0].registration_id.is_none());
+        assert_eq!(loaded, legacy);
     }
 
     #[tokio::test]
