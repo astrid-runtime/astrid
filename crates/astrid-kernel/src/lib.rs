@@ -50,6 +50,7 @@ mod capsule_removal;
 mod capsule_removal_tests;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod capsule_restart;
+mod capsule_retirement;
 mod native_device_fences;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod shared_capsule_view;
@@ -3018,7 +3019,7 @@ impl Kernel {
     /// removed; dependent `SystemResident` views survive only while their
     /// explicit owner remains installed.
     pub(crate) async fn unload_principal_capsules(
-        &self,
+        self: &Arc<Self>,
         principal: &PrincipalId,
     ) -> Result<Vec<astrid_capsule_types::CapsuleId>, anyhow::Error> {
         let mut ids: Vec<_> = {
@@ -4237,17 +4238,9 @@ async fn attempt_capsule_restart(
                 "Capsule restarted but the old runtime failed to unload");
         },
         Ok(RestartOutcome::OldInstanceLingering) => {
-            // Fresh instance loaded; the old one could not be exclusively
-            // unloaded (an Arc clone was still held) but its run-loop/subprocess
-            // were cancelled, so this is not a leak and NOT a restart failure.
-            // The tracker is pruned on recovery, so a busy capsule that stays
-            // healthy will not accumulate toward the cap.
             tracing::info!(
-                capsule_id = %id_str,
-                principal = %principal,
-                attempt,
-                "Capsule restarted (old instance lingering behind a held Arc; cancelled, \
-                 memory reclaims when the last clone drops)"
+                capsule_id = %id_str, %principal, attempt,
+                "Capsule restarted and the previous generation is still being cleaned up"
             );
         },
         Ok(RestartOutcome::Superseded) => {
@@ -5977,6 +5970,8 @@ mod tests {
             tokio::spawn(async move { kernel.unload_one_capsule(&id, &alice).await })
         };
         entered.notified().await;
+        unloading.abort();
+        assert!(unloading.await.unwrap_err().is_cancelled());
 
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
             drop(kernel.capsule_load_lock.lock().await);
@@ -5996,14 +5991,24 @@ mod tests {
                 registry.register_existing(&id, &hash, &alice)
             })
         };
-        tokio::task::yield_now().await;
+        {
+            let reattach = kernel.lock_capsule_view(&alice, &id);
+            let mut reattach = std::pin::pin!(reattach);
+            assert!(
+                std::future::Future::poll(
+                    reattach.as_mut(),
+                    &mut std::task::Context::from_waker(std::task::Waker::noop())
+                )
+                .is_pending(),
+                "a cancelled caller must leave the old view's fence with the worker"
+            );
+        }
         assert!(
             !registering.is_finished(),
             "registration/resume must wait behind the old view's quiescence"
         );
 
         release.notify_one();
-        assert!(unloading.await.unwrap().unwrap());
         registering.await.unwrap().unwrap();
         assert!(kernel.capsules.read().await.get_for(&alice, &id).is_some());
         assert!(kernel.capsules.read().await.get_for(&bob, &id).is_some());

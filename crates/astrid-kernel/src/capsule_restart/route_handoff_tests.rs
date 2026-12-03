@@ -23,6 +23,7 @@ struct TestCapsule {
     on_publish: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     on_resume: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     origin: Option<RuntimePackageOrigin>,
+    unloaded: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl TestCapsule {
@@ -34,6 +35,7 @@ impl TestCapsule {
             on_publish: Mutex::new(None),
             on_resume: Mutex::new(None),
             origin: None,
+            unloaded: None,
         }
     }
 }
@@ -57,6 +59,9 @@ impl Capsule for TestCapsule {
     }
 
     async fn unload(&mut self) -> CapsuleResult<()> {
+        if let Some(unloaded) = &self.unloaded {
+            unloaded.notify_one();
+        }
         Ok(())
     }
 
@@ -599,4 +604,85 @@ async fn initial_install_does_not_adopt_a_competing_live_runtime() {
         *new_steps.lock().unwrap(),
         [RouteStep::Retired, RouteStep::Cancelled]
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_replacement_waiter_leaves_the_retired_generation_in_shutdown_custody() {
+    let root = tempfile::tempdir().unwrap();
+    let kernel =
+        crate::test_kernel_with_home(astrid_core::dirs::AstridHome::from_path(root.path())).await;
+    let id = CapsuleId::new("retired-generation-custody").unwrap();
+    let principal = PrincipalId::default();
+    let uid = kernel.principal_directory.uid_for(&principal).unwrap();
+    let scope = RuntimeScope::Principal(uid);
+    let steps = Arc::new(Mutex::new(Vec::new()));
+    let unloaded = Arc::new(tokio::sync::Notify::new());
+    let mut old = TestCapsule::new(&id, Arc::clone(&steps));
+    old.unloaded = Some(Arc::clone(&unloaded));
+    let (old_runtime, replacement_runtime, outstanding) = {
+        let mut registry = kernel.capsules.write().await;
+        let old_runtime = registry
+            .register_principal_runtime(Box::new(old), WasmHash::from_raw("old"), &principal, uid)
+            .unwrap();
+        let replacement_runtime = registry
+            .reserve_runtime_id(id.clone(), WasmHash::from_raw("new"), scope)
+            .unwrap();
+        let outstanding = registry.get_for(&principal, &id).unwrap();
+        (old_runtime, replacement_runtime, outstanding)
+    };
+    let published = Arc::new(tokio::sync::Notify::new());
+    let next = TestCapsule::new(&id, Arc::new(Mutex::new(Vec::new())));
+    let notify = Arc::clone(&published);
+    *next.on_publish.lock().unwrap() = Some(Box::new(move || notify.notify_one()));
+    let candidate = CapsuleCandidate::for_test(&kernel, Box::new(next));
+    let waiter = {
+        let kernel = Arc::clone(&kernel);
+        let id = id.clone();
+        let principal = principal.clone();
+        let replacement_runtime = replacement_runtime.clone();
+        tokio::spawn(async move {
+            kernel
+                .publish_runtime_replacement(
+                    &id,
+                    &principal,
+                    old_runtime,
+                    crate::PreparedRuntimeReplacement {
+                        capsule: candidate,
+                        runtime_id: replacement_runtime,
+                        principal_uid: Some(uid),
+                        system_runtime: false,
+                    },
+                    None,
+                )
+                .await
+        })
+    };
+    let deadline = Duration::from_secs(3);
+    tokio::time::timeout(deadline, published.notified())
+        .await
+        .unwrap();
+    waiter.abort();
+    assert!(waiter.await.unwrap_err().is_cancelled());
+
+    let mut close = std::pin::pin!(kernel.runtime_work.close());
+    assert!(
+        std::future::Future::poll(
+            close.as_mut(),
+            &mut std::task::Context::from_waker(std::task::Waker::noop())
+        )
+        .is_pending()
+    );
+    assert_eq!(
+        kernel.capsules.read().await.runtime_id_for(&principal, &id),
+        Some(replacement_runtime)
+    );
+    assert_eq!(
+        *steps.lock().unwrap(),
+        [RouteStep::Retired, RouteStep::Cancelled]
+    );
+    drop(outstanding);
+    tokio::time::timeout(deadline, unloaded.notified())
+        .await
+        .unwrap();
+    tokio::time::timeout(deadline, close).await.unwrap();
 }

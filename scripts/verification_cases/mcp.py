@@ -5,6 +5,13 @@ from .common import replace_once
 
 
 def defects():
+    retirement = Path("crates/astrid-kernel/src/capsule_retirement/scope.rs")
+    yield (
+        "Shared-view cleanup may retire the whole runtime",
+        retirement,
+        lambda text: replace_once(text, "        RetirementTarget::View(runtime)", "        RetirementTarget::Runtime(runtime)"),
+        retirement,
+    )
     candidate = Path("crates/astrid-kernel/src/capsule_candidate/ownership.rs")
     yield (
         "Rejected runtime registration may lose the cleanup owner",

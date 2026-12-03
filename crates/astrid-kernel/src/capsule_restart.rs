@@ -1,6 +1,9 @@
 //! Principal-scoped replacement with lifecycle admission.
 
-use super::{Kernel, capsule_audit};
+use super::{
+    Kernel, capsule_audit,
+    capsule_retirement::{RetirementAdmission, unload_exclusive},
+};
 use astrid_capsule::registry::RestartSnapshot;
 use astrid_capsule_types::error::CapsuleError;
 use astrid_core::PrincipalId;
@@ -196,8 +199,8 @@ impl Kernel {
     /// must become ready before it is atomically published. Returns
     /// [`RestartOutcome::Clean`] when the old runtime was then fully unloaded,
     /// [`RestartOutcome::OldInstanceUnloadFailed`] if its unload returned an error,
-    /// or [`RestartOutcome::OldInstanceLingering`] when another `Arc` still
-    /// holds its already-cancelled resources.
+    /// or [`RestartOutcome::OldInstanceLingering`] when cleanup is still
+    /// running after the observation window.
     ///
     /// # Errors
     ///
@@ -283,6 +286,10 @@ impl Kernel {
             return Ok(RestartOutcome::Superseded);
         }
 
+        let retirement = RetirementAdmission::reserve(
+            &self.runtime_work,
+            activation.map(InstallRoute::permit).transpose()?.flatten(),
+        )?;
         let uid = activation
             .map(|install| install.uid)
             .or(prepared.principal_uid);
@@ -309,11 +316,20 @@ impl Kernel {
         });
         drop(registry);
         drop(load_guard);
-        prepared.capsule.cleanup_rejected().await;
-        let (mut previous, replacement) = publication?;
+        let (previous, replacement) = match publication {
+            Ok(published) => published,
+            Err(error) => {
+                prepared.capsule.cleanup_rejected().await;
+                return Err(error);
+            },
+        };
+        let (exclusive, started) = tokio::sync::oneshot::channel();
+        let cleanup = retirement.spawn(unload_exclusive(previous, move || {
+            let _ = exclusive.send(());
+        }));
         capsule_audit::record_capsule_loaded(self, principal, identity, "replace").await;
 
-        let outcome = unload_replaced_runtime(id, &mut previous).await;
+        let outcome = wait_for_retired_runtime(id, started, cleanup).await;
         if let Err(error) = replacement
             .invoke_interceptor("handle_lifecycle_restart", &[], None)
             .await
@@ -356,14 +372,7 @@ fn publish_replacement_routes(
     (previous, replacement)
 }
 
-/// Whether [`Kernel::restart_capsule`] fully tore the old instance down.
-///
-/// A restart publishes a fresh generation either way; this is a diagnostic of what
-/// happened to the OLD one. It deliberately does NOT drive the retry cap: the
-/// cap counts consecutive HEALTH failures (a lingering old instance is a normal,
-/// harmless state for a busy capsule whose dispatcher consumer still holds a
-/// clone — it is NOT a restart failure), and the health monitor prunes a
-/// tracker when the capsule RECOVERS, not on the restart-call outcome.
+/// Outcome of publishing a fresh generation and observing its predecessor.
 #[derive(Debug)]
 pub(super) enum RestartOutcome {
     /// The old runtime was exclusively unloaded after the fresh generation was
@@ -371,39 +380,31 @@ pub(super) enum RestartOutcome {
     Clean,
     /// The replacement was published and exclusive unload returned the engine error.
     OldInstanceUnloadFailed(CapsuleError),
-    /// The old runtime's exclusive `unload` was skipped because an `Arc` clone
-    /// (e.g. a live dispatcher consumer holding a clone for up to its idle
-    /// grace) was still held. Its run-loop and subprocesses were cooperatively
-    /// cancelled — no CPU/process leak — and its memory reclaims when the last
-    /// clone drops. This is common for a capsule under load and is NOT counted
-    /// as a restart failure.
+    /// The replacement is live and the old runtime is still owned by cleanup.
     OldInstanceLingering,
     /// The observed failed generation was already replaced before restart.
     Superseded,
 }
 
-async fn unload_replaced_runtime(
+async fn wait_for_retired_runtime(
     id: &astrid_capsule_types::CapsuleId,
-    previous: &mut Arc<dyn astrid_capsule::capsule::Capsule>,
+    started: tokio::sync::oneshot::Receiver<()>,
+    cleanup: tokio::task::JoinHandle<astrid_capsule_types::error::CapsuleResult<()>>,
 ) -> RestartOutcome {
-    for retry in 0..20_u32 {
-        if let Some(capsule) = Arc::get_mut(previous) {
-            return match capsule.unload().await {
-                Ok(()) => RestartOutcome::Clean,
-                Err(error) => RestartOutcome::OldInstanceUnloadFailed(error),
-            };
-        }
-        if retry < 19 {
-            astrid_runtime::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
+    if astrid_runtime::time::timeout(std::time::Duration::from_millis(950), started)
+        .await
+        .is_err()
+    {
+        tracing::debug!(capsule_id = %id, "Old runtime cleanup continues after replacement");
+        return RestartOutcome::OldInstanceLingering;
     }
-    tracing::warn!(
-        capsule_id = %id,
-        strong_count = Arc::strong_count(previous),
-        "Old capsule generation remains referenced after replacement; autonomous \
-         work was cancelled and memory reclaims when the last reference drops"
-    );
-    RestartOutcome::OldInstanceLingering
+    match cleanup.await {
+        Ok(Ok(())) => RestartOutcome::Clean,
+        Ok(Err(error)) => RestartOutcome::OldInstanceUnloadFailed(error),
+        Err(error) => RestartOutcome::OldInstanceUnloadFailed(CapsuleError::ExecutionFailed(
+            format!("retired runtime cleanup task: {error}"),
+        )),
+    }
 }
 
 #[cfg(test)]

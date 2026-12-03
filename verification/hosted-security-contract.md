@@ -247,6 +247,24 @@ candidate slot and permit; the existing verified work fence covers close and
 drain counting. Tokio scheduling, engine teardown including process
 descendants, and joining everything after a crash remain native obligations.
 
+After a replacement publishes, a tracked task takes the exact retired handle
+before audit or any other await. If exclusive access is delayed, the restart
+reports cleanup still running after the existing observation window. That
+window does not bound the cleanup task or release its kernel work and, for
+install activation, device admission. The task holds the retired generation
+until its outstanding references leave and unload returns. Native tests
+exercise both the observation timeout and cancellation of a replacement caller.
+
+For explicit removal, the verified scope selector applies the full-runtime
+fence to the exact removed handle only when the registry selected teardown.
+The shared-view case retains the same runtime and quiesces the departing
+principal. A tracked task holds the keyed view fence through quiescence,
+applicable exclusive unload and affected-view inventory refresh, including
+when the initiating waiter is cancelled. The native application of the
+fence, task liveness, release of native references and successful exit of
+descendant processes remain obligations. Durable removal and purge are
+separate effects and still require proof through errors and restart.
+
 The directory installer selects install or upgrade from the same verified package observation it uses to bind the later catalog change. A mismatched wire generation stops before the installer stores the WASM or invokes a hook. The catalog check refuses publication if the selected package has since been replaced. Effects that occur between those points, including the hook, still need a proof of their own admission and target at the moment they act. Remaining coverage includes the selected source and phase, the target principal and installation at the point each effect is admitted, the staged and restored environment values, the hook’s actual capabilities and effect destinations, and the behavior when the install task is cancelled or the daemon restarts. The final activation and any rollback must preserve ownership of their exact artifacts.
 
 Install environment staging and compensation build conditional KV writes from the same snapshot structure. The production Verus selector sends the previous value as the comparison and the staged value as the replacement. Compensation reverses those operands, keeping absence as an ordinary value in either position. The snapshot retains the validated logical key used to read the previous value. Stage and restore use that key for both the condition and mutation, without rebuilding it from an alias, UID or capsule name at compensation time. The consumer proves that a single captured key passes unchanged through both directions. Store atomicity, native logical-to-durable key resolution, and cancellation or restart between individual batches remain open at this boundary.
