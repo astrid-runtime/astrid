@@ -55,4 +55,32 @@ fn registered_view<'a, F>(entry: &'a Entry<'a>, subscriber: &str,
     subscriber_view(entry, subscriber, firehose)
 }
 
+
+/// Compose the production owner comparator and authenticated selection.
+fn hosted_view<'a>(
+    entry: &'a Entry<'a>,
+    subscriber: &str,
+    subscriber_uid: Option<&[u8; 32]>,
+    entry_uid: Option<&[u8; 32]>,
+    authenticated: bool,
+    firehose: bool,
+) -> (visible: Option<(&'a [u8], bool)>)
+    ensures
+        visible.is_some() <==> authenticated && (firehose ||
+            (entry.principal matches Some(alias) && alias@ == subscriber@
+                && (subscriber_uid matches Some(caller)
+                    && (entry_uid matches Some(actor) && caller@ == actor@)))),
+        visible matches Some((bytes, required)) ==> bytes@ == entry.payload@
+            && required == !(entry.principal matches Some(alias) && alias@ == subscriber@
+                && (subscriber_uid matches Some(caller)
+                    && (entry_uid matches Some(actor) && caller@ == actor@))),
+{
+    let required = crate::historical_audit_owner::requires_firehose(
+        subscriber, subscriber_uid, entry.principal, true, entry_uid,
+    );
+    match crate::audit_disclosure::select_hosted(entry, authenticated, firehose, required) {
+        Some((record, required)) => Some((record.payload, required)),
+        None => None,
+    }
+}
 }

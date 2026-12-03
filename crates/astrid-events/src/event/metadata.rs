@@ -106,6 +106,8 @@ pub struct EventMetadata {
     #[serde(skip)]
     grant_principal_uid: Option<astrid_core::PrincipalUid>,
     #[serde(skip)]
+    audit_principal_uid: Option<astrid_core::PrincipalUid>,
+    #[serde(skip)]
     grant_reply: Option<Arc<BoundGrantReply>>,
     #[serde(skip)]
     native_install: Option<Arc<InstallAuthority<DeferredDeviceSession>>>,
@@ -127,6 +129,7 @@ impl EventMetadata {
             user_id: None,
             source: source.into(),
             grant_principal_uid: None,
+            audit_principal_uid: None,
             grant_reply: None,
             native_install: None,
             kernel_reply_stamp: None,
@@ -145,6 +148,21 @@ impl EventMetadata {
     #[must_use]
     pub fn grant_principal_uid(&self) -> Option<astrid_core::PrincipalUid> {
         self.grant_principal_uid
+    }
+
+    /// Attach the durable owner carried by native audit admission. This field
+    /// has authority only on a publication authenticated by the event bus.
+    #[must_use]
+    pub fn with_audit_principal_uid(mut self, uid: Option<astrid_core::PrincipalUid>) -> Self {
+        self.audit_principal_uid = uid;
+        self
+    }
+
+    /// Return the admitted owner of a live audit entry after checking its
+    /// publication provenance.
+    #[must_use]
+    pub fn audit_principal_uid(&self) -> Option<astrid_core::PrincipalUid> {
+        self.audit_principal_uid
     }
 
     pub(crate) fn kernel_reply_stamp(&self) -> Option<&Arc<()>> {

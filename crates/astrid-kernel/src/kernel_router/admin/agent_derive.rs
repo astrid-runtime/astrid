@@ -80,6 +80,7 @@ async fn reject_without_caller(
         kernel,
         AdminAuditEntry {
             caller: &caller,
+            caller_uid: None,
             method: METHOD,
             required_cap: REQUIRED_CAPABILITY,
             device_key_id: device.fingerprint,
@@ -139,11 +140,12 @@ async fn handle_request(
     )
     .await
     {
-        Ok(_) => {
+        Ok(authorized) => {
             super::record_admin_audit(
                 kernel,
                 AdminAuditEntry {
                     caller: &caller,
+                    caller_uid: authorized.expected_uid,
                     method: METHOD,
                     required_cap: REQUIRED_CAPABILITY,
                     device_key_id: device.fingerprint,
@@ -165,6 +167,7 @@ async fn handle_request(
                 kernel,
                 AdminAuditEntry {
                     caller: &caller,
+                    caller_uid: expected_uid,
                     method: METHOD,
                     required_cap: REQUIRED_CAPABILITY,
                     device_key_id: device.fingerprint,

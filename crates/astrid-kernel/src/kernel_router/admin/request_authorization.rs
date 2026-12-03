@@ -50,6 +50,7 @@ async fn record_admin_authorization_failure(
         kernel,
         AdminAuditEntry {
             caller: context.caller,
+            caller_uid: context.expected_uid,
             method: context.method,
             required_cap: context.required_cap,
             device_key_id: context.device.fingerprint,
@@ -74,6 +75,7 @@ pub(super) async fn record_admin_request_failure(
         kernel,
         AdminAuditEntry {
             caller: context.caller,
+            caller_uid: context.expected_uid,
             method: context.method,
             required_cap: context.required_cap,
             device_key_id: context.device.fingerprint,
@@ -239,6 +241,7 @@ async fn record_admin_success(
         kernel,
         AdminAuditEntry {
             caller: context.caller,
+            caller_uid: context.expected_uid,
             method: context.method,
             required_cap: context.required_cap,
             device_key_id: context.device.fingerprint,

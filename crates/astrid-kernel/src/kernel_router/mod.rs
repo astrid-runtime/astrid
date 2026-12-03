@@ -278,6 +278,7 @@ async fn handle_request(
                 kernel,
                 AdminAuditEntry {
                     caller: &caller,
+                    caller_uid: expected_uid,
                     method,
                     required_cap,
                     device_key_id,
@@ -348,6 +349,7 @@ async fn handle_request(
                         kernel,
                         AdminAuditEntry {
                             caller: &caller,
+                            caller_uid: authorization.expected_uid,
                             method,
                             required_cap,
                             device_key_id,
@@ -390,6 +392,7 @@ async fn handle_request(
             kernel,
             AdminAuditEntry {
                 caller: &caller,
+                caller_uid: authorization.expected_uid,
                 method,
                 required_cap,
                 device_key_id,
@@ -417,6 +420,7 @@ async fn handle_request(
             kernel,
             AdminAuditEntry {
                 caller: &caller,
+                caller_uid: authorization.expected_uid,
                 method,
                 required_cap,
                 device_key_id,
@@ -959,6 +963,8 @@ fn authorize_with(
 pub(crate) struct AdminAuditEntry<'a> {
     /// Caller principal making the request.
     pub caller: &'a PrincipalId,
+    /// Immutable owner supplied by the trusted admission path, if bound.
+    pub caller_uid: Option<astrid_core::PrincipalUid>,
     /// Wire-name identifier for the request variant.
     pub method: &'a str,
     /// Capability string evaluated for this request.
@@ -1007,6 +1013,7 @@ pub const AUDIT_TOPIC: &str = "astrid.v1.audit.entry";
 async fn record_admin_audit(kernel: &crate::Kernel, entry: AdminAuditEntry<'_>) {
     let AdminAuditEntry {
         caller,
+        caller_uid,
         method,
         required_cap,
         device_key_id,
@@ -1065,10 +1072,14 @@ async fn record_admin_audit(kernel: &crate::Kernel, entry: AdminAuditEntry<'_>) 
         uuid::Uuid::nil(),
     )
     .with_principal(caller.to_string());
-    let _ = kernel.event_bus.publish(astrid_events::AstridEvent::Ipc {
-        metadata: astrid_events::EventMetadata::new("kernel_router::audit"),
-        message: msg,
-    });
+    let _ = kernel.reply_publisher.publish(
+        &kernel.event_bus,
+        astrid_events::AstridEvent::Ipc {
+            metadata: astrid_events::EventMetadata::new("kernel_router::audit")
+                .with_audit_principal_uid(caller_uid),
+            message: msg,
+        },
+    );
 }
 #[cfg(test)]
 mod get_status_audit_tests;

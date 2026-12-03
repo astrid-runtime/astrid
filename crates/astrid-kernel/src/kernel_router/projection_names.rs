@@ -149,6 +149,7 @@ async fn handle(
         kernel,
         AdminAuditEntry {
             caller: &caller,
+            caller_uid: admission_uid,
             method: PROJECTION_NAME_DIAGNOSTIC_METHOD,
             required_cap: REQUIRED_CAPABILITY,
             device_key_id: device.fingerprint,

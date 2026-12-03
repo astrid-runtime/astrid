@@ -15,7 +15,7 @@
 //!   caller's own principal.
 
 mod buffer;
-mod owner;
+pub(super) mod owner;
 mod page;
 mod position;
 mod visit;

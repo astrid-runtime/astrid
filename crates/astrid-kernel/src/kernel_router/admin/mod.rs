@@ -183,11 +183,7 @@ pub(crate) fn spawn_admin_router(kernel: Arc<crate::Kernel>) -> astrid_runtime::
                             Ok(matched) => matched,
                             Err(mismatched) => {
                                 reject_mismatched_topic(
-                                    &kernel,
-                                    message,
-                                    &expected,
-                                    caller.principal,
-                                    mismatched,
+                                    &kernel, message, &expected, caller, mismatched,
                                 );
                                 continue;
                             },
@@ -217,11 +213,16 @@ fn reject_mismatched_topic(
     kernel: &Arc<crate::Kernel>,
     message: &astrid_events::IpcMessage,
     expected: &Topic,
-    caller: PrincipalId,
+    caller: super::ManagementCaller,
     req: AdminKernelRequest,
 ) {
     const REASON: &str = "admin request topic does not match its operation";
     const AUDITED_TOPIC_CHARS: usize = 256;
+    let super::ManagementCaller {
+        principal: caller,
+        expected_uid,
+        ..
+    } = caller;
     warn!(
         security_event = true,
         topic = %message.topic,
@@ -245,6 +246,7 @@ fn reject_mismatched_topic(
                 &kernel,
                 AdminAuditEntry {
                     caller: &caller,
+                    caller_uid: expected_uid,
                     method: admin_request_method(&req.kind),
                     required_cap: required_capability_for_admin_request(&req.kind, resolve_admin_scope(&req.kind, &caller)),
                     device_key_id: device.fingerprint,
@@ -301,6 +303,7 @@ async fn reject_admin_request_without_caller(
         kernel,
         AdminAuditEntry {
             caller: &caller,
+            caller_uid: None,
             method,
             required_cap,
             device_key_id: device.fingerprint,
@@ -838,6 +841,7 @@ async fn handle_redeem_admin_request(
         kernel,
         AdminAuditEntry {
             caller: &caller,
+            caller_uid: None,
             method,
             required_cap,
             device_key_id: device.fingerprint,

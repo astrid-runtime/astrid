@@ -25,4 +25,24 @@ pub(crate) fn requires_firehose(caller: &str, actor: Option<&str>) -> (required:
 {
     match actor { Some(principal) => principal != caller, None => true }
 }
+
+/// Select a hosted audit record only after authenticating its publication.
+pub(crate) fn select_hosted<R>(
+    record: &R,
+    authenticated: bool,
+    firehose: bool,
+    requires_firehose: bool,
+) -> (out: Option<(&R, bool)>)
+    ensures out == if authenticated && (firehose || !requires_firehose) {
+        Some((record, requires_firehose))
+    } else {
+        None
+    },
+{
+    if authenticated && (firehose || !requires_firehose) {
+        Some((record, requires_firehose))
+    } else {
+        None
+    }
+}
 }

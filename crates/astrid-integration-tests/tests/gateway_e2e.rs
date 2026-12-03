@@ -80,21 +80,16 @@ fn looks_like_sandbox_block(err: &std::io::Error) -> bool {
     err.kind() == std::io::ErrorKind::PermissionDenied || err.raw_os_error() == Some(1) // EPERM
 }
 
-fn publish_audit_marker(event_bus: &astrid_events::EventBus, principal: &str, marker: &str) {
-    let payload = serde_json::json!({
-        "principal": principal,
-        "method": marker,
-    });
-    let message = IpcMessage::new(
-        Topic::from_raw("astrid.v1.audit.entry"),
-        IpcPayload::RawJson(payload),
-        uuid::Uuid::nil(),
-    )
-    .with_principal(principal.to_owned());
-    let _ = event_bus.publish(AstridEvent::Ipc {
-        metadata: astrid_events::EventMetadata::new("gateway_sse_policy_test"),
-        message,
-    });
+async fn request_audit_marker(state: &GatewayState, principal: &PrincipalId, marker: &str) {
+    state
+        .admin_client(principal.clone())
+        .expect("admin client")
+        .request(AdminRequestKind::EnvList {
+            principal: principal.clone(),
+            capsule: Some(marker.to_owned()),
+        })
+        .await
+        .expect("kernel handled the audited request");
 }
 
 async fn append_audit_marker(
@@ -236,7 +231,7 @@ async fn assert_registration_scopes_history(
 async fn assert_scoped_admin_audit_stream(
     client: &reqwest::Client,
     address: std::net::SocketAddr,
-    kernel: &astrid_kernel::Kernel,
+    state: &GatewayState,
     principal: &PrincipalId,
     bob: &PrincipalId,
     bearer: &str,
@@ -255,35 +250,25 @@ async fn assert_scoped_admin_audit_stream(
         scoped_observed.contains("\"firehose\":false"),
         "scoped admin ready frame must report firehose=false: {scoped_observed}"
     );
-    publish_audit_marker(
-        &kernel.event_bus,
-        bob.as_str(),
-        "BobHiddenFromScopedAdminStream",
-    );
+    request_audit_marker(state, bob, "BobHiddenFromScopedAdminStream").await;
     assert_sse_marker_absent(
         &mut scoped_response,
         &mut scoped_observed,
         "BobHiddenFromScopedAdminStream",
     )
     .await;
-    publish_audit_marker(
-        &kernel.event_bus,
-        principal.as_str(),
-        "CallerOwnScopedAdminStream",
-    );
-    wait_for_sse_marker(
+    request_audit_marker(state, principal, "UnboundCallerHiddenFromScopedStream").await;
+    assert_sse_marker_absent(
         &mut scoped_response,
         &mut scoped_observed,
-        "CallerOwnScopedAdminStream",
+        "UnboundCallerHiddenFromScopedStream",
     )
     .await;
-    assert!(!scoped_observed.contains("BobHiddenFromScopedAdminStream"));
 }
 
 async fn assert_live_audit_revocation(
     client: &reqwest::Client,
     address: std::net::SocketAddr,
-    kernel: &astrid_kernel::Kernel,
     state: &GatewayState,
     principal: &PrincipalId,
     device_key_id: String,
@@ -304,7 +289,7 @@ async fn assert_live_audit_revocation(
     let mut observed = String::new();
     wait_for_sse_marker(&mut response, &mut observed, "ready").await;
 
-    publish_audit_marker(&kernel.event_bus, "bob", "BobVisibleBeforeRevocation");
+    request_audit_marker(state, &PrincipalId::default(), "BobVisibleBeforeRevocation").await;
     wait_for_sse_marker(&mut response, &mut observed, "BobVisibleBeforeRevocation").await;
 
     let revoke = state
@@ -341,11 +326,7 @@ async fn assert_live_audit_revocation(
     .await
     .expect("gateway must observe device revocation");
 
-    publish_audit_marker(
-        &kernel.event_bus,
-        principal.as_str(),
-        "CallerOwnAfterRevocation",
-    );
+    request_audit_marker(state, principal, "CallerOwnAfterRevocation").await;
     tokio::time::timeout(Duration::from_secs(3), async {
         while let Some(chunk) = response.chunk().await.expect("read SSE response") {
             observed.push_str(&String::from_utf8_lossy(&chunk));
@@ -472,19 +453,11 @@ async fn check_live_audit_device_attenuation(
         &different_generation,
     )
     .await;
-    assert_scoped_admin_audit_stream(
-        &client,
-        address,
-        kernel,
-        &principal,
-        &bob,
-        &self_list_bearer,
-    )
-    .await;
+    assert_scoped_admin_audit_stream(&client, address, state, &principal, &bob, &self_list_bearer)
+        .await;
     assert_live_audit_revocation(
         &client,
         address,
-        kernel,
         state,
         &principal,
         audit_device.key_id,

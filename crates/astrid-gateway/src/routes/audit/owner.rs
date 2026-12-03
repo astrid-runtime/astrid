@@ -4,7 +4,7 @@ use vstd::prelude::*;
 
 verus! {
 
-pub(super) fn requires_firehose(
+pub(crate) fn requires_firehose(
     caller: &str,
     caller_uid: Option<&[u8; 32]>,
     row: Option<&str>,

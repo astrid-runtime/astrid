@@ -6,8 +6,8 @@
 //!
 //! * Caller with `audit:read_all` → firehose, every entry the
 //!   kernel records.
-//! * Anyone else → only entries whose `principal` field matches the
-//!   caller's own principal (i.e. "what did I do").
+//! * Anyone else sees their own entries. On the hosted bus, both the
+//!   alias and the admitted principal UID must match the signed caller.
 //!
 //! No `last-event-id` resume support today — the audit log on disk
 //! is the canonical history; SSE is a live feed. A dashboard that
@@ -20,9 +20,9 @@ use std::sync::Arc;
 #[cfg(test)]
 use std::time::Duration;
 
-use astrid_core::PrincipalId;
-use astrid_events::AstridEvent;
+use astrid_core::{PrincipalId, PrincipalUid};
 use astrid_events::ipc::{DeviceStamp, IpcPayload, OwnedDeviceStamp};
+use astrid_events::{AstridEvent, EventBus};
 use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{HeaderValue, Request, header};
@@ -30,6 +30,7 @@ use axum::response::Response;
 use futures::Stream;
 use futures::StreamExt;
 
+use super::audit::owner;
 use crate::auth::{OutputCapability, ScopedFrame, ScopedFrames};
 use crate::error::{GatewayError, GatewayResult};
 use crate::routes::principals::caller_from;
@@ -82,7 +83,7 @@ impl CapabilityProbe {
     path = "/api/events",
     tag = "audit",
     responses(
-        (status = 200, description = "Server-Sent Events stream of audit entries. Each event is one of: `event: ready` (initial handshake) or `event: audit` (audit entry, JSON payload). Holders of `audit:read_all` see the firehose; others see only entries whose `principal` matches their own. 15s `event: keep-alive` heartbeat.", content_type = "text/event-stream"),
+        (status = 200, description = "Server-Sent Events stream of audit entries. Each event is one of: `event: ready` (initial handshake) or `event: audit` (audit entry, JSON payload). Holders of `audit:read_all` see the firehose. Hosted self-only streams require a matching authenticated principal UID. 15s `event: keep-alive` heartbeat.", content_type = "text/event-stream"),
         (status = 401, description = "Missing / invalid bearer."),
         (status = 500, description = "Gateway not wired to a live event bus."),
     )
@@ -118,9 +119,8 @@ pub async fn get_events(
 
     // Routed subscription so the audit firehose gets the same
     // per-(topic, principal) DRR fairness the rest of the gateway
-    // SSE streams now use (#813 Layer 4). The principal-firehose
-    // filter at the post-receive layer is unchanged — it's a
-    // capability gate, not a routing concern.
+    // SSE streams use. Ownership and firehose authority are checked
+    // after the routed receive, before the gateway exposes a frame.
     let receiver = bus.subscribe_topic_routed(
         state.gateway_route_uuid,
         AUDIT_TOPIC,
@@ -131,9 +131,13 @@ pub async fn get_events(
     let stream = audit_event_stream(
         receiver,
         capability_probe,
-        caller.principal,
-        device,
-        initial_firehose,
+        bus.has_hosted_elicitation().then_some(bus),
+        AuditSubscriber {
+            principal: caller.principal,
+            uid: caller.principal_uid,
+            device,
+            initial_firehose,
+        },
     );
 
     // Only the authentication middleware can extract the labeled stream
@@ -152,12 +156,18 @@ pub async fn get_events(
     Ok(response)
 }
 
+struct AuditSubscriber {
+    principal: PrincipalId,
+    uid: Option<PrincipalUid>,
+    device: OwnedDeviceStamp,
+    initial_firehose: bool,
+}
+
 fn audit_event_stream(
     mut receiver: astrid_events::RoutedEventReceiver,
     capability_probe: CapabilityProbe,
-    caller_principal: PrincipalId,
-    device: OwnedDeviceStamp,
-    initial_firehose: bool,
+    hosted_bus: Option<Arc<EventBus>>,
+    subscriber: AuditSubscriber,
 ) -> impl Stream<Item = ScopedFrame> {
     async_stream::stream! {
         let requirement = OutputCapability::new(AUDIT_FIREHOSE_CAP, {
@@ -167,27 +177,21 @@ fn audit_event_stream(
             )
         });
         let ready = serde_json::json!({
-            "principal": caller_principal.to_string(),
-            "firehose": initial_firehose,
+            "principal": subscriber.principal.to_string(),
+            "firehose": subscriber.initial_firehose,
         });
         yield ScopedFrame { bytes: Bytes::from(format!("event: ready\ndata: {ready}\n\n")), capability: None };
 
         while let Some(event) = receiver.recv(None).await {
-            let AstridEvent::Ipc { message, .. } = &*event else {
-                continue;
-            };
-            let IpcPayload::RawJson(val) = &message.payload else {
-                continue;
-            };
             let firehose = caller_holds(
                 &capability_probe,
-                &caller_principal,
-                device.as_stamp(),
+                &subscriber.principal,
+                subscriber.device.as_stamp(),
                 AUDIT_FIREHOSE_CAP,
             );
-            let Some((selected, requires_firehose)) = disclosure::select(val, caller_principal.as_str(), firehose, |entry| {
-                entry.get("principal").and_then(serde_json::Value::as_str)
-            }) else { continue };
+            let Some((selected, requires_firehose)) = select_audit_event(
+                &event, hosted_bus.as_deref(), &subscriber, firehose,
+            ) else { continue };
             // JSON serialization escapes line breaks, so each payload uses
             // one data line and cannot alter the fixed event framing.
             let Ok(payload) = serde_json::to_string(selected) else { continue; };
@@ -197,6 +201,38 @@ fn audit_event_stream(
             };
         }
     }
+}
+
+fn select_audit_event<'a>(
+    event: &'a AstridEvent,
+    hosted_bus: Option<&EventBus>,
+    subscriber: &AuditSubscriber,
+    firehose: bool,
+) -> Option<(&'a serde_json::Value, bool)> {
+    let AstridEvent::Ipc { metadata, message } = event else {
+        return None;
+    };
+    let IpcPayload::RawJson(value) = &message.payload else {
+        return None;
+    };
+    let alias = value.get("principal").and_then(serde_json::Value::as_str);
+    let Some(bus) = hosted_bus else {
+        return disclosure::select(value, subscriber.principal.as_str(), firehose, |_| alias);
+    };
+    let event_uid = metadata.audit_principal_uid();
+    let requires_firehose = owner::requires_firehose(
+        subscriber.principal.as_str(),
+        subscriber.uid.as_ref().map(PrincipalUid::as_bytes),
+        alias,
+        true,
+        event_uid.as_ref().map(PrincipalUid::as_bytes),
+    );
+    disclosure::select_hosted(
+        value,
+        bus.is_kernel_reply(event),
+        firehose,
+        requires_firehose,
+    )
 }
 
 /// The deny-all default keeps callers on the per-principal view.
@@ -215,8 +251,8 @@ mod tests {
 
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use astrid_events::EventMetadata;
     use astrid_events::ipc::{IpcMessage, Topic};
-    use astrid_events::{AstridEvent, EventBus, EventMetadata};
 
     fn audit_event(principal: &str) -> AstridEvent {
         let message = IpcMessage::new(
@@ -280,13 +316,17 @@ mod tests {
         let mut stream = Box::pin(audit_event_stream(
             receiver,
             probe,
-            principal,
-            DeviceStamp {
-                fingerprint: Some("0123456789abcdef"),
-                registration: Some(uuid::Uuid::from_u128(42)),
-            }
-            .into(),
-            true,
+            None,
+            AuditSubscriber {
+                principal,
+                uid: None,
+                device: DeviceStamp {
+                    fingerprint: Some("0123456789abcdef"),
+                    registration: Some(uuid::Uuid::from_u128(42)),
+                }
+                .into(),
+                initial_firehose: true,
+            },
         ));
 
         assert!(stream.next().await.is_some());
@@ -313,5 +353,52 @@ mod tests {
                 .expect("own event")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn hosted_audit_selection_binds_origin_and_principal_incarnation() {
+        let (bus, publisher) = EventBus::new_hosted_kernel();
+        let mut receiver = bus.subscribe();
+        let original = PrincipalUid::from_bytes([1; 32]);
+        let current = PrincipalUid::from_bytes([2; 32]);
+        let mut subscriber = AuditSubscriber {
+            principal: PrincipalId::new("alice").unwrap(),
+            uid: Some(current),
+            device: DeviceStamp::default().into(),
+            initial_firehose: false,
+        };
+        let entry = |uid| {
+            let AstridEvent::Ipc { metadata, message } = audit_event("alice") else {
+                unreachable!("audit test fixture is always IPC");
+            };
+            AstridEvent::Ipc {
+                metadata: metadata.with_audit_principal_uid(uid),
+                message,
+            }
+        };
+        let _ = bus.publish(entry(Some(current)));
+        let unauthenticated = receiver.try_recv().unwrap();
+        assert!(select_audit_event(&unauthenticated, Some(&bus), &subscriber, true).is_none());
+
+        for uid in [Some(original), None] {
+            assert!(publisher.publish(&bus, entry(uid)) > 0);
+            let foreign = receiver.try_recv().unwrap();
+            assert!(select_audit_event(&foreign, Some(&bus), &subscriber, false).is_none());
+            assert!(
+                select_audit_event(&foreign, Some(&bus), &subscriber, true)
+                    .unwrap()
+                    .1
+            );
+        }
+
+        assert!(publisher.publish(&bus, entry(Some(current))) > 0);
+        let own = receiver.try_recv().unwrap();
+        assert!(
+            !select_audit_event(&own, Some(&bus), &subscriber, false)
+                .unwrap()
+                .1
+        );
+        subscriber.uid = None;
+        assert!(select_audit_event(&own, Some(&bus), &subscriber, false).is_none());
     }
 }
