@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use astrid_core::kernel_api::MissingImport;
 use astrid_events::ipc::IpcPayload as BusIpcPayload;
-use astrid_events::ipc::{IpcMessage, IpcPayload, Topic};
+use astrid_events::ipc::{IpcMessage, IpcPayload, RequestOwnerId, Topic};
 use astrid_events::{AstridEvent, EventMetadata};
 use futures::StreamExt;
 use uuid::Uuid;
@@ -19,6 +19,15 @@ fn device_caller() -> CallerContext {
         registration_id: None,
         device_key_id: Some("0123456789abcdef".to_owned()),
         request_owner: RequestOwnerId::generate(),
+    }
+}
+
+fn control_caller(owner: RequestOwnerId) -> CallerContext {
+    CallerContext {
+        principal_uid: Some(PrincipalUid::from_bytes([3; 32])),
+        registration_id: Some(Uuid::new_v4().to_string().parse().unwrap()),
+        request_owner: owner,
+        ..device_caller()
     }
 }
 
@@ -382,6 +391,7 @@ fn approval_response_rejects_unsupported_decisions() {
 fn control_request_stream_filters_to_caller_principal() {
     let owner = RequestOwnerId::generate();
     let peer_owner = RequestOwnerId::generate();
+    let caller = control_caller(owner);
     let own_request = Arc::new(AstridEvent::Ipc {
         metadata: EventMetadata::default(),
         message: IpcMessage::new(
@@ -416,7 +426,7 @@ fn control_request_stream_filters_to_caller_principal() {
     });
     let grant_request = Arc::new(AstridEvent::Ipc {
         metadata: EventMetadata::default(),
-        message: IpcMessage::new(
+        message: caller.stamp_ipc(IpcMessage::new(
             Topic::approval_request(),
             IpcPayload::GrantRequired {
                 request_id: "grant-1".to_string(),
@@ -425,13 +435,11 @@ fn control_request_stream_filters_to_caller_principal() {
                 capsule_id: "astrid-capsule-extra".to_string(),
             },
             Uuid::nil(),
-        )
-        .with_principal("agent-alice")
-        .with_request_owner(owner),
+        )),
     });
     let forged_grant_request = Arc::new(AstridEvent::Ipc {
         metadata: EventMetadata::default(),
-        message: IpcMessage::new(
+        message: caller.stamp_ipc(IpcMessage::new(
             Topic::approval_request(),
             IpcPayload::GrantRequired {
                 request_id: "grant-2".to_string(),
@@ -440,13 +448,11 @@ fn control_request_stream_filters_to_caller_principal() {
                 capsule_id: "astrid-capsule-extra".to_string(),
             },
             Uuid::new_v4(),
-        )
-        .with_principal("agent-alice")
-        .with_request_owner(peer_owner),
+        )),
     });
     let mismatched_grant_request = Arc::new(AstridEvent::Ipc {
         metadata: EventMetadata::default(),
-        message: IpcMessage::new(
+        message: caller.stamp_ipc(IpcMessage::new(
             Topic::approval_request(),
             IpcPayload::GrantRequired {
                 request_id: "grant-3".to_string(),
@@ -455,21 +461,63 @@ fn control_request_stream_filters_to_caller_principal() {
                 capsule_id: "astrid-capsule-extra".to_string(),
             },
             Uuid::nil(),
-        )
-        .with_principal("agent-alice")
-        .with_request_owner(owner),
+        )),
     });
 
-    assert!(forward_control_request(&own_request, "agent-alice", owner, "approval").is_some());
-    assert!(forward_control_request(&peer_request, "agent-alice", owner, "approval").is_none());
-    assert!(forward_control_request(&grant_request, "agent-alice", owner, "approval").is_some());
-    assert!(
-        forward_control_request(&forged_grant_request, "agent-alice", owner, "approval").is_none()
+    assert!(forward_control_request(&own_request, &caller, "approval").is_some());
+    assert!(forward_control_request(&peer_request, &caller, "approval").is_none());
+    assert!(forward_control_request(&grant_request, &caller, "approval").is_some());
+    assert!(forward_control_request(&forged_grant_request, &caller, "approval").is_none());
+    assert!(forward_control_request(&mismatched_grant_request, &caller, "approval").is_none());
+}
+
+#[tokio::test]
+async fn gateway_grant_stream_and_reply_use_the_same_bearer_generation() {
+    let caller = control_caller(RequestOwnerId::generate());
+    let request_id = Uuid::new_v4().to_string();
+    let offer = caller.stamp_ipc(IpcMessage::new(
+        Topic::approval_request(),
+        IpcPayload::GrantRequired {
+            request_id: request_id.clone(),
+            request_owner: caller.request_owner.to_string(),
+            principal: caller.principal.to_string(),
+            capsule_id: "tools".into(),
+        },
+        Uuid::nil(),
+    ));
+    let event = Arc::new(AstridEvent::Ipc {
+        metadata: EventMetadata::default(),
+        message: offer.clone(),
+    });
+    assert!(forward_control_request(&event, &caller, "approval").is_some());
+    let replacement = CallerContext {
+        registration_id: Some(Uuid::new_v4().to_string().parse().unwrap()),
+        ..caller.clone()
+    };
+    assert!(forward_control_request(&event, &replacement, "approval").is_none());
+
+    let bus = astrid_events::EventBus::new();
+    let mut responses = bus.subscribe_topic(Topic::approval_response(&request_id).as_str());
+    publish_approval_response(
+        &bus,
+        &caller,
+        ApprovalResponseRequest {
+            request_id,
+            decision: "approve".into(),
+            reason: None,
+        },
     );
-    assert!(
-        forward_control_request(&mismatched_grant_request, "agent-alice", owner, "approval")
-            .is_none()
+    let response = responses.try_recv().expect("published response");
+    let AstridEvent::Ipc { message, .. } = response.as_ref() else {
+        panic!("expected the gateway reply event");
+    };
+    assert_eq!(message.request_owner, offer.request_owner);
+    assert_eq!(message.origin, offer.origin);
+    assert_eq!(
+        message.transport_principal_uid,
+        offer.transport_principal_uid
     );
+    assert_eq!(message.device_stamp(), offer.device_stamp());
 }
 
 #[test]
@@ -490,7 +538,7 @@ fn control_request_stream_never_forwards_approval_responses() {
         .with_request_owner(owner),
     });
 
-    assert!(forward_control_request(&response, "agent-alice", owner, "approval").is_none());
+    assert!(forward_control_request(&response, &control_caller(owner), "approval").is_none());
 }
 
 #[test]
@@ -515,7 +563,7 @@ fn control_request_stream_rejects_another_bearer_session_for_the_same_principal(
     });
 
     assert!(
-        forward_control_request(&peer_request, "agent-alice", expected_owner, "approval",)
+        forward_control_request(&peer_request, &control_caller(expected_owner), "approval")
             .is_none()
     );
 }
@@ -540,7 +588,7 @@ fn control_request_stream_rejects_wrong_principal_even_with_matching_owner() {
         .with_request_owner(owner),
     });
 
-    assert!(forward_control_request(&request, "agent-alice", owner, "approval").is_none());
+    assert!(forward_control_request(&request, &control_caller(owner), "approval").is_none());
 }
 
 /// The fail-fast stream emits exactly one `error` event and then closes.

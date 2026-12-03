@@ -45,16 +45,13 @@ use astrid_core::profile::PrincipalProfile;
 use astrid_events::ipc::{
     DeviceStamp, IpcMessage, IpcPayload, MessageOrigin, OwnedDeviceStamp, Topic,
 };
-use astrid_events::{AstridEvent, EventMetadata};
+use astrid_events::{AstridEvent, EventMetadata, grant_response_authority};
 use tracing::{info, warn};
 
 use crate::Kernel;
 
 #[path = "grant_profile_write.rs"]
 mod grant_profile_write;
-
-#[path = "grant_response_authority.rs"]
-mod grant_response_authority;
 
 /// Maximum time the per-request awaiter waits for a consent response before it
 /// drops fail-closed, in milliseconds. Mirrors `host/approval.rs`'s

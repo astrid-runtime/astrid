@@ -12,6 +12,8 @@
 #![deny(clippy::unwrap_used)]
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+/// Shared authority match for grant offer delivery and approval response.
+pub mod grant_response_authority;
 pub mod prelude;
 
 mod admission;

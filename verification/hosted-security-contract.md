@@ -171,6 +171,9 @@ passes that same path and the changed profile to the save adapter. The
 reserved-dispatch and queued-writer regressions check the native boundaries.
 The approval response must match the offered transport, device fingerprint and
 registration, and an external response must carry the same authenticated UID.
+The gateway request stream uses the same checked authority predicate before
+showing the offer to the bearer. A gateway regression checks the stamp on a
+reply that the same bearer produces and refuses a changed registration.
 Under the writer lock the kernel holds the principal retirement and directory
 views. For a keyed response it also holds the durable device fence view and
 checks the exact registration in the loaded profile before the mutation.

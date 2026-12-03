@@ -53,7 +53,7 @@ use std::time::Duration;
 use astrid_core::PrincipalUid;
 use astrid_core::kernel_api::AgentLoopReadiness;
 use astrid_events::AstridEvent;
-use astrid_events::ipc::{IpcMessage, IpcPayload, RequestOwnerId, Topic};
+use astrid_events::ipc::{IpcMessage, IpcPayload, Topic};
 use astrid_types::ipc::IpcPayload as TypesIpcPayload;
 use axum::extract::State;
 use axum::http::{Request, StatusCode};
@@ -425,8 +425,7 @@ pub async fn get_requests(
                     let Some(event) = event else { break };
                     if let Some(ev) = forward_control_request(
                         &event,
-                        &principal,
-                        request_owner,
+                        &caller,
                         "approval",
                     ) {
                         yield Ok(ev);
@@ -723,13 +722,14 @@ fn forward_elicit_request(
 
 fn forward_control_request(
     event: &Arc<AstridEvent>,
-    principal: &str,
-    request_owner: RequestOwnerId,
+    caller: &CallerContext,
     sse_name: &'static str,
 ) -> Option<Event> {
     let AstridEvent::Ipc { message, .. } = &**event else {
         return None;
     };
+    let principal = caller.principal.as_str();
+    let request_owner = caller.request_owner;
     if message.principal.as_deref() != Some(principal) {
         return None;
     }
@@ -752,10 +752,26 @@ fn forward_control_request(
             principal: request_principal,
             ..
         } => {
+            let offered = message.device_stamp();
+            let responder = caller.device_stamp();
             if message.source_id != Uuid::nil()
                 || request_principal != principal
                 || message.request_owner != Some(request_owner)
                 || payload_owner != &request_owner.to_string()
+                || !astrid_events::grant_response_authority::matches(
+                    message.origin == astrid_events::ipc::MessageOrigin::RemoteGateway,
+                    true,
+                    caller.principal_uid?.as_bytes(),
+                    message.transport_principal_uid.as_ref(),
+                    (
+                        responder.fingerprint,
+                        responder.registration.map(|id| id.as_u128()),
+                    ),
+                    (
+                        offered.fingerprint,
+                        offered.registration.map(|id| id.as_u128()),
+                    ),
+                )
             {
                 return None;
             }

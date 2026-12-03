@@ -3,7 +3,8 @@ use vstd::prelude::*;
 
 verus! {
 
-pub(super) fn matches(
+/// Compare an approval response or recipient with the offer's authority.
+pub fn matches(
     same_origin: bool,
     external: bool,
     expected_uid: &[u8; 32],

@@ -159,6 +159,9 @@ pub(crate) async fn emit_grant_required(
     let device = subject.device.as_stamp();
     message.device_key_id = device.fingerprint.map(str::to_owned);
     message.device_registration_id = device.registration;
+    if subject.origin != astrid_events::ipc::MessageOrigin::System {
+        message.transport_principal_uid = Some(*subject.uid.as_bytes());
+    }
     event_bus.publish(astrid_events::AstridEvent::Ipc {
         message,
         metadata: astrid_events::EventMetadata::new("dispatcher")

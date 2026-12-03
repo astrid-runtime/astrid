@@ -590,7 +590,7 @@ mod grant_owner;
 mod hosted_grant_on_use;
 #[path = "../crates/astrid-kernel/src/grant_profile_write.rs"]
 mod grant_profile_write;
-#[path = "../crates/astrid-kernel/src/grant_response_authority.rs"]
+#[path = "../crates/astrid-events/src/grant_response_authority.rs"]
 mod grant_response_authority;
 mod hosted_projection_diagnostic;
 #[path = "../crates/astrid-events/src/bus/native_prompt/topic.rs"]
