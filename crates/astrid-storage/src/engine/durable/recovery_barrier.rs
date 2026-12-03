@@ -134,7 +134,7 @@ mod tests {
                     }
                 },
                 |guard| {
-                    assert!(std::ptr::eq(guard.0, &calls));
+                    assert!(std::ptr::eq(guard.0, &raw const calls));
                     calls.borrow_mut().push("publish");
                     Ok(())
                 },
