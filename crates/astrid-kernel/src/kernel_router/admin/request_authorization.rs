@@ -89,7 +89,7 @@ pub(super) async fn record_admin_request_failure(
 enum ProfileCapture {
     Other,
     Enabled(ProfileStateTarget),
-    Modify(ProfileStateTarget<ProfileChanges>),
+    Modify(Box<ProfileStateTarget<ProfileChanges>>),
 }
 
 fn capture_profile_operation(
@@ -125,6 +125,7 @@ fn capture_profile_operation(
                 remove_capsules: remove_capsules.clone(),
             },
         )
+        .map(Box::new)
         .map(ProfileCapture::Modify),
         _ => Ok(ProfileCapture::Other),
     }

@@ -820,7 +820,7 @@ struct AuthorizedRequest {
     device_revocation: Option<DeviceRevocation>,
     profile_state_target: Option<admin::profile_state::ProfileStateTarget>,
     profile_modify_target:
-        Option<admin::profile_state::ProfileStateTarget<admin::profile_state::ProfileChanges>>,
+        Option<Box<admin::profile_state::ProfileStateTarget<admin::profile_state::ProfileChanges>>>,
     profile: Arc<PrincipalProfile>,
     groups: Arc<GroupConfig>,
     device_scope: Option<DeviceScope>,
