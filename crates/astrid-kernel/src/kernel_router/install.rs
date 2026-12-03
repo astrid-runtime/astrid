@@ -231,7 +231,7 @@ async fn install_and_activate(
         expected_package_generation,
         lifecycle_cpu,
     );
-    options.hosted_admission = admission;
+    options.hosted_admission.clone_from(&admission);
     let install = match batch_archive {
         Some(archive) => {
             super::install_batch_archive::run_authorized_archive_install(
@@ -261,7 +261,7 @@ async fn install_and_activate(
     // unchanged (configuration and lifecycle state may have changed); merely
     // calling `ensure_principal_loaded` would return early on the old view.
     if let Err(error) =
-        activate_installed_capsule(kernel, target, admitted_uid, &output.capsule_id).await
+        activate_installed_capsule(kernel, target, admitted_uid, &output, admission.as_ref()).await
     {
         if let Some(transaction) = env_transaction {
             transaction.rollback(kernel).await;
@@ -756,10 +756,36 @@ async fn activate_installed_capsule(
     kernel: &Arc<crate::Kernel>,
     target: &astrid_core::principal::PrincipalId,
     admitted_uid: astrid_core::PrincipalUid,
-    id: &astrid_capsule_types::CapsuleId,
+    output: &InstallOutput,
+    admission: Option<&astrid_capsule_install::InstallAdmission>,
 ) -> Result<(), String> {
-    kernel
-        .reload_capsule_for_owner(id, target, Some(admitted_uid))
+    let activate = async {
+        let _permit = admission
+            .map(|authority| authority.permit(admitted_uid))
+            .transpose()?;
+        let publication = output.publication.ok_or_else(|| {
+            anyhow::anyhow!("hosted install completed without a durable publication receipt")
+        })?;
+        let store = kernel
+            .principal_store
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("durable capsule registry is unavailable"))?;
+        let snapshot = store
+            .capsules()
+            .get_snapshot(
+                &astrid_storage::StateOwner::Principal(admitted_uid),
+                output.capsule_id.as_str(),
+            )?
+            .ok_or_else(|| anyhow::anyhow!("installed capsule disappeared before activation"))?;
+        anyhow::ensure!(
+            publication.same(snapshot.publication_identity()),
+            "installed capsule publication changed before activation"
+        );
+        kernel
+            .reload_capsule_for_owner(&output.capsule_id, target, Some(admitted_uid))
+            .await
+    };
+    activate
         .await
         .map_err(|error| format!("capsule installed on disk but live activation failed: {error:#}"))
 }

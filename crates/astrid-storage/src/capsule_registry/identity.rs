@@ -69,6 +69,35 @@ impl CapsulePublicationIdentity {
         Self { generation, installation }
     }
 
+    /// The batch reports entries in name order: installation, authority,
+    /// metadata, archive. Compare every name before assigning its file ID.
+    pub(super) fn from_committed_entries(
+        names: [&str; 4],
+        entries: [(&str, ObjectId); 4],
+    ) -> (identity: Option<Self>)
+        ensures
+            identity.is_some() == (entries[0].0@ == names[3]@ && entries[1].0@ == names[2]@
+                && entries[2].0@ == names[1]@ && entries[3].0@ == names[0]@),
+            identity matches Some(receipt) ==> (
+                receipt.generation.archive == entries[3].1
+                && receipt.generation.metadata == entries[2].1
+                && receipt.generation.authority == entries[1].1
+                && receipt.installation == Some(entries[0].1)
+            ),
+    {
+        let [archive, metadata, authority, installation] = names;
+        let [marker_entry, authority_entry, metadata_entry, archive_entry] = entries;
+        if marker_entry.0 != installation || authority_entry.0 != authority
+            || metadata_entry.0 != metadata || archive_entry.0 != archive
+        {
+            return None;
+        }
+        Some(Self::new(
+            CapsulePackageGeneration::new(archive_entry.1, metadata_entry.1, authority_entry.1),
+            Some(marker_entry.1),
+        ))
+    }
+
     pub(super) closed spec fn content_generation(self) -> CapsulePackageGeneration {
         self.generation
     }
@@ -80,7 +109,9 @@ impl CapsulePublicationIdentity {
         if self.generation.same(expected) { Some(self) } else { None }
     }
 
-    pub(super) fn same(self, other: Self) -> (equal: bool)
+    /// Check all durable files and the installation marker.
+    #[must_use]
+    pub fn same(self, other: Self) -> (equal: bool)
         ensures equal == (self == other),
     {
         let same_installation = match (self.installation, other.installation) {

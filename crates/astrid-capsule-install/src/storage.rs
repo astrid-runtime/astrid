@@ -155,7 +155,41 @@ pub fn read_verified_durable_package_for_owner(
     let Some(snapshot) = registry.get_snapshot(owner, id)? else {
         return Ok(None);
     };
-    let package = snapshot.package();
+    let VerifiedPackageContents {
+        manifest,
+        manifest_bytes,
+        archive_files,
+        archive_directories,
+        metadata,
+        authority,
+    } = verify_package_contents(id, snapshot.package())?;
+    let metadata_bytes = snapshot.package().metadata.clone();
+    Ok(Some(VerifiedDurableCapsulePackage {
+        id: id.to_owned(),
+        snapshot,
+        manifest,
+        manifest_bytes,
+        archive_files,
+        archive_directories,
+        metadata,
+        metadata_bytes,
+        authority,
+    }))
+}
+
+struct VerifiedPackageContents {
+    manifest: CapsuleManifest,
+    manifest_bytes: Vec<u8>,
+    archive_files: std::collections::BTreeMap<String, Vec<u8>>,
+    archive_directories: std::collections::BTreeSet<String>,
+    metadata: CapsuleMeta,
+    authority: InstalledAuthority,
+}
+
+fn verify_package_contents(
+    id: &str,
+    package: &CapsulePackage,
+) -> anyhow::Result<VerifiedPackageContents> {
     let verification = artifact::verify_archive_bytes(&package.archive)
         .with_context(|| format!("verify durable capsule archive {id}"))?;
     let inventory = read_archive_files(&package.archive)?;
@@ -172,7 +206,6 @@ pub fn read_verified_durable_package_for_owner(
         .with_context(|| format!("decode durable capsule {id} metadata"))?;
     let authority: InstalledAuthority = serde_json::from_slice(&package.authority)
         .with_context(|| format!("decode durable capsule {id} authority"))?;
-    let metadata_bytes = package.metadata.clone();
     verify_package_identity(
         id,
         &manifest,
@@ -183,17 +216,14 @@ pub fn read_verified_durable_package_for_owner(
         &files,
     )?;
     verify_wit_files(id, &metadata, &files)?;
-    Ok(Some(VerifiedDurableCapsulePackage {
-        id: id.to_owned(),
-        snapshot,
+    Ok(VerifiedPackageContents {
         manifest,
         manifest_bytes,
         archive_files: files,
         archive_directories: directories,
         metadata,
-        metadata_bytes,
         authority,
-    }))
+    })
 }
 
 fn verify_wit_files(

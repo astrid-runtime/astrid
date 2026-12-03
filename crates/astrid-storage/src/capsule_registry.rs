@@ -113,7 +113,9 @@ impl CapsulePackageSnapshot {
             .map(CapsuleInstallExpectation::Publication)
     }
 
-    const fn publication_identity(&self) -> CapsulePublicationIdentity {
+    /// Return all fixed object identities and the private installation marker.
+    #[must_use]
+    pub const fn publication_identity(&self) -> CapsulePublicationIdentity {
         CapsulePublicationIdentity::new(self.generation, self.installation)
     }
 }
@@ -354,6 +356,24 @@ where
         package: &CapsulePackage,
         expectation: CapsuleInstallExpectation,
     ) -> Result<CapsulePackageSummary, CapsuleRegistryError> {
+        self.install_publication(owner, id, package, expectation)?;
+        Ok(summary_for(id, package))
+    }
+
+    /// Install and return the exact publication selected by the write.
+    ///
+    /// A byte-identical retry returns its observed identity. A new write gets
+    /// its identity from its own batch outcome, without rereading the catalog.
+    ///
+    /// # Errors
+    /// Returns the same errors as [Self::install] or an inconsistent batch receipt.
+    pub fn install_publication(
+        &self,
+        owner: &P,
+        id: &str,
+        package: &CapsulePackage,
+        expectation: CapsuleInstallExpectation,
+    ) -> Result<CapsulePublicationIdentity, CapsuleRegistryError> {
         validate_id(id)?;
         if package.is_empty() {
             return Err(CapsuleRegistryError::InvalidPackage(
@@ -363,13 +383,10 @@ where
         let existing = self.get_snapshot(owner, id)?;
         let names = publication_names(id)?;
         let expected_entries = expected_entries(id, &names, expectation, existing.as_ref())?;
-        if existing
-            .as_ref()
-            .is_some_and(|current| current.package == *package)
-        {
-            return Ok(summary_for(id, package));
+        if let Some(current) = existing.filter(|current| current.package == *package) {
+            return Ok(current.publication_identity());
         }
-        self.content.put_streaming_batch_with_expectation(
+        let written = self.content.put_streaming_batch_with_expectation(
             owner,
             [
                 ContentIngest::new(names[0].clone(), Cursor::new(package.archive.clone())),
@@ -382,7 +399,15 @@ where
             ],
             &ContentBatchExpectation::exact(expected_entries),
         )?;
-        Ok(summary_for(id, package))
+        let [marker, authority, metadata, archive] = written.entries() else {
+            return Err(inconsistent_install_receipt(id));
+        };
+        CapsulePublicationIdentity::from_committed_entries(
+            names.each_ref().map(ContentName::as_str),
+            [marker, authority, metadata, archive]
+                .map(|entry| (entry.name().as_str(), entry.descriptor().file())),
+        )
+        .ok_or_else(|| inconsistent_install_receipt(id))
     }
 
     /// Remove one package in one owner-root transition.
@@ -454,6 +479,12 @@ where
     pub fn names(id: &str) -> Result<[ContentName; 3], CapsuleRegistryError> {
         package_names(id)
     }
+}
+
+fn inconsistent_install_receipt(id: &str) -> CapsuleRegistryError {
+    CapsuleRegistryError::InvalidPackage(format!(
+        "package {id} commit returned inconsistent catalog entries"
+    ))
 }
 
 fn expected_entries(
@@ -685,16 +716,25 @@ mod tests {
         let alice = owner(1);
         let original = package(4);
         let id = "reinstalled";
-        registry
-            .install(&alice, id, &original, CapsuleInstallExpectation::Absent)
+        let first = registry
+            .install_publication(&alice, id, &original, CapsuleInstallExpectation::Absent)
             .unwrap();
         let before = registry.get_snapshot(&alice, id).unwrap().unwrap();
+        assert_eq!(first, before.publication_identity());
+        assert_eq!(
+            registry
+                .install_publication(&alice, id, &original, before.publication_expectation())
+                .unwrap(),
+            first
+        );
         assert!(registry.remove(&alice, id).unwrap());
 
-        registry
-            .install(&alice, id, &original, CapsuleInstallExpectation::Absent)
+        let second = registry
+            .install_publication(&alice, id, &original, CapsuleInstallExpectation::Absent)
             .unwrap();
+        assert_ne!(first, second);
         let after = registry.get_snapshot(&alice, id).unwrap().unwrap();
+        assert_eq!(second, after.publication_identity());
         assert_eq!(before.generation(), after.generation());
 
         let stale = before

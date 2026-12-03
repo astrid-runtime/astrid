@@ -186,6 +186,8 @@ pub struct InstallOutput {
     pub capsule_id: CapsuleId,
     /// BLAKE3 of the manifest bytes accepted by the install authority.
     pub manifest_hash: astrid_crypto::ContentHash,
+    /// Exact durable publication selected by the install commit, if present.
+    pub publication: Option<astrid_storage::CapsulePublicationIdentity>,
     /// Final on-disk location of the capsule's per-install directory.
     pub target_dir: PathBuf,
     /// Whether this was a first install or an upgrade.
@@ -910,21 +912,27 @@ pub(crate) fn install_from_local_path_internal(
         rollback(&target_dir, backup_dir.as_deref());
         return Err(e);
     }
-    if let Some((store, uid, expected)) = publication
-        && let Err(error) = crate::storage::publish_directory_package_for_uid(
-            store,
-            uid,
-            source_dir,
-            &target_dir,
-            &meta,
-            &installed_authority,
-            expected,
-            options.hosted_admission.as_ref(),
-        )
-    {
-        rollback(&target_dir, backup_dir.as_deref());
-        return Err(error).context("failed to publish authoritative capsule package");
-    }
+    let publication = match publication {
+        Some((store, uid, expected)) => {
+            match crate::storage::publish_directory_package_for_uid(
+                store,
+                uid,
+                source_dir,
+                &target_dir,
+                &meta,
+                &installed_authority,
+                expected,
+                options.hosted_admission.as_ref(),
+            ) {
+                Ok(receipt) => Some(receipt),
+                Err(error) => {
+                    rollback(&target_dir, backup_dir.as_deref());
+                    return Err(error).context("failed to publish authoritative capsule package");
+                },
+            }
+        },
+        None => None,
+    };
     if let Some(selection) = &checked_workspace {
         let validation = (|| {
             selection
@@ -984,6 +992,7 @@ pub(crate) fn install_from_local_path_internal(
     Ok(InstallOutput {
         capsule_id: id,
         manifest_hash,
+        publication,
         target_dir,
         phase,
         installed_version,

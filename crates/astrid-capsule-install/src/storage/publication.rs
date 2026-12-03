@@ -46,6 +46,7 @@ pub fn publish_directory_package(
     publish_directory_package_for_uid(
         store, uid, source_dir, target_dir, meta, authority, expected, None,
     )
+    .map(|_| ())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -58,7 +59,7 @@ pub(crate) fn publish_directory_package_for_uid(
     authority: &InstalledAuthority,
     expected: CapsuleInstallExpectation,
     admission: Option<&crate::InstallAdmission>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<astrid_storage::CapsulePublicationIdentity> {
     let (manifest_id, manifest_version) = manifest_identity(source_dir)?;
     if authority.capsule_id != manifest_id
         || authority.version != manifest_version
@@ -89,6 +90,10 @@ pub(crate) fn publish_directory_package_for_uid(
     let registry = store.capsules();
     let id = authority_capsule_id(&authority)?;
     let package = CapsulePackage::new(archive, metadata, authority);
+    // Authenticate the complete tuple before changing cache or catalog.
+    // No read of a later catalog head can substitute its publication receipt.
+    super::verify_package_contents(&id, &package)?;
+
     let materialization = tempfile::Builder::new()
         .prefix(".capsule-materialization-")
         .tempdir_in(
@@ -115,17 +120,13 @@ pub(crate) fn publish_directory_package_for_uid(
         }
 
         registry
-            .install(&StateOwner::Principal(uid), &id, &package, expected)
-            .with_context(|| format!("publish durable capsule package {id} for {uid}"))?;
-        Ok(())
+            .install_publication(&StateOwner::Principal(uid), &id, &package, expected)
+            .with_context(|| format!("publish durable capsule package {id} for {uid}"))
     };
     match admission {
-        Some(admission) => admission.run(uid, commit)?,
-        None => commit(uid)?,
+        Some(admission) => admission.run(uid, commit),
+        None => commit(uid),
     }
-    read_verified_durable_package(store, uid, &id)?
-        .ok_or_else(|| anyhow::anyhow!("durable capsule {id} disappeared after publish"))?;
-    Ok(())
 }
 
 /// Publish a package when the caller already has canonical bytes.

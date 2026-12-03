@@ -646,7 +646,7 @@ async fn approved_identity_survives_a_rewritten_installed_manifest() {
         "the audit entry must keep the identity the installer accepted"
     );
 
-    super::activate_installed_capsule(&kernel, &caller, uid, &output.capsule_id)
+    super::activate_installed_capsule(&kernel, &caller, uid, &output, None)
         .await
         .expect("activation must target the approved id after the projection manifest is replaced");
     assert_live_activation_kept_approved_manifest(
@@ -657,6 +657,48 @@ async fn approved_identity_survives_a_rewritten_installed_manifest() {
         &output.capsule_id,
     )
     .await;
+
+    assert_activation_rejects_stale_install(&kernel, &caller, uid, &output).await;
+}
+
+async fn assert_activation_rejects_stale_install(
+    kernel: &Arc<crate::Kernel>,
+    caller: &astrid_core::PrincipalId,
+    uid: astrid_core::PrincipalUid,
+    output: &astrid_capsule_install::InstallOutput,
+) {
+    let denied = astrid_capsule_install::InstallAdmission::new(|_| None);
+    let error = super::activate_installed_capsule(kernel, caller, uid, output, Some(&denied))
+        .await
+        .expect_err("a committed install must still admit its activation");
+    assert!(
+        error.contains("hosted install authority is no longer live"),
+        "{error}"
+    );
+
+    let store = kernel.principal_store.as_ref().unwrap();
+    let registry = store.capsules();
+    let owner = astrid_storage::StateOwner::Principal(uid);
+    let id = output.capsule_id.as_str();
+    let snapshot = registry.get_snapshot(&owner, id).unwrap().unwrap();
+    assert_eq!(output.publication, Some(snapshot.publication_identity()));
+    registry.remove(&owner, id).unwrap();
+    let replaced = registry
+        .install_publication(
+            &owner,
+            id,
+            snapshot.package(),
+            astrid_storage::CapsuleInstallExpectation::Absent,
+        )
+        .unwrap();
+    assert_ne!(output.publication, Some(replaced));
+    let error = super::activate_installed_capsule(kernel, caller, uid, output, None)
+        .await
+        .expect_err("even an identical reinstall must not inherit this activation request");
+    assert!(
+        error.contains("publication changed before activation"),
+        "{error}"
+    );
 }
 
 async fn assert_live_activation_kept_approved_manifest(
