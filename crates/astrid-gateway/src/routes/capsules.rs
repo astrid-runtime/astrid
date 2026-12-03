@@ -35,7 +35,6 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use astrid_capsule_install::github_source;
 use astrid_capsule_types::capability_presentation::{SemanticCapability, semantic_capabilities};
@@ -50,10 +49,15 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::error::{ErrorBody, GatewayError, GatewayResult};
+
+mod github_archive;
+
 use crate::routes::daemon_kernel_error;
 use crate::routes::env::EnvFieldSchema;
 use crate::routes::principals::caller_from;
 use crate::state::GatewayState;
+#[cfg(test)]
+use github_archive::{github_http_error, is_allowed_download_url, write_capsule_archive};
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct CapsuleListResponse {
@@ -212,30 +216,21 @@ pub async fn install_capsule(
     let body: InstallRequest = crate::routes::principals::read_json_body(req).await?;
     caller.check_lifetime(&state)?;
 
-    // GitHub-shaped sources are resolved HERE (the gateway is an
-    // uplink). Everything else — a local path, or an arbitrary URL —
-    // is forwarded verbatim; the kernel installs on-disk paths and
-    // rejects URLs, so the daemon never fetches.
-    //
-    // SSRF note: only GitHub-shaped sources are ever fetched, and the
-    // download URL comes from GitHub's own release API for the named
-    // repo — the gateway never fetches an attacker-supplied arbitrary
-    // URL. An arbitrary `https://…` is NOT GitHub-shaped, so it falls
-    // into the else-branch and is rejected by the kernel.
-    let (source, workspace, _tmp) =
-        if let Some((org, repo)) = github_source::parse_github_source(&body.source) {
-            let resolved = resolve_github_source(&org, &repo, body.capsule.as_deref()).await?;
-            // The temp dir guard MUST outlive the kernel request below —
-            // the kernel reads the archive off disk during the request.
-            (resolved.path, false, Some(resolved.guard))
-        } else {
-            (body.source, body.workspace, None)
-        };
+    let (source, workspace, staged_archive) = if let Some((org, repo)) =
+        github_source::parse_github_source(&body.source)
+    {
+        let resolved =
+            github_archive::resolve(&state, &caller, &org, &repo, body.capsule.as_deref()).await?;
+        (resolved.path, false, Some(resolved.guard))
+    } else {
+        (body.source, body.workspace, None)
+    };
 
     caller.check_lifetime(&state)?;
-    let client = state
-        .kernel_client_for(&caller)?
-        .with_install_authority(&caller, &state);
+    let client =
+        state
+            .kernel_client_for(&caller)?
+            .with_install_authority(&caller, &state, staged_archive);
     let resp = client
         .request(KernelRequest::InstallCapsule {
             source,
@@ -276,149 +271,6 @@ pub async fn install_capsule(
             "unexpected response shape for InstallCapsule: {other:?}"
         ))),
     }
-}
-
-/// A `.capsule` archive the gateway downloaded from a GitHub release,
-/// staged on disk for the kernel to install by path. The `guard` keeps
-/// the temp dir (and thus the file at `path`) alive — it MUST outlive
-/// the kernel request that reads the file.
-struct ResolvedArchive {
-    /// Absolute path to the downloaded `.capsule` on disk.
-    path: String,
-    /// Temp-dir guard; dropping it deletes `path`.
-    guard: tempfile::TempDir,
-}
-
-/// Hard cap on a downloaded `.capsule` archive (mirrors the CLI).
-const MAX_CAPSULE_BYTES: usize = 50 * 1024 * 1024;
-
-/// Resolve a GitHub `(org, repo)` to a locally-staged `.capsule` archive.
-///
-/// Fetches the latest release via the GitHub API, selects the matching
-/// `.capsule` asset (the lone one, or the one named via `capsule`), and
-/// streams it to a temp file with a 50 MB cap. The returned guard owns
-/// the temp dir; the caller MUST keep it alive across the kernel call.
-///
-/// This is the ONLY place the gateway performs a network fetch, and only
-/// for a GitHub-shaped source — the download URL is taken from GitHub's
-/// own release JSON for the named repo, never an attacker-supplied URL.
-async fn resolve_github_source(
-    org: &str,
-    repo: &str,
-    capsule: Option<&str>,
-) -> GatewayResult<ResolvedArchive> {
-    let client = reqwest::Client::builder()
-        .user_agent("astrid-gateway")
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| internal(format!("build http client: {e}")))?;
-
-    // Latest release metadata.
-    let api_url = format!("https://api.github.com/repos/{org}/{repo}/releases/latest");
-    let response = client
-        .get(&api_url)
-        .send()
-        .await
-        .map_err(|e| internal(format!("fetch GitHub release for {org}/{repo}: {e}")))?;
-    if !response.status().is_success() {
-        return Err(github_http_error(
-            response.status(),
-            &format!("release lookup for {org}/{repo}"),
-        ));
-    }
-    let json: serde_json::Value = response
-        .json()
-        .await
-        .map_err(|e| internal(format!("decode GitHub release JSON: {e}")))?;
-    let assets = json
-        .get("assets")
-        .and_then(serde_json::Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
-
-    // Select exactly one `.capsule` asset.
-    let candidates = github_source::capsule_assets(assets);
-    let names: Vec<&str> = candidates.iter().map(|(n, _)| n.as_str()).collect();
-    let idx = match github_source::pick_capsule(&names, capsule) {
-        // No `.capsule` assets in the release at all.
-        Ok(None) => return Err(GatewayError::NotFound),
-        // Several assets and no/!matching selector — the error names them.
-        Err(e) => return Err(GatewayError::BadRequest(e.to_string())),
-        Ok(Some(idx)) => idx,
-    };
-    let (name, download_url) = &candidates[idx];
-
-    // Enforce (not just document) the SSRF containment: the asset URL comes
-    // from GitHub's release JSON and is expected to be `https://github.com/…`.
-    // Pin scheme+host before issuing the request so a surprising
-    // `browser_download_url` can't turn into an arbitrary outbound fetch.
-    if !is_allowed_download_url(download_url) {
-        return Err(internal(format!(
-            "refusing capsule download from non-GitHub URL: {download_url}"
-        )));
-    }
-
-    // Stream the asset into memory with a hard size cap, then stage it to
-    // disk for the kernel to install by path.
-    let mut dl = client
-        .get(download_url)
-        .send()
-        .await
-        .map_err(|e| internal(format!("download capsule asset {name}: {e}")))?;
-    // Guard the status before streaming: a non-2xx body (e.g. a 404/403
-    // error page) must not be staged as a `.capsule` and handed to the
-    // kernel, which would then fail with an unrelated install error.
-    if !dl.status().is_success() {
-        return Err(github_http_error(
-            dl.status(),
-            &format!("download of asset {name}"),
-        ));
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = dl
-        .chunk()
-        .await
-        .map_err(|e| internal(format!("stream capsule asset {name}: {e}")))?
-    {
-        bytes.extend_from_slice(&chunk);
-        if bytes.len() > MAX_CAPSULE_BYTES {
-            return Err(GatewayError::BadRequest(
-                "capsule archive exceeds 50 MB limit".to_string(),
-            ));
-        }
-    }
-    stage_capsule_archive(name, bytes).await
-}
-
-/// Stage downloaded `.capsule` bytes into a fresh temp dir and return the
-/// guarded path for the kernel to install from.
-///
-/// The file write runs inside `spawn_blocking`: an archive up to 50 MB
-/// would otherwise block a gateway worker thread. The asset name is
-/// reduced to its final path component (`file_name`), so a crafted release
-/// asset name (e.g. `../../x.capsule`) cannot escape the temp dir. The
-/// returned [`ResolvedArchive::guard`] owns the temp dir; the caller MUST
-/// keep it alive until the kernel has read the file.
-async fn stage_capsule_archive(asset_name: &str, bytes: Vec<u8>) -> GatewayResult<ResolvedArchive> {
-    let tmp = tempfile::TempDir::new()
-        .map_err(|e| internal(format!("create temp dir for capsule download: {e}")))?;
-    let sanitized = std::path::Path::new(asset_name)
-        .file_name()
-        .unwrap_or_default();
-    let download_path = tmp.path().join(sanitized);
-
-    // Move `bytes` into the task (not needed afterwards) and clone only the
-    // small path so `download_path` survives for the result. A join error
-    // maps to an internal error rather than panicking the worker.
-    let write_path = download_path.clone();
-    tokio::task::spawn_blocking(move || std::fs::write(&write_path, &bytes))
-        .await
-        .map_err(|e| internal(format!("join capsule-write task: {e}")))?
-        .map_err(|e| internal(format!("write capsule archive to disk: {e}")))?;
-
-    Ok(ResolvedArchive {
-        path: download_path.to_string_lossy().into_owned(),
-        guard: tmp,
-    })
 }
 
 #[utoipa::path(
@@ -527,8 +379,8 @@ pub async fn list_capsule_topics(
 
 // ── helpers (kernel client error mapping) ────────────────────────
 
-fn internal(msg: String) -> GatewayError {
-    GatewayError::Internal(anyhow::anyhow!(msg))
+fn internal(msg: impl Into<String>) -> GatewayError {
+    GatewayError::Internal(anyhow::Error::msg(msg.into()))
 }
 
 fn hidden_capsule_detail_denial(
@@ -544,29 +396,6 @@ fn hidden_capsule_detail_denial(
         "capsule detail visibility probe denied; returning hidden not-found"
     );
     Err(GatewayError::NotFound)
-}
-
-/// Map a non-success GitHub HTTP status to a gateway error. A `404` is a
-/// genuine "not found" (no release for the repo, or the asset vanished
-/// between listing and download); anything else is an upstream failure
-/// surfaced as a `500`.
-fn github_http_error(status: reqwest::StatusCode, context: &str) -> GatewayError {
-    if status == reqwest::StatusCode::NOT_FOUND {
-        GatewayError::NotFound
-    } else {
-        internal(format!("{context}: GitHub returned {status}"))
-    }
-}
-
-/// SSRF containment for the asset download: a GitHub release
-/// `browser_download_url` is always `https://github.com/…` (the redirect to
-/// the CDN is GitHub's own and followed by the client). Pin scheme+host so a
-/// surprising release-JSON value can't become an arbitrary outbound fetch —
-/// defence in depth on top of only ever resolving GitHub-shaped sources.
-fn is_allowed_download_url(url: &str) -> bool {
-    reqwest::Url::parse(url)
-        .ok()
-        .is_some_and(|u| u.scheme() == "https" && u.host_str() == Some("github.com"))
 }
 
 #[cfg(test)]
@@ -631,12 +460,11 @@ mod tests {
 
     /// The staged archive lands on disk inside the guard's temp dir, with
     /// the asset's bytes intact and its file name preserved.
-    #[tokio::test]
-    async fn stage_capsule_archive_writes_and_round_trips() {
+    #[test]
+    fn stage_capsule_archive_writes_and_round_trips() {
         let bytes = b"fake .capsule archive bytes".to_vec();
-        let resolved = stage_capsule_archive("cli.capsule", bytes.clone())
-            .await
-            .expect("staging should succeed");
+        let resolved =
+            write_capsule_archive("cli.capsule", &bytes).expect("staging should succeed");
 
         let path = std::path::PathBuf::from(&resolved.path);
         assert!(path.exists(), "staged archive must exist on disk");
@@ -658,11 +486,9 @@ mod tests {
 
     /// Dropping the [`ResolvedArchive`] guard removes the staged file — the
     /// kernel must finish reading it before the gateway handler returns.
-    #[tokio::test]
-    async fn stage_capsule_archive_guard_drop_removes_file() {
-        let resolved = stage_capsule_archive("x.capsule", b"x".to_vec())
-            .await
-            .expect("staging should succeed");
+    #[test]
+    fn stage_capsule_archive_guard_drop_removes_file() {
+        let resolved = write_capsule_archive("x.capsule", b"x").expect("staging should succeed");
         let path = resolved.path.clone();
         assert!(std::path::Path::new(&path).exists());
 
@@ -721,10 +547,9 @@ mod tests {
     /// A crafted release-asset name with path traversal is reduced to its
     /// final component, so the write stays inside the temp dir (the asset
     /// name originates from GitHub's release JSON — untrusted input).
-    #[tokio::test]
-    async fn stage_capsule_archive_sanitizes_path_traversal() {
-        let resolved = stage_capsule_archive("../../../etc/evil.capsule", b"x".to_vec())
-            .await
+    #[test]
+    fn stage_capsule_archive_sanitizes_path_traversal() {
+        let resolved = write_capsule_archive("../../../etc/evil.capsule", b"x")
             .expect("staging should succeed");
 
         let path = std::path::PathBuf::from(&resolved.path);

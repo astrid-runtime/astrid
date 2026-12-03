@@ -826,3 +826,7 @@ mod capsule_retirement_scope;
 
 #[path = "../crates/astrid-events/src/event/install_envelope.rs"]
 mod install_envelope;
+
+#[path = "../crates/astrid-gateway/src/routes/capsules/github_archive/decision.rs"]
+mod github_install_source_decision;
+mod hosted_gateway_install_source;

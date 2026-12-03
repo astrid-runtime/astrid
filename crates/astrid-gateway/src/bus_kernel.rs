@@ -86,9 +86,13 @@ impl BusKernelClient {
         self,
         caller: &crate::auth::CallerContext,
         state: &Arc<crate::state::GatewayState>,
+        staged_archive: Option<Arc<tempfile::TempDir>>,
     ) -> Self {
         let mut client = self.with_authenticated_caller(caller);
-        client.install_authority = Some((caller.request_owner, caller.install_authority(state)));
+        client.install_authority = Some((
+            caller.request_owner,
+            caller.install_authority(state, staged_archive),
+        ));
         client
     }
 

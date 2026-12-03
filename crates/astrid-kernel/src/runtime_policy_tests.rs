@@ -295,6 +295,19 @@ async fn gateway_handoff_requires_the_exact_current_kernel_authority() {
     );
     assert!(!with_authority(Some(uid), stamp));
     seed(&kernel, &principal, vec![device]);
+    assert!(with_authority(Some(uid), stamp));
+    // A durable fence can be visible before its interrupted profile update.
+    let _fence = kernel
+        .native_device_fences
+        .publish(
+            uid,
+            &astrid_core::DeviceKeyId::new(key.clone()).unwrap(),
+            stamp.registration,
+        )
+        .unwrap();
+    assert!(!with_authority(Some(uid), stamp));
+    assert!(with_authority(Some(uid), DeviceStamp::default()));
+
     kernel
         .capabilities
         .begin_principal_retirement(principal.clone())

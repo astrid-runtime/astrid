@@ -282,8 +282,27 @@ payload, subject and request owner. A consumer composes the envelope match,
 distinct caller and target binding checks, bearer clock and fence checks,
 and the retirement decision with the exact target passed to the existing
 install admission. Native provenance and projection, wall-clock and lock
-correspondence, effects within an already admitted hook, gateway download,
-and durable install recovery still require separate evidence.
+correspondence, effects within an already admitted hook and durable install
+recovery still require separate evidence.
+
+A GitHub capsule install takes its initial metadata destination from the
+requested repository and selects one asset from that response. The gateway
+checks the concrete parsed HTTPS URL before each request, keeps metadata and
+asset redirects in their own endpoint sets, and bounds the redirect chain.
+The production predicate admits the release CDN only after a redirect. The
+HTTP client has automatic redirects, retries and environment proxies
+disabled. Every request or body poll runs under the current install
+capability, the exact principal binding and applicable registration,
+including its durable native fence, and the original signed bearer
+lifetime. A staging worker rechecks the same authority and the waiter's
+presence before accepting the exact name and bytes. Once admitted it owns
+the temporary directory through file creation. The deferred install
+envelope retains the directory until its consumers drop the receipt, even
+if the HTTP waiter disconnects. The verified consumer composes destination
+selection, durable device retirement, bearer handoff and worker cancellation
+decisions. GitHub's metadata and redirect provenance, DNS/TLS and transport
+progress after an admitted poll, native filesystem behavior and scratch
+cleanup after process failure remain trusted or open native obligations.
 
 The directory installer selects install or upgrade from the same verified package observation it uses to bind the later catalog change. A mismatched wire generation stops before the installer stores the WASM or invokes a hook. The catalog check refuses publication if the selected package has since been replaced. Effects that occur between those points, including the hook, still need a proof of their own admission and target at the moment they act. Remaining coverage includes the selected source and phase, the target principal and installation at the point each effect is admitted, the staged and restored environment values, the hook’s actual capabilities and effect destinations, and the behavior when the install task is cancelled or the daemon restarts. The final activation and any rollback must preserve ownership of their exact artifacts.
 

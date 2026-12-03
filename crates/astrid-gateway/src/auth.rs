@@ -450,10 +450,14 @@ impl CallerContext {
     pub(crate) fn install_authority(
         &self,
         state: &Arc<GatewayState>,
+        staged_archive: Option<Arc<tempfile::TempDir>>,
     ) -> astrid_events::GatewayInstallAuthority {
         let caller = self.clone();
         let state = Arc::downgrade(state);
         astrid_events::GatewayInstallAuthority::new(move || {
+            // The deferred request owns the staging directory even if the
+            // HTTP waiter has disconnected after publishing the install.
+            let _archive = &staged_archive;
             state.upgrade().is_some_and(|state| {
                 // The kernel checks the same UID and exact registration under
                 // its live directory and profile guards. Do not re-enter them.
@@ -640,5 +644,7 @@ pub const fn unauthorized_status() -> StatusCode {
     StatusCode::UNAUTHORIZED
 }
 
+#[cfg(test)]
+pub(crate) use tests::test_state;
 #[cfg(test)]
 mod tests;

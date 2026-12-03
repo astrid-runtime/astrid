@@ -5,6 +5,26 @@ from .common import replace_once
 
 
 def defects():
+    source = Path("crates/astrid-gateway/src/routes/capsules/github_archive/decision.rs")
+    for description, original, weakened in [
+        ("admit a release CDN as the initial URL",
+         "            (Endpoint::Asset, Host::ReleaseCdn) => redirects > 0,\n            _ => false,",
+         "            (Endpoint::Asset, Host::ReleaseCdn) => true,\n            _ => false,"),
+        ("admit an insecure redirect",
+         "    secure_origin && redirects <= MAX_REDIRECTS &&",
+         "    redirects <= MAX_REDIRECTS &&"),
+        ("stage an archive after a queued caller disconnects",
+         "if waiting { Some(exact_archive) } else { None }",
+         "Some(exact_archive)"),
+    ]:
+        yield (
+            f"Gateway install source may {description}",
+            source,
+            lambda text, original=original, weakened=weakened: replace_once(
+                text, original, weakened
+            ),
+            source,
+        )
     envelope = Path("crates/astrid-events/src/event/install_envelope.rs")
     yield (
         "Deferred install may ignore the original request owner",

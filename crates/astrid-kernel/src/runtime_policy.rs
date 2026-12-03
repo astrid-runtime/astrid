@@ -83,10 +83,9 @@ impl Kernel {
         device: DeviceStamp<'_>,
         operation: &mut dyn FnMut(),
     ) {
-        self.with_gateway_response_authority(principal, Some(uid), device, None, &mut || {
-            self.native_device_fences
-                .with_unfenced(uid, device, operation);
-        });
+        if device.fingerprint.is_some() {
+            self.with_gateway_response_authority(principal, Some(uid), device, None, operation);
+        }
     }
 
     /// Select a private elicit result under one snapshot of the owner's
@@ -112,8 +111,9 @@ impl Kernel {
     }
 
     /// Hold the current retirement, ownership and profile views while a gateway
-    /// response item is selected. The operation must be nonblocking and must
-    /// not re-enter the kernel's directory or profile cache.
+    /// hands off an authorized effect. Keyed callers also hold the exact durable
+    /// device fence. The callback must be nonblocking and must not re-enter any
+    /// of these authority views.
     pub fn with_gateway_response_authority(
         &self,
         principal: &PrincipalId,
@@ -132,7 +132,7 @@ impl Kernel {
         } else {
             None
         };
-        self.with_live_response_profile(principal, expected_uid, |_, profile| {
+        self.with_live_response_profile(principal, expected_uid, |uid, profile| {
             let Ok(device_scope) = active_device_scope(profile, device) else {
                 return;
             };
@@ -150,7 +150,12 @@ impl Kernel {
                     return;
                 }
             }
-            operation();
+            if device.fingerprint.is_some() {
+                self.native_device_fences
+                    .with_unfenced(uid, device, operation);
+            } else {
+                operation();
+            }
         });
     }
 

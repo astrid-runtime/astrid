@@ -28,7 +28,7 @@ fn mint_legacy_bearer(
     }
 }
 
-pub(super) fn test_state() -> Arc<GatewayState> {
+pub(crate) fn test_state() -> Arc<GatewayState> {
     let cfg = crate::config::GatewayConfig::default();
     Arc::new(GatewayState {
         config: cfg,
@@ -77,6 +77,10 @@ async fn queued_http_install_rechecks_its_original_verified_bearer() {
             .require_install_identity()
             .is_err()
     );
+    let staged = Arc::new(tempfile::TempDir::new().unwrap());
+    let staged_path = staged.path().join("fixture.capsule");
+    std::fs::write(&staged_path, b"fixture").unwrap();
+    let source = staged_path.to_str().unwrap().to_owned();
     let bus = Arc::new(EventBus::new());
     let mut requests = bus.subscribe_topic_as("astrid.v1.request.install_capsule.*", "test");
     let client = crate::bus_kernel::BusKernelClient::new(
@@ -84,11 +88,11 @@ async fn queued_http_install_rechecks_its_original_verified_bearer() {
         principal.clone(),
         uuid::Uuid::new_v4(),
     )
-    .with_install_authority(&caller, &state);
+    .with_install_authority(&caller, &state, Some(staged));
     let request = tokio::spawn(async move {
         client
             .request(KernelRequest::InstallCapsule {
-                source: "/fixture.capsule".to_owned(),
+                source,
                 workspace: false,
                 target_principal: None,
                 provenance: None,
@@ -121,15 +125,16 @@ async fn queued_http_install_rechecks_its_original_verified_bearer() {
         request_owner: RequestOwnerId::generate(),
         ..caller
     };
-    assert!(fresh.install_authority(&state).is_live());
+    assert!(fresh.install_authority(&state, None).is_live());
     let expired = CallerContext {
         expires_at_epoch: 0,
         ..fresh
     };
-    assert!(!expired.install_authority(&state).is_live());
+    assert!(!expired.install_authority(&state, None).is_live());
 
     request.abort();
     assert!(request.await.unwrap_err().is_cancelled());
+    assert_eq!(std::fs::read(staged_path).unwrap(), b"fixture");
 }
 
 #[test]
