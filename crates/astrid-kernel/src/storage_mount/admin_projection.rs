@@ -10,6 +10,8 @@ use super::*;
 use cap_std::fs::{Dir, OpenOptions};
 use std::io::Write;
 
+mod commit;
+
 pub(super) fn execute(
     home: &astrid_core::dirs::AstridHome,
     store: &astrid_storage::RuntimePrincipalStore,
@@ -18,62 +20,112 @@ pub(super) fn execute(
     let directory = Dir::open_ambient_dir(home.root(), cap_std::ambient_authority())
         .map_err(|error| host_error(&error))?;
     let filesystem = AstridFilesystem::new(store.content(), StateOwner::System);
-    let paths = mutation_paths(&operation);
-    for path in &paths {
-        validate(&directory, path)?;
+    let edit =
+        commit::bind(&operation, |path| BoundPath::open(&directory, path)).ok_or_else(|| {
+            FilesystemError::Staging("administrative projection requires a mutation".into())
+        })??;
+    commit::apply(
+        (operation, edit),
+        |(operation, edit)| {
+            let result = execute_blocking(&filesystem, operation)?;
+            Ok((edit, result))
+        },
+        |(edit, result)| {
+            apply_host_edit(edit, &filesystem)?;
+            Ok(result)
+        },
+        |result| {
+            store
+                .establish_runtime_projection_receipt(home)
+                .map_err(|error| FilesystemError::Staging(error.to_string()))?;
+            Ok(result)
+        },
+    )
+}
+
+fn apply_host_edit(
+    edit: commit::Edit<BoundPath>,
+    filesystem: &impl CallbackFilesystem,
+) -> Result<(), FilesystemError> {
+    match edit {
+        commit::Edit::Replace(path) => project_file(&path, filesystem),
+        commit::Edit::CreateDirectory(path) => {
+            path.parent
+                .create_dir(&path.leaf)
+                .map_err(|error| host_error(&error))?;
+            sync_directory(&path.parent)
+        },
+        commit::Edit::Remove(path) => {
+            match path.parent.symlink_metadata(&path.leaf) {
+                Ok(metadata) if metadata.is_dir() => path.parent.remove_dir(&path.leaf),
+                Ok(_) => path.parent.remove_file(&path.leaf),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error),
+            }
+            .map_err(|error| host_error(&error))?;
+            sync_directory(&path.parent)
+        },
+        commit::Edit::Rename { from, to } => {
+            from.parent
+                .rename(&from.leaf, &to.parent, &to.leaf)
+                .map_err(|error| host_error(&error))?;
+            sync_directory(&to.parent)?;
+            sync_directory(&from.parent)
+        },
     }
-    // Publish through the ordinary owner-root transaction first. An operation
-    // is acknowledged only once its matching host projection also succeeds.
-    let result = execute_blocking(&filesystem, operation.clone())?;
-    match operation {
-        StorageFilesystemOperationV1::Write { path, .. }
-        | StorageFilesystemOperationV1::SetLength { path, .. } => {
-            project_file(&directory, &filesystem, &path)?;
-        },
-        StorageFilesystemOperationV1::Create { path, kind } => match kind {
-            StorageFilesystemEntryKindV1::File => project_file(&directory, &filesystem, &path)?,
-            StorageFilesystemEntryKindV1::Directory => {
-                directory
-                    .create_dir(&path)
+}
+
+struct BoundPath {
+    logical: FilesystemPath,
+    parent: Dir,
+    leaf: String,
+}
+
+impl BoundPath {
+    fn open(directory: &Dir, path: &str) -> Result<Self, FilesystemError> {
+        let logical = FilesystemPath::new(path)?;
+        check_protected(path)?;
+        let (prefix, leaf) = path.rsplit_once('/').unwrap_or(("", path));
+        let mut parent = directory.try_clone().map_err(|error| host_error(&error))?;
+        if !prefix.is_empty() {
+            for component in prefix.split('/') {
+                let name = native_leaf(component)?;
+                let opened = cap_primitives::fs::open_dir_nofollow(&parent.into_std_file(), name)
                     .map_err(|error| host_error(&error))?;
+                parent = Dir::from_std_file(opened);
+            }
+        }
+        native_leaf(leaf)?;
+        match parent.symlink_metadata(leaf) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(FilesystemError::InvalidPath(path.to_owned()));
             },
-        },
-        StorageFilesystemOperationV1::Remove { path } => match directory.symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_dir() => directory
-                .remove_dir(path)
-                .map_err(|error| host_error(&error))?,
-            Ok(_) => directory
-                .remove_file(path)
-                .map_err(|error| host_error(&error))?,
+            Ok(_) => {},
             Err(error) if error.kind() == io::ErrorKind::NotFound => {},
             Err(error) => return Err(host_error(&error)),
-        },
-        StorageFilesystemOperationV1::Rename { from, to, .. } => {
-            directory
-                .rename(from, &directory, to)
-                .map_err(|error| host_error(&error))?;
-        },
-        _ => {},
-    }
-    store
-        .establish_runtime_projection_receipt(home)
-        .map_err(|error| FilesystemError::Staging(error.to_string()))?;
-    Ok(result)
-}
-
-fn mutation_paths(operation: &StorageFilesystemOperationV1) -> Vec<&str> {
-    match operation {
-        StorageFilesystemOperationV1::Write { path, .. }
-        | StorageFilesystemOperationV1::SetLength { path, .. }
-        | StorageFilesystemOperationV1::Create { path, .. }
-        | StorageFilesystemOperationV1::Remove { path } => vec![path],
-        StorageFilesystemOperationV1::Rename { from, to, .. } => vec![from, to],
-        _ => Vec::new(),
+        }
+        Ok(Self {
+            logical,
+            parent,
+            leaf: leaf.to_owned(),
+        })
     }
 }
 
-fn validate(directory: &Dir, path: &str) -> Result<(), FilesystemError> {
-    FilesystemPath::new(path)?;
+fn native_leaf(spelling: &str) -> Result<&Path, FilesystemError> {
+    let path = Path::new(spelling);
+    let mut components = path.components();
+    if let Some(std::path::Component::Normal(name)) = components.next()
+        && name == path.as_os_str()
+        && components.next().is_none()
+        && (!cfg!(windows) || !spelling.contains(':'))
+    {
+        return Ok(path);
+    }
+    Err(FilesystemError::InvalidPath(spelling.to_owned()))
+}
+
+fn check_protected(path: &str) -> Result<(), FilesystemError> {
     // Live IPC and the backing store are never ordinary editable files inside
     // their own mount. The key projection is owned by the identity service.
     let protected = [
@@ -95,37 +147,21 @@ fn validate(directory: &Dir, path: &str) -> Result<(), FilesystemError> {
     {
         return Err(FilesystemError::InvalidPath(path.to_owned()));
     }
-    let mut current = PathBuf::new();
-    for component in path.split('/') {
-        current.push(component);
-        match directory.symlink_metadata(&current) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(FilesystemError::InvalidPath(path.to_owned()));
-            },
-            Ok(_) => {},
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {},
-            Err(error) => return Err(host_error(&error)),
-        }
-    }
     Ok(())
 }
 
 fn project_file(
-    directory: &Dir,
+    path: &BoundPath,
     filesystem: &impl CallbackFilesystem,
-    path: &str,
 ) -> Result<(), FilesystemError> {
-    let logical = FilesystemPath::new(path)?;
-    let length = filesystem.stat(&logical)?.logical_bytes();
-    let bytes = filesystem.read(&logical, 0, length)?;
-    let target = std::path::Path::new(path);
-    let parent = target
-        .parent()
-        .ok_or_else(|| FilesystemError::InvalidPath(path.to_owned()))?;
-    let temporary = parent.join(format!(".astrid-edit-{}", uuid::Uuid::new_v4()));
+    let length = filesystem.stat(&path.logical)?.logical_bytes();
+    let bytes = filesystem.read(&path.logical, 0, length)?;
+    let temporary = format!(".astrid-edit-{}", uuid::Uuid::new_v4());
+    let mut file = path
+        .parent
+        .open_with(&temporary, OpenOptions::new().write(true).create_new(true))
+        .map_err(|error| host_error(&error))?;
     let result = (|| {
-        let mut file =
-            directory.open_with(&temporary, OpenOptions::new().write(true).create_new(true))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -135,12 +171,26 @@ fn project_file(
         }
         file.write_all(&bytes)?;
         file.sync_all()?;
-        directory.rename(&temporary, directory, target)
+        drop(file);
+        path.parent.rename(&temporary, &path.parent, &path.leaf)
     })();
-    if result.is_err() {
-        let _ = directory.remove_file(&temporary);
+    if let Err(error) = result {
+        let _ = path.parent.remove_file(&temporary);
+        return Err(host_error(&error));
     }
-    result.map_err(|error| host_error(&error))
+    sync_directory(&path.parent)
+}
+
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
+fn sync_directory(directory: &Dir) -> Result<(), FilesystemError> {
+    #[cfg(unix)]
+    directory
+        .open(".")
+        .and_then(|file| file.sync_all())
+        .map_err(|error| host_error(&error))?;
+    #[cfg(not(unix))]
+    let _ = directory;
+    Ok(())
 }
 
 fn host_error(error: &io::Error) -> FilesystemError {
@@ -209,6 +259,21 @@ mod tests {
         assert!(!home.root().join("config-saved.toml").exists());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_bound_parent_is_not_replaced_by_a_later_path_lookup() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = Dir::open_ambient_dir(root.path(), cap_std::ambient_authority()).unwrap();
+        directory.create_dir("parent").unwrap();
+        let bound = BoundPath::open(&directory, "parent/child").unwrap();
+        directory.rename("parent", &directory, "selected").unwrap();
+        directory.create_dir("parent").unwrap();
+
+        bound.parent.create_dir(&bound.leaf).unwrap();
+        assert!(root.path().join("selected/child").is_dir());
+        assert!(!root.path().join("parent/child").exists());
+    }
+
     #[test]
     fn refuses_internal_paths_and_redirects_before_mutation() {
         let root = tempfile::tempdir().unwrap();
@@ -220,13 +285,13 @@ mod tests {
             "run/system.sock",
             "var/principal-store/data",
         ] {
-            assert!(validate(&directory, path).is_err(), "{path}");
+            assert!(BoundPath::open(&directory, path).is_err(), "{path}");
         }
-        assert!(validate(&directory, "config.toml").is_ok());
+        assert!(BoundPath::open(&directory, "config.toml").is_ok());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(root.path(), root.path().join("alias")).unwrap();
-            assert!(validate(&directory, "alias/config.toml").is_err());
+            assert!(BoundPath::open(&directory, "alias/config.toml").is_err());
         }
     }
 }

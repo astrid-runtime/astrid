@@ -158,6 +158,8 @@ mod hosted_wal_model;
 mod guest_kv_model;
 #[path = "../crates/astrid-capsule/src/security/identity.rs"]
 mod manifest_identity;
+#[path = "../crates/astrid-kernel/src/storage_mount/admin_projection/commit.rs"]
+mod mount_projection_commit;
 #[path = "../crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"]
 mod worker;
 #[path = "../crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"]

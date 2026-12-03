@@ -342,6 +342,23 @@ contracts retain separate obligations for the concrete media handles,
 physical durability on power loss, the system projection's host-side
 edits and all supported mount targets.
 
+The system-owner mutation path binds the native edit to the original decoded
+operation before committing the logical change. The checked selector passes
+the exact source and destination strings to separate directory binds for a
+rename. The native adapter walks parent components without following links
+and retains the resulting directory capabilities and leaf names. Host
+publication uses these capabilities instead of resolving the logical paths
+again. File replacement syncs the staging file before rename. On Unix a
+successful host mutation also syncs the affected parent directories before
+the ACTIVE projection receipt is published. A checked continuation starts
+the host edit only after logical success and releases the result only after
+the host edit and receipt both succeed. A phase-error regression verifies
+that later phases are skipped. A native regression rebinds the original
+parent path and exercises the held directory. Physical directory identity,
+leaf replacement and aliases, out-of-band mutation of the runtime home,
+Windows directory durability and recovery between the three publication
+phases remain separate obligations.
+
 
 At lease issue, the native subtree selector accepts the exact spellings
 `home` and `shared`. The checked binding function carries the original
