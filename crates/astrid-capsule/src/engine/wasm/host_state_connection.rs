@@ -33,7 +33,6 @@ impl ConnectionIdentity {
     }
 }
 
-
 impl HostState {
     /// Build a fresh, empty per-connection identity registry.
     ///

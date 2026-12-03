@@ -166,8 +166,9 @@ async fn handshake_unsigned_returns_no_principal() {
     let home = AstridHome::from_path(dir.path());
 
     let tok_hex = tok.to_hex();
-    let server_task =
-        tokio::spawn(async move { validate_handshake(&mut server, &tok, &home, &DeviceSessions::default()).await });
+    let server_task = tokio::spawn(async move {
+        validate_handshake(&mut server, &tok, &home, &DeviceSessions::default()).await
+    });
 
     // Legacy single-frame client: no claimed_principal, no signature.
     let request = HandshakeRequest {
@@ -305,8 +306,9 @@ async fn handshake_bad_signature_fails_closed() {
     let (mut server, mut client) = tokio::io::duplex(16 * 1024);
     let tok = token();
     let tok_hex = tok.to_hex();
-    let server_task =
-        tokio::spawn(async move { validate_handshake(&mut server, &tok, &home, &DeviceSessions::default()).await });
+    let server_task = tokio::spawn(async move {
+        validate_handshake(&mut server, &tok, &home, &DeviceSessions::default()).await
+    });
 
     let first = HandshakeRequest {
         token: tok_hex.clone(),
