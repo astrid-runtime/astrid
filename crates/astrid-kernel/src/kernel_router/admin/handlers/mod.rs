@@ -164,7 +164,7 @@ async fn dispatch_inner(
             user_principals::claim(kernel, caller, authorization, device_key_id, principal).await
         },
         req @ AdminRequestKind::AgentModify { .. } => {
-            agent_modify::dispatch(kernel, authorization, req).await
+            Box::pin(agent_modify::dispatch(kernel, authorization, req)).await
         },
         AdminRequestKind::QuotaSet { principal, quotas } => {
             super::quota::quota_set(

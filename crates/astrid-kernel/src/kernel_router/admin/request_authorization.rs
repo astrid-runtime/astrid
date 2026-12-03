@@ -9,6 +9,7 @@ use astrid_events::kernel_api::{AdminRequestKind, AdminResponseBody};
 use tracing::warn;
 
 use super::audit_handlers;
+use super::profile_state::{ProfileChanges, ProfileStateTarget};
 use crate::kernel_router::{
     AdminAuditEntry, AuthorizedRequest, admit_management_request, record_admin_audit,
 };
@@ -85,48 +86,57 @@ pub(super) async fn record_admin_request_failure(
     .await;
 }
 
-pub(super) async fn authorize_admin_request(
-    kernel: &Arc<crate::Kernel>,
+enum ProfileCapture {
+    Other,
+    Enabled(ProfileStateTarget),
+    Modify(ProfileStateTarget<ProfileChanges>),
+}
+
+fn capture_profile_operation(
+    kernel: &crate::Kernel,
     context: &AdminAuthorizationContext<'_>,
-    kind: &AdminRequestKind,
-) -> Result<AuthorizedRequest, String> {
-    let profile_target = match kind {
-        AdminRequestKind::AgentEnable { principal } => Some((principal, true)),
-        AdminRequestKind::AgentDisable { principal } => Some((principal, false)),
-        _ => None,
-    };
-    let profile_state = profile_target.map(|(principal, enabled)| {
-        super::profile_state::ProfileStateTarget::capture_for_caller(
-            &kernel.principal_directory,
-            context.caller,
-            context.expected_uid,
-            principal,
-            enabled,
-        )
-    });
-    let profile_modify = match kind {
+    request: &AdminRequestKind,
+) -> Result<ProfileCapture, String> {
+    let directory = &kernel.principal_directory;
+    let caller = context.caller;
+    let expected = context.expected_uid;
+    match request {
+        AdminRequestKind::AgentEnable { principal }
+        | AdminRequestKind::AgentDisable { principal } => {
+            let enabled = matches!(request, AdminRequestKind::AgentEnable { .. });
+            ProfileStateTarget::capture_for_caller(directory, caller, expected, principal, enabled)
+                .map(ProfileCapture::Enabled)
+        },
         AdminRequestKind::AgentModify {
             principal,
             add_groups,
             remove_groups,
             add_capsules,
             remove_capsules,
-        } => Some(
-            super::profile_state::ProfileStateTarget::capture_for_caller(
-                &kernel.principal_directory,
-                context.caller,
-                context.expected_uid,
-                principal,
-                super::profile_state::ProfileChanges {
-                    add_groups: add_groups.clone(),
-                    remove_groups: remove_groups.clone(),
-                    add_capsules: add_capsules.clone(),
-                    remove_capsules: remove_capsules.clone(),
-                },
-            ),
-        ),
-        _ => None,
-    };
+        } => ProfileStateTarget::capture_for_caller(
+            directory,
+            caller,
+            expected,
+            principal,
+            ProfileChanges {
+                add_groups: add_groups.clone(),
+                remove_groups: remove_groups.clone(),
+                add_capsules: add_capsules.clone(),
+                remove_capsules: remove_capsules.clone(),
+            },
+        )
+        .map(ProfileCapture::Modify),
+        _ => Ok(ProfileCapture::Other),
+    }
+}
+
+pub(super) async fn authorize_admin_request(
+    kernel: &Arc<crate::Kernel>,
+    context: &AdminAuthorizationContext<'_>,
+    kind: &AdminRequestKind,
+) -> Result<AuthorizedRequest, String> {
+    // Capture the requested incarnation before an asynchronous policy check.
+    let profile_capture = capture_profile_operation(kernel, context, kind);
     let mut authorization = match admit_management_request(
         kernel,
         context.caller,
@@ -144,24 +154,14 @@ pub(super) async fn authorize_admin_request(
         },
     };
 
-    if let Some(target) = profile_state {
-        match target {
-            Ok(target) => authorization.profile_state_target = Some(target),
-            Err(error) => {
-                record_admin_authorization_failure(kernel, context, &error).await;
-                return Err(error);
-            },
-        }
-    }
-
-    if let Some(target) = profile_modify {
-        match target {
-            Ok(target) => authorization.profile_modify_target = Some(target),
-            Err(error) => {
-                record_admin_authorization_failure(kernel, context, &error).await;
-                return Err(error);
-            },
-        }
+    match profile_capture {
+        Ok(ProfileCapture::Other) => {},
+        Ok(ProfileCapture::Enabled(target)) => authorization.profile_state_target = Some(target),
+        Ok(ProfileCapture::Modify(target)) => authorization.profile_modify_target = Some(target),
+        Err(error) => {
+            record_admin_authorization_failure(kernel, context, &error).await;
+            return Err(error);
+        },
     }
 
     if let AdminRequestKind::EnvSet { principal, .. }
