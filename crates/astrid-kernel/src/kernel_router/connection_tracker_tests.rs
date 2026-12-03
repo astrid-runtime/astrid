@@ -145,10 +145,10 @@ fn publish_connect(kernel: &crate::Kernel, principal: &str) {
         uuid::Uuid::nil(),
     )
     .with_principal(principal);
-    kernel.event_bus.publish(AstridEvent::Ipc {
-        metadata: EventMetadata::new("test").with_session_id(uuid::Uuid::nil()),
+    kernel.event_bus.publish_client_lifecycle(
+        EventMetadata::new("test").with_session_id(uuid::Uuid::nil()),
         message,
-    });
+    );
 }
 
 /// Publish a host-shaped `client.v1.disconnect` for `principal` onto the bus.
@@ -159,10 +159,10 @@ fn publish_disconnect(kernel: &crate::Kernel, principal: &str) {
         uuid::Uuid::nil(),
     )
     .with_principal(principal);
-    kernel.event_bus.publish(AstridEvent::Ipc {
-        metadata: EventMetadata::new("test").with_session_id(uuid::Uuid::nil()),
+    kernel.event_bus.publish_client_lifecycle(
+        EventMetadata::new("test").with_session_id(uuid::Uuid::nil()),
         message,
-    });
+    );
 }
 
 fn publish_lifecycle_noise(kernel: &crate::Kernel) {
@@ -280,10 +280,10 @@ async fn missing_principal_lifecycle_balances_under_anonymous() {
             IpcPayload::RawJson(serde_json::json!({})),
             uuid::Uuid::nil(),
         );
-        let _ = kernel.event_bus.publish(AstridEvent::Ipc {
-            metadata: EventMetadata::new("test").with_session_id(uuid::Uuid::nil()),
+        let _ = kernel.event_bus.publish_client_lifecycle(
+            EventMetadata::new("test").with_session_id(uuid::Uuid::nil()),
             message,
-        });
+        );
         assert!(
             wait_until(|| kernel.total_connection_count() == expected).await,
             "anonymous lifecycle count should become {expected}"
@@ -337,4 +337,49 @@ async fn mismatched_principal_pairing_leaks_as_the_original_bug_did() {
             .any(|(p, c)| p.as_str() == "claude-code" && *c == 1),
         "the leak lands on the original (connect) principal"
     );
+}
+
+#[tokio::test]
+async fn ordinary_ipc_never_mutates_the_listener_connection_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(dir.path());
+    let kernel = crate::test_kernel_with_home(home).await;
+    super::register_connection_tracker(&kernel);
+    kernel.set_ephemeral(true);
+    let shutdown = kernel.shutdown_tx.subscribe();
+
+    publish_connect(&kernel, "alice");
+    let mut diagnostics = kernel.event_bus.subscribe_topic("client.v1.*");
+
+    for (topic, payload) in [
+        (Topic::client_connect(), IpcPayload::Connect),
+        (
+            Topic::client_disconnect(),
+            IpcPayload::RawJson(serde_json::json!({ "reason": "socket closed" })),
+        ),
+    ] {
+        let event = AstridEvent::Ipc {
+            metadata: EventMetadata::new("net_client_lifecycle"),
+            message: IpcMessage::new(topic, payload, uuid::Uuid::nil()).with_principal("alice"),
+        };
+        kernel.event_bus.publish(event.clone());
+        assert!(diagnostics.try_recv().is_some());
+        assert_eq!(kernel.total_connection_count(), 1);
+        assert!(!*shutdown.borrow());
+
+        kernel
+            .event_bus
+            .reserve_publication(event)
+            .await
+            .unwrap()
+            .publish()
+            .unwrap();
+        assert!(diagnostics.try_recv().is_some());
+        assert_eq!(kernel.total_connection_count(), 1);
+        assert!(!*shutdown.borrow());
+    }
+
+    publish_disconnect(&kernel, "alice");
+    assert_eq!(kernel.total_connection_count(), 0);
+    assert!(*shutdown.borrow());
 }

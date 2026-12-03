@@ -21,13 +21,9 @@ pub(super) enum ConnectionSignal {
 
 /// Classifies a `client.v1.*` message as a connection open/close.
 ///
-/// Recognises **both** the typed [`IpcPayload::Connect`]/[`IpcPayload::Disconnect`]
-/// that native producers emit, **and** the `client.v1.connect` /
-/// `client.v1.disconnect` topics carrying any payload. Uplink capsules can only
-/// reach the bus through the JSON-only SDK publish surface (no typed-payload
-/// publish exists), so the topic is the only signal they can produce — without
-/// the topic arm, the per-principal connection counter is never populated and
-/// the idle monitor / `astrid who` see zero connections regardless of reality.
+/// Classifies the typed payload from a native listener or the lifecycle topic
+/// emitted by the Wasmtime host socket adapter. The observer's host-only lane
+/// supplies provenance before this classifier runs.
 ///
 /// Typed payloads take precedence over the topic, so a mismatched topic can
 /// never suppress a real connection event.
@@ -59,7 +55,7 @@ pub(super) fn register_connection_tracker(kernel: &Arc<crate::Kernel>) {
     let weak_kernel = Arc::downgrade(kernel);
     kernel
         .event_bus
-        .observe_permanently("connection_tracker", move |event| {
+        .observe_client_lifecycle("connection_tracker", move |event| {
             let astrid_events::AstridEvent::Ipc { message, .. } = event else {
                 return;
             };
