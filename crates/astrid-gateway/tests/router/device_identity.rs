@@ -112,8 +112,74 @@ async fn prompt_publishes_the_verified_bearer_identity() {
     );
 }
 
+#[derive(Clone, Copy)]
+enum SelfRevocationFence {
+    Standalone,
+    Shared(Option<(&'static str, u64)>),
+}
+
 #[tokio::test]
 async fn only_confirmed_self_revocation_returns_an_empty_acknowledgement() {
+    use SelfRevocationFence::{Shared, Standalone};
+
+    for (fence, retired_calling_device, returned_key_matches, expected, bearer_revoked) in [
+        (Standalone, true, true, StatusCode::NO_CONTENT, true),
+        (Standalone, false, true, StatusCode::UNAUTHORIZED, true),
+        (
+            Standalone,
+            true,
+            false,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            false,
+        ),
+        (
+            Shared(Some(("registered", u64::MAX))),
+            true,
+            true,
+            StatusCode::NO_CONTENT,
+            true,
+        ),
+        (
+            Shared(Some(("peer", u64::MAX))),
+            true,
+            true,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            false,
+        ),
+        (
+            Shared(Some(("registered", 0))),
+            true,
+            true,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            false,
+        ),
+        (
+            Shared(None),
+            true,
+            true,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            false,
+        ),
+    ] {
+        check_self_revocation(
+            fence,
+            retired_calling_device,
+            returned_key_matches,
+            expected,
+            bearer_revoked,
+        )
+        .await;
+    }
+}
+
+async fn check_self_revocation(
+    fence: SelfRevocationFence,
+    retired_calling_device: bool,
+    returned_key_matches: bool,
+    expected: StatusCode,
+    bearer_revoked: bool,
+) {
+    use SelfRevocationFence::Shared;
     use astrid_core::kernel_api::{AdminKernelResponse, AdminRequestKind, AdminResponseBody};
     use astrid_events::{
         AstridEvent, EventBus, EventMetadata,
@@ -121,76 +187,85 @@ async fn only_confirmed_self_revocation_returns_an_empty_acknowledgement() {
     };
     use astrid_uplink::{request_topic, response_topic};
 
-    for retired_calling_device in [true, false] {
-        let mut state = fresh_state_with_distro(None);
-        let bus = Arc::new(EventBus::new());
-        let kernel = uuid::Uuid::new_v4();
-        let config = Arc::get_mut(&mut state).unwrap();
-        config.session_id = Some(SessionId(kernel));
-        config.event_bus = Some(bus.clone());
-        let principal = PrincipalId::new("registered").unwrap();
-        let key = "0123456789abcdef";
-        let registration = uuid::Uuid::new_v4().to_string().parse().unwrap();
-        let bearer = astrid_gateway::auth::mint_device_bearer(
-            &state.signing.signer,
-            &principal,
-            key,
-            Some(registration),
-            600,
-        );
-        let kind = AdminRequestKind::PairDeviceRevoke {
-            principal: principal.clone(),
-            key_id: key.to_owned(),
+    let mut state = fresh_state_with_distro(None);
+    let bus = Arc::new(EventBus::new());
+    let kernel = uuid::Uuid::new_v4();
+    let config = Arc::get_mut(&mut state).unwrap();
+    config.session_id = Some(SessionId(kernel));
+    config.event_bus = Some(bus.clone());
+    config.kernel_device_fences = matches!(fence, Shared(_));
+    let live_fences = Arc::clone(&config.revoked_key_ids);
+    let principal = PrincipalId::new("registered").unwrap();
+    let key = "0123456789abcdef";
+    let registration = uuid::Uuid::new_v4().to_string().parse().unwrap();
+    let bearer = astrid_gateway::auth::mint_device_bearer(
+        &state.signing.signer,
+        &principal,
+        key,
+        Some(registration),
+        600,
+    );
+    let kind = AdminRequestKind::PairDeviceRevoke {
+        principal: principal.clone(),
+        key_id: key.to_owned(),
+    };
+    let mut requests = bus.subscribe_topic(request_topic(&kind).as_str());
+    let kernel_task = tokio::spawn(async move {
+        let event = requests.recv().await.unwrap();
+        let AstridEvent::Ipc { message, .. } = &*event else {
+            panic!("expected kernel request")
         };
-        let mut requests = bus.subscribe_topic(request_topic(&kind).as_str());
-        let kernel_task = tokio::spawn(async move {
-            let event = requests.recv().await.unwrap();
-            let AstridEvent::Ipc { message, .. } = &*event else {
-                panic!("expected kernel request")
-            };
-            let IpcPayload::RawJson(body) = &message.payload else {
-                panic!("expected admin request")
-            };
-            assert_eq!(message.device_registration_id, Some(registration.into()));
-            let response = AdminKernelResponse::for_request(
-                Some(body["request_id"].as_str().unwrap().to_owned()),
-                AdminResponseBody::PairDeviceRevoked {
-                    key_id: key.to_owned(),
-                    retired_calling_device,
-                },
-            );
-            let wire = serde_json::to_value(response).unwrap();
-            assert_eq!(
-                wire["data"]
-                    .get("retired_calling_device")
-                    .and_then(serde_json::Value::as_bool),
-                retired_calling_device.then_some(true)
-            );
-            bus.publish(AstridEvent::Ipc {
-                metadata: EventMetadata::new("test::kernel"),
-                message: IpcMessage::new(response_topic(&kind), IpcPayload::RawJson(wire), kernel),
-            });
-        });
-        let request = Request::delete(format!("/api/sys/principals/{principal}/devices/{key}"))
-            .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
-            .body(Body::empty())
-            .unwrap();
-        let response = routes::build(Arc::clone(&state))
-            .oneshot(request)
-            .await
-            .unwrap();
-        kernel_task.await.unwrap();
-        assert!(verify_bearer(&state, &bearer).is_err());
-        if retired_calling_device {
-            assert_eq!(response.status(), StatusCode::NO_CONTENT);
-            assert!(
-                to_bytes(response.into_body(), 1024)
-                    .await
-                    .unwrap()
-                    .is_empty()
-            );
-        } else {
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let IpcPayload::RawJson(body) = &message.payload else {
+            panic!("expected admin request")
+        };
+        assert_eq!(message.device_registration_id, Some(registration.into()));
+        if let Shared(Some((owner, epoch))) = fence {
+            let owner = PrincipalId::new(owner).unwrap();
+            let key = astrid_core::profile::DeviceKeyId::new(key).unwrap();
+            astrid_storage::gateway_fences::publish_owned_device(&live_fences, &owner, &key, epoch)
+                .unwrap();
         }
+        let returned_key = if returned_key_matches {
+            key
+        } else {
+            "fedcba9876543210"
+        };
+        let response = AdminKernelResponse::for_request(
+            Some(body["request_id"].as_str().unwrap().to_owned()),
+            AdminResponseBody::PairDeviceRevoked {
+                key_id: returned_key.to_owned(),
+                retired_calling_device,
+            },
+        );
+        let wire = serde_json::to_value(response).unwrap();
+        assert_eq!(
+            wire["data"]
+                .get("retired_calling_device")
+                .and_then(serde_json::Value::as_bool),
+            retired_calling_device.then_some(true)
+        );
+        bus.publish(AstridEvent::Ipc {
+            metadata: EventMetadata::new("test::kernel"),
+            message: IpcMessage::new(response_topic(&kind), IpcPayload::RawJson(wire), kernel),
+        });
+    });
+    let request = Request::delete(format!("/api/sys/principals/{principal}/devices/{key}"))
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = routes::build(Arc::clone(&state))
+        .oneshot(request)
+        .await
+        .unwrap();
+    kernel_task.await.unwrap();
+    assert_eq!(verify_bearer(&state, &bearer).is_err(), bearer_revoked);
+    assert_eq!(response.status(), expected);
+    if expected == StatusCode::NO_CONTENT {
+        assert!(
+            to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 }

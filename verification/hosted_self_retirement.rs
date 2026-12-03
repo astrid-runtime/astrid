@@ -1,0 +1,36 @@
+//! Compose retirement selection, the scoped fence and the request marker.
+use std::{collections::HashMap, hash::BuildHasher};
+use vstd::prelude::*;
+use vstd::std_specs::hash::{builds_valid_hashers, hash_map_inv};
+
+use crate::gateway_device_address::{DEVICE_OWNER_PREFIX, fenced_at, rejects_owned_device_bearer};
+use crate::gateway_revocation_ack::Retirement;
+
+verus! {
+
+fn retirement_marker_requires_scoped_fence<S: BuildHasher>(
+    request: u64, owner: &str, route_key: &str, retired_key: &str,
+    same_owner: bool, caller_key: Option<&str>, kernel_confirmed_self: bool,
+    issued: u64, live: &HashMap<String, u64, S>, publish_ok: bool,
+) -> (marker: Option<u64>)
+    requires hash_map_inv(live), builds_valid_hashers::<S>(),
+    ensures marker == if retired_key@ == route_key@ && same_owner && kernel_confirmed_self
+        && (caller_key matches Some(key) && key@ == route_key@)
+        && publish_ok
+        && fenced_at(live, DEVICE_OWNER_PREFIX@ + owner@ + "/"@ + route_key@, issued)
+    { Some(request) } else { None },
+{
+    let bound = Retirement::bind(
+        request, (&owner, route_key), same_owner, caller_key, retired_key, kernel_confirmed_self,
+    )?;
+    let (actual_owner, actual_key) = bound.target();
+    let fenced = if publish_ok && (!bound.needs_self_ack()
+        || rejects_owned_device_bearer(live, *actual_owner, actual_key, issued))
+    { Ok(()) } else { Err(()) };
+    match bound.finish(fenced) {
+        Ok(marker) => marker,
+        Err(_) => None,
+    }
+}
+
+}

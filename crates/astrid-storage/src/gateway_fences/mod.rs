@@ -7,7 +7,9 @@ mod record;
 
 #[cfg(verus_keep_ghost)]
 pub use device_address::device_rejected;
-pub use device_address::{DEVICE_OWNER_PREFIX, device_address, rejects_device_bearer};
+pub use device_address::{
+    DEVICE_OWNER_PREFIX, device_address, rejects_device_bearer, rejects_owned_device_bearer,
+};
 pub use epoch::{Update, decode, encode, update};
 pub use principal_key::{PREFIX as PRINCIPAL_PREFIX, owner as principal_owner};
 pub use record::{REVOCATION_NAMESPACE, decode_row, scan};

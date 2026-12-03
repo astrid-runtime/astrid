@@ -109,6 +109,18 @@ pub open spec fn device_rejected<S: BuildHasher>(
             && fenced_at(live, fingerprint, issued))
 }
 
+/// Observe only the scoped publication for the original owner and device.
+#[must_use]
+pub fn rejects_owned_device_bearer<S: BuildHasher>(
+    live: &HashMap<String, u64, S>, owner: &str, fingerprint: &str, issued: u64,
+) -> (denied: bool)
+    requires hash_map_inv(live), builds_valid_hashers::<S>(),
+    ensures denied == fenced_at(live, DEVICE_OWNER_PREFIX@ + owner@ + "/"@ + fingerprint@, issued),
+{
+    let scoped = device_address(owner, fingerprint);
+    rejects_at(live, scoped.as_str(), issued)
+}
+
 /// Reject at the exact owner's epoch, or at a historical global-device
 /// epoch for a plain fingerprint. A scoped storage address cannot be
 /// interpreted as a legacy fingerprint.
@@ -119,8 +131,7 @@ pub fn rejects_device_bearer<S: BuildHasher>(
     requires hash_map_inv(live), builds_valid_hashers::<S>(),
     ensures denied == device_rejected(live,owner@,fingerprint@,issued),
 {
-    let scoped = device_address(owner, fingerprint);
-    rejects_at(live, scoped.as_str(), issued)
+    rejects_owned_device_bearer(live, owner, fingerprint, issued)
         || (!fingerprint.as_bytes().contains(&b'/') && rejects_at(live, fingerprint, issued))
 }
 

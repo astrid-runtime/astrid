@@ -38,6 +38,7 @@ mod gateway_startup;
 mod management_caller_uid;
 #[path = "../crates/astrid-gateway/src/auth/revocation_ack/selection.rs"]
 mod gateway_revocation_ack;
+mod hosted_self_retirement;
 #[path = "../crates/astrid-gateway/src/bus_admin/reply.rs"]
 mod gateway_admin_reply;
 mod hosted_gateway_admin_reply;
