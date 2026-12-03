@@ -574,3 +574,27 @@ fn bearer_minted_after_revocation_passes() {
         .expect("bearer minted after the recorded revocation epoch must still verify");
     assert_eq!(caller.principal, alice);
 }
+
+#[test]
+fn stamp_ipc_leaves_unscoped_device_key_unset() {
+    let state = test_state();
+    let principal = PrincipalId::new("alice").unwrap();
+    let raw = mint_bearer(&state.signing.signer, &principal, 3600);
+    let caller = verify_bearer(&state, &raw).expect("unscoped bearer verifies");
+    assert_eq!(caller.device_key_id, None);
+
+    // `with_device_key_id` can only set Some. The preset proves stamp_ipc
+    // copies None rather than leaving a previous device key in place.
+    let preset = IpcMessage::new(
+        astrid_events::ipc::Topic::from_raw("astrid.v1.elicit.response.test"),
+        astrid_events::ipc::IpcPayload::RawJson(serde_json::json!({})),
+        uuid::Uuid::nil(),
+    )
+    .with_device_key_id("should-not-survive");
+
+    let stamped = caller.stamp_ipc(preset);
+    assert_eq!(stamped.device_key_id, None);
+    assert_eq!(stamped.principal.as_deref(), Some("alice"));
+    assert_eq!(stamped.request_owner, Some(caller.request_owner));
+    assert_eq!(stamped.origin, MessageOrigin::RemoteGateway);
+}
