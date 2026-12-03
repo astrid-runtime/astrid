@@ -66,6 +66,9 @@ fn tls_state(bind_addr: SocketAddr, cert_path: PathBuf, key_path: PathBuf) -> Ar
         revoked_key_ids: std::sync::Arc::new(std::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
+        revoked_owner_devices: std::sync::Arc::new(std::sync::RwLock::new(
+            std::collections::HashMap::new(),
+        )),
         audit_log: None,
         session_id: None,
         gateway_route_uuid: uuid::Uuid::new_v4(),
@@ -204,7 +207,13 @@ async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, 
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
             let principal_epoch = state.revoked_at.read().unwrap().get(&alice).copied();
-            let device_epoch = state.revoked_key_ids.read().unwrap().get(key).copied();
+            let device_epoch = state
+                .revoked_owner_devices
+                .read()
+                .unwrap()
+                .get(&bob)
+                .and_then(|devices| devices.get(key))
+                .copied();
             if principal_epoch.is_some_and(|epoch| epoch >= issued)
                 && device_epoch.is_some_and(|epoch| epoch >= paired)
             {
@@ -215,6 +224,10 @@ async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, 
     })
     .await
     .expect("both revocation watchers must update the serving TLS gateway");
+    assert!(
+        state.revoked_key_ids.read().unwrap().get(key).is_none(),
+        "an unambiguous owner must not install a global device fence"
+    );
     for (token, expected) in [
         (&bearer, reqwest::StatusCode::UNAUTHORIZED),
         (&device, reqwest::StatusCode::UNAUTHORIZED),
@@ -282,6 +295,9 @@ async fn plain_http_path_still_works_when_no_tls_block() {
         storage_kv: None,
         revoked_at: std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         revoked_key_ids: std::sync::Arc::new(std::sync::RwLock::new(
+            std::collections::HashMap::new(),
+        )),
+        revoked_owner_devices: std::sync::Arc::new(std::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
         audit_log: None,
