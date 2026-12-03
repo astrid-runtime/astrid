@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::event::AstridEvent;
 use crate::ipc::RequestOwnerId;
 use crate::route::RouteAdmissionGate;
+use crate::route::audit::AuditAdmission;
 use crate::route::matcher::{TopicMatcher, ipc_size_of, principal_class_label};
 
 /// Maximum bytes a single subscription will hold across all its
@@ -153,6 +154,7 @@ pub(crate) struct RouteEntry {
     request_owner: Option<RequestOwnerId>,
     /// Private delivery receipts are admitted only for this route owner.
     receipt_publisher: Option<Uuid>,
+    audit_admission: Option<AuditAdmission>,
     /// Runtime-generation publication fence shared by all of its routes.
     gate: RouteAdmissionGate,
     /// Wakeup for `RoutedEventReceiver::recv`.
@@ -182,6 +184,7 @@ impl RouteEntry {
             scope: scope.map_or(RouteAdmission::All, RouteAdmission::Exact),
             request_owner: None,
             receipt_publisher: None,
+            audit_admission: None,
             gate: RouteAdmissionGate::default(),
             notify: Arc::new(Notify::new()),
         }
@@ -202,6 +205,7 @@ impl RouteEntry {
             scope: RouteAdmission::PrincipalOrSystem(principal),
             request_owner: None,
             receipt_publisher: None,
+            audit_admission: None,
             gate: RouteAdmissionGate::default(),
             notify: Arc::new(Notify::new()),
         }
@@ -213,6 +217,11 @@ impl RouteEntry {
 
     pub(crate) fn with_receipt_publisher(mut self, publisher: Uuid) -> Self {
         self.receipt_publisher = Some(publisher);
+        self
+    }
+
+    pub(crate) fn with_audit_admission(mut self, audit: Option<AuditAdmission>) -> Self {
+        self.audit_admission = audit;
         self
     }
 
@@ -252,10 +261,14 @@ impl RouteEntry {
         &self,
         event: &'a AstridEvent,
     ) -> Option<&'a crate::ipc::IpcMessage> {
-        let AstridEvent::Ipc { message, .. } = event else {
+        let AstridEvent::Ipc { metadata, message } = event else {
             return None;
         };
         (self.accepts(&message.principal)
+            && self
+                .audit_admission
+                .as_ref()
+                .is_none_or(|audit| audit.accepts(metadata, message))
             && super::scope::accepts_owner(
                 self.request_owner.map(RequestOwnerId::as_u128),
                 message.request_owner.map(RequestOwnerId::as_u128),

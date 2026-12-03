@@ -9,6 +9,8 @@ use tracing::{debug, trace, warn};
 use astrid_core::PrincipalId;
 
 mod dispatch;
+mod guest_route;
+pub use guest_route::{GuestAuditScope, GuestRouteScope};
 mod hosted_elicit;
 pub use hosted_elicit::{
     HostedElicitAuthority, HostedElicitRejection, HostedElicitReply, HostedElicitWait,

@@ -50,6 +50,7 @@
 //! terminators are preserved by construction: they're always the tail of
 //! their principal's queue, so head-eviction trims the prefix not the tail.
 
+pub(crate) mod audit;
 pub(crate) mod entry;
 mod gate;
 pub(crate) mod matcher;

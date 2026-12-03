@@ -43,4 +43,27 @@ pub(super) fn accepts_owner(required: Option<u128>, stamped: Option<u128>) -> (a
     }
 }
 
+
+/// A hosted audit record must come from the kernel and carry the owner's
+/// exact UID unless the subscriber has firehose authority.
+pub(super) fn accepts_audit(
+    authenticated: bool,
+    firehose: bool,
+    owner: Option<&[u8; 32]>,
+    actor: Option<&[u8; 32]>,
+) -> (accepted: bool)
+    ensures accepted == (authenticated && (firehose ||
+        (owner matches Some(expected) && (actor matches Some(actual) && expected@ == actual@)))),
+{
+    if !authenticated { return false; }
+    if firehose { return true; }
+    match (owner, actor) {
+        (Some(expected), Some(actual)) if expected.as_slice() == actual.as_slice() => {
+            assert(expected@ =~= actual@);
+            true
+        },
+        _ => false,
+    }
+}
+
 }

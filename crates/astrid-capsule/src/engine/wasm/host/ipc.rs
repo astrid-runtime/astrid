@@ -708,44 +708,33 @@ impl ipc::Host for HostState {
         // effective principal. Persistent principal runtimes admit their owner
         // plus kernel/system events; persistent SystemResident and explicitly
         // granted audit firehose routes remain unscoped.
-        let receiver = if firehose {
-            self.event_bus.subscribe_topic_routed_scoped_gated(
-                self.capsule_uuid,
-                topic_pattern.clone(),
-                self.capsule_id.as_str().to_string(),
-                "capsule_guest",
-                None,
-                self.route_admission_gate.clone(),
-            )
+        let scope = if unscoped {
+            astrid_events::GuestRouteScope::All
         } else if let Some(principal) = invocation_principal.as_ref() {
-            self.event_bus.subscribe_topic_routed_for_principal_gated(
-                self.capsule_uuid,
-                topic_pattern.clone(),
-                self.capsule_id.as_str().to_string(),
-                "capsule_guest",
-                principal,
-                self.route_admission_gate.clone(),
-            )
-        } else if self.system_runtime {
-            self.event_bus.subscribe_topic_routed_scoped_gated(
-                self.capsule_uuid,
-                topic_pattern.clone(),
-                self.capsule_id.as_str().to_string(),
-                "capsule_guest",
-                None,
-                self.route_admission_gate.clone(),
-            )
+            astrid_events::GuestRouteScope::Invocation(principal)
         } else {
-            self.event_bus
-                .subscribe_topic_routed_principal_or_system_gated(
-                    self.capsule_uuid,
-                    topic_pattern.clone(),
-                    self.capsule_id.as_str().to_string(),
-                    "capsule_guest",
-                    self.principal.to_string(),
-                    self.route_admission_gate.clone(),
-                )
+            astrid_events::GuestRouteScope::Runtime(&self.principal)
         };
+        let audit = if firehose {
+            astrid_events::GuestAuditScope::Firehose
+        } else {
+            let owner = if invocation_principal.is_some() {
+                self.invocation_storage_uid
+            } else if self.system_runtime {
+                None
+            } else {
+                self.runtime_owner_uid
+            };
+            astrid_events::GuestAuditScope::Own(owner)
+        };
+        let receiver = self.event_bus.subscribe_guest_topic(
+            self.capsule_uuid,
+            topic_pattern.clone(),
+            self.capsule_id.as_str().to_owned(),
+            scope,
+            self.route_admission_gate.clone(),
+            audit,
+        );
         let entry = SubscriptionEntry {
             receiver: Arc::new(Mutex::new(receiver)),
             topic_pattern: topic_pattern.clone(),
@@ -961,3 +950,7 @@ mod audit_scope_tests;
 #[cfg(test)]
 #[path = "ipc/delivery_tests.rs"]
 mod delivery_tests;
+
+#[cfg(test)]
+#[path = "ipc/hosted_audit_tests.rs"]
+mod hosted_audit_tests;

@@ -645,6 +645,7 @@ mod hosted_route_retirement;
 
 #[path = "../crates/astrid-events/src/route/scope.rs"]
 mod route_scope;
+mod hosted_guest_audit;
 
 #[path = "../crates/astrid-core/src/principal/syntax.rs"]
 mod principal_syntax;
