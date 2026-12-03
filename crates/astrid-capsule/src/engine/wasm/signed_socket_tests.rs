@@ -38,10 +38,13 @@ async fn captured_frame_outlives_socket_but_not_device_grant() {
         peer.read_u8().await.unwrap_err().kind(),
         std::io::ErrorKind::UnexpectedEof
     );
-    assert_eq!(frame.run(async { 1 }).await, Some(1));
+    assert_eq!(
+        frame.session().unwrap().while_live(async { 1 }).await,
+        Some(1)
+    );
     registry.retire(&owner, &key).await.unwrap();
     let (_paired_again, _peer) = connection(&registry, &owner, &key);
-    assert_eq!(frame.run(async { 1 }).await, None);
+    assert!(frame.session().is_none());
 }
 
 #[tokio::test]

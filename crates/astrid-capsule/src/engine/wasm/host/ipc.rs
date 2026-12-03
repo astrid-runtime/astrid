@@ -213,6 +213,7 @@ struct PublishAuthority<'a> {
     request_owner: Option<astrid_events::ipc::RequestOwnerId>,
     origin: astrid_events::ipc::MessageOrigin,
     transport_uid: Option<astrid_core::PrincipalUid>,
+    socket_session: Option<&'a astrid_core::profile::device_sessions::DeviceSession>,
 }
 
 /// Shared publish path used by [`ipc::Host::publish`] and
@@ -246,6 +247,7 @@ async fn publish_inner(
         request_owner,
         origin,
         transport_uid,
+        socket_session,
     } = authority;
 
     let transport_binding = transport_uid.map(|uid| (principal.clone(), uid));
@@ -383,8 +385,18 @@ async fn publish_inner(
         return Err(ErrorCode::CapabilityDenied);
     }
     let published = match transport_binding {
-        Some((principal, uid)) => publication
-            .publish_guarded(|| state.principal_directory.try_guard_binding(&principal, uid)),
+        Some((principal, uid)) => publication.publish_guarded(|| {
+            let binding = state
+                .principal_directory
+                .try_guard_binding(&principal, uid)?;
+            // The async session wait cancels a suspended forward. Hold the
+            // retirement signal here as well to serialize the final enqueue.
+            let device = match socket_session {
+                Some(session) => Some(session.hold_live()?),
+                None => None,
+            };
+            Some((binding, device))
+        }),
         None => publication.publish(),
     };
     published.map_err(|_| ErrorCode::CapabilityDenied)?;
@@ -437,6 +449,7 @@ async fn publish_for_caller(
         request_owner: caller.and_then(|message| message.request_owner),
         origin,
         transport_uid,
+        socket_session: None,
     };
     publish_inner(state, topic, payload, authority).await
 }
@@ -560,7 +573,16 @@ impl ipc::Host for HostState {
             device_key_id.as_deref(),
             request_owner.map(astrid_events::ipc::RequestOwnerId::as_u128),
         );
-        let result = {
+        let result = async {
+            let signed = match guard {
+                super::net::PublicationGuard::Denied => return Err(ErrorCode::CapabilityDenied),
+                super::net::PublicationGuard::Signed(socket) => {
+                    let session = socket.session().ok_or(ErrorCode::CapabilityDenied)?;
+                    Some((socket, session))
+                },
+                super::net::PublicationGuard::Unbound => None,
+            };
+            let session = signed.as_ref().map(|(_, session)| session.as_ref());
             let publication = publish_inner(
                 self,
                 topic,
@@ -569,22 +591,23 @@ impl ipc::Host for HostState {
                     principal: effective,
                     device: DeviceStamp {
                         fingerprint: device_key_id.as_deref(),
-                        registration: authority.as_ref().and_then(|s| s.registration),
+                        registration: signed.as_ref().and_then(|(socket, _)| socket.registration),
                     },
                     request_owner,
                     origin,
-                    transport_uid: authority.as_ref().map(|socket| socket.principal_uid),
+                    transport_uid: signed.as_ref().map(|(socket, _)| socket.principal_uid),
+                    socket_session: session,
                 },
             );
-            match guard {
-                super::net::PublicationGuard::Denied => Err(ErrorCode::CapabilityDenied),
-                super::net::PublicationGuard::Signed(authority) => authority
-                    .run(publication)
+            match session {
+                Some(session) => session
+                    .while_live(publication)
                     .await
                     .unwrap_or(Err(ErrorCode::CapabilityDenied)),
-                super::net::PublicationGuard::Unbound => publication.await,
+                None => publication.await,
             }
-        };
+        }
+        .await;
         audit_ipc(
             self,
             "astrid:ipc/host.publish-as",

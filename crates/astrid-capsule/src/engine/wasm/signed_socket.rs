@@ -28,9 +28,8 @@ pub(crate) struct SocketAuthority {
 }
 
 impl SocketAuthority {
-    pub(crate) async fn run<F: Future>(&self, operation: F) -> Option<F::Output> {
-        let session = self.session.upgrade()?;
-        session.while_live(operation).await
+    pub(crate) fn session(&self) -> Option<Arc<DeviceSession>> {
+        self.session.upgrade()
     }
 }
 

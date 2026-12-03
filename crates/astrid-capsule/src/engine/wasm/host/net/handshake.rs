@@ -236,15 +236,20 @@ where
             },
         };
 
-    if directory.bound_uid(&principal, Some(uid)).is_err() {
-        send_auth_failed(stream).await;
-        return Err("principal identity changed during handshake".to_owned());
-    }
-    let session = match admission.bind(DeviceKeyId::new(key_id.clone())?, registration) {
+    let device = DeviceKeyId::new(key_id.clone())?;
+    let bound = directory
+        .try_guard_binding(&principal, uid)
+        .ok_or_else(|| "principal identity changed during handshake".to_owned())
+        .and_then(|_binding| {
+            admission
+                .bind(device, registration)
+                .map_err(|error| error.to_string())
+        });
+    let session = match bound {
         Ok(session) => session,
-        Err(error) => {
+        Err(reason) => {
             send_auth_failed(stream).await;
-            return Err(error.to_string());
+            return Err(reason);
         },
     };
     Ok(VerifiedHandshake {

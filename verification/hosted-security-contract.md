@@ -967,8 +967,9 @@ profile home captured by the kernel cache when supplied. A signed socket test
 exercises both methods with an explicit temporary home. Each method registers
 a challenge with the kernel's device registry and captures the principal's
 durable UID before issuing the nonce. After signature verification it refuses
-a changed UID and binds the verified key to its exact device registration
-before reporting success. A signed handshake without a durable principal
+a changed UID and retains the exact forward and reverse alias binding
+while it binds the verified key to its device session, before reporting
+success. A signed handshake without a durable principal
 fails closed. The unsigned handshake retains its anonymous path. The signed
 resource owns the captured principal, UID, key and request owner. Each raw or framed I/O operation holds the session while touching the
 socket. A captured frame retains forwarding authority across ordinary socket
@@ -990,9 +991,12 @@ fan-out carries the original transport UID only when the incoming envelope
 names a principal and carries a local-socket or remote-gateway origin. The
 publisher checks the UID before quota accounting. At reserved bus commit it
 acquires the exact forward and reverse directory binding after waiting for
-capacity and retains the read guard through enqueue, releasing it before
-observers run. The checked composition joins the signature-time UID selector,
-the commit-time directory predicate and the bus admission gate. Native
+capacity. A signed socket forward also acquires the device session's live
+signal at commit. The bus retains these read guards through enqueue and
+releases them before observers run. The checked composition joins the
+directory predicate at signed session binding and at commit with the live
+session selector and the bus admission gate. The native lock correspondence
+remains a refinement obligation. Native
 regressions exercise a replacement during the signed challenge, stamps from
 both Wasmtime listener imports, and stale fan-out. Management dispatch
 checks the carried UID at admission. Checking already-published work across

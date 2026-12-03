@@ -748,3 +748,109 @@ async fn device_retirement_drains_wasmtime_socket_and_captured_publication() {
         assert!(disconnected.try_recv().is_none());
     }
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_forward_refuses_retirement_during_bus_commit() {
+    use crate::engine::wasm::bindings::astrid::ipc::host::{
+        ErrorCode as IpcError, Host as IpcHost,
+    };
+    use crate::engine::wasm::test_fixtures::minimal_host_state;
+    use astrid_core::PrincipalId;
+    use astrid_core::profile::device_sessions::DeviceSessions;
+    use astrid_core::profile::{
+        AuthConfig, DeviceKey, DeviceKeyId, DeviceRevocationTarget, DeviceScope,
+    };
+    use astrid_events::{DeliveryAdmissionError, EventDeliveryAdmitter, ReservedEventDelivery};
+    use tokio::io::AsyncWriteExt;
+
+    #[derive(Clone, Debug)]
+    struct RetireAtCommit {
+        sessions: DeviceSessions,
+        principal: PrincipalId,
+        device: DeviceRevocationTarget,
+    }
+
+    #[async_trait::async_trait]
+    impl EventDeliveryAdmitter for RetireAtCommit {
+        async fn reserve(
+            &self,
+            _: &astrid_events::AstridEvent,
+        ) -> Result<Box<dyn ReservedEventDelivery>, DeliveryAdmissionError> {
+            Ok(Box::new(self.clone()))
+        }
+    }
+
+    impl ReservedEventDelivery for RetireAtCommit {
+        fn commit_guards(
+            &self,
+        ) -> Result<Vec<astrid_events::RouteCommitGuard>, DeliveryAdmissionError> {
+            self.sessions
+                .begin_registration_retirement(&self.principal, &self.device)
+                .unwrap();
+            Ok(Vec::new())
+        }
+
+        fn deliver(self: Box<Self>, _: &astrid_events::AstridEvent) {
+            panic!("a retired session reached delivery");
+        }
+    }
+
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.has_uplink_capability = true;
+    state.system_runtime = true;
+    state.ipc_publish_patterns = vec!["client.v1.*".into()];
+    let principal = PrincipalId::new("alice").unwrap();
+    let uid = state.principal_directory.uid_for(&principal).unwrap();
+    let device = DeviceKey::new("ab".repeat(32), DeviceScope::Full, None, 0);
+    let key = DeviceKeyId::new(device.key_id.clone()).unwrap();
+    let mut auth = AuthConfig::default();
+    auth.public_keys.push(device);
+    let target = auth.revocation_target(key.clone()).unwrap();
+    let session = state
+        .device_sessions
+        .challenge(principal.clone())
+        .unwrap()
+        .bind(key.clone(), target.registration())
+        .unwrap();
+    let (stream, mut peer) = tokio::net::UnixStream::pair().unwrap();
+    assert!(state.reserve_net_stream());
+    let resource = super::super::unix_listener::install_accepted(
+        &mut state,
+        stream,
+        Some(super::super::handshake::VerifiedHandshake {
+            principal: principal.clone(),
+            uid,
+            key_id: key.as_str().into(),
+            session,
+        }),
+    )
+    .unwrap();
+
+    let frame = br#"{"topic":"client.v1.sample","payload":{}}"#;
+    peer.write_u32(u32::try_from(frame.len()).unwrap())
+        .await
+        .unwrap();
+    peer.write_all(frame).await.unwrap();
+    assert!(matches!(
+        HostTcpStream::read(&mut state, Resource::new_borrow(resource.rep())).unwrap(),
+        NetReadStatus::Data(data) if data == frame
+    ));
+
+    let admitter: std::sync::Arc<dyn EventDeliveryAdmitter> = std::sync::Arc::new(RetireAtCommit {
+        sessions: state.device_sessions.clone(),
+        principal,
+        device: target,
+    });
+    assert!(state.event_bus.register_delivery_admitter(&admitter));
+    let mut events = state.event_bus.subscribe_topic("client.v1.sample");
+    let result = IpcHost::publish_as(
+        &mut state,
+        "client.v1.sample".into(),
+        "{}".into(),
+        "ignored".into(),
+    )
+    .await;
+    assert!(matches!(result, Err(IpcError::CapabilityDenied)));
+    assert!(events.try_recv().is_none());
+}
