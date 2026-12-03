@@ -46,7 +46,7 @@ fn confirms(
 }
 
 /// A known issuance must be covered even if the wall clock moved backward.
-pub(super) fn standalone_epoch(now: Option<u64>, issued: Option<u64>) -> (cutoff: u64)
+fn standalone_epoch(now: Option<u64>, issued: Option<u64>) -> (cutoff: u64)
     ensures cutoff == match (now, issued) {
         (None, _) => u64::MAX,
         (Some(clock), Some(floor)) => if clock >= floor { clock } else { floor },
@@ -98,6 +98,17 @@ impl<'a, P, T> Retirement<'a, P, T> {
         ensures needs_ack == self.binding().3,
     {
         self.self_retired
+    }
+
+    /// Use the original issuance only when the receipt identifies this caller.
+    pub(super) fn standalone_cutoff(&self, now: Option<u64>, issued: u64) -> (cutoff: u64)
+        ensures cutoff == match now {
+            None => u64::MAX,
+            Some(clock) => if self.binding().3 && issued > clock { issued } else { clock },
+        },
+    {
+        let admitted = if self.self_retired { Some(issued) } else { None };
+        standalone_epoch(now, admitted)
     }
 
     /// A failed fence observation cannot release a request marker.

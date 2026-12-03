@@ -105,6 +105,8 @@ pub struct EventMetadata {
     #[serde(skip)]
     native_install: Option<Arc<InstallAuthority<DeferredDeviceSession>>>,
     #[serde(skip)]
+    kernel_reply_stamp: Option<Arc<()>>,
+    #[serde(skip)]
     gateway_install: Option<Arc<InstallAuthority<GatewayInstallAuthority>>>,
 }
 
@@ -120,8 +122,17 @@ impl EventMetadata {
             user_id: None,
             source: source.into(),
             native_install: None,
+            kernel_reply_stamp: None,
             gateway_install: None,
         }
+    }
+
+    pub(crate) fn kernel_reply_stamp(&self) -> Option<&Arc<()>> {
+        self.kernel_reply_stamp.as_ref()
+    }
+
+    pub(crate) fn set_kernel_reply_stamp(&mut self, value: Option<Arc<()>>) {
+        self.kernel_reply_stamp = value;
     }
 
     /// Bind a signed native install to the connection that authenticated it.

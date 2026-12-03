@@ -41,15 +41,10 @@ pub(crate) fn publish_response_value(
     device: DeviceStamp<'_>,
     val: serde_json::Value,
 ) {
-    let _ = kernel.event_bus.publish(response_event(
-        kernel,
-        response_topic,
-        principal,
-        device,
-        None,
-        None,
-        val,
-    ));
+    let _ = kernel.kernel_reply_publisher.publish(
+        &kernel.event_bus,
+        response_event(kernel, response_topic, principal, device, None, None, val),
+    );
 }
 
 pub(super) fn response_event(
@@ -215,6 +210,7 @@ mod tests {
         );
 
         let event = receiver.recv().await.expect("response event");
+        assert!(kernel.event_bus.is_kernel_reply(&event));
         let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
             panic!("expected IPC response");
         };
@@ -272,6 +268,7 @@ mod tests {
                         && let Ok(KernelResponse::Working) =
                             serde_json::from_value::<KernelResponse>(val.clone())
                     {
+                        assert!(kernel.event_bus.is_kernel_reply(&event));
                         assert_eq!(message.principal.as_deref(), Some("alice"));
                         assert_eq!(message.device_key_id.as_deref(), Some("device-a"));
                         assert_eq!(

@@ -201,10 +201,11 @@ impl BusKernelClient {
             let AstridEvent::Ipc { message, .. } = &*event else {
                 continue;
             };
-            if message.topic != want_response {
-                continue;
-            }
-            if message.source_id != self.expected_source_id {
+            if !crate::kernel_reply::transport_matches(
+                self.bus.is_kernel_reply(&event),
+                (self.expected_source_id.as_u128(), want_response.as_str()),
+                (message.source_id.as_u128(), message.topic.as_str()),
+            ) {
                 continue;
             }
             if let Some(resp) = extract_kernel_response(&message.payload) {
@@ -268,8 +269,9 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn request_ignores_wrong_source_kernel_response() {
-        let bus = Arc::new(EventBus::new());
+    async fn request_requires_native_publisher_and_kernel_source() {
+        let (bus, kernel_replies) = EventBus::new_kernel();
+        let bus = Arc::new(bus);
         let expected_source = Uuid::from_u128(0x1111);
         let caller = PrincipalId::new("alice").expect("valid principal");
         let client = BusKernelClient::new(Arc::clone(&bus), caller, expected_source)
@@ -295,21 +297,29 @@ mod tests {
                 "forged": true,
             })))
             .expect("response serializes");
-            let forged = IpcMessage::new(
+            let mut foreign = IpcMessage::new(
                 response_topic,
                 IpcPayload::RawJson(payload),
                 Uuid::from_u128(0x2222),
             );
+            let _ = kernel_replies.publish(
+                &bus_bg,
+                AstridEvent::Ipc {
+                    metadata: EventMetadata::new("test::foreign-kernel"),
+                    message: foreign.clone(),
+                },
+            );
+            foreign.source_id = expected_source;
             bus_bg.publish(AstridEvent::Ipc {
-                metadata: EventMetadata::new("test::forged-kernel"),
-                message: forged,
+                metadata: EventMetadata::new("test::ordinary-reply"),
+                message: foreign,
             });
         });
 
         let err = client
             .request(KernelRequest::GetStatus)
             .await
-            .expect_err("wrong-source kernel response must be ignored");
+            .expect_err("a reply must carry the publisher stamp and expected source");
         assert!(
             matches!(err, KernelClientError::Timeout { .. }),
             "a wrong-source response must be ignored and time out: {err:?}"
@@ -373,7 +383,8 @@ mod tests {
     /// keepalive never surfaces to the HTTP layer.
     #[tokio::test]
     async fn working_keepalives_are_swallowed_and_terminal_returned() {
-        let bus = Arc::new(EventBus::new());
+        let (bus, kernel_replies) = EventBus::new_kernel();
+        let bus = Arc::new(bus);
         let source = Uuid::from_u128(0x1234);
         let caller = PrincipalId::new("alice").expect("valid principal");
         let client = BusKernelClient::new(Arc::clone(&bus), caller, source)
@@ -400,10 +411,13 @@ mod tests {
                 let payload = serde_json::to_value(resp).expect("serialize response");
                 let msg =
                     IpcMessage::new(response_topic.clone(), IpcPayload::RawJson(payload), source);
-                bus_bg.publish(AstridEvent::Ipc {
-                    metadata: EventMetadata::new("test::slow-kernel"),
-                    message: msg,
-                });
+                let _ = kernel_replies.publish(
+                    &bus_bg,
+                    AstridEvent::Ipc {
+                        metadata: EventMetadata::new("test::slow-kernel"),
+                        message: msg,
+                    },
+                );
             };
             // Three keepalives, then the real answer.
             for _ in 0..3 {

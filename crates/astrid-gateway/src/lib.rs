@@ -46,6 +46,7 @@ pub mod bus_admin;
 pub mod bus_kernel;
 pub mod config;
 pub mod error;
+mod kernel_reply;
 pub mod metrics;
 pub mod openapi;
 pub mod revocations;

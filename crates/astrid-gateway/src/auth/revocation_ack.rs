@@ -108,8 +108,8 @@ pub(crate) async fn finish_retirement(
             state.storage_kv.as_deref(),
             owner,
             &key,
-            now,
-            self_ack.then_some(issued_at),
+            retirement.standalone_cutoff(now, issued_at),
+            now.is_some(),
         )
         .await
     };
@@ -150,10 +150,9 @@ async fn publish_standalone_device_fence(
     store: Option<&dyn KvStore>,
     owner: &PrincipalId,
     key: &DeviceKeyId<&str>,
-    observed_epoch: Option<u64>,
-    admitted_issuance: Option<u64>,
+    epoch: u64,
+    clock_valid: bool,
 ) -> GatewayResult<()> {
-    let epoch = selection::standalone_epoch(observed_epoch, admitted_issuance);
     let published = if let Some(store) = store {
         match record_retired_device_max(store, owner, key, epoch).await {
             Ok(epoch) => epoch,
@@ -168,7 +167,7 @@ async fn publish_standalone_device_fence(
     };
     publish_owned_device(live, owner, key, published)
         .map_err(|error| GatewayError::Internal(error.into()))?;
-    if observed_epoch.is_none() {
+    if !clock_valid {
         return Err(GatewayError::Internal(anyhow::anyhow!(
             "device fence is published but the gateway clock is before the Unix epoch"
         )));
@@ -193,6 +192,61 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn self_ack_requires_the_signed_uid_and_exact_owner() {
+        use crate::auth::{mint_bound_device_bearer, tests::test_state, verify_bearer};
+        use astrid_core::PrincipalUid;
+
+        let owner = PrincipalId::new("paired-owner").unwrap();
+        let peer = PrincipalId::new("peer-owner").unwrap();
+        let uid = PrincipalUid::from_bytes([1; 32]);
+        let other_uid = PrincipalUid::from_bytes([2; 32]);
+        let key = "0123456789abcdef";
+        let generation = Some(uuid::Uuid::new_v4().to_string().parse().unwrap());
+        for (retired_owner, retired_uid, acknowledged) in [
+            (&owner, uid, true),
+            (&peer, uid, false),
+            (&owner, other_uid, false),
+        ] {
+            let mut state = test_state();
+            let directory = astrid_storage::PrincipalDirectory::default();
+            directory.register(owner.clone(), uid).unwrap();
+            Arc::get_mut(&mut state).unwrap().principal_directory = Some(directory);
+            let raw = mint_bound_device_bearer(
+                &state.signing.signer,
+                &owner,
+                key,
+                generation,
+                Some(uid),
+                600,
+            );
+            let caller = verify_bearer(&state, &raw).unwrap();
+            assert_eq!(caller.principal_uid, Some(uid));
+            let mut request = Request::new(Body::empty());
+            let admission = Admission::attach(&mut request);
+            request.extensions_mut().insert(caller);
+            let evidence = SelfDeviceRetirement {
+                principal: retired_owner.clone(),
+                principal_uid: retired_uid,
+                registration_id: generation,
+            };
+            let mut response = finish_retirement(
+                &state,
+                request,
+                (&owner, key),
+                key.to_owned(),
+                true,
+                Some(&evidence),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                admission.take_acknowledgement(&mut response).is_some(),
+                acknowledged
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn standalone_publication_covers_issuance_and_fences_a_broken_clock() {
         use astrid_storage::gateway_fences::{REVOCATION_NAMESPACE, decode, device_address};
         use astrid_storage::kv::MemoryKvStore;
@@ -203,15 +257,35 @@ mod tests {
         let key = DeviceKeyId::new("0123456789abcdef").unwrap();
         let address = device_address(owner.as_str(), key.as_str());
 
-        publish_standalone_device_fence(&live, Some(&store), &owner, &key, Some(7), Some(11))
+        let binding = selection::Retirement::bind(
+            (),
+            (&owner, key.as_str()),
+            owner.as_str(),
+            &selection::CallerBinding {
+                same_owner: true,
+                key: Some(key.as_str()),
+                uid: None,
+                generation: None,
+            },
+            key.as_str(),
+            Some(selection::RetiredBinding {
+                alias: owner.as_str(),
+                uid: &[1; 32],
+                generation: None,
+            }),
+        )
+        .expect("matching legacy retirement");
+        let cutoff = binding.standalone_cutoff(Some(7), 11);
+        publish_standalone_device_fence(&live, Some(&store), &owner, &key, cutoff, true)
             .await
             .unwrap();
         assert_eq!(live.read().unwrap().get(&address), Some(&11));
         let durable = store.get(REVOCATION_NAMESPACE, &address).await.unwrap();
         assert_eq!(durable.as_deref().and_then(decode), Some(11));
 
+        let cutoff = binding.standalone_cutoff(None, 11);
         assert!(
-            publish_standalone_device_fence(&live, Some(&store), &owner, &key, None, Some(11))
+            publish_standalone_device_fence(&live, Some(&store), &owner, &key, cutoff, false)
                 .await
                 .is_err()
         );

@@ -13,6 +13,8 @@ mod hosted_elicit;
 pub use hosted_elicit::{
     HostedElicitAuthority, HostedElicitRejection, HostedElicitReply, HostedElicitWait,
 };
+mod kernel_reply;
+pub use kernel_reply::KernelReplyPublisher;
 mod native_prompt;
 pub use native_prompt::{NativePromptLease, NativePromptLifetime};
 mod publication;
@@ -89,6 +91,7 @@ const SUBSCRIBER_UNTAGGED: &str = "untagged";
 pub struct EventBus {
     /// Sender for broadcasting events.
     sender: broadcast::Sender<Arc<AstridEvent>>,
+    kernel_reply_stamp: Option<Arc<()>>,
     /// Best-effort lane, excluding publications delivered through reservation.
     unreserved_sender: broadcast::Sender<Arc<AstridEvent>>,
     delivery_admitter: crate::admission::AdmitterSlot,
@@ -131,6 +134,7 @@ impl EventBus {
         let (unreserved_sender, _) = broadcast::channel(capacity);
         Self {
             sender,
+            kernel_reply_stamp: None,
             unreserved_sender,
             delivery_admitter: Arc::new(parking_lot::RwLock::new(None)),
             ordered_delivery: Arc::new(parking_lot::Mutex::new(None)),
@@ -182,7 +186,7 @@ impl EventBus {
         event: AstridEvent,
         acquire: impl FnOnce() -> Option<G>,
     ) -> Option<usize> {
-        self.publish_reserved_guarded(event, None, None, Vec::new(), acquire)
+        self.publish_reserved_guarded((event, None), None, None, Vec::new(), acquire)
     }
 
     fn requires_private_transport(&self, event: &AstridEvent) -> bool {
@@ -318,8 +322,14 @@ impl EventBus {
         let guards = delivery
             .as_ref()
             .map_or_else(|| Ok(Vec::new()), |delivery| delivery.commit_guards())?;
-        self.publish_reserved_guarded(publication.event, delivery, handoff, guards, acquire)
-            .ok_or(crate::DeliveryAdmissionError::Closed)
+        self.publish_reserved_guarded(
+            (publication.event, None),
+            delivery,
+            handoff,
+            guards,
+            acquire,
+        )
+        .ok_or(crate::DeliveryAdmissionError::Closed)
     }
 
     pub(crate) fn publish_reserved(
@@ -329,19 +339,21 @@ impl EventBus {
         handoff: Option<crate::ordered_delivery::ReservedHandoff>,
         guards: Vec<crate::RouteCommitGuard>,
     ) -> usize {
-        self.publish_reserved_guarded(event, delivery, handoff, guards, || Some(()))
+        self.publish_reserved_guarded((event, None), delivery, handoff, guards, || Some(()))
             .unwrap_or(0)
     }
 
     fn publish_reserved_guarded<G>(
         &self,
-        event: AstridEvent,
+        (mut event, publisher): (AstridEvent, Option<&KernelReplyPublisher>),
         delivery: Option<Box<dyn crate::ReservedEventDelivery>>,
         handoff: Option<crate::ordered_delivery::ReservedHandoff>,
         guards: Vec<crate::RouteCommitGuard>,
         acquire: impl FnOnce() -> Option<G>,
     ) -> Option<usize> {
-        if self.requires_private_transport(&event) {
+        if !self.prepare_kernel_reply(&mut event, publisher)
+            || self.requires_private_transport(&event)
+        {
             return None;
         }
         // A lifecycle observer may control process lifetime. Keep sequence
@@ -785,6 +797,7 @@ impl Clone for EventBus {
         // every publisher holding any clone of the bus.
         Self {
             sender: self.sender.clone(),
+            kernel_reply_stamp: self.kernel_reply_stamp.clone(),
             unreserved_sender: self.unreserved_sender.clone(),
             delivery_admitter: Arc::clone(&self.delivery_admitter),
             ordered_delivery: Arc::clone(&self.ordered_delivery),

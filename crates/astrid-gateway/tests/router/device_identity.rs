@@ -12,7 +12,8 @@ async fn pair_redeem_mints_the_registration_returned_by_the_kernel() {
     use astrid_uplink::{request_topic, response_topic};
 
     let mut state = fresh_state_with_distro(None);
-    let bus = Arc::new(EventBus::new());
+    let (bus, kernel_replies) = EventBus::new_kernel();
+    let bus = Arc::new(bus);
     let kernel = uuid::Uuid::new_v4();
     let config = Arc::get_mut(&mut state).unwrap();
     config.session_id = Some(SessionId(kernel));
@@ -47,14 +48,17 @@ async fn pair_redeem_mints_the_registration_returned_by_the_kernel() {
             Some(body["request_id"].as_str().unwrap().to_owned()),
             AdminResponseBody::PairTokenRedeemed(Box::new(reply)),
         );
-        bus.publish(AstridEvent::Ipc {
-            metadata: EventMetadata::new("test::kernel"),
-            message: IpcMessage::new(
-                response_topic(&kind),
-                IpcPayload::RawJson(serde_json::to_value(response).unwrap()),
-                kernel,
-            ),
-        });
+        let _ = kernel_replies.publish(
+            &bus,
+            AstridEvent::Ipc {
+                metadata: EventMetadata::new("test::kernel"),
+                message: IpcMessage::new(
+                    response_topic(&kind),
+                    IpcPayload::RawJson(serde_json::to_value(response).unwrap()),
+                    kernel,
+                ),
+            },
+        );
     });
     let req = Request::post("/api/auth/pair-device/redeem")
         .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
@@ -218,7 +222,8 @@ async fn check_self_revocation(
     use astrid_uplink::{request_topic, response_topic};
 
     let mut state = fresh_state_with_distro(None);
-    let bus = Arc::new(EventBus::new());
+    let (bus, kernel_replies) = EventBus::new_kernel();
+    let bus = Arc::new(bus);
     let kernel = uuid::Uuid::new_v4();
     let config = Arc::get_mut(&mut state).unwrap();
     config.session_id = Some(SessionId(kernel));
@@ -270,10 +275,13 @@ async fn check_self_revocation(
             retired_principal,
             registration,
         );
-        bus.publish(AstridEvent::Ipc {
-            metadata: EventMetadata::new("test::kernel"),
-            message: IpcMessage::new(response_topic(&kind), IpcPayload::RawJson(wire), kernel),
-        });
+        let _ = kernel_replies.publish(
+            &bus,
+            AstridEvent::Ipc {
+                metadata: EventMetadata::new("test::kernel"),
+                message: IpcMessage::new(response_topic(&kind), IpcPayload::RawJson(wire), kernel),
+            },
+        );
     });
     let request = Request::delete(format!("/api/sys/principals/{principal}/devices/{key}"))
         .header(header::AUTHORIZATION, format!("Bearer {bearer}"))

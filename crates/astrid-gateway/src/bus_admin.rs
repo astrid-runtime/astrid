@@ -35,8 +35,9 @@
 //! resolved `caller: PrincipalId`. We stamp that on the outgoing message; the
 //! kernel's `resolve_caller` reads the IPC envelope's `principal` field for
 //! cap-gating. On the response side, request-id correlation is not enough:
-//! reply selection requires the live kernel session ID captured by
-//! [`GatewayState`](crate::state::GatewayState), the exact operation's response
+//! reply selection requires the bus-issued kernel publisher stamp, the live
+//! kernel session ID captured by [`GatewayState`](crate::state::GatewayState),
+//! the exact operation's response
 //! topic, and the request ID in the same envelope as the decoded body.
 
 use std::sync::Arc;
@@ -54,8 +55,7 @@ use astrid_uplink::{request_topic, response_topic};
 use serde_json::Value;
 use uuid::Uuid;
 
-mod reply;
-use reply::ExpectedReply;
+use crate::kernel_reply::ExpectedReply;
 
 /// Match the socket client's default so timeouts behave the same
 /// from the operator's perspective.
@@ -212,7 +212,12 @@ impl BusAdminClient {
             let AstridEvent::Ipc { message, .. } = &*event else {
                 continue;
             };
-            if let Some(response) = select_admin_response(&expected_reply, message, &decode) {
+            if let Some(response) = select_admin_response(
+                &expected_reply,
+                self.bus.is_kernel_reply(&event),
+                message,
+                &decode,
+            ) {
                 return Ok(response);
             }
         }
@@ -221,6 +226,7 @@ impl BusAdminClient {
 
 fn select_admin_response<T>(
     expected: &ExpectedReply<'_>,
+    native: bool,
     message: &IpcMessage,
     decode: impl FnOnce(&Value) -> Option<T>,
 ) -> Option<T> {
@@ -229,6 +235,7 @@ fn select_admin_response<T>(
         return None;
     };
     expected.select(
+        native,
         message.source_id.as_u128(),
         message.topic.as_str(),
         value,
@@ -271,7 +278,7 @@ mod tests {
 
         let current = make_message(source, topic.clone(), Some(request_id));
         assert!(matches!(
-            select_admin_response(&expected, &current, decode_admin_body),
+            select_admin_response(&expected, true, &current, decode_admin_body),
             Some(AdminResponseBody::AgentList(agents)) if agents.is_empty()
         ));
         let wrong_source = make_message(Uuid::from_u128(18), topic.clone(), Some(request_id));
@@ -294,13 +301,14 @@ mod tests {
             missing_request,
             malformed,
         ] {
-            assert!(select_admin_response(&expected, &message, decode_admin_body).is_none());
+            assert!(select_admin_response(&expected, true, &message, decode_admin_body).is_none());
         }
     }
 
     #[tokio::test]
     async fn concurrent_requests_keep_their_replies_when_delivered_in_reverse() {
-        let bus = Arc::new(EventBus::new());
+        let (bus, kernel_replies) = EventBus::new_kernel();
+        let bus = Arc::new(bus);
         let source = Uuid::from_u128(17);
         let kind = AdminRequestKind::AgentList;
         let mut requests = bus.subscribe_topic(request_topic(&kind).as_str());
@@ -331,16 +339,19 @@ mod tests {
                     Some(request_id.to_owned()),
                     AdminResponseBody::Error(principal.to_owned()),
                 );
-                bus.publish(AstridEvent::Ipc {
-                    metadata: EventMetadata::new("test::admin-response"),
-                    message: IpcMessage::new(
-                        response_topic(&kind),
-                        IpcPayload::RawJson(
-                            serde_json::to_value(response).expect("serializable envelope"),
+                let _ = kernel_replies.publish(
+                    &bus,
+                    AstridEvent::Ipc {
+                        metadata: EventMetadata::new("test::admin-response"),
+                        message: IpcMessage::new(
+                            response_topic(&kind),
+                            IpcPayload::RawJson(
+                                serde_json::to_value(response).expect("serializable envelope"),
+                            ),
+                            source,
                         ),
-                        source,
-                    ),
-                });
+                    },
+                );
             }
         };
         let (alice_reply, bob_reply, ()) = tokio::time::timeout(Duration::from_secs(3), async {
@@ -357,8 +368,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn request_ignores_wrong_source_admin_response() {
-        let bus = Arc::new(EventBus::new());
+    async fn request_requires_native_publisher_and_admin_source() {
+        let (bus, kernel_replies) = EventBus::new_kernel();
+        let bus = Arc::new(bus);
         let expected_source = Uuid::from_u128(0x1111);
         let caller = PrincipalId::new("alice").expect("valid principal");
         let client = BusAdminClient::new(Arc::clone(&bus), caller, expected_source)
@@ -385,21 +397,29 @@ mod tests {
                 AdminResponseBody::AgentList(Vec::new()),
             );
             let payload = serde_json::to_value(forged_body).expect("response serializes");
-            let forged = IpcMessage::new(
+            let mut foreign = IpcMessage::new(
                 response_topic(&AdminRequestKind::AgentList),
                 IpcPayload::RawJson(payload),
                 Uuid::from_u128(0x2222),
             );
+            let _ = kernel_replies.publish(
+                &bus_bg,
+                AstridEvent::Ipc {
+                    metadata: EventMetadata::new("test::foreign-admin"),
+                    message: foreign.clone(),
+                },
+            );
+            foreign.source_id = expected_source;
             bus_bg.publish(AstridEvent::Ipc {
-                metadata: EventMetadata::new("test::forged-admin"),
-                message: forged,
+                metadata: EventMetadata::new("test::ordinary-reply"),
+                message: foreign,
             });
         });
 
         let err = client
             .request(AdminRequestKind::AgentList)
             .await
-            .expect_err("wrong-source admin response must be ignored");
+            .expect_err("a reply must carry the publisher stamp and expected source");
         assert!(
             err.to_string().contains("timed out"),
             "unexpected error: {err:#}"

@@ -39,8 +39,10 @@ mod management_caller_uid;
 #[path = "../crates/astrid-gateway/src/auth/revocation_ack/selection.rs"]
 mod gateway_revocation_ack;
 mod hosted_self_retirement;
-#[path = "../crates/astrid-gateway/src/bus_admin/reply.rs"]
+#[path = "../crates/astrid-gateway/src/kernel_reply.rs"]
 mod gateway_admin_reply;
+#[path = "../crates/astrid-events/src/bus/kernel_reply/selection.rs"]
+mod kernel_reply_stamp;
 mod hosted_gateway_admin_reply;
 mod hosted_event_frame;
 #[path = "../crates/astrid-kernel/src/kernel_router/admin/self_device_revocation.rs"]

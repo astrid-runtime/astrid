@@ -35,7 +35,7 @@ pub use admission::{
 };
 pub use bus::{
     EventBus, EventReceiver, HostedElicitAuthority, HostedElicitRejection, HostedElicitReply,
-    HostedElicitWait, NativePromptLease, NativePromptLifetime,
+    HostedElicitWait, KernelReplyPublisher, NativePromptLease, NativePromptLifetime,
 };
 pub use event::{AstridEvent, EventMetadata, GatewayInstallAuthority};
 pub use ipc::IpcMessage;
