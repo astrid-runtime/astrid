@@ -486,9 +486,12 @@ impl CallerContext {
             now,
             |principal| crate::revocations::fences::lookup(principals, principal),
             |owner, key, issued| {
-                let scoped = astrid_storage::gateway_fences::device_address(owner.as_str(), key);
-                devices.get(&scoped).is_some_and(|at| issued <= *at)
-                    || (!key.contains('/') && devices.get(key).is_some_and(|at| issued <= *at))
+                astrid_storage::gateway_fences::rejects_device_bearer(
+                    devices,
+                    owner.as_str(),
+                    key,
+                    issued,
+                )
             },
         ))
     }

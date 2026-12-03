@@ -5,7 +5,7 @@ pub mod fences;
 mod principal_key;
 mod record;
 
-pub use device_address::{DEVICE_OWNER_PREFIX, device_address};
+pub use device_address::{DEVICE_OWNER_PREFIX, device_address, rejects_device_bearer};
 pub use epoch::{Update, decode, encode, update};
 pub use principal_key::{PREFIX as PRINCIPAL_PREFIX, owner as principal_owner};
 pub use record::{REVOCATION_NAMESPACE, decode_row, scan};

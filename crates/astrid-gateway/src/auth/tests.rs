@@ -231,6 +231,53 @@ async fn refresh_keeps_the_invited_identity_when_an_alias_changes_owners() {
     );
 }
 
+#[tokio::test]
+async fn bearer_rechecks_the_same_device_fence_after_compatibility_rows_reload() {
+    use astrid_storage::gateway_fences::{
+        device_address, publish_owned_device, record_owned_device_max,
+    };
+
+    let state = test_state();
+    let store = astrid_storage::MemoryKvStore::new();
+    let owner = PrincipalId::new("alice").unwrap();
+    let peer = PrincipalId::new("bob").unwrap();
+    let fingerprint = "0123456789abcdef";
+    let key = DeviceKeyId::new(fingerprint).unwrap();
+    let owner_token = mint_legacy_bearer(&state.signing.signer, &owner, Some(fingerprint));
+    let peer_token = mint_legacy_bearer(&state.signing.signer, &peer, Some(fingerprint));
+    let owner_address = device_address(owner.as_str(), fingerprint);
+    let address_token = mint_legacy_bearer(&state.signing.signer, &peer, Some(&owner_address));
+    let issued = verify_bearer(&state, &owner_token).unwrap().issued_at_epoch;
+    let peer_issued = verify_bearer(&state, &peer_token).unwrap().issued_at_epoch;
+
+    let durable = record_owned_device_max(&store, &owner, &key, issued)
+        .await
+        .unwrap();
+    publish_owned_device(&state.revoked_key_ids, &owner, &key, durable).unwrap();
+    assert!(verify_bearer(&state, &owner_token).is_err());
+    assert!(verify_bearer(&state, &peer_token).is_ok());
+    assert!(verify_bearer(&state, &address_token).is_ok());
+
+    let (_, recovered) = crate::revocations::load_from_store(&store).await.unwrap();
+    let mut fresh = test_state();
+    Arc::get_mut(&mut fresh).unwrap().signing = SigningMaterial {
+        signer: state.signing.signer.clone(),
+        verifier: state.signing.verifier,
+    };
+    crate::revocations::fences::publish(&mut fresh.revoked_key_ids.write().unwrap(), recovered);
+    assert!(verify_bearer(&fresh, &owner_token).is_err());
+    assert!(verify_bearer(&fresh, &peer_token).is_ok());
+    assert!(verify_bearer(&fresh, &address_token).is_ok());
+
+    crate::revocations::record_device_max(&store, fingerprint, peer_issued)
+        .await
+        .unwrap();
+    let (_, recovered) = crate::revocations::load_from_store(&store).await.unwrap();
+    crate::revocations::fences::publish(&mut fresh.revoked_key_ids.write().unwrap(), recovered);
+    assert!(verify_bearer(&fresh, &peer_token).is_err());
+    assert!(verify_bearer(&fresh, &address_token).is_ok());
+}
+
 #[test]
 fn registered_bearer_uses_current_registration_without_audit_events() {
     let mut state = test_state();
