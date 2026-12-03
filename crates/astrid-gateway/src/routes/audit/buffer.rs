@@ -47,6 +47,18 @@ impl<'a, R> Buffer<'a, R> {
         Self { boundary, previous_ts: None, position: 0, rows: Vec::new(), last: None, continuation: false, limit, scope }
     }
 
+    /// Observe policy narrowing without adding a row to the cursor's position.
+    pub(super) fn restrict_scope(&mut self, filter: Option<&'a str>) -> (result: Result<(), ()>)
+        ensures
+            if narrows(old(self).scope, filter) {
+                result.is_ok() && *final(self) == Self { scope: filter, ..*old(self) }
+            } else { result.is_err() && *final(self) == *old(self) },
+    {
+        if !continues(self.scope, filter) { return Err(()); }
+        self.scope = filter;
+        Ok(())
+    }
+
     /// Return true when the first candidate beyond a full page ends the walk.
     pub(super) fn consider<F: Fn(&R) -> Option<&str>>(
         &mut self, id: u128, timestamp: u64, row: R,
@@ -85,8 +97,7 @@ impl<'a, R> Buffer<'a, R> {
                 &&& final(self).continuation == (old(self).continuation || (after && !added))
             }),
     {
-        if !continues(self.scope, filter) { return Err(()); }
-        self.scope = filter;
+        self.restrict_scope(filter)?;
         self.position = position::run_position(self.previous_ts, self.position, timestamp);
         self.previous_ts = Some(timestamp);
         let at = Coordinate { id, timestamp, offset: self.position };

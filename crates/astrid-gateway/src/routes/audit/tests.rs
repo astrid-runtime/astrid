@@ -7,14 +7,14 @@ use astrid_core::{SessionId, Timestamp};
 use astrid_crypto::KeyPair;
 use chrono::TimeZone;
 
-fn audit_device() -> astrid_events::ipc::DeviceStamp<'static> {
+pub(super) fn audit_device() -> astrid_events::ipc::DeviceStamp<'static> {
     astrid_events::ipc::DeviceStamp {
         fingerprint: Some("0123456789abcdef"),
         registration: Some(uuid::Uuid::from_u128(42)),
     }
 }
 
-fn admin_action(method: &str, target: Option<&str>) -> AuditAction {
+pub(super) fn admin_action(method: &str, target: Option<&str>) -> AuditAction {
     AuditAction::AdminRequest {
         method: method.into(),
         required_capability: "*".into(),
@@ -108,6 +108,8 @@ async fn pagination_narrows_live_without_hiding_the_callers_records() {
     let access = AuditAccess {
         capability_probe: &capability_probe,
         caller_principal: &caller,
+        caller_uid: None,
+        allow_firehose: true,
         device: audit_device(),
         requested_principal: None,
     };
@@ -179,12 +181,16 @@ async fn pagination_cursor_survives_live_narrowing_with_same_second_batch() {
     let firehose_access = AuditAccess {
         capability_probe: &firehose_probe,
         caller_principal: &caller,
+        caller_uid: None,
+        allow_firehose: true,
         device: audit_device(),
         requested_principal: None,
     };
     let self_only_access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
+        caller_uid: None,
+        allow_firehose: true,
         device: audit_device(),
         requested_principal: None,
     };
@@ -228,7 +234,7 @@ async fn pagination_cursor_survives_live_narrowing_with_same_second_batch() {
     let mut cursor = parse_cursor(next_cursor.as_deref()).expect("page-two cursor parses");
     assert_eq!(cursor.timestamp, Some(1_700_000_000));
     assert_eq!(cursor.same_second_offset, 3);
-    assert_eq!(cursor.scope, Some(CursorScope::Principal(caller.clone())));
+    assert_eq!(cursor.scope, Some(CursorScope::SelfOnly(caller.clone())));
     assert_eq!(cursor.anchor_entry_id, Some(entries[1].id.0));
     cursor.scope = validate_cursor_scope(
         cursor.timestamp,
@@ -282,6 +288,8 @@ async fn identity_cursor_survives_same_second_append_between_pages() {
     let access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
+        caller_uid: None,
+        allow_firehose: true,
         device: audit_device(),
         requested_principal: None,
     };
@@ -358,6 +366,8 @@ async fn identity_cursor_missing_anchor_requires_restart() {
     let access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
+        caller_uid: None,
+        allow_firehose: true,
         device: audit_device(),
         requested_principal: None,
     };
@@ -366,6 +376,7 @@ async fn identity_cursor_missing_anchor_requires_restart() {
         same_second_offset: 1,
         scope: Some(CursorScope::Principal(caller.clone())),
         anchor_entry_id: Some(uuid::Uuid::new_v4()),
+        caller_uid: None,
     };
 
     let err = paginate_page(entries, &AuditQuery::default(), &access, cursor, 1)
@@ -401,12 +412,16 @@ async fn exact_limit_page_preserves_scope_cursor_after_hidden_row() {
     let access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
+        caller_uid: None,
+        allow_firehose: true,
         device: audit_device(),
         requested_principal: None,
     };
     let widened_access = AuditAccess {
         capability_probe: &firehose_probe,
         caller_principal: &caller,
+        caller_uid: None,
+        allow_firehose: true,
         device: audit_device(),
         requested_principal: None,
     };
@@ -455,6 +470,8 @@ async fn exact_limit_physical_eof_has_no_continuation_cursor() {
     let access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
+        caller_uid: None,
+        allow_firehose: true,
         device: audit_device(),
         requested_principal: None,
     };
@@ -558,12 +575,16 @@ async fn pagination_cursor_rejects_scope_widening_after_self_only_page() {
     let self_only_access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
+        caller_uid: None,
+        allow_firehose: true,
         device: audit_device(),
         requested_principal: None,
     };
     let firehose_access = AuditAccess {
         capability_probe: &firehose_probe,
         caller_principal: &caller,
+        caller_uid: None,
+        allow_firehose: true,
         device: audit_device(),
         requested_principal: None,
     };
@@ -628,6 +649,8 @@ async fn pagination_rejects_mid_page_scope_widening_after_visible_rows() {
     let access = AuditAccess {
         capability_probe: &capability_probe,
         caller_principal: &caller,
+        caller_uid: None,
+        allow_firehose: true,
         device: audit_device(),
         requested_principal: None,
     };
@@ -677,6 +700,8 @@ async fn pagination_rejects_scope_widening_before_first_visible_row() {
     let access = AuditAccess {
         capability_probe: &capability_probe,
         caller_principal: &caller,
+        caller_uid: None,
+        allow_firehose: true,
         device: audit_device(),
         requested_principal: None,
     };
@@ -736,6 +761,8 @@ async fn identity_cursor_rejects_widening_while_seeking_anchor() {
     let access = AuditAccess {
         capability_probe: &capability_probe,
         caller_principal: &caller,
+        caller_uid: None,
+        allow_firehose: true,
         device: audit_device(),
         requested_principal: None,
     };
@@ -744,6 +771,7 @@ async fn identity_cursor_rejects_widening_while_seeking_anchor() {
         same_second_offset: 1,
         scope: Some(CursorScope::Principal(caller.clone())),
         anchor_entry_id: Some(entries[0].id.0),
+        caller_uid: None,
     };
 
     cursor.scope = validate_cursor_scope(
@@ -768,6 +796,8 @@ fn legacy_cursor_self_view_stays_compatible() {
     let access = AuditAccess {
         capability_probe: &self_only_probe,
         caller_principal: &caller,
+        caller_uid: None,
+        allow_firehose: true,
         device: audit_device(),
         requested_principal: None,
     };
@@ -780,7 +810,7 @@ fn legacy_cursor_self_view_stays_compatible() {
         &access,
     )
     .expect("legacy self-view cursor remains compatible");
-    assert_eq!(bound_scope, Some(CursorScope::Principal(caller)));
+    assert_eq!(bound_scope, Some(CursorScope::SelfOnly(caller)));
 }
 
 #[test]
@@ -794,6 +824,8 @@ fn legacy_cursor_rejects_widening_between_validation_and_pagination() {
     let access = AuditAccess {
         capability_probe: &capability_probe,
         caller_principal: &caller,
+        caller_uid: None,
+        allow_firehose: true,
         device: audit_device(),
         requested_principal: None,
     };
@@ -822,6 +854,8 @@ fn legacy_cursor_rejects_firehose_resume() {
     let access = AuditAccess {
         capability_probe: &firehose_probe,
         caller_principal: &caller,
+        caller_uid: None,
+        allow_firehose: true,
         device: audit_device(),
         requested_principal: None,
     };
@@ -848,6 +882,8 @@ fn legacy_cursor_rejects_explicit_principal_resume() {
     let access = AuditAccess {
         capability_probe: &firehose_probe,
         caller_principal: &caller,
+        caller_uid: None,
+        allow_firehose: true,
         device: audit_device(),
         requested_principal: Some(&requested),
     };

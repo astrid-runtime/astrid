@@ -15,6 +15,7 @@
 //!   caller's own principal.
 
 mod buffer;
+mod owner;
 mod page;
 mod position;
 mod visit;
@@ -22,7 +23,7 @@ mod visit;
 use std::sync::Arc;
 
 use astrid_audit::{AuditAction, AuditEntry, AuditOutcome};
-use astrid_core::PrincipalId;
+use astrid_core::{PrincipalId, PrincipalUid};
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::Request;
@@ -31,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::error::{ErrorBody, GatewayError, GatewayResult};
-use crate::routes::events::{AUDIT_FIREHOSE_CAP, disclosure::requires_firehose};
+use crate::routes::events::AUDIT_FIREHOSE_CAP;
 use crate::routes::principals::caller_from;
 use crate::state::GatewayState;
 
@@ -41,6 +42,7 @@ use page::MAX_LIMIT;
 
 const CURSOR_SCOPE_ALL: &str = "all";
 const CURSOR_SCOPE_PRINCIPAL_PREFIX: char = 'p';
+const CURSOR_SCOPE_SELF_PREFIX: char = 's';
 const CURSOR_SCOPE_CHANGED: &str = "audit visibility widened or changed principal during pagination; restart pagination without a cursor";
 const CURSOR_ANCHOR_MISSING: &str =
     "audit cursor anchor is no longer available; restart pagination without a cursor";
@@ -68,10 +70,8 @@ pub struct AuditQuery {
     /// Page size, default [`page::DEFAULT_LIMIT`], capped at [`MAX_LIMIT`].
     #[serde(default)]
     pub limit: Option<usize>,
-    /// Opaque cursor returned by a previous page. Today the cursor
-    /// is the timestamp of the last entry on the previous page;
-    /// keeping it opaque means we can swap implementations later
-    /// without breaking dashboards.
+    /// Opaque cursor returned by a previous page. The cursor binds its
+    /// boundary to the effective visibility and any signed caller UID.
     #[serde(default)]
     pub cursor: Option<String>,
 }
@@ -119,6 +119,7 @@ pub struct AuditQueryResponse {
 enum CursorScope {
     All,
     Principal(PrincipalId),
+    SelfOnly(PrincipalId),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -127,13 +128,25 @@ struct AuditCursor {
     same_second_offset: usize,
     scope: Option<CursorScope>,
     anchor_entry_id: Option<uuid::Uuid>,
+    caller_uid: Option<PrincipalUid>,
 }
 
 impl CursorScope {
-    fn encode(filter: Option<&str>) -> String {
-        match filter {
-            None => CURSOR_SCOPE_ALL.into(),
-            Some(principal) => format!("{CURSOR_SCOPE_PRINCIPAL_PREFIX}{}", hex::encode(principal)),
+    fn encode(&self) -> String {
+        match self {
+            Self::All => CURSOR_SCOPE_ALL.into(),
+            Self::Principal(principal) => {
+                format!(
+                    "{CURSOR_SCOPE_PRINCIPAL_PREFIX}{}",
+                    hex::encode(principal.as_str())
+                )
+            },
+            Self::SelfOnly(principal) => {
+                format!(
+                    "{CURSOR_SCOPE_SELF_PREFIX}{}",
+                    hex::encode(principal.as_str())
+                )
+            },
         }
     }
 
@@ -141,26 +154,32 @@ impl CursorScope {
         if raw == CURSOR_SCOPE_ALL {
             return Ok(Self::All);
         }
-        let encoded = raw
-            .strip_prefix(CURSOR_SCOPE_PRINCIPAL_PREFIX)
-            .ok_or_else(|| {
-                GatewayError::BadRequest(
-                    "cursor scope must be \"all\" or \"p<hex-encoded-principal>\"".into(),
-                )
-            })?;
+        let (encoded, self_only) = if let Some(alias) = raw.strip_prefix(CURSOR_SCOPE_SELF_PREFIX) {
+            (alias, true)
+        } else if let Some(alias) = raw.strip_prefix(CURSOR_SCOPE_PRINCIPAL_PREFIX) {
+            (alias, false)
+        } else {
+            return Err(GatewayError::BadRequest(
+                "invalid audit cursor scope".into(),
+            ));
+        };
         let principal = String::from_utf8(hex::decode(encoded).map_err(|_| {
             GatewayError::BadRequest("cursor scope principal must be valid hex".into())
         })?)
         .map_err(|_| GatewayError::BadRequest("cursor scope principal must be UTF-8".into()))?;
         let principal = PrincipalId::new(&principal)
             .map_err(|e| GatewayError::BadRequest(format!("invalid cursor principal: {e}")))?;
-        Ok(Self::Principal(principal))
+        Ok(if self_only {
+            Self::SelfOnly(principal)
+        } else {
+            Self::Principal(principal)
+        })
     }
 
     fn principal_filter(&self) -> Option<&PrincipalId> {
         match self {
             Self::All => None,
-            Self::Principal(principal) => Some(principal),
+            Self::Principal(principal) | Self::SelfOnly(principal) => Some(principal),
         }
     }
 
@@ -170,6 +189,12 @@ impl CursorScope {
     // principal B), records skipped above the raw boundary could
     // become newly visible and would otherwise be lost silently.
     fn accepts_continuation_from(&self, previous: &Self) -> bool {
+        if !owner::continues_firehose(
+            !matches!(previous, Self::SelfOnly(_)),
+            !matches!(self, Self::SelfOnly(_)),
+        ) {
+            return false;
+        }
         buffer::continues(
             previous.principal_filter().map(PrincipalId::as_str),
             self.principal_filter().map(PrincipalId::as_str),
@@ -250,6 +275,8 @@ pub async fn get_audit(
     let access = AuditAccess {
         capability_probe: &capability_probe,
         caller_principal: &caller_principal,
+        caller_uid: caller.principal_uid,
+        allow_firehose: initial_firehose,
         device: caller.device_stamp(),
         requested_principal: requested_principal.as_ref(),
     };
@@ -260,8 +287,7 @@ pub async fn get_audit(
     // visibility widens or changes principal. Legacy timestamp-only and raw
     // same-second offset cursors remain accepted only for the unambiguous
     // default self view.
-    let mut cursor = parse_cursor(query.cursor.as_deref())?;
-    cursor.scope = validate_cursor_scope(cursor.timestamp, cursor.scope.as_ref(), &query, &access)?;
+    let cursor = bind_cursor(parse_cursor(query.cursor.as_deref())?, &query, &access)?;
     let (page, next_cursor, requires_firehose) =
         paginate_page(entries, &query, &access, cursor, limit)?;
 
@@ -291,27 +317,67 @@ pub async fn get_audit(
 struct AuditAccess<'a> {
     capability_probe: &'a super::events::CapabilityProbe,
     caller_principal: &'a PrincipalId,
+    caller_uid: Option<PrincipalUid>,
+    allow_firehose: bool,
     device: astrid_events::ipc::DeviceStamp<'a>,
     requested_principal: Option<&'a PrincipalId>,
 }
 
 impl AuditAccess<'_> {
-    fn current_principal_filter(&self) -> Option<&PrincipalId> {
-        let firehose = super::events::caller_holds(
-            self.capability_probe,
-            self.caller_principal,
-            self.device,
-            AUDIT_FIREHOSE_CAP,
-        );
+    fn current_firehose(&self) -> bool {
+        self.allow_firehose
+            && super::events::caller_holds(
+                self.capability_probe,
+                self.caller_principal,
+                self.device,
+                AUDIT_FIREHOSE_CAP,
+            )
+    }
+
+    fn principal_filter(&self, firehose: bool) -> Option<&PrincipalId> {
         page::filter(self.caller_principal, self.requested_principal, firehose)
     }
 
-    fn current_cursor_scope(&self) -> CursorScope {
-        match self.current_principal_filter() {
+    fn cursor_scope(&self, firehose: bool) -> CursorScope {
+        if !firehose {
+            return CursorScope::SelfOnly(self.caller_principal.clone());
+        }
+        match self.principal_filter(firehose) {
             Some(principal) => CursorScope::Principal(principal.clone()),
             None => CursorScope::All,
         }
     }
+
+    fn is_foreign(&self, entry: &AuditEntry) -> bool {
+        owner::requires_firehose(
+            self.caller_principal.as_str(),
+            self.caller_uid.as_ref().map(PrincipalUid::as_bytes),
+            entry.principal.as_ref().map(PrincipalId::as_str),
+            entry.v2.is_some(),
+            entry
+                .v2
+                .as_ref()
+                .and_then(|seal| seal.principal_uid.as_ref())
+                .map(PrincipalUid::as_bytes),
+        )
+    }
+}
+
+fn bind_cursor(
+    mut cursor: AuditCursor,
+    query: &AuditQuery,
+    access: &AuditAccess<'_>,
+) -> GatewayResult<AuditCursor> {
+    if cursor.timestamp.is_some()
+        && !owner::cursor_matches(
+            cursor.caller_uid.as_ref().map(PrincipalUid::as_bytes),
+            access.caller_uid.as_ref().map(PrincipalUid::as_bytes),
+        )
+    {
+        return Err(GatewayError::BadRequest(CURSOR_SCOPE_CHANGED.into()));
+    }
+    cursor.scope = validate_cursor_scope(cursor.timestamp, cursor.scope.as_ref(), query, access)?;
+    Ok(cursor)
 }
 
 fn validate_cursor_scope(
@@ -320,7 +386,7 @@ fn validate_cursor_scope(
     query: &AuditQuery,
     access: &AuditAccess<'_>,
 ) -> GatewayResult<Option<CursorScope>> {
-    let current_scope = access.current_cursor_scope();
+    let current_scope = access.cursor_scope(access.current_firehose());
     match cursor_scope {
         Some(previous_scope) => {
             validate_scope_continuation(previous_scope, &current_scope)?;
@@ -340,7 +406,7 @@ fn validate_legacy_cursor_scope(
     current_scope: &CursorScope,
 ) -> GatewayResult<()> {
     match current_scope {
-        CursorScope::Principal(principal)
+        CursorScope::SelfOnly(principal)
             if query.principal.is_none() && principal == access.caller_principal =>
         {
             Ok(())
@@ -379,67 +445,94 @@ fn paginate_page(
         same_second_offset: cursor_offset,
         scope: cursor_scope,
         anchor_entry_id,
+        ..
     } = cursor;
-    let initial_scope = access.current_principal_filter().map(PrincipalId::as_str);
+    let firehose = access.current_firehose();
+    let initial_scope = access.principal_filter(firehose).map(PrincipalId::as_str);
     let boundary = position::Boundary::new(
         anchor_entry_id.map(|id| id.as_u128()),
         cursor_ts,
         cursor_offset,
     );
     let page = buffer::Buffer::new(limit, initial_scope, boundary);
-    if let Some(previous) = cursor_scope.as_ref()
-        && !buffer::continues(
-            previous.principal_filter().map(PrincipalId::as_str),
-            initial_scope,
-        )
-    {
-        return Err(GatewayError::BadRequest(CURSOR_SCOPE_CHANGED.into()));
+    if let Some(previous) = cursor_scope.as_ref() {
+        validate_scope_continuation(previous, &access.cursor_scope(firehose))?;
     }
-    let page = visit::newest_first(entries, page, |mut page, entry| {
-        let Some(view) = page::matching(
-            render_entry(&entry),
-            query.since,
-            query.until,
-            query.method.as_deref(),
-            |row| (row.ts_epoch, row.method.as_deref()),
-        ) else {
-            return visit::Step::Next(page);
-        };
+    let (page, firehose) =
+        visit::newest_first(entries, (page, firehose), |(mut page, firehose), entry| {
+            let Some(view) = page::matching(
+                render_entry(&entry),
+                query.since,
+                query.until,
+                query.method.as_deref(),
+                |row| (row.ts_epoch, row.method.as_deref()),
+            ) else {
+                return visit::Step::Next((page, firehose));
+            };
 
-        let current_scope = access.current_principal_filter().map(PrincipalId::as_str);
-
-        match page.consider(
-            entry.id.0.as_u128(),
-            view.ts_epoch,
-            view,
-            current_scope,
-            |record| record.principal.as_deref(),
-        ) {
-            Ok(false) => visit::Step::Next(page),
-            Ok(true) => visit::Step::Stop(page),
-            Err(()) => visit::Step::Refused,
-        }
-    })
-    .ok_or_else(|| GatewayError::BadRequest(CURSOR_SCOPE_CHANGED.into()))?;
+            let current_firehose = access.current_firehose();
+            if !owner::continues_firehose(firehose, current_firehose) {
+                return visit::Step::Refused;
+            }
+            let filter = access
+                .principal_filter(current_firehose)
+                .map(PrincipalId::as_str);
+            let foreign = access.is_foreign(&entry);
+            // With a UID-bound cursor, hidden rows must not advance a position
+            // or satisfy an anchor. Legacy raw offsets remain alias-based.
+            if access.caller_uid.is_some()
+                && ((foreign && !current_firehose)
+                    || filter.is_some_and(|alias| view.principal.as_deref() != Some(alias)))
+            {
+                return match page.restrict_scope(filter) {
+                    Ok(()) => visit::Step::Next((page, current_firehose)),
+                    Err(()) => visit::Step::Refused,
+                };
+            }
+            let row = (view, foreign);
+            match page.consider(
+                entry.id.0.as_u128(),
+                row.0.ts_epoch,
+                row,
+                filter,
+                |(record, foreign)| {
+                    if !current_firehose && *foreign {
+                        None
+                    } else {
+                        record.principal.as_deref()
+                    }
+                },
+            ) {
+                Ok(false) => visit::Step::Next((page, current_firehose)),
+                Ok(true) => visit::Step::Stop((page, current_firehose)),
+                Err(()) => visit::Step::Refused,
+            }
+        })
+        .ok_or_else(|| GatewayError::BadRequest(CURSOR_SCOPE_CHANGED.into()))?;
 
     let (page, cursor) = page
         .finish()
         .ok_or_else(|| GatewayError::BadRequest(CURSOR_ANCHOR_MISSING.into()))?;
-    let subscriber = access.caller_principal.as_str();
-    let scoped = page
-        .iter()
-        .any(|row| requires_firehose(subscriber, row.principal.as_deref()))
-        || cursor.is_some_and(|(_, scope)| requires_firehose(subscriber, scope));
-    let next_cursor = cursor.map(|(at, scope)| {
-        format!(
+    let scoped = page.iter().any(|(_, foreign)| *foreign) || (cursor.is_some() && firehose);
+    let next_cursor = cursor.map(|(at, _)| {
+        let mut encoded = format!(
             "{}_{}_{}_{}",
             at.timestamp,
             at.offset,
-            CursorScope::encode(scope),
+            access.cursor_scope(firehose).encode(),
             uuid::Uuid::from_u128(at.id)
-        )
+        );
+        if let Some(uid) = access.caller_uid {
+            encoded.push('_');
+            encoded.push_str(&uid.to_string());
+        }
+        encoded
     });
-    Ok((page, next_cursor, scoped))
+    Ok((
+        page.into_iter().map(|(view, _)| view).collect(),
+        next_cursor,
+        scoped,
+    ))
 }
 
 /// Parse an opaque cursor. New cursors carry a visibility scope and immutable
@@ -477,6 +570,11 @@ fn parse_cursor(cursor: Option<&str>) -> GatewayResult<AuditCursor> {
     let entry_id_str = parts.next().ok_or_else(|| {
         GatewayError::BadRequest("scoped audit cursor must include an entry ID".into())
     })?;
+    let caller_uid = parts
+        .next()
+        .map(str::parse::<PrincipalUid>)
+        .transpose()
+        .map_err(|_| GatewayError::BadRequest("audit cursor principal UID is invalid".into()))?;
     if parts.next().is_some() {
         return Err(GatewayError::BadRequest(
             "audit cursor contains too many fields".into(),
@@ -490,6 +588,7 @@ fn parse_cursor(cursor: Option<&str>) -> GatewayResult<AuditCursor> {
         same_second_offset: off,
         scope: Some(scope),
         anchor_entry_id: Some(anchor_entry_id),
+        caller_uid,
     })
 }
 
@@ -527,3 +626,6 @@ fn render_entry(entry: &AuditEntry) -> Option<AuditEntryView> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod owner_tests;
