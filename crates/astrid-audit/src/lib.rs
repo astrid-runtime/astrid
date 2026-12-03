@@ -94,7 +94,7 @@ pub use log::{
     AuditCapacityProvider, AuditChainAnchorStatus, AuditChainHead, AuditChainPruneState,
     AuditChainStats, AuditGlobalStats, AuditLog, AuditPruneReceipt, AuditRetentionPolicy,
     ChainIssue, ChainVerificationResult, EntryV2Config, LegacyAuditImportReport,
-    PrincipalUidResolver,
+    PrincipalAttribution, PrincipalAuditEntry, PrincipalUidResolver,
 };
 
 // Re-export AuditEntryId from capabilities for convenience

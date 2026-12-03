@@ -44,6 +44,26 @@ mod append_batch;
 #[path = "log/archive.rs"]
 mod archive;
 mod principal_uid;
+
+/// Durable UID attribution for an audit append.
+pub type PrincipalAttribution = principal_uid::UidAttribution<astrid_core::PrincipalUid>;
+
+/// A principal-stamped entry carried by the asynchronous audit writer.
+#[derive(Clone)]
+pub struct PrincipalAuditEntry {
+    /// Kernel session whose audit chain contains the entry.
+    pub session: SessionId,
+    /// Alias carried by the entry and used to locate the physical chain.
+    pub principal: astrid_core::PrincipalId,
+    /// The UID to preserve, or an instruction to resolve the alias once.
+    pub attribution: PrincipalAttribution,
+    /// The exact audited action.
+    pub action: AuditAction,
+    /// Authorization attached to the action.
+    pub authorization: AuthorizationProof,
+    /// The observed outcome.
+    pub outcome: AuditOutcome,
+}
 pub use archive::{AuditArchiveWriter, AuditArchiver};
 #[path = "log/heads_export.rs"]
 mod heads_export;
@@ -576,7 +596,26 @@ impl AuditLog {
             AuditOutcome,
         )>,
     ) -> Vec<AuditResult<AuditEntryId>> {
-        self.append_batch_with_principal_impl(entries).await
+        self.append_batch_with_principal_impl(entries.into_iter().map(
+            |(session, principal, action, authorization, outcome)| PrincipalAuditEntry {
+                session,
+                principal,
+                attribution: PrincipalAttribution::Resolve,
+                action,
+                authorization,
+                outcome,
+            },
+        ))
+        .await
+    }
+
+    /// Append a batch while preserving any attribution pinned by its producer.
+    pub async fn append_batch_with_attribution(
+        &self,
+        entries: Vec<PrincipalAuditEntry>,
+    ) -> Vec<AuditResult<AuditEntryId>> {
+        self.append_batch_with_principal_impl(entries.into_iter())
+            .await
     }
 
     /// Seal the current durable segment for one session/principal chain.

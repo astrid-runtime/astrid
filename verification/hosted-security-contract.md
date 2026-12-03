@@ -235,7 +235,15 @@ alias. The native regression reassigns the alias after terminal result
 handoff and before the applied-change append, then exercises a refused
 write for the old UID. All three signed entries retain the original UID and
 verify in the log under the historical alias. Format v1 retains its
-alias-only signing format. Buffered denial and timeout records, audit
+alias-only signing format. Buffered denials and timeouts keep the pending
+request's captured UID through the host-audit queue and all batch retries.
+When one bounded loss slot combines calls with different attribution, its
+entry deliberately has no UID and cannot acquire the alias's current UID
+at signing. Each lost call with a captured UID commits to that UID in its
+ordered digest. Calls without a captured UID keep their original digest.
+The checked selector keeps mixed attribution unresolved. Native regressions
+cover denial and timeout after alias reassignment, mixed loss without a new
+queue slot, and signing a deliberately unresolved batch entry. Audit
 visibility across alias reuse, joint crash recovery of the profile and
 audit log, and a gateway delivery channel for terminal results remain open.
 A pending approval is process-local.

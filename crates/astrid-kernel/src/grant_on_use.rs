@@ -36,9 +36,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use astrid_capsule::{
-    HostApprovalDecision, HostApprovalScope, HostAuditEvent, HostAuditOutcome, HostAuditSink,
-};
+use astrid_capsule::{HostApprovalDecision, HostApprovalScope, HostAuditEvent, HostAuditOutcome};
 use astrid_core::principal::PrincipalId;
 use astrid_core::profile::PrincipalProfile;
 use astrid_events::ipc::{
@@ -178,17 +176,6 @@ fn process_event(
 
 /// Record a grant-on-use decision on the audit log. The dispatcher committed
 /// the prompt under the same `request_id` before publishing it.
-fn audit_grant(
-    kernel: &Kernel,
-    principal: &str,
-    event: HostAuditEvent<'_>,
-    outcome: HostAuditOutcome<'_>,
-) {
-    if let Ok(principal) = PrincipalId::new(principal) {
-        kernel.audit_sink.record(&principal, event, outcome);
-    }
-}
-
 fn audit_grant_decision(
     kernel: &Kernel,
     entry: &PendingGrant,
@@ -197,15 +184,22 @@ fn audit_grant_decision(
     via: &str,
     outcome: HostAuditOutcome<'_>,
 ) {
-    let decision = HostAuditEvent::ApprovalDecided(HostApprovalDecision {
+    let decision = HostApprovalDecision {
         request_id: Some(request_id),
         request: None,
         action: GRANT_ACTION,
         resource: &entry.capsule_id,
         scope,
         via,
-    });
-    audit_grant(kernel, &entry.principal, decision, outcome);
+    };
+    if let Ok(principal) = PrincipalId::new(&entry.principal) {
+        kernel.audit_sink.record_captured_approval(
+            &principal,
+            entry.principal_uid,
+            decision,
+            outcome,
+        );
+    }
 }
 
 fn record_grant_request(

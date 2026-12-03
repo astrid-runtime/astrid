@@ -454,6 +454,48 @@ async fn batch_keeps_an_unresolved_uid_while_waiting_for_the_coordinator() {
 }
 
 #[tokio::test]
+async fn attributed_batch_keeps_an_ambiguous_slot_unresolved_and_a_pinned_slot_bound() {
+    use crate::{PrincipalAttribution, PrincipalAuditEntry};
+
+    let log = AuditLog::in_memory(runtime());
+    let original = PrincipalUid::from_bytes([7; 32]);
+    let current = PrincipalUid::from_bytes([8; 32]);
+    let mut enabled = config(&key(1));
+    enabled.principals = Some(Arc::new(Uids(std::sync::Mutex::new(Some(current)))));
+    log.enable_entry_v2(enabled).await.unwrap();
+    let session = SessionId::new();
+    let principal = alice();
+    let records = [
+        PrincipalAttribution::Pinned(None),
+        PrincipalAttribution::Pinned(Some(original)),
+    ]
+    .map(|attribution| PrincipalAuditEntry {
+        session: session.clone(),
+        principal: principal.clone(),
+        attribution,
+        action: AuditAction::ConfigReloaded,
+        authorization: AuthorizationProof::System {
+            reason: "test".into(),
+        },
+        outcome: AuditOutcome::success(),
+    });
+    let written = log
+        .append_batch_with_attribution(records.into_iter().collect())
+        .await;
+    assert!(written.iter().all(Result::is_ok));
+    let entries = log
+        .get_principal_entries(&session, Some(&principal))
+        .await
+        .unwrap();
+    let uids: Vec<_> = entries
+        .iter()
+        .map(|entry| entry.v2.as_ref().unwrap().principal_uid)
+        .collect();
+    assert_eq!(uids, [None, Some(original)]);
+    assert!(log.verify_chain(&session).await.unwrap().valid);
+}
+
+#[tokio::test]
 async fn batch_appends_and_actors_are_signed_in_sequence() {
     let log = AuditLog::in_memory(runtime());
     log.enable_entry_v2(config(&key(1))).await.unwrap();

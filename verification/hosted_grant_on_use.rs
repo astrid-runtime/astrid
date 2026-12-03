@@ -192,4 +192,24 @@ fn terminal_result_lane<T, F: FnOnce() -> T>(
     crate::grant_result_selection::deliver_native(native, exact && reserved, send)
 }
 
+/// Two different captured owners of one alias cannot give a loss summary
+/// either owner's UID, including after another call joins that summary.
+fn mixed_grant_loss_stays_unresolved<F: FnOnce() -> Option<u64>>(
+    first: u64,
+    second: u64,
+    later: crate::audit_principal_uid::UidAttribution<u64>,
+    resolve_now: F,
+) -> (attributed: Option<u64>)
+    requires first != second,
+    ensures attributed.is_none(),
+{
+    use crate::audit_principal_uid::UidAttribution;
+    let first = UidAttribution::Pinned(Some(first));
+    let second = UidAttribution::Pinned(Some(second));
+    let lost = first.merge_loss(second);
+    assert(lost == UidAttribution::Pinned(None));
+    let merged = lost.merge_loss(later);
+    merged.resolve(resolve_now)
+}
+
 }

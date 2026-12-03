@@ -35,11 +35,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use astrid_audit::PrincipalAttribution;
 use astrid_audit::host_call::{HOST_CALL_CLASSES, HostCallOutcome};
 use astrid_audit::{AuditAction, AuditLog, AuditOutcome, AuthorizationProof, CapsuleActor};
 use astrid_capsule::{
-    HostAuditActor, HostAuditEvent, HostAuditOutcome, HostAuditReceipt, HostAuditRefusal,
-    HostAuditSink,
+    HostApprovalDecision, HostAuditActor, HostAuditEvent, HostAuditOutcome, HostAuditReceipt,
+    HostAuditRefusal, HostAuditSink,
 };
 use astrid_config::types::AuditConfig;
 use astrid_core::{PrincipalId, SessionId, Timestamp};
@@ -532,6 +533,34 @@ impl KernelAuditSink {
         outcome: HostAuditOutcome<'_>,
         at: Timestamp,
     ) {
+        self.record_attributed_at(principal, PrincipalAttribution::Resolve, event, outcome, at);
+    }
+
+    /// Queue a decision using the principal UID captured at operation admission.
+    pub(crate) fn record_captured_approval(
+        &self,
+        principal: &PrincipalId,
+        uid: astrid_core::PrincipalUid,
+        decision: HostApprovalDecision<'_>,
+        outcome: HostAuditOutcome<'_>,
+    ) {
+        self.record_attributed_at(
+            principal,
+            PrincipalAttribution::Pinned(Some(uid)),
+            HostAuditEvent::ApprovalDecided(decision),
+            outcome,
+            Timestamp::now(),
+        );
+    }
+
+    fn record_attributed_at(
+        &self,
+        principal: &PrincipalId,
+        attribution: PrincipalAttribution,
+        event: HostAuditEvent<'_>,
+        outcome: HostAuditOutcome<'_>,
+        at: Timestamp,
+    ) {
         if matches!(event, HostAuditEvent::FileProbe { .. })
             && matches!(outcome, HostAuditOutcome::Allowed)
             && !self.policy.persist_path_probes
@@ -547,6 +576,7 @@ impl KernelAuditSink {
         self.enqueue(
             principal,
             Call {
+                attribution,
                 action,
                 outcome,
                 detail,
@@ -614,6 +644,7 @@ impl HostAuditSink for KernelAuditSink {
         self.enqueue(
             principal,
             Call {
+                attribution: PrincipalAttribution::Resolve,
                 action,
                 outcome: HostCallOutcome::Denied,
                 detail: truncate_guest_str(&format!("fail-closed audit unavailable: {reason}")),

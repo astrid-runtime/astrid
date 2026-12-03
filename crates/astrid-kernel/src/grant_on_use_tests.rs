@@ -706,6 +706,85 @@ async fn terminal_grant_audit_keeps_the_original_uid_across_alias_reassignment()
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn buffered_grant_denial_and_timeout_sign_the_offer_uid() {
+    use astrid_audit::{AuditAction, EntryV2Config, KeyRole};
+    use astrid_core::PrincipalUid;
+
+    let (_dir, _home, kernel) = fixture().await;
+    let alias = PrincipalId::new("x").unwrap();
+    let original = PrincipalUid::from_bytes([7; 32]);
+    let current = PrincipalUid::from_bytes([8; 32]);
+    kernel
+        .principal_directory
+        .register(alias.clone(), current)
+        .unwrap();
+    kernel
+        .audit_log
+        .enable_entry_v2(EntryV2Config {
+            audit_key: Arc::new(astrid_crypto::KeyPair::generate()),
+            genesis_roles: vec![(KeyRole::AuditV1, Arc::clone(&kernel.runtime_key))],
+            principals: Some(Arc::new(kernel.principal_directory.clone())),
+        })
+        .await
+        .unwrap();
+
+    let permit = Arc::new(tokio::sync::Semaphore::new(2));
+    let pending = |deadline| super::PendingGrant {
+        principal: alias.to_string(),
+        principal_uid: original,
+        origin: astrid_events::ipc::MessageOrigin::System,
+        device: astrid_events::ipc::DeviceStamp::default().into(),
+        request_owner: test_request_owner(),
+        capsule_id: "cap".into(),
+        deadline,
+        _permit: Arc::clone(&permit).try_acquire_owned().unwrap(),
+    };
+    let now = astrid_runtime::time::Instant::now();
+    let mut grants = std::collections::HashMap::from([
+        ("denied".to_owned(), pending(now + Duration::from_secs(10))),
+        ("expired".to_owned(), pending(now)),
+    ]);
+    let response = IpcMessage::new(
+        Topic::approval_response("denied"),
+        IpcPayload::ApprovalResponse {
+            request_id: "denied".into(),
+            decision: "deny".into(),
+            reason: None,
+        },
+        uuid::Uuid::nil(),
+    )
+    .with_principal(alias.as_str())
+    .with_request_owner(test_request_owner());
+    super::handle_grant_response(
+        &kernel,
+        &mut grants,
+        &response,
+        &EventMetadata::new("test"),
+        "denied",
+        "deny",
+    );
+    super::expire_pending(&kernel, &mut grants);
+    assert!(grants.is_empty());
+
+    let entries = drained_entries(&kernel, alias.as_str(), 2, |_| true).await;
+    assert_eq!(entries.len(), 2);
+    for (entry, expected) in entries.iter().zip(["denied", "expired"]) {
+        assert!(
+            matches!(&entry.action, AuditAction::ApprovalDenied { request_id: Some(id), .. } if id == expected)
+        );
+        assert_eq!(entry.v2.as_ref().unwrap().principal_uid, Some(original));
+    }
+    assert!(
+        kernel
+            .audit_log
+            .verify_chain(&kernel.session_id)
+            .await
+            .unwrap()
+            .valid
+    );
+}
+
 /// A denied grant-on-use prompt records the denial and no grant.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deny_is_audited_without_a_grant() {
