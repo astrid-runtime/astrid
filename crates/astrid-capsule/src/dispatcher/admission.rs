@@ -156,12 +156,7 @@ impl EventDeliveryAdmitter for Admitter {
         let principal = message.and_then(|message| message.principal.as_deref());
         let grant_subject = self.queues.resolver.get().and_then(|resolver| {
             let message = message?;
-            resolver.grant_subject(
-                &topic,
-                principal,
-                message.request_owner,
-                Some((message.origin, message.transport_principal_uid)),
-            )
+            resolver.grant_subject(&topic, principal, message.request_owner, Some(message))
         });
         let (matches, grants) = collect_matching_interceptors(
             &self.registry,

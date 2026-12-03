@@ -75,6 +75,8 @@ async fn grant_prompt_is_committed_before_it_is_published() {
             principal: PrincipalId::new("alice").unwrap(),
             uid: astrid_core::PrincipalUid::from_bytes([7; 32]),
             request_owner: RequestOwnerId::generate(),
+            origin: Default::default(),
+            device: Default::default(),
         },
         "search-tool".to_owned(),
     )

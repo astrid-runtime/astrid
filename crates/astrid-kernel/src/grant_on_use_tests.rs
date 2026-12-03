@@ -650,7 +650,8 @@ async fn queued_grant_refuses_alias_reassigned_before_profile_write() {
         &kernel,
         alias.as_str(),
         original,
-        "cap"
+        "cap",
+        astrid_events::ipc::DeviceStamp::default(),
     ));
     assert!(
         std::future::poll_fn(|cx| std::task::Poll::Ready(grant.as_mut().poll(cx)))
@@ -670,4 +671,123 @@ async fn queued_grant_refuses_alias_reassigned_before_profile_write() {
     assert_eq!(grant.await, None);
     assert!(on_disk_capsules(&home, "x").is_empty());
     assert!(on_disk_capsules(&home, "former-x").is_empty());
+}
+
+#[tokio::test]
+async fn queued_device_grant_refuses_retirement_with_the_registration_still_on_disk() {
+    use astrid_core::profile::{AuthMethod, DeviceKey, DeviceKeyId, DeviceScope};
+    use astrid_events::ipc::DeviceStamp;
+
+    let (_dir, home, kernel) = fixture().await;
+    let principal = PrincipalId::default();
+    let uid = kernel.principal_directory.uid_for(&principal).unwrap();
+    let device = DeviceKey::new("ab".repeat(32), DeviceScope::Full, None, 0);
+    let key = DeviceKeyId::new(device.key_id.clone()).unwrap();
+    let registration = device.registration_id;
+    let mut profile = PrincipalProfile::load_required(&home, &principal).unwrap();
+    if !profile.auth.methods.contains(&AuthMethod::Keypair) {
+        profile.auth.methods.push(AuthMethod::Keypair);
+    }
+    profile.auth.public_keys.push(device);
+    profile.save(&home, &principal).unwrap();
+    let stamp = DeviceStamp {
+        fingerprint: Some(key.as_str()),
+        registration: registration.map(Into::into),
+    };
+    let writer = kernel.admin_write_lock.lock().await;
+    let mut grant = std::pin::pin!(super::grant_capsule(
+        &kernel,
+        principal.as_str(),
+        uid,
+        "new-capsule",
+        stamp,
+    ));
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(grant.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+    kernel
+        .native_device_fences
+        .publish(uid, &key, stamp.registration)
+        .unwrap()
+        .persist(kernel.kv.as_ref())
+        .await
+        .unwrap();
+    drop(writer);
+
+    assert_eq!(grant.await, None);
+    let recovered = PrincipalProfile::load_required(&home, &principal).unwrap();
+    assert!(
+        recovered
+            .active_registration(&key, stamp.registration)
+            .is_some()
+    );
+    assert!(
+        !recovered
+            .capsules
+            .iter()
+            .any(|capsule| capsule == "new-capsule")
+    );
+}
+
+#[tokio::test]
+async fn different_device_generation_cannot_consume_a_hosted_grant_offer() {
+    use astrid_events::ipc::MessageOrigin;
+
+    let (_dir, _home, kernel) = fixture().await;
+    let principal = PrincipalId::default();
+    let uid = kernel.principal_directory.uid_for(&principal).unwrap();
+    let request_id = "bound-device-offer";
+    let owner = test_request_owner();
+    let registration = uuid::Uuid::new_v4();
+    let mut offer = IpcMessage::new(
+        Topic::approval_request(),
+        IpcPayload::GrantRequired {
+            request_id: request_id.into(),
+            request_owner: owner.to_string(),
+            principal: principal.to_string(),
+            capsule_id: "new-capsule".into(),
+        },
+        uuid::Uuid::nil(),
+    )
+    .with_principal(principal.as_str())
+    .with_request_owner(owner)
+    .with_origin(MessageOrigin::LocalSocket);
+    offer.device_key_id = Some("abcdef0123456789".into());
+    offer.device_registration_id = Some(registration);
+    let mut pending = std::collections::HashMap::new();
+    let inflight = Arc::new(tokio::sync::Semaphore::new(1));
+    super::process_event(
+        &kernel,
+        &inflight,
+        &mut pending,
+        &AstridEvent::Ipc {
+            metadata: EventMetadata::new("test-dispatcher").with_grant_principal_uid(uid),
+            message: offer,
+        },
+    );
+
+    let mut response = IpcMessage::new(
+        Topic::approval_response(request_id),
+        IpcPayload::ApprovalResponse {
+            request_id: request_id.into(),
+            decision: "deny".into(),
+            reason: None,
+        },
+        uuid::Uuid::nil(),
+    )
+    .with_principal(principal.as_str())
+    .with_request_owner(owner)
+    .with_origin(MessageOrigin::LocalSocket);
+    response.device_key_id = Some("abcdef0123456789".into());
+    response.device_registration_id = Some(uuid::Uuid::new_v4());
+    response.transport_principal_uid = Some(*uid.as_bytes());
+
+    super::handle_grant_response(&kernel, &mut pending, &response, request_id, "deny");
+    assert!(pending.contains_key(request_id));
+
+    response.device_registration_id = Some(registration);
+    super::handle_grant_response(&kernel, &mut pending, &response, request_id, "deny");
+    assert!(!pending.contains_key(request_id));
 }

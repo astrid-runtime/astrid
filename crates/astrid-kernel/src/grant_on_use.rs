@@ -42,7 +42,9 @@ use astrid_capsule::{
 };
 use astrid_core::principal::PrincipalId;
 use astrid_core::profile::PrincipalProfile;
-use astrid_events::ipc::{IpcMessage, IpcPayload, Topic};
+use astrid_events::ipc::{
+    DeviceStamp, IpcMessage, IpcPayload, MessageOrigin, OwnedDeviceStamp, Topic,
+};
 use astrid_events::{AstridEvent, EventMetadata};
 use tracing::{info, warn};
 
@@ -50,6 +52,9 @@ use crate::Kernel;
 
 #[path = "grant_profile_write.rs"]
 mod grant_profile_write;
+
+#[path = "grant_response_authority.rs"]
+mod grant_response_authority;
 
 /// Maximum time the per-request awaiter waits for a consent response before it
 /// drops fail-closed, in milliseconds. Mirrors `host/approval.rs`'s
@@ -127,6 +132,8 @@ pub(crate) fn spawn_grant_on_use_handler(kernel: Arc<Kernel>) -> astrid_runtime:
 struct PendingGrant {
     principal: String,
     principal_uid: astrid_core::PrincipalUid,
+    origin: MessageOrigin,
+    device: OwnedDeviceStamp,
     request_owner: astrid_events::ipc::RequestOwnerId,
     capsule_id: String,
     deadline: astrid_runtime::time::Instant,
@@ -279,6 +286,8 @@ fn record_grant_request(
         PendingGrant {
             principal: principal.to_owned(),
             principal_uid,
+            origin: message.origin,
+            device: message.device_stamp().into(),
             request_owner: stamped_owner,
             capsule_id: capsule_id.to_owned(),
             deadline,
@@ -336,6 +345,31 @@ fn handle_grant_response(
             got_request_owner = got_request_owner.as_deref().unwrap_or("<none>"),
             capsule = %entry.capsule_id,
             "grant-on-use: rejected response from the wrong authenticated request owner"
+        );
+        return;
+    }
+
+    let offered = entry.device.as_stamp();
+    let response = message.device_stamp();
+    if !grant_response_authority::matches(
+        entry.origin == message.origin,
+        entry.origin != MessageOrigin::System,
+        entry.principal_uid.as_bytes(),
+        message.transport_principal_uid.as_ref(),
+        (
+            offered.fingerprint,
+            offered.registration.map(|id| id.as_u128()),
+        ),
+        (
+            response.fingerprint,
+            response.registration.map(|id| id.as_u128()),
+        ),
+    ) {
+        warn!(
+            security_event = true,
+            %request_id,
+            principal = %entry.principal,
+            "grant-on-use: response transport authority differs from the original offer"
         );
         return;
     }
@@ -406,6 +440,7 @@ async fn complete_grant(kernel: &Arc<Kernel>, request_id: &str, entry: PendingGr
         &entry.principal,
         entry.principal_uid,
         &entry.capsule_id,
+        entry.device.as_stamp(),
     )
     .await;
     let granted = applied.is_some();
@@ -473,6 +508,7 @@ async fn grant_capsule(
     principal: &str,
     uid: astrid_core::PrincipalUid,
     capsule_id: &str,
+    device: DeviceStamp<'_>,
 ) -> Option<bool> {
     let Ok(pid) = PrincipalId::new(principal) else {
         warn!(
@@ -486,11 +522,24 @@ async fn grant_capsule(
 
     // Serialize with `agent modify` (#993) so the load-modify-save is atomic.
     let _guard = kernel.admin_write_lock.lock().await;
+    let _retirement = kernel.capabilities.try_hold_unfenced_principal(&pid)?;
     kernel
         .principal_directory
         .with_live_uid_binding(uid, |current| {
             Ok(if current == &pid {
-                apply_capsule_grant(kernel, current, capsule_id)
+                if device.fingerprint.is_some() {
+                    let mut applied = None;
+                    kernel
+                        .native_device_fences
+                        .with_unfenced(uid, device, &mut || {
+                            applied = apply_capsule_grant(kernel, current, capsule_id, device);
+                        });
+                    applied
+                } else if device.registration.is_none() {
+                    apply_capsule_grant(kernel, current, capsule_id, device)
+                } else {
+                    None
+                }
             } else {
                 None
             })
@@ -500,7 +549,12 @@ async fn grant_capsule(
         .flatten()
 }
 
-fn apply_capsule_grant(kernel: &Arc<Kernel>, pid: &PrincipalId, capsule_id: &str) -> Option<bool> {
+fn apply_capsule_grant(
+    kernel: &Arc<Kernel>,
+    pid: &PrincipalId,
+    capsule_id: &str,
+    device: DeviceStamp<'_>,
+) -> Option<bool> {
     use crate::kernel_router::admin::handlers::{apply_set_delta, principal_profile_path};
 
     let path = principal_profile_path(kernel, pid);
@@ -508,7 +562,13 @@ fn apply_capsule_grant(kernel: &Arc<Kernel>, pid: &PrincipalId, capsule_id: &str
         &path,
         capsule_id,
         |path| match PrincipalProfile::load_required_from_path(path) {
-            Ok(profile) if profile.enabled => Some(profile),
+            Ok(profile) if profile.enabled => {
+                if let Some(fingerprint) = device.fingerprint {
+                    let key = astrid_core::profile::DeviceKeyId::new(fingerprint).ok()?;
+                    profile.active_registration(&key, device.registration)?;
+                }
+                Some(profile)
+            },
             Ok(_) => None,
             Err(e) => {
                 warn!(

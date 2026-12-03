@@ -328,7 +328,7 @@ impl EventDispatcher {
                     &topic,
                     caller_principal,
                     message.request_owner,
-                    Some((message.origin, message.transport_principal_uid)),
+                    Some(message),
                 )
             });
             let matches = find_matching_interceptors(

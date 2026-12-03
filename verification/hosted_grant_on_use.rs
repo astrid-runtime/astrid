@@ -1,5 +1,7 @@
 //! Compose grant offer admission with the later profile writer binding.
 use crate::grant_owner::expected_uid;
+use crate::grant_response_authority::matches;
+use crate::native_device_fence_address::release_pair;
 use crate::principal_binding::{matches_pair, select};
 use vstd::prelude::*;
 
@@ -33,6 +35,42 @@ fn admitted_grant<T, R, F: FnOnce(T) -> R>(
     } else {
         None
     }
+}
+
+/// Correlate the transport response before releasing the profile operation.
+/// The current-registration and retirement observations are supplied by the
+/// native profile and fence guards.
+fn responsive_grant<R, F: FnOnce() -> R>(
+    same_origin: bool,
+    external: bool,
+    offered_uid: &[u8; 32],
+    response_uid: Option<&[u8; 32]>,
+    offered: (Option<&str>, Option<u128>),
+    response: (Option<&str>, Option<u128>),
+    current_registration: bool,
+    retired_registration: bool,
+    apply: F,
+) -> (out: Option<R>)
+    requires apply.requires(()),
+    ensures
+        if same_origin
+            && (if external { response_uid matches Some(uid) && uid@ == offered_uid@ }
+                else { response_uid.is_none() })
+            && (match (offered.0, response.0) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a@ == b@,
+                _ => false,
+            })
+            && offered.1 == response.1
+            && current_registration && !retired_registration {
+            out matches Some(result) && apply.ensures((), result)
+        } else { out.is_none() },
+{
+    if !matches(same_origin, external, offered_uid, response_uid, offered, response)
+        || !current_registration {
+        return None;
+    }
+    release_pair(false, retired_registration, apply)
 }
 
 }

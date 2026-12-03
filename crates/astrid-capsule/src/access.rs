@@ -106,6 +106,8 @@ pub(crate) struct GrantSubject {
     principal: PrincipalId,
     uid: astrid_core::PrincipalUid,
     request_owner: astrid_events::ipc::RequestOwnerId,
+    origin: astrid_events::ipc::MessageOrigin,
+    device: astrid_events::ipc::OwnedDeviceStamp,
 }
 
 /// Publish a grant-on-first-use [`astrid_events::ipc::IpcPayload::GrantRequired`]
@@ -146,13 +148,17 @@ pub(crate) async fn emit_grant_required(
         principal: subject.principal.to_string(),
         capsule_id,
     };
-    let message = astrid_events::ipc::IpcMessage::new(
+    let mut message = astrid_events::ipc::IpcMessage::new(
         astrid_events::ipc::Topic::approval_request(),
         payload,
         uuid::Uuid::nil(), // Kernel-originated; the grant handler requires nil source.
     )
     .with_principal(subject.principal.to_string())
-    .with_request_owner(request_owner);
+    .with_request_owner(request_owner)
+    .with_origin(subject.origin);
+    let device = subject.device.as_stamp();
+    message.device_key_id = device.fingerprint.map(str::to_owned);
+    message.device_registration_id = device.registration;
     event_bus.publish(astrid_events::AstridEvent::Ipc {
         message,
         metadata: astrid_events::EventMetadata::new("dispatcher")
@@ -261,23 +267,26 @@ impl CapsuleAccessResolver {
         topic: &str,
         principal: Option<&str>,
         request_owner: Option<astrid_events::ipc::RequestOwnerId>,
-        transport: Option<(astrid_events::ipc::MessageOrigin, Option<[u8; 32]>)>,
+        transport: Option<&astrid_events::ipc::IpcMessage>,
     ) -> Option<GrantSubject> {
         let request_owner = request_owner?;
         if !is_user_invocable_surface(topic) {
             return None;
         }
         let principal = PrincipalId::new(principal?).ok()?;
-        let (external, stamp) = transport.map_or((false, None), |(origin, stamp)| {
-            (
-                matches!(
-                    origin,
-                    astrid_events::ipc::MessageOrigin::LocalSocket
-                        | astrid_events::ipc::MessageOrigin::RemoteGateway
-                ),
-                stamp,
-            )
-        });
+        let origin = transport.map(|message| message.origin).unwrap_or_default();
+        let external = matches!(
+            origin,
+            astrid_events::ipc::MessageOrigin::LocalSocket
+                | astrid_events::ipc::MessageOrigin::RemoteGateway
+        );
+        let stamp = transport.and_then(|message| message.transport_principal_uid);
+        let device = transport
+            .map(astrid_events::ipc::IpcMessage::device_stamp)
+            .unwrap_or_default();
+        if device.fingerprint.is_none() && device.registration.is_some() {
+            return None;
+        }
         let expected = grant_owner::expected_uid(external, stamp)
             .ok()?
             .map(astrid_core::PrincipalUid::from_bytes);
@@ -290,6 +299,8 @@ impl CapsuleAccessResolver {
             principal,
             uid,
             request_owner,
+            origin,
+            device: device.into(),
         })
     }
 

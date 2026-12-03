@@ -169,9 +169,18 @@ after the UID and alias checks. The verified writer passes one selected profile
 path to the strict reader and, when the exact capsule changes the grant set,
 passes that same path and the changed profile to the save adapter. The
 reserved-dispatch and queued-writer regressions check the native boundaries.
-The proofs assume correct path resolution, profile decoding and atomic
-persistence. Responder device retirement at the profile write and audit
-ordering remain open. A pending approval is process-local.
+The approval response must match the offered transport, device fingerprint and
+registration, and an external response must carry the same authenticated UID.
+Under the writer lock the kernel holds the principal retirement and directory
+views. For a keyed response it also holds the durable device fence view and
+checks the exact registration in the loaded profile before the mutation.
+Verus composes responder correlation and the live device-fence selector. A
+native regression publishes the retirement fence while a grant awaits the
+writer and refuses the effect even though the profile still lists the device.
+The proofs assume correct path resolution, profile decoding, native lock
+correspondence and atomic persistence. The original native connection lifetime,
+unkeyed bearer expiry, and terminal audit and result delivery remain open.
+A pending approval is process-local.
 
 ## Hosted management IPC inventory
 
