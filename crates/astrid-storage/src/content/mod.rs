@@ -55,8 +55,9 @@ pub(crate) use projection_names::{
     projection_name_comparison_key, visit_raw_projection_collisions,
     visit_raw_protected_authority_collisions,
 };
+pub(crate) use store::CatalogObservation;
 #[cfg(not(target_family = "wasm"))]
-pub(crate) use store::{CatalogObservation, NATIVE_CONTENT_BATCH_BYTES};
+pub(crate) use store::NATIVE_CONTENT_BATCH_BYTES;
 pub use store::{
     PrincipalContentReadHandle, PrincipalContentStore, WorkspaceBindingLifecycle,
     WorkspaceBranchBinding, WorkspaceBranchDescriptor, WorkspaceBranchError, WorkspaceBranchStore,
