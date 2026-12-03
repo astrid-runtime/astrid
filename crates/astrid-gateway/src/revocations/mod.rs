@@ -37,10 +37,13 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
+mod device_audit;
+
 use anyhow::Context;
 use astrid_core::{PrincipalId, profile::DeviceKeyId};
 use astrid_storage::kv::KvEntryVisitor;
 use astrid_storage::{KvStore, StorageError, StorageResult};
+use device_audit::{parse_pair_revoke_audit, record_watched_device_revocation};
 
 pub use astrid_storage::gateway_fences::REVOCATION_NAMESPACE;
 const DEVICE_PREFIX: &str = "device/";
@@ -285,14 +288,23 @@ impl RecoveredFences {
                 StorageError::InvalidKey(format!("invalid fence fingerprint {key:?}"))
             })?;
             let address = revocation_store::device_address(owner.as_str(), fingerprint.as_str());
-            fences::install_row(&mut self.devices, address, epoch);
+            fences::publish_one(&mut self.devices, address, epoch);
         } else if let Some(id) = key.strip_prefix(DEVICE_PREFIX) {
-            if id.is_empty() || id.contains('/') {
-                return Err(StorageError::InvalidKey(format!(
-                    "invalid device revocation key {key:?}"
-                )));
-            }
-            fences::install_row(&mut self.devices, id.to_owned(), epoch);
+            let invalid =
+                || StorageError::InvalidKey(format!("invalid device revocation key {key:?}"));
+            let address = if let Some((owner, fingerprint)) = id.split_once('/') {
+                let owner = PrincipalId::new(owner).map_err(|_| invalid())?;
+                if fingerprint.is_empty() || fingerprint.contains('/') {
+                    return Err(invalid());
+                }
+                revocation_store::device_address(owner.as_str(), fingerprint)
+            } else {
+                if id.is_empty() {
+                    return Err(invalid());
+                }
+                id.to_owned()
+            };
+            fences::publish_one(&mut self.devices, address, epoch);
         } else {
             let principal = revocation_store::principal_owner(key)
                 .and_then(|alias| PrincipalId::new(alias).ok())
@@ -672,10 +684,9 @@ fn watch_principals(
 }
 
 /// Spawn the per-device bearer-revocation watcher. Subscribes to the kernel's
-/// audit topic and adds a device's `key_id` to `revoked_key_ids` whenever a
-/// successful `admin.auth.pair.revoke` admin op lands, so a live device-scoped
-/// bearer is rejected at the HTTP edge immediately (the kernel cap-gate already
-/// fails it closed — this is defense in depth on the bearer).
+/// audit topic. An unambiguous owner gets a scoped fence. A valid fingerprint
+/// with no unambiguous owner keeps the historical global fence. The audit
+/// caller never supplies the owner.
 ///
 /// Detached: terminates when the bus is dropped (daemon shutdown). With a
 /// control KV, a successful CAS or MAX fallback is restored by startup
@@ -715,54 +726,8 @@ fn watch_devices(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(event) = receive_live(&mut receiver, stop.as_mut()).await {
-            let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
+            let Some(audit) = parse_pair_revoke_audit(&event) else {
                 continue;
-            };
-            let astrid_events::ipc::IpcPayload::RawJson(val) = &message.payload else {
-                continue;
-            };
-            // The top-level `method` is the kernel's wire-name for the op (see
-            // `admin_request_method`). Only successful device revocations evict.
-            if val.get("method").and_then(serde_json::Value::as_str)
-                != Some("admin.auth.pair.revoke")
-            {
-                continue;
-            }
-            if val.get("outcome").and_then(serde_json::Value::as_str) != Some("success") {
-                continue;
-            }
-            // `key_id` lives in the sanitized request params (a non-secret
-            // fingerprint, recorded verbatim): `params.params.key_id`.
-            let Some(key_id) = val
-                .get("params")
-                .and_then(|p| p.get("params"))
-                .and_then(|p| p.get("key_id"))
-                .and_then(serde_json::Value::as_str)
-            else {
-                tracing::warn!(
-                    audit = ?val,
-                    "pair-device revoke audit event missing key_id — cannot evict bearer"
-                );
-                continue;
-            };
-            // `ts_epoch` from the audit envelope is the revocation moment; a
-            // bearer minted at-or-before it is dead, one minted after a re-pair
-            // survives. Mirrors the principal-level `AgentDelete` watcher.
-            let ts_epoch = val
-                .get("ts_epoch")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or_else(|| {
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| d.as_secs())
-                });
-            let requested_epoch = if storage.is_some() {
-                ts_epoch
-            } else {
-                // Without a durable backend, preserve the watcher's historic
-                // fail-closed behavior rather than allowing a future bearer
-                // to pass the gateway after the kernel removed its key.
-                u64::MAX
             };
             let _permit = match admission.as_ref() {
                 Some(admit) => {
@@ -771,21 +736,14 @@ fn watch_devices(
                 },
                 None => None,
             };
-            let durable_epoch = match apply_device_revocation(
-                &revoked_key_ids,
-                storage.as_deref(),
-                key_id,
-                requested_epoch,
-            )
-            .await
-            {
+            let observed =
+                record_watched_device_revocation(&revoked_key_ids, storage.as_deref(), &audit)
+                    .await;
+            let key_id = &audit.key_id;
+            let durable_epoch = match observed {
                 Ok(epoch) => epoch,
                 Err(error) => {
-                    tracing::error!(
-                        error = %error,
-                        key_id = %key_id,
-                        "device revocation KV write failed; running with an in-memory fail-closed fence"
-                    );
+                    tracing::error!(%error, %key_id, "device revocation KV write failed; live fence retained");
                     continue;
                 },
             };
@@ -793,6 +751,10 @@ fn watch_devices(
         }
     })
 }
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod landed_tests;
 
 #[cfg(test)]
 mod tests {

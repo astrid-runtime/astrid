@@ -207,7 +207,15 @@ async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, 
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
             let principal_epoch = state.revoked_at.read().unwrap().get(&alice).copied();
-            let device_epoch = state.revoked_key_ids.read().unwrap().get(key).copied();
+            let device_epoch = state
+                .revoked_key_ids
+                .read()
+                .unwrap()
+                .get(&astrid_storage::gateway_fences::device_address(
+                    bob.as_str(),
+                    key,
+                ))
+                .copied();
             if principal_epoch.is_some_and(|epoch| epoch >= issued)
                 && device_epoch.is_some_and(|epoch| epoch >= paired)
             {
@@ -218,6 +226,10 @@ async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, 
     })
     .await
     .expect("both revocation watchers must update the serving TLS gateway");
+    assert!(
+        state.revoked_key_ids.read().unwrap().get(key).is_none(),
+        "an unambiguous owner must not install a global device fence"
+    );
     for (token, expected) in [
         (&bearer, reqwest::StatusCode::UNAUTHORIZED),
         (&device, reqwest::StatusCode::UNAUTHORIZED),

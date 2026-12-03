@@ -7,6 +7,12 @@
 //! backend can hydrate a fresh gateway without resurrecting the bearer. A
 //! dual write failure is covered separately: the live process is fenced, but
 //! an empty healthy backend cannot reconstruct that in-memory-only fence.
+//!
+//! Device fences are scoped to the owning principal when the revoke names one
+//! unambiguous owner. Revoking Alice's key id must leave Bob's bearer for that
+//! same key id valid, live and after hydration. A raw legacy `device/{key_id}`
+//! row, including one written because the owner could not be determined, still
+//! rejects every principal.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -222,6 +228,167 @@ async fn assert_auth_me_status(state: Arc<GatewayState>, bearer: &str, expected:
     );
 }
 
+fn fresh_state(signing: &SigningMaterial, store: &Arc<FailingCasStore>) -> Arc<GatewayState> {
+    let store: Arc<dyn KvStore> = Arc::<FailingCasStore>::clone(store);
+    state_with(
+        clone_signing(signing),
+        store,
+        Arc::new(RwLock::new(HashMap::new())),
+        Arc::new(RwLock::new(HashMap::new())),
+    )
+}
+
+fn owner_epoch(state: &GatewayState, owner: &PrincipalId, key_id: &str) -> Option<u64> {
+    state
+        .revoked_key_ids
+        .read()
+        .expect("device map")
+        .get(&astrid_storage::gateway_fences::device_address(
+            owner.as_str(),
+            key_id,
+        ))
+        .copied()
+}
+
+fn legacy_epoch(state: &GatewayState, key_id: &str) -> Option<u64> {
+    state
+        .revoked_key_ids
+        .read()
+        .expect("legacy device map")
+        .get(key_id)
+        .copied()
+}
+
+struct LoadedRevocations {
+    principals: HashMap<PrincipalId, u64>,
+    legacy_devices: HashMap<String, u64>,
+    owner_devices: HashMap<PrincipalId, HashMap<String, u64>>,
+}
+
+async fn loaded(store: &FailingCasStore) -> LoadedRevocations {
+    let (principals, devices) = astrid_gateway::revocations::load_from_store(store)
+        .await
+        .expect("read revocation namespace");
+    let mut loaded = LoadedRevocations {
+        principals,
+        legacy_devices: HashMap::new(),
+        owner_devices: HashMap::new(),
+    };
+    for (address, epoch) in devices {
+        if let Some((owner, key)) = address
+            .strip_prefix(astrid_storage::gateway_fences::DEVICE_OWNER_PREFIX)
+            .and_then(|rest| rest.split_once('/'))
+        {
+            loaded
+                .owner_devices
+                .entry(PrincipalId::new(owner).unwrap())
+                .or_default()
+                .insert(key.to_owned(), epoch);
+        } else {
+            loaded.legacy_devices.insert(address, epoch);
+        }
+    }
+    loaded
+}
+
+fn production_pair_revoke_audit(
+    caller: &str,
+    target_principal: Option<&str>,
+    embedded_principal: Option<&str>,
+    key_id: &str,
+    ts_epoch: u64,
+) -> serde_json::Value {
+    let mut params = serde_json::to_value(
+        astrid_core::kernel_api::AdminRequestKind::PairDeviceRevoke {
+            principal: PrincipalId::new("placeholder").expect("placeholder principal"),
+            key_id: key_id.to_owned(),
+        },
+    )
+    .expect("serialize PairDeviceRevoke the way sanitize_admin_audit_params does");
+    let sanitized = params
+        .get_mut("params")
+        .and_then(|params| params.as_object_mut())
+        .expect("sanitized PairDeviceRevoke is {method, params}");
+    match embedded_principal {
+        Some(owner) => {
+            sanitized.insert(
+                "principal".to_owned(),
+                serde_json::Value::String(owner.to_owned()),
+            );
+        },
+        None => {
+            sanitized.remove("principal");
+        },
+    }
+    serde_json::json!({
+        "ts_epoch": ts_epoch,
+        "method": "admin.auth.pair.revoke",
+        "required_capability": "auth:pair",
+        "principal": caller,
+        "device_key_id": serde_json::Value::Null,
+        "target_principal": target_principal,
+        "params": params,
+        "outcome": "success",
+    })
+}
+
+async fn wait_until(mut ready: impl FnMut() -> bool) -> bool {
+    for _ in 0..100 {
+        if ready() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    ready()
+}
+
+fn recent_fence() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock after UNIX_EPOCH")
+        .as_secs()
+        .saturating_sub(10)
+}
+
+fn persisted_owner_epoch(
+    loaded: &LoadedRevocations,
+    owner: &PrincipalId,
+    key_id: &str,
+) -> Option<u64> {
+    loaded
+        .owner_devices
+        .get(owner)
+        .and_then(|devices| devices.get(key_id).copied())
+}
+
+struct ScopedTrio {
+    fence: u64,
+    old_bearer: String,
+    refreshed_bearer: String,
+    newer_bearer: String,
+    other_owner_bearer: String,
+}
+
+fn scoped_trio(
+    signer: &SigningKey,
+    owner: &PrincipalId,
+    other: &PrincipalId,
+    key_id: &str,
+) -> ScopedTrio {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock after UNIX_EPOCH")
+        .as_secs();
+    let fence = now.saturating_sub(1);
+    ScopedTrio {
+        fence,
+        old_bearer: scoped_bearer_at(signer, owner, key_id, fence.saturating_sub(1), 3600),
+        refreshed_bearer: scoped_bearer_at(signer, owner, key_id, fence, 3600),
+        newer_bearer: scoped_bearer_at(signer, owner, key_id, fence.saturating_add(1), 3600),
+        other_owner_bearer: scoped_bearer_at(signer, other, key_id, fence.saturating_sub(1), 3600),
+    }
+}
+
 #[tokio::test]
 async fn principal_delete_cas_failure_does_not_resurrect_bearer_after_restart() {
     let store = Arc::new(FailingCasStore::default());
@@ -271,11 +438,9 @@ async fn principal_delete_cas_failure_does_not_resurrect_bearer_after_restart() 
         verify_bearer(&first, &bearer).is_err(),
         "live in-memory revocation should reject the old bearer even while KV is failing"
     );
-    let (persisted_principals, _) = astrid_gateway::revocations::load_from_store(&*store)
-        .await
-        .expect("read tombstone");
+    let persisted = loaded(&store).await;
     assert_eq!(
-        persisted_principals.get(&principal),
+        persisted.principals.get(&principal),
         Some(&u64::MAX),
         "CAS failure must persist a fail-closed principal tombstone"
     );
@@ -333,99 +498,72 @@ async fn principal_delete_cas_failure_does_not_resurrect_bearer_after_restart() 
 async fn http_revoke_204_linearizes_before_watcher() {
     let store = Arc::new(FailingCasStore::default());
     let signing = SigningMaterial::fresh();
-    let principal = PrincipalId::new("alice").expect("principal");
+    let alice = PrincipalId::new("alice").expect("principal");
+    let bob = PrincipalId::new("bob").expect("principal");
     let key_id = "deadbeefcafe0001";
-    let first = state_with(
-        clone_signing(&signing),
-        store.clone(),
-        Arc::new(RwLock::new(HashMap::new())),
-        Arc::new(RwLock::new(HashMap::new())),
-    );
+    let first = fresh_state(&signing, &store);
+    let bearers = scoped_trio(&signing.signer, &alice, &bob, key_id);
+    assert!(verify_bearer(&first, &bearers.old_bearer).is_ok());
+    assert!(verify_bearer(&first, &bearers.refreshed_bearer).is_ok());
+    assert!(verify_bearer(&first, &bearers.other_owner_bearer).is_ok());
 
-    // Keep all claims in the past/current second and choose the fence
-    // explicitly. This proves the at-or-before rule without relying on a
-    // scheduler delay or the audit watcher.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock after UNIX_EPOCH")
-        .as_secs();
-    let fence = now.saturating_sub(1);
-    let old_bearer = scoped_bearer_at(
-        &signing.signer,
-        &principal,
-        key_id,
-        fence.saturating_sub(1),
-        3600,
-    );
-    let refreshed_bearer = scoped_bearer_at(&signing.signer, &principal, key_id, fence, 3600);
-    assert!(verify_bearer(&first, &old_bearer).is_ok());
-    assert!(verify_bearer(&first, &refreshed_bearer).is_ok());
-
-    // This is the HTTP handler's fence publication, with no audit event and
-    // no watcher task running. A 204-equivalent helper call must publish both
-    // durable and live state before its future resolves.
-    let published = astrid_gateway::routes::principals::acknowledge_device_revocation(
+    // The HTTP acknowledgement publishes the owner fence before it resolves.
+    // No audit event and no watcher are running.
+    let published = astrid_gateway::routes::principals::acknowledge_owner_device_revocation(
         first.as_ref(),
+        &alice,
         key_id,
-        fence,
+        bearers.fence,
     )
     .await
     .expect("device revocation fence persists");
     assert_eq!(published, StatusCode::NO_CONTENT);
-    assert!(verify_bearer(&first, &old_bearer).is_err());
-    assert!(verify_bearer(&first, &refreshed_bearer).is_err());
-    assert_auth_me_status(Arc::clone(&first), &old_bearer, StatusCode::UNAUTHORIZED).await;
+    assert_eq!(owner_epoch(&first, &alice, key_id), Some(bearers.fence));
+    assert_eq!(owner_epoch(&first, &bob, key_id), None);
+    assert_eq!(legacy_epoch(&first, key_id), None);
+    assert!(verify_bearer(&first, &bearers.old_bearer).is_err());
+    assert!(verify_bearer(&first, &bearers.refreshed_bearer).is_err());
+    assert!(verify_bearer(&first, &bearers.newer_bearer).is_ok());
+    assert!(verify_bearer(&first, &bearers.other_owner_bearer).is_ok());
     assert_auth_me_status(
         Arc::clone(&first),
-        &refreshed_bearer,
+        &bearers.old_bearer,
         StatusCode::UNAUTHORIZED,
     )
     .await;
-    assert_refresh_is_unauthorized(Arc::clone(&first), &old_bearer).await;
-    assert_refresh_is_unauthorized(Arc::clone(&first), &refreshed_bearer).await;
+    assert_auth_me_status(
+        Arc::clone(&first),
+        &bearers.other_owner_bearer,
+        StatusCode::OK,
+    )
+    .await;
+    assert_refresh_is_unauthorized(Arc::clone(&first), &bearers.old_bearer).await;
 
-    // A legitimate re-pair has a strictly newer issuance epoch and remains
-    // valid even though it uses the same deterministic key_id.
-    let repaired_bearer = scoped_bearer_at(
-        &signing.signer,
-        &principal,
-        key_id,
-        fence.saturating_add(1),
-        3600,
+    let persisted = loaded(&store).await;
+    assert_eq!(
+        persisted_owner_epoch(&persisted, &alice, key_id),
+        Some(bearers.fence)
     );
-    assert!(verify_bearer(&first, &repaired_bearer).is_ok());
-    assert_auth_me_status(Arc::clone(&first), &repaired_bearer, StatusCode::OK).await;
+    assert!(!persisted.legacy_devices.contains_key(key_id));
+    assert!(!persisted.owner_devices.contains_key(&bob));
 
-    // A fresh gateway process must hydrate the same durable fence and keep
-    // rejecting both pre-fence bearers without any watcher activity.
-    let restarted = state_with(
-        clone_signing(&signing),
-        store.clone(),
-        Arc::new(RwLock::new(HashMap::new())),
-        Arc::new(RwLock::new(HashMap::new())),
-    );
+    let restarted = fresh_state(&signing, &store);
     restarted
         .hydrate_revocations()
         .await
         .expect("restart hydration");
-    assert!(verify_bearer(&restarted, &old_bearer).is_err());
-    assert!(verify_bearer(&restarted, &refreshed_bearer).is_err());
-    assert!(verify_bearer(&restarted, &repaired_bearer).is_ok());
+    assert!(verify_bearer(&restarted, &bearers.old_bearer).is_err());
+    assert!(verify_bearer(&restarted, &bearers.refreshed_bearer).is_err());
+    assert!(verify_bearer(&restarted, &bearers.newer_bearer).is_ok());
+    assert!(verify_bearer(&restarted, &bearers.other_owner_bearer).is_ok());
+    assert_eq!(legacy_epoch(&restarted, key_id), None);
     assert_auth_me_status(
         Arc::clone(&restarted),
-        &old_bearer,
-        StatusCode::UNAUTHORIZED,
+        &bearers.other_owner_bearer,
+        StatusCode::OK,
     )
     .await;
-    assert_auth_me_status(
-        Arc::clone(&restarted),
-        &refreshed_bearer,
-        StatusCode::UNAUTHORIZED,
-    )
-    .await;
-    assert_auth_me_status(Arc::clone(&restarted), &repaired_bearer, StatusCode::OK).await;
-    assert_refresh_is_unauthorized(Arc::clone(&restarted), &old_bearer).await;
-    assert_refresh_is_unauthorized(restarted, &refreshed_bearer).await;
+    assert_refresh_is_unauthorized(restarted, &bearers.refreshed_bearer).await;
 }
 
 #[tokio::test]
@@ -433,83 +571,56 @@ async fn http_revoke_persist_failure_is_not_204_and_stays_fail_closed() {
     let store = Arc::new(FailingCasStore::default());
     store.fail_cas.store(true, Ordering::Release);
     let signing = SigningMaterial::fresh();
-    let principal = PrincipalId::new("alice").expect("principal");
+    let alice = PrincipalId::new("alice").expect("principal");
+    let bob = PrincipalId::new("bob").expect("principal");
     let key_id = "deadbeefcafe0001";
-    let first = state_with(
-        clone_signing(&signing),
-        store.clone(),
-        Arc::new(RwLock::new(HashMap::new())),
-        Arc::new(RwLock::new(HashMap::new())),
-    );
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock after UNIX_EPOCH")
-        .as_secs();
-    let fence = now.saturating_sub(1);
-    let old_bearer = scoped_bearer_at(
-        &signing.signer,
-        &principal,
-        key_id,
-        fence.saturating_sub(1),
-        3600,
-    );
-    let refreshed_bearer = scoped_bearer_at(&signing.signer, &principal, key_id, fence, 3600);
-    let newer_bearer = scoped_bearer_at(
-        &signing.signer,
-        &principal,
-        key_id,
-        fence.saturating_add(1),
-        3600,
-    );
-    assert!(verify_bearer(&first, &old_bearer).is_ok());
-    assert!(verify_bearer(&first, &refreshed_bearer).is_ok());
-    assert!(verify_bearer(&first, &newer_bearer).is_ok());
+    let first = fresh_state(&signing, &store);
+    let bearers = scoped_trio(&signing.signer, &alice, &bob, key_id);
+    assert!(verify_bearer(&first, &bearers.newer_bearer).is_ok());
+    assert!(verify_bearer(&first, &bearers.other_owner_bearer).is_ok());
 
-    // The kernel has already acknowledged PairDeviceRevoked, but the
-    // gateway must not translate a failed durable fence publication into
-    // HTTP 204. The fallback MAX tombstone is live and durable instead.
-    let result = astrid_gateway::routes::principals::acknowledge_device_revocation(
+    let result = astrid_gateway::routes::principals::acknowledge_owner_device_revocation(
         first.as_ref(),
+        &alice,
         key_id,
-        fence,
+        bearers.fence,
     )
     .await;
-    assert!(matches!(&result, Err(GatewayError::Internal(_))));
     let error = result.expect_err("CAS failure must prevent a 204 acknowledgement");
+    assert!(matches!(&error, GatewayError::Internal(_)));
     assert_eq!(
         error.into_response().status(),
         StatusCode::INTERNAL_SERVER_ERROR
     );
-    assert_eq!(
-        first
-            .revoked_key_ids
-            .read()
-            .expect("revoked key map")
-            .get(key_id),
-        Some(&u64::MAX),
-        "CAS failure must install a live fail-closed fence"
-    );
-    let (_, persisted_devices) = astrid_gateway::revocations::load_from_store(&*store)
-        .await
-        .expect("read MAX tombstone");
-    assert_eq!(persisted_devices.get(key_id), Some(&u64::MAX));
-    for bearer in [&old_bearer, &refreshed_bearer, &newer_bearer] {
-        assert_auth_me_status(Arc::clone(&first), bearer, StatusCode::UNAUTHORIZED).await;
-    }
+    assert_eq!(owner_epoch(&first, &alice, key_id), Some(u64::MAX));
+    assert_eq!(owner_epoch(&first, &bob, key_id), None);
+    assert_eq!(legacy_epoch(&first, key_id), None);
+    assert!(verify_bearer(&first, &bearers.newer_bearer).is_err());
+    assert!(verify_bearer(&first, &bearers.other_owner_bearer).is_ok());
+    assert_auth_me_status(
+        Arc::clone(&first),
+        &bearers.other_owner_bearer,
+        StatusCode::OK,
+    )
+    .await;
 
-    let restarted = state_with(
-        clone_signing(&signing),
-        store.clone(),
-        Arc::new(RwLock::new(HashMap::new())),
-        Arc::new(RwLock::new(HashMap::new())),
+    let persisted = loaded(&store).await;
+    assert_eq!(
+        persisted_owner_epoch(&persisted, &alice, key_id),
+        Some(u64::MAX)
     );
+    assert!(!persisted.legacy_devices.contains_key(key_id));
+    assert!(!persisted.owner_devices.contains_key(&bob));
+
+    let restarted = fresh_state(&signing, &store);
     restarted
         .hydrate_revocations()
         .await
         .expect("restart hydration");
-    for bearer in [&old_bearer, &refreshed_bearer, &newer_bearer] {
-        assert_auth_me_status(Arc::clone(&restarted), bearer, StatusCode::UNAUTHORIZED).await;
-    }
+    assert!(verify_bearer(&restarted, &bearers.newer_bearer).is_err());
+    assert!(verify_bearer(&restarted, &bearers.other_owner_bearer).is_ok());
+    assert_eq!(legacy_epoch(&restarted, key_id), None);
+    assert_auth_me_status(restarted, &bearers.other_owner_bearer, StatusCode::OK).await;
 }
 
 #[tokio::test]
@@ -518,58 +629,53 @@ async fn http_revoke_double_persist_failure_aborts_restart_hydration() {
     store.fail_cas.store(true, Ordering::Release);
     store.fail_set.store(true, Ordering::Release);
     let signing = SigningMaterial::fresh();
+    let alice = PrincipalId::new("alice").expect("principal");
+    let bob = PrincipalId::new("bob").expect("principal");
     let key_id = "deadbeefcafe0001";
-    let first = state_with(
-        clone_signing(&signing),
-        store.clone(),
-        Arc::new(RwLock::new(HashMap::new())),
-        Arc::new(RwLock::new(HashMap::new())),
-    );
+    let first = fresh_state(&signing, &store);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock after UNIX_EPOCH")
+        .as_secs();
+    let alice_bearer =
+        scoped_bearer_at(&signing.signer, &alice, key_id, now.saturating_sub(1), 3600);
+    let bob_bearer = scoped_bearer_at(&signing.signer, &bob, key_id, now.saturating_sub(1), 3600);
+    assert!(verify_bearer(&first, &alice_bearer).is_ok());
+    assert!(verify_bearer(&first, &bob_bearer).is_ok());
 
-    // Both durable publication attempts fail. The HTTP edge must surface
-    // that loss instead of acknowledging the kernel's successful revoke.
-    let result = astrid_gateway::routes::principals::acknowledge_device_revocation(
+    let result = astrid_gateway::routes::principals::acknowledge_owner_device_revocation(
         first.as_ref(),
+        &alice,
         key_id,
         1_700_000_500,
     )
     .await;
-    assert!(matches!(&result, Err(GatewayError::Internal(_))));
     let error = result.expect_err("dual persistence failure must prevent 204");
+    assert!(matches!(&error, GatewayError::Internal(_)));
     assert_eq!(
         error.into_response().status(),
         StatusCode::INTERNAL_SERVER_ERROR
     );
     assert_eq!(
-        first
-            .revoked_key_ids
-            .read()
-            .expect("revoked key map")
-            .get(key_id),
-        Some(&u64::MAX),
-        "dual persistence failure must install a live fail-closed fence"
+        owner_epoch(&first, &alice, key_id),
+        Some(u64::MAX),
+        "dual persistence failure must install a live owner-scoped fence"
+    );
+    assert_eq!(owner_epoch(&first, &bob, key_id), None);
+    assert_eq!(legacy_epoch(&first, key_id), None);
+    assert!(verify_bearer(&first, &alice_bearer).is_err());
+    assert!(
+        verify_bearer(&first, &bob_bearer).is_ok(),
+        "a live MAX tombstone for Alice must not fence Bob"
     );
 
-    // The failed set() left the backend empty; the live map above is not
-    // durable evidence. Reads still work for this explicit empty-store check.
-    let (_, persisted_devices) = astrid_gateway::revocations::load_from_store(&*store)
-        .await
-        .expect("empty backend remains readable");
-    assert_eq!(
-        persisted_devices.get(key_id),
-        None,
-        "dual persistence failure must not claim a durable tombstone"
-    );
+    let persisted = loaded(&store).await;
+    assert_eq!(persisted_owner_epoch(&persisted, &alice, key_id), None);
+    assert!(!persisted.legacy_devices.contains_key(key_id));
+    assert!(persisted.owner_devices.is_empty());
 
-    // A restart has fresh maps and must refuse to hydrate while the backend
-    // is unavailable/corrupt, rather than exposing an unfenced listener.
     store.fail_reads.store(true, Ordering::Release);
-    let restarted = state_with(
-        clone_signing(&signing),
-        store.clone(),
-        Arc::new(RwLock::new(HashMap::new())),
-        Arc::new(RwLock::new(HashMap::new())),
-    );
+    let restarted = fresh_state(&signing, &store);
     assert!(
         restarted.hydrate_revocations().await.is_err(),
         "restart hydration must abort when revocation KV reads fail"
@@ -578,7 +684,15 @@ async fn http_revoke_double_persist_failure_aborts_restart_hydration() {
         restarted
             .revoked_key_ids
             .read()
-            .expect("fresh revoked key map")
+            .unwrap()
+            .keys()
+            .all(|key| !key.starts_with(astrid_storage::gateway_fences::DEVICE_OWNER_PREFIX))
+    );
+    assert!(
+        restarted
+            .revoked_key_ids
+            .read()
+            .expect("fresh legacy map")
             .is_empty(),
         "restart evidence must come from hydration, not the first process map"
     );
@@ -589,18 +703,24 @@ async fn device_delete_cas_failure_does_not_resurrect_scoped_bearer_after_restar
     let store = Arc::new(FailingCasStore::default());
     store.fail_cas.store(true, Ordering::Release);
     let signing = SigningMaterial::fresh();
-    let principal = PrincipalId::new("alice").expect("principal");
+    let alice = PrincipalId::new("alice").expect("principal");
+    let bob = PrincipalId::new("bob").expect("principal");
     let key_id = "deadbeefcafe0001";
-    let first = state_with(
-        clone_signing(&signing),
-        store.clone(),
-        Arc::new(RwLock::new(HashMap::new())),
-        Arc::new(RwLock::new(HashMap::new())),
-    );
-    let bearer = mint_bearer_scoped(&signing.signer, &principal, key_id, 3600);
+    let first = fresh_state(&signing, &store);
+    let bearer = mint_bearer_scoped(&signing.signer, &alice, key_id, 3600);
     let issued_at = verify_bearer(&first, &bearer)
         .expect("scoped bearer is valid before deletion")
         .issued_at_epoch;
+    let bob_bearer = scoped_bearer_at(&signing.signer, &bob, key_id, issued_at, 3600);
+    let newer_alice = scoped_bearer_at(
+        &signing.signer,
+        &alice,
+        key_id,
+        issued_at.saturating_add(10),
+        3600,
+    );
+    assert!(verify_bearer(&first, &bob_bearer).is_ok());
+    assert!(verify_bearer(&first, &newer_alice).is_ok());
 
     let bus = Arc::new(EventBus::new());
     astrid_gateway::revocations::spawn_key_revocation_watcher(
@@ -615,48 +735,50 @@ async fn device_delete_cas_failure_does_not_resurrect_scoped_bearer_after_restar
             "ts_epoch": issued_at.saturating_add(1),
             "method": "admin.auth.pair.revoke",
             "outcome": "success",
+            "principal": "admin",
+            "target_principal": alice.as_str(),
             "params": { "params": { "key_id": key_id } },
         }),
     );
 
     for _ in 0..100 {
-        if first
-            .revoked_key_ids
-            .read()
-            .expect("revoked key map")
-            .contains_key(key_id)
-        {
+        if owner_epoch(&first, &alice, key_id).is_some() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
-    assert!(
-        verify_bearer(&first, &bearer).is_err(),
-        "live in-memory device revocation should reject the old scoped bearer"
-    );
-    let (_, persisted_devices) = astrid_gateway::revocations::load_from_store(&*store)
-        .await
-        .expect("read tombstone");
     assert_eq!(
-        persisted_devices.get(key_id),
-        Some(&u64::MAX),
-        "CAS failure must persist a fail-closed device tombstone"
+        owner_epoch(&first, &alice, key_id),
+        Some(u64::MAX),
+        "CAS failure must publish an owner-scoped live tombstone"
     );
+    assert_eq!(legacy_epoch(&first, key_id), None);
+    assert!(verify_bearer(&first, &bearer).is_err());
+    assert!(
+        verify_bearer(&first, &newer_alice).is_err(),
+        "a MAX tombstone rejects a newer bearer for the revoked owner"
+    );
+    assert!(
+        verify_bearer(&first, &bob_bearer).is_ok(),
+        "Bob's bearer minted at Alice's iat must survive Alice's fence"
+    );
+    let persisted = loaded(&store).await;
+    assert_eq!(
+        persisted_owner_epoch(&persisted, &alice, key_id),
+        Some(u64::MAX)
+    );
+    assert!(!persisted.legacy_devices.contains_key(key_id));
+    assert!(!persisted.owner_devices.contains_key(&bob));
 
-    let restarted = state_with(
-        clone_signing(&signing),
-        store.clone(),
-        Arc::new(RwLock::new(HashMap::new())),
-        Arc::new(RwLock::new(HashMap::new())),
-    );
+    let restarted = fresh_state(&signing, &store);
     restarted
         .hydrate_revocations()
         .await
         .expect("restart hydration");
-    assert!(
-        verify_bearer(&restarted, &bearer).is_err(),
-        "device deletion must remain durable when the watcher CAS fails"
-    );
+    assert!(verify_bearer(&restarted, &bearer).is_err());
+    assert!(verify_bearer(&restarted, &newer_alice).is_err());
+    assert!(verify_bearer(&restarted, &bob_bearer).is_ok());
+    assert_eq!(legacy_epoch(&restarted, key_id), None);
     assert_refresh_is_unauthorized(restarted, &bearer).await;
 }
 
@@ -995,4 +1117,249 @@ async fn retired_device_cas_failure_leaves_a_durable_owner_tombstone() {
             .unwrap(),
         None
     );
+}
+
+#[tokio::test]
+async fn legacy_global_device_row_rejects_every_owner_after_restart() {
+    let store = Arc::new(FailingCasStore::default());
+    let signing = SigningMaterial::fresh();
+    let alice = PrincipalId::new("alice").expect("principal");
+    let bob = PrincipalId::new("bob").expect("principal");
+    let key_id = "deadbeefcafe0001";
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock after UNIX_EPOCH")
+        .as_secs();
+    let fence = now.saturating_sub(10);
+    store
+        .set(
+            astrid_gateway::revocations::REVOCATION_NAMESPACE,
+            &format!("device/{key_id}"),
+            fence.to_le_bytes().to_vec(),
+        )
+        .await
+        .expect("write legacy device row");
+
+    let restarted = fresh_state(&signing, &store);
+    restarted
+        .hydrate_revocations()
+        .await
+        .expect("restart hydration");
+    let alice_covered = scoped_bearer_at(&signing.signer, &alice, key_id, fence, 3600);
+    let bob_covered =
+        scoped_bearer_at(&signing.signer, &bob, key_id, fence.saturating_sub(1), 3600);
+    let alice_newer = scoped_bearer_at(
+        &signing.signer,
+        &alice,
+        key_id,
+        fence.saturating_add(1),
+        3600,
+    );
+    let bob_newer = scoped_bearer_at(&signing.signer, &bob, key_id, fence.saturating_add(1), 3600);
+    assert!(verify_bearer(&restarted, &alice_covered).is_err());
+    assert!(verify_bearer(&restarted, &bob_covered).is_err());
+    assert!(verify_bearer(&restarted, &alice_newer).is_ok());
+    assert!(verify_bearer(&restarted, &bob_newer).is_ok());
+    assert_eq!(legacy_epoch(&restarted, key_id), Some(fence));
+    assert!(
+        restarted
+            .revoked_key_ids
+            .read()
+            .unwrap()
+            .keys()
+            .all(|key| !key.starts_with(astrid_storage::gateway_fences::DEVICE_OWNER_PREFIX))
+    );
+}
+
+#[tokio::test]
+async fn malformed_owner_revoke_keeps_global_fence_across_restart() {
+    let store = Arc::new(FailingCasStore::default());
+    let signing = SigningMaterial::fresh();
+    let alice = PrincipalId::new("alice").expect("principal");
+    let bob = PrincipalId::new("bob").expect("principal");
+    let key_id = "deadbeefcafe0001";
+    let fence = recent_fence();
+    let first = fresh_state(&signing, &store);
+    let alice_covered = scoped_bearer_at(&signing.signer, &alice, key_id, fence, 3600);
+    let bob_covered =
+        scoped_bearer_at(&signing.signer, &bob, key_id, fence.saturating_sub(1), 3600);
+    let alice_newer = scoped_bearer_at(
+        &signing.signer,
+        &alice,
+        key_id,
+        fence.saturating_add(1),
+        3600,
+    );
+    let bob_newer = scoped_bearer_at(&signing.signer, &bob, key_id, fence.saturating_add(1), 3600);
+    assert!(verify_bearer(&first, &alice_covered).is_ok());
+    assert!(verify_bearer(&first, &bob_covered).is_ok());
+
+    let bus = Arc::new(EventBus::new());
+    astrid_gateway::revocations::spawn_key_revocation_watcher(
+        Arc::clone(&bus),
+        Arc::clone(&first.revoked_key_ids),
+        Some(Arc::clone(&store) as Arc<dyn KvStore>),
+    );
+    tokio::task::yield_now().await;
+    // The caller is Alice. She must not become the only fenced owner.
+    let audit =
+        production_pair_revoke_audit(alice.as_str(), Some("not a principal"), None, key_id, fence);
+    assert!(audit["target_principal"].is_string());
+    assert!(audit["params"]["params"].get("principal").is_none());
+    assert_eq!(audit["params"]["params"]["key_id"], key_id);
+    assert_eq!(audit["principal"], alice.as_str());
+    publish_audit(&bus, audit);
+
+    assert!(
+        wait_until(|| legacy_epoch(&first, key_id) == Some(fence)).await,
+        "a malformed owner must retain the legacy global fence"
+    );
+    assert!(
+        first
+            .revoked_key_ids
+            .read()
+            .unwrap()
+            .keys()
+            .all(|key| !key.starts_with(astrid_storage::gateway_fences::DEVICE_OWNER_PREFIX))
+    );
+    assert!(verify_bearer(&first, &alice_covered).is_err());
+    assert!(verify_bearer(&first, &bob_covered).is_err());
+    assert!(verify_bearer(&first, &alice_newer).is_ok());
+    assert!(verify_bearer(&first, &bob_newer).is_ok());
+    let persisted = loaded(&store).await;
+    assert_eq!(persisted.legacy_devices.get(key_id), Some(&fence));
+    assert!(persisted.owner_devices.is_empty());
+
+    let restarted = fresh_state(&signing, &store);
+    restarted
+        .hydrate_revocations()
+        .await
+        .expect("restart hydration");
+    assert_eq!(legacy_epoch(&restarted, key_id), Some(fence));
+    assert!(
+        restarted
+            .revoked_key_ids
+            .read()
+            .unwrap()
+            .keys()
+            .all(|key| !key.starts_with(astrid_storage::gateway_fences::DEVICE_OWNER_PREFIX))
+    );
+    assert!(verify_bearer(&restarted, &alice_covered).is_err());
+    assert!(verify_bearer(&restarted, &bob_covered).is_err());
+    assert!(verify_bearer(&restarted, &alice_newer).is_ok());
+    assert!(verify_bearer(&restarted, &bob_newer).is_ok());
+    assert_auth_me_status(
+        Arc::clone(&restarted),
+        &bob_covered,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    assert_auth_me_status(restarted, &bob_newer, StatusCode::OK).await;
+}
+
+#[tokio::test]
+async fn production_revoke_recovers_owner_from_sanitized_params() {
+    let store = Arc::new(FailingCasStore::default());
+    let signing = SigningMaterial::fresh();
+    let alice = PrincipalId::new("alice").expect("principal");
+    let bob = PrincipalId::new("bob").expect("principal");
+    let key_id = "deadbeefcafe0001";
+    let fence = recent_fence();
+    let first = fresh_state(&signing, &store);
+    let alice_bearer = scoped_bearer_at(&signing.signer, &alice, key_id, fence, 3600);
+    let bob_bearer = scoped_bearer_at(&signing.signer, &bob, key_id, fence, 3600);
+    let alice_newer = scoped_bearer_at(
+        &signing.signer,
+        &alice,
+        key_id,
+        fence.saturating_add(1),
+        3600,
+    );
+    assert!(verify_bearer(&first, &alice_bearer).is_ok());
+    assert!(verify_bearer(&first, &bob_bearer).is_ok());
+
+    let bus = Arc::new(EventBus::new());
+    astrid_gateway::revocations::spawn_key_revocation_watcher(
+        Arc::clone(&bus),
+        Arc::clone(&first.revoked_key_ids),
+        Some(Arc::clone(&store) as Arc<dyn KvStore>),
+    );
+    tokio::task::yield_now().await;
+    let audit = production_pair_revoke_audit("bob", None, Some(alice.as_str()), key_id, fence);
+    assert!(audit["target_principal"].is_null());
+    assert_eq!(audit["principal"], "bob");
+    assert_eq!(audit["params"]["params"]["principal"], alice.as_str());
+    assert_eq!(audit["params"]["params"]["key_id"], key_id);
+    publish_audit(&bus, audit);
+
+    assert!(
+        wait_until(|| owner_epoch(&first, &alice, key_id) == Some(fence)).await,
+        "sanitized params must supply the device owner when target_principal is absent"
+    );
+    assert_eq!(legacy_epoch(&first, key_id), None);
+    assert_eq!(owner_epoch(&first, &bob, key_id), None);
+    assert!(verify_bearer(&first, &alice_bearer).is_err());
+    assert!(verify_bearer(&first, &bob_bearer).is_ok());
+    assert!(verify_bearer(&first, &alice_newer).is_ok());
+    let persisted = loaded(&store).await;
+    assert_eq!(
+        persisted_owner_epoch(&persisted, &alice, key_id),
+        Some(fence)
+    );
+    assert!(persisted.legacy_devices.is_empty());
+    assert!(!persisted.owner_devices.contains_key(&bob));
+
+    let restarted = fresh_state(&signing, &store);
+    restarted
+        .hydrate_revocations()
+        .await
+        .expect("restart hydration");
+    assert!(verify_bearer(&restarted, &alice_bearer).is_err());
+    assert!(verify_bearer(&restarted, &bob_bearer).is_ok());
+    assert!(verify_bearer(&restarted, &alice_newer).is_ok());
+    assert_eq!(legacy_epoch(&restarted, key_id), None);
+}
+
+#[tokio::test]
+async fn disagreeing_revoke_owners_fence_every_principal() {
+    let store = Arc::new(FailingCasStore::default());
+    let signing = SigningMaterial::fresh();
+    let alice = PrincipalId::new("alice").expect("principal");
+    let bob = PrincipalId::new("bob").expect("principal");
+    let key_id = "deadbeefcafe0001";
+    let fence = recent_fence();
+    let first = fresh_state(&signing, &store);
+    let alice_bearer = scoped_bearer_at(&signing.signer, &alice, key_id, fence, 3600);
+    let bob_bearer = scoped_bearer_at(&signing.signer, &bob, key_id, fence, 3600);
+    let bus = Arc::new(EventBus::new());
+    astrid_gateway::revocations::spawn_key_revocation_watcher(
+        Arc::clone(&bus),
+        Arc::clone(&first.revoked_key_ids),
+        Some(Arc::clone(&store) as Arc<dyn KvStore>),
+    );
+    tokio::task::yield_now().await;
+    publish_audit(
+        &bus,
+        production_pair_revoke_audit(
+            "carol",
+            Some(bob.as_str()),
+            Some(alice.as_str()),
+            key_id,
+            fence,
+        ),
+    );
+    assert!(wait_until(|| legacy_epoch(&first, key_id) == Some(fence)).await);
+    assert!(
+        first
+            .revoked_key_ids
+            .read()
+            .unwrap()
+            .keys()
+            .all(|key| !key.starts_with(astrid_storage::gateway_fences::DEVICE_OWNER_PREFIX))
+    );
+    assert!(verify_bearer(&first, &alice_bearer).is_err());
+    assert!(verify_bearer(&first, &bob_bearer).is_err());
+    let persisted = loaded(&store).await;
+    assert_eq!(persisted.legacy_devices.get(key_id), Some(&fence));
+    assert!(persisted.owner_devices.is_empty());
 }

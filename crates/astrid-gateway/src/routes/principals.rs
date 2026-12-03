@@ -501,10 +501,10 @@ pub async fn list_principal_devices(
 }
 
 /// `DELETE /api/sys/principals/{id}/devices/{key_id}` — revoke one paired
-/// device. Maps to [`AdminRequestKind::PairDeviceRevoke`]. A revoked device
-/// fails closed at the kernel cap-gate immediately (its key is gone from
-/// `public_keys`) and the gateway evicts any live bearer scoped to its
-/// `key_id` via the revoked-key-id watcher.
+/// device for the route principal. Maps to [`AdminRequestKind::PairDeviceRevoke`].
+/// The kernel removes that device key immediately. This handler then fences
+/// bearers for that principal and key id only, and it does not write a legacy
+/// global device row.
 #[utoipa::path(
     delete,
     path = "/api/sys/principals/{id}/devices/{key_id}",
@@ -527,6 +527,7 @@ pub async fn delete_principal_device(
 ) -> GatewayResult<Response> {
     let principal = PrincipalId::new(&id)
         .map_err(|e| GatewayError::BadRequest(format!("invalid principal id: {e}")))?;
+    // Keep the route owner through reply correlation and the scoped fence handoff.
     let caller = caller_from(&req)?;
     let client = state.admin_client_for(caller)?;
     let reply = client
@@ -563,14 +564,11 @@ pub async fn delete_principal_device(
     }
 }
 
-/// Complete the post-kernel acknowledgement for a successful
-/// [`AdminResponseBody::PairDeviceRevoked`] response.
+/// Complete a legacy global acknowledgement for one device key.
 ///
-/// The kernel has already removed the public key when this helper runs. The
-/// gateway only emits HTTP 204 after the same monotonic device fence is
-/// durably published and installed in its live map. Keeping this narrow step
-/// separate also lets persistence-failure tests exercise the HTTP boundary
-/// without fabricating a kernel admin client.
+/// This preserves the pre-owner signature. It fences `device/{key_id}` for
+/// every principal. HTTP device deletion carries the route owner through
+/// the checked retirement response and uses the scoped publisher.
 pub async fn acknowledge_device_revocation(
     state: &GatewayState,
     key_id: &str,
@@ -588,6 +586,35 @@ pub async fn acknowledge_device_revocation(
             "persist device revocation fence for {key_id}: {error}"
         ))
     })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Complete the post-kernel acknowledgement for a successful
+/// [`AdminResponseBody::PairDeviceRevoked`] response.
+///
+/// The kernel has already removed the public key when this helper runs. The
+/// gateway only emits HTTP 204 after the same monotonic owner fence is
+/// durably published and installed in its live map. Keeping this narrow step
+/// separate also lets persistence-failure tests exercise the HTTP boundary
+/// without fabricating a kernel admin client. This path never writes the
+/// legacy global row.
+pub async fn acknowledge_owner_device_revocation(
+    state: &GatewayState,
+    owner: &PrincipalId,
+    key_id: &str,
+    epoch: u64,
+) -> GatewayResult<StatusCode> {
+    let key = astrid_core::profile::DeviceKeyId::new(key_id)
+        .map_err(|error| GatewayError::Internal(anyhow::anyhow!(error)))?;
+    crate::auth::revocation_ack::publish_standalone_device_fence(
+        &state.revoked_key_ids,
+        state.storage_kv.as_deref(),
+        owner,
+        &key,
+        epoch,
+        true,
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

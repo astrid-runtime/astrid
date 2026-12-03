@@ -212,12 +212,7 @@ pub struct GatewayState {
     /// by orders of magnitude, and the critical sections are
     /// non-`await`-blocking.
     pub revoked_at: Arc<RwLock<HashMap<PrincipalId, u64>>>,
-    /// Per-device bearer revocation map: `key_id` → the epoch the device was
-    /// revoked via `PairDeviceRevoke`. Populated by a background task watching
-    /// the audit stream for successful `admin.auth.pair.revoke` ops. The auth
-    /// middleware rejects a device-scoped bearer whose `key_id` is present and
-    /// whose `iat` is at-or-before the recorded epoch — see
-    /// [`crate::auth::verify_bearer`].
+    /// Owner-scoped device fences and historical global device fences.
     ///
     /// This is defense-in-depth on the HTTP path so a live bearer stops
     /// immediately; the kernel cap-gate is the primary mechanism (a revoked
@@ -395,8 +390,8 @@ impl GatewayState {
     ///
     /// # Panics
     ///
-    /// Panics if either in-memory revocation lock is poisoned, indicating an
-    /// earlier panic while mutating gateway security state.
+    /// Panics if a revocation lock is poisoned, indicating an earlier panic
+    /// while mutating gateway security state.
     pub async fn hydrate_revocations(&self) -> anyhow::Result<()> {
         let Some(store) = self.storage_kv.as_deref() else {
             if crate::revocations::legacy_file_exists()? {

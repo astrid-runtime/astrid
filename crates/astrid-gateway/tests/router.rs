@@ -900,8 +900,8 @@ async fn revoked_device_key_id_rejects_bearer() {
         .expect("scoped bearer verifies before revocation")
         .issued_at_epoch;
 
-    // Revoke at-or-after the bearer's iat (what the audit watcher records on a
-    // successful PairDeviceRevoke) → the bearer is a dead session.
+    // Legacy global row: an already-stored device fence still rejects this
+    // bearer. New revocations publish an owner-scoped fence instead.
     state
         .revoked_key_ids
         .write()

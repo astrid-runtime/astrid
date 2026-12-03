@@ -79,6 +79,31 @@ async fn device_revocation_before_first_agent_feed_poll_suppresses_ready() {
 }
 
 #[tokio::test]
+async fn owner_device_revocation_closes_only_that_owners_stream() {
+    let (state, _) = live_state();
+    let alice = PrincipalId::new("alice").unwrap();
+    let bob = PrincipalId::new("bob").unwrap();
+    let key = "0123456789abcdef";
+    let token = |principal| mint_bearer_scoped(&state.signing.signer, principal, key, 3600);
+    let alice_token = token(&alice);
+    let bob_token = token(&bob);
+    let issued = verify_bearer(&state, &alice_token).unwrap().issued_at_epoch;
+    let mut alice_stream = open(Arc::clone(&state), &alice_token, "/api/agent/stream").await;
+    let mut bob_stream = open(Arc::clone(&state), &bob_token, "/api/agent/stream").await;
+    state.revoked_key_ids.write().unwrap().insert(
+        astrid_storage::gateway_fences::device_address(alice.as_str(), key),
+        issued,
+    );
+    assert!(alice_stream.next().await.is_none());
+    let frame = bob_stream
+        .next()
+        .await
+        .expect("peer stream stays open")
+        .unwrap();
+    assert!(std::str::from_utf8(&frame).unwrap().contains("ready"));
+}
+
+#[tokio::test]
 async fn signed_expiry_stops_an_open_feed() {
     use std::time::{SystemTime, UNIX_EPOCH};
     let (state, bus) = live_state();

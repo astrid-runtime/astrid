@@ -102,6 +102,24 @@ pub async fn record_retired_device_max(
     record_max(store, &key, epoch, OnCasError::TombstoneAndReport).await
 }
 
+/// Preserve an owner-scoped historical fence for a noncanonical but slash-free key.
+/// # Errors
+/// Refuses an empty or compound key and reports durable write failures.
+pub async fn record_legacy_owned_device_max(
+    store: &dyn KvStore,
+    principal: &PrincipalId,
+    key: &str,
+    epoch: u64,
+) -> StorageResult<u64> {
+    if key.is_empty() || key.contains('/') {
+        return Err(StorageError::InvalidKey(
+            "invalid legacy device key id".into(),
+        ));
+    }
+    let address = format!("device/{principal}/{key}");
+    record_max(store, &address, epoch, OnCasError::TombstoneAndReport).await
+}
+
 enum OnCasError {
     Report,
     Tombstone,

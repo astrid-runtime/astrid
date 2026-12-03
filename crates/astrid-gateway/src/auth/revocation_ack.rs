@@ -145,7 +145,7 @@ fn observe_scoped_fence(
     }
 }
 
-async fn publish_standalone_device_fence(
+pub(crate) async fn publish_standalone_device_fence(
     live: &DeviceFences,
     store: Option<&dyn KvStore>,
     owner: &PrincipalId,
