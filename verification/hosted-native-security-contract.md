@@ -392,9 +392,30 @@ durable content, and syncs before the conditional receipt update. The
 subprocess regressions cut off logical file replacement, directory creation
 and file or directory removal before host publication, then inspect the fresh native
 mount and the host tree. An unrelated host edit survives and the recovered
-catalog has no pending marker. Rename still needs intent recovery. OS
-durability and ambient namespace writes, including the interval between
-Unix identity observation and unlink, remain separate obligations.
+catalog has no pending marker. OS durability and ambient namespace writes,
+including the interval between Unix identity observation and unlink, remain
+separate obligations.
+
+The live and replay paths use the same namespace policy. It excludes
+protected names, their descendants, and their ancestors since moving an
+ancestor would move protected content. For a system mount rename the
+durable intent records both ordered catalogue scopes, both native parent identities, the source object identity and any
+authorized prior destination identity. Directory scope comparison digests
+the ordered object identities and relative name suffixes, so the same
+catalogue subtree can be authenticated under the destination prefix. The
+checked classifier distinguishes unchanged catalogue state from a committed
+move with the source absent and the captured scope at the destination.
+The native adapter verifies both held parents and either moves the captured
+source over its admitted prior destination or accepts the already-moved
+source at the destination. A missing host source before preparation and a
+host-only destination replacement are refused. Unix orders the parent
+barriers after the host move. Windows uses a captured rename handle. The
+receipt and intent still settle in one conditional catalogue update.
+Process-exit tests cover a replacing regular-file rename, a directory
+subtree rename across parents, and a process exit after host move but
+before the receipt. OS-level identity and digest semantics, concurrent
+ambient writes between observation and a name-relative Unix rename, and
+Windows metadata durability remain refinement obligations.
 
 
 At lease issue, the native subtree selector accepts the exact spellings

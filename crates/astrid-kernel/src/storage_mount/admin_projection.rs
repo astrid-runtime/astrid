@@ -53,12 +53,27 @@ pub(super) fn execute(
                 },
             },
         ),
+        commit::Edit::Rename { from, to } if from.logical != to.logical => {
+            let StorageFilesystemOperationV1::Rename { replace, .. } = &operation else {
+                return Err(FilesystemError::Staging(
+                    "system mount rename operation changed".into(),
+                ));
+            };
+            Some(SystemProjectionMutation::Rename {
+                source: from.logical.as_str(),
+                target: to.logical.as_str(),
+                directory: filesystem.stat(&from.logical)?.kind() == FilesystemEntryKind::Directory,
+                replace: *replace,
+            })
+        },
         commit::Edit::Rename { .. } => None,
     };
     let intent = store
         .begin_runtime_projection_edit(home, mutation)
         .map_err(|error| FilesystemError::Staging(error.to_string()))?;
     let staging = intent.staging_scope();
+    #[cfg(test)]
+    let is_rename = matches!(&operation, StorageFilesystemOperationV1::Rename { .. });
     commit::apply(
         (operation, edit),
         |(operation, edit)| {
@@ -73,7 +88,18 @@ pub(super) fn execute(
             Ok((edit, result))
         },
         |(edit, result)| {
-            apply_host_edit(edit, &filesystem, staging, removal_kind)?;
+            if !intent
+                .apply_rename()
+                .map_err(|error| FilesystemError::Staging(error.to_string()))?
+            {
+                apply_host_edit(edit, &filesystem, staging, removal_kind)?;
+            }
+            #[cfg(test)]
+            if std::env::var(INTERRUPT_AFTER_LOGICAL_EDIT).as_deref() == Ok("rename-file-host")
+                && is_rename
+            {
+                std::process::exit(INTERRUPTED);
+            }
             Ok(result)
         },
         |result| {
@@ -101,6 +127,10 @@ fn interrupt_requested(operation: &StorageFilesystemOperationV1) -> bool {
             | (
                 StorageFilesystemOperationV1::Remove { .. },
                 Some("unlink" | "rmdir")
+            )
+            | (
+                StorageFilesystemOperationV1::Rename { .. },
+                Some("rename-file" | "rename-dir")
             )
     )
 }
@@ -160,7 +190,9 @@ struct BoundPath {
 impl BoundPath {
     fn open(directory: &Dir, path: &str) -> Result<Self, FilesystemError> {
         let logical = FilesystemPath::new(path)?;
-        check_protected(path)?;
+        if !astrid_storage::system_projection_path_allowed(path) {
+            return Err(FilesystemError::InvalidPath(path.to_owned()));
+        }
         let (prefix, leaf) = path.rsplit_once('/').unwrap_or(("", path));
         let mut parent = directory.try_clone().map_err(|error| host_error(&error))?;
         if !prefix.is_empty() {
@@ -218,35 +250,6 @@ fn check_existing_spelling(directory: &Dir, name: &Path) -> Result<(), Filesyste
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(host_error(&error)),
     }
-}
-
-fn check_protected(path: &str) -> Result<(), FilesystemError> {
-    // Live IPC and the backing store are never ordinary editable files inside
-    // their own mount. The key projection is owned by the identity service.
-    let protected = [
-        "astrid.volume",
-        "astrid.migrating",
-        "volume",
-        "run",
-        "var/principal-store",
-        "keys/runtime.key",
-        "keys/audit.key",
-    ];
-    #[cfg(any(windows, target_os = "macos"))]
-    let folded = path.to_ascii_lowercase();
-    #[cfg(any(windows, target_os = "macos"))]
-    let path = folded.as_str();
-    if path.is_empty()
-        || protected.iter().any(|prefix| {
-            path == *prefix
-                || path
-                    .strip_prefix(prefix)
-                    .is_some_and(|tail| tail.starts_with('/'))
-        })
-    {
-        return Err(FilesystemError::InvalidPath(path.to_owned()));
-    }
-    Ok(())
 }
 
 fn project_file(
@@ -408,6 +411,8 @@ mod tests {
             "astrid.volume",
             "run/system.sock",
             "var/principal-store/data",
+            "var",
+            "keys",
         ] {
             assert!(BoundPath::open(&directory, path).is_err(), "{path}");
         }

@@ -160,6 +160,8 @@ mod guest_kv_model;
 mod manifest_identity;
 #[path = "../crates/astrid-storage/src/principal_state/runtime_tree/file_edit/decision.rs"]
 mod mount_file_recovery;
+#[path = "../crates/astrid-storage/src/principal_state/runtime_tree/file_edit/rename_decision.rs"]
+mod mount_rename_recovery;
 #[path = "../crates/astrid-kernel/src/storage_mount/admin_projection/commit.rs"]
 mod mount_projection_commit;
 #[path = "../crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"]

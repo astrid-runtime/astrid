@@ -141,7 +141,7 @@ pub use principal_state::{
     SystemProjectionMutation, open_runtime_kv, open_runtime_kv_with_directory,
     open_runtime_principal_store, open_runtime_principal_store_recovering_projection,
     open_runtime_principal_store_with_directory, open_runtime_principal_store_with_object_cache,
-    open_runtime_principal_store_with_policy,
+    open_runtime_principal_store_with_policy, system_projection_path_allowed,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use resident_cache::GovernedObjectCache;

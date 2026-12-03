@@ -6,6 +6,11 @@ const CHILD_SYSTEM_MOUNT: &str = "ASTRID_MOUNT_RESTART_TEST_SYSTEM";
 const ISSUED: i32 = 75;
 const UNRELATED: &str = "unrelated-host-edit.txt";
 const FILE: &str = "synced-before-process-exit.txt";
+const RENAME_FROM: &str = "source-parent/entry";
+const RENAME_TO: &str = "target-parent/moved";
+const RENAME_FROM_CHILD: &str = "source-parent/entry/child";
+const RENAME_TO_CHILD: &str = "target-parent/moved/child";
+const PREVIOUS_TARGET: &[u8] = b"previous target";
 const BYTES: &[u8] = b"native mount sync survived process exit";
 
 async fn issue(
@@ -46,6 +51,9 @@ async fn exit_with_a_published_mount() {
     let interrupt = std::env::var(admin_projection::INTERRUPT_AFTER_LOGICAL_EDIT).unwrap();
     if !interrupt.is_empty() {
         std::fs::write(home.root().join(UNRELATED), b"keep the unrelated host edit").unwrap();
+    }
+    if interrupt.starts_with("rename-") {
+        interrupt_rename(&lease, interrupt == "rename-dir").await;
     }
     if matches!(interrupt.as_str(), "mkdir" | "rmdir") {
         let outcome = callback(
@@ -127,6 +135,68 @@ async fn exit_with_a_published_mount() {
     std::process::exit(ISSUED);
 }
 
+async fn interrupt_rename(lease: &StorageMountLeaseV1, directory: bool) -> ! {
+    for parent in ["source-parent", "target-parent"] {
+        create_directory(lease, parent).await;
+    }
+    let payload = if directory {
+        create_directory(lease, RENAME_FROM).await;
+        RENAME_FROM_CHILD
+    } else {
+        write_test_file(lease, RENAME_TO, PREVIOUS_TARGET).await;
+        RENAME_FROM
+    };
+    write_test_file(lease, payload, BYTES).await;
+    let outcome = callback(
+        lease,
+        &lease.lease_token,
+        StorageFilesystemOperationV1::Rename {
+            from: RENAME_FROM.to_owned(),
+            to: RENAME_TO.to_owned(),
+            replace: !directory,
+        },
+    )
+    .await;
+    panic!("expected rename subprocess exit, received {outcome:?}");
+}
+
+async fn create_directory(lease: &StorageMountLeaseV1, path: &str) {
+    assert_eq!(
+        callback(
+            lease,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Create {
+                path: path.to_owned(),
+                kind: StorageFilesystemEntryKindV1::Directory,
+            }
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+    );
+}
+
+async fn write_test_file(lease: &StorageMountLeaseV1, path: &str, bytes: &[u8]) {
+    assert_eq!(
+        callback(lease, &lease.lease_token, create(path)).await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+    );
+    assert_eq!(
+        callback(
+            lease,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Write {
+                path: path.to_owned(),
+                offset: 0,
+                data: bytes.to_vec(),
+            }
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(
+            u64::try_from(bytes.len()).unwrap()
+        ))
+    );
+}
+
 #[tokio::test]
 async fn reopening_the_same_home_recovers_synced_bytes_and_requires_a_new_credential() {
     check_mount_restart(false, "").await;
@@ -155,6 +225,21 @@ async fn system_mount_recovers_file_removal_before_host_publication() {
 #[tokio::test]
 async fn system_mount_recovers_empty_directory_removal_before_host_publication() {
     check_mount_restart(true, "rmdir").await;
+}
+
+#[tokio::test]
+async fn system_mount_recovers_file_rename_before_host_publication() {
+    check_mount_restart(true, "rename-file").await;
+}
+
+#[tokio::test]
+async fn system_mount_recovers_directory_rename_before_host_publication() {
+    check_mount_restart(true, "rename-dir").await;
+}
+
+#[tokio::test]
+async fn system_mount_recovers_rename_after_host_move_before_receipt() {
+    check_mount_restart(true, "rename-file-host").await;
 }
 
 async fn check_mount_restart(system: bool, interrupt: &str) {
@@ -189,13 +274,7 @@ async fn check_mount_restart(system: bool, interrupt: &str) {
             .unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(root.path().join("runtime"));
     let file = home.root().join(FILE);
-    match interrupt {
-        "write" => assert_eq!(std::fs::read(&file).unwrap(), b""),
-        "mkdir" => assert!(!file.exists()),
-        "unlink" => assert_eq!(std::fs::read(&file).unwrap(), BYTES),
-        "rmdir" => assert!(file.is_dir()),
-        _ => {},
-    }
+    check_host_before_restart(home.root(), &file, interrupt);
     let kernel = crate::test_kernel_with_home(home.clone()).await;
     if system {
         let marker =
@@ -239,7 +318,11 @@ async fn check_mount_restart(system: bool, interrupt: &str) {
         .await,
         StorageFilesystemOutcomeV1::Success(_)
     ));
-    check_reopened_entry(&fresh, &file, system, interrupt).await;
+    if interrupt.starts_with("rename-") {
+        check_reopened_rename(&fresh, home.root(), interrupt == "rename-dir").await;
+    } else {
+        check_reopened_entry(&fresh, &file, system, interrupt).await;
+    }
     if !interrupt.is_empty() {
         assert_eq!(
             std::fs::read(home.root().join(UNRELATED)).unwrap(),
@@ -250,6 +333,31 @@ async fn check_mount_restart(system: bool, interrupt: &str) {
         .await
         .unwrap();
     cleanup_resource(&old.resource_path, &old.callback_path);
+}
+
+fn check_host_before_restart(root: &Path, file: &Path, interrupt: &str) {
+    match interrupt {
+        "write" => assert_eq!(std::fs::read(file).unwrap(), b""),
+        "mkdir" => assert!(!file.exists()),
+        "unlink" => assert_eq!(std::fs::read(file).unwrap(), BYTES),
+        "rmdir" => assert!(file.is_dir()),
+        "rename-file" => {
+            assert_eq!(std::fs::read(root.join(RENAME_FROM)).unwrap(), BYTES);
+            assert_eq!(
+                std::fs::read(root.join(RENAME_TO)).unwrap(),
+                PREVIOUS_TARGET
+            );
+        },
+        "rename-dir" => {
+            assert_eq!(std::fs::read(root.join(RENAME_FROM_CHILD)).unwrap(), BYTES);
+            assert!(!root.join(RENAME_TO).exists());
+        },
+        "rename-file-host" => {
+            assert!(!root.join(RENAME_FROM).exists());
+            assert_eq!(std::fs::read(root.join(RENAME_TO)).unwrap(), BYTES);
+        },
+        _ => {},
+    }
 }
 
 async fn check_reopened_entry(
@@ -296,4 +404,39 @@ async fn check_reopened_entry(
     if system {
         assert_eq!(std::fs::read(file).unwrap(), BYTES);
     }
+}
+
+async fn check_reopened_rename(fresh: &StorageMountLeaseV1, root: &Path, directory: bool) {
+    assert!(!root.join(RENAME_FROM).exists());
+    let former = callback(
+        fresh,
+        &fresh.lease_token,
+        StorageFilesystemOperationV1::Stat {
+            path: RENAME_FROM.to_owned(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(former, StorageFilesystemOutcomeV1::Failure(error) if error.code == "not-found")
+    );
+    let destination = if directory {
+        RENAME_TO_CHILD
+    } else {
+        RENAME_TO
+    };
+    assert_eq!(std::fs::read(root.join(destination)).unwrap(), BYTES);
+    let restored = callback(
+        fresh,
+        &fresh.lease_token,
+        StorageFilesystemOperationV1::Read {
+            path: destination.to_owned(),
+            offset: 0,
+            length: u64::try_from(BYTES.len()).unwrap(),
+        },
+    )
+    .await;
+    assert_eq!(
+        restored,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(BYTES.to_vec()))
+    );
 }

@@ -80,7 +80,9 @@ mod runtime_root_admission;
 #[cfg(test)]
 mod runtime_tests;
 mod runtime_tree;
-pub use runtime_tree::file_edit::{RuntimeProjectionEdit, SystemProjectionMutation};
+pub use runtime_tree::file_edit::{
+    RuntimeProjectionEdit, SystemProjectionMutation, system_projection_path_allowed,
+};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use runtime_tree::operation_counts::{

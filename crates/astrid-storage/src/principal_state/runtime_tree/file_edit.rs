@@ -8,12 +8,16 @@ use std::{io, path::Path};
 
 mod decision;
 mod directory_remove;
+mod rename;
+mod rename_decision;
+mod rename_host;
 use decision::{Mode, Recovery};
 
 const MARKER: &str = "run/.system-mount-file-edit-v1.json";
 const MAX_MARKER_BYTES: u64 = 64 * 1024;
 
 /// Exact single-name system projection operation with restart recovery.
+#[derive(Clone, Copy)]
 pub enum SystemProjectionMutation<'a> {
     /// Reconcile the current authenticated file generation.
     ReplaceFile(&'a str),
@@ -23,6 +27,17 @@ pub enum SystemProjectionMutation<'a> {
     RemoveFile(&'a str),
     /// Retire only the captured empty directory after its marker is deleted.
     RemoveDirectory(&'a str),
+    /// Move exactly the approved file or directory between its proven operands.
+    Rename {
+        /// Canonical admitted source.
+        source: &'a str,
+        /// Canonical admitted destination.
+        target: &'a str,
+        /// Source is a directory subtree.
+        directory: bool,
+        /// Permit replacing the recorded compatible destination.
+        replace: bool,
+    },
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -65,22 +80,48 @@ struct Intent {
     kind: Kind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     directory: Option<directory_remove::Identity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rename: Option<rename::Rename>,
 }
 
 fn marker_name(home: &AstridHome) -> StorageResult<ContentName> {
     ContentName::new(MARKER).map_err(|error| tree_error(home.root(), error))
 }
 
-fn target(home: &AstridHome, name: &str) -> StorageResult<ContentName> {
-    if name.is_empty()
-        || name == "run"
-        || name.starts_with("run/")
-        || super::is_excluded(name)
-        || !astrid_core::storage_filesystem::relative_path::is_canonical(name.as_bytes())
+/// Check the system projection namespace before admitting a live or replayed edit.
+/// Ancestors are protected because removing or moving one moves its entire tree.
+#[must_use]
+pub fn system_projection_path_allowed(path: &str) -> bool {
+    if path.is_empty()
+        || !astrid_core::storage_filesystem::relative_path::is_canonical(path.as_bytes())
     {
+        return false;
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    let folded = path.to_ascii_lowercase();
+    #[cfg(any(windows, target_os = "macos"))]
+    let path = folded.as_str();
+    let protected = [
+        "astrid.volume",
+        "astrid.migrating",
+        "volume",
+        "run",
+        "var/principal-store",
+        "keys/runtime.key",
+        "keys/audit.key",
+    ];
+    !super::is_excluded(path)
+        && !protected.iter().any(|protected| {
+            super::is_path_or_descendant(path, protected)
+                || super::is_path_or_descendant(protected, path)
+        })
+}
+
+fn target(home: &AstridHome, name: &str) -> StorageResult<ContentName> {
+    if !system_projection_path_allowed(name) {
         return Err(tree_error(
             home.root(),
-            "invalid system mount file intent target",
+            "invalid system mount intent target",
         ));
     }
     ContentName::new(name).map_err(|error| tree_error(home.root(), error))
@@ -164,6 +205,37 @@ fn staged_leaves(
     Ok(staging)
 }
 
+fn remove_scoped_leaves(
+    home: &AstridHome,
+    store: &RuntimePrincipalStore,
+    writer: &PrivateFileProjection,
+    scope: StagingScope,
+    staging: Vec<std::path::PathBuf>,
+) -> StorageResult<()> {
+    for staged in staging {
+        let staged_name = staged
+            .to_str()
+            .ok_or_else(|| tree_error(home.root(), "invalid system mount staged name"))?;
+        let staged_name =
+            ContentName::new(staged_name).map_err(|error| tree_error(home.root(), error))?;
+        if store
+            .content
+            .describe(&StateOwner::System, &staged_name)
+            .map_err(|error| tree_error(home.root(), error))?
+            .is_some()
+        {
+            return Err(tree_error(
+                home.root(),
+                "system mount staged name is durable content",
+            ));
+        }
+        writer
+            .remove_staging(&staged, scope)
+            .map_err(|error| tree_error(home.root(), error))?;
+    }
+    Ok(())
+}
+
 pub(in crate::principal_state) fn recover(
     home: &AstridHome,
     store: &RuntimePrincipalStore,
@@ -172,6 +244,17 @@ pub(in crate::principal_state) fn recover(
         return Ok(());
     };
     store.require_volume_binding(home)?;
+    if let Some(rename) = &intent.rename {
+        return if rename.recover(home, store)? {
+            super::establish_active_receipt_and_finish_edit(
+                home,
+                store,
+                Some((marker_name(home)?, intent_id)),
+            )
+        } else {
+            clear(home, store, intent_id)
+        };
+    }
     let name = target(home, &intent.name)?;
     let relative = Path::new(name.as_str());
     let parent = relative
@@ -197,27 +280,7 @@ pub(in crate::principal_state) fn recover(
     if update_receipt || !staging.is_empty() {
         let writer = PrivateFileProjection::open_with_staging(home.root(), scope)
             .map_err(|error| tree_error(home.root(), error))?;
-        for staged in staging {
-            let staged_name = staged
-                .to_str()
-                .ok_or_else(|| tree_error(home.root(), "invalid system mount staged name"))?;
-            let staged_name =
-                ContentName::new(staged_name).map_err(|error| tree_error(home.root(), error))?;
-            if store
-                .content
-                .describe(&StateOwner::System, &staged_name)
-                .map_err(|error| tree_error(home.root(), error))?
-                .is_some()
-            {
-                return Err(tree_error(
-                    home.root(),
-                    "system mount staged name is durable content",
-                ));
-            }
-            writer
-                .remove_staging(&staged, scope)
-                .map_err(|error| tree_error(home.root(), error))?;
-        }
+        remove_scoped_leaves(home, store, &writer, scope, staging)?;
         match repair {
             Recovery::Unchanged | Recovery::Unexpected => {},
             Recovery::RestoreFile(path, file) => {
@@ -269,6 +332,7 @@ pub struct RuntimeProjectionEdit<'a> {
     store: &'a RuntimePrincipalStore,
     home: &'a AstridHome,
     intent: Option<(ObjectId, StagingScope)>,
+    rename: Option<rename::Rename>,
     _guard: parking_lot::MutexGuard<'a, ()>,
 }
 
@@ -281,19 +345,42 @@ impl<'a> RuntimeProjectionEdit<'a> {
         store.require_volume_binding(home)?;
         let guard = store.projection_edit.lock();
         recover(home, store)?;
-        let intent = if let Some(mutation) = mutation {
-            let (kind, path) = match mutation {
-                SystemProjectionMutation::ReplaceFile(path) => (Kind::ReplaceFile, path),
-                SystemProjectionMutation::CreateDirectory(path) => (Kind::CreateDirectory, path),
-                SystemProjectionMutation::RemoveFile(path) => (Kind::RemoveFile, path),
-                SystemProjectionMutation::RemoveDirectory(path) => (Kind::RemoveDirectory, path),
-            };
+        let pending = match mutation {
+            Some(SystemProjectionMutation::Rename {
+                source,
+                target,
+                directory,
+                replace,
+            }) if source != target => {
+                let rename =
+                    rename::Rename::prepare(home, store, source, target, directory, replace)?;
+                Some((source, Kind::ReplaceFile, Some(rename)))
+            },
+            Some(SystemProjectionMutation::Rename { .. }) | None => None,
+            Some(SystemProjectionMutation::ReplaceFile(path)) => {
+                Some((path, Kind::ReplaceFile, None))
+            },
+            Some(SystemProjectionMutation::CreateDirectory(path)) => {
+                Some((path, Kind::CreateDirectory, None))
+            },
+            Some(SystemProjectionMutation::RemoveFile(path)) => {
+                Some((path, Kind::RemoveFile, None))
+            },
+            Some(SystemProjectionMutation::RemoveDirectory(path)) => {
+                Some((path, Kind::RemoveDirectory, None))
+            },
+        };
+        let (intent, rename) = if let Some((path, kind, rename)) = pending {
             let name = kind.catalogue_name(home, target(home, path)?)?;
-            let previous = store
-                .content
-                .describe(&StateOwner::System, &name)
-                .map_err(|error| tree_error(home.root(), error))?
-                .map(|file| *file.file().as_bytes());
+            let previous = if rename.is_none() {
+                store
+                    .content
+                    .describe(&StateOwner::System, &name)
+                    .map_err(|error| tree_error(home.root(), error))?
+                    .map(|file| *file.file().as_bytes())
+            } else {
+                None
+            };
             let directory = if kind == Kind::RemoveDirectory {
                 directory_remove::capture(home.root(), Path::new(path))
                     .map_err(|error| tree_error(home.root(), error))?
@@ -307,6 +394,7 @@ impl<'a> RuntimeProjectionEdit<'a> {
                 scope: scope.as_hex(),
                 kind,
                 directory,
+                rename,
             };
             let bytes =
                 serde_json::to_vec(&intent).map_err(|error| tree_error(home.root(), error))?;
@@ -327,14 +415,15 @@ impl<'a> RuntimeProjectionEdit<'a> {
                 .content
                 .flush()
                 .map_err(|error| tree_error(home.root(), error))?;
-            Some((marker.descriptor().file(), scope))
+            (Some((marker.descriptor().file(), scope)), intent.rename)
         } else {
-            None
+            (None, None)
         };
         Ok(Self {
             store,
             home,
             intent,
+            rename,
             _guard: guard,
         })
     }
@@ -345,11 +434,33 @@ impl<'a> RuntimeProjectionEdit<'a> {
         self.intent.as_ref().map(|(_, scope)| *scope)
     }
 
+    /// Publish the host side of the exact committed rename. Returns false
+    /// when this edit is not a rename.
+    ///
+    /// # Errors
+    /// Refuses a changed catalog or native operand.
+    pub fn apply_rename(&self) -> StorageResult<bool> {
+        let Some(rename) = &self.rename else {
+            return Ok(false);
+        };
+        self.store
+            .content
+            .flush()
+            .map_err(|error| tree_error(self.home.root(), error))?;
+        if !rename.recover(self.home, self.store)? {
+            return Err(tree_error(
+                self.home.root(),
+                "system mount rename did not commit",
+            ));
+        }
+        Ok(true)
+    }
+
     /// Publish the ACTIVE receipt before retiring the intent.
     ///
     /// # Errors
     /// Returns a storage error on a failed receipt or marker update.
-    pub fn publish(self) -> StorageResult<()> {
+    pub fn publish(&self) -> StorageResult<()> {
         let marker = self
             .intent
             .map(|(file, _)| marker_name(self.home).map(|name| (name, file)))
