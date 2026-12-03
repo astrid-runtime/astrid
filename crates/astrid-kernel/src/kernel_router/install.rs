@@ -40,6 +40,7 @@ use astrid_storage::{KvBatchCondition, KvBatchMutation, KvEntryKey, KvMutationBa
 mod directory_source;
 mod env_edit;
 pub(super) mod policy;
+mod transaction_owner;
 
 use super::install_batch_archive::{self, ArchiveSnapshot};
 use directory_source::DirectorySource;
@@ -147,38 +148,52 @@ pub(super) async fn handle_install_capsule(
         Ok(throttle) => throttle,
         Err(error) => return KernelResponse::Error(error),
     };
-    let env_transaction = match stage_env_values(
+    let mut options = daemon_install_options(
         kernel,
-        target,
-        admitted_uid,
-        package.manifest(),
-        env,
-        admission.as_ref(),
-    )
-    .await
-    {
-        Ok(transaction) => transaction,
-        Err(error) => return KernelResponse::Error(error),
-    };
-
-    match install_and_activate(
-        kernel,
-        target,
         admitted_uid,
         source,
-        package,
         provenance,
-        authority,
-        env_transaction,
         expected_package_generation,
         lifecycle_cpu,
-        admission,
-    )
+    );
+    options.hosted_admission = admission;
+    let transaction = InstallTransaction {
+        target: target.clone(),
+        owner: admitted_uid,
+        package,
+        authority,
+        env: env.to_vec(),
+        options,
+    };
+    let Some((transaction, work)) =
+        transaction_owner::attach(transaction, kernel.runtime_work.admit_owned())
+    else {
+        return KernelResponse::Error("runtime is shutting down".to_owned());
+    };
+
+    let kernel = Arc::clone(kernel);
+    // The observer may be dropped while a storage or install worker is
+    // outstanding. The task retains the shutdown permit and rollback duty
+    // until the transaction commits or concludes its compensation.
+    match tokio::spawn(async move {
+        let _work = work;
+        execute_install_transaction(&kernel, transaction).await
+    })
     .await
     {
-        Ok(output) => KernelResponse::Success(install_output_json(&output)),
-        Err(error) => KernelResponse::Error(error),
+        Ok(Ok(output)) => KernelResponse::Success(install_output_json(&output)),
+        Ok(Err(error)) => KernelResponse::Error(error),
+        Err(error) => KernelResponse::Error(format!("install transaction task failed: {error}")),
     }
+}
+
+struct InstallTransaction {
+    target: astrid_core::PrincipalId,
+    owner: astrid_core::PrincipalUid,
+    package: InstallSource,
+    authority: CapsuleInstallAuthority,
+    env: Vec<CapsuleInstallEnv>,
+    options: InstallOptions,
 }
 
 /// Validate the captured directory binding before reading or staging the source.
@@ -198,31 +213,32 @@ fn validate_install_target(
     Ok(uid)
 }
 
-/// Install against the kernel-bound home, then activate once, rolling env back on failure.
-#[allow(clippy::too_many_arguments)]
-async fn install_and_activate(
+/// Stage, install and activate on the same task, compensating on failure.
+async fn execute_install_transaction(
     kernel: &Arc<crate::Kernel>,
-    target: &astrid_core::principal::PrincipalId,
-    admitted_uid: astrid_core::PrincipalUid,
-    source: &str,
-    package: InstallSource,
-    provenance: Option<&CapsuleInstallProvenance>,
-    authority: CapsuleInstallAuthority,
-    env_transaction: Option<EnvTransaction>,
-    expected_package_generation: Option<astrid_storage::CapsulePackageGeneration>,
-    lifecycle_cpu: Option<astrid_capsule::user_cpu::throttle::ExecutionThrottle>,
-    admission: Option<astrid_capsule_install::InstallAdmission>,
+    transaction: InstallTransaction,
 ) -> Result<InstallOutput, String> {
+    let InstallTransaction {
+        target,
+        owner,
+        package,
+        authority,
+        env,
+        options,
+    } = transaction;
+    let target = &target;
+    let admitted_uid = owner;
     let home = kernel.astrid_home.clone();
-    let mut options = daemon_install_options(
+    let admission = options.hosted_admission.clone();
+    let env_transaction = stage_env_values(
         kernel,
+        target,
         admitted_uid,
-        source,
-        provenance,
-        expected_package_generation,
-        lifecycle_cpu,
-    );
-    options.hosted_admission.clone_from(&admission);
+        package.manifest(),
+        &env,
+        admission.as_ref(),
+    )
+    .await?;
     let install = match package {
         InstallSource::Archive(archive) => {
             install_batch_archive::run_authorized_archive_install(
@@ -518,20 +534,16 @@ async fn stage_env_values(
         .principal_directory
         .bound_uid(target, Some(admitted_uid))
         .map_err(|error| format!("validate install environment owner: {error}"))?;
+    // Snapshot values are observations of privileged principal and site
+    // state. Retain the original authority's drain receipt until the reads
+    // finish. Each staged write acquires its own fresh receipt at the writer.
+    let read_permit = admission
+        .map(|gate| gate.permit(uid))
+        .transpose()
+        .map_err(|error| error.to_string())?;
     let mut snapshots = Vec::with_capacity(values.len());
     for value in values {
-        // Install secrets are the site credential. Every assigned principal
-        // reads them via Shared fallback unless they set their own Agent secret.
-        // Non-secret values stay Agent-scoped so AgentModify can copy `__env:`.
-        let scope = match value.kind {
-            EnvValueKind::Secret => EnvStorageScope::Shared,
-            EnvValueKind::Text => EnvStorageScope::Agent,
-        };
-        let key = KvEntryKey::new(
-            env_namespace(uid, &capsule, value.kind, scope),
-            env_storage_key(value),
-        )
-        .map_err(|error| format!("create environment batch key: {error}"))?;
+        let (scope, key) = install_env_address(uid, &capsule, value)?;
         let previous = kernel
             .kv
             .get(key.namespace(), key.key())
@@ -552,6 +564,7 @@ async fn stage_env_values(
             staged,
         });
     }
+    drop(read_permit);
     let (agent, shared) = partition_env_snapshots(snapshots);
     let stage = |group| {
         let worker_admission = admission.cloned().map(|gate| {
@@ -643,6 +656,38 @@ fn validate_env_values(
     Ok(())
 }
 
+fn install_env_address(
+    uid: astrid_core::PrincipalUid,
+    capsule: &str,
+    value: &CapsuleInstallEnv,
+) -> Result<(EnvStorageScope, KvEntryKey), String> {
+    // Install secrets are the site credential. Every assigned principal
+    // reads them via Shared fallback unless they set their own Agent secret.
+    // Non-secret values stay Agent-scoped so AgentModify can copy `__env:`.
+    let destination =
+        env_edit::destination(value.kind == EnvValueKind::Secret, uid, capsule, &value.key);
+    let (scope, namespace, key) = match destination {
+        env_edit::Destination::PrincipalText {
+            owner,
+            capsule,
+            field,
+        } => (
+            EnvStorageScope::Agent,
+            astrid_storage::env::principal_capsule_namespace(owner, capsule),
+            astrid_storage::env::env_key(field),
+        ),
+        env_edit::Destination::SharedSecret { capsule, field } => (
+            EnvStorageScope::Shared,
+            astrid_storage::env::system_secret_namespace(capsule),
+            format!("{}{field}", astrid_storage::env::SECRET_KEY_PREFIX),
+        ),
+    };
+    let key = KvEntryKey::new(namespace, key)
+        .map_err(|error| format!("create environment batch key: {error}"))?;
+    Ok((scope, key))
+}
+
+#[cfg(test)]
 fn env_namespace(
     uid: astrid_core::identity::PrincipalUid,
     capsule: &str,
@@ -665,6 +710,7 @@ fn env_namespace(
     }
 }
 
+#[cfg(test)]
 fn env_storage_key(value: &CapsuleInstallEnv) -> String {
     match value.kind {
         EnvValueKind::Text => astrid_storage::env::env_key(&value.key),

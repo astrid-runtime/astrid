@@ -839,3 +839,6 @@ mod install_directory_source_budget;
 
 #[path = "../crates/astrid-kernel/src/kernel_router/install/directory_source/snapshot.rs"]
 mod install_directory_source_snapshot;
+
+#[path = "../crates/astrid-kernel/src/kernel_router/install/transaction_owner.rs"]
+mod install_transaction_owner;

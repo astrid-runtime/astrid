@@ -5,6 +5,22 @@ from .common import replace_once
 
 
 def defects():
+    env_edit = Path("crates/astrid-kernel/src/kernel_router/install/env_edit.rs")
+    yield (
+        "Install environment may select a site secret instead of principal text",
+        env_edit,
+        lambda text: replace_once(text, "    if is_secret {", "    if true {"),
+        env_edit,
+    )
+    transaction = Path("crates/astrid-kernel/src/kernel_router/install/transaction_owner.rs")
+    yield (
+        "Detached install may lose the exact request or its shutdown permit",
+        transaction,
+        lambda text: replace_once(text,
+            "    Some((request, permit))\n}",
+            "    None\n}"),
+        transaction,
+    )
     directory_budget = Path("crates/astrid-kernel/src/kernel_router/install/directory_source/budget.rs")
     for description, original, weakened in [
         ("continue past its entry limit", "if self.entries == 0 {", "if false {"),

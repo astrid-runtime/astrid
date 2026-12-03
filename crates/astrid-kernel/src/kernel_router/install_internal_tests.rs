@@ -620,6 +620,114 @@ async fn install_secret_is_staged_in_system_secret_namespace() {
     assert_eq!(installer_text.as_deref(), Some(b"site-text".as_slice()));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_install_observer_keeps_environment_rollback_and_shutdown_permit() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let home = tempfile::tempdir().unwrap();
+    let kernel =
+        crate::test_kernel_with_home(astrid_core::dirs::AstridHome::from_path(home.path())).await;
+    let principal = PrincipalId::default();
+    let uid = kernel.principal_directory.uid_for(&principal).unwrap();
+    let source = home.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(
+        source.join("Capsule.toml"),
+        "[package]\nname = 'fixture'\nversion = '1.0.0'\n[env.PLAIN]\ntype = 'text'\n",
+    )
+    .unwrap();
+    let source = source.to_str().unwrap().to_owned();
+    let value = CapsuleInstallEnv {
+        key: "PLAIN".into(),
+        value: "staged".into(),
+        kind: EnvValueKind::Text,
+    };
+    let namespace = env_namespace(uid, "fixture", EnvValueKind::Text, EnvStorageScope::Agent);
+    let key = env_storage_key(&value);
+    kernel
+        .kv
+        .set(&namespace, &key, b"previous".to_vec())
+        .await
+        .unwrap();
+
+    let (worker_entered, entered) = tokio::sync::oneshot::channel();
+    let worker_entered = Mutex::new(Some(worker_entered));
+    let (deny_worker, denial) = std::sync::mpsc::channel();
+    let denial = Mutex::new(denial);
+    let calls = AtomicUsize::new(0);
+    let admission = InstallAdmission::new(move |owner| {
+        assert_eq!(owner, uid);
+        // Initial binding, source read, env snapshots and env write succeed.
+        // The native install worker then waits before declining its permit.
+        if calls.fetch_add(1, Ordering::SeqCst) == 4 {
+            worker_entered
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap()
+                .send(())
+                .unwrap();
+            denial
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            return None;
+        }
+        Some(astrid_capsule_install::InstallPermit::Policy)
+    });
+    let observer = tokio::spawn({
+        let kernel = Arc::clone(&kernel);
+        async move {
+            handle_install_capsule(
+                &kernel,
+                InstallCapsuleRequest {
+                    caller: &principal,
+                    requested_target: None,
+                    captured_target_uid: uid,
+                    admission: Some(admission),
+                    source: &source,
+                    workspace: false,
+                    provenance: None,
+                    authority: CapsuleInstallAuthority::Automatic,
+                    env: &[value],
+                    expected_generation: None,
+                    batch_member: None,
+                },
+            )
+            .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(10), entered)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        kernel.kv.get(&namespace, &key).await.unwrap().as_deref(),
+        Some(b"staged".as_slice())
+    );
+    observer.abort();
+    assert!(observer.await.unwrap_err().is_cancelled());
+
+    let mut drain = std::pin::pin!(kernel.runtime_work.close());
+    assert!(
+        std::future::poll_fn(|cx| { std::task::Poll::Ready(drain.as_mut().poll(cx).is_pending()) })
+            .await
+    );
+    assert!(kernel.env_install_fence.try_write().is_err());
+    deny_worker.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), drain)
+        .await
+        .unwrap();
+    assert_eq!(
+        kernel.kv.get(&namespace, &key).await.unwrap().as_deref(),
+        Some(b"previous".as_slice())
+    );
+    assert!(kernel.env_install_fence.try_write().is_ok());
+}
+
 #[tokio::test]
 async fn authorized_directory_install_uses_the_captured_tree() {
     let home = tempfile::tempdir().unwrap();

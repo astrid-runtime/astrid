@@ -199,6 +199,26 @@ fn admit_install_directory_snapshot(
     match selected { Some(Some(Ok(tree))) => Some(tree), _ => None }
 }
 
+/// Closing the runtime leaves the exact attached install counted even when
+/// its observer is gone. The owner releases its permit after compensation.
+fn drain_detached_install(owner: u64, source: u64, generation: u64) -> (out: (bool, (u64, u64, u64)))
+    ensures out == (true, (owner, source, generation)),
+{
+    let mut work = crate::runtime_work_state::State::new();
+    let admitted = work.admit();
+    let attached = crate::install_transaction_owner::attach(
+        (owner, source, generation),
+        if admitted { Some(()) } else { None },
+    );
+    work.close();
+    let denied = work.admit();
+    let early_drain = work.drained();
+    assert(!denied && !early_drain);
+    let Some((request, _permit)) = attached else { return (false, (0, 0, 0)); };
+    let _ = work.release();
+    (work.drained(), request)
+}
+
 /// Compose production admission with the exact receipt entries and the
 /// durable root observed again while the writer guard is held.
 fn admit_install_route(
