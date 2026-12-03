@@ -82,6 +82,23 @@ impl<'a> InstallRoute<'a> {
         Ok(())
     }
 
+    /// Close the live gate and reset its durable decision before awaiting
+    /// rejected-candidate cleanup or retrying attachment.
+    pub(crate) async fn withdraw_environment_release(
+        activation: Option<&Self>,
+        kernel: &Kernel,
+    ) -> anyhow::Result<()> {
+        if let Some(activation) = activation
+            && let Some(environment) = activation.environment
+        {
+            let mut journal = environment.lock().await;
+            if activation.release_authorized.swap(false, Ordering::AcqRel) {
+                journal.withdraw_release(kernel.kv.as_ref()).await?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn require_environment_release(&self) -> anyhow::Result<()> {
         ensure!(
             route_release_allowed(

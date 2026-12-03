@@ -40,15 +40,30 @@ impl Kernel {
         if view.system_runtime
             && let (Some(activation), Some(viewer)) = (activation, view.package)
         {
-            let ready_to_attach = self
-                .capsules
-                .read()
-                .await
-                .shared_package_match(view.id, view.artifact, viewer.publication)
-                .is_some();
-            if ready_to_attach {
-                activation.authorize_environment_release(self).await?;
+            ensure!(
+                Some(viewer.uid) == view.uid && &viewer.principal == view.principal,
+                "system capsule viewer differs from the verified package owner"
+            );
+            let selected = self.capsules.read().await.shared_package_match(
+                view.id,
+                view.artifact,
+                viewer.publication,
+            );
+            let Some(selected) = selected else {
+                return Ok(false);
+            };
+            activation.authorize_environment_release(self).await?;
+            let attached = self.attach_current_package(
+                &mut *self.capsules.write().await,
+                &view,
+                viewer,
+                selected,
+                Some(activation),
+            );
+            if attached.is_err() {
+                InstallRoute::withdraw_environment_release(Some(activation), self).await?;
             }
+            return attached.map(|()| true);
         }
         self.attach_existing_capsule(&mut *self.capsules.write().await, view, activation)
     }

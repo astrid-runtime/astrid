@@ -2018,7 +2018,13 @@ impl Kernel {
             })
         });
         drop(registry);
+        let withdrawal = if published.is_err() {
+            capsule_restart::InstallRoute::withdraw_environment_release(activation, self).await
+        } else {
+            Ok(())
+        };
         candidate.cleanup_rejected().await;
+        withdrawal?;
         if published? {
             capsule_audit::record_capsule_loaded(self, principal, identity, "load").await;
         }

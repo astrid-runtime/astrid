@@ -279,6 +279,10 @@ impl Kernel {
             prepared.capsule.cleanup_rejected().await;
             anyhow::bail!("cannot replace capsule '{id}' for retiring principal '{principal}'");
         }
+        let retirement = RetirementAdmission::reserve(
+            &self.runtime_work,
+            activation.map(InstallRoute::permit).transpose()?.flatten(),
+        )?;
         if let Some(activation) = activation {
             if !self
                 .capsules
@@ -300,14 +304,12 @@ impl Kernel {
         if !registry.is_current_runtime(principal, id, &current_runtime) {
             drop(registry);
             drop(load_guard);
+            let withdrawal = InstallRoute::withdraw_environment_release(activation, self).await;
             prepared.capsule.cleanup().await?;
+            withdrawal?;
             return Ok(RestartOutcome::Superseded);
         }
 
-        let retirement = RetirementAdmission::reserve(
-            &self.runtime_work,
-            activation.map(InstallRoute::permit).transpose()?.flatten(),
-        )?;
         let uid = activation
             .map(|install| install.uid)
             .or(prepared.principal_uid);
@@ -337,7 +339,9 @@ impl Kernel {
         let (previous, replacement) = match publication {
             Ok(published) => published,
             Err(error) => {
+                let withdrawal = InstallRoute::withdraw_environment_release(activation, self).await;
                 prepared.capsule.cleanup_rejected().await;
+                withdrawal?;
                 return Err(error);
             },
         };

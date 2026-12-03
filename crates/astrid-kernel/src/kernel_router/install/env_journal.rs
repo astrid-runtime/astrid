@@ -155,6 +155,16 @@ impl Journal {
         self.write_decision(kv, Some(receipt), true).await
     }
 
+    pub(crate) async fn withdraw_release(
+        &mut self,
+        kv: &dyn astrid_storage::KvStore,
+    ) -> Result<()> {
+        let receipt = self.intent.activation_receipt.clone().ok_or_else(|| {
+            journal_error("cannot withdraw release without its prepared install receipt")
+        })?;
+        self.write_decision(kv, Some(receipt), false).await
+    }
+
     /// On an activation failure, persist the decision to compensate before
     /// restoring the first value. A crash can then resume that compensation.
     pub(super) async fn rollback(mut self, kv: &dyn astrid_storage::KvStore) -> Result<()> {
@@ -762,6 +772,7 @@ mod tests {
         assert_eq!(kv.get(INDEX, ACTIVE).await.unwrap(), None);
     }
     const PREPARE_ONLY_HOME: &str = "ASTRID_TEST_PREPARE_ONLY_INSTALL_HOME";
+    const PREPARE_ONLY_WITHDRAW: &str = "ASTRID_TEST_WITHDRAW_INSTALL_RELEASE";
     const PREPARED_EXIT: i32 = 77;
 
     #[tokio::test]
@@ -805,11 +816,24 @@ mod tests {
             .prepare_activation(kv.as_ref(), owner, capsule, publication)
             .await
             .unwrap();
+        if std::env::var_os(PREPARE_ONLY_WITHDRAW).as_deref() == Some(std::ffi::OsStr::new("1")) {
+            journal.authorize_release(kv.as_ref()).await.unwrap();
+            journal.withdraw_release(kv.as_ref()).await.unwrap();
+        }
         std::process::exit(PREPARED_EXIT);
     }
 
     #[tokio::test]
     async fn abrupt_exit_after_prepare_compensates_before_startup() {
+        assert_interrupted_release_is_compensated(false).await;
+    }
+
+    #[tokio::test]
+    async fn abrupt_exit_after_withdrawing_release_compensates_before_startup() {
+        assert_interrupted_release_is_compensated(true).await;
+    }
+
+    async fn assert_interrupted_release_is_compensated(withdraw: bool) {
         let scratch = tempfile::tempdir().unwrap();
         let (_, module) = module_path!().split_once("::").unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -819,6 +843,7 @@ mod tests {
                 &format!("{module}::exit_after_preparing_install_environment"),
             ])
             .env(PREPARE_ONLY_HOME, scratch.path())
+            .env(PREPARE_ONLY_WITHDRAW, if withdraw { "1" } else { "0" })
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(PREPARED_EXIT), "{output:?}");
