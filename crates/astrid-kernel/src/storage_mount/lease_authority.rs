@@ -35,10 +35,9 @@ pub(super) async fn resolve_owner(
                 return Err("process projection owner changed".to_owned());
             }
             Ok(observed)
-        }
-        LeaseAuthority::Management { .. } => requester_uid.ok_or_else(|| {
-            format!("principal `{caller}` has no immutable storage identity")
-        }),
+        },
+        LeaseAuthority::Management { .. } => requester_uid
+            .ok_or_else(|| format!("principal `{caller}` has no immutable storage identity")),
     };
     let owner = match view {
         StorageProviderViewV1::Principal(principal) => {

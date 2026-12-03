@@ -275,7 +275,7 @@ async fn issue_bound_lease(
                 return Err("process projection owner changed".to_owned());
             }
             Some(observed)
-        }
+        },
         LeaseAuthority::Management { .. } => match kernel.principal_directory.uid_for(&caller) {
             Ok(uid) => Some(uid),
             Err(_) if allow_cross_owner => None,
