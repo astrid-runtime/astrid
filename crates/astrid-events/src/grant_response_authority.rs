@@ -4,6 +4,7 @@ use vstd::prelude::*;
 verus! {
 
 /// Compare an approval response or recipient with the offer's authority.
+#[must_use]
 pub fn matches(
     same_origin: bool,
     external: bool,
