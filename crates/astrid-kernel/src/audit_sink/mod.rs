@@ -636,7 +636,7 @@ impl HostAuditSink for KernelAuditSink {
         event: HostAuditEvent<'a>,
         outcome: HostAuditOutcome<'a>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = HostAuditReceipt> + Send + 'a>> {
-        Box::pin(self.commit_direct(principal, event, outcome))
+        Box::pin(self.commit_direct(principal, None, event, outcome))
     }
 }
 

@@ -892,3 +892,6 @@ mod hosted_profile_inheritance_recovery;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/ipc_transport_uid.rs"]
 mod ipc_transport_uid;
 mod hosted_ipc_transport_uid;
+
+#[path = "../crates/astrid-audit/src/log/principal_uid.rs"]
+mod audit_principal_uid;

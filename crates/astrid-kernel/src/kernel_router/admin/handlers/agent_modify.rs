@@ -355,6 +355,7 @@ async fn audit_changes(
             change,
             "admin.agent.modify",
             crate::grant_audit::ADMIN_REQUEST_REASON,
+            None,
         )
         .await;
     }

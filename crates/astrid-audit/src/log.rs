@@ -43,6 +43,7 @@ pub use anchor::{AuditAnchorMarkResult, AuditAnchorWatermark, AuditChainAnchorSt
 mod append_batch;
 #[path = "log/archive.rs"]
 mod archive;
+mod principal_uid;
 pub use archive::{AuditArchiveWriter, AuditArchiver};
 #[path = "log/heads_export.rs"]
 mod heads_export;
@@ -448,6 +449,7 @@ impl AuditLog {
         self.append_inner(EntryRequest {
             session_id,
             principal: None,
+            principal_uid: None,
             actor: None,
             action,
             authorization,
@@ -473,8 +475,51 @@ impl AuditLog {
         authorization: AuthorizationProof,
         outcome: AuditOutcome,
     ) -> AuditResult<AuditEntryId> {
+        self.append_principal(session_id, principal, None, action, authorization, outcome)
+            .await
+    }
+
+    /// Append using the principal UID captured at the operation's admission.
+    ///
+    /// Format v2 signs the supplied UID even if the alias now resolves to a
+    /// different UID. Format v1 retains its existing alias-only encoding.
+    ///
+    /// # Errors
+    /// Returns an error if the entry or chain head cannot be stored.
+    pub async fn append_with_captured_principal(
+        &self,
+        session_id: SessionId,
+        principal: astrid_core::PrincipalId,
+        uid: astrid_core::PrincipalUid,
+        action: AuditAction,
+        authorization: AuthorizationProof,
+        outcome: AuditOutcome,
+    ) -> AuditResult<AuditEntryId> {
+        self.append_principal(
+            session_id,
+            principal,
+            Some(uid),
+            action,
+            authorization,
+            outcome,
+        )
+        .await
+    }
+
+    async fn append_principal(
+        &self,
+        session_id: SessionId,
+        principal: astrid_core::PrincipalId,
+        captured: Option<astrid_core::PrincipalUid>,
+        action: AuditAction,
+        authorization: AuthorizationProof,
+        outcome: AuditOutcome,
+    ) -> AuditResult<AuditEntryId> {
+        let principal_uid =
+            principal_uid::select(captured, || self.capture_principal_uid(Some(&principal)));
         self.append_inner(EntryRequest {
             session_id,
+            principal_uid,
             principal: Some(principal),
             actor: None,
             action,
@@ -504,6 +549,7 @@ impl AuditLog {
     ) -> AuditResult<AuditEntryId> {
         self.append_inner(EntryRequest {
             session_id,
+            principal_uid: self.capture_principal_uid(principal.as_ref()),
             principal,
             actor: Some(actor),
             action,

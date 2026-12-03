@@ -762,8 +762,16 @@ async fn mutate_caps(
         CapsMutation::Revoke => ((Vec::new(), added), "admin.caps.revoke"),
     };
     let reason = crate::grant_audit::ADMIN_REQUEST_REASON;
-    crate::grant_audit::record_grant_change(kernel, principal, "capability", change, via, reason)
-        .await;
+    crate::grant_audit::record_grant_change(
+        kernel,
+        principal,
+        "capability",
+        change,
+        via,
+        reason,
+        None,
+    )
+    .await;
     success_json(serde_json::json!({
         "principal": principal.as_str(),
         "capabilities": capabilities,

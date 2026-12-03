@@ -477,7 +477,10 @@ async fn complete_grant(
         } else {
             HostAuditOutcome::Failed("grant could not be applied")
         };
-        kernel.audit_sink.commit(principal, decision, outcome).await;
+        kernel
+            .audit_sink
+            .commit_direct(principal, Some(entry.principal_uid), decision, outcome)
+            .await;
     }
     let audit_capsule = entry.capsule_id.clone();
     let payload = IpcPayload::GrantResult {
@@ -515,6 +518,7 @@ async fn complete_grant(
             (vec![audit_capsule], Vec::new()),
             "grant_on_use",
             "grant-on-use approval",
+            Some(entry.principal_uid),
         )
         .await;
     }

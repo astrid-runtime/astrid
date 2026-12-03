@@ -618,6 +618,94 @@ async fn approve_is_audited_as_request_decision_and_grant() {
     );
 }
 
+#[tokio::test]
+async fn terminal_grant_audit_keeps_the_original_uid_across_alias_reassignment() {
+    use astrid_audit::{AuditAction, EntryV2Config, KeyRole};
+    use astrid_core::PrincipalUid;
+
+    let (_dir, home, kernel) = fixture().await;
+    let alias = PrincipalId::new("x").unwrap();
+    let original = PrincipalUid::from_bytes([1; 32]);
+    let replacement = PrincipalUid::from_bytes([2; 32]);
+    seed_profile(&home, alias.as_str(), &[]);
+    kernel
+        .principal_directory
+        .register(alias.clone(), original)
+        .unwrap();
+    kernel
+        .audit_log
+        .enable_entry_v2(EntryV2Config {
+            audit_key: Arc::new(astrid_crypto::KeyPair::generate()),
+            genesis_roles: vec![(KeyRole::AuditV1, Arc::clone(&kernel.runtime_key))],
+            principals: Some(Arc::new(kernel.principal_directory.clone())),
+        })
+        .await
+        .unwrap();
+
+    let request = "grant-audit-original-owner";
+    let directory = kernel.principal_directory.clone();
+    let reassigned = alias.clone();
+    kernel.event_bus.observe_native_grant_results(move |event| {
+        let AstridEvent::Ipc { message, .. } = event else {
+            return;
+        };
+        if message.topic.grant_result_request_id() == Some(request) {
+            directory
+                .rename(original, &reassigned, PrincipalId::new("former-x").unwrap())
+                .unwrap();
+            directory.register(reassigned.clone(), replacement).unwrap();
+        }
+    });
+
+    let pending = |capsule: &str| super::PendingGrant {
+        principal: alias.to_string(),
+        principal_uid: original,
+        origin: astrid_events::ipc::MessageOrigin::System,
+        device: astrid_events::ipc::DeviceStamp::default().into(),
+        request_owner: test_request_owner(),
+        capsule_id: capsule.into(),
+        deadline: astrid_runtime::time::Instant::now(),
+        _permit: Arc::new(tokio::sync::Semaphore::new(1))
+            .try_acquire_owned()
+            .unwrap(),
+    };
+    super::complete_grant(&kernel, request, pending("cap"), None).await;
+    assert_eq!(
+        kernel.principal_directory.uid_for(&alias).unwrap(),
+        replacement
+    );
+    super::complete_grant(&kernel, "reassigned-grant", pending("other"), None).await;
+    assert_eq!(on_disk_capsules(&home, alias.as_str()), ["cap"]);
+
+    let entries = kernel
+        .audit_log
+        .get_principal_entries(&kernel.session_id, Some(&alias))
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 3);
+    assert!(matches!(
+        &entries[1].action,
+        AuditAction::CapabilityChanged { granted, .. } if granted == &["cap".to_owned()]
+    ));
+    assert!(matches!(
+        &entries[2].action,
+        AuditAction::ApprovalGranted { request_id: Some(id), .. } if id == "reassigned-grant"
+    ));
+    for (index, entry) in entries.iter().enumerate() {
+        let seal = entry.v2.as_ref().unwrap();
+        assert_eq!(seal.principal_uid, Some(original));
+        assert_eq!(seal.seq, u64::try_from(index).unwrap() + 1);
+    }
+    assert!(
+        kernel
+            .audit_log
+            .verify_chain(&kernel.session_id)
+            .await
+            .unwrap()
+            .valid
+    );
+}
+
 /// A denied grant-on-use prompt records the denial and no grant.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deny_is_audited_without_a_grant() {

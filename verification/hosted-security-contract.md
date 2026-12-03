@@ -227,8 +227,18 @@ guest routes, synchronous observers and the ordered inbox. The native queue
 regression exercises the dedicated observer, and a system-origin result
 still serializes for the standalone socket client. Native observer
 registration and the guarded socket poll remain production integrations.
-A gateway delivery channel for terminal results, terminal audit attribution
-and crash persistence remain open. A pending approval is process-local.
+The synchronous approval decision and applied-change audit append both use
+the original pending grant's captured UID in format v2. The signing request
+carries that UID across chain-head acquisition and all signing retries. The
+checked selector preserves the captured UID without consulting the current
+alias. The native regression reassigns the alias after terminal result
+handoff and before the applied-change append, then exercises a refused
+write for the old UID. All three signed entries retain the original UID and
+verify in the log under the historical alias. Format v1 retains its
+alias-only signing format. Buffered denial and timeout records, audit
+visibility across alias reuse, joint crash recovery of the profile and
+audit log, and a gateway delivery channel for terminal results remain open.
+A pending approval is process-local.
 
 ## Hosted management IPC inventory
 
