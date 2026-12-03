@@ -45,7 +45,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use astrid_core::PrincipalId;
-use astrid_events::ipc::RequestOwnerId;
+use astrid_events::ipc::{IpcMessage, MessageOrigin, RequestOwnerId};
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
@@ -83,6 +83,19 @@ pub struct CallerContext {
     /// observe or answer each other's approval prompts. Reusing the same bearer
     /// intentionally means reusing the same authenticated session.
     pub request_owner: RequestOwnerId,
+}
+
+impl CallerContext {
+    /// Bind a gateway-originated publication to this authenticated bearer.
+    /// Downstream capability checks use the device and transport origin, and
+    /// interactive replies use the request owner to reach the issuing client.
+    pub(crate) fn stamp_ipc(&self, mut message: IpcMessage) -> IpcMessage {
+        message.device_key_id.clone_from(&self.device_key_id);
+        message
+            .with_principal(self.principal.to_string())
+            .with_request_owner(self.request_owner)
+            .with_origin(MessageOrigin::RemoteGateway)
+    }
 }
 
 /// Stable, non-secret comparison handle for one authenticated bearer.
@@ -450,6 +463,30 @@ mod tests {
         assert_eq!(raw.split('.').count(), 6);
         let caller = verify_bearer(&state, &raw).expect("verify");
         assert_eq!(caller.device_key_id, None);
+    }
+
+    #[test]
+    fn stamp_ipc_leaves_unscoped_device_key_unset() {
+        let state = test_state();
+        let principal = PrincipalId::new("alice").unwrap();
+        let raw = mint_bearer(&state.signing.signer, &principal, 3600);
+        let caller = verify_bearer(&state, &raw).expect("unscoped bearer verifies");
+        assert_eq!(caller.device_key_id, None);
+
+        // `with_device_key_id` can only set Some. The preset proves stamp_ipc
+        // copies None rather than leaving a previous device key in place.
+        let preset = IpcMessage::new(
+            astrid_events::ipc::Topic::from_raw("astrid.v1.elicit.response.test"),
+            astrid_events::ipc::IpcPayload::RawJson(serde_json::json!({})),
+            uuid::Uuid::nil(),
+        )
+        .with_device_key_id("should-not-survive");
+
+        let stamped = caller.stamp_ipc(preset);
+        assert_eq!(stamped.device_key_id, None);
+        assert_eq!(stamped.principal.as_deref(), Some("alice"));
+        assert_eq!(stamped.request_owner, Some(caller.request_owner));
+        assert_eq!(stamped.origin, MessageOrigin::RemoteGateway);
     }
 
     #[test]
