@@ -971,9 +971,18 @@ a changed UID and retains the exact forward and reverse alias binding
 while it binds the verified key to its device session, before reporting
 success. A signed handshake without a durable principal
 fails closed. The unsigned handshake retains its anonymous path. The signed
-resource owns the captured principal, UID, key and request owner. Each raw or framed I/O operation holds the session while touching the
-socket. A captured frame retains forwarding authority across ordinary socket
-release. Retirement closes the transport, emits its disconnect, cancels pending
+resource owns the captured principal, UID, key and request owner. Signed
+framed and raw operations await the selected stream mutex under the retirement
+lease. Before each individual read, write, flush or shutdown poll, the native
+adapter rechecks the exact directory pair and holds it and the device signal
+through the poll on that stream. Neither guard survives a pending poll. The
+checked composition passes the original operand to one poll only when both
+observations are live. A real socket regression replaces the alias while its
+device session is still live and checks that the stale handle neither sends
+nor receives bytes. Lock correspondence, bytes already accepted by Tokio or
+the OS, and closing idle sockets after a namespace change remain separate
+obligations. A captured frame retains forwarding authority across ordinary
+socket release. Retirement closes the transport, emits its disconnect, cancels pending
 forwards and prevents future operations on the old grant after re-pairing.
 
 The checked publication selector returns the supplied lease only for an exact

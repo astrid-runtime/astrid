@@ -6,12 +6,18 @@ use super::{ConnectionIdentity, HostState};
 use crate::engine::wasm::host::net::client_lifecycle::SignedLifecycle;
 use astrid_core::local_transport::LocalStream;
 use astrid_core::profile::device_sessions::DeviceSession;
+use astrid_storage::PrincipalDirectory;
 use tokio::sync::{Mutex, oneshot};
+
+#[path = "signed_socket_io.rs"]
+mod io;
+use io::SignedSocketIo;
 
 #[derive(Debug)]
 struct LiveSocket {
     // Close the OS handle before releasing this operation's retirement receiver.
     stream: Mutex<LocalStream>,
+    directory: PrincipalDirectory,
     lifecycle: std::sync::OnceLock<SignedLifecycle>,
     identity: Arc<ConnectionIdentity>,
     session: Arc<DeviceSession>,
@@ -48,12 +54,14 @@ impl SignedSocket {
         session: DeviceSession,
         identity: ConnectionIdentity,
         principal_uid: astrid_core::PrincipalUid,
+        directory: PrincipalDirectory,
         runtime: &tokio::runtime::Handle,
     ) -> Self {
         let session = Arc::new(session);
         let identity = Arc::new(identity);
         let live = Arc::new(LiveSocket {
             stream: Mutex::new(stream),
+            directory,
             lifecycle: std::sync::OnceLock::new(),
             identity: Arc::clone(&identity),
             session: Arc::clone(&session),
@@ -113,12 +121,20 @@ impl SignedSocket {
         &self.authority
     }
 
-    pub(crate) async fn io<R>(&self, effect: impl AsyncFnOnce(&mut LocalStream) -> R) -> Option<R> {
+    pub(crate) async fn io<R>(
+        &self,
+        effect: impl AsyncFnOnce(&mut SignedSocketIo<'_>) -> R,
+    ) -> Option<R> {
         let live = self.socket.upgrade()?;
         live.session
             .while_live(async {
                 let mut stream = live.stream.lock().await;
-                effect(&mut stream).await
+                effect(&mut SignedSocketIo {
+                    stream: &mut stream,
+                    socket: &live,
+                    authority: &self.authority,
+                })
+                .await
             })
             .await
     }

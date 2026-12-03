@@ -43,6 +43,7 @@ pub(super) fn install_accepted(
                 verified.session,
                 identity,
                 verified.uid,
+                state.principal_directory.clone(),
                 &state.runtime_handle,
             );
             (NetStream::Signed(socket.clone()), Some(socket))

@@ -14,12 +14,16 @@ fn connection(
         .bind(key.clone(), None)
         .unwrap();
     let (server, peer) = LocalStream::pair().unwrap();
+    let directory = astrid_storage::PrincipalDirectory::default();
+    let uid = astrid_core::PrincipalUid::from_bytes([1; 32]);
+    directory.register(owner.clone(), uid).unwrap();
     (
         SignedSocket::new(
             server,
             session,
             ConnectionIdentity::new(owner.clone(), Some(key.as_str().to_owned())),
-            astrid_core::PrincipalUid::from_bytes([1; 32]),
+            uid,
+            directory,
             &tokio::runtime::Handle::current(),
         ),
         peer,
@@ -168,4 +172,53 @@ async fn retirement_waits_for_the_admitted_request_identity_projection() {
     assert_eq!(receipt.principal(), principal.as_str());
     assert_eq!(receipt.key_id(), key.as_str());
     assert!(socket.read_identity(|_| ()).is_none());
+}
+
+#[tokio::test]
+async fn live_device_socket_refuses_native_io_after_alias_rebind() {
+    use std::time::Duration;
+    use tokio::io::AsyncWriteExt;
+
+    let registry = DeviceSessions::default();
+    let principal = PrincipalId::new("alice").unwrap();
+    let key = DeviceKeyId::new("1".repeat(16)).unwrap();
+    let (socket, mut peer) = connection(&registry, &principal, &key);
+    let directory = socket.socket.upgrade().unwrap().directory.clone();
+    let original = socket.authority().principal_uid;
+    socket
+        .io(async |s| s.write_u8(7).await)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(peer.read_u8().await.unwrap(), 7);
+
+    directory
+        .rename(
+            original,
+            &principal,
+            PrincipalId::new("former-alice").unwrap(),
+        )
+        .unwrap();
+    directory
+        .register(principal, astrid_core::PrincipalUid::from_bytes([2; 32]))
+        .unwrap();
+    assert!(!socket.authority().session().unwrap().is_retired());
+
+    let write = socket.io(async |s| s.write_u8(8).await).await.unwrap();
+    assert_eq!(
+        write.unwrap_err().kind(),
+        std::io::ErrorKind::ConnectionAborted
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), peer.read_u8())
+            .await
+            .is_err()
+    );
+
+    peer.write_u8(9).await.unwrap();
+    let read = socket.io(async |s| s.read_u8().await).await.unwrap();
+    assert_eq!(
+        read.unwrap_err().kind(),
+        std::io::ErrorKind::ConnectionAborted
+    );
 }
