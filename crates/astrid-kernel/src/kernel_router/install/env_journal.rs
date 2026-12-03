@@ -46,6 +46,7 @@ struct Undo {
 pub(super) struct Journal {
     intent: Intent,
     encoded: Vec<u8>,
+    uncertain: Option<Vec<u8>>,
 }
 
 type Result<T> = astrid_storage::StorageResult<T>;
@@ -90,7 +91,11 @@ impl Journal {
                 "an install environment transaction still requires recovery",
             ));
         }
-        Ok(Self { intent, encoded })
+        Ok(Self {
+            intent,
+            encoded,
+            uncertain: None,
+        })
     }
 
     /// Append the undo row to the same atomic batch as this owner's writes.
@@ -140,8 +145,12 @@ impl Journal {
     /// On an activation failure, persist the decision to compensate before
     /// restoring the first value. A crash can then resume that compensation.
     pub(super) async fn rollback(mut self, kv: &dyn astrid_storage::KvStore) -> Result<()> {
-        if self.intent.activation_receipt.is_some() {
-            self.write_decision(kv, None).await?;
+        self.resolve_uncertain(kv).await?;
+        if self.intent.activation_receipt.is_some()
+            && let Err(error) = self.write_decision(kv, None).await
+            && !self.resolve_uncertain(kv).await?
+        {
+            return Err(error);
         }
         self.finish(kv).await
     }
@@ -156,17 +165,51 @@ impl Journal {
         // A failed or ambiguous write must not change the in-memory decision.
         let decision = std::mem::replace(&mut self.intent.activation_receipt, previous);
         let next = next?;
-        if !kv
+        match kv
             .compare_and_swap(INDEX, ACTIVE, Some(&self.encoded), next.clone())
-            .await?
+            .await
         {
-            return Err(journal_error(
+            Ok(true) => {
+                self.intent.activation_receipt = decision;
+                self.encoded = next;
+                Ok(())
+            },
+            Ok(false) => Err(journal_error(
                 "install environment intent changed before activation decision",
-            ));
+            )),
+            Err(error) => {
+                self.uncertain = Some(next);
+                if self.resolve_uncertain(kv).await? {
+                    return Ok(());
+                }
+                Err(error)
+            },
         }
-        self.intent.activation_receipt = decision;
-        self.encoded = next;
-        Ok(())
+    }
+
+    async fn resolve_uncertain(&mut self, kv: &dyn astrid_storage::KvStore) -> Result<bool> {
+        let Some(candidate) = &self.uncertain else {
+            return Ok(false);
+        };
+        let current = kv.get(INDEX, ACTIVE).await?;
+        match env_edit::resolve_decision(
+            current.as_deref() == Some(self.encoded.as_slice()),
+            current.as_deref() == Some(candidate.as_slice()),
+        ) {
+            env_edit::DecisionReadback::Adopt => {
+                self.intent = decode(candidate)?;
+                self.encoded.clone_from(candidate);
+                self.uncertain = None;
+                Ok(true)
+            },
+            env_edit::DecisionReadback::Previous => {
+                self.uncertain = None;
+                Ok(false)
+            },
+            env_edit::DecisionReadback::Refuse => Err(journal_error(
+                "install environment decision read-back found unrelated bytes",
+            )),
+        }
     }
 
     pub(super) async fn finish(self, kv: &dyn astrid_storage::KvStore) -> Result<()> {
@@ -372,7 +415,13 @@ pub(crate) async fn recover(
             "install publication changed before environment recovery",
         ));
     }
-    Journal { intent, encoded }.finish(kv).await
+    Journal {
+        intent,
+        encoded,
+        uncertain: None,
+    }
+    .finish(kv)
+    .await
 }
 
 fn prefix(scope: EnvStorageScope) -> &'static str {
@@ -650,6 +699,7 @@ mod tests {
         let mut durable = Journal {
             intent: decode(&journal.encoded).unwrap(),
             encoded: journal.encoded.clone(),
+            uncertain: None,
         };
         durable
             .write_decision(&kv, Some(std::array::from_fn(|_| "a".repeat(64))))
@@ -661,5 +711,30 @@ mod tests {
             Some(b"staged".as_slice()),
         );
         assert_eq!(kv.get(INDEX, ACTIVE).await.unwrap(), Some(durable.encoded));
+    }
+    #[tokio::test]
+    async fn abandoned_activation_resets_its_ambiguously_persisted_receipt() {
+        let kv = astrid_storage::MemoryKvStore::new();
+        let owner = PrincipalUid::from_bytes([49; 32]);
+        let mut journal = Journal::begin(&kv, owner, "install-fixture", true, false, None)
+            .await
+            .unwrap();
+        let key = stage(&journal, &kv, EnvStorageScope::Agent, "URL", b"staged").await;
+
+        // Simulate a CAS that reached storage but whose outcome and first
+        // read-back were lost to the activation task.
+        let mut durable: Intent = decode(&journal.encoded).unwrap();
+        durable.activation_receipt = Some(std::array::from_fn(|_| "a".repeat(64)));
+        let encoded = encode(&durable).unwrap();
+        assert!(
+            kv.compare_and_swap(INDEX, ACTIVE, Some(&journal.encoded), encoded.clone())
+                .await
+                .unwrap()
+        );
+        journal.uncertain = Some(encoded);
+        journal.rollback(&kv).await.unwrap();
+        recover(&kv, None).await.unwrap();
+        assert_eq!(kv.get(key.namespace(), key.key()).await.unwrap(), None);
+        assert_eq!(kv.get(INDEX, ACTIVE).await.unwrap(), None);
     }
 }

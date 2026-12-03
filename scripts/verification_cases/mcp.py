@@ -30,6 +30,13 @@ def defects():
         lambda text: replace_once(text, "\n    !prepared || exact_publication\n", "\n    true\n"),
         env_edit,
     )
+    yield (
+        "Install decision read-back may adopt unrelated bytes",
+        env_edit,
+        lambda text: replace_once(text, "if exact_candidate { DecisionReadback::Adopt }",
+                                  "if true { DecisionReadback::Adopt }"),
+        env_edit,
+    )
     transaction = Path("crates/astrid-kernel/src/kernel_router/install/transaction_owner.rs")
     yield (
         "Detached install may lose the exact request or its shutdown permit",

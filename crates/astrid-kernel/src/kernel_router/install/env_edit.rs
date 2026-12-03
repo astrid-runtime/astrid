@@ -55,6 +55,23 @@ pub(super) enum Recovery {
     Inspect,
 }
 
+pub(super) enum DecisionReadback {
+    Adopt,
+    Previous,
+    Refuse,
+}
+
+pub(super) fn resolve_decision(exact_previous: bool, exact_candidate: bool) -> (out: DecisionReadback)
+    ensures
+        (out is Adopt) == exact_candidate,
+        (out is Previous) == (!exact_candidate && exact_previous),
+        (out is Refuse) == (!exact_candidate && !exact_previous),
+{
+    if exact_candidate { DecisionReadback::Adopt }
+    else if exact_previous { DecisionReadback::Previous }
+    else { DecisionReadback::Refuse }
+}
+
 pub(super) fn admit_recovery(prepared: bool, exact_publication: bool) -> (admitted: bool)
     ensures admitted == (!prepared || exact_publication),
 {

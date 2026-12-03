@@ -366,10 +366,13 @@ owner’s values. Each owner writes its undo row atomically with its own
 environment edits. The system intent holds the attempt identifier, immutable
 principal UID, capsule identifier, and expected scopes. The undo values stay
 in the namespace of their original durable owner. The install task records
-the exact package publication receipt before starting live activation. A
-failed receipt write prevents activation. A failed activation durably
+the exact package publication receipt before starting live activation. If
+a write reports an error, the task reads the record back and accepts only
+the exact bytes it attempted to store. An unresolved receipt write prevents
+activation. A failed activation resolves an uncertain receipt, then durably
 selects compensation before restoring values. Successful activation only
-needs to clear the undo records.
+needs to clear the undo records. If storage prevents both decision writes
+and read-back, native restart must resolve the history from durable state.
 
 Native startup resolves the intent before opening ingress. Pending recovery
 restores each value only when it still equals the recorded staged value.
