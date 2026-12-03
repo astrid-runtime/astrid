@@ -17,11 +17,7 @@ pub(super) async fn materialize_added_capsule_installs(
     kernel: &Arc<crate::Kernel>,
     principal: &PrincipalId,
     journal: &InheritanceJournal,
-    add_capsules: &[String],
 ) -> Result<(), String> {
-    if add_capsules.is_empty() {
-        return Ok(());
-    }
     let target_uid = journal.owner();
     let store = kernel
         .principal_store
@@ -37,7 +33,7 @@ pub(super) async fn materialize_added_capsule_installs(
         .map_err(|error| format!("resolve admitted target principal UID: {error}"))?;
     let source_owner = astrid_storage::StateOwner::Principal(source_uid);
     let target_owner = astrid_storage::StateOwner::Principal(target_uid);
-    for capsule in add_capsules {
+    for capsule in journal.capsules() {
         if store
             .capsules()
             .get_snapshot(&target_owner, capsule)

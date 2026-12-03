@@ -213,7 +213,7 @@ async fn stage_inheritance(
     let capsules = prepared
         .added_capsules
         .iter()
-        .filter(|id| seen.insert(*id))
+        .filter(|id| seen.insert(id.as_str()))
         .cloned()
         .collect();
     let journal = InheritanceJournal::begin(
@@ -226,10 +226,9 @@ async fn stage_inheritance(
     .await
     .map_err(|error| err_internal(error.to_string()))?;
     let result = async {
-        materialize_added_capsule_installs(kernel, principal, &journal, &prepared.added_capsules)
-            .await?;
+        materialize_added_capsule_installs(kernel, principal, &journal).await?;
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-        project_publications(kernel, principal, uid, &prepared.added_capsules).await?;
+        project_publications(kernel, principal, uid, journal.capsules()).await?;
         Ok::<(), String>(())
     }
     .await;

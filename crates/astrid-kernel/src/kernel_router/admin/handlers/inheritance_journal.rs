@@ -85,6 +85,10 @@ impl InheritanceJournal {
         self.intent.owner
     }
 
+    pub(super) fn capsules(&self) -> &[String] {
+        &self.intent.capsules
+    }
+
     /// Add the recovery row to the same owner-root batch as the inserted bytes.
     pub(super) fn record_field(
         &self,
