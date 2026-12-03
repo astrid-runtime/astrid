@@ -280,7 +280,7 @@ async fn missing_principal_lifecycle_balances_under_anonymous() {
             IpcPayload::RawJson(serde_json::json!({})),
             uuid::Uuid::nil(),
         );
-        let _ = kernel.event_bus.publish_client_lifecycle(
+        kernel.event_bus.publish_client_lifecycle(
             EventMetadata::new("test").with_session_id(uuid::Uuid::nil()),
             message,
         );
