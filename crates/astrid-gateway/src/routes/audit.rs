@@ -22,7 +22,7 @@ mod visit;
 
 use std::sync::Arc;
 
-use astrid_audit::{AuditAction, AuditEntry, AuditOutcome};
+use astrid_audit::{AuditAction, AuditEntry, AuditEntryFormat, AuditOutcome};
 use astrid_core::{PrincipalId, PrincipalUid};
 use axum::Json;
 use axum::extract::{Query, State};
@@ -287,7 +287,12 @@ pub async fn get_audit(
     // visibility widens or changes principal. Legacy timestamp-only and raw
     // same-second offset cursors remain accepted only for the unambiguous
     // default self view.
-    let cursor = bind_cursor(parse_cursor(query.cursor.as_deref())?, &query, &access)?;
+    let cursor = bind_cursor(
+        parse_cursor(query.cursor.as_deref())?,
+        &query,
+        &access,
+        audit_log.entry_format(),
+    )?;
     let (page, next_cursor, requires_firehose) =
         paginate_page(entries, &query, &access, cursor, limit)?;
 
@@ -367,12 +372,21 @@ fn bind_cursor(
     mut cursor: AuditCursor,
     query: &AuditQuery,
     access: &AuditAccess<'_>,
+    entry_format: AuditEntryFormat,
 ) -> GatewayResult<AuditCursor> {
     if cursor.timestamp.is_some()
         && !owner::cursor_matches(
             cursor.caller_uid.as_ref().map(PrincipalUid::as_bytes),
             access.caller_uid.as_ref().map(PrincipalUid::as_bytes),
         )
+    {
+        return Err(GatewayError::BadRequest(CURSOR_SCOPE_CHANGED.into()));
+    }
+    // Raw offsets were defined over the legacy alias view. The selected
+    // format controls this compatibility rule, independent of hidden rows.
+    if cursor.timestamp.is_some()
+        && cursor.anchor_entry_id.is_none()
+        && entry_format == AuditEntryFormat::V2
     {
         return Err(GatewayError::BadRequest(CURSOR_SCOPE_CHANGED.into()));
     }
@@ -478,9 +492,9 @@ fn paginate_page(
                 .principal_filter(current_firehose)
                 .map(PrincipalId::as_str);
             let foreign = access.is_foreign(&entry);
-            // With a UID-bound cursor, hidden rows must not advance a position
-            // or satisfy an anchor. Legacy raw offsets remain alias-based.
-            if access.caller_uid.is_some()
+            // A hidden v2 row must not advance a cursor, even for a legacy
+            // bearer. Preserve raw positioning only for alias-only v1 rows.
+            if (access.caller_uid.is_some() || entry.v2.is_some())
                 && ((foreign && !current_firehose)
                     || filter.is_some_and(|alias| view.principal.as_deref() != Some(alias)))
             {

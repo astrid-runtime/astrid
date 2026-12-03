@@ -8,7 +8,7 @@ use astrid_crypto::KeyPair;
 async fn request_audit_page(
     state: Arc<GatewayState>,
     principal: &PrincipalId,
-    uid: PrincipalUid,
+    uid: impl Into<Option<PrincipalUid>>,
     suffix: &str,
     firehose: bool,
 ) -> Response {
@@ -17,7 +17,7 @@ async fn request_audit_page(
     use tower::ServiceExt;
 
     let bearer =
-        crate::auth::mint_principal_bearer(&state.signing.signer, principal, Some(uid), 600);
+        crate::auth::mint_principal_bearer(&state.signing.signer, principal, uid.into(), 600);
     Router::new()
         .route("/api/sys/audit", get(get_audit))
         .route_layer(axum::middleware::from_fn_with_state(
@@ -249,4 +249,32 @@ async fn historical_audit_hidden_incarnation_cannot_extend_a_self_page() {
         requires_firehose,
         "the other UID requires authority even with the same alias"
     );
+}
+
+#[tokio::test]
+async fn historical_audit_legacy_bearer_cannot_cursor_through_hidden_v2_rows() {
+    let (state, alias, _, _) = historical_audit_with_reused_alias().await;
+    let page = audit_page_json(
+        request_audit_page(Arc::clone(&state), &alias, None, "?limit=1", false).await,
+    )
+    .await;
+    assert_eq!(audit_methods(&page), ["Legacy"]);
+    assert!(page["next_cursor"].is_null());
+
+    let log = state.audit_log.as_ref().unwrap();
+    let entries = log
+        .get_session_entries(state.session_id.as_ref().unwrap())
+        .await
+        .unwrap();
+    let hidden = entries.last().unwrap();
+    assert!(hidden.v2.is_some());
+    let cursor = format!(
+        "?cursor=1700000000_1_{}_{}",
+        CursorScope::SelfOnly(alias.clone()).encode(),
+        hidden.id.0
+    );
+    let response = request_audit_page(Arc::clone(&state), &alias, None, &cursor, false).await;
+    assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+    let response = request_audit_page(state, &alias, None, "?cursor=1700000000_1", false).await;
+    assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
 }

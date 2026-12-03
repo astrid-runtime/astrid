@@ -120,12 +120,14 @@ authority even if the alias matches. After selecting any such row or a
 firehose continuation, the response retains the firehose requirement at
 HTTP header and body handoff. The checked selector establishes the UID
 comparison for supplied entry fields. Signed-UID cursors bind the caller
-UID and the effective self or firehose scope. In that mode, a hidden row
-cannot advance the cursor position, validate an anchor or extend the page.
+UID and the effective self or firehose scope. A hidden v2 row cannot advance the cursor position, validate an
+anchor or extend the page, including for a legacy bearer. UID-bound paging
+also excludes hidden v1 rows from cursor accounting.
 The request regression reuses an alias under a newly minted bearer and
 checks old rows, stale and altered cursors, mixed-UID admin views and legacy
 v1 visibility. Older cursors without a UID require a fresh page for a
-UID-bound bearer. Legacy v1 rows still use their historical alias policy.
+UID-bound bearer. Old raw offsets also require a fresh page when the audit log is
+configured to write v2 entries. Legacy v1 rows still use their historical alias policy.
 The signed-entry decoder, v1 alias-reuse visibility, live audit SSE, and
 native audit exports retain separate obligations.
 
