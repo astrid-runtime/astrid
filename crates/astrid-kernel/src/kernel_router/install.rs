@@ -771,7 +771,9 @@ async fn activate_installed_capsule(
             publication,
             admission,
         )?;
-        kernel.activate_install_route(route).await
+        // Keep the management dispatch future small while Wasmtime prepares
+        // and publishes this install's candidate.
+        Box::pin(kernel.activate_install_route(route)).await
     };
     activate
         .await

@@ -782,10 +782,10 @@ async fn queued_pair_denial(update: impl FnOnce(&mut PrincipalProfile), reason: 
         allow: vec!["self:*".into()],
         deny: vec![],
     });
-    let mut queued = std::pin::pin!(handlers::dispatch_authorized(
+    let mut queued = Box::pin(handlers::dispatch_authorized(
         &kernel,
         &authorization,
-        request
+        request,
     ));
     tokio::select! {
         biased;

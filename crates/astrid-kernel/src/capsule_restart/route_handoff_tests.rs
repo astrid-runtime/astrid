@@ -4,11 +4,7 @@ use astrid_capsule::context::CapsuleContext;
 use astrid_capsule::error::CapsuleResult;
 use astrid_capsule::manifest::CapsuleManifest;
 use astrid_capsule::registry::{RuntimeScope, WasmHash};
-use std::sync::{
-    Mutex,
-    atomic::{AtomicBool, Ordering},
-    mpsc,
-};
+use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -82,6 +78,43 @@ impl Capsule for TestCapsule {
     }
 }
 
+struct ConcurrentWriter {
+    start: mpsc::Sender<()>,
+    entered: mpsc::Receiver<()>,
+    complete: mpsc::Receiver<()>,
+}
+
+impl ConcurrentWriter {
+    fn spawn(write: impl FnOnce() + Send + 'static) -> (Self, std::thread::JoinHandle<()>) {
+        let (start, work) = mpsc::channel();
+        let (entered, observed) = mpsc::channel();
+        let (complete, finished) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            work.recv_timeout(Duration::from_secs(2)).unwrap();
+            entered.send(()).unwrap();
+            write();
+            let _ = complete.send(());
+        });
+        (
+            Self {
+                start,
+                entered: observed,
+                complete: finished,
+            },
+            thread,
+        )
+    }
+
+    fn assert_waiting(&self) {
+        self.start.send(()).unwrap();
+        self.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            self.complete.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+    }
+}
+
 #[tokio::test]
 async fn installed_replacement_holds_owner_binding_and_package_through_route_publication() {
     use astrid_storage::{CapsuleInstallExpectation, CapsulePackage, StateOwner};
@@ -134,34 +167,18 @@ async fn installed_replacement_holds_owner_binding_and_package_through_route_pub
         )
         .unwrap();
     let activation = InstallRoute::new(&kernel, &principal, uid, &id, installed, None).unwrap();
-    let (remove, pending_removal) = mpsc::channel();
-    let (removal_started, observed_removal) = mpsc::channel();
-    let (removed, removal_completion) = mpsc::channel();
     let catalog = store.capsules();
     let package_id = id.clone();
-    let package_writer = std::thread::spawn(move || {
-        pending_removal
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap();
-        removal_started.send(()).unwrap();
+    let (removal, package_writer) = ConcurrentWriter::spawn(move || {
         assert!(catalog.remove(&owner, package_id.as_str()).unwrap());
-        let _ = removed.send(());
     });
-    let (attempt, queued) = mpsc::channel();
-    let (started, observed) = mpsc::channel();
-    let (finished, completion) = mpsc::channel();
     let directory = kernel.principal_directory.clone();
     let alias = principal.clone();
-    let writer = std::thread::spawn(move || {
-        queued.recv_timeout(Duration::from_secs(2)).unwrap();
-        started.send(()).unwrap();
+    let (rebind, alias_writer) = ConcurrentWriter::spawn(move || {
         directory
             .rename(uid, &alias, PrincipalId::new("moved-owner").unwrap())
             .unwrap();
-        let _ = finished.send(());
     });
-    let published = Arc::new(AtomicBool::new(false));
-    let mark_published = published.clone();
     let candidate = TestCapsule::new(&id, Arc::clone(&steps));
     let publication_steps = Arc::clone(&steps);
     let resumed_principal = principal.clone();
@@ -175,21 +192,8 @@ async fn installed_replacement_holds_owner_binding_and_package_through_route_pub
                 RouteStep::Published,
             ],
         );
-        attempt.send(()).unwrap();
-        observed.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert_eq!(
-            completion.recv_timeout(Duration::from_millis(100)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        );
-        remove.send(()).unwrap();
-        observed_removal
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap();
-        assert_eq!(
-            removal_completion.recv_timeout(Duration::from_millis(100)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        );
-        mark_published.store(true, Ordering::Release);
+        rebind.assert_waiting();
+        removal.assert_waiting();
     }));
 
     kernel
@@ -208,9 +212,8 @@ async fn installed_replacement_holds_owner_binding_and_package_through_route_pub
         .await
         .unwrap();
 
-    writer.join().unwrap();
+    alias_writer.join().unwrap();
     package_writer.join().unwrap();
-    assert!(published.load(Ordering::Acquire));
     assert_eq!(steps.lock().unwrap().len(), 4);
     assert_eq!(
         kernel.principal_directory.alias_for(uid).unwrap().as_str(),
@@ -357,8 +360,7 @@ async fn install_replacement_rejects_a_newer_receipt_and_preserves_the_old_route
             Some(&activation),
         )
         .await
-        .err()
-        .expect("replacement must keep its installation generation");
+        .expect_err("replacement must keep its installation generation");
 
     assert!(
         error

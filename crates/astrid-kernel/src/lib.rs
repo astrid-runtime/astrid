@@ -5664,23 +5664,75 @@ mod tests {
 
     #[tokio::test]
     async fn install_publication_rejects_replaced_package_and_lost_authority_after_readiness() {
-        use astrid_capsule::registry::{RuntimeScope, WasmHash};
-        use astrid_storage::{CapsuleInstallExpectation, CapsulePackage, StateOwner};
         let (_dir, home) = scratch_home();
         let kernel = test_kernel_with_home(home).await;
+        assert_install_publication_refused(&kernel, true).await;
+        assert_install_publication_refused(&kernel, false).await;
+    }
+
+    async fn assert_install_publication_refused(kernel: &Kernel, stale_package: bool) {
+        use astrid_capsule::registry::{RuntimeScope, WasmHash};
+        use astrid_storage::{CapsuleInstallExpectation, CapsulePackage, StateOwner};
+
         let principal = PrincipalId::default();
         let uid = kernel.principal_directory.uid_for(&principal).unwrap();
         let owner = StateOwner::Principal(uid);
         let package = CapsulePackage::new(vec![1], vec![2], vec![3]);
         let store = kernel.principal_store.as_ref().unwrap();
-        for stale_package in [true, false] {
-            let id = CapsuleId::new(if stale_package {
-                "publish-replaced"
-            } else {
-                "publish-revoked"
-            })
+        let id = CapsuleId::new(if stale_package {
+            "publish-replaced"
+        } else {
+            "publish-revoked"
+        })
+        .unwrap();
+        let publication = store
+            .capsules()
+            .install_publication(
+                &owner,
+                id.as_str(),
+                &package,
+                CapsuleInstallExpectation::Absent,
+            )
             .unwrap();
-            let publication = store
+        let allowed = Arc::new(AtomicBool::new(true));
+        let observed = Arc::clone(&allowed);
+        let admission = astrid_capsule_install::InstallAdmission::new(move |_| {
+            observed
+                .load(Ordering::Acquire)
+                .then_some(astrid_capsule_install::InstallPermit::Policy)
+        });
+        let activation = capsule_restart::InstallRoute::new(
+            kernel,
+            &principal,
+            uid,
+            &id,
+            publication,
+            Some(&admission),
+        )
+        .unwrap();
+        let _preparation = activation.permit().unwrap();
+        let runtime_id = kernel
+            .capsules
+            .write()
+            .await
+            .reserve_runtime_id(
+                id.clone(),
+                WasmHash::synthetic(id.as_str(), "1.0"),
+                RuntimeScope::Principal(uid),
+            )
+            .unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let unloaded = Arc::new(AtomicBool::new(false));
+        let candidate = Box::new(CancellableTestCapsule {
+            id: id.clone(),
+            manifest: CapsuleManifest::default(),
+            cancelled: cancelled.clone(),
+            unloaded: unloaded.clone(),
+            cancelled_for: Arc::default(),
+        });
+        if stale_package {
+            store.capsules().remove(&owner, id.as_str()).unwrap();
+            store
                 .capsules()
                 .install_publication(
                     &owner,
@@ -5689,84 +5741,35 @@ mod tests {
                     CapsuleInstallExpectation::Absent,
                 )
                 .unwrap();
-            let allowed = Arc::new(AtomicBool::new(true));
-            let observed = Arc::clone(&allowed);
-            let admission = astrid_capsule_install::InstallAdmission::new(move |_| {
-                observed
-                    .load(Ordering::Acquire)
-                    .then_some(astrid_capsule_install::InstallPermit::Policy)
-            });
-            let activation = capsule_restart::InstallRoute::new(
-                &kernel,
-                &principal,
-                uid,
-                &id,
-                publication,
-                Some(&admission),
-            )
-            .unwrap();
-            let _preparation = activation.permit().unwrap();
-            let runtime_id = kernel
-                .capsules
-                .write()
-                .await
-                .reserve_runtime_id(
-                    id.clone(),
-                    WasmHash::synthetic(id.as_str(), "1.0"),
-                    RuntimeScope::Principal(uid),
-                )
-                .unwrap();
-            let cancelled = Arc::new(AtomicBool::new(false));
-            let unloaded = Arc::new(AtomicBool::new(false));
-            let candidate = Box::new(CancellableTestCapsule {
-                id: id.clone(),
-                manifest: CapsuleManifest::default(),
-                cancelled: cancelled.clone(),
-                unloaded: unloaded.clone(),
-                cancelled_for: Arc::default(),
-            });
-            if stale_package {
-                store.capsules().remove(&owner, id.as_str()).unwrap();
-                let replacement = store
-                    .capsules()
-                    .install_publication(
-                        &owner,
-                        id.as_str(),
-                        &package,
-                        CapsuleInstallExpectation::Absent,
-                    )
-                    .unwrap();
-                assert_ne!(replacement, publication);
-            } else {
-                allowed.store(false, Ordering::Release);
-            }
-            let error = kernel
-                .publish_initial_runtime(
-                    candidate,
-                    runtime_id,
-                    &principal,
-                    Some(uid),
-                    Some(&activation),
-                )
-                .await
-                .unwrap_err();
-            let reason = if stale_package {
-                "publication changed before route publication"
-            } else {
-                "hosted install authority is no longer live"
-            };
-            assert!(error.to_string().contains(reason), "{error}");
-            assert!(
-                kernel
-                    .capsules
-                    .read()
-                    .await
-                    .get_for(&principal, &id)
-                    .is_none()
-            );
-            assert!(cancelled.load(Ordering::Acquire));
-            assert!(unloaded.load(Ordering::Acquire));
+        } else {
+            allowed.store(false, Ordering::Release);
         }
+        let error = kernel
+            .publish_initial_runtime(
+                candidate,
+                runtime_id,
+                &principal,
+                Some(uid),
+                Some(&activation),
+            )
+            .await
+            .unwrap_err();
+        let reason = if stale_package {
+            "publication changed before route publication"
+        } else {
+            "hosted install authority is no longer live"
+        };
+        assert!(error.to_string().contains(reason), "{error}");
+        assert!(
+            kernel
+                .capsules
+                .read()
+                .await
+                .get_for(&principal, &id)
+                .is_none()
+        );
+        assert!(cancelled.load(Ordering::Acquire));
+        assert!(unloaded.load(Ordering::Acquire));
     }
 
     #[tokio::test]
