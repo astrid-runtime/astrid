@@ -399,11 +399,17 @@ separate obligations.
 The live and replay paths use the same namespace policy. It excludes
 protected names, their descendants, and their ancestors since moving an
 ancestor would move protected content. For a system mount rename the
-durable intent records both ordered catalogue scopes, both native parent identities, the source object identity and any
-authorized prior destination identity. Directory scope comparison digests
-the ordered object identities and relative name suffixes, so the same
-catalogue subtree can be authenticated under the destination prefix. The
-checked classifier distinguishes unchanged catalogue state from a committed
+durable intent records both catalogue scopes, both native parent identities,
+the source object identity and any authorized prior destination identity.
+Directory scope comparison sorts relative name suffixes in UTF-8 byte order.
+Each digest entry contains the suffix byte length, the suffix and its file
+object ID. This preserves the v1 transcript. The prior Patricia traversal
+visits zero-bit branches before one-bit branches, compares the most
+significant bit first and uses a zero terminator that sorts before any valid
+continuation byte. Prefix filtering preserves that order. Regressions check
+the catalog order for a strict prefix and multibyte names, and check the
+digest against the v1 transcript under different input orders and directory
+prefixes. The checked classifier distinguishes unchanged catalogue state from a committed
 move with the source absent and the captured scope at the destination.
 The native adapter verifies both held parents and either moves the captured
 source over its admitted prior destination or accepts the already-moved

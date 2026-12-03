@@ -4,6 +4,7 @@ use super::rename_host::{self, Endpoint};
 use super::{
     AstridHome, ContentName, RuntimePrincipalStore, StateOwner, StorageResult, tree_error,
 };
+use crate::content::ContentEntry;
 use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -36,18 +37,27 @@ fn scope_digest(
         .content
         .list_prefix(&StateOwner::System, &prefix)
         .map_err(|error| tree_error(home.root(), error))?;
+    directory_digest(home.root(), &prefix, &mut entries)
+}
+
+fn directory_digest(
+    error_path: &Path,
+    prefix: &str,
+    entries: &mut [ContentEntry],
+) -> StorageResult<Option<[u8; 32]>> {
     if entries.is_empty() {
         return Ok(None);
     }
-    // Every name has the same prefix, so full-name byte order is also suffix order.
+    // Keep the v1 byte order produced by the catalog's left-first Patricia walk.
+    // Every name has the same prefix, so full-name order is also suffix order.
     entries.sort_unstable_by(|left, right| left.name().as_str().cmp(right.name().as_str()));
     let mut hash = blake3::Hasher::new_derive_key("Astrid system mount directory rename v1");
-    for entry in &entries {
+    for entry in entries {
         let suffix =
-            entry.name().as_str().strip_prefix(&prefix).ok_or_else(|| {
-                tree_error(home.root(), "directory catalogue escaped rename prefix")
+            entry.name().as_str().strip_prefix(prefix).ok_or_else(|| {
+                tree_error(error_path, "directory catalogue escaped rename prefix")
             })?;
-        let length = u64::try_from(suffix.len()).map_err(|error| tree_error(home.root(), error))?;
+        let length = u64::try_from(suffix.len()).map_err(|error| tree_error(error_path, error))?;
         hash.update(&length.to_le_bytes());
         hash.update(suffix.as_bytes());
         hash.update(entry.file().as_bytes());
@@ -154,5 +164,54 @@ impl Rename {
                 "system mount rename catalog changed unexpectedly",
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage_model::ObjectId;
+
+    #[test]
+    fn directory_digest_matches_v1_bytes_for_reordered_and_moved_entries() {
+        let entry = |name: &str, id: u8| {
+            ContentEntry::new(ContentName::new(name).unwrap(), ObjectId::new([id; 32]), 0)
+        };
+        // Feed the legacy v1 transcript in left-first catalog order, including
+        // a key that is a strict prefix of another and a multibyte suffix.
+        let mut legacy = blake3::Hasher::new_derive_key("Astrid system mount directory rename v1");
+        for (length, suffix, id) in [(1_u64, "a", 1), (2, "aa", 2), (2, "é", 3)] {
+            legacy.update(&length.to_le_bytes());
+            legacy.update(suffix.as_bytes());
+            legacy.update(&[id; 32]);
+        }
+        let expected = Some(*legacy.finalize().as_bytes());
+        let root = Path::new(".");
+        assert_eq!(
+            directory_digest(
+                root,
+                "source/",
+                &mut [
+                    entry("source/é", 3),
+                    entry("source/aa", 2),
+                    entry("source/a", 1),
+                ]
+            )
+            .unwrap(),
+            expected
+        );
+        assert_eq!(
+            directory_digest(
+                root,
+                "destination/",
+                &mut [
+                    entry("destination/a", 1),
+                    entry("destination/é", 3),
+                    entry("destination/aa", 2),
+                ]
+            )
+            .unwrap(),
+            expected
+        );
     }
 }
