@@ -279,35 +279,34 @@ impl Kernel {
             prepared.capsule.cleanup_rejected().await;
             anyhow::bail!("cannot replace capsule '{id}' for retiring principal '{principal}'");
         }
-        let retirement = RetirementAdmission::reserve(
-            &self.runtime_work,
-            activation.map(InstallRoute::permit).transpose()?.flatten(),
-        )?;
-        if let Some(activation) = activation {
-            if !self
+        if activation.is_some()
+            && !self
                 .capsules
                 .read()
                 .await
                 .is_current_runtime(principal, id, &current_runtime)
-            {
-                drop(load_guard);
-                prepared.capsule.cleanup().await?;
-                return Ok(RestartOutcome::Superseded);
-            }
-            if let Err(error) = activation.authorize_environment_release(self).await {
-                drop(load_guard);
-                prepared.capsule.cleanup_rejected().await;
-                return Err(error);
-            }
+        {
+            drop(load_guard);
+            return self
+                .reject_replacement(activation, prepared.capsule, Ok(RestartOutcome::Superseded))
+                .await;
         }
+        let retirement = match self.admit_replacement_release(activation).await {
+            Ok(retirement) => retirement,
+            Err(error) => {
+                drop(load_guard);
+                return self
+                    .reject_replacement(activation, prepared.capsule, Err(error))
+                    .await;
+            },
+        };
         let mut registry = self.capsules.write().await;
         if !registry.is_current_runtime(principal, id, &current_runtime) {
             drop(registry);
             drop(load_guard);
-            let withdrawal = InstallRoute::withdraw_environment_release(activation, self).await;
-            prepared.capsule.cleanup().await?;
-            withdrawal?;
-            return Ok(RestartOutcome::Superseded);
+            return self
+                .reject_replacement(activation, prepared.capsule, Ok(RestartOutcome::Superseded))
+                .await;
         }
 
         let uid = activation
@@ -339,10 +338,9 @@ impl Kernel {
         let (previous, replacement) = match publication {
             Ok(published) => published,
             Err(error) => {
-                let withdrawal = InstallRoute::withdraw_environment_release(activation, self).await;
-                prepared.capsule.cleanup_rejected().await;
-                withdrawal?;
-                return Err(error);
+                return self
+                    .reject_replacement(activation, prepared.capsule, Err(error))
+                    .await;
             },
         };
         let (exclusive, started) = tokio::sync::oneshot::channel();
@@ -364,6 +362,35 @@ impl Kernel {
         }
 
         Ok(outcome)
+    }
+
+    async fn admit_replacement_release(
+        &self,
+        activation: Option<&InstallRoute<'_>>,
+    ) -> anyhow::Result<RetirementAdmission<Option<astrid_capsule_install::InstallPermit>>> {
+        let permit = activation.map(InstallRoute::permit).transpose()?.flatten();
+        let retirement = RetirementAdmission::reserve(&self.runtime_work, permit)?;
+        if let Some(activation) = activation {
+            activation.authorize_environment_release(self).await?;
+        }
+        Ok(retirement)
+    }
+
+    async fn reject_replacement(
+        &self,
+        activation: Option<&InstallRoute<'_>>,
+        capsule: crate::capsule_candidate::CapsuleCandidate,
+        outcome: anyhow::Result<RestartOutcome>,
+    ) -> anyhow::Result<RestartOutcome> {
+        let withdrawal = InstallRoute::withdraw_environment_release(activation, self).await;
+        let outcome = match (outcome, capsule.cleanup().await) {
+            (Err(error), Err(cleanup)) => {
+                Err(error.context(format!("candidate cleanup failed: {cleanup:#}")))
+            },
+            (Ok(_), Err(cleanup)) => Err(cleanup),
+            (outcome, Ok(())) => outcome,
+        };
+        InstallRoute::after_withdrawal(outcome, withdrawal)
     }
 }
 

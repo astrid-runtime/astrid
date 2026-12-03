@@ -159,6 +159,10 @@ impl Journal {
         &mut self,
         kv: &dyn astrid_storage::KvStore,
     ) -> Result<()> {
+        self.resolve_uncertain(kv).await?;
+        if self.intent.release_authorized != Some(true) {
+            return Ok(());
+        }
         let receipt = self.intent.activation_receipt.clone().ok_or_else(|| {
             journal_error("cannot withdraw release without its prepared install receipt")
         })?;
@@ -904,5 +908,29 @@ mod tests {
                 .get_for(&principal, &output.capsule_id)
                 .is_none()
         );
+    }
+    #[tokio::test]
+    async fn release_withdrawal_retries_from_a_still_authorized_intent() {
+        let kv = astrid_storage::MemoryKvStore::new();
+        let owner = PrincipalUid::from_bytes([57; 32]);
+        let mut journal = Journal::begin(&kv, owner, "install-fixture", true, false, None)
+            .await
+            .unwrap();
+        assert!(journal.withdraw_release(&kv).await.is_ok());
+        journal
+            .write_decision(&kv, Some(std::array::from_fn(|_| "a".repeat(64))), true)
+            .await
+            .unwrap();
+        let authorized = journal.encoded.clone();
+        kv.set(INDEX, ACTIVE, b"conflicting stored decision".to_vec())
+            .await
+            .unwrap();
+        assert!(journal.withdraw_release(&kv).await.is_err());
+        kv.set(INDEX, ACTIVE, authorized).await.unwrap();
+        journal.withdraw_release(&kv).await.unwrap();
+        journal.withdraw_release(&kv).await.unwrap();
+        let stored: Intent = decode(&kv.get(INDEX, ACTIVE).await.unwrap().unwrap()).unwrap();
+        assert_eq!(stored.release_authorized, Some(false));
+        assert!(stored.activation_receipt.is_some());
     }
 }

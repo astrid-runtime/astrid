@@ -92,11 +92,25 @@ impl<'a> InstallRoute<'a> {
             && let Some(environment) = activation.environment
         {
             let mut journal = environment.lock().await;
-            if activation.release_authorized.swap(false, Ordering::AcqRel) {
-                journal.withdraw_release(kernel.kv.as_ref()).await?;
-            }
+            activation
+                .release_authorized
+                .store(false, Ordering::Release);
+            journal.withdraw_release(kernel.kv.as_ref()).await?;
         }
         Ok(())
+    }
+
+    pub(crate) fn after_withdrawal<T>(
+        rejected: anyhow::Result<T>,
+        withdrawal: anyhow::Result<()>,
+    ) -> anyhow::Result<T> {
+        match (rejected, withdrawal) {
+            (Err(error), Err(withdrawal)) => Err(error.context(format!(
+                "install environment withdrawal failed: {withdrawal:#}"
+            ))),
+            (result, Ok(())) => result,
+            (Ok(_), Err(withdrawal)) => Err(withdrawal),
+        }
     }
 
     pub(super) fn require_environment_release(&self) -> anyhow::Result<()> {

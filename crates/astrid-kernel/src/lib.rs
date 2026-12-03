@@ -2024,8 +2024,7 @@ impl Kernel {
             Ok(())
         };
         candidate.cleanup_rejected().await;
-        withdrawal?;
-        if published? {
+        if capsule_restart::InstallRoute::after_withdrawal(published, withdrawal)? {
             capsule_audit::record_capsule_loaded(self, principal, identity, "load").await;
         }
         Ok(())

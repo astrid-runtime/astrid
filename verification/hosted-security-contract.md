@@ -373,10 +373,11 @@ after readiness. A shared attachment records it only after observing a
 ready matching runtime. The initial, replacement, and shared route sinks
 require that decision and recheck their original authority and package
 guards at publication. The durable write runs outside registry and
-catalogue custody. A late rejection withdraws the release decision before
-waiting for candidate cleanup. A missed shared attachment also withdraws it
-before retrying preparation. The installer resets the journal before
-compensation.
+catalogue custody. Late rejection closes the live gate and attempts durable
+withdrawal before waiting for candidate cleanup. A missed shared attachment
+withdraws the decision before retrying preparation. Failed withdrawal and
+cleanup are both surfaced. Retries consult the journal even after the gate
+has closed. The installer resets the journal before compensation.
 A decision write that reports an error is reconciled against only its
 exact previous and attempted bytes.
 

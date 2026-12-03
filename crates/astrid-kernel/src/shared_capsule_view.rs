@@ -50,6 +50,7 @@ impl Kernel {
                 viewer.publication,
             );
             let Some(selected) = selected else {
+                InstallRoute::withdraw_environment_release(Some(activation), self).await?;
                 return Ok(false);
             };
             activation.authorize_environment_release(self).await?;
@@ -60,10 +61,12 @@ impl Kernel {
                 selected,
                 Some(activation),
             );
-            if attached.is_err() {
-                InstallRoute::withdraw_environment_release(Some(activation), self).await?;
-            }
-            return attached.map(|()| true);
+            let withdrawal = if attached.is_err() {
+                InstallRoute::withdraw_environment_release(Some(activation), self).await
+            } else {
+                Ok(())
+            };
+            return InstallRoute::after_withdrawal(attached, withdrawal).map(|()| true);
         }
         self.attach_existing_capsule(&mut *self.capsules.write().await, view, activation)
     }
