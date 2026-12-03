@@ -1,5 +1,5 @@
 use super::*;
-use astrid_capsule::capsule::{Capsule, CapsuleId, CapsuleState};
+use astrid_capsule::capsule::{Capsule, CapsuleId, CapsuleState, RuntimePackageOrigin};
 use astrid_capsule::context::CapsuleContext;
 use astrid_capsule::error::CapsuleResult;
 use astrid_capsule::manifest::CapsuleManifest;
@@ -20,6 +20,8 @@ struct TestCapsule {
     manifest: CapsuleManifest,
     steps: Arc<Mutex<Vec<RouteStep>>>,
     on_publish: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    on_resume: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    origin: Option<RuntimePackageOrigin>,
 }
 
 impl TestCapsule {
@@ -29,6 +31,8 @@ impl TestCapsule {
             manifest: CapsuleManifest::default(),
             steps,
             on_publish: Mutex::new(None),
+            on_resume: Mutex::new(None),
+            origin: None,
         }
     }
 }
@@ -55,6 +59,10 @@ impl Capsule for TestCapsule {
         Ok(())
     }
 
+    fn package_origin(&self) -> Option<&RuntimePackageOrigin> {
+        self.origin.as_ref()
+    }
+
     fn retire(&self) {
         self.steps.lock().unwrap().push(RouteStep::Retired);
     }
@@ -68,6 +76,9 @@ impl Capsule for TestCapsule {
             .lock()
             .unwrap()
             .push(RouteStep::Resumed(principal.clone()));
+        if let Some(on_resume) = self.on_resume.lock().unwrap().take() {
+            on_resume();
+        }
     }
 
     fn publish(&self) {
@@ -218,6 +229,134 @@ async fn installed_replacement_holds_owner_binding_and_package_through_route_pub
     assert_eq!(
         kernel.principal_directory.alias_for(uid).unwrap().as_str(),
         "moved-owner"
+    );
+}
+
+fn install_shared_test_package(
+    kernel: &crate::Kernel,
+    id: &CapsuleId,
+    alias: &str,
+    byte: u8,
+    package: &astrid_storage::CapsulePackage,
+) -> RuntimePackageOrigin {
+    use astrid_storage::{CapsuleInstallExpectation, StateOwner};
+
+    let principal = PrincipalId::new(alias).unwrap();
+    let uid = astrid_core::PrincipalUid::from_bytes([byte; 32]);
+    kernel
+        .principal_directory
+        .register(principal.clone(), uid)
+        .unwrap();
+    astrid_core::profile::PrincipalProfile::default()
+        .save(&kernel.astrid_home, &principal)
+        .unwrap();
+    let publication = kernel
+        .principal_store
+        .as_ref()
+        .unwrap()
+        .capsules()
+        .install_publication(
+            &StateOwner::Principal(uid),
+            id.as_str(),
+            package,
+            CapsuleInstallExpectation::Absent,
+        )
+        .unwrap();
+    RuntimePackageOrigin {
+        principal,
+        uid,
+        publication,
+    }
+}
+
+#[tokio::test]
+async fn shared_attachment_requires_the_live_source_package_and_matching_viewer_files() {
+    use crate::shared_capsule_view::ViewAttachment;
+    use astrid_storage::{CapsuleInstallExpectation, CapsulePackage, StateOwner};
+
+    let dir = tempfile::tempdir().unwrap();
+    let kernel =
+        crate::test_kernel_with_home(astrid_core::dirs::AstridHome::from_path(dir.path())).await;
+    let id = CapsuleId::new("shared-origin").unwrap();
+    let artifact = WasmHash::from_raw("same-executable");
+    let catalog = kernel.principal_store.as_ref().unwrap().capsules();
+    let package = CapsulePackage::new(vec![1], vec![2], vec![3]);
+    let changed_authority = CapsulePackage::new(vec![1], vec![2], vec![4]);
+    let source = install_shared_test_package(&kernel, &id, "source-owner", 43, &package);
+    let matching = install_shared_test_package(&kernel, &id, "matching-owner", 44, &package);
+    let different =
+        install_shared_test_package(&kernel, &id, "different-owner", 45, &changed_authority);
+    let late_viewer = install_shared_test_package(&kernel, &id, "late-owner", 46, &package);
+    assert!(source.publication.same_content(matching.publication));
+    assert!(!source.publication.same(matching.publication));
+
+    let steps = Arc::new(Mutex::new(Vec::new()));
+    let mut capsule = TestCapsule::new(&id, Arc::clone(&steps));
+    capsule.origin = Some(source.clone());
+    let owner = StateOwner::Principal(source.uid);
+    let writer_catalog = catalog.clone();
+    let writer_id = id.clone();
+    let (removal, writer) = ConcurrentWriter::spawn(move || {
+        assert!(writer_catalog.remove(&owner, writer_id.as_str()).unwrap());
+    });
+    *capsule.on_resume.lock().unwrap() = Some(Box::new(move || removal.assert_waiting()));
+    let mut registry = kernel.capsules.write().await;
+    let runtime = registry
+        .register_system_runtime(Box::new(capsule), artifact.clone(), &source.principal)
+        .unwrap();
+    let attach = |registry: &mut astrid_capsule::registry::CapsuleRegistry,
+                  viewer: &RuntimePackageOrigin| {
+        let route = InstallRoute::new(
+            &kernel,
+            &viewer.principal,
+            viewer.uid,
+            &id,
+            viewer.publication,
+            None,
+        )
+        .unwrap();
+        kernel.attach_existing_capsule(
+            registry,
+            ViewAttachment {
+                principal: &viewer.principal,
+                uid: Some(viewer.uid),
+                id: &id,
+                artifact: &artifact,
+                system_runtime: true,
+                package: Some(viewer),
+            },
+            Some(&route),
+        )
+    };
+    assert!(attach(&mut registry, &different).is_err());
+    assert!(registry.runtime_id_for(&different.principal, &id).is_none());
+    assert!(attach(&mut registry, &matching).unwrap());
+    assert_eq!(
+        registry.runtime_id_for(&matching.principal, &id),
+        Some(runtime)
+    );
+
+    writer.join().unwrap();
+    let owner = StateOwner::Principal(source.uid);
+    let reinstalled = catalog
+        .install_publication(
+            &owner,
+            id.as_str(),
+            &package,
+            CapsuleInstallExpectation::Absent,
+        )
+        .unwrap();
+    assert!(source.publication.same_content(reinstalled));
+    assert!(!source.publication.same(reinstalled));
+    assert!(attach(&mut registry, &late_viewer).is_err());
+    assert!(
+        registry
+            .runtime_id_for(&late_viewer.principal, &id)
+            .is_none()
+    );
+    assert_eq!(
+        *steps.lock().unwrap(),
+        [RouteStep::Resumed(matching.principal)]
     );
 }
 

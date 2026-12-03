@@ -108,6 +108,17 @@ pub enum CapsuleState {
     Unloading,
 }
 
+/// The durable package from which the host built a runtime generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimePackageOrigin {
+    /// Principal alias used when building the runtime.
+    pub principal: astrid_core::PrincipalId,
+    /// Immutable owner of the catalog entries that supplied the runtime.
+    pub uid: astrid_core::PrincipalUid,
+    /// Exact installation and content that supplied the runtime.
+    pub publication: astrid_storage::CapsulePublicationIdentity,
+}
+
 /// A loaded capsule that can provide tools and integrations to the runtime.
 #[async_trait]
 pub trait Capsule: Send + Sync {
@@ -116,6 +127,11 @@ pub trait Capsule: Send + Sync {
 
     /// The manifest that describes this capsule.
     fn manifest(&self) -> &CapsuleManifest;
+
+    /// Origin captured by the trusted loader, if it used a durable package.
+    fn package_origin(&self) -> Option<&RuntimePackageOrigin> {
+        None
+    }
 
     /// Current lifecycle state.
     fn state(&self) -> CapsuleState;
@@ -263,6 +279,7 @@ pub(crate) struct CompositeCapsule {
     state: CapsuleState,
     engines: Vec<Box<dyn crate::engine::ExecutionEngine>>,
     capsule_dir: Option<PathBuf>,
+    package_origin: Option<std::sync::Arc<RuntimePackageOrigin>>,
     delivery_gate: astrid_events::RouteAdmissionGate,
     defer_publication: bool,
 }
@@ -281,6 +298,7 @@ impl CompositeCapsule {
             state: CapsuleState::Unloaded,
             engines: Vec::new(),
             capsule_dir: None,
+            package_origin: None,
             delivery_gate: if defer_publication {
                 astrid_events::RouteAdmissionGate::staged()
             } else {
@@ -293,6 +311,13 @@ impl CompositeCapsule {
     /// Set the source directory this capsule was loaded from.
     pub(crate) fn set_source_dir(&mut self, dir: PathBuf) {
         self.capsule_dir = Some(dir);
+    }
+
+    pub(crate) fn set_package_origin(
+        &mut self,
+        origin: Option<std::sync::Arc<RuntimePackageOrigin>>,
+    ) {
+        self.package_origin = origin;
     }
 
     /// Add an execution engine (e.g., WasmEngine, McpEngine) to this capsule.
@@ -309,6 +334,10 @@ impl Capsule for CompositeCapsule {
 
     fn manifest(&self) -> &CapsuleManifest {
         &self.manifest
+    }
+
+    fn package_origin(&self) -> Option<&RuntimePackageOrigin> {
+        self.package_origin.as_deref()
     }
 
     fn state(&self) -> CapsuleState {

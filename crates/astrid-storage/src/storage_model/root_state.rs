@@ -96,6 +96,30 @@ impl RootState {
         }
     }
 
+    /// Run an effect only if both owners still have their observed roots.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn while_pair_current<T, F: FnOnce() -> T>(
+        self,
+        observed_viewer: Option<Self>,
+        source: Self,
+        observed_source: Option<Self>,
+        effect: F,
+    ) -> (result: Option<T>)
+        requires observed_viewer == Some(self) && observed_source == Some(source) ==> effect.requires(()),
+        ensures match result {
+            Some(value) => observed_viewer == Some(self) && observed_source == Some(source)
+                && effect.ensures((), value),
+            None => observed_viewer != Some(self) || observed_source != Some(source),
+        },
+    {
+        match observed_viewer {
+            Some(current_viewer) if self.same(current_viewer) => {
+                source.while_current(observed_source, effect)
+            }
+            _ => None,
+        }
+    }
+
     /// Compare the generation and full immutable commit identity.
     pub(crate) fn same(self,other:Self) -> (equal:bool)
         ensures equal == (self == other),

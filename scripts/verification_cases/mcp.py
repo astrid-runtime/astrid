@@ -77,6 +77,22 @@ def defects():
         lambda text: replace_once(text, "            && same_entry(expected[3], observed[3])", ""),
         root,
     )
+    yield (
+        "Shared package attachment may ignore the installed viewer root",
+        root,
+        lambda text: replace_once(
+            text, "Some(current_viewer) if self.same(current_viewer) => {", "Some(_) => {"
+        ),
+        root,
+    )
+    yield (
+        "Shared package attachment may ignore the installed source root",
+        root,
+        lambda text: replace_once(
+            text, "source.while_current(observed_source, effect)", "source.while_current(Some(source), effect)"
+        ),
+        root,
+    )
     package_bind = Path("crates/astrid-core/src/native_executable/package/binding.rs")
     yield (
         "Native MCP registration may accept a different descriptor name",

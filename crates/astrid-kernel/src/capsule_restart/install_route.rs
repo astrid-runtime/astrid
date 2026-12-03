@@ -95,6 +95,23 @@ impl<'a> InstallRoute<'a> {
         })
     }
 
+    pub(crate) fn admit_shared_attach<T>(
+        &self,
+        viewer: &astrid_capsule::capsule::RuntimePackageOrigin,
+        id: &CapsuleId,
+        attach: impl FnOnce(PrincipalUid) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        ensure!(
+            self.matches(&viewer.principal, Some(viewer.uid), id)
+                && self.publication.same(viewer.publication),
+            "shared capsule view differs from the admitted installation"
+        );
+        match self.admission {
+            Some(admission) => admission.run(self.uid, attach),
+            None => attach(self.uid),
+        }
+    }
+
     /// The caller holds the live registry write guard. Hold the target
     /// binding before guarding its durable root. The callback only updates
     /// the registry and route gates and must not re-enter either authority.

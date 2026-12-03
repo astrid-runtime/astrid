@@ -50,6 +50,8 @@ mod capsule_removal_tests;
 mod capsule_restart;
 mod native_device_fences;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+mod shared_capsule_view;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use capsule_restart::RestartOutcome;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod capsule_runtime;
@@ -1843,21 +1845,20 @@ impl Kernel {
         self.verify_workspace_capsule_tree(&runtime_dir)?;
 
         let viewer_uid = expected_uid.or_else(|| bound.as_ref().map(|b| b.uid));
-        {
-            let mut registry = self.capsules.write().await;
-            if self.while_publishing_capsule(principal, viewer_uid, &id, activation, || {
-                Self::attach_existing_capsule_locked(
-                    &mut registry,
-                    principal,
-                    viewer_uid,
-                    &id,
-                    &wasm_hash,
-                    system_runtime,
-                    activation.is_some(),
-                )
-            })? {
-                return Ok(());
-            }
+        let package_origin = bound.as_ref().map(|bound| bound.runtime_origin(principal));
+        if self.attach_existing_capsule(
+            &mut *self.capsules.write().await,
+            shared_capsule_view::ViewAttachment {
+                principal,
+                uid: viewer_uid,
+                id: &id,
+                artifact: &wasm_hash,
+                system_runtime,
+                package: package_origin.as_deref(),
+            },
+            activation,
+        )? {
+            return Ok(());
         }
         if system_runtime && principal != &PrincipalId::default() {
             anyhow::bail!(
@@ -1896,6 +1897,7 @@ impl Kernel {
                 &runtime_dir,
                 (!system_runtime).then_some(principal),
                 runtime_id.clone(),
+                package_origin,
                 #[cfg(target_os = "linux")]
                 archive,
             )
@@ -1914,59 +1916,6 @@ impl Kernel {
 
         self.publish_initial_runtime(capsule, runtime_id, principal, viewer_uid, activation)
             .await
-    }
-
-    #[cfg(test)]
-    fn attach_existing_capsule(
-        &self,
-        registry: &mut astrid_capsule::registry::CapsuleRegistry,
-        principal: &PrincipalId,
-        viewer_uid: Option<astrid_core::PrincipalUid>,
-        id: &astrid_capsule_types::CapsuleId,
-        artifact: &astrid_capsule::registry::WasmHash,
-        system_runtime: bool,
-    ) -> anyhow::Result<bool> {
-        self.while_publishing_capsule(principal, viewer_uid, id, None, || {
-            Self::attach_existing_capsule_locked(
-                registry,
-                principal,
-                viewer_uid,
-                id,
-                artifact,
-                system_runtime,
-                false,
-            )
-        })
-    }
-
-    /// The registry and applicable owner binding are held by the caller.
-    fn attach_existing_capsule_locked(
-        registry: &mut astrid_capsule::registry::CapsuleRegistry,
-        principal: &PrincipalId,
-        viewer_uid: Option<astrid_core::PrincipalUid>,
-        id: &astrid_capsule_types::CapsuleId,
-        artifact: &astrid_capsule::registry::WasmHash,
-        system_runtime: bool,
-        require_vacant_view: bool,
-    ) -> anyhow::Result<bool> {
-        if let Some(runtime) = registry.runtime_id_for(principal, id) {
-            anyhow::ensure!(
-                !require_vacant_view,
-                "capsule '{id}' acquired a live generation during initial install activation"
-            );
-            if viewer_uid.is_some_and(|uid| !runtime.key().scope().matches_view_owner(uid)) {
-                anyhow::bail!("capsule '{id}' belongs to a different principal UID");
-            }
-            return Ok(true);
-        }
-        if system_runtime && registry.contains_system_runtime(id, artifact) {
-            registry.register_existing(id, artifact, principal)?;
-            if let Some(capsule) = registry.get_for(principal, id) {
-                capsule.resume_for(principal);
-            }
-            return Ok(true);
-        }
-        Ok(false)
     }
 
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -2016,34 +1965,43 @@ impl Kernel {
             astrid_capsule::registry::RuntimeScope::Principal(uid) => Some(uid),
             astrid_capsule::registry::RuntimeScope::SystemResident => viewer_uid,
         };
-        let published = self.while_publishing_capsule(principal, uid, &id, activation, || {
-            if Self::attach_existing_capsule_locked(
-                &mut registry,
+        let package = candidate
+            .as_ref()
+            .and_then(|capsule| capsule.package_origin());
+        let attached = self.attach_existing_capsule(
+            &mut registry,
+            shared_capsule_view::ViewAttachment {
                 principal,
                 uid,
-                &id,
-                runtime_id.key().artifact(),
-                scope == astrid_capsule::registry::RuntimeScope::SystemResident,
-                activation.is_some(),
-            )? {
+                id: &id,
+                artifact: runtime_id.key().artifact(),
+                system_runtime: scope == astrid_capsule::registry::RuntimeScope::SystemResident,
+                package,
+            },
+            activation,
+        );
+        let published = attached.and_then(|attached| {
+            if attached {
                 return Ok(false);
             }
-            let runtime = candidate.take().expect("candidate is unpublished");
-            if let Err(rejected) = registry.try_register_reserved_runtime(
-                runtime,
-                runtime_id,
-                principal,
-                Some(principal.clone()),
-            ) {
-                candidate = Some(rejected.capsule);
-                return Err(anyhow::anyhow!(rejected.error));
-            }
-            let runtime = registry
-                .get_for(principal, &id)
-                .expect("successful registration installed the principal view");
-            runtime.resume_for(principal);
-            runtime.publish();
-            Ok(true)
+            self.while_publishing_capsule(principal, uid, &id, activation, || {
+                let runtime = candidate.take().expect("candidate is unpublished");
+                if let Err(rejected) = registry.try_register_reserved_runtime(
+                    runtime,
+                    runtime_id,
+                    principal,
+                    Some(principal.clone()),
+                ) {
+                    candidate = Some(rejected.capsule);
+                    return Err(anyhow::anyhow!(rejected.error));
+                }
+                let runtime = registry
+                    .get_for(principal, &id)
+                    .expect("successful registration installed the principal view");
+                runtime.resume_for(principal);
+                runtime.publish();
+                Ok(true)
+            })
         });
         drop(registry);
         if let Some(runtime) = candidate {
@@ -2168,6 +2126,7 @@ impl Kernel {
                 &runtime_dir,
                 (!system_runtime).then_some(principal),
                 runtime_id.clone(),
+                bound.as_ref().map(|bound| bound.runtime_origin(principal)),
                 #[cfg(target_os = "linux")]
                 archive,
             )
@@ -5919,21 +5878,26 @@ mod tests {
                 .principal_directory
                 .register(alice.clone(), viewer)
                 .unwrap();
-            assert!(
-                kernel
-                    .attach_existing_capsule(&mut registry, &alice, Some(stale), &id, &hash, true)
-                    .is_err()
-            );
+            let attach = |registry: &mut astrid_capsule::registry::CapsuleRegistry, uid| {
+                kernel.attach_existing_capsule(
+                    registry,
+                    shared_capsule_view::ViewAttachment {
+                        principal: &alice,
+                        uid: Some(uid),
+                        id: &id,
+                        artifact: &hash,
+                        system_runtime: true,
+                        package: None,
+                    },
+                    None,
+                )
+            };
+            assert!(attach(&mut registry, stale).is_err());
             assert!(registry.get_for(&alice, &id).is_none());
-            assert!(
-                kernel
-                    .attach_existing_capsule(&mut registry, &alice, Some(viewer), &id, &hash, true)
-                    .unwrap()
-            );
+            assert!(attach(&mut registry, viewer).unwrap());
         }
 
-        let removed = kernel.unload_one_capsule(&id, &alice).await.unwrap();
-        assert!(removed);
+        assert!(kernel.unload_one_capsule(&id, &alice).await.unwrap());
         assert!(
             !cancelled.load(Ordering::Relaxed),
             "releasing one system view must NOT cancel the singleton while bob references it"
@@ -5967,14 +5931,12 @@ mod tests {
         }
 
         // Bob can also detach without tearing down the operator-owned service.
-        let removed = kernel.unload_one_capsule(&id, &bob).await.unwrap();
-        assert!(removed);
+        assert!(kernel.unload_one_capsule(&id, &bob).await.unwrap());
         assert!(!cancelled.load(Ordering::Relaxed));
         assert!(!unloaded.load(Ordering::Relaxed));
 
         // Removing the operator-owned view revokes the singleton itself.
-        let removed = kernel.unload_one_capsule(&id, &operator).await.unwrap();
-        assert!(removed);
+        assert!(kernel.unload_one_capsule(&id, &operator).await.unwrap());
         assert!(
             cancelled.load(Ordering::Relaxed),
             "the last release must use the full instance-scoped request_cancel"

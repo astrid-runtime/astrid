@@ -51,6 +51,18 @@ ENV_REFRESH_TICKET = Path("crates/astrid-kernel/src/kernel_router/admin/handlers
 ACTIVATION_ENV_OWNER = Path("crates/astrid-capsule/src/engine/env_owner.rs")
 ROUTE_HANDOFF = Path("crates/astrid-kernel/src/capsule_restart/route_handoff.rs")
 INPUTS = [
+    Path("verification/hosted_install_env.rs"),
+    Path("verification/hosted_install_batch_identity.rs"),
+    Path("verification/hosted_install_admission.rs"),
+    Path("crates/astrid-kernel/src/native_device_fences/address.rs"),
+    Path("crates/astrid-storage/src/kv/tree/write_admission.rs"),
+    Path("crates/astrid-events/src/bus/native_prompt/topic.rs"),
+    Path("crates/astrid-kernel/src/kernel_router/install/env_edit.rs"),
+    Path("crates/astrid-kernel/src/kernel_router/install_batch/owners/identity.rs"),
+    Path("crates/astrid-capsule-install/src/install_admission/decision.rs"),
+    Path("crates/astrid-capsule/src/engine/wasm/private_reply/frame.rs"),
+    Path("crates/astrid-capsule/src/engine/wasm/host/elicit/reply_address.rs"),
+    Path("crates/astrid-events/src/bus/hosted_elicit/address.rs"),
     Path("crates/astrid-kernel/src/pair_token/reservation_plan.rs"),
     Path("crates/astrid-kernel/src/kernel_router/caller_uid.rs"),
     Path("crates/astrid-gateway/src/startup.rs"),

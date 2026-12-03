@@ -117,7 +117,7 @@ impl CapsulePublicationIdentity {
         ]
     }
 
-    pub(super) closed spec fn content_generation(self) -> CapsulePackageGeneration {
+    pub closed spec fn content_generation(self) -> CapsulePackageGeneration {
         self.generation
     }
 
@@ -126,6 +126,14 @@ impl CapsulePublicationIdentity {
         ensures matched == if self.content_generation() == expected { Some(self) } else { None },
     {
         if self.generation.same(expected) { Some(self) } else { None }
+    }
+
+    /// Compare the three fixed files of two independently installed packages.
+    #[must_use]
+    pub fn same_content(self, other: Self) -> (equal: bool)
+        ensures equal == (self.content_generation() == other.content_generation()),
+    {
+        self.generation.same(other.generation)
     }
 
     /// Check all durable files and the installation marker.

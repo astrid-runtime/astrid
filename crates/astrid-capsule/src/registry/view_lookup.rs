@@ -81,6 +81,52 @@ pub(super) fn shared<K: Eq + Hash + Clone,A: Eq + Hash + Clone,E>(
     }
 }
 
+/// Select one exact runtime whose stored origin also admits the view.
+pub(super) fn shared_where<K: Eq + Hash + Clone,A: Eq + Hash + Clone,E,F: Fn(&E) -> bool>(
+    instances: &HashMap<RuntimeId<K,A,super::RuntimeScope>,E>, package: &K, artifact: &A, eligible: F)
+    -> (out: Option<RuntimeId<K,A,super::RuntimeScope>>)
+    requires hash_map_inv(instances), obeys_key_model::<RuntimeId<K,A,super::RuntimeScope>>(),
+        obeys_concrete_eq::<K>(), obeys_concrete_eq::<A>(),
+        vstd::pervasive::obeys_clone_eq::<RuntimeId<K,A,super::RuntimeScope>>(),
+        forall|key:RuntimeId<K,A,super::RuntimeScope>| instances@.contains_key(key)
+            ==> eligible.requires((&instances@[key],)),
+    ensures out matches Some(id) ==>
+        instances@.contains_key(id)
+        && id.identity().0 == (*package,*artifact,super::RuntimeScope::SystemResident)
+        && eligible.ensures((&instances@[id],), true),
+{
+    proof { reveal(obeys_concrete_eq); reveal(vstd::pervasive::obeys_clone_eq); }
+    let mut rows = instances.iter();
+    let ghost all = rows.remaining();
+    let ghost mut n:int = 0;
+    loop
+        invariant
+            obeys_concrete_eq::<K>(), obeys_concrete_eq::<A>(),
+            vstd::pervasive::obeys_clone_eq::<RuntimeId<K,A,super::RuntimeScope>>(),
+            0 <= n <= all.len(), all.len() == instances@.dom().len(), rows.remaining() == all.skip(n),
+            forall|id:RuntimeId<K,A,super::RuntimeScope>| instances@.contains_key(id) ==> all.contains((&id,&instances@[id])),
+            forall|i:int| 0 <= i < all.len() ==> instances@.contains_key(*all[i].0),
+            forall|i:int| 0 <= i < all.len() ==> *all[i].1 == instances@[*all[i].0],
+            forall|key:RuntimeId<K,A,super::RuntimeScope>| instances@.contains_key(key)
+                ==> eligible.requires((&instances@[key],)),
+        decreases instances@.dom().len() - n,
+    {
+        let (id,entry) = rows.next()?;
+        assert(all[n].0 == id);
+        assert(instances@.contains_key(*id));
+        assert(*entry == instances@[*id]);
+        if matches_shared(id,package,artifact) && eligible(entry) {
+            let selected = id.clone();
+            assert(vstd::pervasive::cloned(*id,selected));
+            assert(selected == *id);
+            assert(id.identity().0 == (*package,*artifact,super::RuntimeScope::SystemResident));
+            return Some(selected);
+        }
+        assert(rows.remaining() =~= all.skip(n+1));
+        proof { n = n+1; }
+    }
+}
+
 /// Publish the generation under the package carried by its own runtime identity.
 pub(super) fn bind<P: Eq + Hash,K: Eq + Hash + Clone,A,S>(
     views: &mut HashMap<P,HashMap<K,RuntimeId<K,A,S>>>, principal: P, runtime: RuntimeId<K,A,S>)

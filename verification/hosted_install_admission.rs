@@ -103,4 +103,25 @@ fn admit_install_route(
     }
 }
 
+/// Exercise the concrete package comparison and pair guard with a selected
+/// runtime generation that must pass through the guarded callback unchanged.
+fn attach_shared_runtime(
+    runtime: u64,
+    packages: (CapsulePublicationIdentity, CapsulePublicationIdentity),
+    viewer: (RootState, Option<RootState>),
+    source: (RootState, Option<RootState>),
+) -> (attached: Option<u64>)
+    ensures attached == if packages.0.content_generation() == packages.1.content_generation()
+        && viewer.1 == Some(viewer.0) && source.1 == Some(source.0)
+        { Some(runtime) } else { None },
+{
+    if !packages.0.same_content(packages.1) {
+        return None;
+    }
+    viewer.0.while_pair_current(viewer.1, source.0, source.1,
+        || -> (selected: u64)
+            ensures selected == runtime,
+        { runtime })
+}
+
 }

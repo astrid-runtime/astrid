@@ -66,6 +66,20 @@ pub use view_lookup::RestartSnapshot;
 mod viewers;
 type InstanceEntry = instance_swap::Entry<dyn Capsule, PrincipalId>;
 
+/// A selected runtime and its immutable package origin.
+pub struct SharedPackageMatch {
+    runtime: RuntimeId,
+    origin: crate::capsule::RuntimePackageOrigin,
+}
+
+impl SharedPackageMatch {
+    /// Return the actual runtime's source package, including its installation.
+    #[must_use]
+    pub const fn origin(&self) -> &crate::capsule::RuntimePackageOrigin {
+        &self.origin
+    }
+}
+
 /// Outcome of removing one principal's runtime view.
 #[non_exhaustive]
 pub struct Unregistered {
@@ -415,6 +429,84 @@ impl CapsuleRegistry {
             ))
         })?;
         self.add_system_view(id, &runtime_id, principal)
+    }
+
+    /// Find a shared runtime built from the same fixed package
+    /// files as this view. Owner-local installation markers may differ.
+    #[must_use]
+    pub fn shared_package_match(
+        &self,
+        id: &CapsuleId,
+        hash: &WasmHash,
+        requested: astrid_storage::CapsulePublicationIdentity,
+    ) -> Option<SharedPackageMatch> {
+        let runtime = view_lookup::shared_where(&self.instances, id, hash, |entry| {
+            entry
+                .capsule
+                .package_origin()
+                .is_some_and(|origin| origin.publication.same_content(requested))
+        })?;
+        let origin = self
+            .instances
+            .get(&runtime)?
+            .capsule
+            .package_origin()?
+            .clone();
+        Some(SharedPackageMatch { runtime, origin })
+    }
+
+    /// Attach the selected generation while holding its viewer and source
+    /// package guards. The selection names a concrete runtime, even when
+    /// other generations have the same executable hash.
+    ///
+    /// # Errors
+    /// Refuses a superseded runtime or an occupied view.
+    pub fn register_package_view(
+        &mut self,
+        selected: SharedPackageMatch,
+        principal: &PrincipalId,
+    ) -> CapsuleResult<()> {
+        let id = selected.runtime.key().capsule_id();
+        if self.runtime_id_for(principal, id).is_some() {
+            return Err(CapsuleError::UnsupportedEntryPoint(format!(
+                "Already registered: {id}"
+            )));
+        }
+        let origin = self
+            .instances
+            .get(&selected.runtime)
+            .and_then(|entry| entry.capsule.package_origin());
+        if origin != Some(&selected.origin) {
+            return Err(CapsuleError::NotFound(format!(
+                "shared package runtime {id} was superseded"
+            )));
+        }
+        self.add_system_view(id, &selected.runtime, principal)
+    }
+
+    /// Attach a shared system runtime from the explicitly unbound portal.
+    /// Durable runtimes use [Self::register_package_view] instead.
+    ///
+    /// # Errors
+    /// Refuses if the view cannot be added.
+    pub fn register_unbound_system_view(
+        &mut self,
+        id: &CapsuleId,
+        hash: &WasmHash,
+        principal: &PrincipalId,
+    ) -> CapsuleResult<bool> {
+        let Some(runtime) = view_lookup::shared_where(&self.instances, id, hash, |entry| {
+            entry.capsule.package_origin().is_none()
+        }) else {
+            return Ok(false);
+        };
+        if self.runtime_id_for(principal, id).is_some() {
+            return Err(CapsuleError::UnsupportedEntryPoint(format!(
+                "Already registered: {id}"
+            )));
+        }
+        self.add_system_view(id, &runtime, principal)?;
+        Ok(true)
     }
 
     fn system_runtime_for_hash(&self, id: &CapsuleId, hash: &WasmHash) -> Option<RuntimeId> {

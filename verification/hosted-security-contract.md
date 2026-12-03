@@ -208,11 +208,25 @@ prepared and check that it neither opens its route nor displaces the prior
 runtime on replacement. First activation also refuses a competing runtime
 that appears in the initially vacant view. Rejected candidates are cancelled
 and unloaded.
-The runtime registry still matches a reusable shared system instance by its
-existing artifact key. Exact package correspondence for that already-running
-instance, inventory refresh hooks, cancellation of detached readiness work,
-original HTTP bearer lifetime, and durable environment reconciliation after a
-committed package fails to activate remain open.
+A new durable shared-system view selects a concrete live runtime by capsule
+ID, artifact key, system scope and the package provenance captured when the
+runtime was built. Its archive, metadata and authority objects must equal the
+viewer's. Each owner's installation marker must match its own verified
+receipt. In the native path, the registry write guard keeps the selected
+instance live, the directory read guard retains both alias-to-UID bindings,
+and a single durable writer guard retains both roots through the view update.
+Verus checks the filtered runtime selection, fixed-entry comparison and
+root-pair condition separately. The consumer checks that the selected runtime
+generation reaches the guarded callback unchanged. The lock composition and
+synchronous host resumption remain native refinement obligations. The hosted
+loader uses the composite capsule, whose Wasm resume path only updates
+in-memory invocation and cancellation state.
+An unbound workspace package can reuse an unbound runtime under
+the workspace compatibility rules. A durable package with different metadata
+or authority files is refused even if its executable hash matches. Existing
+dependent views during system runtime replacement, inventory refresh hooks,
+cancellation of detached readiness work, original HTTP bearer lifetime and
+durable environment reconciliation after failed activation remain open.
 
 The directory installer selects install or upgrade from the same verified package observation it uses to bind the later catalog change. A mismatched wire generation stops before the installer stores the WASM or invokes a hook. The catalog check refuses publication if the selected package has since been replaced. Effects that occur between those points, including the hook, still need a proof of their own admission and target at the moment they act. Remaining coverage includes the selected source and phase, the target principal and installation at the point each effect is admitted, the staged and restored environment values, the hook’s actual capabilities and effect destinations, and the behavior when the install task is cancelled or the daemon restarts. The final activation and any rollback must preserve ownership of their exact artifacts.
 

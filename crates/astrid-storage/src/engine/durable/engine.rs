@@ -671,6 +671,28 @@ where
         Ok(result)
     }
 
+    // Both observations must survive under one writer guard. Taking two
+    // separate writer guards would either race or re-enter the same engine.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn while_root_pair_current<T>(
+        &self,
+        viewer: (&P, RootState),
+        source: (&P, RootState),
+        effect: impl FnOnce() -> T,
+    ) -> Result<Option<T>, DurableError> {
+        let inner = self.lock_usable()?;
+        let observed_viewer =
+            super::root_transition::published(&inner.roots_by_principal, viewer.0);
+        let observed_source =
+            super::root_transition::published(&inner.roots_by_principal, source.0);
+        let result =
+            viewer
+                .1
+                .while_pair_current(observed_viewer, source.1, observed_source, effect);
+        drop(inner);
+        Ok(result)
+    }
+
     pub(crate) fn root_if_ready(&self, principal: &P) -> Option<crate::engine::ReadyKvRoot> {
         // Reject an unusable entry before capturing an old root view. Recovery
         // may replace that view and return to USABLE while lookup is in flight.

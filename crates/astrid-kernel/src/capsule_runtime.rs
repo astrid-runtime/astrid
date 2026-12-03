@@ -80,6 +80,7 @@ impl Kernel {
         dir: &std::path::Path,
         principal: Option<&PrincipalId>,
         runtime_id: astrid_capsule::registry::RuntimeId,
+        package_origin: Option<Arc<astrid_capsule::capsule::RuntimePackageOrigin>>,
         #[cfg(target_os = "linux")] archive: Option<Arc<NativePackageEntries>>,
     ) -> Result<Box<dyn astrid_capsule::capsule::Capsule>, anyhow::Error> {
         self.verify_workspace_capsule_tree(dir)?;
@@ -96,6 +97,7 @@ impl Kernel {
         .with_compiled_wasm_cache(self.compiled_wasm.clone())
         .with_native_log_root(self.native_log_root.clone())
         .with_runtime_id(runtime_id)
+        .with_package_origin(package_origin)
         .with_deferred_background_activation();
         #[cfg(target_os = "linux")]
         let loader = loader.with_native_package_entries(archive);

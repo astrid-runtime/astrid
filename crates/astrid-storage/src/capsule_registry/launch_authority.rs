@@ -84,4 +84,42 @@ impl PackageLaunchAuthority {
             )
             .map_err(Into::into)
     }
+    /// Guard both current package publications through one synchronous effect.
+    ///
+    /// Both authorities must use the same store. The callback must not re-enter
+    /// durable storage.
+    ///
+    /// # Errors
+    /// Reports errors reading or guarding either durable owner.
+    pub fn while_both_current<T>(
+        &self,
+        source: &Self,
+        effect: impl FnOnce() -> T,
+    ) -> Result<Option<T>, CapsuleRegistryError> {
+        let viewer = &self.0;
+        let source = &source.0;
+        if !Arc::ptr_eq(&viewer.content, &source.content) {
+            return Ok(None);
+        }
+        let owner = StateOwner::Principal(viewer.owner);
+        let origin = StateOwner::Principal(source.owner);
+        let Some(viewer_root) =
+            viewer
+                .content
+                .package_root(&owner, &viewer.names, &viewer.entries)?
+        else {
+            return Ok(None);
+        };
+        let Some(source_root) =
+            viewer
+                .content
+                .package_root(&origin, &source.names, &source.entries)?
+        else {
+            return Ok(None);
+        };
+        viewer
+            .content
+            .while_package_roots_current((&owner, viewer_root), (&origin, source_root), effect)
+            .map_err(Into::into)
+    }
 }

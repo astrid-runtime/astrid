@@ -42,6 +42,7 @@ pub struct CapsuleLoader {
     native_log_root: Option<Arc<crate::engine::wasm::NativeLogRoot>>,
     defer_background_activation: bool,
     runtime_id: Option<crate::registry::RuntimeId>,
+    package_origin: Option<Arc<crate::capsule::RuntimePackageOrigin>>,
     #[cfg(target_os = "linux")]
     native_package: Option<Arc<crate::engine::mcp::NativePackageEntries>>,
 }
@@ -78,6 +79,7 @@ impl CapsuleLoader {
             native_log_root: None,
             defer_background_activation: false,
             runtime_id: None,
+            package_origin: None,
             #[cfg(target_os = "linux")]
             native_package: None,
         }
@@ -87,6 +89,16 @@ impl CapsuleLoader {
     #[must_use]
     pub fn with_runtime_id(mut self, runtime_id: crate::registry::RuntimeId) -> Self {
         self.runtime_id = Some(runtime_id);
+        self
+    }
+
+    /// Retain the durable origin selected by the host for this runtime.
+    #[must_use]
+    pub fn with_package_origin(
+        mut self,
+        origin: Option<Arc<crate::capsule::RuntimePackageOrigin>>,
+    ) -> Self {
+        self.package_origin = origin;
         self
     }
 
@@ -192,6 +204,7 @@ impl CapsuleLoader {
         composite.add_engine(Box::new(crate::engine::StaticEngine));
 
         composite.set_source_dir(capsule_dir);
+        composite.set_package_origin(self.package_origin.clone());
 
         Ok(Box::new(composite))
     }
