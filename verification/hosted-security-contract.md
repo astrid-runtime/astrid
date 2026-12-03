@@ -153,6 +153,26 @@ Device revocation also crosses the HTTP boundary. The kernel rechecks the captur
 Both bus-direct gateway clients require native reply publication authority before selecting any response. At boot the kernel retains a private publisher for its event bus. The bus adds its own stamp only after matching that publisher to the configured authority and strips inherited stamps on every ordinary, guarded, or reserved publication. The stamp is absent from serialized events. A checked selector preserves the original bus identity on a matching publisher. The gateway's administrative IPC client also checks the expected kernel session ID, exact response topic and original request ID. The kernel-operation client carries its request correlation in the exact response topic and checks it with the expected live session ID. The checked selector requires all three to match before decoding the same immutable payload that supplied the echoed ID. Its checked consumer establishes that a selected result comes from that payload and rejects missing or mismatched IDs. The native adapter obtains the ID and decoded body from the same raw JSON value. The native UUID generator, request-to-topic mapping, process-local pointer equality, boot custody of the publisher, and JSON decoding are outside the theorem. Native socket uplinks have their own reply path.
 
 
+## Capsule grant-on-use ownership
+
+The dispatcher samples a grant offer before resolving the capsule match. Its
+ordinary and reserved paths carry the same typed principal UID and request
+owner through audit and delivery. For signed local socket and remote gateway
+requests, the UID must equal the earlier host-attested transport UID. An
+internal unstamped request may sample the live directory when it has an
+authenticated request owner. The grant handler binds the host-only UID to the
+pending offer. Under the administrative writer lock, the profile mutation
+holds the live directory binding and requires its alias to equal the one on
+the original offer. A rename or rebinding requires a fresh approval. The
+checked composition passes the original capsule operand to the writer only
+after the UID and alias checks. The verified writer passes one selected profile
+path to the strict reader and, when the exact capsule changes the grant set,
+passes that same path and the changed profile to the save adapter. The
+reserved-dispatch and queued-writer regressions check the native boundaries.
+The proofs assume correct path resolution, profile decoding and atomic
+persistence. Responder device retirement at the profile write and audit
+ordering remain open. A pending approval is process-local.
+
 ## Hosted management IPC inventory
 
 For a tagged administrative request, the kernel checks that the exact inbound topic names the operation decoded from its body before invoking caller authorization or dispatch. When runtime work admission is available, the kernel awaits the normal audit append for a mismatch denial before sending the correlated rejection. The denial includes the received and expected topics. Audit storage failure does not permit dispatch. Gateway and native admin clients and the kernel audit method share an exhaustive operation mapping with compile-time rejection of duplicate suffixes. Verus checks that the ingress selector returns the original request, including all target data, only after exact topic equality. Topic construction, Serde decoding, native authorization and individual effect handoffs have separate refinement obligations.

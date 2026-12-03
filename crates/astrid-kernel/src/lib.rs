@@ -1507,7 +1507,8 @@ impl Kernel {
         let access_resolver = astrid_capsule::CapsuleAccessResolver::new(
             Arc::clone(&kernel.profile_cache),
             Arc::clone(&kernel.groups),
-        );
+        )
+        .with_grant_directory(kernel.principal_directory.clone());
         // Grant-on-use prompts are committed to the audit log before they
         // are published.
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]

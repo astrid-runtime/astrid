@@ -103,6 +103,8 @@ pub struct EventMetadata {
     /// Source component that generated the event.
     pub source: String,
     #[serde(skip)]
+    grant_principal_uid: Option<astrid_core::PrincipalUid>,
+    #[serde(skip)]
     native_install: Option<Arc<InstallAuthority<DeferredDeviceSession>>>,
     #[serde(skip)]
     kernel_reply_stamp: Option<Arc<()>>,
@@ -121,10 +123,24 @@ impl EventMetadata {
             session_id: None,
             user_id: None,
             source: source.into(),
+            grant_principal_uid: None,
             native_install: None,
             kernel_reply_stamp: None,
             gateway_install: None,
         }
+    }
+
+    /// Attach a native grant-on-use offer to its sampled durable owner.
+    #[must_use]
+    pub fn with_grant_principal_uid(mut self, uid: astrid_core::PrincipalUid) -> Self {
+        self.grant_principal_uid = Some(uid);
+        self
+    }
+
+    /// Return the durable owner of a native grant-on-use offer.
+    #[must_use]
+    pub fn grant_principal_uid(&self) -> Option<astrid_core::PrincipalUid> {
+        self.grant_principal_uid
     }
 
     pub(crate) fn kernel_reply_stamp(&self) -> Option<&Arc<()>> {

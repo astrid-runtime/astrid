@@ -585,6 +585,11 @@ mod principal_scope;
 
 #[path = "../crates/astrid-storage/src/principal_directory/binding.rs"]
 mod principal_binding;
+#[path = "../crates/astrid-capsule/src/grant_owner.rs"]
+mod grant_owner;
+mod hosted_grant_on_use;
+#[path = "../crates/astrid-kernel/src/grant_profile_write.rs"]
+mod grant_profile_write;
 mod hosted_projection_diagnostic;
 #[path = "../crates/astrid-events/src/bus/native_prompt/topic.rs"]
 mod native_prompt_topic;

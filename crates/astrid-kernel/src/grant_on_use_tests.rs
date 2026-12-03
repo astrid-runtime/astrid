@@ -69,11 +69,21 @@ fn publish_grant_required(kernel: &Kernel, request_id: &str, principal: &str, ca
         principal: principal.to_string(),
         capsule_id: capsule_id.to_string(),
     };
+    let alias = PrincipalId::new(principal).unwrap();
+    let uid = kernel
+        .principal_directory
+        .uid_for(&alias)
+        .unwrap_or_else(|_| {
+            let uid = astrid_core::PrincipalUid::from_bytes([principal.as_bytes()[0]; 32]);
+            kernel.principal_directory.register(alias, uid).unwrap();
+            uid
+        });
     let message = IpcMessage::new(Topic::approval_request(), payload, uuid::Uuid::nil())
+        .with_principal(principal)
         .with_request_owner(request_owner);
     kernel.event_bus.publish(AstridEvent::Ipc {
         message,
-        metadata: EventMetadata::new("test-dispatcher"),
+        metadata: EventMetadata::new("test-dispatcher").with_grant_principal_uid(uid),
     });
 }
 
@@ -441,6 +451,11 @@ async fn non_approval_payload_on_response_topic_does_not_grant() {
 async fn grant_required_from_non_kernel_source_does_not_grant() {
     let (_dir, home, kernel) = fixture().await;
     seed_profile(&home, "x", &[]);
+    let uid = astrid_core::PrincipalUid::from_bytes([4; 32]);
+    kernel
+        .principal_directory
+        .register(PrincipalId::new("x").unwrap(), uid)
+        .unwrap();
 
     let rid = "rid-forged-source";
     // A capsule-style (non-nil) source_id — what the host would stamp on a
@@ -455,10 +470,12 @@ async fn grant_required_from_non_kernel_source_does_not_grant() {
         Topic::approval_request(),
         payload,
         uuid::Uuid::from_u128(0x1234_5678),
-    );
+    )
+    .with_principal("x")
+    .with_request_owner(test_request_owner());
     kernel.event_bus.publish(AstridEvent::Ipc {
         message,
-        metadata: EventMetadata::new("test-malicious-capsule"),
+        metadata: EventMetadata::new("test-malicious-capsule").with_grant_principal_uid(uid),
     });
     settle().await;
     // Even a valid approve on the attacker-known response topic must not grant,
@@ -612,4 +629,45 @@ async fn deny_is_audited_without_a_grant() {
             .iter()
             .any(|e| matches!(e.action, AuditAction::CapabilityChanged { .. }))
     );
+}
+
+#[tokio::test]
+async fn queued_grant_refuses_alias_reassigned_before_profile_write() {
+    let (_dir, home, kernel) = fixture().await;
+    let alias = PrincipalId::new("x").unwrap();
+    let former_alias = PrincipalId::new("former-x").unwrap();
+    let original = astrid_core::PrincipalUid::from_bytes([1; 32]);
+    let replacement = astrid_core::PrincipalUid::from_bytes([2; 32]);
+    seed_profile(&home, "x", &[]);
+    seed_profile(&home, "former-x", &[]);
+    kernel
+        .principal_directory
+        .register(alias.clone(), original)
+        .unwrap();
+
+    let writer = kernel.admin_write_lock.lock().await;
+    let mut grant = std::pin::pin!(super::grant_capsule(
+        &kernel,
+        alias.as_str(),
+        original,
+        "cap"
+    ));
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(grant.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+    kernel
+        .principal_directory
+        .rename(original, &alias, former_alias)
+        .unwrap();
+    kernel
+        .principal_directory
+        .register(alias.clone(), replacement)
+        .unwrap();
+    drop(writer);
+
+    assert_eq!(grant.await, None);
+    assert!(on_disk_capsules(&home, "x").is_empty());
+    assert!(on_disk_capsules(&home, "former-x").is_empty());
 }

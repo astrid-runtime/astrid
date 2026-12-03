@@ -322,13 +322,21 @@ impl EventDispatcher {
                 .as_deref()
                 .map(astrid_events::ipc::IpcMessage::device_stamp)
                 .unwrap_or_default();
-            let caller_request_owner = ipc_message.as_deref().and_then(|m| m.request_owner);
+            let grant_subject = capsule_queues.resolver.get().and_then(|resolver| {
+                let message = ipc_message.as_deref()?;
+                resolver.grant_subject(
+                    &topic,
+                    caller_principal,
+                    message.request_owner,
+                    Some((message.origin, message.transport_principal_uid)),
+                )
+            });
             let matches = find_matching_interceptors(
                 &self.registry,
                 &topic,
                 caller_principal,
                 caller_device,
-                caller_request_owner,
+                grant_subject,
                 capsule_queues.resolver.get(),
                 &self.event_bus,
             )
@@ -716,7 +724,7 @@ async fn find_matching_interceptors(
     topic: &str,
     caller_principal: Option<&str>,
     caller_device: DeviceStamp<'_>,
-    caller_request_owner: Option<astrid_events::ipc::RequestOwnerId>,
+    grant_subject: Option<crate::access::GrantSubject>,
     access_resolver: Option<&CapsuleAccessResolver>,
     event_bus: &EventBus,
 ) -> Vec<(RuntimeId, Arc<dyn crate::capsule::Capsule>, String, u32)> {
@@ -728,16 +736,10 @@ async fn find_matching_interceptors(
         access_resolver,
     )
     .await;
-    if let Some(principal) = caller_principal {
+    if let Some(subject) = grant_subject {
         for capsule_key in grants {
-            crate::access::emit_grant_required(
-                event_bus,
-                access_resolver,
-                principal,
-                capsule_key,
-                caller_request_owner,
-            )
-            .await;
+            crate::access::emit_grant_required(event_bus, access_resolver, &subject, capsule_key)
+                .await;
         }
     }
     matches

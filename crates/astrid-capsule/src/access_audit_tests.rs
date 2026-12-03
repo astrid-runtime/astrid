@@ -71,9 +71,12 @@ async fn grant_prompt_is_committed_before_it_is_published() {
     emit_grant_required(
         &bus,
         Some(&resolver),
-        "alice",
+        &super::GrantSubject {
+            principal: PrincipalId::new("alice").unwrap(),
+            uid: astrid_core::PrincipalUid::from_bytes([7; 32]),
+            request_owner: RequestOwnerId::generate(),
+        },
         "search-tool".to_owned(),
-        Some(RequestOwnerId::generate()),
     )
     .await;
     let event = prompts.recv().await.expect("prompt published");

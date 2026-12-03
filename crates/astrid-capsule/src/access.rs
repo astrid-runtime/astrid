@@ -98,6 +98,16 @@ pub(crate) fn is_user_invocable_surface(topic: &str) -> bool {
 /// Approval action name recorded for a grant-on-use prompt.
 pub const GRANT_APPROVAL_ACTION: &str = "capsule-grant";
 
+#[path = "grant_owner.rs"]
+mod grant_owner;
+
+/// Native dispatcher observation retained across prompt publication.
+pub(crate) struct GrantSubject {
+    principal: PrincipalId,
+    uid: astrid_core::PrincipalUid,
+    request_owner: astrid_events::ipc::RequestOwnerId,
+}
+
 /// Publish a grant-on-first-use [`astrid_events::ipc::IpcPayload::GrantRequired`]
 /// signal on `astrid.v1.approval` for an access-gate miss (#998), so a
 /// broker/shim can elicit consent and, on approve, the kernel grants the
@@ -113,25 +123,14 @@ pub const GRANT_APPROVAL_ACTION: &str = "capsule-grant";
 pub(crate) async fn emit_grant_required(
     event_bus: &astrid_events::EventBus,
     access_resolver: Option<&CapsuleAccessResolver>,
-    principal: &str,
+    subject: &GrantSubject,
     capsule_id: String,
-    request_owner: Option<astrid_events::ipc::RequestOwnerId>,
 ) {
-    let Some(request_owner) = request_owner else {
-        tracing::warn!(
-            security_event = true,
-            principal,
-            capsule_id,
-            "grant-on-use request has no authenticated owner; refusing to prompt"
-        );
-        return;
-    };
+    let request_owner = subject.request_owner;
     let request_id = uuid::Uuid::new_v4().to_string();
-    if let Some(sink) = access_resolver.and_then(|resolver| resolver.audit_sink.as_ref())
-        && let Ok(principal_id) = PrincipalId::new(principal)
-    {
+    if let Some(sink) = access_resolver.and_then(|resolver| resolver.audit_sink.as_ref()) {
         sink.commit(
-            &principal_id,
+            &subject.principal,
             crate::audit_sink::HostAuditEvent::ApprovalRequested {
                 request_id: &request_id,
                 action: GRANT_APPROVAL_ACTION,
@@ -144,7 +143,7 @@ pub(crate) async fn emit_grant_required(
     let payload = astrid_events::ipc::IpcPayload::GrantRequired {
         request_id,
         request_owner: request_owner.to_string(),
-        principal: principal.to_string(),
+        principal: subject.principal.to_string(),
         capsule_id,
     };
     let message = astrid_events::ipc::IpcMessage::new(
@@ -152,11 +151,12 @@ pub(crate) async fn emit_grant_required(
         payload,
         uuid::Uuid::nil(), // Kernel-originated; the grant handler requires nil source.
     )
-    .with_principal(principal.to_string())
+    .with_principal(subject.principal.to_string())
     .with_request_owner(request_owner);
     event_bus.publish(astrid_events::AstridEvent::Ipc {
         message,
-        metadata: astrid_events::EventMetadata::new("dispatcher"),
+        metadata: astrid_events::EventMetadata::new("dispatcher")
+            .with_grant_principal_uid(subject.uid),
     });
 }
 
@@ -177,6 +177,7 @@ pub struct CapsuleAccessResolver {
     /// Audit sink the grant-on-use prompt is committed to before it is
     /// published. `None` publishes the prompt without an audit record.
     audit_sink: Option<Arc<dyn crate::audit_sink::HostAuditSink>>,
+    grant_directory: Option<astrid_storage::PrincipalDirectory>,
 }
 
 /// Immutable authority inputs for one dispatched event.
@@ -237,6 +238,7 @@ impl CapsuleAccessResolver {
             profile_cache,
             groups,
             audit_sink: None,
+            grant_directory: None,
         }
     }
 
@@ -245,6 +247,50 @@ impl CapsuleAccessResolver {
     pub fn with_audit_sink(mut self, sink: Arc<dyn crate::audit_sink::HostAuditSink>) -> Self {
         self.audit_sink = Some(sink);
         self
+    }
+
+    /// Enable durable ownership checks for grant-on-use prompts.
+    #[must_use]
+    pub fn with_grant_directory(mut self, directory: astrid_storage::PrincipalDirectory) -> Self {
+        self.grant_directory = Some(directory);
+        self
+    }
+
+    pub(crate) fn grant_subject(
+        &self,
+        topic: &str,
+        principal: Option<&str>,
+        request_owner: Option<astrid_events::ipc::RequestOwnerId>,
+        transport: Option<(astrid_events::ipc::MessageOrigin, Option<[u8; 32]>)>,
+    ) -> Option<GrantSubject> {
+        let request_owner = request_owner?;
+        if !is_user_invocable_surface(topic) {
+            return None;
+        }
+        let principal = PrincipalId::new(principal?).ok()?;
+        let (external, stamp) = transport.map_or((false, None), |(origin, stamp)| {
+            (
+                matches!(
+                    origin,
+                    astrid_events::ipc::MessageOrigin::LocalSocket
+                        | astrid_events::ipc::MessageOrigin::RemoteGateway
+                ),
+                stamp,
+            )
+        });
+        let expected = grant_owner::expected_uid(external, stamp)
+            .ok()?
+            .map(astrid_core::PrincipalUid::from_bytes);
+        let uid = self
+            .grant_directory
+            .as_ref()?
+            .bound_uid(&principal, expected)
+            .ok()?;
+        Some(GrantSubject {
+            principal,
+            uid,
+            request_owner,
+        })
     }
 
     /// Resolve one immutable authority snapshot for a dispatched event.

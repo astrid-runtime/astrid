@@ -135,7 +135,17 @@ fn resolver_fixture() -> ResolverFixture {
     let home = AstridHome::from_path(dir.path());
     let cache = Arc::new(PrincipalProfileCache::with_home(home.clone()));
     let groups = Arc::new(ArcSwap::from_pointee(GroupConfig::builtin_only()));
-    let resolver = CapsuleAccessResolver::new(Arc::clone(&cache), groups);
+    let directory = astrid_storage::PrincipalDirectory::default();
+    for (name, value) in [("alice", 1), ("root", 2), ("bob", 3)] {
+        directory
+            .register(
+                astrid_core::PrincipalId::new(name).unwrap(),
+                astrid_core::PrincipalUid::from_bytes([value; 32]),
+            )
+            .unwrap();
+    }
+    let resolver =
+        CapsuleAccessResolver::new(Arc::clone(&cache), groups).with_grant_directory(directory);
     ResolverFixture {
         _dir: dir,
         home,
@@ -196,7 +206,14 @@ async fn matching(
         topic,
         Some(principal),
         device,
-        Some(astrid_events::ipc::RequestOwnerId::generate()),
+        resolver.and_then(|resolver| {
+            resolver.grant_subject(
+                topic,
+                Some(principal),
+                Some(astrid_events::ipc::RequestOwnerId::generate()),
+                None,
+            )
+        }),
         resolver,
         bus,
     )
