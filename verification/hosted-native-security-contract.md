@@ -348,7 +348,10 @@ the exact source and destination strings to separate directory binds for a
 rename. The native adapter walks parent components without following links
 and retains the resulting directory capabilities and leaf names. Host
 publication uses these capabilities instead of resolving the logical paths
-again. File replacement syncs the staging file before rename. On Unix a
+again. It requires the exact directory-enumerated spelling of an existing
+parent or leaf, so a name that resolves through an alternate spelling alone
+is refused. File replacement syncs the staging file before
+rename. On Unix a
 successful host mutation also syncs the affected parent directories before
 the ACTIVE projection receipt is published. A checked continuation starts
 the host edit only after logical success and releases the result only after
@@ -357,7 +360,9 @@ that later phases are skipped. A native regression rebinds the original
 parent path and exercises the held directory. Physical directory identity,
 leaf replacement and aliases, out-of-band mutation of the runtime home,
 Windows directory durability and recovery between the three publication
-phases remain separate obligations.
+phases remain separate obligations. The system-mount restart test exits
+after acknowledgement and sync and checks the recovered file on both the
+host projection and the fresh mount.
 
 
 At lease issue, the native subtree selector accepts the exact spellings

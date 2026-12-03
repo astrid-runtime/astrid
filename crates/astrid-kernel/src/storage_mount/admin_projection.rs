@@ -89,13 +89,13 @@ impl BoundPath {
         let mut parent = directory.try_clone().map_err(|error| host_error(&error))?;
         if !prefix.is_empty() {
             for component in prefix.split('/') {
-                let name = native_leaf(component)?;
+                let name = native_leaf(&parent, component)?;
                 let opened = cap_primitives::fs::open_dir_nofollow(&parent.into_std_file(), name)
                     .map_err(|error| host_error(&error))?;
                 parent = Dir::from_std_file(opened);
             }
         }
-        native_leaf(leaf)?;
+        native_leaf(&parent, leaf)?;
         match parent.symlink_metadata(leaf) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 return Err(FilesystemError::InvalidPath(path.to_owned()));
@@ -112,17 +112,36 @@ impl BoundPath {
     }
 }
 
-fn native_leaf(spelling: &str) -> Result<&Path, FilesystemError> {
+fn native_leaf<'a>(directory: &Dir, spelling: &'a str) -> Result<&'a Path, FilesystemError> {
     let path = Path::new(spelling);
     let mut components = path.components();
     if let Some(std::path::Component::Normal(name)) = components.next()
         && name == path.as_os_str()
         && components.next().is_none()
-        && (!cfg!(windows) || !spelling.contains(':'))
+        && (!cfg!(windows) || (!spelling.contains(':') && !spelling.ends_with(['.', ' '])))
     {
+        check_existing_spelling(directory, path)?;
         return Ok(path);
     }
     Err(FilesystemError::InvalidPath(spelling.to_owned()))
+}
+
+/// Existing entries must use the exact name returned by their pinned parent.
+/// Metadata lookups can also resolve aliases on case-insensitive volumes.
+fn check_existing_spelling(directory: &Dir, name: &Path) -> Result<(), FilesystemError> {
+    match directory.symlink_metadata(name) {
+        Ok(_) => {
+            for entry in directory.entries().map_err(|error| host_error(&error))? {
+                let entry = entry.map_err(|error| host_error(&error))?;
+                if entry.file_name() == name.as_os_str() {
+                    return Ok(());
+                }
+            }
+            Err(FilesystemError::InvalidPath(name.display().to_string()))
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(host_error(&error)),
+    }
 }
 
 fn check_protected(path: &str) -> Result<(), FilesystemError> {
@@ -137,6 +156,10 @@ fn check_protected(path: &str) -> Result<(), FilesystemError> {
         "keys/runtime.key",
         "keys/audit.key",
     ];
+    #[cfg(any(windows, target_os = "macos"))]
+    let folded = path.to_ascii_lowercase();
+    #[cfg(any(windows, target_os = "macos"))]
+    let path = folded.as_str();
     if path.is_empty()
         || protected.iter().any(|prefix| {
             path == *prefix
@@ -272,6 +295,30 @@ mod tests {
         bound.parent.create_dir(&bound.leaf).unwrap();
         assert!(root.path().join("selected/child").is_dir());
         assert!(!root.path().join("parent/child").exists());
+    }
+
+    #[test]
+    fn existing_entries_require_the_enumerated_spelling() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = Dir::open_ambient_dir(root.path(), cap_std::ambient_authority()).unwrap();
+        directory.create_dir("Exact Parent").unwrap();
+        std::fs::write(
+            root.path().join("Exact Parent").join("Exact File.txt"),
+            b"data",
+        )
+        .unwrap();
+
+        assert!(BoundPath::open(&directory, "Exact Parent/Exact File.txt").is_ok());
+        for alias in ["exact parent/Exact File.txt", "Exact Parent/exact file.txt"] {
+            // A case-sensitive volume need not resolve these aliases.
+            if directory.symlink_metadata(alias).is_ok() {
+                assert!(BoundPath::open(&directory, alias).is_err());
+            }
+        }
+        #[cfg(windows)]
+        assert!(BoundPath::open(&directory, "Exact Parent/alternate.txt.").is_err());
+        #[cfg(any(windows, target_os = "macos"))]
+        assert!(BoundPath::open(&directory, "ASTRID.VOLUME").is_err());
     }
 
     #[test]

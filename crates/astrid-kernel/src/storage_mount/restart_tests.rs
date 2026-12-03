@@ -2,6 +2,7 @@
 use super::*;
 
 const CHILD_HOME: &str = "ASTRID_MOUNT_RESTART_TEST_HOME";
+const CHILD_SYSTEM_MOUNT: &str = "ASTRID_MOUNT_RESTART_TEST_SYSTEM";
 const ISSUED: i32 = 75;
 const FILE: &str = "synced-before-process-exit.txt";
 const BYTES: &[u8] = b"native mount sync survived process exit";
@@ -9,14 +10,20 @@ const BYTES: &[u8] = b"native mount sync survived process exit";
 async fn issue(
     kernel: &Arc<Kernel>,
     root: &Path,
+    system: bool,
     access: StorageProviderAccessV1,
 ) -> StorageMountLeaseV1 {
     let principal = PrincipalId::default();
+    let view = if system {
+        StorageProviderViewV1::Admin
+    } else {
+        StorageProviderViewV1::Principal(principal.clone())
+    };
     issue_lease(
         kernel,
-        principal.clone(),
-        false,
-        StorageProviderViewV1::Principal(principal),
+        principal,
+        system,
+        view,
         StorageFilesystemTargetV1::OwnerRoot,
         access,
         "test-provider".to_owned(),
@@ -30,9 +37,10 @@ async fn issue(
 #[ignore = "internal subprocess for the mount restart regression"]
 async fn exit_with_a_published_mount() {
     let root = PathBuf::from(std::env::var_os(CHILD_HOME).unwrap());
-    let kernel =
-        crate::test_kernel_with_home(astrid_core::dirs::AstridHome::from_path(&root)).await;
-    let lease = issue(&kernel, &root, StorageProviderAccessV1::ReadWrite).await;
+    let system = std::env::var_os(CHILD_SYSTEM_MOUNT).is_some_and(|value| value == "yes");
+    let home = astrid_core::dirs::AstridHome::from_path(root.join("runtime"));
+    let kernel = crate::test_kernel_with_home(home.clone()).await;
+    let lease = issue(&kernel, &root, system, StorageProviderAccessV1::ReadWrite).await;
     assert_eq!(
         callback(&lease, &lease.lease_token, create(FILE)).await,
         StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
@@ -69,12 +77,24 @@ async fn exit_with_a_published_mount() {
         lease_status(&kernel, &PrincipalId::default(), false, lease.mount_id).unwrap()["dirty"],
         false
     );
+    if system {
+        assert_eq!(std::fs::read(home.root().join(FILE)).unwrap(), BYTES);
+    }
     std::fs::write(root.join("issued-id"), lease.mount_id.to_string()).unwrap();
     std::process::exit(ISSUED);
 }
 
 #[tokio::test]
 async fn reopening_the_same_home_recovers_synced_bytes_and_requires_a_new_credential() {
+    check_mount_restart(false).await;
+}
+
+#[tokio::test]
+async fn reopening_an_acknowledged_system_projection_preserves_host_and_volume_bytes() {
+    check_mount_restart(true).await;
+}
+
+async fn check_mount_restart(system: bool) {
     let root = tempfile::tempdir().unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -84,6 +104,7 @@ async fn reopening_the_same_home_recovers_synced_bytes_and_requires_a_new_creden
             "--nocapture",
         ])
         .env(CHILD_HOME, root.path())
+        .env(CHILD_SYSTEM_MOUNT, if system { "yes" } else { "no" })
         .output()
         .unwrap();
     assert_eq!(
@@ -98,15 +119,21 @@ async fn reopening_the_same_home_recovers_synced_bytes_and_requires_a_new_creden
     let old: StorageMountLeaseV1 =
         serde_json::from_slice(&std::fs::read(resource.join(LEASE_MANIFEST_NAME)).unwrap())
             .unwrap();
-    let kernel =
-        crate::test_kernel_with_home(astrid_core::dirs::AstridHome::from_path(root.path())).await;
+    let home = astrid_core::dirs::AstridHome::from_path(root.path().join("runtime"));
+    let kernel = crate::test_kernel_with_home(home.clone()).await;
     assert!(lease_status(&kernel, &PrincipalId::default(), false, old.mount_id).is_err());
     assert!(
         astrid_core::local_transport::connect(&old.callback_path)
             .await
             .is_err()
     );
-    let fresh = issue(&kernel, root.path(), StorageProviderAccessV1::ReadOnly).await;
+    let fresh = issue(
+        &kernel,
+        root.path(),
+        system,
+        StorageProviderAccessV1::ReadOnly,
+    )
+    .await;
     assert_ne!(fresh.mount_id, old.mount_id);
     assert!(
         matches!(callback(&fresh, &old.lease_token, StorageFilesystemOperationV1::Sync).await,
@@ -134,6 +161,9 @@ async fn reopening_the_same_home_recovers_synced_bytes_and_requires_a_new_creden
         .await,
         StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(BYTES.to_vec()))
     );
+    if system {
+        assert_eq!(std::fs::read(home.root().join(FILE)).unwrap(), BYTES);
+    }
     revoke_lease(&kernel, &PrincipalId::default(), false, fresh.mount_id)
         .await
         .unwrap();
