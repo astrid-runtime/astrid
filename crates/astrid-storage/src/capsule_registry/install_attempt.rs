@@ -30,8 +30,8 @@ impl PrepareDerivedBatchContent for CustodyRecord<'_> {
         &mut self,
         entries: &BTreeMap<ContentName, ContentDescriptor>,
     ) -> Result<(ContentName, Vec<u8>), PrincipalContentError> {
-        let count = u8::try_from(self.prior.iter().flatten().count())
-            .map_err(|_| PrincipalContentError::BatchPreconditionFailed)?;
+        let count = decision::prior_file_count(&self.prior)
+            .ok_or(PrincipalContentError::BatchPreconditionFailed)?;
         let mut bytes = Vec::with_capacity(MAX_CUSTODY_SIZE);
         bytes.push(count);
         for name in &self.names.live {
@@ -316,6 +316,30 @@ mod tests {
         open_runtime_principal_store,
     };
     use astrid_core::dirs::AstridHome;
+
+    #[test]
+    fn custody_codec_rejects_partial_or_displaced_package_entries() {
+        assert_eq!(
+            decision::prior_file_count(&[None, None, None, None::<u8>]),
+            Some(0)
+        );
+        assert_eq!(
+            decision::prior_file_count(&[Some(1), Some(2), Some(3), None]),
+            Some(3)
+        );
+        assert_eq!(
+            decision::prior_file_count(&[Some(1), Some(2), Some(3), Some(4)]),
+            Some(4)
+        );
+        assert_eq!(
+            decision::prior_file_count(&[Some(1), None, Some(3), Some(4)]),
+            None
+        );
+        assert_eq!(
+            decision::prior_file_count(&[Some(1), Some(2), None, None]),
+            None
+        );
+    }
 
     #[tokio::test]
     async fn install_attempt_cannot_replace_a_superseding_publication_during_recovery() {

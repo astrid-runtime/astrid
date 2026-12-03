@@ -64,6 +64,12 @@ def defects():
         lambda text: replace_once(text, "else if released { AttemptAction::Forget }", "else if false { AttemptAction::Forget }"),
         attempt,
     )
+    yield (
+        "Install custody may encode a partial prior package",
+        attempt,
+        lambda text: replace_once(text, "        _ => None,", "        _ => Some(0),"),
+        attempt,
+    )
     transaction = Path("crates/astrid-kernel/src/kernel_router/install/transaction_owner.rs")
     yield (
         "Detached install may lose the exact request or its shutdown permit",
