@@ -105,6 +105,10 @@ impl InstallOwners {
         Ok(())
     }
 
+    pub(in crate::kernel_router) const fn caller_uid(&self) -> PrincipalUid {
+        self.caller.uid
+    }
+
     pub(in crate::kernel_router) const fn target_uid(&self) -> PrincipalUid {
         self.target.uid
     }

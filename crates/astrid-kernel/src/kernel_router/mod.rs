@@ -486,6 +486,12 @@ async fn handle_request(
                         caller: &caller,
                         requested_target: explicit.as_ref(),
                         captured_target_uid: owners.target_uid(),
+                        admission: Some(install::policy::capture(
+                            kernel,
+                            owners,
+                            &authorization,
+                            device,
+                        )),
                         source: &source,
                         workspace,
                         provenance: provenance.as_ref(),

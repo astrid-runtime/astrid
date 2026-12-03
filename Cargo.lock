@@ -537,6 +537,7 @@ dependencies = [
  "toml",
  "tracing",
  "uuid",
+ "vstd",
  "wat",
 ]
 

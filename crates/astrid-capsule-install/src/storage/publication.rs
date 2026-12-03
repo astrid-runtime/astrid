@@ -44,10 +44,11 @@ pub fn publish_directory_package(
     let snapshot = store.capsules().get_snapshot(&owner, id)?;
     let expected = expectation::install_expectation(id, snapshot.as_ref(), expected_generation)?;
     publish_directory_package_for_uid(
-        store, uid, source_dir, target_dir, meta, authority, expected,
+        store, uid, source_dir, target_dir, meta, authority, expected, None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn publish_directory_package_for_uid(
     store: &Arc<RuntimePrincipalStore>,
     uid: astrid_core::identity::PrincipalUid,
@@ -56,6 +57,7 @@ pub(crate) fn publish_directory_package_for_uid(
     meta: &CapsuleMeta,
     authority: &InstalledAuthority,
     expected: CapsuleInstallExpectation,
+    admission: Option<&crate::InstallAdmission>,
 ) -> anyhow::Result<()> {
     let (manifest_id, manifest_version) = manifest_identity(source_dir)?;
     if authority.capsule_id != manifest_id
@@ -85,7 +87,6 @@ pub(crate) fn publish_directory_package_for_uid(
     let authority = serde_json::to_vec_pretty(&durable_authority)
         .context("serialize installed capsule authority receipt")?;
     let registry = store.capsules();
-    let owner = StateOwner::Principal(uid);
     let id = authority_capsule_id(&authority)?;
     let package = CapsulePackage::new(archive, metadata, authority);
     let materialization = tempfile::Builder::new()
@@ -104,6 +105,9 @@ pub(crate) fn publish_directory_package_for_uid(
     // intentionally omits the WASM component. Replace it with the complete
     // verified package before publication so an immediately triggered live
     // reload sees the same bytes that a restart would rematerialize.
+    if let Some(admission) = admission {
+        admission.check(uid)?;
+    }
     let previous_target = materialization.path().join("previous");
     fs::rename(target_dir, &previous_target)
         .context("stage incomplete capsule install cache for replacement")?;
@@ -112,9 +116,16 @@ pub(crate) fn publish_directory_package_for_uid(
         return Err(error).context("publish verified capsule materialization");
     }
 
-    registry
-        .install(&owner, &id, &package, expected)
-        .with_context(|| format!("publish durable capsule package {id} for {uid}"))?;
+    let commit = |uid| {
+        registry
+            .install(&StateOwner::Principal(uid), &id, &package, expected)
+            .with_context(|| format!("publish durable capsule package {id} for {uid}"))?;
+        Ok(())
+    };
+    match admission {
+        Some(admission) => admission.run(uid, commit)?,
+        None => commit(uid)?,
+    };
     read_verified_durable_package(store, uid, &id)?
         .ok_or_else(|| anyhow::anyhow!("durable capsule {id} disappeared after publish"))?;
     Ok(())

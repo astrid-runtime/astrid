@@ -38,6 +38,7 @@ use astrid_events::kernel_api::KernelResponse;
 use astrid_storage::{KvBatchCondition, KvBatchMutation, KvEntryKey, KvMutationBatch};
 
 mod env_edit;
+pub(super) mod policy;
 
 use env_edit::EnvEdit;
 
@@ -68,6 +69,7 @@ pub(super) struct InstallCapsuleRequest<'a> {
     pub(super) caller: &'a astrid_core::principal::PrincipalId,
     pub(super) requested_target: Option<&'a astrid_core::principal::PrincipalId>,
     pub(super) captured_target_uid: astrid_core::PrincipalUid,
+    pub(super) admission: Option<astrid_capsule_install::InstallAdmission>,
     pub(super) source: &'a str,
     pub(super) workspace: bool,
     pub(super) provenance: Option<&'a CapsuleInstallProvenance>,
@@ -92,6 +94,7 @@ pub(super) async fn handle_install_capsule(
         caller,
         requested_target,
         captured_target_uid,
+        admission,
         source,
         workspace,
         provenance,
@@ -119,6 +122,12 @@ pub(super) async fn handle_install_capsule(
             return KernelResponse::Error(format!("resolve target principal {target}: {error}"));
         },
     };
+
+    if let Some(admission) = admission.as_ref()
+        && let Err(error) = admission.check(admitted_uid)
+    {
+        return KernelResponse::Error(error.to_string());
+    }
 
     let path = match local_install_path(source) {
         Ok(path) => path,
@@ -162,6 +171,7 @@ pub(super) async fn handle_install_capsule(
         &path,
         batch_archive.as_ref().map(|archive| &archive.manifest),
         env,
+        admission.as_ref(),
     )
     .await
     {
@@ -181,6 +191,7 @@ pub(super) async fn handle_install_capsule(
         env_transaction,
         expected_package_generation,
         lifecycle_cpu,
+        admission,
     )
     .await
     {
@@ -203,9 +214,10 @@ async fn install_and_activate(
     env_transaction: Option<EnvTransaction>,
     expected_package_generation: Option<astrid_storage::CapsulePackageGeneration>,
     lifecycle_cpu: Option<astrid_capsule::user_cpu::throttle::ExecutionThrottle>,
+    admission: Option<astrid_capsule_install::InstallAdmission>,
 ) -> Result<InstallOutput, String> {
     let home = kernel.astrid_home.clone();
-    let options = daemon_install_options(
+    let mut options = daemon_install_options(
         kernel,
         admitted_uid,
         source,
@@ -213,6 +225,7 @@ async fn install_and_activate(
         expected_package_generation,
         lifecycle_cpu,
     );
+    options.hosted_admission = admission;
     let install = match batch_archive {
         Some(archive) => {
             super::install_batch_archive::run_authorized_archive_install(
@@ -270,6 +283,7 @@ fn daemon_install_options(
         lifecycle_bus: None,
         storage: kernel.principal_store.clone().map(Arc::new),
         admitted_uid: Some(admitted_uid),
+        hosted_admission: None,
         provenance_distro: provenance.and_then(|value| value.distro.clone()),
         provenance_source_digest: provenance.and_then(|value| value.source_digest.clone()),
         expected_package_generation,
@@ -321,6 +335,7 @@ async fn run_authorized_install(
         daemon_authority_decision(&path, &home, &principal, &workspace_layout, authority)?;
     let task = if is_archive {
         tokio::task::spawn_blocking(move || {
+            options.check_worker_admission()?;
             astrid_capsule_install::unpack_and_install_authorized_for_principal_in_workspace(
                 &path,
                 &home,
@@ -333,6 +348,7 @@ async fn run_authorized_install(
         })
     } else if path.is_dir() {
         tokio::task::spawn_blocking(move || {
+            options.check_worker_admission()?;
             astrid_capsule_install::install_from_local_path_authorized_for_principal_in_workspace(
                 &path,
                 &home,
@@ -462,6 +478,7 @@ async fn stage_env_values(
     source: &std::path::Path,
     batch_manifest: Option<&astrid_capsule::manifest::CapsuleManifest>,
     values: &[CapsuleInstallEnv],
+    admission: Option<&astrid_capsule_install::InstallAdmission>,
 ) -> Result<Option<EnvTransaction>, String> {
     let loaded_manifest;
     let manifest = if let Some(manifest) = batch_manifest {
@@ -530,13 +547,19 @@ async fn stage_env_values(
         });
     }
     let (agent, shared) = partition_env_snapshots(snapshots);
-    if !apply_env_snapshot_group(kernel, &agent, EnvEdit::Stage).await? {
+    let stage = async |group: &[EnvSnapshot]| {
+        if let Some(admission) = admission {
+            admission.check(uid).map_err(|error| error.to_string())?;
+        }
+        apply_env_snapshot_group(kernel, group, EnvEdit::Stage).await
+    };
+    if !stage(&agent).await? {
         return Err(
             "stage install environment values lost a concurrent update; retry the install"
                 .to_owned(),
         );
     }
-    match apply_env_snapshot_group(kernel, &shared, EnvEdit::Stage).await {
+    match stage(&shared).await {
         Ok(true) => {},
         Ok(false) => {
             rollback_env_snapshot_group(kernel, &capsule, agent).await;

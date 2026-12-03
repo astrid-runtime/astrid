@@ -83,6 +83,41 @@ fn write_minimal_capsule(base: &std::path::Path, name: &str, version: &str) {
 }
 
 #[test]
+fn lost_admission_before_catalog_commit_publishes_no_package() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let source = tempfile::tempdir().unwrap();
+    write_minimal_capsule(source.path(), "revoked-install", "1.0.0");
+    let root = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(root.path());
+    let storage = install_store(&home);
+    let alias = astrid_capsule_install::paths::install_principal();
+    let uid = storage.principal_directory().uid_for(&alias).unwrap();
+    let checks = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&checks);
+    let admission = astrid_capsule_install::InstallAdmission::new(move |owner| {
+        assert_eq!(owner, uid);
+        observed.fetch_add(1, Ordering::Relaxed) < 2
+    });
+    let result = install_from_local_path(
+        source.path(),
+        &home,
+        InstallOptions {
+            hosted_admission: Some(admission),
+            ..install_options(&storage)
+        },
+    );
+    let error = result.unwrap_err();
+    assert!(format!("{error:#}").contains("hosted install authority is no longer live"));
+    assert_eq!(checks.load(Ordering::Relaxed), 3);
+    assert!(
+        read_verified_durable_package(&storage, uid, "revoked-install")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn reassigned_install_target_cannot_receive_a_previously_admitted_package() {
     let source = tempfile::tempdir().unwrap();
     write_minimal_capsule(source.path(), "pinned-owner", "1.0.0");

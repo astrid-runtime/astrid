@@ -140,6 +140,8 @@ pub struct InstallOptions {
     pub storage: Option<Arc<RuntimePrincipalStore>>,
     /// Immutable owner captured by the daemon before staging any install effects.
     pub admitted_uid: Option<astrid_core::PrincipalUid>,
+    /// Daemon policy to recheck at hosted install effect boundaries.
+    pub hosted_admission: Option<crate::InstallAdmission>,
     /// Bounded distro provenance copied into the durable `meta.json` package
     /// record. These fields are integrity/audit metadata only.
     pub provenance_distro: Option<String>,
@@ -153,6 +155,22 @@ pub struct InstallOptions {
     /// Kernel-owned execution accounting, shared with active capsules rather
     /// than reset for each installation. Absent for standalone previews.
     pub lifecycle_cpu: Option<astrid_capsule::user_cpu::throttle::ExecutionThrottle>,
+}
+
+impl InstallOptions {
+    /// Check the daemon authority held by a blocking worker before it starts.
+    ///
+    /// # Errors
+    /// Returns an error for lost authority or a missing hosted owner.
+    pub fn check_worker_admission(&self) -> anyhow::Result<()> {
+        if let Some(admission) = self.hosted_admission.as_ref() {
+            let owner = self
+                .admitted_uid
+                .context("hosted install worker has no admitted owner")?;
+            admission.check(owner)?;
+        }
+        Ok(())
+    }
 }
 
 /// What an install produced.
@@ -757,6 +775,15 @@ pub(crate) fn install_from_local_path_internal(
     // Source-direct content-addressing. Nothing under target_dir is
     // touched yet — if any of these fail the existing install (if
     // any) is intact.
+    let hosted_admission = options
+        .hosted_admission
+        .as_ref()
+        .map(|admission| {
+            let (_, uid) = durable.context("hosted install admission requires durable storage")?;
+            admission.check(uid)?;
+            Ok::<_, anyhow::Error>((admission, uid))
+        })
+        .transpose()?;
     let wasm = content_address_wasm(home, source_dir, &manifest, options.storage.as_deref())
         .context("failed to content-address WASM binary")?;
     installed_authority.wasm_hash_pinned = true;
@@ -820,21 +847,27 @@ pub(crate) fn install_from_local_path_internal(
 
     // Lifecycle hook — bytes from the content store, not the target.
     if let Some(ref w) = wasm {
-        let lifecycle_result = run_install_lifecycle(InstallLifecycle {
-            target_dir: &target_dir,
-            wasm_bytes: w.bytes.clone(),
-            manifest: &manifest,
-            home,
-            target_principal,
-            storage: durable.map(|(store, uid)| (store.as_ref(), uid)),
-            phase: phase.to_lifecycle(),
-            previous_version: previous_version.as_deref(),
-            services: LifecycleServices {
-                event_bus: options.lifecycle_bus.clone(),
-                audit_sink: options.audit_sink.clone(),
-                cpu: options.lifecycle_cpu.clone(),
-            },
-        });
+        let run_hook = || {
+            run_install_lifecycle(InstallLifecycle {
+                target_dir: &target_dir,
+                wasm_bytes: w.bytes.clone(),
+                manifest: &manifest,
+                home,
+                target_principal,
+                storage: durable.map(|(store, uid)| (store.as_ref(), uid)),
+                phase: phase.to_lifecycle(),
+                previous_version: previous_version.as_deref(),
+                services: LifecycleServices {
+                    event_bus: options.lifecycle_bus.clone(),
+                    audit_sink: options.audit_sink.clone(),
+                    cpu: options.lifecycle_cpu.clone(),
+                },
+            })
+        };
+        let lifecycle_result = match hosted_admission {
+            Some((admission, uid)) => admission.run(uid, |_| run_hook()),
+            None => run_hook(),
+        };
         if let Err(e) = lifecycle_result {
             rollback(&target_dir, backup_dir.as_deref());
             return Err(e);
@@ -884,6 +917,7 @@ pub(crate) fn install_from_local_path_internal(
             &meta,
             &installed_authority,
             expected,
+            options.hosted_admission.as_ref(),
         )
     {
         rollback(&target_dir, backup_dir.as_deref());

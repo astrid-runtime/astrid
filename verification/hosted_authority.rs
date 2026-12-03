@@ -805,6 +805,10 @@ mod hosted_install_env;
 mod install_batch_identity;
 mod hosted_install_batch_identity;
 
+#[path = "../crates/astrid-capsule-install/src/install_admission/decision.rs"]
+mod install_admission_decision;
+mod hosted_install_admission;
+
 #[path = "../crates/astrid-capsule/src/engine/wasm/private_reply/frame.rs"]
 mod private_reply_frame;
 
