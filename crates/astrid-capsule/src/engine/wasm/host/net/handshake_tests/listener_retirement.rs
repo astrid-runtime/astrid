@@ -77,8 +77,24 @@ async fn signed_listener_child() {
         .unwrap();
         let identity;
         (state, identity) = server.await.unwrap();
-        let _ = guard.disarm();
+        let cancel_token = guard.disarm();
+        assert!(
+            !cancel_token.is_cancelled(),
+            "cancellation closed the listener before retirement"
+        );
         assert_eq!(identity.as_deref(), Some(principal.as_str()));
+        // EOF after retire is meaningful only if the peer is still open.
+        // A read that finishes inside this window means accept already
+        // dropped the socket, so the later EOF would not prove retirement.
+        let open = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            client.read(&mut [0u8; 1]),
+        )
+        .await;
+        assert!(
+            open.is_err(),
+            "accepted peer closed before retirement: {open:?}"
+        );
         let key = DeviceKeyId::new(full_device(&keypair).key_id).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             state

@@ -131,9 +131,8 @@ impl HostTcpStream for HostState {
             // connection is the positive local-operator signal: stamp
             // the transport origin so a `publish-as` forward carries it
             // to the egress site. An UNBOUND connection never reaches
-            // this arm (it has no ConnectionIdentity → `bound` is None),
-            // so it stays `System` (fail-closed, non-local) — parallel
-            // to the `anonymous` principal an unbound forward earns.
+            // this arm (it has no ConnectionIdentity), so it stays
+            // `System` (fail-closed, non-local).
             self.ingress_origin = Some(astrid_events::ipc::MessageOrigin::LocalSocket);
         }
         let bytes = match &result {
