@@ -915,6 +915,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "blake3",
+ "cap-primitives",
  "cap-std",
  "caseless",
  "chrono",

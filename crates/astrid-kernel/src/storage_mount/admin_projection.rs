@@ -30,6 +30,10 @@ pub(super) fn execute(
         commit::bind(&operation, |path| BoundPath::open(&directory, path)).ok_or_else(|| {
             FilesystemError::Staging("administrative projection requires a mutation".into())
         })??;
+    let removal_kind = match &edit {
+        commit::Edit::Remove(path) => Some(filesystem.stat(&path.logical)?.kind()),
+        _ => None,
+    };
     let mutation = match &edit {
         commit::Edit::Replace(path) => {
             Some(SystemProjectionMutation::ReplaceFile(path.logical.as_str()))
@@ -37,12 +41,19 @@ pub(super) fn execute(
         commit::Edit::CreateDirectory(path) => Some(SystemProjectionMutation::CreateDirectory(
             path.logical.as_str(),
         )),
-        commit::Edit::Remove(path)
-            if filesystem.stat(&path.logical)?.kind() == FilesystemEntryKind::File =>
-        {
-            Some(SystemProjectionMutation::RemoveFile(path.logical.as_str()))
-        },
-        _ => None,
+        commit::Edit::Remove(path) => Some(
+            match removal_kind.ok_or_else(|| {
+                FilesystemError::Staging("missing system mount removal kind".into())
+            })? {
+                FilesystemEntryKind::File => {
+                    SystemProjectionMutation::RemoveFile(path.logical.as_str())
+                },
+                FilesystemEntryKind::Directory => {
+                    SystemProjectionMutation::RemoveDirectory(path.logical.as_str())
+                },
+            },
+        ),
+        commit::Edit::Rename { .. } => None,
     };
     let intent = store
         .begin_runtime_projection_edit(home, mutation)
@@ -62,7 +73,7 @@ pub(super) fn execute(
             Ok((edit, result))
         },
         |(edit, result)| {
-            apply_host_edit(edit, &filesystem, staging)?;
+            apply_host_edit(edit, &filesystem, staging, removal_kind)?;
             Ok(result)
         },
         |result| {
@@ -76,22 +87,29 @@ pub(super) fn execute(
 
 #[cfg(test)]
 fn interrupt_requested(operation: &StorageFilesystemOperationV1) -> bool {
-    let label = match operation {
-        StorageFilesystemOperationV1::Write { .. } => "write",
-        StorageFilesystemOperationV1::Create {
-            kind: StorageFilesystemEntryKindV1::Directory,
-            ..
-        } => "mkdir",
-        StorageFilesystemOperationV1::Remove { .. } => "unlink",
-        _ => return false,
-    };
-    std::env::var_os(INTERRUPT_AFTER_LOGICAL_EDIT).as_deref() == Some(std::ffi::OsStr::new(label))
+    let label = std::env::var(INTERRUPT_AFTER_LOGICAL_EDIT).ok();
+    matches!(
+        (operation, label.as_deref()),
+        (StorageFilesystemOperationV1::Write { .. }, Some("write"))
+            | (
+                StorageFilesystemOperationV1::Create {
+                    kind: StorageFilesystemEntryKindV1::Directory,
+                    ..
+                },
+                Some("mkdir")
+            )
+            | (
+                StorageFilesystemOperationV1::Remove { .. },
+                Some("unlink" | "rmdir")
+            )
+    )
 }
 
 fn apply_host_edit(
     edit: commit::Edit<BoundPath>,
     filesystem: &impl CallbackFilesystem,
     staging: Option<astrid_core::platform_fs::StagingScope>,
+    removal_kind: Option<FilesystemEntryKind>,
 ) -> Result<(), FilesystemError> {
     match edit {
         commit::Edit::Replace(path) => {
@@ -107,13 +125,20 @@ fn apply_host_edit(
             sync_directory(&path.parent)
         },
         commit::Edit::Remove(path) => {
-            match path.parent.symlink_metadata(&path.leaf) {
-                Ok(metadata) if metadata.is_dir() => path.parent.remove_dir(&path.leaf),
-                Ok(_) => path.parent.remove_file(&path.leaf),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(error),
+            let result = match removal_kind {
+                Some(FilesystemEntryKind::Directory) => path.parent.remove_dir(&path.leaf),
+                Some(FilesystemEntryKind::File) => path.parent.remove_file(&path.leaf),
+                None => {
+                    return Err(FilesystemError::Staging(
+                        "missing system mount removal kind".into(),
+                    ));
+                },
+            };
+            match result {
+                Ok(()) => {},
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+                Err(error) => return Err(host_error(&error)),
             }
-            .map_err(|error| host_error(&error))?;
             sync_directory(&path.parent)
         },
         commit::Edit::Rename { from, to } => {

@@ -364,8 +364,8 @@ phases remain separate obligations. The system-mount restart test exits
 after acknowledgement and sync and checks the recovered file on both the
 host projection and the fresh mount.
 
-For system mount file replacement, empty directory creation and regular
-file removal, the live adapter persists the exact catalogue name, prior
+For system mount file replacement, empty directory creation and the removal
+of a regular file or empty directory, the live adapter persists the exact catalogue name, prior
 digest, operation kind and staging epoch before changing either view. It
 retains one store-local projection lock through the logical edit, host
 publication and ACTIVE receipt. Receipt publication and shutdown packing
@@ -378,17 +378,23 @@ the protected `run` marker never enters the host projection inventory.
 Startup inspects the intent before importing the surviving host tree. The
 checked selector can restore a changed file only from the retained current
 handle at the recorded name, materialize a newly committed directory
-marker, or unlink the recorded regular file after its logical deletion.
+marker, or remove the recorded regular file or empty directory after its
+logical deletion. An empty-directory intent also retains its native
+identity. Replay refuses a replacement or a non-empty directory. The live
+adapter binds the removal kind from the admitted logical entry before the
+edit. Unix removal samples the held parent and child identity before the
+relative unlink, and syncs the parent after removal. Windows retains its
+captured handle through empty-directory deletion.
 An unchanged identity skips the host edit. Unexpected catalog transitions
 fail closed. The rooted recovery writer removes only private temporaries
 from the recorded epoch and parent, refuses a staged name that is also
 durable content, and syncs before the conditional receipt update. The
 subprocess regressions cut off logical file replacement, directory creation
-and file removal before host publication, then inspect the fresh native
+and file or directory removal before host publication, then inspect the fresh native
 mount and the host tree. An unrelated host edit survives and the recovered
-catalog has no pending marker. Directory removal and rename still need
-intent recovery. OS durability and writes to the same name outside the
-projection lock remain separate obligations.
+catalog has no pending marker. Rename still needs intent recovery. OS
+durability and ambient namespace writes, including the interval between
+Unix identity observation and unlink, remain separate obligations.
 
 
 At lease issue, the native subtree selector accepts the exact spellings

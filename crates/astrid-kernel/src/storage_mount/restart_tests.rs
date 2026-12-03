@@ -47,7 +47,7 @@ async fn exit_with_a_published_mount() {
     if !interrupt.is_empty() {
         std::fs::write(home.root().join(UNRELATED), b"keep the unrelated host edit").unwrap();
     }
-    if interrupt == "mkdir" {
+    if matches!(interrupt.as_str(), "mkdir" | "rmdir") {
         let outcome = callback(
             &lease,
             &lease.lease_token,
@@ -57,6 +57,21 @@ async fn exit_with_a_published_mount() {
             },
         )
         .await;
+        if interrupt == "rmdir" {
+            assert_eq!(
+                outcome,
+                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+            );
+            let outcome = callback(
+                &lease,
+                &lease.lease_token,
+                StorageFilesystemOperationV1::Remove {
+                    path: FILE.to_owned(),
+                },
+            )
+            .await;
+            panic!("expected rmdir subprocess exit, received {outcome:?}");
+        }
         panic!("expected mkdir subprocess exit, received {outcome:?}");
     }
     assert_eq!(
@@ -137,6 +152,11 @@ async fn system_mount_recovers_file_removal_before_host_publication() {
     check_mount_restart(true, "unlink").await;
 }
 
+#[tokio::test]
+async fn system_mount_recovers_empty_directory_removal_before_host_publication() {
+    check_mount_restart(true, "rmdir").await;
+}
+
 async fn check_mount_restart(system: bool, interrupt: &str) {
     let root = tempfile::tempdir().unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -173,6 +193,7 @@ async fn check_mount_restart(system: bool, interrupt: &str) {
         "write" => assert_eq!(std::fs::read(&file).unwrap(), b""),
         "mkdir" => assert!(!file.exists()),
         "unlink" => assert_eq!(std::fs::read(&file).unwrap(), BYTES),
+        "rmdir" => assert!(file.is_dir()),
         _ => {},
     }
     let kernel = crate::test_kernel_with_home(home.clone()).await;
@@ -237,7 +258,7 @@ async fn check_reopened_entry(
     system: bool,
     interrupt: &str,
 ) {
-    if matches!(interrupt, "mkdir" | "unlink") {
+    if matches!(interrupt, "mkdir" | "unlink" | "rmdir") {
         let result = callback(
             fresh,
             &fresh.lease_token,

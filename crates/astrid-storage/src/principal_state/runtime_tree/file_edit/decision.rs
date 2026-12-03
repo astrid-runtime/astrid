@@ -8,6 +8,7 @@ pub(super) enum Mode {
     ReplaceFile,
     CreateDirectory,
     RemoveFile,
+    RemoveDirectory,
 }
 
 pub(super) enum Recovery<P,F> {
@@ -15,6 +16,7 @@ pub(super) enum Recovery<P,F> {
     RestoreFile(P,F),
     EnsureDirectory(P,F),
     RemoveFile(P),
+    RemoveDirectory(P),
     Unexpected,
 }
 
@@ -31,6 +33,8 @@ pub(super) fn select<P,F>(target:P,mode:Mode,previous:Option<[u8;32]>,current:Op
             previous.is_none() && (current matches Some((_,value)) && file == value),
         Recovery::RemoveFile(path) => mode == Mode::RemoveFile && path == target &&
             previous.is_some() && current.is_none(),
+        Recovery::RemoveDirectory(path) => mode == Mode::RemoveDirectory && path == target &&
+            previous.is_some() && current.is_none(),
         Recovery::Unexpected => true,
     },
 {
@@ -39,6 +43,7 @@ pub(super) fn select<P,F>(target:P,mode:Mode,previous:Option<[u8;32]>,current:Op
             None => Recovery::Unchanged,
             Some(_) => match mode {
                 Mode::RemoveFile => Recovery::RemoveFile(target),
+                Mode::RemoveDirectory => Recovery::RemoveDirectory(target),
                 _ => Recovery::Unexpected,
             }
         },
@@ -46,7 +51,7 @@ pub(super) fn select<P,F>(target:P,mode:Mode,previous:Option<[u8;32]>,current:Op
             None => match mode {
                 Mode::ReplaceFile => Recovery::RestoreFile(target,file),
                 Mode::CreateDirectory => Recovery::EnsureDirectory(target,file),
-                Mode::RemoveFile => Recovery::Unexpected,
+                Mode::RemoveFile | Mode::RemoveDirectory => Recovery::Unexpected,
             },
             Some(old) => {
                 if old.as_slice() == id.as_slice() {

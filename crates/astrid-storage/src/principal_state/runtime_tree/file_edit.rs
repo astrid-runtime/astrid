@@ -7,6 +7,7 @@ use astrid_core::platform_fs::{PrivateFileProjection, StagingScope};
 use std::{io, path::Path};
 
 mod decision;
+mod directory_remove;
 use decision::{Mode, Recovery};
 
 const MARKER: &str = "run/.system-mount-file-edit-v1.json";
@@ -20,6 +21,8 @@ pub enum SystemProjectionMutation<'a> {
     CreateDirectory(&'a str),
     /// Remove the regular host file after its catalog entry is deleted.
     RemoveFile(&'a str),
+    /// Retire only the captured empty directory after its marker is deleted.
+    RemoveDirectory(&'a str),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -29,6 +32,7 @@ enum Kind {
     ReplaceFile,
     CreateDirectory,
     RemoveFile,
+    RemoveDirectory,
 }
 
 impl Kind {
@@ -37,11 +41,12 @@ impl Kind {
             Self::ReplaceFile => Mode::ReplaceFile,
             Self::CreateDirectory => Mode::CreateDirectory,
             Self::RemoveFile => Mode::RemoveFile,
+            Self::RemoveDirectory => Mode::RemoveDirectory,
         }
     }
 
     fn catalogue_name(self, home: &AstridHome, name: ContentName) -> StorageResult<ContentName> {
-        if self == Self::CreateDirectory {
+        if matches!(self, Self::CreateDirectory | Self::RemoveDirectory) {
             ContentName::new(format!("{}/", name.as_str()))
                 .map_err(|error| tree_error(home.root(), error))
         } else {
@@ -58,6 +63,8 @@ struct Intent {
     scope: String,
     #[serde(default)]
     kind: Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directory: Option<directory_remove::Identity>,
 }
 
 fn marker_name(home: &AstridHome) -> StorageResult<ContentName> {
@@ -235,6 +242,10 @@ pub(in crate::principal_state) fn recover(
                     .remove(path)
                     .map_err(|error| tree_error(home.root(), error))?;
             },
+            Recovery::RemoveDirectory(path) => {
+                directory_remove::remove(home.root(), path, intent.directory)
+                    .map_err(|error| tree_error(home.root(), error))?;
+            },
         }
         writer
             .sync()
@@ -275,6 +286,7 @@ impl<'a> RuntimeProjectionEdit<'a> {
                 SystemProjectionMutation::ReplaceFile(path) => (Kind::ReplaceFile, path),
                 SystemProjectionMutation::CreateDirectory(path) => (Kind::CreateDirectory, path),
                 SystemProjectionMutation::RemoveFile(path) => (Kind::RemoveFile, path),
+                SystemProjectionMutation::RemoveDirectory(path) => (Kind::RemoveDirectory, path),
             };
             let name = kind.catalogue_name(home, target(home, path)?)?;
             let previous = store
@@ -282,12 +294,19 @@ impl<'a> RuntimeProjectionEdit<'a> {
                 .describe(&StateOwner::System, &name)
                 .map_err(|error| tree_error(home.root(), error))?
                 .map(|file| *file.file().as_bytes());
+            let directory = if kind == Kind::RemoveDirectory {
+                directory_remove::capture(home.root(), Path::new(path))
+                    .map_err(|error| tree_error(home.root(), error))?
+            } else {
+                None
+            };
             let scope = StagingScope::new();
             let intent = Intent {
                 name: path.to_owned(),
                 previous,
                 scope: scope.as_hex(),
                 kind,
+                directory,
             };
             let bytes =
                 serde_json::to_vec(&intent).map_err(|error| tree_error(home.root(), error))?;
