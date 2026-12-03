@@ -166,8 +166,9 @@ async fn handshake_unsigned_returns_no_principal() {
     let home = AstridHome::from_path(dir.path());
 
     let tok_hex = tok.to_hex();
-    let server_task =
-        tokio::spawn(async move { validate_handshake(&mut server, &tok, &home).await });
+    let server_task = tokio::spawn(async move {
+        validate_handshake(&mut server, &tok, &home, &DeviceSessions::default()).await
+    });
 
     // Legacy single-frame client: no claimed_principal, no signature.
     let request = HandshakeRequest {
@@ -182,8 +183,8 @@ async fn handshake_unsigned_returns_no_principal() {
     assert!(response.challenge.is_none(), "no challenge without a claim");
 
     let verified = server_task.await.unwrap().expect("handshake ok");
-    assert_eq!(
-        verified, None,
+    assert!(
+        verified.is_none(),
         "unsigned handshake yields no verified principal"
     );
 }
@@ -251,7 +252,11 @@ async fn socket_accept_and_poll_authenticate_against_the_configured_home() {
             } else {
                 state.accept(slot).unwrap()
             };
-            let identity = state.connection_principal(stream.rep());
+            let identity = crate::engine::wasm::bindings::astrid::request_context::host::Host::connection_principal(
+                &mut state,
+                stream,
+            )
+            .unwrap();
             (state, identity)
         });
         let guard = cancel.drop_guard();
@@ -264,7 +269,7 @@ async fn socket_accept_and_poll_authenticate_against_the_configured_home() {
         let identity;
         (state, identity) = server.await.unwrap();
         let _ = guard.disarm();
-        assert_eq!(identity.as_ref(), Some(&principal));
+        assert_eq!(identity.as_deref(), Some(principal.as_str()));
     }
 }
 
@@ -277,15 +282,16 @@ async fn handshake_signed_returns_verified_principal() {
     let (mut server, mut client) = tokio::io::duplex(16 * 1024);
     let tok = token();
     let tok_hex = tok.to_hex();
-    let server_task =
-        tokio::spawn(async move { validate_handshake(&mut server, &tok, &home).await });
+    let server_task = tokio::spawn(async move {
+        validate_handshake(&mut server, &tok, &home, &DeviceSessions::default()).await
+    });
 
     sign_challenge(&mut client, tok_hex, &principal, &keypair).await;
 
     let verified = server_task.await.unwrap().expect("handshake ok");
     let expected_key_id = full_device(&keypair).key_id;
     assert_eq!(
-        verified,
+        verified.map(|(p, key, _session)| (p, key)),
         Some((principal, expected_key_id)),
         "a valid signed handshake yields the verified principal and matched device key_id"
     );
@@ -300,8 +306,9 @@ async fn handshake_bad_signature_fails_closed() {
     let (mut server, mut client) = tokio::io::duplex(16 * 1024);
     let tok = token();
     let tok_hex = tok.to_hex();
-    let server_task =
-        tokio::spawn(async move { validate_handshake(&mut server, &tok, &home).await });
+    let server_task = tokio::spawn(async move {
+        validate_handshake(&mut server, &tok, &home, &DeviceSessions::default()).await
+    });
 
     let first = HandshakeRequest {
         token: tok_hex.clone(),
@@ -335,3 +342,7 @@ async fn handshake_bad_signature_fails_closed() {
         "a bad signature must fail the handshake, never fall back to unauthenticated"
     );
 }
+
+#[cfg(unix)]
+#[path = "handshake_tests/listener_retirement.rs"]
+mod listener_retirement;
