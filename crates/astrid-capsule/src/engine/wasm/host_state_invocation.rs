@@ -420,9 +420,19 @@ mod recv_vfs_tests {
             open_runtime_principal_store,
         };
 
+        assert!(
+            std::env::var_os("ASTRID_RUN_DIR").is_none(),
+            "scratch isolation test requires a private run directory"
+        );
         let root = tempfile::tempdir().expect("runtime store");
         let astrid_home = astrid_core::dirs::AstridHome::from_path(root.path());
         astrid_home.ensure().expect("runtime layout");
+        let stale = astrid_home
+            .runtime_principal_scratch_root()
+            .join("stale-principal")
+            .join("tmp");
+        std::fs::create_dir_all(&stale).expect("stale scratch");
+        std::fs::write(stale.join("leftover"), b"stale").expect("stale marker");
         let alice = astrid_core::PrincipalId::new("alice").expect("alice");
         let bob = astrid_core::PrincipalId::new("bob").expect("bob");
         let quota: Arc<dyn KvQuotaResolver<StateOwner>> = Arc::new(|owner: &StateOwner| {
@@ -434,6 +444,10 @@ mod recv_vfs_tests {
         let store = open_runtime_principal_store(&astrid_home, quota)
             .await
             .expect("runtime store");
+        assert!(
+            !stale.exists(),
+            "opening the runtime store must clear the scratch root it captures"
+        );
         let directory = store.principal_directory();
         let identities = KvIdentityStore::with_principal_directory(
             ScopedKvStore::new(store.kv(), "system:identity").expect("identity scope"),
@@ -454,6 +468,25 @@ mod recv_vfs_tests {
         state.principal_store = Some(store);
         state.principal_directory = directory;
         state.install_recv_invocation_vfs(Some(&alice));
+        let alice_uid = state.principal_directory.uid_for(&alice).unwrap();
+        let alice_path = state
+            .principal_store
+            .as_ref()
+            .expect("opened store")
+            .principal_tmp_dir(alice_uid);
+        assert!(
+            alice_path.starts_with(astrid_home.root()),
+            "captured scratch must stay inside the temp home"
+        );
+        let tmp = state.invocation_tmp.as_ref().expect("Alice scratch mount");
+        let marker = tmp
+            .vfs
+            .open(&tmp.handle, "marker", true, true)
+            .await
+            .unwrap();
+        tmp.vfs.write(&marker, b"alice").await.unwrap();
+        tmp.vfs.close(&marker).await.unwrap();
+        assert_eq!(std::fs::read(alice_path.join("marker")).unwrap(), b"alice");
         let alice_mount = state.invocation_home.as_ref().expect("Alice mount").clone();
         assert!(matches!(
             alice_mount.location,
@@ -461,6 +494,20 @@ mod recv_vfs_tests {
         ));
 
         state.install_recv_invocation_vfs(Some(&bob));
+        let bob_uid = state.principal_directory.uid_for(&bob).unwrap();
+        let bob_path = state
+            .principal_store
+            .as_ref()
+            .expect("opened store")
+            .principal_tmp_dir(bob_uid);
+        assert!(
+            bob_path.starts_with(astrid_home.root()),
+            "captured scratch must stay inside the temp home"
+        );
+        let tmp = state.invocation_tmp.as_ref().expect("Bob scratch mount");
+        assert_ne!(alice_path, bob_path);
+        assert!(bob_path.is_dir());
+        assert!(!tmp.vfs.exists(&tmp.handle, "marker").await.unwrap());
         let bob_mount = state.invocation_home.as_ref().expect("Bob mount").clone();
         assert!(matches!(
             bob_mount.location,
