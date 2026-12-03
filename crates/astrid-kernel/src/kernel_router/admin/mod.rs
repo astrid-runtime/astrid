@@ -45,6 +45,7 @@ mod pair_issue_result;
 mod pair_profile_effect;
 #[cfg(test)]
 mod principal_ownership;
+pub(super) mod profile_state;
 mod quota;
 mod request_authorization;
 mod request_route;

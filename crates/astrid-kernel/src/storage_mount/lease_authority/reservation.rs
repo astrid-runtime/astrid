@@ -60,26 +60,7 @@ impl RequesterRetirement {
         }
     }
 
-    /// Write the alias-keyed profile only for the binding the caller captured.
-    pub(crate) fn admit_profile_save<T, F: FnOnce() -> T>(
-        captured: Option<[u8; 32]>,
-        observed: Option<[u8; 32]>,
-        save: F,
-    ) -> (result: Option<T>)
-        requires save.requires(()),
-        ensures
-            result.is_some() == match (captured, observed) {
-                (Some(original), Some(current)) => original@ == current@,
-                (None, None) => true,
-                _ => false,
-            },
-            result matches Some(value) ==> save.ensures((), value),
-    {
-        match Self::for_disable(captured, observed) {
-            Self::AliasAndCaptured => Some(save()),
-            Self::Captured => None,
-        }
-    }
+
 }
 
 pub(crate) enum RequesterKey<'a> { Registered([u8; 32]), Management(&'a str) }

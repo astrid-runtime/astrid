@@ -869,3 +869,7 @@ mod install_directory_source_snapshot;
 
 #[path = "../crates/astrid-kernel/src/kernel_router/install/transaction_owner.rs"]
 mod install_transaction_owner;
+
+#[path = "../crates/astrid-kernel/src/kernel_router/admin/profile_state/profile_binding.rs"]
+mod profile_state_binding;
+mod hosted_profile_state_binding;

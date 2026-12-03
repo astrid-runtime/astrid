@@ -90,6 +90,20 @@ pub(super) async fn authorize_admin_request(
     context: &AdminAuthorizationContext<'_>,
     kind: &AdminRequestKind,
 ) -> Result<AuthorizedRequest, String> {
+    let profile_target = match kind {
+        AdminRequestKind::AgentEnable { principal } => Some((principal, true)),
+        AdminRequestKind::AgentDisable { principal } => Some((principal, false)),
+        _ => None,
+    };
+    let profile_state = profile_target.map(|(principal, enabled)| {
+        super::profile_state::ProfileStateTarget::capture_for_caller(
+            &kernel.principal_directory,
+            context.caller,
+            context.expected_uid,
+            principal,
+            enabled,
+        )
+    });
     let mut authorization = match admit_management_request(
         kernel,
         context.caller,
@@ -106,6 +120,16 @@ pub(super) async fn authorize_admin_request(
             return Err(error);
         },
     };
+
+    if let Some(target) = profile_state {
+        match target {
+            Ok(target) => authorization.profile_state_target = Some(target),
+            Err(error) => {
+                record_admin_authorization_failure(kernel, context, error).await;
+                return Err(error.to_owned());
+            },
+        }
+    }
 
     if let AdminRequestKind::EnvSet { principal, .. }
     | AdminRequestKind::EnvSetIfAbsent { principal, .. }

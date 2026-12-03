@@ -57,15 +57,19 @@ fn disable_after_registered_alias_rebind(
     alias: &str,
     original: [u8; 32],
     replacement: [u8; 32],
-) -> (effects: (Option<()>, bool, bool, bool))
+) -> (effects: (Result<Option<()>, ()>, bool, bool, bool))
     requires original@ != replacement@,
-    ensures effects == (None, true, false, false),
+    ensures effects == (Ok(None), true, false, false),
 {
     let captured = Some(original);
     let observed = Some(replacement);
     let scope = RequesterRetirement::for_disable(captured, observed);
     (
-        RequesterRetirement::admit_profile_save(captured, observed, || ()),
+        crate::profile_state_binding::apply(
+            &alias, false, Some(original.as_slice()), Some(replacement.as_slice()),
+            || -> (result: Result<(), ()>) ensures result == Ok(()), { Ok(()) },
+            |_, _| (),
+        ),
         RequesterKey::Registered(original).retires(alias, captured, scope),
         RequesterKey::Registered(replacement).retires(alias, captured, scope),
         RequesterKey::Management(alias).retires(alias, captured, scope),

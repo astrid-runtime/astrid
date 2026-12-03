@@ -183,6 +183,36 @@ impl PrincipalDirectory {
         result
     }
 
+    /// Check a captured caller binding and hold it while observing the target
+    /// alias and executing a synchronous operation on that observation.
+    /// The callback must not re-enter this directory or wait for its write lock.
+    pub fn with_alias_binding_for<T>(
+        &self,
+        caller: Option<(&PrincipalId, Option<PrincipalUid>)>,
+        target: &PrincipalId,
+        operation: impl FnOnce(Option<PrincipalUid>) -> T,
+    ) -> Option<T> {
+        let state = self.inner.read();
+        if let Some((alias, expected)) = caller {
+            let matches = match expected {
+                Some(uid) => state.observe(alias, &uid).matches(),
+                None => !state.aliases.contains_key(alias),
+            };
+            if !matches {
+                return None;
+            }
+        }
+        let observed = state.aliases.get(target).copied();
+        if let Some(uid) = observed
+            && state.principals.get(&uid) != Some(target)
+        {
+            return None;
+        }
+        let result = operation(observed);
+        drop(state);
+        Some(result)
+    }
+
     /// Run a synchronous native operation while this UID remains registered.
     ///
     /// The current alias is borrowed under the directory read lock. Renames,

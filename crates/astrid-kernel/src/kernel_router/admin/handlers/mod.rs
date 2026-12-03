@@ -123,10 +123,10 @@ async fn dispatch_inner(
                 .await
         },
         AdminRequestKind::AgentEnable { principal } => {
-            agent_enabled::agent_set_enabled(kernel, principal, true).await
+            agent_enabled::agent_set_enabled(kernel, authorization, principal, true).await
         },
         AdminRequestKind::AgentDisable { principal } => {
-            agent_enabled::agent_set_enabled(kernel, principal, false).await
+            agent_enabled::agent_set_enabled(kernel, authorization, principal, false).await
         },
         AdminRequestKind::AgentList => {
             agent_list(kernel, caller, authorization, device_key_id).await

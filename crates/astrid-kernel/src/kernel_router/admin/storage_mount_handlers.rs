@@ -135,6 +135,7 @@ mod tests {
             expected_uid: None,
             effect_target: None,
             device_revocation: None,
+            profile_state_target: None,
             profile: std::sync::Arc::new(PrincipalProfile {
                 grants: vec!["storage:mount:read".to_owned()],
                 ..PrincipalProfile::default()

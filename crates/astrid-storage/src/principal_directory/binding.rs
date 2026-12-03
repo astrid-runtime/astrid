@@ -51,7 +51,7 @@ impl BindingView<'_> {
             && (self.reverse matches Some(alias) && alias@ == self.alias@)
     }
 
-    fn matches(self) -> (live: bool)
+    pub(super) fn matches(self) -> (live: bool)
         ensures live == self.live(),
     {
         matches_pair(self.alias, self.uid, self.forward, self.reverse)

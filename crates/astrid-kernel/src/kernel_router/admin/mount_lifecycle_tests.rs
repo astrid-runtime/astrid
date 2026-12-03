@@ -1,5 +1,6 @@
 //! Check mount retirement through the same admin handlers used by the daemon.
 use super::super::test_support::mounts::{PreparedIssue, issue};
+use super::super::{admin_request_method, request_authorization};
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -99,17 +100,24 @@ async fn disable_closes_the_captured_requester_when_its_alias_is_rebound() {
     let late = PreparedIssue::begin(&kernel, &caller, &mountpoint).await;
     let captured = kernel.principal_directory.uid_for(&caller).unwrap();
     let (reached, release) = kernel.pending_mount_issues.hold_next_disable_lookup();
+    let kind = AdminRequestKind::AgentDisable {
+        principal: caller.clone(),
+    };
+    let context = request_authorization::AdminAuthorizationContext {
+        caller: &operator,
+        expected_uid: None,
+        device: astrid_events::ipc::DeviceStamp::default(),
+        method: admin_request_method(&kind),
+        required_cap: "agent:disable",
+        target_principal: Some(&caller),
+        audit_params: None,
+    };
+    let admitted = request_authorization::authorize_admin_request(&kernel, &context, &kind)
+        .await
+        .unwrap();
     let disable = {
         let kernel = Arc::clone(&kernel);
-        let caller = caller.clone();
-        tokio::spawn(async move {
-            handlers::dispatch(
-                &kernel,
-                &PrincipalId::default(),
-                AdminRequestKind::AgentDisable { principal: caller },
-            )
-            .await
-        })
+        tokio::spawn(async move { handlers::dispatch_authorized(&kernel, &admitted, kind).await })
     };
     // Capture happens before the profile write. Rebinding in this gap must
     // close that generation and leave the replacement lease published.

@@ -49,11 +49,8 @@ use lease_authority::{
     subtree::{BoundSubtree, Subtree},
 };
 mod requester_lifecycle;
-pub(crate) use requester_lifecycle::{
-    DisableProfileCommit, PendingMountIssues, commit_disabled_profile, retire_disabled_alias,
-    retire_requester,
-};
 use requester_lifecycle::{Issue, Requester};
+pub(crate) use requester_lifecycle::{PendingMountIssues, retire_disabled_alias, retire_requester};
 #[cfg(target_os = "macos")]
 mod callback_resolver;
 mod expiry;

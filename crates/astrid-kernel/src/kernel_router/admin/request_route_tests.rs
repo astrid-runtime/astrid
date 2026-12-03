@@ -29,7 +29,9 @@ async fn admin_dispatch_does_not_apply_a_request_on_a_different_operations_topic
             .enabled
     };
     assert!(enabled());
-    let kind = AdminRequestKind::AgentDisable { principal: target };
+    let kind = AdminRequestKind::AgentDisable {
+        principal: target.clone(),
+    };
     let roundtrip = |topic: &'static str, request_id: &'static str| {
         let req = AdminKernelRequest::with_request_id(request_id, kind.clone());
         let topic_rx = Topic::admin_response(topic);
@@ -88,6 +90,16 @@ async fn admin_dispatch_does_not_apply_a_request_on_a_different_operations_topic
         }),
         "topic rejection must be durable before replying"
     );
+
+    let unavailable = roundtrip("agent.disable", "unbound-target").await;
+    assert!(
+        matches!(unavailable, AdminResponseBody::Error(error) if error.contains("no registered principal binding"))
+    );
+    assert!(enabled());
+    kernel
+        .principal_directory
+        .register(target, astrid_core::PrincipalUid::from_bytes([0x19; 32]))
+        .unwrap();
 
     let valid = roundtrip("agent.disable", "matching-topic").await;
     assert!(matches!(valid, AdminResponseBody::Success(_)), "{valid:?}");
