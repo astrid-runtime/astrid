@@ -14,6 +14,7 @@ use astrid_storage::{
 pub(super) async fn materialize_added_capsule_installs(
     kernel: &Arc<crate::Kernel>,
     principal: &PrincipalId,
+    target_uid: PrincipalUid,
     add_capsules: &[String],
 ) -> Result<(), String> {
     if add_capsules.is_empty() {
@@ -32,10 +33,10 @@ pub(super) async fn materialize_added_capsule_installs(
         .principal_directory
         .uid_for(&PrincipalId::default())
         .map_err(|error| format!("resolve default principal UID: {error}"))?;
-    let target_uid = kernel
+    kernel
         .principal_directory
-        .uid_for(principal)
-        .map_err(|error| format!("resolve target principal UID: {error}"))?;
+        .bound_uid(principal, Some(target_uid))
+        .map_err(|error| format!("resolve admitted target principal UID: {error}"))?;
     let source_owner = astrid_storage::StateOwner::Principal(source_uid);
     let target_owner = astrid_storage::StateOwner::Principal(target_uid);
     for capsule in add_capsules {
@@ -60,18 +61,23 @@ pub(super) async fn materialize_added_capsule_installs(
         // leave a snapshot that a retry mistakes for a configured local install.
         // The existing strict copy keeps conflicts and secrets fail-closed.
         inherit_and_publish(kernel, source_uid, target_uid, capsule, || {
-            store
-                .capsules()
-                .install(
-                    &target_owner,
-                    capsule,
-                    snapshot.package(),
-                    astrid_storage::CapsuleInstallExpectation::Absent,
-                )
-                .map(|_| ())
-                .map_err(|error| {
-                    format!("copy durable capsule '{capsule}' for {principal}: {error}")
+            kernel
+                .principal_directory
+                .with_alias_binding_for(Some((principal, Some(target_uid))), principal, |_| {
+                    store
+                        .capsules()
+                        .install(
+                            &target_owner,
+                            capsule,
+                            snapshot.package(),
+                            astrid_storage::CapsuleInstallExpectation::Absent,
+                        )
+                        .map(|_| ())
+                        .map_err(|error| {
+                            format!("copy durable capsule '{capsule}' for {principal}: {error}")
+                        })
                 })
+                .ok_or_else(|| "capsule inheritance target binding changed".to_owned())?
         })
         .await?;
     }

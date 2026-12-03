@@ -361,15 +361,15 @@ impl Kernel {
     pub(crate) fn project_added_capsule_publications(
         &self,
         principal: &astrid_core::principal::PrincipalId,
+        uid: astrid_core::PrincipalUid,
         add_capsules: &[String],
     ) -> Result<(), String> {
         let Some(store) = self.principal_store.as_ref() else {
             return Err("authoritative principal store is unavailable".to_owned());
         };
-        let uid = self
-            .principal_directory
-            .uid_for(principal)
-            .map_err(|error| format!("resolve target principal UID: {error}"))?;
+        self.principal_directory
+            .bound_uid(principal, Some(uid))
+            .map_err(|error| format!("resolve admitted projection owner: {error}"))?;
         let owner = astrid_storage::StateOwner::Principal(uid);
         for capsule in add_capsules {
             let Some(snapshot) = store

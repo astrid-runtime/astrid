@@ -1,15 +1,23 @@
-//! Bind an enabled-bit mutation to the profile incarnation selected at admission.
+//! Bind a profile operation to the caller and target selected at admission.
 use astrid_core::{PrincipalId, PrincipalUid};
 use astrid_storage::PrincipalDirectory;
 
 mod profile_binding;
 
 #[derive(Debug)]
-pub(in crate::kernel_router) struct ProfileStateTarget {
-    caller: Option<(PrincipalId, Option<PrincipalUid>)>,
+pub(in crate::kernel_router) struct ProfileStateTarget<Operation = bool> {
+    caller: (PrincipalId, Option<PrincipalUid>),
     principal: PrincipalId,
     uid: Option<PrincipalUid>,
-    enabled: bool,
+    operation: Operation,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::kernel_router) struct ProfileChanges {
+    pub(super) add_groups: Vec<String>,
+    pub(super) remove_groups: Vec<String>,
+    pub(super) add_capsules: Vec<String>,
+    pub(super) remove_capsules: Vec<String>,
 }
 
 pub(super) enum ProfileCommit<T> {
@@ -18,52 +26,44 @@ pub(super) enum ProfileCommit<T> {
     Applied(T),
 }
 
-impl ProfileStateTarget {
-    #[cfg(test)]
-    pub(super) fn capture(
-        directory: &PrincipalDirectory,
-        principal: &PrincipalId,
-        enabled: bool,
-    ) -> Self {
-        directory.with_alias_binding(principal, |uid| Self {
-            caller: None,
-            principal: principal.clone(),
-            uid,
-            enabled,
-        })
-    }
-
+impl<Operation> ProfileStateTarget<Operation> {
     /// Only the reserved bootstrap alias may use an absent directory binding.
     pub(super) fn capture_for_caller(
         directory: &PrincipalDirectory,
         caller: &PrincipalId,
         expected: Option<PrincipalUid>,
         principal: &PrincipalId,
-        enabled: bool,
-    ) -> Result<Self, &'static str> {
+        operation: Operation,
+    ) -> Result<Self, String> {
         let caller_uid = expected.or_else(|| directory.uid_for(caller).ok());
         if caller_uid.is_none() && *caller != PrincipalId::default() {
-            return Err("profile mutation caller has no registered principal binding");
+            return Err(format!(
+                "profile mutation caller {caller} has no registered principal binding"
+            ));
         }
         let uid = directory
             .with_alias_binding_for(Some((caller, caller_uid)), principal, |uid| uid)
-            .ok_or("profile mutation caller binding changed")?;
+            .ok_or_else(|| format!("profile mutation caller binding changed for {caller}"))?;
         if uid.is_none() && *principal != PrincipalId::default() {
-            return Err("profile target has no registered principal binding");
+            return Err(format!(
+                "profile target {principal} does not exist or has no registered principal binding"
+            ));
         }
         Ok(Self {
-            caller: Some((caller.clone(), caller_uid)),
+            caller: (caller.clone(), caller_uid),
             principal: principal.clone(),
             uid,
-            enabled,
+            operation,
         })
     }
 
-    pub(super) fn matches(&self, principal: &PrincipalId, enabled: bool) -> bool {
-        self.principal == *principal && self.enabled == enabled
+    pub(super) fn matches(&self, principal: &PrincipalId, operation: &Operation) -> bool
+    where
+        Operation: PartialEq,
+    {
+        self.principal == *principal && self.operation == *operation
     }
 
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub(super) const fn uid(&self) -> Option<PrincipalUid> {
         self.uid
     }
@@ -74,13 +74,13 @@ impl ProfileStateTarget {
         &self,
         directory: &PrincipalDirectory,
         authorize: impl FnOnce() -> Result<(), E>,
-        operation: impl FnOnce(&PrincipalId, bool) -> Result<T, E>,
+        operation: impl FnOnce(&PrincipalId, &Operation) -> Result<T, E>,
     ) -> Result<ProfileCommit<T>, E> {
-        let caller = self.caller.as_ref().map(|(alias, uid)| (alias, *uid));
+        let caller = Some((&self.caller.0, self.caller.1));
         let result = directory.with_alias_binding_for(caller, &self.principal, |live| {
             match profile_binding::apply(
                 &self.principal,
-                self.enabled,
+                &self.operation,
                 self.uid.as_ref().map(|uid| uid.as_bytes().as_slice()),
                 live.as_ref().map(|uid| uid.as_bytes().as_slice()),
                 authorize,

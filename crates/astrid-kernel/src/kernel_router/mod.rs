@@ -819,6 +819,8 @@ struct AuthorizedRequest {
     effect_target: Option<(PrincipalId, astrid_core::PrincipalUid)>,
     device_revocation: Option<DeviceRevocation>,
     profile_state_target: Option<admin::profile_state::ProfileStateTarget>,
+    profile_modify_target:
+        Option<admin::profile_state::ProfileStateTarget<admin::profile_state::ProfileChanges>>,
     profile: Arc<PrincipalProfile>,
     groups: Arc<GroupConfig>,
     device_scope: Option<DeviceScope>,
@@ -942,6 +944,7 @@ fn authorize_with(
         effect_target: None,
         device_revocation: None,
         profile_state_target: None,
+        profile_modify_target: None,
         profile,
         groups,
         device_scope,

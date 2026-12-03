@@ -591,7 +591,8 @@ pub async fn acknowledge_device_revocation(
 
 /// Publish a scoped fence for a caller-supplied cutoff and return 204 after
 /// successful publication. This compatibility helper uses an already selected
-/// epoch. The DELETE handler validates the correlated kernel receipt and selects
+/// epoch and writes only the owner-scoped row. The DELETE handler validates
+/// the correlated kernel receipt and selects
 /// the cutoff and clock status before using the shared scoped publisher.
 pub async fn acknowledge_owner_device_revocation(
     state: &GatewayState,

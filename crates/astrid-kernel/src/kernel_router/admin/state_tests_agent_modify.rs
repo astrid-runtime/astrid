@@ -164,6 +164,73 @@ fn assert_error_contains(res: &AdminResponseBody, needle: &str) {
     }
 }
 
+#[tokio::test]
+async fn agent_modify_rejects_a_different_delta_or_a_rebound_target() {
+    use super::{admin_request_method, request_authorization};
+    use astrid_core::PrincipalUid;
+
+    let (_dir, kernel) = fixture().await;
+    let operator = PrincipalId::default();
+    let target = pid("modify-bound-target");
+    let original_uid = PrincipalUid::from_bytes([91; 32]);
+    kernel
+        .principal_directory
+        .register(target.clone(), original_uid)
+        .unwrap();
+    PrincipalProfile::default()
+        .save(&kernel.astrid_home, &target)
+        .unwrap();
+    let request = |group: &str| AdminRequestKind::AgentModify {
+        principal: target.clone(),
+        add_groups: vec![group.to_owned()],
+        remove_groups: Vec::new(),
+        add_capsules: Vec::new(),
+        remove_capsules: Vec::new(),
+    };
+    let kind = request(BUILTIN_AGENT);
+    let missing = handlers::dispatch_with_device(&kernel, &operator, None, kind.clone()).await;
+    assert!(matches!(missing, AdminResponseBody::Error(error) if error.contains("no admission")));
+    let context = request_authorization::AdminAuthorizationContext {
+        caller: &operator,
+        expected_uid: None,
+        device: astrid_events::ipc::DeviceStamp::default(),
+        method: admin_request_method(&kind),
+        required_cap: "agent:modify",
+        target_principal: Some(&target),
+        audit_params: None,
+    };
+    let admitted = request_authorization::authorize_admin_request(&kernel, &context, &kind)
+        .await
+        .unwrap();
+    let wrong_delta =
+        handlers::dispatch_authorized(&kernel, &admitted, request(BUILTIN_RESTRICTED)).await;
+    assert!(
+        matches!(wrong_delta, AdminResponseBody::Error(error) if error.contains("differs from admission"))
+    );
+
+    kernel
+        .principal_directory
+        .rename(original_uid, &target, pid("former-modify-target"))
+        .unwrap();
+    kernel
+        .principal_directory
+        .register(target.clone(), PrincipalUid::from_bytes([92; 32]))
+        .unwrap();
+    let stale = handlers::dispatch_authorized(&kernel, &admitted, kind.clone()).await;
+    assert!(
+        matches!(stale, AdminResponseBody::Error(error) if error.contains("target binding changed"))
+    );
+    let profile = PrincipalProfile::load_required(&kernel.astrid_home, &target).unwrap();
+    assert!(profile.groups.is_empty());
+
+    let fresh = request_authorization::authorize_admin_request(&kernel, &context, &kind)
+        .await
+        .unwrap();
+    assert_success(&handlers::dispatch_authorized(&kernel, &fresh, kind).await);
+    let profile = PrincipalProfile::load_required(&kernel.astrid_home, &target).unwrap();
+    assert_eq!(profile.groups, [BUILTIN_AGENT]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_modify_adds_and_removes_groups_idempotently() {
     // F-B: agent.modify should partial-update group membership and

@@ -104,6 +104,29 @@ pub(super) async fn authorize_admin_request(
             enabled,
         )
     });
+    let profile_modify = match kind {
+        AdminRequestKind::AgentModify {
+            principal,
+            add_groups,
+            remove_groups,
+            add_capsules,
+            remove_capsules,
+        } => Some(
+            super::profile_state::ProfileStateTarget::capture_for_caller(
+                &kernel.principal_directory,
+                context.caller,
+                context.expected_uid,
+                principal,
+                super::profile_state::ProfileChanges {
+                    add_groups: add_groups.clone(),
+                    remove_groups: remove_groups.clone(),
+                    add_capsules: add_capsules.clone(),
+                    remove_capsules: remove_capsules.clone(),
+                },
+            ),
+        ),
+        _ => None,
+    };
     let mut authorization = match admit_management_request(
         kernel,
         context.caller,
@@ -125,8 +148,18 @@ pub(super) async fn authorize_admin_request(
         match target {
             Ok(target) => authorization.profile_state_target = Some(target),
             Err(error) => {
-                record_admin_authorization_failure(kernel, context, error).await;
-                return Err(error.to_owned());
+                record_admin_authorization_failure(kernel, context, &error).await;
+                return Err(error);
+            },
+        }
+    }
+
+    if let Some(target) = profile_modify {
+        match target {
+            Ok(target) => authorization.profile_modify_target = Some(target),
+            Err(error) => {
+                record_admin_authorization_failure(kernel, context, &error).await;
+                return Err(error);
             },
         }
     }

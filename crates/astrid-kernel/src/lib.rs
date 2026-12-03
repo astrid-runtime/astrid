@@ -2893,7 +2893,7 @@ impl Kernel {
                 .collect()
         };
 
-        self.publish_capsules_loaded_snapshot(capsules, &PrincipalId::default())
+        self.publish_capsules_loaded_snapshot(capsules, &PrincipalId::default(), None)
             .await;
     }
 
@@ -2906,20 +2906,43 @@ impl Kernel {
     /// An empty view still emits an empty inventory so consumers can discard a
     /// previously cached tool surface for this principal.
     pub(crate) async fn publish_capsules_loaded_for(&self, principal: &PrincipalId) {
+        self.publish_capsules_loaded_for_owner(principal, None)
+            .await;
+    }
+
+    async fn publish_capsules_loaded_for_owner(
+        &self,
+        principal: &PrincipalId,
+        uid: Option<astrid_core::PrincipalUid>,
+    ) {
         let capsules = {
             let reg = self.capsules.read().await;
-            reg.cloned_values_for(principal)
-                .into_iter()
-                .map(|capsule| {
-                    let source_id = reg
-                        .source_id_for(principal, capsule.id())
-                        .map(|id| id.to_string());
-                    (principal.clone(), capsule, source_id)
-                })
-                .collect()
+            let capture = || {
+                reg.cloned_values_for(principal)
+                    .into_iter()
+                    .map(|capsule| {
+                        let source_id = reg
+                            .source_id_for(principal, capsule.id())
+                            .map(|id| id.to_string());
+                        (principal.clone(), capsule, source_id)
+                    })
+                    .collect()
+            };
+            if let Some(uid) = uid {
+                let Some(snapshot) = self.principal_directory.with_alias_binding_for(
+                    Some((principal, Some(uid))),
+                    principal,
+                    |_| capture(),
+                ) else {
+                    return;
+                };
+                snapshot
+            } else {
+                capture()
+            }
         };
 
-        self.publish_capsules_loaded_snapshot(capsules, principal)
+        self.publish_capsules_loaded_snapshot(capsules, principal, uid)
             .await;
     }
 
@@ -2931,12 +2954,21 @@ impl Kernel {
             Option<String>,
         )>,
         empty_principal: &PrincipalId,
+        expected_uid: Option<astrid_core::PrincipalUid>,
     ) {
         let mut by_principal = std::collections::BTreeMap::<
             String,
             Vec<(String, String, Option<String>, Option<serde_json::Value>)>,
         >::new();
         for (principal, capsule, source_id) in &capsules {
+            if let Some(uid) = expected_uid
+                && self
+                    .principal_directory
+                    .bound_uid(principal, Some(uid))
+                    .is_err()
+            {
+                return;
+            }
             let name = capsule.id().to_string();
             let mut meta = capsule.source_dir().and_then(|source_dir| {
                 self.verify_workspace_capsule_tree(source_dir).ok()?;
@@ -3026,10 +3058,21 @@ impl Kernel {
                 self.session_id.0,
             )
             .with_principal(principal);
-            let _ = self.event_bus.publish(astrid_events::AstridEvent::Ipc {
-                metadata: astrid_events::EventMetadata::new("kernel"),
-                message: msg,
-            });
+            let publish = || {
+                self.event_bus.publish(astrid_events::AstridEvent::Ipc {
+                    metadata: astrid_events::EventMetadata::new("kernel"),
+                    message: msg,
+                })
+            };
+            if let Some(uid) = expected_uid {
+                let _ = self.principal_directory.with_alias_binding_for(
+                    Some((empty_principal, Some(uid))),
+                    empty_principal,
+                    |_| publish(),
+                );
+            } else {
+                let _ = publish();
+            }
         }
     }
 

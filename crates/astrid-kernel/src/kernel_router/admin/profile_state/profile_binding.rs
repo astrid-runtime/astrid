@@ -1,4 +1,4 @@
-//! Run the profile write only for the admitted alias, UID and enabled value.
+//! Run a profile effect only for the admitted alias, UID and operation.
 
 use vstd::prelude::*;
 
@@ -30,26 +30,26 @@ fn matches(expected: Option<&[u8]>, live: Option<&[u8]>) -> (same: bool)
     }
 }
 
-pub(super) fn apply<'a, P, T, E, A, F>(
+pub(super) fn apply<'a, P, O, T, E, A, F>(
     principal: &'a P,
-    enabled: bool,
+    operation: &'a O,
     expected: Option<&[u8]>,
     live: Option<&[u8]>,
     authorize: A,
     effect: F,
 ) -> (out: Result<Option<T>, E>)
-    where A: FnOnce() -> Result<(), E>, F: FnOnce(&'a P, bool) -> T,
-    requires authorize.requires(()), effect.requires((principal, enabled)),
+    where A: FnOnce() -> Result<(), E>, F: FnOnce(&'a P, &'a O) -> T,
+    requires authorize.requires(()), effect.requires((principal, operation)),
     ensures match out {
         Ok(Some(value)) => authorize.ensures((), Ok(()))
-            && same_binding(expected, live) && effect.ensures((principal, enabled), value),
+            && same_binding(expected, live) && effect.ensures((principal, operation), value),
         Ok(None) => authorize.ensures((), Ok(())) && !same_binding(expected, live),
         Err(error) => authorize.ensures((), Err(error)),
     },
 {
     authorize()?;
     if matches(expected, live) {
-        Ok(Some(effect(principal, enabled)))
+        Ok(Some(effect(principal, operation)))
     } else {
         Ok(None)
     }

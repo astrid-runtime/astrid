@@ -29,14 +29,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use astrid_core::capability_grammar::validate_capability;
-use astrid_core::profile::{CapabilityPattern, CapsuleGrant, GroupName, PrincipalProfile};
+use astrid_core::profile::{CapabilityPattern, PrincipalProfile};
 use astrid_core::{DeviceKeyId, principal::PrincipalId};
 use astrid_events::kernel_api::{AdminRequestKind, AdminResponseBody, AgentSummary};
-use tracing::{info, warn};
+use tracing::warn;
 
 use crate::kernel_router::AuthorizedRequest;
 
 mod agent_enabled;
+mod agent_modify;
 mod capsule_assignment;
 pub(super) mod creation_authority;
 mod distro_dispatch;
@@ -44,7 +45,6 @@ mod env_handlers;
 mod responses;
 pub(super) use responses::{err_bad_input, err_internal, err_profile, success_json};
 mod user_principals;
-use capsule_assignment::materialize_added_capsule_installs;
 use env_handlers::{EnvSetRequest, env_delete, env_list, env_set};
 
 /// Platform label used by the identity store for agent principals
@@ -71,6 +71,32 @@ pub(super) async fn dispatch(
     caller: &PrincipalId,
     req: AdminRequestKind,
 ) -> AdminResponseBody {
+    #[cfg(test)]
+    if let AdminRequestKind::AgentEnable { principal }
+    | AdminRequestKind::AgentDisable { principal }
+    | AdminRequestKind::AgentModify { principal, .. } = &req
+    {
+        let context = super::request_authorization::AdminAuthorizationContext {
+            caller,
+            expected_uid: None,
+            device: astrid_events::ipc::DeviceStamp::default(),
+            method: super::admin_request_method(&req),
+            required_cap: super::required_capability_for_admin_request(
+                &req,
+                super::resolve_admin_scope(&req, caller),
+            ),
+            target_principal: Some(principal),
+            audit_params: None,
+        };
+        let admitted =
+            match super::request_authorization::authorize_admin_request(kernel, &context, &req)
+                .await
+            {
+                Ok(admitted) => admitted,
+                Err(error) => return AdminResponseBody::Error(error),
+            };
+        return dispatch_authorized(kernel, &admitted, req).await;
+    }
     dispatch_with_device(kernel, caller, None, req).await
 }
 
@@ -137,7 +163,9 @@ async fn dispatch_inner(
         AdminRequestKind::UserPrincipalClaim { principal } => {
             user_principals::claim(kernel, caller, authorization, device_key_id, principal).await
         },
-        req @ AdminRequestKind::AgentModify { .. } => agent_modify_from_req(kernel, req).await,
+        req @ AdminRequestKind::AgentModify { .. } => {
+            agent_modify::dispatch(kernel, authorization, req).await
+        },
         AdminRequestKind::QuotaSet { principal, quotas } => {
             super::quota::quota_set(
                 kernel,
@@ -454,175 +482,6 @@ async fn pair_device_dispatch(
 }
 
 // ── Agent lifecycle ────────────────────────────────────────────────────
-
-async fn agent_modify_from_req(
-    kernel: &Arc<crate::Kernel>,
-    req: AdminRequestKind,
-) -> AdminResponseBody {
-    let AdminRequestKind::AgentModify {
-        principal,
-        add_groups,
-        remove_groups,
-        add_capsules,
-        remove_capsules,
-    } = req
-    else {
-        return err_internal(
-            "agent_modify_from_req received a non-AgentModify variant".to_string(),
-        );
-    };
-    let _guard = kernel.admin_write_lock.lock().await;
-    let path = principal_profile_path(kernel, &principal);
-    if let Err(msg) = require_principal_exists(&principal, &path) {
-        return err_bad_input(msg);
-    }
-    let mut profile = match PrincipalProfile::load_from_path(&path) {
-        Ok(p) => p,
-        Err(e) => return err_profile(&principal, &e),
-    };
-    let (groups_before, capsules_before) = (profile.groups.clone(), profile.capsules.clone());
-
-    // Capsule grants mirror the group mechanism EXACTLY via the shared
-    // `apply_set_delta`: idempotent remove-then-add, set-based change
-    // detection. The capsule grant set is what the kernel gates the
-    // user-invocable tool surface against at dispatch (#992).
-    let groups_changed =
-        match apply_set_delta::<GroupName>(&mut profile.groups, &add_groups, &remove_groups) {
-            Ok(changed) => changed,
-            Err(e) => return err_bad_input(format!("group delta rejected: {e}")),
-        };
-    if let Some(response) = reject_default_admin_group_removal(&principal, &profile) {
-        return response;
-    }
-    let capsules_changed = match apply_set_delta::<CapsuleGrant>(
-        &mut profile.capsules,
-        &add_capsules,
-        &remove_capsules,
-    ) {
-        Ok(changed) => changed,
-        Err(e) => return err_bad_input(format!("capsule delta rejected: {e}")),
-    };
-    if !groups_changed && !capsules_changed {
-        kernel.profile_cache.invalidate(&principal);
-        return modify_response(&principal, &profile, false);
-    }
-    // Validate before saving: re-runs the profile invariants (group
-    // names match groups.toml, grants/revokes still well-formed, capsule
-    // grants well-formed, etc.). Without this an operator could
-    // `agent modify --add-group typo` and the Layer 5 cap lookup would
-    // silently miss the typo'd group at every authz check.
-    if let Err(e) = profile.validate() {
-        return err_bad_input(format!("profile rejected: {e}"));
-    }
-    if capsules_changed
-        && let Err(e) = materialize_added_capsule_installs(kernel, &principal, &add_capsules).await
-    {
-        return err_internal(e);
-    }
-    // HTTP inventory discovers published cache directories, not store
-    // snapshots. Project added packages before returning so an immediate
-    // env write can see the capsule. WASM warmup stays asynchronous.
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    if capsules_changed
-        && let Err(e) =
-            project_added_capsule_publications_before_return(kernel, &principal, &add_capsules)
-                .await
-    {
-        return err_internal(e);
-    }
-    if let Err(e) = profile.save_to_path(&path) {
-        return err_profile(&principal, &e);
-    }
-    kernel.profile_cache.invalidate(&principal);
-    for (kind, before, after) in [
-        ("group", &groups_before, &profile.groups),
-        ("capsule", &capsules_before, &profile.capsules),
-    ] {
-        let change = crate::grant_audit::set_diff(before, after);
-        let reason = crate::grant_audit::ADMIN_REQUEST_REASON;
-        crate::grant_audit::record_grant_change(
-            kernel,
-            &principal,
-            kind,
-            change,
-            "admin.agent.modify",
-            reason,
-        )
-        .await;
-    }
-    if capsules_changed {
-        warm_principal_capsules(kernel, principal.clone());
-    }
-    info!(
-        %principal,
-        added_groups = ?add_groups,
-        removed_groups = ?remove_groups,
-        added_capsules = ?add_capsules,
-        removed_capsules = ?remove_capsules,
-        groups = ?profile.groups,
-        capsules = ?profile.capsules,
-        "Layer 6 agent.modify"
-    );
-    modify_response(&principal, &profile, true)
-}
-
-fn reject_default_admin_group_removal(
-    principal: &PrincipalId,
-    profile: &PrincipalProfile,
-) -> Option<AdminResponseBody> {
-    if principal == &PrincipalId::default()
-        && !profile
-            .groups
-            .iter()
-            .any(|group| group == astrid_core::groups::BUILTIN_ADMIN)
-    {
-        return Some(err_bad_input(
-            "cannot remove the built-in `admin` group from the `default` principal — it is the \
-             single-tenant bootstrap anchor"
-                .to_string(),
-        ));
-    }
-    None
-}
-
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-async fn project_added_capsule_publications_before_return(
-    kernel: &Arc<crate::Kernel>,
-    principal: &PrincipalId,
-    add_capsules: &[String],
-) -> Result<(), String> {
-    let kernel = Arc::clone(kernel);
-    let principal = principal.clone();
-    let add_capsules = add_capsules.to_vec();
-    tokio::task::spawn_blocking(move || {
-        kernel.project_added_capsule_publications(&principal, &add_capsules)
-    })
-    .await
-    .unwrap_or_else(|error| Err(format!("project added capsules: {error}")))
-}
-
-fn warm_principal_capsules(kernel: &Arc<crate::Kernel>, principal: PrincipalId) {
-    let kernel = Arc::clone(kernel);
-    astrid_runtime::spawn(async move {
-        kernel.ensure_principal_loaded(&principal).await;
-        kernel.publish_capsules_loaded_for(&principal).await;
-    });
-}
-
-/// Build the `agent.modify` success body reporting the principal's
-/// resulting groups + capsule grants and whether the call changed state.
-fn modify_response(
-    principal: &PrincipalId,
-    profile: &PrincipalProfile,
-    changed: bool,
-) -> AdminResponseBody {
-    success_json(serde_json::json!({
-        "principal": principal.as_str(),
-        "groups": profile.groups,
-        "capsules": profile.capsules,
-        "changed": changed,
-    }))
-}
 
 /// Apply an idempotent set delta to `target`: remove every entry in
 /// `remove`, then append every entry in `add` not already present.

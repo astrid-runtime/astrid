@@ -66,7 +66,7 @@ fn disable_after_registered_alias_rebind(
     let scope = RequesterRetirement::for_disable(captured, observed);
     (
         crate::profile_state_binding::apply(
-            &alias, false, Some(original.as_slice()), Some(replacement.as_slice()),
+            &alias, &false, Some(original.as_slice()), Some(replacement.as_slice()),
             || -> (result: Result<(), ()>) ensures result == Ok(()), { Ok(()) },
             |_, _| (),
         ),

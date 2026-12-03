@@ -91,9 +91,14 @@ async fn revocation_does_not_require_the_install_fence() {
     let _fence = Arc::clone(&kernel.env_install_fence)
         .try_write_owned()
         .unwrap();
-    materialize_added_capsule_installs(&kernel, &PrincipalId::default(), &[])
-        .await
-        .unwrap();
+    materialize_added_capsule_installs(
+        &kernel,
+        &PrincipalId::default(),
+        PrincipalUid::from_bytes([0; 32]),
+        &[],
+    )
+    .await
+    .unwrap();
 }
 
 fn inheritance_entries(count: usize, bytes: usize) -> Vec<(KvEntryKey, Vec<u8>)> {
