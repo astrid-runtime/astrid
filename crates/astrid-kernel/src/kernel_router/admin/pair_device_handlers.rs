@@ -791,7 +791,7 @@ async fn revoke_with_publication_barrier(
         key_id.as_str(),
     )
     .await?;
-    let device = device_fence::before_removal(
+    let fenced = device_fence::before_removal(
         kernel,
         authorization,
         principal,
@@ -800,9 +800,7 @@ async fn revoke_with_publication_barrier(
         captured,
     )
     .await?;
-    let removal = run_pair_profile_effect(kernel, authorization, principal, |target| {
-        publication.remove_captured_device(target, &device)
-    })?;
+    let removal = device_fence::remove_after_fences(kernel, authorization, &publication, fenced)?;
     let published = match removal {
         Ok(DeviceRemoval::Removed(removed)) => removed,
         Ok(DeviceRemoval::DeviceMissing) => {

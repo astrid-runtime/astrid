@@ -256,4 +256,43 @@ impl SignedLookup<'_> {
     }
 }
 
+/// Profile removal receives the selected subject only after each fence stage
+/// succeeds. The gateway publication uses the durable epoch returned for it.
+fn checked_retirement_subject<T: Copy, E: Copy>(
+    subject: T, requested: u64, first_live: Result<(),E>, native: Result<(),E>,
+    compatibility: Result<u64,E>, last_live: Result<(),E>,
+) -> (out: Result<T,E>)
+    ensures out == match first_live {
+        Err(error) => Err(error),
+        Ok(()) => match native {
+            Err(error) => Err(error),
+            Ok(()) => match compatibility {
+                Err(error) => Err(error),
+                Ok(_) => match last_live {
+                    Err(error) => Err(error),
+                    Ok(()) => Ok(subject),
+                },
+            },
+        },
+    },
+{
+    use crate::device_retirement_sequence::LiveFence;
+    let live = LiveFence::publish(subject, requested,
+        |selected: &T, epoch: u64| -> (published: Result<(),E>)
+            requires *selected == subject, epoch == requested,
+            ensures published == first_live,
+        { first_live })?;
+    let ready = live.native_persisted(native)?;
+    let durable = ready.record(
+        |selected: &T, epoch: u64| -> (stored: Result<u64,E>)
+            requires *selected == subject, epoch == requested,
+            ensures stored == compatibility,
+        { compatibility });
+    ready.finish(durable,
+        |selected: &T, epoch: u64| -> (published: Result<(),E>)
+            requires *selected == subject, compatibility == Ok(epoch),
+            ensures published == last_live,
+        { last_live })
+}
+
 }

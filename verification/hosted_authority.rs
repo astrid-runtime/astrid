@@ -14,6 +14,8 @@ mod frame_poll;
 mod bearer_lifetime;
 #[path = "../crates/astrid-kernel/src/native_device_fences/address.rs"]
 mod native_device_fence_address;
+#[path = "../crates/astrid-kernel/src/kernel_router/admin/pair_device_handlers/device_fence/retirement.rs"]
+mod device_retirement_sequence;
 #[path = "../crates/astrid-storage/src/gateway_fences/device_address.rs"]
 mod gateway_device_address;
 #[path = "../crates/astrid-storage/src/gateway_fences/epoch.rs"]
