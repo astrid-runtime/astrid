@@ -22,7 +22,8 @@ struct Intent {
     attempt: Uuid,
     owner: PrincipalUid,
     capsule: String,
-    committed: Option<[String; 4]>,
+    #[serde(rename = "committed")]
+    activation_receipt: Option<[String; 4]>,
     agent: bool,
     shared: bool,
 }
@@ -63,7 +64,7 @@ impl Journal {
             attempt: Uuid::new_v4(),
             owner,
             capsule: capsule.to_owned(),
-            committed: None,
+            activation_receipt: None,
             agent,
             shared,
         };
@@ -119,46 +120,63 @@ impl Journal {
         Ok(())
     }
 
-    /// Only the owned activation task can publish the success decision.
-    pub(super) async fn commit(
-        mut self,
+    /// Settle what boot must do before the runtime can publish a live route.
+    pub(super) async fn prepare_activation(
+        &mut self,
         kv: &dyn astrid_storage::KvStore,
+        owner: PrincipalUid,
+        capsule: &str,
         publication: astrid_storage::CapsulePublicationIdentity,
     ) -> Result<()> {
-        let [
-            Some(archive),
-            Some(metadata),
-            Some(authority),
-            Some(installation),
-        ] = publication.object_ids()
-        else {
-            return Err(journal_error("install publication has no marker"));
-        };
-        self.intent.committed = Some([
-            hex::encode(archive.as_bytes()),
-            hex::encode(metadata.as_bytes()),
-            hex::encode(authority.as_bytes()),
-            hex::encode(installation.as_bytes()),
-        ]);
-        let next = encode(&self.intent)?;
+        if self.intent.owner != owner || self.intent.capsule != capsule {
+            return Err(journal_error(
+                "install activation target differs from environment intent",
+            ));
+        }
+        let receipt = encode_publication(publication)?;
+        self.write_decision(kv, Some(receipt)).await
+    }
+
+    /// On an activation failure, persist the decision to compensate before
+    /// restoring the first value. A crash can then resume that compensation.
+    pub(super) async fn rollback(mut self, kv: &dyn astrid_storage::KvStore) -> Result<()> {
+        if self.intent.activation_receipt.is_some() {
+            self.write_decision(kv, None).await?;
+        }
+        self.finish(kv).await
+    }
+
+    async fn write_decision(
+        &mut self,
+        kv: &dyn astrid_storage::KvStore,
+        decision: Option<[String; 4]>,
+    ) -> Result<()> {
+        let previous = std::mem::replace(&mut self.intent.activation_receipt, decision);
+        let next = encode(&self.intent);
+        // A failed or ambiguous write must not change the in-memory decision.
+        let decision = std::mem::replace(&mut self.intent.activation_receipt, previous);
+        let next = next?;
         if !kv
             .compare_and_swap(INDEX, ACTIVE, Some(&self.encoded), next.clone())
             .await?
         {
             return Err(journal_error(
-                "install environment intent changed before commit",
+                "install environment intent changed before activation decision",
             ));
         }
+        self.intent.activation_receipt = decision;
         self.encoded = next;
-        // The decision is durable. A cleanup failure leaves the committed
-        // intent for startup; success must not be mistaken for a rollback.
-        if let Err(error) = self.finish(kv).await {
-            tracing::error!(%error, "committed install environment journal still requires cleanup");
-        }
         Ok(())
     }
 
     pub(super) async fn finish(self, kv: &dyn astrid_storage::KvStore) -> Result<()> {
+        // A failed decision write may already be durable. A stale journal
+        // handle must never act on its old decision in that case.
+        if kv.get(INDEX, ACTIVE).await?.as_deref() != Some(self.encoded.as_slice()) {
+            return Err(journal_error(
+                "install environment decision changed before cleanup",
+            ));
+        }
         // Resolve site state first even if the principal store is unavailable.
         let scopes = [
             (EnvStorageScope::Shared, self.intent.shared),
@@ -174,7 +192,8 @@ impl Journal {
             };
             let row: ScopeRow = decode(&encoded)?;
             let fields = self.validate_scope(scope, row)?;
-            if let env_edit::Recovery::Inspect = env_edit::recovery(self.intent.committed.is_some())
+            if let env_edit::Recovery::Inspect =
+                env_edit::recovery(self.intent.activation_receipt.is_some())
             {
                 for (key, previous, staged) in fields {
                     restore_one(kv, key, previous, staged).await?;
@@ -303,7 +322,25 @@ async fn restore_one(
     Ok(())
 }
 
-pub(crate) async fn recover(kv: &dyn astrid_storage::KvStore) -> Result<()> {
+fn encode_publication(
+    publication: astrid_storage::CapsulePublicationIdentity,
+) -> Result<[String; 4]> {
+    let [
+        Some(archive),
+        Some(metadata),
+        Some(authority),
+        Some(installation),
+    ] = publication.object_ids()
+    else {
+        return Err(journal_error("install publication has no marker"));
+    };
+    Ok([archive, metadata, authority, installation].map(|id| hex::encode(id.as_bytes())))
+}
+
+pub(crate) async fn recover(
+    kv: &dyn astrid_storage::KvStore,
+    store: Option<&astrid_storage::RuntimePrincipalStore>,
+) -> Result<()> {
     let Some(encoded) = kv.get(INDEX, ACTIVE).await? else {
         return Ok(());
     };
@@ -311,16 +348,29 @@ pub(crate) async fn recover(kv: &dyn astrid_storage::KvStore) -> Result<()> {
     if (!intent.agent && !intent.shared)
         || intent.attempt.is_nil()
         || astrid_capsule::capsule::CapsuleId::new(&intent.capsule).is_err()
-        || intent.committed.as_ref().is_some_and(|ids| {
-            ids.iter().any(|id| {
-                id.len() != 64
-                    || !id
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            })
-        })
     {
         return Err(journal_error("invalid install environment intent"));
+    }
+    let matched = if let Some(expected) = &intent.activation_receipt {
+        let store = store.ok_or_else(|| journal_error("install publication store unavailable"))?;
+        store
+            .capsules()
+            .get_snapshot(
+                &astrid_storage::StateOwner::Principal(intent.owner),
+                &intent.capsule,
+            )
+            .map_err(|error| journal_error(&format!("read install publication: {error}")))?
+            .map(|snapshot| encode_publication(snapshot.publication_identity()))
+            .transpose()?
+            .as_ref()
+            == Some(expected)
+    } else {
+        false
+    };
+    if !env_edit::admit_recovery(intent.activation_receipt.is_some(), matched) {
+        return Err(journal_error(
+            "install publication changed before environment recovery",
+        ));
     }
     Journal { intent, encoded }.finish(kv).await
 }
@@ -461,8 +511,8 @@ mod tests {
                 .as_deref(),
             Some(b"staged text".as_slice())
         );
-        recover(kv.as_ref()).await.unwrap();
-        recover(kv.as_ref()).await.unwrap();
+        recover(kv.as_ref(), Some(&store)).await.unwrap();
+        recover(kv.as_ref(), Some(&store)).await.unwrap();
         assert_eq!(kv.get(agent.namespace(), agent.key()).await.unwrap(), None);
         assert_eq!(
             kv.get(secret.namespace(), secret.key())
@@ -478,33 +528,138 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn recovery_preserves_values_after_the_commit_decision() {
+    async fn prepared_recovery_requires_the_exact_publication_across_reopen() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = AstridHome::from_path(scratch.path());
+        home.ensure().unwrap();
+        let store = open(&home).await;
+        let kv = store.kv();
+        let alias = PrincipalId::default();
+        KvIdentityStore::with_principal_directory(
+            ScopedKvStore::new(Arc::clone(&kv), "system:identity").unwrap(),
+            store.principal_directory(),
+        )
+        .create_principal(alias.clone(), [45; 32])
+        .await
+        .unwrap();
+        let owner = store.principal_directory().uid_for(&alias).unwrap();
+        let id = "install-fixture";
+        let mut journal = Journal::begin(kv.as_ref(), owner, id, true, false, None)
+            .await
+            .unwrap();
+        let key = stage(
+            &journal,
+            kv.as_ref(),
+            EnvStorageScope::Agent,
+            "URL",
+            b"staged",
+        )
+        .await;
+
+        let registry = store.capsules();
+        let package = astrid_storage::CapsulePackage::new(vec![1], vec![2], vec![3]);
+        let publication = registry
+            .install_publication(
+                &StateOwner::Principal(owner),
+                id,
+                &package,
+                astrid_storage::CapsuleInstallExpectation::Absent,
+            )
+            .unwrap();
+        assert!(
+            journal
+                .prepare_activation(kv.as_ref(), owner, "other-capsule", publication)
+                .await
+                .is_err()
+        );
+        journal
+            .prepare_activation(kv.as_ref(), owner, id, publication)
+            .await
+            .unwrap();
+        drop(registry);
+        drop(kv);
+        drop(store);
+
+        let store = open(&home).await;
+        let kv = store.kv();
+        assert!(recover(kv.as_ref(), None).await.is_err());
+        assert!(kv.get(INDEX, ACTIVE).await.unwrap().is_some());
+        recover(kv.as_ref(), Some(&store)).await.unwrap();
+        assert_eq!(
+            kv.get(key.namespace(), key.key()).await.unwrap().as_deref(),
+            Some(b"staged".as_slice()),
+        );
+        assert_eq!(kv.get(INDEX, ACTIVE).await.unwrap(), None);
+
+        let registry = store.capsules();
+        let mut retry = Journal::begin(kv.as_ref(), owner, id, true, false, None)
+            .await
+            .unwrap();
+        retry
+            .prepare_activation(kv.as_ref(), owner, id, publication)
+            .await
+            .unwrap();
+        assert!(
+            registry
+                .remove_checked(
+                    &StateOwner::Principal(owner),
+                    id,
+                    astrid_storage::CapsuleInstallExpectation::Publication(publication),
+                )
+                .unwrap()
+        );
+        let replacement = registry
+            .install_publication(
+                &StateOwner::Principal(owner),
+                id,
+                &package,
+                astrid_storage::CapsuleInstallExpectation::Absent,
+            )
+            .unwrap();
+        assert_ne!(replacement, publication);
+        assert!(matches!(recover(kv.as_ref(), Some(&store)).await,
+            Err(error) if error.to_string().contains("publication changed")));
+        assert!(kv.get(INDEX, ACTIVE).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn failed_activation_settles_compensation_before_restoring_values() {
         let kv = astrid_storage::MemoryKvStore::new();
         let owner = PrincipalUid::from_bytes([43; 32]);
         let mut journal = Journal::begin(&kv, owner, "install-fixture", true, false, None)
             .await
             .unwrap();
         let key = stage(&journal, &kv, EnvStorageScope::Agent, "URL", b"staged").await;
-
-        // Model a stop after the committed intent reached storage and before
-        // the owner can remove the undo row.
-        journal.intent.committed = Some(std::array::from_fn(|_| "a".repeat(64)));
-        assert!(
-            kv.compare_and_swap(
-                INDEX,
-                ACTIVE,
-                Some(&journal.encoded),
-                encode(&journal.intent).unwrap(),
-            )
+        journal
+            .write_decision(&kv, Some(std::array::from_fn(|_| "a".repeat(64))))
             .await
-            .unwrap()
-        );
+            .unwrap();
+        journal.rollback(&kv).await.unwrap();
+        assert_eq!(kv.get(key.namespace(), key.key()).await.unwrap(), None);
+        assert_eq!(kv.get(INDEX, ACTIVE).await.unwrap(), None);
+    }
+    #[tokio::test]
+    async fn stale_handle_cannot_restore_after_the_prepared_decision_reaches_storage() {
+        let kv = astrid_storage::MemoryKvStore::new();
+        let owner = PrincipalUid::from_bytes([47; 32]);
+        let journal = Journal::begin(&kv, owner, "install-fixture", true, false, None)
+            .await
+            .unwrap();
+        let key = stage(&journal, &kv, EnvStorageScope::Agent, "URL", b"staged").await;
 
-        recover(&kv).await.unwrap();
+        let mut durable = Journal {
+            intent: decode(&journal.encoded).unwrap(),
+            encoded: journal.encoded.clone(),
+        };
+        durable
+            .write_decision(&kv, Some(std::array::from_fn(|_| "a".repeat(64))))
+            .await
+            .unwrap();
+        assert!(journal.rollback(&kv).await.is_err());
         assert_eq!(
             kv.get(key.namespace(), key.key()).await.unwrap().as_deref(),
             Some(b"staged".as_slice()),
         );
-        assert_eq!(kv.get(INDEX, ACTIVE).await.unwrap(), None);
+        assert_eq!(kv.get(INDEX, ACTIVE).await.unwrap(), Some(durable.encoded));
     }
 }

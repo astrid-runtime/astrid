@@ -365,19 +365,25 @@ Hosted install now persists one environment intent before staging either
 owner’s values. Each owner writes its undo row atomically with its own
 environment edits. The system intent holds the attempt identifier, immutable
 principal UID, capsule identifier, and expected scopes. The undo values stay
-in the namespace of their original durable owner. Successful activation
-records the exact package publication receipt before clearing the undo rows.
+in the namespace of their original durable owner. The install task records
+the exact package publication receipt before starting live activation. A
+failed receipt write prevents activation. A failed activation durably
+selects compensation before restoring values. Successful activation only
+needs to clear the undo records.
+
 Native startup resolves the intent before opening ingress. Pending recovery
 restores each value only when it still equals the recorded staged value.
-Committed recovery clears the records and retains the staged values. A
-failed recovery blocks startup. The Verus consumer checks the recovery
-decision and preserves the exact target, expected value, and replacement.
+Recovery of a prepared activation requires the current publication to
+match all four recorded object identities. It clears the records and
+retains the staged values if the exact publication still exists. A missing
+or replaced publication blocks startup. The Verus consumer distinguishes a
+refused recovery, cleanup with no restore, and exact conditional restore.
 
 The recovery proof relies on native atomic batch durability, logical-to-durable
 KV resolution and exact value comparison. Package and hook effects still
 need a proof that relates them to the environment decision across crashes. A crash
-after package publication and before the environment commit can leave the
-package published while startup compensates the environment. Recovery can
+after package publication and before recording the activation receipt can
+leave the package published while startup compensates the environment. Recovery can
 also block startup if the recorded principal was reclaimed before its undo row
 could be inspected.
 

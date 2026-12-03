@@ -24,6 +24,12 @@ def defects():
             ),
             env_edit,
         )
+    yield (
+        "Install recovery may clear a prepared intent after publication changes",
+        env_edit,
+        lambda text: replace_once(text, "\n    !prepared || exact_publication\n", "\n    true\n"),
+        env_edit,
+    )
     transaction = Path("crates/astrid-kernel/src/kernel_router/install/transaction_owner.rs")
     yield (
         "Detached install may lose the exact request or its shutdown permit",

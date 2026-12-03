@@ -1,5 +1,7 @@
 //! Compose the production stage and restore selectors on one addressed value.
-use crate::install_env_edit::{Destination, EnvEdit, Recovery, destination, recovery, restoration};
+use crate::install_env_edit::{
+    Destination, EnvEdit, Recovery, admit_recovery, destination, recovery, restoration,
+};
 use vstd::prelude::*;
 
 verus! {
@@ -48,6 +50,23 @@ fn recover_install_value<K, T>(
         Recovery::Clear => None,
         Recovery::Inspect => restoration(exact_staged_value, key, previous, staged),
     }
+}
+
+fn prepared_recovery_refuses_a_replaced_publication<K, T>(
+    prepared: bool,
+    exact_publication: bool,
+    key: K,
+    previous: T,
+    staged: T,
+) -> (out: Option<Option<(K, T, T)>>)
+    ensures out == if prepared {
+        if exact_publication { Some(None) } else { None }
+    } else { Some(Some((key, staged, previous))) },
+{
+    if !admit_recovery(prepared, exact_publication) {
+        return None;
+    }
+    Some(recover_install_value(prepared, true, key, previous, staged))
 }
 
 }

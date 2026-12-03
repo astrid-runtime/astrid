@@ -63,24 +63,42 @@ impl EnvTransaction {
     async fn rollback(self, kernel: &Arc<crate::Kernel>) -> Result<(), String> {
         if let Some(journal) = self.journal {
             journal
-                .finish(kernel.kv.as_ref())
+                .rollback(kernel.kv.as_ref())
                 .await
                 .map_err(|error| error.to_string())?;
         }
         Ok(())
     }
 
-    async fn commit(self, kernel: &crate::Kernel, output: &InstallOutput) -> Result<(), String> {
-        if let Some(journal) = self.journal {
+    async fn prepare_activation(
+        &mut self,
+        kernel: &crate::Kernel,
+        owner: astrid_core::PrincipalUid,
+        output: &InstallOutput,
+    ) -> Result<(), String> {
+        if let Some(journal) = &mut self.journal {
             let publication = output.publication.ok_or_else(|| {
                 "install with environment intent returned no publication receipt".to_owned()
             })?;
             journal
-                .commit(kernel.kv.as_ref(), publication)
+                .prepare_activation(
+                    kernel.kv.as_ref(),
+                    owner,
+                    output.capsule_id.as_str(),
+                    publication,
+                )
                 .await
-                .map_err(|error| format!("commit install environment intent: {error}"))?;
+                .map_err(|error| format!("prepare install environment activation: {error}"))?;
         }
         Ok(())
+    }
+
+    async fn finish_activation(self, kernel: &crate::Kernel) {
+        if let Some(journal) = self.journal
+            && let Err(error) = journal.finish(kernel.kv.as_ref()).await
+        {
+            tracing::error!(%error, "activated install environment journal still requires cleanup");
+        }
     }
 }
 
@@ -247,7 +265,7 @@ async fn execute_install_transaction(
     let admitted_uid = owner;
     let home = kernel.astrid_home.clone();
     let admission = options.hosted_admission.clone();
-    let env_transaction = stage_env_values(
+    let mut env_transaction = stage_env_values(
         kernel,
         target,
         admitted_uid,
@@ -275,6 +293,14 @@ async fn execute_install_transaction(
         },
     };
 
+    if let Some(transaction) = &mut env_transaction
+        && let Err(error) = transaction
+            .prepare_activation(kernel, admitted_uid, &output)
+            .await
+    {
+        return Err(rollback_failed_install(kernel, env_transaction, error).await);
+    }
+
     // Reconcile the exact installed capsule into the live runtime. An upgrade
     // must create a new runtime generation even when its bytes/hash are
     // unchanged (configuration and lifecycle state may have changed); merely
@@ -285,7 +311,7 @@ async fn execute_install_transaction(
         return Err(rollback_failed_install(kernel, env_transaction, error).await);
     }
     if let Some(transaction) = env_transaction {
-        transaction.commit(kernel, &output).await?;
+        transaction.finish_activation(kernel).await;
     }
     crate::capsule_audit::record_capsule_installed(kernel, target, &output).await;
     Ok(output)

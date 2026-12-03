@@ -55,6 +55,12 @@ pub(super) enum Recovery {
     Inspect,
 }
 
+pub(super) fn admit_recovery(prepared: bool, exact_publication: bool) -> (admitted: bool)
+    ensures admitted == (!prepared || exact_publication),
+{
+    !prepared || exact_publication
+}
+
 pub(super) fn recovery(committed: bool) -> (out: Recovery)
     ensures (out is Clear) == committed,
 {
