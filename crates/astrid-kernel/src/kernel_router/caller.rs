@@ -42,6 +42,24 @@ pub(super) fn resolve_caller(message: &IpcMessage) -> Result<PrincipalId, Caller
 pub(super) enum InstallTransport {
     Other,
     SignedNative(Option<astrid_core::profile::device_sessions::DeferredDeviceSession>),
+    Gateway(Option<astrid_events::GatewayInstallAuthority>),
+}
+
+impl InstallTransport {
+    pub(super) fn ingress_denial(&self) -> Option<&'static str> {
+        match self {
+            Self::Other => None,
+            Self::SignedNative(session) => session
+                .as_ref()
+                .and_then(astrid_core::profile::device_sessions::DeferredDeviceSession::admit)
+                .is_none()
+                .then_some("original native install session is no longer live"),
+            Self::Gateway(bearer) => (!bearer
+                .as_ref()
+                .is_some_and(astrid_events::GatewayInstallAuthority::is_live))
+            .then_some("original HTTP install bearer is no longer live"),
+        }
+    }
 }
 
 pub(super) struct ManagementCaller {
@@ -79,12 +97,12 @@ pub(super) fn resolve_management_caller(
         expected_uid: message
             .transport_principal_uid
             .map(astrid_core::identity::PrincipalUid::from_bytes),
-        install_transport: if message.origin == astrid_events::ipc::MessageOrigin::LocalSocket
-            && message.device_key_id.is_some()
-        {
-            InstallTransport::SignedNative(None)
-        } else {
-            InstallTransport::Other
+        install_transport: match message.origin {
+            astrid_events::ipc::MessageOrigin::LocalSocket if message.device_key_id.is_some() => {
+                InstallTransport::SignedNative(None)
+            },
+            astrid_events::ipc::MessageOrigin::RemoteGateway => InstallTransport::Gateway(None),
+            _ => InstallTransport::Other,
         },
     })
 }

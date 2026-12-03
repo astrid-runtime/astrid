@@ -137,8 +137,14 @@ pub(crate) fn spawn_kernel_router(kernel: Arc<crate::Kernel>) -> astrid_runtime:
                             continue;
                         },
                     };
-                    if let InstallTransport::SignedNative(session) = &mut caller.install_transport {
-                        *session = metadata.native_install_session(message);
+                    match &mut caller.install_transport {
+                        InstallTransport::SignedNative(session) => {
+                            *session = metadata.native_install_session(message);
+                        },
+                        InstallTransport::Gateway(bearer) => {
+                            *bearer = metadata.gateway_install_authority(message);
+                        },
+                        InstallTransport::Other => {},
                     }
                     handle_request(
                         &kernel,
@@ -305,18 +311,14 @@ async fn handle_request(
         },
     };
     if matches!(&req, KernelRequest::InstallCapsule { .. })
-        && let InstallTransport::SignedNative(session) = &install_transport
-        && session
-            .as_ref()
-            .and_then(astrid_core::profile::device_sessions::DeferredDeviceSession::admit)
-            .is_none()
+        && let Some(reason) = install_transport.ingress_denial()
     {
         publish_response(
             kernel,
             response_topic,
             caller.as_str(),
             device,
-            KernelResponse::Error("original native install session is no longer live".to_owned()),
+            KernelResponse::Error(reason.to_owned()),
         );
         return;
     }

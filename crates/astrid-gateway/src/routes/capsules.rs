@@ -208,7 +208,9 @@ pub async fn install_capsule(
     req: Request<axum::body::Body>,
 ) -> GatewayResult<Json<serde_json::Value>> {
     let caller = caller_from(&req)?.clone();
+    caller.require_install_identity()?;
     let body: InstallRequest = crate::routes::principals::read_json_body(req).await?;
+    caller.check_lifetime(&state)?;
 
     // GitHub-shaped sources are resolved HERE (the gateway is an
     // uplink). Everything else — a local path, or an arbitrary URL —
@@ -230,7 +232,10 @@ pub async fn install_capsule(
             (body.source, body.workspace, None)
         };
 
-    let client = state.kernel_client_for(&caller)?;
+    caller.check_lifetime(&state)?;
+    let client = state
+        .kernel_client_for(&caller)?
+        .with_install_authority(&caller, &state);
     let resp = client
         .request(KernelRequest::InstallCapsule {
             source,

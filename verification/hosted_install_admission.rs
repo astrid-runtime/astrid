@@ -1,6 +1,9 @@
 //! Exercise the admission gate used by the durable package worker.
-use crate::device_session_phase::poll_deferred_live;
+use crate::bearer_lifetime::Lifetime;
+use crate::device_session_phase::{poll_deferred_live, poll_live};
 use crate::install_admission_decision::run;
+use crate::install_envelope::{Envelope, matches as envelope_matches};
+use crate::principal_binding::{BindingView, with_access};
 use crate::package_publication_identity::CapsulePublicationIdentity;
 use crate::{ObjectId, RootState};
 use vstd::prelude::*;
@@ -55,6 +58,61 @@ fn native_install_receipt(
             requires candidate == owner,
             ensures effect_owner == candidate,
         { candidate })
+}
+
+/// Compose the checked envelope, caller and target bindings, bearer
+/// observations and retirement gate. Only the captured target reaches the
+/// admitted callback. Native code supplies the clock and fence observations.
+fn gateway_install_receipt(
+    caller: BindingView<'_>,
+    target: BindingView<'_>,
+    expected: Envelope<u64, u64, u64, u64>,
+    actual: Envelope<u64, u64, u64, u64>,
+    policy_live: bool,
+    retired: bool,
+    epochs: (u64, u64, u64),
+    fences: (Option<u64>, bool),
+) -> (operation: Option<[u8; 32]>)
+    ensures operation == if caller.live() && target.live()
+        && expected.route == actual.route && expected.payload == actual.payload
+        && expected.subject == actual.subject && expected.owner == actual.owner
+        && policy_live && !retired && epochs.2 < epochs.1
+        && !(fences.0 matches Some(epoch) && epochs.0 <= epoch) && !fences.1
+        { Some(*target.uid) } else { None },
+{
+    let exact = envelope_matches(&expected, &actual);
+    let original = Lifetime { principal: caller.uid, device: Some("device"), issued: epochs.0, expires: epochs.1 };
+    let live = original.live(epochs.2,
+        |_: &[u8; 32]| -> (epoch: Option<u64>) ensures epoch == fences.0, { fences.0 },
+        |_: &[u8; 32], _: &str, _: u64| -> (denied: bool) ensures denied == fences.1, { fences.1 });
+    let owner = *target.uid;
+    let bound = with_access(Some(caller), &target, owner,
+        |selected: [u8; 32]| -> (result: Option<[u8; 32]>)
+            requires selected == owner,
+            ensures result == if exact && live && policy_live && !retired { Some(owner) } else { None },
+        {
+            run(selected,
+                |candidate: [u8; 32]| -> (permit: Option<[u8; 32]>)
+                    requires candidate == owner,
+                    ensures permit == if exact && live && policy_live && !retired
+                        { Some(owner) } else { None },
+                {
+                    if !exact || !live || !policy_live {
+                        None
+                    } else {
+                        poll_live(retired, || -> (admitted: [u8; 32])
+                            ensures admitted == candidate, { candidate })
+                    }
+                },
+                |candidate: [u8; 32]| -> (effect_target: [u8; 32])
+                    requires candidate == owner,
+                    ensures effect_target == candidate,
+                { candidate })
+        });
+    match bound {
+        Ok(effect) => effect,
+        Err(_) => None,
+    }
 }
 
 /// Compose production admission with the exact receipt entries and the

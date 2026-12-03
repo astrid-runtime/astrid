@@ -10,18 +10,81 @@ use uuid::Uuid;
 
 use crate::ipc::{IpcMessage, IpcPayload, MessageOrigin};
 
-struct NativeInstallAuthority {
+mod install_envelope;
+
+struct InstallAuthority<T> {
     envelope: IpcMessage,
-    session: DeferredDeviceSession,
+    admission: T,
 }
 
-impl std::fmt::Debug for NativeInstallAuthority {
+impl<T> std::fmt::Debug for InstallAuthority<T> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // The bound payload can contain staged secrets.
         formatter
-            .debug_struct("NativeInstallAuthority")
+            .debug_struct("InstallAuthority")
             .finish_non_exhaustive()
     }
+}
+
+/// A host-side check of the original HTTP bearer's current lifetime.
+/// The check carries verified claims and never needs the bearer bytes.
+#[derive(Clone)]
+pub struct GatewayInstallAuthority(Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl GatewayInstallAuthority {
+    /// Capture an in-process bearer check. The callback must be nonblocking
+    /// and must not call into kernel admission or session management.
+    pub fn new(check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self(Arc::new(check))
+    }
+
+    /// Read the original bearer lifetime under the gateway's live fences.
+    #[must_use]
+    pub fn is_live(&self) -> bool {
+        self.0()
+    }
+}
+
+type EnvelopeProjection<'a> = install_envelope::Envelope<
+    (&'a crate::ipc::Topic, MessageOrigin, Uuid),
+    &'a Value,
+    (
+        Option<&'a str>,
+        Option<[u8; 32]>,
+        crate::ipc::DeviceStamp<'a>,
+    ),
+    Option<crate::ipc::RequestOwnerId>,
+>;
+
+fn project_install_envelope(message: &IpcMessage) -> Option<EnvelopeProjection<'_>> {
+    let IpcPayload::RawJson(payload) = &message.payload else {
+        return None;
+    };
+    Some(install_envelope::Envelope {
+        route: (&message.topic, message.origin, message.source_id),
+        payload,
+        subject: (
+            message.principal.as_deref(),
+            message.transport_principal_uid,
+            message.device_stamp(),
+        ),
+        owner: message.request_owner,
+    })
+}
+
+fn same_install_envelope(message: &IpcMessage, envelope: &IpcMessage) -> bool {
+    let (Some(expected), Some(actual)) = (
+        project_install_envelope(envelope),
+        project_install_envelope(message),
+    ) else {
+        return false;
+    };
+    install_envelope::matches(&expected, &actual)
+}
+
+fn is_install(message: &IpcMessage) -> bool {
+    matches!(&message.payload, IpcPayload::RawJson(value)
+        if value.get("method").and_then(Value::as_str) == Some("InstallCapsule"))
 }
 
 /// Metadata attached to every event.
@@ -40,7 +103,9 @@ pub struct EventMetadata {
     /// Source component that generated the event.
     pub source: String,
     #[serde(skip)]
-    native_install: Option<Arc<NativeInstallAuthority>>,
+    native_install: Option<Arc<InstallAuthority<DeferredDeviceSession>>>,
+    #[serde(skip)]
+    gateway_install: Option<Arc<InstallAuthority<GatewayInstallAuthority>>>,
 }
 
 impl EventMetadata {
@@ -55,6 +120,7 @@ impl EventMetadata {
             user_id: None,
             source: source.into(),
             native_install: None,
+            gateway_install: None,
         }
     }
 
@@ -68,12 +134,11 @@ impl EventMetadata {
             && message.principal.as_deref() == Some(principal.as_str())
             && message.device_key_id.as_deref() == Some(key.as_str())
             && message.device_registration_id == session.registration().map(Into::into)
-            && let IpcPayload::RawJson(value) = &message.payload
-            && value.get("method").and_then(Value::as_str) == Some("InstallCapsule")
+            && is_install(message)
         {
-            self.native_install = Some(Arc::new(NativeInstallAuthority {
+            self.native_install = Some(Arc::new(InstallAuthority {
                 envelope: message.clone(),
-                session: session.defer_effect(),
+                admission: session.defer_effect(),
             }));
         }
         self
@@ -82,16 +147,47 @@ impl EventMetadata {
     /// Recover the original connection only for the request bound at ingress.
     #[must_use]
     pub fn native_install_session(&self, message: &IpcMessage) -> Option<DeferredDeviceSession> {
-        let NativeInstallAuthority { envelope, session } = self.native_install.as_deref()?;
-        (message.topic == envelope.topic
-            && message.payload == envelope.payload
-            && message.origin == envelope.origin
-            && message.source_id == envelope.source_id
-            && message.principal == envelope.principal
-            && message.transport_principal_uid == envelope.transport_principal_uid
-            && message.device_stamp() == envelope.device_stamp()
-            && message.request_owner == envelope.request_owner)
-            .then(|| session.clone())
+        let InstallAuthority {
+            envelope,
+            admission,
+        } = self.native_install.as_deref()?;
+        same_install_envelope(message, envelope).then(|| admission.clone())
+    }
+
+    /// Bind the exact HTTP install envelope built from authenticated gateway claims.
+    #[must_use]
+    pub fn with_gateway_install(
+        mut self,
+        message: &IpcMessage,
+        admission: GatewayInstallAuthority,
+    ) -> Self {
+        if message.origin == MessageOrigin::RemoteGateway
+            && message.principal.is_some()
+            && message.transport_principal_uid.is_some()
+            && message.request_owner.is_some()
+            && message.device_stamp().fingerprint.is_some()
+                == message.device_stamp().registration.is_some()
+            && is_install(message)
+        {
+            self.gateway_install = Some(Arc::new(InstallAuthority {
+                envelope: message.clone(),
+                admission,
+            }));
+        }
+        self
+    }
+
+    /// Recover the original host-side bearer check only for the intact install.
+    #[must_use]
+    pub fn gateway_install_authority(
+        &self,
+        message: &IpcMessage,
+    ) -> Option<GatewayInstallAuthority> {
+        let InstallAuthority {
+            envelope,
+            admission,
+        } = self.gateway_install.as_deref()?;
+        same_install_envelope(message, envelope).then(|| admission.clone())
     }
 
     /// Set correlation ID.
@@ -949,6 +1045,63 @@ impl AstridEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gateway_install_authority_requires_the_exact_host_envelope() {
+        use crate::ipc::{RequestOwnerId, Topic};
+
+        let mut message = IpcMessage::new(
+            Topic::kernel_request("install_capsule.fixture"),
+            IpcPayload::RawJson(serde_json::json!({
+                "method": "InstallCapsule", "source": "first.capsule"
+            })),
+            Uuid::new_v4(),
+        )
+        .with_principal("fixture".to_owned())
+        .with_origin(MessageOrigin::RemoteGateway)
+        .with_device_key_id("abcdef0123456789")
+        .with_request_owner(RequestOwnerId::generate());
+        message.transport_principal_uid = Some([7; 32]);
+        message.device_registration_id = Some(Uuid::new_v4());
+        let metadata = EventMetadata::new("gateway")
+            .with_gateway_install(&message, GatewayInstallAuthority::new(|| true));
+        assert!(
+            metadata
+                .gateway_install_authority(&message)
+                .unwrap()
+                .is_live()
+        );
+        let roundtrip: EventMetadata =
+            serde_json::from_value(serde_json::to_value(&metadata).unwrap()).unwrap();
+        assert!(roundtrip.gateway_install_authority(&message).is_none());
+
+        let mut legacy = message.clone();
+        legacy.device_registration_id = None;
+        let legacy_meta = EventMetadata::new("gateway")
+            .with_gateway_install(&legacy, GatewayInstallAuthority::new(|| true));
+        assert!(legacy_meta.gateway_install_authority(&legacy).is_none());
+
+        let edits: [fn(&mut IpcMessage); 9] = [
+            |msg: &mut IpcMessage| msg.topic = Topic::kernel_request("install_capsule.other"),
+            |msg| {
+                msg.payload = IpcPayload::RawJson(serde_json::json!({
+                    "method": "InstallCapsule", "source": "second.capsule"
+                }));
+            },
+            |msg| msg.origin = MessageOrigin::LocalSocket,
+            |msg| msg.source_id = Uuid::new_v4(),
+            |msg| msg.principal = Some("other".to_owned()),
+            |msg| msg.transport_principal_uid = Some([8; 32]),
+            |msg| msg.device_key_id = Some("0011223344556677".to_owned()),
+            |msg| msg.device_registration_id = Some(Uuid::new_v4()),
+            |msg| msg.request_owner = Some(RequestOwnerId::generate()),
+        ];
+        for edit in edits {
+            let mut altered = message.clone();
+            edit(&mut altered);
+            assert!(metadata.gateway_install_authority(&altered).is_none());
+        }
+    }
 
     #[test]
     fn test_event_metadata_creation() {

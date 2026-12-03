@@ -5,6 +5,17 @@ from .common import replace_once
 
 
 def defects():
+    envelope = Path("crates/astrid-events/src/event/install_envelope.rs")
+    yield (
+        "Deferred install may ignore the original request owner",
+        envelope,
+        lambda text: replace_once(
+            text,
+            "        && expected.subject == actual.subject && expected.owner == actual.owner" + chr(10) + "}",
+            "        && expected.subject == actual.subject" + chr(10) + "}",
+        ),
+        envelope,
+    )
     retirement = Path("crates/astrid-kernel/src/capsule_retirement/scope.rs")
     yield (
         "Shared-view cleanup may retire the whole runtime",

@@ -37,7 +37,7 @@ pub use bus::{
     EventBus, EventReceiver, HostedElicitAuthority, HostedElicitRejection, HostedElicitReply,
     HostedElicitWait, NativePromptLease, NativePromptLifetime,
 };
-pub use event::{AstridEvent, EventMetadata};
+pub use event::{AstridEvent, EventMetadata, GatewayInstallAuthority};
 pub use ipc::IpcMessage;
 pub use ipc::IpcPayload;
 pub use ipc::IpcRateLimiter;

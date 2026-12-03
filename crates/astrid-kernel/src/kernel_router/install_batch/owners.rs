@@ -113,7 +113,7 @@ impl InstallOwners {
         self.target.uid
     }
 
-    pub(super) const fn target_alias(&self) -> &PrincipalId {
+    pub(in crate::kernel_router) const fn target_alias(&self) -> &PrincipalId {
         &self.target.alias
     }
 

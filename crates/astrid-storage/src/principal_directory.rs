@@ -296,6 +296,30 @@ impl PrincipalDirectory {
         result
     }
 
+    /// Hold both install bindings for synchronous admission, refusing contention.
+    /// The callback must not re-enter the directory or wait for a writer.
+    /// # Errors
+    /// Returns the original input if the directory is busy or either binding changed.
+    pub fn try_with_bound_access<T, R>(
+        &self,
+        caller: (&PrincipalId, PrincipalUid),
+        target: (&PrincipalId, PrincipalUid),
+        input: T,
+        operation: impl FnOnce(T) -> R,
+    ) -> Result<R, T> {
+        let Some(state) = self.inner.try_read() else {
+            return Err(input);
+        };
+        let result = binding::with_access(
+            Some(state.observe(caller.0, &caller.1)),
+            &state.observe(target.0, &target.1),
+            input,
+            operation,
+        );
+        drop(state);
+        result
+    }
+
     /// Resolve a durable UID to its current alias.
     ///
     /// # Errors

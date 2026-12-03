@@ -416,7 +416,7 @@ pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, G
 }
 
 impl CallerContext {
-    fn check_lifetime(&self, state: &GatewayState) -> Result<(), GatewayError> {
+    pub(crate) fn check_lifetime(&self, state: &GatewayState) -> Result<(), GatewayError> {
         if !lifetime::principal_is_live(&self.principal, self.principal_uid, |alias, uid| {
             state
                 .principal_directory
@@ -438,6 +438,28 @@ impl CallerContext {
         (current && self.registration_is_live(state))
             .then_some(())
             .ok_or(GatewayError::Unauthorized)
+    }
+
+    pub(crate) fn require_install_identity(&self) -> Result<(), GatewayError> {
+        (self.principal_uid.is_some()
+            && self.device_key_id.is_some() == self.registration_id.is_some())
+        .then_some(())
+        .ok_or(GatewayError::Unauthorized)
+    }
+
+    pub(crate) fn install_authority(
+        &self,
+        state: &Arc<GatewayState>,
+    ) -> astrid_events::GatewayInstallAuthority {
+        let caller = self.clone();
+        let state = Arc::downgrade(state);
+        astrid_events::GatewayInstallAuthority::new(move || {
+            state.upgrade().is_some_and(|state| {
+                // The kernel checks the same UID and exact registration under
+                // its live directory and profile guards. Do not re-enter them.
+                caller.release_with_fences(&state, || ()).is_ok()
+            })
+        })
     }
 
     fn fences_allow(

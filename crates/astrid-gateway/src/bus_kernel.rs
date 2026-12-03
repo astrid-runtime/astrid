@@ -17,7 +17,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use astrid_core::PrincipalId;
 use astrid_core::kernel_api::{KernelRequest, KernelResponse};
-use astrid_events::ipc::{IpcMessage, IpcPayload, MessageOrigin, Topic};
+use astrid_events::ipc::{IpcMessage, IpcPayload, MessageOrigin, RequestOwnerId, Topic};
 use astrid_events::{AstridEvent, EventBus, EventMetadata};
 use astrid_uplink::kernel_client::{KernelClientError, TimeoutKind, topic_suffix};
 use serde_json::Value;
@@ -45,6 +45,7 @@ pub struct BusKernelClient {
     device_key_id: Option<String>,
     registration: Option<Uuid>,
     expected_source_id: Uuid,
+    install_authority: Option<(RequestOwnerId, astrid_events::GatewayInstallAuthority)>,
     timeout: Duration,
 }
 
@@ -59,6 +60,7 @@ impl BusKernelClient {
             device_key_id: None,
             registration: None,
             expected_source_id,
+            install_authority: None,
             timeout: DEFAULT_TIMEOUT,
         }
     }
@@ -67,15 +69,27 @@ impl BusKernelClient {
     #[must_use]
     pub fn with_device_key_id(mut self, device_key_id: Option<String>) -> Self {
         self.registration = None;
+        self.install_authority = None;
         self.device_key_id = device_key_id;
         self
     }
 
     pub(crate) fn with_authenticated_caller(mut self, caller: &crate::auth::CallerContext) -> Self {
+        self.install_authority = None;
         self.principal_uid = caller.principal_uid.map(|uid| *uid.as_bytes());
         self.device_key_id.clone_from(&caller.device_key_id);
         self.registration = caller.registration_id.map(Into::into);
         self
+    }
+
+    pub(crate) fn with_install_authority(
+        self,
+        caller: &crate::auth::CallerContext,
+        state: &Arc<crate::state::GatewayState>,
+    ) -> Self {
+        let mut client = self.with_authenticated_caller(caller);
+        client.install_authority = Some((caller.request_owner, caller.install_authority(state)));
+        client
     }
 
     /// Override the response timeout (used in tests).
@@ -117,9 +131,16 @@ impl BusKernelClient {
         msg.transport_principal_uid = self.principal_uid;
         let topic = want_response.as_str().to_string();
 
+        let mut metadata = EventMetadata::new("astrid-gateway::bus_kernel");
+        if matches!(req, KernelRequest::InstallCapsule { .. })
+            && let Some((owner, admission)) = &self.install_authority
+        {
+            msg = msg.with_request_owner(*owner);
+            metadata = metadata.with_gateway_install(&msg, admission.clone());
+        }
         let mut receiver = self.bus.subscribe_topic(want_response.as_str());
         self.bus.publish(AstridEvent::Ipc {
-            metadata: EventMetadata::new("astrid-gateway::bus_kernel"),
+            metadata,
             message: msg,
         });
 

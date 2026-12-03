@@ -45,6 +45,19 @@ pub struct DeviceChallenge {
     receiver: watch::Receiver<bool>,
 }
 
+/// One unkeyed effect retained in the authenticated principal's retirement drain.
+pub struct PrincipalEffect {
+    retirement: watch::Receiver<bool>,
+}
+
+impl PrincipalEffect {
+    /// Poll a synchronous admission observation before principal retirement can signal.
+    pub fn with_live_poll<T>(&self, effect: impl FnOnce() -> T) -> Option<T> {
+        let retirement = self.retirement.borrow();
+        phase::poll_live(*retirement, effect)
+    }
+}
+
 /// Held until the serving future and its transport have been dropped.
 #[derive(Debug)]
 pub struct DeviceSession {
@@ -127,6 +140,19 @@ impl DeviceSessions {
             sessions: self.clone(),
             signal,
             receiver,
+        })
+    }
+
+    /// Retain an unkeyed effect in the principal drain without binding a device.
+    /// # Errors
+    /// Refuses if principal retirement closed admission or the registry is unavailable.
+    pub fn principal_effect(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<PrincipalEffect, DeviceSessionError> {
+        let challenge = self.challenge(principal.clone())?;
+        Ok(PrincipalEffect {
+            retirement: challenge.receiver,
         })
     }
 

@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use astrid_core::{PrincipalUid, profile::device_sessions::DeviceSession};
+use astrid_core::{
+    PrincipalUid,
+    profile::device_sessions::{DeviceSession, PrincipalEffect},
+};
 
 mod decision;
 
@@ -10,6 +13,8 @@ mod decision;
 pub enum InstallPermit {
     /// The current policy admits an unstamped compatibility request.
     Policy,
+    /// An unkeyed gateway bearer effect participates in principal retirement.
+    Principal(PrincipalEffect),
     /// This exact registration remains counted until the native effect returns.
     Registered(DeviceSession),
 }

@@ -823,3 +823,6 @@ mod capsule_candidate_ownership;
 
 #[path = "../crates/astrid-kernel/src/capsule_retirement/scope.rs"]
 mod capsule_retirement_scope;
+
+#[path = "../crates/astrid-events/src/event/install_envelope.rs"]
+mod install_envelope;

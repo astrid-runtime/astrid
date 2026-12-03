@@ -56,6 +56,82 @@ pub(super) fn test_state() -> Arc<GatewayState> {
     })
 }
 
+#[tokio::test]
+async fn queued_http_install_rechecks_its_original_verified_bearer() {
+    use astrid_core::kernel_api::{CapsuleInstallAuthority, KernelRequest};
+    use astrid_events::{AstridEvent, EventBus};
+
+    let mut state = test_state();
+    let principal = PrincipalId::new("alice").unwrap();
+    let uid = PrincipalUid::from_bytes([19; 32]);
+    let directory = astrid_storage::PrincipalDirectory::default();
+    directory.register(principal.clone(), uid).unwrap();
+    Arc::get_mut(&mut state).unwrap().principal_directory = Some(directory);
+    let raw = mint_principal_bearer(&state.signing.signer, &principal, Some(uid), 3600);
+    let caller = verify_bearer(&state, &raw).unwrap();
+    caller.require_install_identity().unwrap();
+    let old = mint_bearer(&state.signing.signer, &principal, 3600);
+    assert!(
+        verify_bearer(&state, &old)
+            .unwrap()
+            .require_install_identity()
+            .is_err()
+    );
+    let bus = Arc::new(EventBus::new());
+    let mut requests = bus.subscribe_topic_as("astrid.v1.request.install_capsule.*", "test");
+    let client = crate::bus_kernel::BusKernelClient::new(
+        Arc::clone(&bus),
+        principal.clone(),
+        uuid::Uuid::new_v4(),
+    )
+    .with_install_authority(&caller, &state);
+    let request = tokio::spawn(async move {
+        client
+            .request(KernelRequest::InstallCapsule {
+                source: "/fixture.capsule".to_owned(),
+                workspace: false,
+                target_principal: None,
+                provenance: None,
+                authority: CapsuleInstallAuthority::default(),
+                env: Vec::new(),
+                expected_generation: None,
+                batch: None,
+            })
+            .await
+    });
+    let event = tokio::time::timeout(std::time::Duration::from_secs(3), requests.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let AstridEvent::Ipc { metadata, message } = &*event else {
+        panic!("expected an install request")
+    };
+    assert_eq!(message.request_owner, Some(caller.request_owner));
+    let original = metadata.gateway_install_authority(message).unwrap();
+    assert!(original.is_live());
+    state
+        .revoked_at
+        .write()
+        .unwrap()
+        .insert(principal, caller.issued_at_epoch);
+    assert!(!original.is_live());
+
+    let fresh = CallerContext {
+        issued_at_epoch: caller.issued_at_epoch + 1,
+        request_owner: RequestOwnerId::generate(),
+        ..caller
+    };
+    assert!(fresh.install_authority(&state).is_live());
+    let expired = CallerContext {
+        expires_at_epoch: 0,
+        ..fresh
+    };
+    assert!(!expired.install_authority(&state).is_live());
+
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+}
+
 #[test]
 fn fresh_bearer_round_trips() {
     let state = test_state();
