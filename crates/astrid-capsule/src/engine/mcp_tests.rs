@@ -152,6 +152,15 @@ mod tests {
             std::sync::Arc::new(astrid_events::EventBus::new()),
             None,
         );
+        // for_test(..., 1) reserves PrincipalUid bytes [1; 32]. Environment
+        // resolution refuses prepare unless that UID still names this principal.
+        context
+            .principal_directory
+            .register(
+                context.principal.clone(),
+                astrid_core::PrincipalUid::from_bytes([1; 32]),
+            )
+            .expect("generation-1 test runtime reserves this principal");
         for uplink in [false, true] {
             let mut manifest = dummy_manifest("test-command", vec!["test-command"]);
             manifest.capabilities.uplink = uplink;
