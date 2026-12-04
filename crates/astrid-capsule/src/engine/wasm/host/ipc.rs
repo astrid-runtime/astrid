@@ -63,10 +63,12 @@ const AUDIT_TOPIC: &str = "astrid.v1.audit.entry";
 /// replies in this family through `Topic::admin_response`.
 const KERNEL_ADMIN_RESPONSE_PREFIX: &str = "astrid.v1.admin.response.";
 
-/// Kernel management clients use `astrid.v1.response.<operation>.<correlation>`.
-/// Guest MCP brokers use the single-segment `astrid.v1.response.<request-id>`
-/// form. A manifest's trailing wildcard covers both depths, so the host must
-/// reserve the correlated kernel form before consulting the manifest.
+/// Correlated kernel management clients use
+/// `astrid.v1.response.<operation>.<correlation>`. MCP brokers and some legacy
+/// kernel clients use one-segment suffixes. A manifest's trailing wildcard
+/// covers both depths, so this guard reserves the correlated shape before
+/// consulting the manifest; producer binding for one-segment replies is
+/// tracked separately in #2583.
 fn reserved_guest_reply_topic(topic: &str) -> bool {
     astrid_events::ipc::delivery_failure::is_failure_topic(topic)
         || topic

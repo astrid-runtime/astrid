@@ -190,7 +190,7 @@ impl Topic {
         Self(format!("astrid.v1.request.{suffix}"))
     }
 
-    /// Prefix of every kernel-management response topic.
+    /// Prefix shared by kernel response and MCP broker reply topics.
     pub const KERNEL_RESPONSE_PREFIX: &str = "astrid.v1.response.";
 
     /// A kernel-management response topic: `astrid.v1.response.<suffix>`.
@@ -210,7 +210,10 @@ impl Topic {
     /// `astrid.v1.response.reload_capsule.<correlation>`.
     #[must_use]
     pub fn reload_capsule_response(correlation: impl std::fmt::Display) -> Self {
-        Self(format!("astrid.v1.response.reload_capsule.{correlation}"))
+        Self(format!(
+            "{}reload_capsule.{correlation}",
+            Self::KERNEL_RESPONSE_PREFIX
+        ))
     }
 
     // --- admin family ----------------------------------------------------

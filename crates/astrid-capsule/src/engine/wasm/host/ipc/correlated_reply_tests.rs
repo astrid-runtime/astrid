@@ -31,6 +31,21 @@ async fn guest_cannot_publish_correlated_kernel_reply_through_broker_pattern() {
             .await,
             Err(ErrorCode::CapabilityDenied)
         ));
+
+        state.ingress_principal = Some(astrid_core::PrincipalId::new("alice").unwrap());
+        let frame = serde_json::json!({"topic": topic.as_str(), "payload": {}}).to_string();
+        state.ingress_publication =
+            crate::engine::wasm::host_state::IngressPublication::from_frame(frame.as_bytes());
+        assert!(matches!(
+            IpcHost::publish_as(
+                &mut state,
+                topic.to_string(),
+                "{}".to_owned(),
+                "alice".to_owned(),
+            )
+            .await,
+            Err(ErrorCode::CapabilityDenied)
+        ));
         assert!(receiver.try_recv().is_none());
     }
 }
@@ -49,14 +64,19 @@ async fn neighboring_response_family_remains_guest_publishable() {
 }
 
 #[tokio::test]
-async fn guest_broker_can_still_publish_single_segment_reply() {
-    let topic = "astrid.v1.response.request-id";
-    let mut state = minimal_host_state(tokio::runtime::Handle::current());
-    state.ipc_publish_patterns = vec!["astrid.v1.response.*".to_owned()];
-    let mut receiver = state.event_bus.subscribe_topic(topic);
+async fn guest_single_segment_replies_remain_publishable() {
+    let legacy_kernel_reply = Topic::kernel_response("get_commands");
+    for topic in [
+        "astrid.v1.response.request-id",
+        legacy_kernel_reply.as_str(),
+    ] {
+        let mut state = minimal_host_state(tokio::runtime::Handle::current());
+        state.ipc_publish_patterns = vec!["astrid.v1.response.*".to_owned()];
+        let mut receiver = state.event_bus.subscribe_topic(topic);
 
-    IpcHost::publish(&mut state, topic.to_owned(), "{}".to_owned())
-        .await
-        .expect("single-segment broker reply remains publishable");
-    assert!(receiver.try_recv().is_some());
+        IpcHost::publish(&mut state, topic.to_owned(), "{}".to_owned())
+            .await
+            .expect("one-segment response remains publishable until producer binding");
+        assert!(receiver.try_recv().is_some());
+    }
 }
