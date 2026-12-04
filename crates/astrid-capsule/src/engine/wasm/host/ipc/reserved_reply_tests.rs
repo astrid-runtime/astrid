@@ -40,6 +40,34 @@ async fn guest_cannot_publish_kernel_admin_reply_even_with_a_matching_manifest_p
             .await,
             Err(ErrorCode::CapabilityDenied)
         ));
+
+        state.ingress_principal = Some(astrid_core::PrincipalId::new("alice").unwrap());
+        state.ingress_publication = crate::engine::wasm::host_state::IngressPublication::from_frame(
+            br#"{"topic":"astrid.v1.admin.response.agent.list","payload":{}}"#,
+        );
+        assert!(matches!(
+            IpcHost::publish_as(
+                &mut state,
+                topic.to_owned(),
+                "{}".to_owned(),
+                "alice".to_owned(),
+            )
+            .await,
+            Err(ErrorCode::CapabilityDenied)
+        ));
         assert!(receiver.try_recv().is_none());
     }
+}
+
+#[tokio::test]
+async fn broad_manifest_pattern_still_allows_admin_request_publication() {
+    let topic = "astrid.v1.admin.agent.list";
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.ipc_publish_patterns = vec!["astrid.*".to_owned()];
+    let mut receiver = state.event_bus.subscribe_topic(topic);
+
+    IpcHost::publish(&mut state, topic.to_owned(), "{}".to_owned())
+        .await
+        .expect("admin requests remain publishable");
+    assert!(receiver.try_recv().is_some());
 }

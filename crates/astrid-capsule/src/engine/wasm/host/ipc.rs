@@ -59,8 +59,8 @@ const MAX_RECV_TIMEOUT_MS: u64 = 60_000;
 const AUDIT_TOPIC: &str = "astrid.v1.audit.entry";
 
 /// Kernel-owned replies cannot be minted by a guest, even when its manifest
-/// grants a broad IPC publish pattern. The kernel publishes this family from
-/// its native admin router; the CLI capsule only subscribes to it.
+/// grants a broad IPC publish pattern. The native admin router constructs
+/// replies in this family through `Topic::admin_response`.
 const KERNEL_ADMIN_RESPONSE_PREFIX: &str = "astrid.v1.admin.response.";
 
 /// Whether `pattern` (a subscribe topic pattern) covers the audit topic —
