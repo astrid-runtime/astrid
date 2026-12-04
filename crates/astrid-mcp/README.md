@@ -27,7 +27,7 @@ Both clients are cheaply cloneable. All clones share the same `ServerManager`, t
 
 Binary hash verification runs before any process spawns. If a `binary_hash` is configured, the server binary is read, BLAKE3-hashed, and compared. Mismatch aborts with `McpError::BinaryHashMismatch`. No fallback, no override.
 
-Untrusted servers (the default) are wrapped in an OS-level sandbox via `astrid-workspace`. Trusted servers (`trusted = true`) run natively.
+Untrusted servers (the default) are admitted only on Linux, where the default sandbox policy wraps them in bubblewrap via `astrid-workspace`. Non-Linux hosts refuse that launch: `sandbox-exec` is not durable process custody across restart. `trusted = true` is an explicit operator exclusion: the process starts directly, without an OS sandbox and without a restart-custody claim.
 
 ## Reactive tool cache
 

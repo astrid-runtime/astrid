@@ -28,10 +28,13 @@ impl ServerManager {
             McpError::ConfigError(format!("No command specified for stdio server {name}"))
         })?;
 
-        let mut cmd = if config.trusted {
-            build_unsandboxed_command(name, command, config)
-        } else {
-            self.build_sandboxed_command(name, command, config)?
+        let mut cmd = match super::stdio::native_stdio_launch(config)? {
+            super::stdio::NativeStdioLaunch::Direct => {
+                build_unsandboxed_command(name, command, config)
+            },
+            super::stdio::NativeStdioLaunch::Sandboxed => {
+                self.build_sandboxed_command(name, command, config)?
+            },
         };
 
         // Redirect capsule stderr to a per-capsule daily log file if configured.

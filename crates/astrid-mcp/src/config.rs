@@ -82,11 +82,17 @@ pub struct ServerConfig {
     pub auto_start: bool,
     /// Description for users.
     pub description: Option<String>,
-    /// Whether this server is trusted (runs natively vs WASM sandbox).
+    /// Whether this server is an explicit trusted native exclusion.
     ///
-    /// When `false` (default), the server process is wrapped in an OS-level
-    /// sandbox (bwrap on Linux, sandbox-exec on macOS) that restricts
-    /// filesystem and optionally network access.
+    /// When `false` (default), Linux admits the launch and, under the
+    /// default sandbox policy, wraps the process in bubblewrap.
+    /// Non-Linux hosts refuse the launch: an OS sandbox such as
+    /// `sandbox-exec` confines one process and is not durable custody
+    /// across restart.
+    ///
+    /// When `true`, the process is started directly, without an OS sandbox
+    /// and without a restart-custody claim. This is an operator exclusion,
+    /// not a sandbox.
     #[serde(default)]
     pub trusted: bool,
     /// Whether to allow network access when sandboxed.
@@ -155,7 +161,10 @@ impl ServerConfig {
         }
     }
 
-    /// Mark this server as trusted (native execution).
+    /// Mark this server as an explicit trusted exclusion.
+    ///
+    /// The process starts directly, without an OS sandbox and without a
+    /// restart-custody claim. Untrusted servers remain the default.
     #[must_use]
     pub fn trusted(mut self) -> Self {
         self.trusted = true;

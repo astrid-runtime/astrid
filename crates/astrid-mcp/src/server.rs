@@ -18,6 +18,7 @@ use crate::capabilities::{AstridClientHandler, ServerNotice};
 use crate::config::{RestartPolicy, ServerConfig, ServersConfig, Transport};
 use crate::error::{McpError, McpResult};
 mod startup;
+mod stdio;
 use crate::types::{ServerInfo, ToolDefinition};
 
 use tokio::sync::mpsc;
