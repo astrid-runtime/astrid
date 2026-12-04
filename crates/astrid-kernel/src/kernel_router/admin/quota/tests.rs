@@ -17,6 +17,7 @@ async fn production_row(
         Topic::from_raw("astrid.v1.admin.quota.set"),
         caller.clone(),
         device,
+        crate::kernel_router::response::ResponseRecipient::default(),
         AdminKernelRequest {
             request_id: Some("quota-audit".into()),
             kind: AdminRequestKind::QuotaSet {

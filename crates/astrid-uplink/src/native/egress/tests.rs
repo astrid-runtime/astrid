@@ -24,6 +24,62 @@ fn terminal_failure_is_delivered_only_to_its_captured_owner() {
 }
 
 #[test]
+fn same_device_management_reply_reaches_only_the_requesting_socket() {
+    let bus = Arc::new(EventBus::new());
+    let registry = Registry::install(&bus);
+    let owner = RequestOwnerId::generate();
+    let peer_owner = RequestOwnerId::generate();
+    let mut requesting = registry.subscribe("alice".to_owned(), Some("device-a".to_owned()), owner);
+    let mut peer = registry.subscribe("alice".to_owned(), Some("device-a".to_owned()), peer_owner);
+    let mut message = IpcMessage::new(
+        Topic::from_raw("astrid.v1.response.status.request-a"),
+        IpcPayload::RawJson(serde_json::json!({"status":"Success"})),
+        uuid::Uuid::nil(),
+    )
+    .with_principal("alice")
+    .with_request_owner(owner);
+    message.device_key_id = Some("device-a".to_owned());
+    let _ = bus.publish(AstridEvent::Ipc {
+        metadata: EventMetadata::new("kernel_router"),
+        message,
+    });
+    assert!(requesting.try_recv().is_ok());
+    assert!(matches!(peer.try_recv(), Err(TryRecvError::Empty)));
+}
+
+#[test]
+fn unowned_management_replies_never_enter_native_socket_queues() {
+    let bus = Arc::new(EventBus::new());
+    let registry = Registry::install(&bus);
+    let owner = RequestOwnerId::generate();
+    let mut socket = registry.subscribe("alice".to_owned(), None, owner);
+    let mut sibling = registry.subscribe("alice".to_owned(), None, RequestOwnerId::generate());
+    for topic in [
+        "astrid.v1.response.status.request-a",
+        "astrid.v1.admin.response.agent.list",
+    ] {
+        let message = IpcMessage::new(
+            Topic::from_raw(topic),
+            IpcPayload::RawJson(serde_json::json!({"status":"Success"})),
+            uuid::Uuid::nil(),
+        )
+        .with_principal("alice");
+        let _ = bus.publish(AstridEvent::Ipc {
+            metadata: EventMetadata::new("test"),
+            message,
+        });
+        assert!(
+            matches!(socket.try_recv(), Err(TryRecvError::Empty)),
+            "{topic}"
+        );
+        assert!(
+            matches!(sibling.try_recv(), Err(TryRecvError::Empty)),
+            "{topic}"
+        );
+    }
+}
+
+#[test]
 fn unanswered_human_requests_have_a_bounded_lifetime_on_the_connection() {
     let queue = EgressQueue::new();
     let owner = RequestOwnerId::generate();

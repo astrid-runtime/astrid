@@ -5,9 +5,12 @@
 
 use std::collections::HashMap;
 
+use astrid_core::PrincipalUid;
+
 use crate::context::CapsuleContext;
 use crate::error::CapsuleResult;
 use crate::manifest::{CapsuleManifest, EnvDef};
+use crate::registry::RuntimeScope;
 
 /// Build an [`OnboardingField`] from a manifest [`EnvDef`].
 ///
@@ -71,11 +74,11 @@ pub(crate) fn build_onboarding_field(
 /// never satisfy this lookup.
 async fn host_control_env_value(
     ctx: &CapsuleContext,
+    uid: PrincipalUid,
     capsule: &str,
     key: &str,
     def: &EnvDef,
 ) -> Option<String> {
-    let uid = ctx.principal_directory.uid_for(&ctx.principal).ok()?;
     let backend = ctx.kv.backend();
     let is_secret = def.env_type.eq_ignore_ascii_case("secret");
     let principal = if is_secret {
@@ -131,7 +134,26 @@ pub(crate) async fn resolve_env(
     ctx: &CapsuleContext,
     reserved_keys: &[String],
     source: &str,
+    runtime_scope: Option<RuntimeScope>,
 ) -> CapsuleResult<HashMap<String, String>> {
+    let expected_owner = match runtime_scope {
+        Some(RuntimeScope::Principal(uid)) => Some(uid),
+        Some(RuntimeScope::SystemResident) | None => None,
+    };
+    let assert_owner = |uid| match ctx
+        .principal_directory
+        .with_live_uid_binding(uid, |alias| Ok(alias == &ctx.principal))
+    {
+        Ok(Some(true)) => Ok(uid),
+        _ => Err(crate::error::CapsuleError::ExecutionFailed(format!(
+            "cannot resolve capsule '{}' environment: principal '{}' changed owners or is unavailable",
+            manifest.package.name, ctx.principal,
+        ))),
+    };
+    let owner = match expected_owner {
+        Some(uid) => Some(assert_owner(uid)?),
+        None => ctx.principal_directory.uid_for(&ctx.principal).ok(),
+    };
     let mut resolved = HashMap::new();
     let mut onboarding_fields = Vec::new();
 
@@ -145,7 +167,11 @@ pub(crate) async fn resolve_env(
             continue;
         }
 
-        if let Some(val) = host_control_env_value(ctx, &manifest.package.name, key, def).await {
+        let control_value = match owner {
+            Some(uid) => host_control_env_value(ctx, uid, &manifest.package.name, key, def).await,
+            None => None,
+        };
+        if let Some(val) = control_value {
             resolved.insert(key.clone(), val);
         } else if def.enum_values.len() > 1 {
             // Multi-choice enum fields always go through onboarding.
@@ -162,6 +188,9 @@ pub(crate) async fn resolve_env(
         }
     }
 
+    if let Some(uid) = expected_owner {
+        assert_owner(uid)?;
+    }
     if !onboarding_fields.is_empty() {
         let missing_display: String = onboarding_fields
             .iter()
@@ -307,11 +336,75 @@ type = "string"
             directory,
             &format!("{principal}:capsule:astrid-capsule-openai-compat"),
         );
-        let resolved = resolve_env(&openai_compat_manifest(), &ctx, &[], "test")
-            .await
-            .expect("staged control env must load");
+        let resolved = resolve_env(
+            &openai_compat_manifest(),
+            &ctx,
+            &[],
+            "test",
+            Some(RuntimeScope::Principal(uid)),
+        )
+        .await
+        .expect("staged control env must load");
         assert_eq!(resolved.get("api_key").map(String::as_str), Some("sk-test"));
         assert_eq!(resolved.get("temperature").map(String::as_str), Some("0.7"));
+    }
+
+    #[tokio::test]
+    async fn principal_activation_does_not_read_a_replacement_owners_environment() {
+        let backend = Arc::new(MemoryKvStore::new());
+        let principal = PrincipalId::new("owner").unwrap();
+        let former = PrincipalId::new("former-owner").unwrap();
+        let directory = PrincipalDirectory::default();
+        let original = uid("original");
+        let replacement = uid("replacement");
+        directory.register(principal.clone(), original).unwrap();
+        directory.rename(original, &principal, former).unwrap();
+        directory.register(principal.clone(), replacement).unwrap();
+        let manifest = openai_compat_manifest();
+
+        let env = astrid_storage::env::principal_env_store(
+            backend.clone(),
+            replacement,
+            &manifest.package.name,
+        )
+        .unwrap();
+        set_env(&env, "temperature", "0.8").await.unwrap();
+        let secret = astrid_storage::env::principal_secret_store(
+            backend.clone(),
+            replacement,
+            &manifest.package.name,
+        )
+        .unwrap();
+        secret
+            .set(
+                &format!("{SECRET_KEY_PREFIX}api_key"),
+                b"test-only".to_vec(),
+            )
+            .await
+            .unwrap();
+
+        let ctx = context_for_principal(backend, directory, principal, "owner:capsule:fixture");
+        let result = resolve_env(
+            &manifest,
+            &ctx,
+            &[],
+            "test",
+            Some(RuntimeScope::Principal(original)),
+        )
+        .await;
+        assert!(matches!(result, Err(error) if error.to_string().contains("changed owners")));
+
+        let current = resolve_env(
+            &manifest,
+            &ctx,
+            &[],
+            "test",
+            Some(RuntimeScope::Principal(replacement)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(current["temperature"], "0.8");
+        assert_eq!(current["api_key"], "test-only");
     }
 
     #[tokio::test]
@@ -327,7 +420,7 @@ type = "string"
         guest.set("temperature", b"1".to_vec()).await.unwrap();
 
         let ctx = context_with_directory(backend, directory, &guest_ns);
-        let err = resolve_env(&openai_compat_manifest(), &ctx, &[], "test")
+        let err = resolve_env(&openai_compat_manifest(), &ctx, &[], "test", None)
             .await
             .expect_err("guest keys must not satisfy host control env");
         let msg = err.to_string();
@@ -358,7 +451,7 @@ type = "string"
             directory,
             &format!("{principal}:capsule:astrid-capsule-openai-compat"),
         );
-        let err = resolve_env(&openai_compat_manifest(), &ctx, &[], "test")
+        let err = resolve_env(&openai_compat_manifest(), &ctx, &[], "test", None)
             .await
             .expect_err("missing api_key must onboarding");
         let msg = err.to_string();
@@ -409,7 +502,7 @@ type = "string"
             assigned.clone(),
             &format!("{assigned}:capsule:astrid-capsule-openai-compat"),
         );
-        let resolved = resolve_env(&openai_compat_manifest(), &ctx, &[], "test")
+        let resolved = resolve_env(&openai_compat_manifest(), &ctx, &[], "test", None)
             .await
             .expect("shared install secret must satisfy a principal with no Agent api_key");
         assert_eq!(resolved.get("api_key").map(String::as_str), Some("sk-site"));
@@ -456,7 +549,7 @@ type = "string"
             directory,
             &format!("{principal}:capsule:astrid-capsule-openai-compat"),
         );
-        let resolved = resolve_env(&openai_compat_manifest(), &ctx, &[], "test")
+        let resolved = resolve_env(&openai_compat_manifest(), &ctx, &[], "test", None)
             .await
             .expect("agent secret must win over shared");
         assert_eq!(

@@ -1,5 +1,7 @@
 //! `ServerNotice` — in-process notifications from an MCP server connection.
 
+use std::sync::Arc;
+
 use crate::types::ToolDefinition;
 
 use super::bridge::BridgeChannelInfo;
@@ -19,10 +21,20 @@ pub(super) const MAX_PLATFORM_USER_ID_BYTES: usize = 512;
 /// Maximum size for the opaque context JSON payload in inbound messages (64 KB).
 pub(super) const MAX_CONTEXT_BYTES: usize = 64 * 1024;
 
+/// Identity of one live or negotiating MCP connection.
+#[derive(Clone, Default)]
+pub(crate) struct ConnectionIdentity(Arc<()>);
+
+impl ConnectionIdentity {
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// Notification from a running MCP server about a state change.
 ///
 /// Sent over an internal channel from `AstridClientHandler` to `McpClient`
-/// so that tools caches and other state can be updated without polling.
+/// so that the installed tool list and other state can be updated without polling.
 ///
 /// # Trust boundary
 ///
@@ -36,6 +48,8 @@ pub(crate) enum ServerNotice {
     ToolsRefreshed {
         /// Name of the server whose tools changed.
         server_name: String,
+        /// Connection that received the list from the peer.
+        connection: ConnectionIdentity,
         /// Updated tool list (already converted to `ToolDefinition`).
         tools: Vec<ToolDefinition>,
     },

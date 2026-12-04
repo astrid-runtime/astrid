@@ -90,9 +90,9 @@ use astrid_events::kernel_api::{
 use tracing::warn;
 
 use super::caller::{CallerResolutionError, MANAGEMENT_CALLER_REQUIRED};
+use super::response::{ResponseRecipient, publish_response_for};
 use super::{
-    AdminAuditEntry, AuthorityScope, publish_response, record_admin_audit, resolve_caller,
-    resolve_device_key_id,
+    AdminAuditEntry, AuthorityScope, record_admin_audit, resolve_caller, resolve_device_key_id,
 };
 use request_authorization::{
     AdminAuthorizationContext, authorize_admin_request, record_admin_request_failure,
@@ -156,11 +156,13 @@ pub(crate) fn spawn_admin_router(kernel: Arc<crate::Kernel>) -> astrid_runtime::
                             let kernel = Arc::clone(&kernel);
                             let response_topic = admin_response_topic(&message.topic);
                             let device_key_id = resolve_device_key_id(message);
+                            let recipient = ResponseRecipient::from_message(message);
                             astrid_runtime::spawn(async move {
                                 reject_admin_request_without_caller(
                                     &kernel,
                                     response_topic,
                                     device_key_id,
+                                    recipient,
                                     req,
                                     error,
                                 )
@@ -172,8 +174,10 @@ pub(crate) fn spawn_admin_router(kernel: Arc<crate::Kernel>) -> astrid_runtime::
                     let kernel = Arc::clone(&kernel);
                     let topic = message.topic.clone();
                     let device_key_id = resolve_device_key_id(message);
+                    let recipient = ResponseRecipient::from_message(message);
                     astrid_runtime::spawn(async move {
-                        handle_admin_request(&kernel, topic, caller, device_key_id, req).await;
+                        handle_admin_request(&kernel, topic, caller, device_key_id, recipient, req)
+                            .await;
                     });
                 },
                 Err(e) => {
@@ -195,16 +199,18 @@ async fn reject_admin_request_without_caller(
     kernel: &Arc<crate::Kernel>,
     response_topic: Topic,
     device_key_id: Option<String>,
+    recipient: ResponseRecipient,
     req: AdminKernelRequest,
     error: CallerResolutionError,
 ) {
     let caller = PrincipalId::anonymous();
     let Some(_work) = kernel.runtime_work.admit() else {
-        publish_response(
+        publish_response_for(
             kernel,
             response_topic,
             caller.as_str(),
             device_key_id.as_deref(),
+            recipient,
             AdminKernelResponse::for_request(
                 req.request_id,
                 AdminResponseBody::Error("runtime is shutting down".into()),
@@ -232,11 +238,12 @@ async fn reject_admin_request_without_caller(
         },
     )
     .await;
-    publish_response(
+    publish_response_for(
         kernel,
         response_topic,
         caller.as_str(),
         device_key_id.as_deref(),
+        recipient,
         AdminKernelResponse::for_request(
             req.request_id,
             AdminResponseBody::Error(MANAGEMENT_CALLER_REQUIRED.to_string()),
@@ -809,6 +816,7 @@ async fn handle_redeem_admin_request(
     request_id: Option<String>,
     caller: PrincipalId,
     device_key_id: Option<String>,
+    recipient: ResponseRecipient,
     kind: AdminRequestKind,
 ) {
     let method = admin_request_method(&kind);
@@ -831,11 +839,12 @@ async fn handle_redeem_admin_request(
         },
     )
     .await;
-    publish_response(
+    publish_response_for(
         kernel,
         response_topic,
         caller.as_str(),
         device_key_id.as_deref(),
+        recipient,
         AdminKernelResponse::for_request(request_id, body),
     );
 }
@@ -845,16 +854,18 @@ async fn handle_admin_request(
     topic: Topic,
     caller: PrincipalId,
     device_key_id: Option<String>,
+    recipient: ResponseRecipient,
     req: AdminKernelRequest,
 ) {
     let response_topic = admin_response_topic(&topic);
     let request_id = req.request_id.clone();
     let Some(_work) = kernel.runtime_work.admit() else {
-        publish_response(
+        publish_response_for(
             kernel,
             response_topic,
             caller.as_str(),
             device_key_id.as_deref(),
+            recipient,
             AdminKernelResponse::for_request(
                 request_id,
                 AdminResponseBody::Error("runtime is shutting down".to_owned()),
@@ -872,6 +883,7 @@ async fn handle_admin_request(
             request_id,
             caller,
             device_key_id,
+            recipient,
             req.kind,
         )
         .await;
@@ -901,11 +913,12 @@ async fn handle_admin_request(
     let authorization = match authorize_admin_request(kernel, &context, &req.kind).await {
         Ok(authorization) => authorization,
         Err(error) => {
-            publish_response(
+            publish_response_for(
                 kernel,
                 response_topic,
                 caller.as_str(),
                 device_key_id.as_deref(),
+                recipient,
                 AdminKernelResponse::for_request(request_id, AdminResponseBody::Error(error)),
             );
             return;
@@ -922,11 +935,12 @@ async fn handle_admin_request(
     if success_row_skipped && let Some(error) = audit_handlers::skipped_row_failure(&body) {
         record_admin_request_failure(kernel, &context, &error).await;
     }
-    publish_response(
+    publish_response_for(
         kernel,
         response_topic,
         caller.as_str(),
         device_key_id.as_deref(),
+        recipient,
         AdminKernelResponse::for_request(request_id, body),
     );
 }

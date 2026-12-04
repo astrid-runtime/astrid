@@ -230,6 +230,7 @@ pub struct Kernel {
     pub session_id: SessionId,
     /// The global IPC message bus.
     pub event_bus: Arc<EventBus>,
+    audit_publisher: astrid_events::AuditPublisher,
     /// The process manager (loaded WASM capsules).
     pub capsules: Arc<RwLock<CapsuleRegistry>>,
     /// The secure MCP client with capability-based authorization and audit
@@ -1014,7 +1015,8 @@ impl Kernel {
         })?;
         let workspace_root = workspace_selection.project_root().to_path_buf();
 
-        let event_bus = Arc::new(EventBus::new());
+        let (event_bus, audit_publisher) = EventBus::new_with_audit_publisher();
+        let event_bus = Arc::new(event_bus);
         let capsules = Arc::new(RwLock::new(CapsuleRegistry::new()));
 
         // The canonical runtime has no native principal-home authority. Home
@@ -1310,6 +1312,7 @@ impl Kernel {
         let kernel = Arc::new(Self {
             session_id: session_id.clone(),
             event_bus,
+            audit_publisher,
             capsules,
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             mcp,
@@ -3330,7 +3333,8 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
         .expect("test kernel: ensure astrid home dir tree");
 
     let session_id = SessionId::SYSTEM;
-    let event_bus = Arc::new(EventBus::new());
+    let (event_bus, audit_publisher) = EventBus::new_with_audit_publisher();
+    let event_bus = Arc::new(event_bus);
     let capsules = Arc::new(RwLock::new(CapsuleRegistry::new()));
 
     // Use the same authoritative principal-store composition as native boot.
@@ -3407,6 +3411,7 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
     let kernel = Arc::new(Kernel {
         session_id: session_id.clone(),
         event_bus,
+        audit_publisher,
         capsules,
         mcp,
         capabilities,

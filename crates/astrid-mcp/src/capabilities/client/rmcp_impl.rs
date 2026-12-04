@@ -288,6 +288,7 @@ impl rmcp::ClientHandler for AstridClientHandler {
         if let Some(ref tx) = self.notice_tx {
             let _ = tx.send(ServerNotice::ToolsRefreshed {
                 server_name: server.clone(),
+                connection: self.connection.clone(),
                 tools,
             });
         }
