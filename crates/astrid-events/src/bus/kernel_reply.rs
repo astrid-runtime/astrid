@@ -26,7 +26,7 @@ impl KernelReplyPublisher {
         event: AstridEvent,
         acquire: impl FnOnce() -> Option<G>,
     ) -> Option<usize> {
-        bus.publish_reserved_guarded((event, Some(self)), None, None, Vec::new(), acquire)
+        bus.publish_reserved_guarded((event, Some(self)), None, None, Vec::new(), None, acquire)
     }
 }
 

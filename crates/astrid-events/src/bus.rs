@@ -8,6 +8,8 @@ use tracing::{debug, trace, warn};
 
 use astrid_core::PrincipalId;
 
+mod audit_publisher;
+pub use audit_publisher::AuditPublisher;
 mod dispatch;
 mod guest_route;
 pub use guest_route::{GuestAuditScope, GuestRouteScope};
@@ -104,6 +106,7 @@ pub struct EventBus {
     native_prompts: Arc<native_prompt::NativePromptObservers>,
     native_grant_results: Arc<native_grant_result::NativeGrantResultObservers>,
     hosted_elicits: Option<Arc<hosted_elicit::Waiters>>,
+    audit_publisher: Option<Arc<()>>,
     /// Channel capacity.
     capacity: usize,
     /// Monotonic sequence counter for IPC message ordering.
@@ -146,6 +149,7 @@ impl EventBus {
             native_prompts: Arc::default(),
             native_grant_results: Arc::default(),
             hosted_elicits: None,
+            audit_publisher: None,
             capacity,
             ipc_seq: Arc::new(AtomicU64::new(1)),
             publish_order: Arc::new(parking_lot::ReentrantMutex::new(())),
@@ -191,7 +195,7 @@ impl EventBus {
         event: AstridEvent,
         acquire: impl FnOnce() -> Option<G>,
     ) -> Option<usize> {
-        self.publish_reserved_guarded((event, None), None, None, Vec::new(), acquire)
+        self.publish_reserved_guarded((event, None), None, None, Vec::new(), None, acquire)
     }
 
     fn requires_private_transport(&self, event: &AstridEvent) -> bool {
@@ -213,7 +217,7 @@ impl EventBus {
         &self,
         event: AstridEvent,
     ) -> Result<crate::ReservedPublication<'_>, crate::DeliveryAdmissionError> {
-        if self.requires_private_transport(&event) {
+        if self.requires_private_transport(&event) || !self.admits_audit(&event, None) {
             return Err(crate::DeliveryAdmissionError::Closed);
         }
         let admitter = match self.delivery_admitter.read().as_ref() {
@@ -333,6 +337,7 @@ impl EventBus {
             delivery,
             handoff,
             guards,
+            None,
             acquire,
         )
         .ok_or(crate::DeliveryAdmissionError::Closed)
@@ -345,7 +350,7 @@ impl EventBus {
         handoff: Option<crate::ordered_delivery::ReservedHandoff>,
         guards: Vec<crate::RouteCommitGuard>,
     ) -> usize {
-        self.publish_reserved_guarded((event, None), delivery, handoff, guards, || Some(()))
+        self.publish_reserved_guarded((event, None), delivery, handoff, guards, None, || Some(()))
             .unwrap_or(0)
     }
 
@@ -355,9 +360,18 @@ impl EventBus {
         delivery: Option<Box<dyn crate::ReservedEventDelivery>>,
         handoff: Option<crate::ordered_delivery::ReservedHandoff>,
         guards: Vec<crate::RouteCommitGuard>,
+        audit: Option<&AuditPublisher>,
         acquire: impl FnOnce() -> Option<G>,
     ) -> Option<usize> {
-        if !self.prepare_kernel_reply(&mut event, publisher)
+        if !self.admits_audit(&event, audit) {
+            return None;
+        }
+        // The bus-bound audit handle also authenticates the kernel reply
+        // stamp. Ordinary callers cannot acquire either handle.
+        let audit_reply = audit
+            .and_then(|_| self.kernel_reply_stamp.clone())
+            .map(KernelReplyPublisher);
+        if !self.prepare_kernel_reply(&mut event, publisher.or(audit_reply.as_ref()))
             || self.requires_private_transport(&event)
         {
             return None;
@@ -811,6 +825,7 @@ impl Clone for EventBus {
             native_prompts: Arc::clone(&self.native_prompts),
             native_grant_results: Arc::clone(&self.native_grant_results),
             hosted_elicits: self.hosted_elicits.clone(),
+            audit_publisher: self.audit_publisher.clone(),
             capacity: self.capacity,
             ipc_seq: Arc::clone(&self.ipc_seq),
             publish_order: Arc::clone(&self.publish_order),

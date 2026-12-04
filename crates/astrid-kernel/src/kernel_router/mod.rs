@@ -1073,7 +1073,7 @@ async fn record_admin_audit(kernel: &crate::Kernel, entry: AdminAuditEntry<'_>) 
         uuid::Uuid::nil(),
     )
     .with_principal(caller.to_string());
-    let _ = kernel.reply_publisher.publish(
+    let _ = kernel.audit_publisher.publish(
         &kernel.event_bus,
         astrid_events::AstridEvent::Ipc {
             metadata: astrid_events::EventMetadata::new("kernel_router::audit")

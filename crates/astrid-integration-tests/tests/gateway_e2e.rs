@@ -54,7 +54,7 @@ use astrid_audit::{AuditAction, AuditOutcome, AuthorizationProof};
 use astrid_core::kernel_api::{AdminRequestKind, AdminResponseBody};
 use astrid_core::{AuthMethod, DeviceKey, DeviceScope, PrincipalId, PrincipalProfile};
 use astrid_events::AstridEvent;
-use astrid_events::ipc::{IpcMessage, IpcPayload, Topic};
+use astrid_events::ipc::{IpcPayload, Topic};
 use astrid_gateway::{GatewayConfig, GatewayState, routes};
 use astrid_storage::{IdentityStore, KvIdentityStore, ScopedKvStore};
 use axum::Router;
@@ -508,43 +508,20 @@ async fn check_unauthenticated_routes(router: Router) {
     );
 }
 
-async fn check_audit_bus_roundtrip(event_bus: &astrid_events::EventBus) {
-    let mut bus_rx = event_bus.subscribe_topic("astrid.v1.audit.entry");
-    let payload = serde_json::json!({
-        "ts_epoch": 1_700_000_000_u64,
-        "method": "TestRoundTrip",
-        "required_capability": "none",
-        "principal": PrincipalId::default().to_string(),
-        "target_principal": serde_json::Value::Null,
-        "params": serde_json::Value::Null,
-        "outcome": "success",
-    });
-    let msg = IpcMessage::new(
-        Topic::audit_entry(),
-        IpcPayload::RawJson(payload.clone()),
-        uuid::Uuid::nil(),
-    );
-    event_bus.publish(AstridEvent::Ipc {
-        metadata: astrid_events::EventMetadata::new("gateway_e2e_test"),
-        message: msg,
-    });
-
-    let recv = tokio::time::timeout(std::time::Duration::from_secs(2), bus_rx.recv()).await;
-    let event = recv
-        .expect("audit event timed out within 2s — bus wiring is broken")
+async fn check_audit_bus_roundtrip(event_bus: &astrid_events::EventBus, state: &GatewayState) {
+    let mut bus_rx = event_bus.subscribe_topic(Topic::AUDIT_ENTRY);
+    request_audit_marker(state, &PrincipalId::default(), "TestRoundTrip").await;
+    let event = tokio::time::timeout(Duration::from_secs(2), bus_rx.recv())
+        .await
+        .expect("audit event timed out within 2s")
         .expect("event sender dropped before publish");
-    if let AstridEvent::Ipc { message, .. } = &*event {
-        if let IpcPayload::RawJson(v) = &message.payload {
-            assert_eq!(
-                v["method"], "TestRoundTrip",
-                "payload must round-trip intact"
-            );
-        } else {
-            panic!("expected RawJson payload, got {:?}", message.payload);
-        }
-    } else {
-        panic!("expected Ipc event variant");
-    }
+    let AstridEvent::Ipc { message, .. } = &*event else {
+        panic!("expected an IPC audit event");
+    };
+    let IpcPayload::RawJson(payload) = &message.payload else {
+        panic!("expected a JSON audit payload");
+    };
+    assert_eq!(payload["params"]["params"]["capsule"], "TestRoundTrip");
 }
 
 async fn check_bearer_roundtrip(router: Router, state: &GatewayState) {
@@ -754,12 +731,8 @@ async fn kernel_and_gateway_boot_against_shared_home() {
 
     // ── Audit event bus round-trip ──────────────────────────────
     //
-    // Subscribe to the same topic the SSE handler uses, then
-    // publish a synthetic audit event via the kernel's bus and
-    // confirm it reaches us. This proves the bus → SSE wiring
-    // (everything below the HTTP layer) works against the live
-    // kernel.
-    check_audit_bus_roundtrip(&kernel.event_bus).await;
+    // Observe a real kernel audit entry on the topic consumed by SSE.
+    check_audit_bus_roundtrip(&kernel.event_bus, &state).await;
 
     // ── Bearer / verify round-trip + agent fail-fast ──
     //

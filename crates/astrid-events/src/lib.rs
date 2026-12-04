@@ -37,9 +37,9 @@ pub use admission::{
     DeliveryAdmissionError, EventDeliveryAdmitter, ReservedEventDelivery, ReservedPublication,
 };
 pub use bus::{
-    EventBus, EventReceiver, GuestAuditScope, GuestRouteScope, HostedElicitAuthority,
-    HostedElicitRejection, HostedElicitReply, HostedElicitWait, KernelReplyPublisher,
-    NativePromptLease, NativePromptLifetime,
+    AuditPublisher, EventBus, EventReceiver, GuestAuditScope, GuestRouteScope,
+    HostedElicitAuthority, HostedElicitRejection, HostedElicitReply, HostedElicitWait,
+    KernelReplyPublisher, NativePromptLease, NativePromptLifetime,
 };
 pub use event::{
     AstridEvent, EventMetadata, GatewayGrantAuthority, GatewayInstallAuthority, GrantReplyAuthority,
