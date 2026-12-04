@@ -99,7 +99,6 @@ async fn disable_closes_the_captured_requester_when_its_alias_is_rebound() {
     let old = issue(&kernel, &caller, &mountpoint).await.unwrap();
     let late = PreparedIssue::begin(&kernel, &caller, &mountpoint).await;
     let captured = kernel.principal_directory.uid_for(&caller).unwrap();
-    let (reached, release) = kernel.pending_mount_issues.hold_next_disable_lookup();
     let kind = AdminRequestKind::AgentDisable {
         principal: caller.clone(),
     };
@@ -114,7 +113,8 @@ async fn disable_closes_the_captured_requester_when_its_alias_is_rebound() {
     };
     let admitted = request_authorization::authorize_admin_request(&kernel, &context, &kind)
         .await
-        .unwrap();
+        .expect("capture the original target during admin authorization");
+    let (reached, release) = kernel.pending_mount_issues.hold_next_disable_lookup();
     let disable = {
         let kernel = Arc::clone(&kernel);
         tokio::spawn(async move { handlers::dispatch_authorized(&kernel, &admitted, kind).await })

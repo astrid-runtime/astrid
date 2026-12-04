@@ -39,6 +39,9 @@ pub(super) async fn agent_set_enabled(
     if !target.matches(&principal, &enabled) {
         return err_internal("profile state target differs from authorization".to_owned());
     }
+
+    // Only tests can install this pause. Runtime retirement closes pending
+    // mount issues through the requester reservation, not through this hook.
     #[cfg(all(test, not(all(target_arch = "wasm32", target_os = "unknown"))))]
     if !enabled {
         kernel.pending_mount_issues.wait_for_disable_lookup().await;
