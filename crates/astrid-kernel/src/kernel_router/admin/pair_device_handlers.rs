@@ -16,6 +16,7 @@
 //! hashes. Audit redaction lives in `admin::mod::sanitize_admin_audit_params`
 //! so neither the raw token nor the ed25519 key ever reaches the audit log.
 
+use astrid_capsule::profile_cache::DeviceRemoval;
 use std::sync::Arc;
 
 use astrid_capabilities::{CapabilityCheck, device_scope_within};
@@ -423,7 +424,7 @@ async fn pair_device_redeem_reserved(
         .device_by_typed_pubkey(&normalised_key)
         .is_none()
     {
-        profile.auth.public_keys.push(DeviceKey::new(
+        profile.add_device(DeviceKey::new(
             normalised_key.as_str().to_string(),
             chosen.scope.clone(),
             chosen.label.clone(),
@@ -553,47 +554,84 @@ pub(crate) async fn pair_device_revoke(
     principal: &PrincipalId,
     key_id: &str,
 ) -> AdminResponseBody {
-    let key_id = match DeviceKeyId::new(key_id) {
+    #[cfg(unix)]
+    let confirm = confirm_profile_publication;
+    #[cfg(not(unix))]
+    let confirm = |_: &std::path::Path| Ok(());
+    revoke_with_publication_barrier(kernel, principal, key_id, confirm).await
+}
+
+// The replacement file has already been synced. Unix filesystems also
+// require the containing directory to be synced to commit the rename.
+#[cfg(unix)]
+fn confirm_profile_publication(path: &std::path::Path) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("profile has no parent"))?;
+    std::fs::File::open(parent)?.sync_all()
+}
+
+#[cfg(all(test, unix))]
+pub(super) async fn revoke_with_failed_directory_sync(
+    kernel: &Arc<crate::Kernel>,
+    principal: &PrincipalId,
+    key_id: &str,
+) -> AdminResponseBody {
+    revoke_with_publication_barrier(kernel, principal, key_id, |path| {
+        assert_eq!(path, kernel.astrid_home.profile_path(principal));
+        Err(std::io::Error::other("test directory sync failure"))
+    })
+    .await
+}
+
+async fn revoke_with_publication_barrier(
+    kernel: &Arc<crate::Kernel>,
+    principal: &PrincipalId,
+    key_id: &str,
+    confirm: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
+) -> AdminResponseBody {
+    let key_id = match DeviceKeyId::new(key_id.to_owned()) {
         Ok(key_id) => key_id,
         Err(e) => return err_bad_input(e),
     };
     let _guard = kernel.admin_write_lock.lock().await;
+    match kernel
+        .profile_cache
+        .remove_paired_device(principal, &key_id)
+    {
+        Ok(DeviceRemoval::Removed) => {},
+        Ok(DeviceRemoval::DeviceMissing) => {
+            return err_bad_input(format!(
+                "no paired device with key_id {key_id} on principal {principal}"
+            ));
+        },
+        Ok(DeviceRemoval::PrincipalMissing) => {
+            return err_bad_input(format!(
+                "principal {principal} does not exist (no profile.toml)"
+            ));
+        },
+        Err(error) => return err_internal(format!("profile update failed: {error}")),
+    }
     let profile_path = kernel.astrid_home.profile_path(principal);
-    if !profile_path.exists() {
-        return err_bad_input(format!(
-            "principal {principal} does not exist (no profile.toml)"
+    let persisted = confirm(&profile_path);
+    // The live profile no longer contains the key. Drain signed sessions even
+    // when the directory sync is unconfirmed, then report persistence first.
+    let retired = kernel.device_sessions.retire(principal, &key_id).await;
+    if let Err(error) = persisted {
+        let mut message =
+            format!("device removed from live profile but persistence is unconfirmed: {error}");
+        if let Err(retire_error) = retired {
+            use std::fmt::Write;
+            write!(message, "; session retirement failed: {retire_error}")
+                .expect("formatting into a String cannot fail");
+        }
+        return err_internal(message);
+    }
+    if let Err(error) = retired {
+        return err_internal(format!(
+            "device removed but session retirement failed: {error}"
         ));
     }
-    let mut profile = match PrincipalProfile::load_from_path(&profile_path) {
-        Ok(p) => p,
-        Err(e) => return err_internal(format!("profile load failed: {e}")),
-    };
-
-    let before = profile.auth.public_keys.len();
-    profile
-        .auth
-        .public_keys
-        .retain(|k| k.key_id != key_id.as_str());
-    if profile.auth.public_keys.len() == before {
-        return err_bad_input(format!(
-            "no paired device with key_id {key_id} on principal {principal}"
-        ));
-    }
-
-    // If that was the last keypair, drop the Keypair auth method so the
-    // profile's declared auth surface matches its registered keys (mirrors the
-    // add-side logic in redeem).
-    if profile.auth.public_keys.is_empty() {
-        profile.auth.methods.retain(|m| *m != AuthMethod::Keypair);
-    }
-
-    if let Err(e) = profile.validate() {
-        return err_internal(format!("profile rejected after device removal: {e}"));
-    }
-    if let Err(e) = profile.save_to_path(&profile_path) {
-        return err_internal(format!("profile save failed: {e}"));
-    }
-    kernel.profile_cache.invalidate(principal);
 
     info!(
         principal = %principal,

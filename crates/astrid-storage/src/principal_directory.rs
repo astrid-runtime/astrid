@@ -113,6 +113,23 @@ impl PrincipalDirectory {
             })
     }
 
+    /// Sample this alias and run `operation` before a rename or replacement
+    /// can publish a different binding.
+    ///
+    /// `None` means the alias has no admitted durable identity. The callback
+    /// must not re-enter this directory or wait for its write lock.
+    pub fn with_alias_binding<T>(
+        &self,
+        alias: &PrincipalId,
+        operation: impl FnOnce(Option<PrincipalUid>) -> T,
+    ) -> T {
+        let state = self.inner.read();
+        let uid = state.aliases.get(alias).copied();
+        let result = operation(uid);
+        drop(state);
+        result
+    }
+
     /// Run a synchronous native operation while this UID remains registered.
     ///
     /// The current alias is borrowed under the directory read lock. Renames,

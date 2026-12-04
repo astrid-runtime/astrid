@@ -16,6 +16,11 @@ use astrid_core::uplink::{InboundMessage, MAX_UPLINKS_PER_CAPSULE, UplinkDescrip
 use astrid_storage::ScopedKvStore;
 use astrid_storage::secret::SecretStore;
 
+#[path = "signed_socket.rs"]
+mod signed_socket;
+pub use signed_socket::SignedSocket;
+pub(crate) use signed_socket::SocketAuthority;
+
 /// An active network stream owned by a capsule.
 ///
 /// Holds either an inbound host-local connection (accepted from the
@@ -29,6 +34,8 @@ use astrid_storage::secret::SecretStore;
 pub enum NetStream {
     /// Inbound Unix-domain socket accepted from the kernel's listener.
     Unix(Arc<tokio::sync::Mutex<LocalStream>>),
+    /// Signed local connection drained by its device retirement barrier.
+    Signed(SignedSocket),
     /// Outbound TCP connection opened via `net.connect-tcp`.
     Tcp(TcpStreamSlot),
 }
@@ -170,6 +177,15 @@ pub trait WorkspaceMountResolver: Send + Sync {
         &self,
         principal: &astrid_core::principal::PrincipalId,
     ) -> Result<PrincipalMount, String>;
+
+    /// Bind this exact admitted UID. Alias-only resolvers cannot establish ownership.
+    async fn resolve_for(
+        &self,
+        _principal: &astrid_core::principal::PrincipalId,
+        _uid: astrid_core::PrincipalUid,
+    ) -> Result<PrincipalMount, String> {
+        Err("workspace resolver does not support UID-bound mounts".to_owned())
+    }
 }
 
 impl std::fmt::Debug for PrincipalMount {
@@ -265,6 +281,8 @@ pub struct HostState {
     /// Explicit kernel-service scope. When false, every long-lived IPC route
     /// is restricted to `principal`; default-principal is still a principal.
     pub system_runtime: bool,
+    /// Immutable owner of a kernel-reserved principal runtime.
+    pub(crate) runtime_owner_uid: Option<astrid_core::PrincipalUid>,
     /// The plugin this state belongs to.
     pub capsule_id: CapsuleId,
     /// Per-capsule native operational log under
@@ -358,6 +376,8 @@ pub struct HostState {
     /// principal differs from `self.principal`. When set, overrides `home`
     /// for scheme resolution and security gate checks. Cleared on exit.
     pub invocation_home: Option<PrincipalMount>,
+    /// Durable identity captured when the invocation storage overlays were admitted.
+    pub(crate) invocation_storage_uid: Option<astrid_core::PrincipalUid>,
     /// Per-invocation authoritative workspace branch for the authenticated
     /// caller. Cleared when the invocation returns to the pool.
     pub invocation_workspace: Option<PrincipalMount>,
@@ -608,6 +628,8 @@ pub struct HostState {
     /// Session token for authenticating CLI socket connections. Only set for
     /// the CLI proxy capsule (which has `net_bind` capability).
     pub session_token: Option<std::sync::Arc<astrid_core::session_token::SessionToken>>,
+    /// Registry shared with the kernel that retires signed local sessions.
+    pub device_sessions: astrid_core::profile::device_sessions::DeviceSessions,
     /// Interceptor binding metadata, populated during `WasmEngine::load()`
     /// from `[[interceptor]]` entries in `Capsule.toml`. The kernel
     /// matches incoming IPC messages against these patterns and calls
@@ -691,26 +713,32 @@ pub struct HostState {
     /// verified principal and the key of the device that
     /// authenticated it ([`ConnectionIdentity`]) so the cap-gate can apply the
     /// device's scope as an attenuation floor on the principal's authority.
+    /// Signed local streams are not auxiliary map entries: they carry their
+    /// identity and retirement lease in the stream resource, and framed reads
+    /// use that identity directly.
     pub connection_principals: dashmap::DashMap<u32, ConnectionIdentity>,
+    /// One publishable operation captured from the authenticated frame.
+    pub(crate) ingress_publication: Option<IngressPublication>,
     /// The verified principal of the source connection whose inbound frame is
     /// currently in flight — the ENFORCEMENT side of
     /// [`connection_principals`](Self::connection_principals) (issue #45/#852).
     ///
     /// Set by the framed [`net::tcp-stream.read`](super::host::net) host fn when
     /// a read returns a data frame on a connection that carries a kernel-bound
-    /// principal; cleared to `None` on a closed/pending read. When the uplink
-    /// (capsule-cli) forwards that frame via `publish-as`, the host stamps THIS
-    /// principal in place of the capsule-supplied name, so a socket client can
-    /// no longer name a principal it has not proven (the self-stamp fix). It
-    /// holds from one framed read until the next, so a forwarded message AND its
-    /// one-shot `client.v1.connect` both attribute to the same verified
-    /// principal.
+    /// principal; cleared to `None` on a closed/pending read. A data read from
+    /// a signed stream captures its peer identity for forwarding through
+    /// `publish-as`. When the uplink (capsule-cli) forwards that frame, the
+    /// host stamps THIS principal in place of the capsule-supplied name, so a
+    /// socket client can no longer name a principal it has not proven (the
+    /// self-stamp fix). It holds from one framed read until the next, so a
+    /// forwarded message AND its one-shot `client.v1.connect` both attribute
+    /// to the same verified principal.
     ///
     /// `None` for an unbound connection (a legacy peer-cred-trusted local
     /// operator), in which case `publish-as` falls back to the supplied name.
-    /// Per-instance state, NOT the shared `Arc`: the single pooled run-loop
-    /// instance of the uplink both reads the frame and forwards it, so the
-    /// binding lives exactly as long as the in-flight frame.
+    /// Per-instance state: the single pooled run-loop instance of the uplink
+    /// both reads the frame and forwards it, so the binding lives exactly as
+    /// long as the in-flight frame.
     pub ingress_principal: Option<astrid_core::principal::PrincipalId>,
     /// The device `key_id` of the source connection whose inbound frame is
     /// currently in flight — the per-device companion to
@@ -749,6 +777,8 @@ pub struct HostState {
     /// connection does NOT earn `LocalSocket`, parallel to how an unbound
     /// principal stamps the reserved `anonymous` identity.
     pub ingress_origin: Option<astrid_events::ipc::MessageOrigin>,
+    /// Authority of the signed resource from which this frame was read.
+    pub(crate) ingress_socket: Option<SocketAuthority>,
     /// Host-verified principal each INBOUND uplink connection was accepted
     /// under, keyed by stream resource rep (`u32`). The lifecycle registry the
     /// kernel connection counter rides on: `net.unix-listener.{accept,
@@ -757,13 +787,15 @@ pub struct HostState {
     /// emissions stamp the principal stored here, so the pair always balances
     /// on the identical identity (the connection-tracker leak fix).
     ///
-    /// Populated for EVERY inbound connection — the handshake-verified
+    /// Populated for EVERY unsigned inbound connection — the handshake-verified
     /// principal, or the reserved `anonymous` for a legacy/unauthenticated peer
     /// — so connect/disconnect balance even when unauthenticated. OUTBOUND TCP
     /// (`connect-tcp`) is never inserted, so a capsule-dialed socket never
-    /// moves the client counter. The emitted principal is ALWAYS the
-    /// host-verified one (never a guest-supplied name), preserving the
-    /// anti-forge boundary (issues #45/#852).
+    /// moves the client counter. Signed connections pair their connect and
+    /// disconnect events through a guard held by the live transport until
+    /// close or retirement, rather than through this map. The emitted principal
+    /// is ALWAYS the host-verified one (never a guest-supplied name),
+    /// preserving the anti-forge boundary (issues #45/#852).
     ///
     /// Distinct from [`connection_principals`](Self::connection_principals),
     /// which stores only authenticated principals (absence ⇒ `publish-as`
@@ -823,41 +855,6 @@ impl wasmtime_wasi::WasiView for HostState {
 }
 
 impl HostState {
-    /// Namespace of the neutral, fail-closed KV fallback.
-    ///
-    /// A real per-principal namespace is `{principal}:capsule:{capsule_id}` and a
-    /// [`PrincipalId`](astrid_core::PrincipalId) is restricted to `[a-zA-Z0-9_-]`.
-    /// The `.` in `neutral.fail-closed` therefore cannot appear in any real
-    /// principal segment, so this namespace can never collide with a principal's
-    /// namespace even by construction. Belt-and-braces: the neutral store is also
-    /// backed by a *separate* in-memory store (see [`Self::neutral_kv`]), so it is
-    /// physically isolated from the persistent backend regardless of namespace.
-    pub const NEUTRAL_KV_NAMESPACE: &'static str = "neutral.fail-closed:capsule";
-
-    /// Build the NEUTRAL, physically-isolated KV fallback store.
-    ///
-    /// Backed by a fresh [`MemoryKvStore`](astrid_storage::MemoryKvStore) — NOT
-    /// the shared persistent backend — so a stray read is empty and a stray write
-    /// cannot reach any principal's persistent namespace. This is the store a
-    /// neutral test/lifecycle context can use without touching persistent state.
-    #[must_use]
-    pub fn neutral_kv() -> ScopedKvStore {
-        ScopedKvStore::new(
-            Arc::new(astrid_storage::MemoryKvStore::new()),
-            Self::NEUTRAL_KV_NAMESPACE,
-        )
-        .expect("neutral KV namespace is a valid, non-empty, null-free constant")
-    }
-
-    /// Build the NEUTRAL, deny-all secret-store fallback.
-    ///
-    /// See [`astrid_storage::DenySecretStore`]. Used by neutral test/lifecycle
-    /// contexts that have no persistent authority namespace.
-    #[must_use]
-    pub fn neutral_secret_store() -> Arc<dyn SecretStore> {
-        Arc::new(astrid_storage::DenySecretStore::new())
-    }
-
     /// Register a uplink descriptor (called from the host function).
     ///
     /// # Errors
@@ -955,8 +952,11 @@ impl HostState {
 
 #[path = "host_state_connection.rs"]
 mod connection;
+pub(crate) use connection::IngressPublication;
 #[path = "host_state_effective.rs"]
 mod effective;
+#[path = "host_state_fallback.rs"]
+mod fallback;
 #[path = "host_state_hook.rs"]
 mod hook;
 #[path = "host_state_invocation.rs"]

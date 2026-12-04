@@ -1,5 +1,8 @@
 use super::*;
 use rmcp::ServiceExt as _;
+
+use crate::process_transport::OwnedProcessTransport;
+use crate::server_process::{build_unsandboxed_command, mcp_client_lifecycle, wrap_process_tree};
 use rmcp::model::ProtocolVersion;
 
 #[derive(Clone, Default)]
@@ -205,6 +208,98 @@ async fn modern_tool_call_drives_mrtr_through_astrid_elicitation() {
 }
 
 /// Environment variable that selects the reluctant MCP subprocess fixture.
+async fn live_catalog_connection(name: &str) -> (McpService, tokio::task::JoinHandle<()>) {
+    let (server_transport, client_transport) = tokio::io::duplex(8192);
+    let server_task = tokio::spawn(async move {
+        let service = ModernLifecycleServer.serve(server_transport).await.unwrap();
+        let _ = service.waiting().await;
+    });
+    let service = AstridClientHandler::new(name, Arc::new(CapabilitiesHandler::new()))
+        .serve_with_lifecycle(client_transport, mcp_client_lifecycle())
+        .await
+        .unwrap();
+    assert!(service.list_all_tools().await.unwrap().is_empty());
+    (service, server_task)
+}
+
+#[tokio::test]
+async fn only_installed_connection_can_refresh_the_visible_tool_list() {
+    let name = "catalog";
+    let client = crate::McpClient::new(ServerManager::new(ServersConfig::default()));
+    let manager = client.server_manager();
+    let (first, first_task) = live_catalog_connection(name).await;
+    let first_identity = first.service().connection().clone();
+    let config = ServerConfig::stdio(name, "unused");
+    let mut initial = RunningServer::new(config.clone());
+    initial.service = Some(first);
+    manager
+        .running
+        .write()
+        .await
+        .insert(name.to_owned(), initial);
+    assert!(
+        manager
+            .apply_tool_notice(
+                name,
+                &first_identity,
+                vec![ToolDefinition::new("first", name)]
+            )
+            .await
+    );
+    assert!(client.get_tool(name, "first").await.unwrap().is_some());
+
+    let (second, second_task) = live_catalog_connection(name).await;
+    let second_identity = second.service().connection().clone();
+    assert!(
+        !manager
+            .apply_tool_notice(
+                name,
+                &second_identity,
+                vec![ToolDefinition::new("premature", name)]
+            )
+            .await
+    );
+    let mut replacement = RunningServer::new(config);
+    replacement.service = Some(second);
+    let previous = manager
+        .running
+        .write()
+        .await
+        .insert(name.to_owned(), replacement)
+        .unwrap();
+    assert!(
+        !manager
+            .apply_tool_notice(
+                name,
+                &first_identity,
+                vec![ToolDefinition::new("stale", name)]
+            )
+            .await
+    );
+    assert!(
+        manager
+            .apply_tool_notice(
+                name,
+                &second_identity,
+                vec![ToolDefinition::new("current", name)]
+            )
+            .await
+    );
+    let visible = client.list_tools().await.unwrap();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].name, "current");
+
+    manager.stop_owned(name, previous).await.unwrap();
+    manager.stop(name).await.unwrap();
+    assert!(client.list_tools().await.unwrap().is_empty());
+    for peer in [first_task, second_task] {
+        tokio::time::timeout(std::time::Duration::from_secs(2), peer)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
 #[cfg(unix)]
 pub(super) const RELUCTANT_FIXTURE_ENV: &str = "ASTRID_MCP_RELUCTANT_FIXTURE";
 /// Environment variable whose value is the descendant pid file path.
@@ -285,6 +380,81 @@ pub(super) fn assert_process_terminated(pid: nix::unistd::Pid) {
         Some('Z'),
         "stop returned while descendant {pid} remained executable"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_negotiation_waits_for_the_spawned_process() {
+    let home = tempfile::tempdir().unwrap();
+    let pid = home.path().join("child.pid");
+    let manager = ServerManager::new(ServersConfig::default());
+    let mut config = ServerConfig::stdio("failed-start", "/bin/sh").trusted();
+    config.args = [
+        "-c",
+        "printf '%s' \"$$\" > \"$1\"; exec 1>&-; while :; do sleep 1; done",
+        "fixture",
+    ]
+    .map(str::to_owned)
+    .into();
+    config.args.push(pid.to_string_lossy().into_owned());
+    manager.add_server("failed-start", config).await.unwrap();
+    let registration = manager
+        .registration("failed-start")
+        .await
+        .expect("failed-start registration");
+    let failure = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        manager.connect_server(&registration, Arc::new(CapabilitiesHandler::new()), None),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert!(matches!(failure, McpError::InitializationFailed(_)));
+    assert!(
+        !failure
+            .to_string()
+            .contains("cleanup for failed-start is unconfirmed")
+    );
+    let pid = std::fs::read_to_string(pid).unwrap().parse().unwrap();
+    assert_process_terminated(nix::unistd::Pid::from_raw(pid));
+    assert!(!manager.is_running("failed-start").await);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_close_preserves_the_process_termination_receipt() {
+    use rmcp::transport::Transport as _;
+
+    let home = tempfile::tempdir().unwrap();
+    let eof = home.path().join("stdin-closed");
+    let mut command = tokio::process::Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg("cat >/dev/null; printf '%s' \"$$\" > \"$1\"; while :; do sleep 1; done")
+        .arg("fixture")
+        .arg(&eof);
+    let mut transport = OwnedProcessTransport::new(wrap_process_tree(command)).unwrap();
+    let termination = transport.termination();
+    let task = tokio::spawn(async move { transport.close().await });
+    let pid = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if let Ok(text) = std::fs::read_to_string(&eof)
+                && let Ok(pid) = text.parse::<i32>()
+            {
+                break pid;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(std::time::Duration::from_secs(6), termination.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_process_terminated(nix::unistd::Pid::from_raw(pid));
 }
 
 #[cfg(unix)]

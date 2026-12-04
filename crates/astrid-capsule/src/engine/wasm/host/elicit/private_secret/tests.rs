@@ -16,6 +16,16 @@ use crate::engine::wasm::test_fixtures::{mem_secret_store, minimal_host_state};
 const BOUND_DEVICE: &str = "0123456789abcdef";
 const INGRESS_DEVICE: &str = "fedcba9876543210";
 
+fn observe_private_prompts(
+    bus: &astrid_events::EventBus,
+) -> tokio::sync::mpsc::UnboundedReceiver<Arc<AstridEvent>> {
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    bus.observe_native_prompts(move |event| {
+        let _ = sender.send(Arc::new(event.clone()));
+    });
+    receiver
+}
+
 fn request() -> ElicitRequest {
     ElicitRequest {
         kind: ElicitType::Secret,
@@ -89,8 +99,10 @@ fn identity_for(state: &HostState, key: &str) -> SecretElicitIdentity {
     )
 }
 
-async fn request_id(rx: &mut astrid_events::EventReceiver) -> SecretElicitId {
-    let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+async fn request_id(
+    receive: impl std::future::Future<Output = Option<Arc<AstridEvent>>>,
+) -> SecretElicitId {
+    let event = tokio::time::timeout(Duration::from_secs(5), receive)
         .await
         .unwrap()
         .unwrap();
@@ -143,9 +155,9 @@ async fn unselected_principal_keeps_legacy_transport() {
     state.secret_elicits = Some(registry);
     let bus = state.event_bus.clone();
     let mut legacy = bus.subscribe_topic(Topic::elicit_request().as_str());
-    let mut native = bus.subscribe_topic(Topic::private_elicit_request().as_str());
+    let mut native = observe_private_prompts(&bus);
     let host = tokio::task::spawn_blocking(move || state.elicit(request()));
-    let id = request_id(&mut legacy).await;
+    let id = request_id(legacy.recv()).await;
     bus.publish(AstridEvent::Ipc {
         message: IpcMessage::new(
             Topic::elicit_response(id.as_uuid()),
@@ -177,14 +189,14 @@ async fn unselected_principal_keeps_legacy_transport() {
 async fn private_secret_resumes_host_without_bus_reply_or_reload() {
     let (mut state, registry, identity) = setup();
     let bus = state.event_bus.clone();
-    let mut requests = bus.subscribe_topic(Topic::private_elicit_request().as_str());
+    let mut requests = observe_private_prompts(&bus);
     let mut legacy_requests = bus.subscribe_topic(Topic::elicit_request().as_str());
     let host = tokio::task::spawn_blocking(move || {
         let result = state.elicit(request());
         let stored = state.effective_secret_store().get("token").unwrap();
         (result, stored)
     });
-    let id = request_id(&mut requests).await;
+    let id = request_id(requests.recv()).await;
     assert!(
         tokio::time::timeout(Duration::from_millis(20), legacy_requests.recv())
             .await
@@ -216,12 +228,12 @@ async fn private_secret_resumes_host_without_bus_reply_or_reload() {
 async fn bus_answer_cannot_complete_private_secret_and_cancel_writes_nothing() {
     let (mut state, registry, identity) = setup();
     let bus = state.event_bus.clone();
-    let mut requests = bus.subscribe_topic(Topic::private_elicit_request().as_str());
+    let mut requests = observe_private_prompts(&bus);
     let host = tokio::task::spawn_blocking(move || {
         let result = state.elicit(request());
         (result, state.effective_secret_store().get("token").unwrap())
     });
-    let id = request_id(&mut requests).await;
+    let id = request_id(requests.recv()).await;
     bus.publish(AstridEvent::Ipc {
         message: IpcMessage::new(
             Topic::elicit_response(id.as_uuid()),
@@ -250,14 +262,12 @@ async fn bus_answer_cannot_complete_private_secret_and_cancel_writes_nothing() {
 async fn unload_cancels_private_wait_and_rejects_late_secret() {
     let (mut state, registry, identity) = setup();
     let cancellation = state.effective_cancel_token();
-    let mut requests = state
-        .event_bus
-        .subscribe_topic(Topic::private_elicit_request().as_str());
+    let mut requests = observe_private_prompts(&state.event_bus);
     let host = tokio::task::spawn_blocking(move || {
         let result = state.elicit(request());
         (result, state.effective_secret_store().get("token").unwrap())
     });
-    let id = request_id(&mut requests).await;
+    let id = request_id(requests.recv()).await;
     cancellation.cancel();
     let (result, stored) = tokio::time::timeout(Duration::from_secs(5), host)
         .await
@@ -277,7 +287,7 @@ async fn secret_default_is_rejected_before_public_notification() {
     // Keep the publisher alive after the host returns, so this checks absence
     // of a notification rather than observing a closed receiver.
     let bus = state.event_bus.clone();
-    let mut requests = bus.subscribe_topic(Topic::private_elicit_request().as_str());
+    let mut requests = observe_private_prompts(&bus);
     let mut req = request();
     req.default_value = Some("must-not-be-published".into());
     let result = tokio::task::spawn_blocking(move || state.elicit(req))
@@ -295,11 +305,9 @@ async fn secret_default_is_rejected_before_public_notification() {
 async fn private_text_empty_and_cancel_are_distinct() {
     let (mut state, registry, _) = setup();
     let identity = identity_for(&state, "name");
-    let mut requests = state
-        .event_bus
-        .subscribe_topic(Topic::private_elicit_request().as_str());
+    let mut requests = observe_private_prompts(&state.event_bus);
     let host = tokio::task::spawn_blocking(move || state.elicit(text_request()));
-    let id = request_id(&mut requests).await;
+    let id = request_id(requests.recv()).await;
     registry
         .reply_for_principal(id, identity.principal(), Some(String::new()), None)
         .unwrap();
@@ -313,11 +321,9 @@ async fn private_text_empty_and_cancel_are_distinct() {
 
     let (mut state, registry, _) = setup();
     let identity = identity_for(&state, "name");
-    let mut requests = state
-        .event_bus
-        .subscribe_topic(Topic::private_elicit_request().as_str());
+    let mut requests = observe_private_prompts(&state.event_bus);
     let host = tokio::task::spawn_blocking(move || state.elicit(text_request()));
-    let id = request_id(&mut requests).await;
+    let id = request_id(requests.recv()).await;
     registry
         .reply_for_principal(id, identity.principal(), None, None)
         .unwrap();
@@ -334,11 +340,9 @@ async fn private_text_empty_and_cancel_are_distinct() {
 async fn private_array_empty_list_is_distinct_from_cancel() {
     let (mut state, registry, _) = setup();
     let identity = identity_for(&state, "relays");
-    let mut requests = state
-        .event_bus
-        .subscribe_topic(Topic::private_elicit_request().as_str());
+    let mut requests = observe_private_prompts(&state.event_bus);
     let host = tokio::task::spawn_blocking(move || state.elicit(array_request()));
-    let id = request_id(&mut requests).await;
+    let id = request_id(requests.recv()).await;
     registry
         .reply_for_principal(id, identity.principal(), None, Some(Vec::new()))
         .unwrap();
@@ -356,9 +360,9 @@ async fn private_select_member_completes_and_bus_cannot_answer() {
     let (mut state, registry, _) = setup();
     let identity = identity_for(&state, "network");
     let bus = state.event_bus.clone();
-    let mut requests = bus.subscribe_topic(Topic::private_elicit_request().as_str());
+    let mut requests = observe_private_prompts(&bus);
     let host = tokio::task::spawn_blocking(move || state.elicit(select_request()));
-    let id = request_id(&mut requests).await;
+    let id = request_id(requests.recv()).await;
     bus.publish(AstridEvent::Ipc {
         message: IpcMessage::new(
             Topic::elicit_response(id.as_uuid()),
@@ -396,9 +400,9 @@ async fn unselected_principal_text_keeps_legacy_transport() {
     state.secret_elicits = Some(registry);
     let bus = state.event_bus.clone();
     let mut legacy = bus.subscribe_topic(Topic::elicit_request().as_str());
-    let mut native = bus.subscribe_topic(Topic::private_elicit_request().as_str());
+    let mut native = observe_private_prompts(&bus);
     let host = tokio::task::spawn_blocking(move || state.elicit(text_request()));
-    let id = request_id(&mut legacy).await;
+    let id = request_id(legacy.recv()).await;
     bus.publish(AstridEvent::Ipc {
         message: IpcMessage::new(
             Topic::elicit_response(id.as_uuid()),
@@ -430,7 +434,7 @@ async fn unselected_principal_text_keeps_legacy_transport() {
 async fn array_default_and_select_non_member_default_reject_before_notification() {
     let (mut state, _, _) = setup();
     let bus = state.event_bus.clone();
-    let mut requests = bus.subscribe_topic(Topic::private_elicit_request().as_str());
+    let mut requests = observe_private_prompts(&bus);
     let mut array = array_request();
     array.default_value = Some("must-not-publish".into());
     let result = tokio::task::spawn_blocking(move || state.elicit(array))
@@ -457,7 +461,7 @@ async fn private_collect_stamps_bound_device_not_ingress() {
     let (mut state, registry, identity) = setup();
     state.ingress_device_key_id = Some(INGRESS_DEVICE.into());
     let bus = state.event_bus.clone();
-    let mut requests = bus.subscribe_topic(Topic::private_elicit_request().as_str());
+    let mut requests = observe_private_prompts(&bus);
     let host = tokio::task::spawn_blocking(move || state.elicit(request()));
     let event = tokio::time::timeout(Duration::from_secs(5), requests.recv())
         .await
@@ -495,7 +499,7 @@ async fn private_route_without_bound_device_fails_closed_before_wait() {
     assert!(registry.bound_device(identity.principal()).is_none());
     state.secret_elicits = Some(registry);
     let bus = state.event_bus.clone();
-    let mut native = bus.subscribe_topic(Topic::private_elicit_request().as_str());
+    let mut native = observe_private_prompts(&bus);
     let mut legacy = bus.subscribe_topic(Topic::elicit_request().as_str());
     let result = tokio::task::spawn_blocking(move || state.elicit(request()))
         .await

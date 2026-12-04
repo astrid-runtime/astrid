@@ -485,3 +485,269 @@ async fn quiescence_wait_registers_before_sampling_active_operations() {
         .expect("registered notification must wake quiescence")
         .expect("quiescence task should join");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn identity_creation_holds_principal_admission_through_storage() {
+    use crate::engine::wasm::bindings::astrid::identity::host::{
+        ErrorCode, Host, IdentityCreateUserRequest, IdentityLinkRequest, IdentityResolveRequest,
+        IdentityUnlinkRequest,
+    };
+    use astrid_storage::{IdentityStore, KvIdentityStore, MemoryKvStore, ScopedKvStore};
+    use std::time::Duration;
+
+    let tracker = Arc::new(PrincipalInvocationTracker::default());
+    let entered = Arc::new(tokio::sync::Barrier::new(2));
+    let release = Arc::new(tokio::sync::Barrier::new(2));
+    let backend = Arc::new(BlockingSetStore {
+        inner: MemoryKvStore::new(),
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+    });
+    let identities = Arc::new(KvIdentityStore::new(
+        ScopedKvStore::new(backend, "system:identity").unwrap(),
+    ));
+    let principal = alice();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.caller_context = Some(msg_from(&principal));
+    state.identity_store = Some(identities.clone());
+    state.security = Some(Arc::new(crate::security::AllowAllGate));
+    state.principal_invocations = Some(Arc::clone(&tracker));
+    assert!(install_principal_overlays_sync(
+        &mut state,
+        Some(&principal)
+    ));
+
+    let request = || IdentityCreateUserRequest { display_name: None };
+    let operation = tokio::spawn(async move {
+        let result = state.identity_create_user(request());
+        (state, result)
+    });
+    tokio::time::timeout(Duration::from_secs(5), entered.wait())
+        .await
+        .unwrap();
+    tracker.retire(&principal);
+    let drain = tracker.wait_for_quiescence(&principal);
+    tokio::pin!(drain);
+    let was_pending =
+        std::future::poll_fn(|cx| std::task::Poll::Ready(drain.as_mut().poll(cx).is_pending()))
+            .await;
+    release.wait().await;
+    let (mut state, created) = operation.await.unwrap();
+    if was_pending {
+        tokio::time::timeout(Duration::from_secs(5), drain)
+            .await
+            .unwrap();
+    }
+    assert!(
+        was_pending,
+        "retirement must include the blocked identity write"
+    );
+    let user = uuid::Uuid::parse_str(&created.unwrap().user_id).unwrap();
+    assert!(identities.get_user(user).await.unwrap().is_some());
+    assert!(matches!(
+        state.identity_create_user(request()),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    let platform = "test-platform";
+    let user_key = "test-user";
+    assert!(matches!(
+        state.identity_resolve(IdentityResolveRequest {
+            platform: platform.into(),
+            platform_user_id: user_key.into(),
+        }),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        state.identity_link(IdentityLinkRequest {
+            platform: platform.into(),
+            platform_user_id: user_key.into(),
+            astrid_user_id: user.to_string(),
+            method: "test".into(),
+        }),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        state.identity_unlink(IdentityUnlinkRequest {
+            platform: platform.into(),
+            platform_user_id: user_key.into(),
+        }),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        state.identity_list_links(user.to_string()),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guest_kv_requires_the_publishing_device_to_still_be_active() {
+    use astrid_core::profile::{AuthMethod, DeviceKey, DeviceScope, PrincipalProfile};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(tmp.path());
+    let principal = alice();
+    let device = DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0);
+    let mut profile = PrincipalProfile::default();
+    profile.auth.methods.push(AuthMethod::Keypair);
+    profile.auth.public_keys.push(device.clone());
+    profile.save(&home, &principal).unwrap();
+    let cache = Arc::new(crate::profile_cache::PrincipalProfileCache::with_home(
+        home.clone(),
+    ));
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.profile_cache = Some(cache.clone());
+    state.invocation_kv = Some(state.kv.clone());
+    state.caller_context = Some(msg_from(&principal).with_device_key_id(device.key_id));
+    KvHost::kv_set(&mut state, "saved".into(), vec![1]).unwrap();
+    profile.auth.public_keys.clear();
+    profile.save(&home, &principal).unwrap();
+    cache.invalidate(&principal);
+    assert!(KvHost::kv_get(&mut state, "saved".into()).is_err());
+    assert!(KvHost::kv_set(&mut state, "saved".into(), vec![2]).is_err());
+    assert!(KvHost::kv_delete(&mut state, "saved".into()).is_err());
+    assert!(KvHost::kv_list_keys(&mut state, String::new()).is_err());
+    assert!(KvHost::kv_list_keys_page(&mut state, String::new(), None, 10).is_err());
+    assert!(KvHost::kv_clear_prefix(&mut state, String::new()).is_err());
+    assert!(KvHost::kv_cas(&mut state, "saved".into(), Some(vec![1]), vec![2]).is_err());
+    state.caller_context = Some(msg_from(&principal));
+    assert_eq!(
+        KvHost::kv_get(&mut state, "saved".into()).unwrap(),
+        Some(vec![1])
+    );
+}
+
+#[derive(Default)]
+struct FilesystemAudit {
+    admitted: tokio::sync::Notify,
+    events: std::sync::Mutex<Vec<(&'static str, String)>>,
+}
+
+impl crate::audit_sink::HostAuditSink for FilesystemAudit {
+    fn record(
+        &self,
+        _: &astrid_core::PrincipalId,
+        event: crate::audit_sink::HostAuditEvent<'_>,
+        outcome: crate::audit_sink::HostAuditOutcome<'_>,
+    ) {
+        use crate::audit_sink::HostAuditOutcome;
+        let label = match outcome {
+            HostAuditOutcome::Denied(_) => "denied",
+            HostAuditOutcome::Allowed => "allowed",
+            HostAuditOutcome::Failed(_) => "failed",
+        };
+        self.events
+            .lock()
+            .unwrap()
+            .push((label, format!("{event:?}")));
+    }
+
+    fn admit(
+        &self,
+        _: &astrid_core::PrincipalId,
+        event: crate::audit_sink::HostAuditEvent<'_>,
+    ) -> Result<(), crate::audit_sink::HostAuditRefusal> {
+        self.events
+            .lock()
+            .unwrap()
+            .push(("admit", format!("{event:?}")));
+        self.admitted.notify_one();
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn filesystem_rechecks_device_after_wait_and_rejects_revoked_path_operations() {
+    use crate::engine::wasm::host_state::{PrincipalMount, PrincipalMountLocation};
+    use astrid_core::profile::{AuthMethod, DeviceKey, DeviceScope, PrincipalProfile};
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("workspace");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("marker"), b"original").unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(directory.path());
+    let principal = alice();
+    let device = DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0);
+    let mut profile = PrincipalProfile::default();
+    profile.auth.methods.push(AuthMethod::Keypair);
+    profile.auth.public_keys.push(device.clone());
+    profile.save(&home, &principal).unwrap();
+    let cache = Arc::new(crate::profile_cache::PrincipalProfileCache::with_home(
+        home.clone(),
+    ));
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.profile_cache = Some(cache.clone());
+    state.caller_context = Some(msg_from(&principal).with_device_key_id(device.key_id));
+    let handle = astrid_capabilities::DirHandle::new();
+    state.workspace = Some(PrincipalMount {
+        location: PrincipalMountLocation::Native(root.clone()),
+        vfs: Arc::new(astrid_vfs::HostVfs::with_registered_dir(handle.clone(), &root).unwrap()),
+        handle,
+    });
+    state.workspace_root = root.clone();
+    assert_eq!(state.read_file("marker".into()).unwrap(), b"original");
+
+    let admitted = Arc::new(FilesystemAudit::default());
+    state.audit_sink = Some(admitted.clone());
+    state.blocking_semaphore = Arc::new(Semaphore::new(1));
+    let permit = state
+        .blocking_semaphore
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
+    let writer = tokio::spawn(async move {
+        let result = state.write_file("marker".into(), b"updated".to_vec());
+        (result, state)
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        admitted.admitted.notified(),
+    )
+    .await
+    .unwrap();
+    profile.auth.public_keys.clear();
+    profile.save(&home, &principal).unwrap();
+    cache.invalidate(&principal);
+    drop(permit);
+    let (result, mut state) = writer.await.unwrap();
+    assert!(matches!(result, Err(FsError::CapabilityDenied)));
+    assert!(matches!(
+        state.fs_exists("marker".into()),
+        Err(FsError::CapabilityDenied)
+    ));
+    assert!(matches!(
+        state.fs_mkdir("dir".into()),
+        Err(FsError::CapabilityDenied)
+    ));
+    assert!(matches!(
+        state.fs_mkdir_all("nested/dir".into()),
+        Err(FsError::CapabilityDenied)
+    ));
+    assert!(matches!(
+        state.fs_readdir(".".into()),
+        Err(FsError::CapabilityDenied)
+    ));
+    assert!(matches!(
+        state.fs_stat("marker".into()),
+        Err(FsError::CapabilityDenied)
+    ));
+    assert!(matches!(
+        state.fs_unlink("marker".into()),
+        Err(FsError::CapabilityDenied)
+    ));
+    assert!(matches!(
+        state.read_file("marker".into()),
+        Err(FsError::CapabilityDenied)
+    ));
+    {
+        let events = admitted.events.lock().unwrap();
+        assert_eq!(events.len(), 9);
+        assert_eq!(events[0].0, "admit");
+        assert_eq!(events[0].1, events[1].1);
+        assert!(events[1..].iter().all(|(outcome, _)| *outcome == "denied"));
+    }
+    state.caller_context = Some(msg_from(&principal));
+    assert_eq!(state.read_file("marker".into()).unwrap(), b"original");
+    assert!(!root.join("dir").exists());
+    assert!(!root.join("nested").exists());
+}

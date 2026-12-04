@@ -16,9 +16,10 @@ use astrid_events::kernel_api::{
 use tracing::warn;
 
 use super::caller::{MANAGEMENT_CALLER_REQUIRED, resolve_caller};
+use super::response::{ResponseRecipient, publish_response_for};
 use super::{
-    AdminAuditEntry, authorize_request, publish_response, record_admin_audit,
-    resolve_device_key_id, response_topic_for,
+    AdminAuditEntry, admit_management_request, record_admin_audit, resolve_device_key_id,
+    response_topic_for,
 };
 
 const REQUIRED_CAPABILITY: &str = "system:status";
@@ -48,15 +49,29 @@ pub(super) async fn try_handle(
     {
         return false;
     }
+    let recipient = ResponseRecipient::from_message(message);
+
+    let Some(_work) = kernel.runtime_work.admit() else {
+        publish_response_for(
+            kernel,
+            response_topic_for(&message.topic),
+            message.principal.as_deref().unwrap_or("anonymous"),
+            message.device_key_id.as_deref(),
+            recipient,
+            KernelResponse::Error("runtime is shutting down".to_owned()),
+        );
+        return true;
+    };
 
     let request = match serde_json::from_value::<WireRequest>(value.clone()) {
         Ok(request) if request.method == PROJECTION_NAME_DIAGNOSTIC_METHOD => request,
         Ok(_) | Err(_) => {
-            publish_response(
+            publish_response_for(
                 kernel,
                 response_topic_for(&message.topic),
                 message.principal.as_deref().unwrap_or("anonymous"),
                 message.device_key_id.as_deref(),
+                recipient,
                 KernelResponse::Error("invalid projection-name diagnostic request".to_owned()),
             );
             return true;
@@ -71,11 +86,12 @@ pub(super) async fn try_handle(
                 reason = error.reason(),
                 "Rejected projection-name diagnostic without a valid principal"
             );
-            publish_response(
+            publish_response_for(
                 kernel,
                 response_topic_for(&message.topic),
                 message.principal.as_deref().unwrap_or("anonymous"),
                 message.device_key_id.as_deref(),
+                recipient,
                 KernelResponse::Error(MANAGEMENT_CALLER_REQUIRED.to_string()),
             );
             return true;
@@ -87,6 +103,7 @@ pub(super) async fn try_handle(
         message.topic.clone(),
         caller,
         resolve_device_key_id(message),
+        recipient,
         request.params.policy,
     )
     .await;
@@ -98,16 +115,19 @@ async fn handle(
     topic: Topic,
     caller: astrid_core::principal::PrincipalId,
     device_key_id: Option<String>,
+    recipient: ResponseRecipient,
     policy: ProjectionNamePolicyPreset,
 ) {
     let audit_params = Some(serde_json::json!({ "policy": policy }));
     let response_topic = response_topic_for(&topic);
-    if let Err(error) = authorize_request(
+    if let Err(error) = admit_management_request(
         kernel,
         &caller,
         device_key_id.as_deref(),
         REQUIRED_CAPABILITY,
-    ) {
+    )
+    .await
+    {
         let reason = error.to_string();
         record_admin_audit(
             kernel,
@@ -125,11 +145,12 @@ async fn handle(
             },
         )
         .await;
-        publish_response(
+        publish_response_for(
             kernel,
             response_topic,
             caller.as_str(),
             device_key_id.as_deref(),
+            recipient,
             KernelResponse::Error(reason),
         );
         return;
@@ -179,11 +200,12 @@ async fn handle(
         let _ = policy;
         KernelResponse::Error("projection-name diagnosis is unavailable on this host".to_owned())
     };
-    publish_response(
+    publish_response_for(
         kernel,
         response_topic,
         caller.as_str(),
         device_key_id.as_deref(),
+        recipient,
         response,
     );
 }

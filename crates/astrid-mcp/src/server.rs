@@ -22,9 +22,12 @@ use crate::process_transport::OwnedProcessTransport;
 use crate::server_process::{
     build_unsandboxed_command, mcp_client_lifecycle, today_date_string, wrap_process_tree,
 };
+mod startup;
 use crate::types::{ServerInfo, ToolDefinition};
 
 use tokio::sync::mpsc;
+
+mod catalog;
 
 /// Type alias for a running MCP client service.
 type McpService = RunningService<RoleClient, AstridClientHandler>;
@@ -196,18 +199,6 @@ impl ServerManager {
         self.configs.list()
     }
 
-    /// List running servers.
-    pub async fn list_running(&self) -> Vec<String> {
-        let running = self.running.read().await;
-        running.keys().cloned().collect()
-    }
-
-    /// Check if a server is running.
-    pub async fn is_running(&self, name: &str) -> bool {
-        let running = self.running.read().await;
-        running.contains_key(name)
-    }
-
     /// Register a server in the running map (validates config, verifies binary).
     ///
     /// This does NOT establish the MCP connection; call `connect_server` for that.
@@ -363,14 +354,19 @@ impl ServerManager {
         if let Some(tx) = notice_tx {
             client_handler = client_handler.with_notice_tx(tx);
         }
-        let service = client_handler
+        let termination = transport.termination();
+        let mut service = match client_handler
             .serve_with_lifecycle(transport, mcp_client_lifecycle())
             .await
-            .map_err(|e| {
-                McpError::InitializationFailed(format!(
-                    "MCP lifecycle negotiation failed for {name}: {e}"
-                ))
-            })?;
+        {
+            Ok(service) => service,
+            Err(error) => {
+                let failure = McpError::InitializationFailed(format!(
+                    "MCP lifecycle negotiation failed for {name}: {error}"
+                ));
+                return Err(startup::startup_failure(name, failure, &termination).await);
+            },
+        };
 
         // Astrid owns tool-inventory caching and invalidation. rmcp 3 enables
         // a response cache with stale-on-error fallback by default; disable it
@@ -387,8 +383,24 @@ impl ServerManager {
             .as_deref()
             .map(|info| ServerInfo::from_rmcp(info, name));
 
-        // Fetch available tools
-        let rmcp_tools = service.list_all_tools().await.map_err(McpError::from)?;
+        // Fetch available tools. A catalog failure must close this session and
+        // wait for the native process before the error is returned.
+        let rmcp_tools = match service.list_all_tools().await {
+            Ok(tools) => tools,
+            Err(error) => {
+                if let Err(close_error) = service.close().await {
+                    warn!(
+                        server = name,
+                        error = %close_error,
+                        "MCP startup close task failed"
+                    );
+                }
+                drop(service);
+                return Err(
+                    startup::startup_failure(name, McpError::from(error), &termination).await,
+                );
+            },
+        };
         let tools: Vec<ToolDefinition> = rmcp_tools
             .iter()
             .map(|t| ToolDefinition::from_rmcp(t, name))
@@ -776,30 +788,6 @@ impl ServerManager {
         }
 
         Ok(())
-    }
-
-    /// Update server tools after connection.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the server is not running.
-    pub async fn set_server_tools(&self, name: &str, tools: Vec<ToolDefinition>) -> McpResult<()> {
-        let mut running = self.running.write().await;
-        let server = running
-            .get_mut(name)
-            .ok_or_else(|| McpError::ServerNotRunning {
-                name: name.to_string(),
-            })?;
-
-        server.tools = tools;
-
-        Ok(())
-    }
-
-    /// Get all tools from all running servers.
-    pub async fn all_tools(&self) -> Vec<ToolDefinition> {
-        let running = self.running.read().await;
-        running.values().flat_map(|s| s.tools.clone()).collect()
     }
 
     /// Check health of all running servers.
