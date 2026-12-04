@@ -28,7 +28,6 @@ pub(crate) use rate_limit::ManagementRateLimiter;
 pub(crate) use rate_limit::rate_limit_for_request;
 use reload::schedule_reload_capsules;
 #[cfg(test)]
-use reload::{FullReloadGuard, try_start_full_reload};
 pub use request_policy::{
     AuthorityScope, kernel_request_method, required_capability, resolve_scope,
 };

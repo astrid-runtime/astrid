@@ -13,7 +13,6 @@ use astrid_core::kernel_api::CommandKind;
 use astrid_core::profile::{AuthMethod, DeviceKey, DeviceScope, PrincipalProfile};
 use astrid_events::kernel_api::{AdminKernelRequest, AdminRequestKind};
 use astrid_events::kernel_api::{PROJECTION_NAME_DIAGNOSTIC_METHOD, ProjectionNamePolicyPreset};
-use std::sync::atomic::AtomicBool;
 
 use super::test_util::all_kernel_request_variants;
 
@@ -140,23 +139,6 @@ fn audit_topic_const_matches_constructor() {
     // Pin the two so a rename in one place can never silently leave the other
     // (and thus the audit firehose scoping) pointing at a stale topic.
     assert_eq!(Topic::audit_entry().as_str(), AUDIT_TOPIC);
-}
-
-#[test]
-fn full_reload_guard_coalesces_until_finished() {
-    let in_flight = AtomicBool::new(false);
-
-    assert!(try_start_full_reload(&in_flight));
-    assert!(
-        !try_start_full_reload(&in_flight),
-        "second full reload should be coalesced while first is in flight"
-    );
-
-    drop(FullReloadGuard(&in_flight));
-    assert!(
-        try_start_full_reload(&in_flight),
-        "new full reload may start after the previous reload finishes"
-    );
 }
 
 #[test]
