@@ -68,8 +68,6 @@ use connection_tracker::{ConnectionSignal, connection_signal};
 use device_scope::{resolve_device, resolve_device_scope};
 use inventory::visible_inventory_manifests;
 use reload::schedule_reload_capsules;
-#[cfg(test)]
-use reload::{FullReloadGuard, try_start_full_reload};
 use resume_receipt::{get as rg, put as rp};
 use visibility::CapsuleVisibility;
 

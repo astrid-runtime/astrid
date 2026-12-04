@@ -14,8 +14,8 @@ use astrid_capsule::registry::WasmHash;
 use astrid_config::types::RateLimitsConfig;
 use astrid_core::kernel_api::CommandKind;
 use astrid_core::profile::{AuthMethod, DeviceKey, DeviceScope, PrincipalProfile};
+use astrid_events::kernel_api::{AdminKernelRequest, AdminRequestKind};
 use astrid_events::kernel_api::{PROJECTION_NAME_DIAGNOSTIC_METHOD, ProjectionNamePolicyPreset};
-use std::sync::atomic::AtomicBool;
 
 use super::test_util::all_kernel_request_variants;
 
@@ -142,23 +142,6 @@ fn audit_topic_const_matches_constructor() {
     // Pin the two so a rename in one place can never silently leave the other
     // (and thus the audit firehose scoping) pointing at a stale topic.
     assert_eq!(Topic::audit_entry().as_str(), AUDIT_TOPIC);
-}
-
-#[test]
-fn full_reload_guard_coalesces_until_finished() {
-    let in_flight = AtomicBool::new(false);
-
-    assert!(try_start_full_reload(&in_flight));
-    assert!(
-        !try_start_full_reload(&in_flight),
-        "second full reload should be coalesced while first is in flight"
-    );
-
-    drop(FullReloadGuard(&in_flight));
-    assert!(
-        try_start_full_reload(&in_flight),
-        "new full reload may start after the previous reload finishes"
-    );
 }
 
 #[test]
@@ -631,6 +614,48 @@ async fn management_router_denies_missing_and_invalid_principals_deterministical
             KernelResponse::Error(ref reason) if reason == MANAGEMENT_CALLER_REQUIRED
         ));
         assert_eq!(kernel.total_connection_count(), 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn management_replies_keep_the_inbound_socket_owner() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = astrid_core::dirs::AstridHome::from_path(dir.path());
+    let kernel = crate::test_kernel_with_home(home).await;
+    drop(spawn_kernel_router(Arc::clone(&kernel)));
+
+    let owner = astrid_events::ipc::RequestOwnerId::generate();
+    let requests = [
+        (
+            Topic::kernel_request("status.reply_owner"),
+            Topic::kernel_response("status.reply_owner"),
+            serde_json::to_value(KernelRequest::GetStatus).unwrap(),
+        ),
+        (
+            Topic::admin_request("group.list.reply_owner"),
+            Topic::admin_response("group.list.reply_owner"),
+            serde_json::to_value(AdminKernelRequest::from(AdminRequestKind::GroupList)).unwrap(),
+        ),
+    ];
+    for (topic, response_topic, payload) in requests {
+        let mut receiver = kernel.event_bus.subscribe_topic(response_topic.as_str());
+        let mut message = IpcMessage::new(topic, IpcPayload::RawJson(payload), kernel.session_id.0)
+            .with_principal("default")
+            .with_request_owner(owner);
+        message.device_key_id = Some("device-a".to_owned());
+        let _ = kernel.event_bus.publish(astrid_events::AstridEvent::Ipc {
+            metadata: astrid_events::EventMetadata::new("test"),
+            message,
+        });
+        let event =
+            astrid_runtime::time::timeout(std::time::Duration::from_secs(2), receiver.recv())
+                .await
+                .expect("management reply within 2s")
+                .expect("response event");
+        let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
+            panic!("expected IPC response");
+        };
+        assert_eq!(message.request_owner, Some(owner));
     }
 }
 

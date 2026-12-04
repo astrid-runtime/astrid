@@ -1,4 +1,4 @@
-//! Full-capsule reload lifecycle and coalescing guard.
+//! Coalesce full capsule reloads and remove failed registry entries first.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +22,7 @@ pub(super) fn try_start_full_reload(in_flight: &AtomicBool) -> bool {
     !in_flight.swap(true, Ordering::AcqRel)
 }
 
-pub(super) struct FullReloadGuard<'a>(pub(super) &'a AtomicBool);
+pub(super) struct FullReloadGuard<'a>(&'a AtomicBool);
 
 impl Drop for FullReloadGuard<'_> {
     fn drop(&mut self) {
@@ -48,5 +48,29 @@ async fn unregister_failed_capsules(kernel: &crate::Kernel) {
     let mut reg = kernel.capsules.write().await;
     for (principal, id) in failed {
         let _ = reg.unregister_for(&principal, &id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+
+    use super::{FullReloadGuard, try_start_full_reload};
+
+    #[test]
+    fn full_reload_guard_coalesces_until_finished() {
+        let in_flight = AtomicBool::new(false);
+
+        assert!(try_start_full_reload(&in_flight));
+        assert!(
+            !try_start_full_reload(&in_flight),
+            "second full reload should be coalesced while first is in flight"
+        );
+
+        drop(FullReloadGuard(&in_flight));
+        assert!(
+            try_start_full_reload(&in_flight),
+            "new full reload may start after the previous reload finishes"
+        );
     }
 }
