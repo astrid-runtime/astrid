@@ -13,7 +13,7 @@
 //! - `link/{platform}/{platform_user_id}` - JSON-serialized [`FrontendLink`]
 //! - `name/{display_name}` - UUID string (name-to-UUID index for config resolution)
 
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -62,12 +62,16 @@ enum DirectoryMutation {
 pub struct KvIdentityStore {
     kv: ScopedKvStore,
     principals: Option<PrincipalDirectory>,
+    /// Keep a link's user-existence check ordered before final user deletion.
+    /// Clones used by the kernel and guest host calls share this lock.
+    link_delete_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl fmt::Debug for KvIdentityStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("KvIdentityStore")
             .field("namespace", &self.kv.namespace())
+            .field("link_delete_lock", &self.link_delete_lock)
             .field(
                 "principal_directory",
                 &self.principals.as_ref().map(|_| "attached"),
@@ -83,6 +87,7 @@ impl KvIdentityStore {
         Self {
             kv,
             principals: None,
+            link_delete_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -93,6 +98,7 @@ impl KvIdentityStore {
         Self {
             kv,
             principals: Some(principals),
+            link_delete_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -418,6 +424,8 @@ impl IdentityStore for KvIdentityStore {
         Self::validate_platform_user_id(platform_user_id)?;
         Self::validate_non_empty(method, "method")?;
 
+        let _link_delete = self.link_delete_lock.lock().await;
+
         // Verify the target user exists.
         let user = self.get_user(astrid_user_id).await?;
         if user.is_none() {
@@ -485,6 +493,7 @@ impl IdentityStore for KvIdentityStore {
     }
 
     async fn delete_user(&self, id: Uuid) -> Result<bool, IdentityError> {
+        let _link_delete = self.link_delete_lock.lock().await;
         self.delete_user_records(id).await
     }
 
