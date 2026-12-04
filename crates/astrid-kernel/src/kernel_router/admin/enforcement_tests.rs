@@ -685,6 +685,7 @@ async fn queued_pair_refusal(remove_profile: bool) {
         Topic::from_raw("astrid.v1.admin.auth.pair.issue"),
         caller.clone(),
         None,
+        super::ResponseRecipient::default(),
         request.into(),
     ));
     tokio::select! {

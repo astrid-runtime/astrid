@@ -7,6 +7,8 @@ use astrid_types::ipc::{IpcMessage, IpcPayload};
 pub(super) const CHAT_REQUEST_TOPIC: &str = "user.v1.prompt";
 const CHAT_RESPONSE_TOPIC: &str = "agent.v1.response";
 const CHAT_DELTA_TOPIC: &str = "agent.v1.stream.delta";
+const KERNEL_RESPONSE_PREFIX: &str = "astrid.v1.response.";
+const ADMIN_RESPONSE_PREFIX: &str = "astrid.v1.admin.response.";
 const MAX_STREAM_SESSIONS: usize = 64;
 const MAX_STREAM_BYTES: usize = super::MAX_PAYLOAD_BYTES;
 
@@ -43,8 +45,8 @@ const ALLOWED_EGRESS_EXACT: &[&str] = &[
     "registry.v1.active_model_changed",
 ];
 const ALLOWED_EGRESS_PREFIXES: &[&str] = &[
-    "astrid.v1.response.",
-    "astrid.v1.admin.response.",
+    KERNEL_RESPONSE_PREFIX,
+    ADMIN_RESPONSE_PREFIX,
     "registry.v1.response.",
     "registry.v1.selection.",
     "session.v1.response.",
@@ -80,6 +82,10 @@ pub(super) fn egress_allowed(topic: &str) -> bool {
         || ALLOWED_EGRESS_PREFIXES
             .iter()
             .any(|prefix| topic.starts_with(prefix))
+}
+
+pub(super) fn management_response_topic(topic: &str) -> bool {
+    topic.starts_with(KERNEL_RESPONSE_PREFIX) || topic.starts_with(ADMIN_RESPONSE_PREFIX)
 }
 
 pub(super) fn payload_session_id(payload: &IpcPayload) -> Option<&str> {

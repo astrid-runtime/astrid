@@ -55,12 +55,13 @@ correlation suffixes, inactivity/ceiling timeouts, and principal key material.
 Changing those surfaces follows their normal compatibility policy; merely
 moving endpoint ownership into Astrid does not authorize a wire break.
 
-Kernel and administrative responses are stamped with the authenticated device
-key that originated the request. The server enforces that stamp before writing
-the frame, so a second device for the same principal cannot observe a response
-authorized for the first device. Within one authenticated device, existing
-clients continue to select their own response by correlation topic and request
-identifier.
+Kernel and administrative responses carry the authenticated device key and the
+request owner captured from the originating connection. Native egress checks
+both before queueing the frame and refuses an ownerless management response.
+Two connections using the same principal and device key cannot read each
+other's replies. A client still selects its own request within that connection
+by correlation topic and request identifier; the reply stays on the connection
+that sent the request.
 
 The runtime E2E harness begins with a capsule-free home and proves
 start/handshake/status/stop/restart before installing any distribution. Unit

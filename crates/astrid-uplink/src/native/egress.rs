@@ -28,6 +28,11 @@ fn request_owner_allows(message: &IpcMessage, client_owner: RequestOwnerId) -> b
             _ => false,
         };
     }
+    // Management responses always have one requesting connection. An ownerless
+    // in-process publication must not become a same-principal broadcast.
+    if routing::management_response_topic(message.topic.as_str()) {
+        return message.request_owner == Some(client_owner);
+    }
     message
         .request_owner
         .is_none_or(|owner| owner == client_owner)
