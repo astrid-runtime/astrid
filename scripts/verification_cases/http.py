@@ -296,7 +296,8 @@ def defects():
     ]:
         yield (
             f"audit SSE selector {label}", source,
-            lambda s, a=old: replace_once(s, a, "true"), trace,
+            lambda s, a=old: replace_once(s, a, "true"),
+            source if label == "can disclose another owner's entry" else trace,
         )
 
     hop = Path("crates/astrid-capsule/src/engine/wasm/host/http/hop.rs")
