@@ -26,6 +26,8 @@ use crate::types::{ServerInfo, ToolDefinition};
 
 use tokio::sync::mpsc;
 
+mod catalog;
+
 /// Type alias for a running MCP client service.
 type McpService = RunningService<RoleClient, AstridClientHandler>;
 
@@ -168,18 +170,6 @@ impl ServerManager {
     #[must_use]
     pub fn list_configured(&self) -> Vec<&str> {
         self.configs.list()
-    }
-
-    /// List running servers.
-    pub async fn list_running(&self) -> Vec<String> {
-        let running = self.running.read().await;
-        running.keys().cloned().collect()
-    }
-
-    /// Check if a server is running.
-    pub async fn is_running(&self, name: &str) -> bool {
-        let running = self.running.read().await;
-        running.contains_key(name)
     }
 
     /// Register a server in the running map (validates config, verifies binary).
@@ -804,30 +794,6 @@ impl ServerManager {
         }
 
         Ok(())
-    }
-
-    /// Update server tools after connection.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the server is not running.
-    pub async fn set_server_tools(&self, name: &str, tools: Vec<ToolDefinition>) -> McpResult<()> {
-        let mut running = self.running.write().await;
-        let server = running
-            .get_mut(name)
-            .ok_or_else(|| McpError::ServerNotRunning {
-                name: name.to_string(),
-            })?;
-
-        server.tools = tools;
-
-        Ok(())
-    }
-
-    /// Get all tools from all running servers.
-    pub async fn all_tools(&self) -> Vec<ToolDefinition> {
-        let running = self.running.read().await;
-        running.values().flat_map(|s| s.tools.clone()).collect()
     }
 
     /// Check health of all running servers.
