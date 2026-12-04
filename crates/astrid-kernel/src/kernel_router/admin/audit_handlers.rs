@@ -200,13 +200,20 @@ async fn export_page(
     let (from, after) = match cursor {
         Some(cursor) => {
             let (index, key) = scope.open(runtime_key, &cursor)?;
-            check_export_anchor(log, &session, principal, key).await?;
             if index > chain.count {
                 return Err(
                     "audit export cursor is past the retained chain; restart from an index"
                         .to_owned(),
                 );
             }
+            check_export_anchor(
+                log,
+                &session,
+                principal,
+                key,
+                (index == chain.count).then_some(&chain.head_hash),
+            )
+            .await?;
             (index, Some(key.to_owned()))
         },
         None => skip_to_index(log, &session, principal, from.min(chain.count)).await?,
@@ -407,6 +414,7 @@ async fn check_export_anchor(
     session: &SessionId,
     principal: Option<&PrincipalId>,
     key: &str,
+    terminal_head: Option<&astrid_crypto::ContentHash>,
 ) -> Result<(), String> {
     let entry = log
         .chain_cursor_entry(key)
@@ -417,6 +425,9 @@ async fn check_export_anchor(
         })?;
     if &entry.session_id != session || entry.principal.as_ref() != principal {
         return Err("audit export cursor belongs to another chain".to_owned());
+    }
+    if terminal_head.is_some_and(|head| &entry.content_hash() != head) {
+        return Err("audit export cursor does not match the sampled chain head; retry".to_owned());
     }
     Ok(())
 }

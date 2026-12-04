@@ -134,7 +134,8 @@ runtime key. Resume verifies that signature and the retained anchor. A prune
 invalidates the cursor even when its anchor remains, while appends can be read
 on a later page. The production page reader consumes the Verus-checked window
 bounded by the sampled chain count and rejects a short read or a terminal row
-that disagrees with the sampled head hash. The regression rejects altered
+that disagrees with the sampled head hash. If a cursor resumes at the end
+and returns no rows, the handler checks its retained anchor against that head. The regression rejects altered
 in-range indices and a cursor retained across pruning, and continues after an
 append. This establishes authenticated continuation at the native handler,
 under the trusted runtime key and audit storage implementations. It does not
