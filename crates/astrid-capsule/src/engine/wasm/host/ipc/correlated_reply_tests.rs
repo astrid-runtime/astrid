@@ -7,7 +7,7 @@ async fn guest_cannot_publish_correlated_kernel_reply_through_broker_pattern() {
     let topic = Topic::kernel_response("status.correlation");
     assert_eq!(topic.as_str(), "astrid.v1.response.status.correlation");
 
-    for pattern in ["astrid.v1.response.*", "astrid.*"] {
+    for pattern in ["astrid.v1.response.*", "astrid.*", topic.as_str()] {
         assert!(astrid_events::topic_pattern_matches(
             pattern,
             topic.as_str()
@@ -33,6 +33,19 @@ async fn guest_cannot_publish_correlated_kernel_reply_through_broker_pattern() {
         ));
         assert!(receiver.try_recv().is_none());
     }
+}
+
+#[tokio::test]
+async fn neighboring_response_family_remains_guest_publishable() {
+    let topic = "astrid.v1.responses.status.correlation";
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.ipc_publish_patterns = vec!["astrid.*".to_owned()];
+    let mut receiver = state.event_bus.subscribe_topic(topic);
+
+    IpcHost::publish(&mut state, topic.to_owned(), "{}".to_owned())
+        .await
+        .expect("the neighboring topic family is not a kernel reply");
+    assert!(receiver.try_recv().is_some());
 }
 
 #[tokio::test]

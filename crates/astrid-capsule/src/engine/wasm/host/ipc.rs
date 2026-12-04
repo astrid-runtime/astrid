@@ -67,12 +67,10 @@ const KERNEL_ADMIN_RESPONSE_PREFIX: &str = "astrid.v1.admin.response.";
 /// Guest MCP brokers use the single-segment `astrid.v1.response.<request-id>`
 /// form. A manifest's trailing wildcard covers both depths, so the host must
 /// reserve the correlated kernel form before consulting the manifest.
-const KERNEL_RESPONSE_PREFIX: &str = "astrid.v1.response.";
-
 fn reserved_guest_reply_topic(topic: &str) -> bool {
     astrid_events::ipc::delivery_failure::is_failure_topic(topic)
         || topic
-            .strip_prefix(KERNEL_RESPONSE_PREFIX)
+            .strip_prefix(Topic::KERNEL_RESPONSE_PREFIX)
             .is_some_and(|suffix| suffix.contains('.'))
 }
 /// Whether `pattern` (a subscribe topic pattern) covers the audit topic —
