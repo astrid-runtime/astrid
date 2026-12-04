@@ -50,6 +50,7 @@ mod failure;
 use consumer::run_consumer;
 mod locks;
 mod provision;
+mod reply;
 mod wait_graph;
 
 /// Capacity of each per-(capsule, principal) event dispatch queue.
@@ -363,11 +364,23 @@ fn dispatch_to_capsule_queues(
     event_bus: &Arc<EventBus>,
     queues: &CapsuleQueues,
     chain_locks: &ChainLocks,
-    matches: Vec<(RuntimeId, Arc<dyn Capsule>, String, u32)>,
+    mut matches: Vec<(RuntimeId, Arc<dyn Capsule>, String, u32)>,
     topic: Arc<String>,
     payload_bytes: Arc<Vec<u8>>,
     ipc_message: Option<Arc<astrid_events::ipc::IpcMessage>>,
 ) {
+    let failure_message = ipc_message.clone();
+    let ipc_message = match reply::attach_selected_ticket(&mut matches, ipc_message) {
+        Ok(message) => message,
+        Err(reason) => {
+            if let Some(failure) =
+                failure::TerminalFailure::capture(event_bus, failure_message.as_deref())
+            {
+                failure.report(reason);
+            }
+            return;
+        },
+    };
     if matches.is_empty() {
         return;
     }

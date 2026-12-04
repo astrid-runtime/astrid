@@ -38,6 +38,40 @@ fn request_owner_allows(message: &IpcMessage, client_owner: RequestOwnerId) -> b
         .is_none_or(|owner| owner == client_owner)
 }
 
+/// The guest host may emit a native response only with the dispatch-selected
+/// producer ticket. Kernel replies have the reserved nil source. Recheck the
+/// ticket when dequeuing, because a generation can retire after enqueue.
+fn response_producer_allows(event: &AstridEvent) -> bool {
+    let AstridEvent::Ipc { metadata, message } = event else {
+        return true;
+    };
+    // Native kernel publishers use a non-nil session source too. Only the
+    // guest IPC host can set `wasm_guest`, and it cannot let the guest change
+    // that metadata or attach a response ticket through the wire format.
+    if metadata.source != "wasm_guest"
+        || !message
+            .topic
+            .as_str()
+            .starts_with(Topic::KERNEL_RESPONSE_PREFIX)
+    {
+        return true;
+    }
+    message.response_ticket.as_ref().is_some_and(|ticket| {
+        message.principal.as_deref().is_some_and(|principal| {
+            ticket.matches_frame(
+                &message.topic,
+                principal,
+                message.request_owner,
+                message.source_id,
+            )
+        })
+    })
+}
+
+fn queued_response_producer_allows(event: &AstridEvent) -> bool {
+    response_producer_allows(event)
+}
+
 #[derive(Default)]
 struct QueueState {
     events: VecDeque<QueuedEvent>,
@@ -234,7 +268,9 @@ impl Registry {
         let Some(message) = event_message(event) else {
             return;
         };
-        if !routing::egress_allowed(event_topic(event).unwrap_or_default()) {
+        if !routing::egress_allowed(event_topic(event).unwrap_or_default())
+            || !response_producer_allows(event)
+        {
             return;
         }
 
@@ -669,7 +705,10 @@ impl EgressQueue {
                 }
                 if let Some(queued) = state.events.pop_front() {
                     state.bytes = state.bytes.saturating_sub(queued.bytes);
-                    return Ok(queued.event);
+                    if queued_response_producer_allows(&queued.event) {
+                        return Ok(queued.event);
+                    }
+                    continue;
                 }
             }
             ready.await;
@@ -684,11 +723,13 @@ impl EgressQueue {
         if state.overflowed {
             return Err(TryRecvError::Lagged);
         }
-        let Some(queued) = state.events.pop_front() else {
-            return Err(TryRecvError::Empty);
-        };
-        state.bytes = state.bytes.saturating_sub(queued.bytes);
-        Ok(queued.event)
+        while let Some(queued) = state.events.pop_front() {
+            state.bytes = state.bytes.saturating_sub(queued.bytes);
+            if queued_response_producer_allows(&queued.event) {
+                return Ok(queued.event);
+            }
+        }
+        Err(TryRecvError::Empty)
     }
 }
 
