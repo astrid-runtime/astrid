@@ -81,6 +81,102 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn scoped_native_network_request_cannot_prepare_or_activate() {
+        let root = tempdir().unwrap();
+        let kv = astrid_storage::ScopedKvStore::new(
+            std::sync::Arc::new(astrid_storage::MemoryKvStore::new()),
+            "test",
+        )
+        .unwrap();
+        let context = CapsuleContext::new(
+            astrid_core::PrincipalId::default(),
+            root.path().into(),
+            None,
+            kv,
+            std::sync::Arc::new(astrid_events::EventBus::new()),
+            None,
+        );
+        let grant_destination: [fn(&mut CapabilitiesDef); 3] = [
+            |capabilities| capabilities.net.push("example.org".into()),
+            |capabilities| capabilities.net_bind.push("127.0.0.1:9".into()),
+            |capabilities| {
+                capabilities.net_connect.push("example.org:443".into());
+            },
+        ];
+        for grant in grant_destination {
+            let mut manifest = dummy_manifest("test-command", vec!["test-command"]);
+            manifest.capabilities.uplink = true;
+            grant(&mut manifest.capabilities);
+            let server = manifest.mcp_servers[0].clone();
+            let mut engine = McpHostEngine::new(
+                manifest,
+                server,
+                root.path().into(),
+                test_secure_mcp_client(),
+            );
+            assert!(
+                engine
+                    .load(&context)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("cannot enforce destination-scoped network access"),
+                "destination grant must be refused"
+            );
+            assert_eq!(engine.prepared_allow_network(), None);
+            assert!(
+                engine
+                    .activate()
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("not been prepared")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn supported_native_stdio_prepares_with_networking_disabled() {
+        let root = tempdir().unwrap();
+        let kv = astrid_storage::ScopedKvStore::new(
+            std::sync::Arc::new(astrid_storage::MemoryKvStore::new()),
+            "test",
+        )
+        .unwrap();
+        let context = CapsuleContext::new(
+            astrid_core::PrincipalId::default(),
+            root.path().into(),
+            None,
+            kv,
+            std::sync::Arc::new(astrid_events::EventBus::new()),
+            None,
+        );
+        for uplink in [false, true] {
+            let mut manifest = dummy_manifest("test-command", vec!["test-command"]);
+            manifest.capabilities.uplink = uplink;
+            assert!(manifest.capabilities.net.is_empty());
+            assert!(manifest.capabilities.net_bind.is_empty());
+            assert!(manifest.capabilities.net_connect.is_empty());
+            let server = manifest.mcp_servers[0].clone();
+            let mut engine = McpHostEngine::new(
+                manifest,
+                server,
+                root.path().into(),
+                test_secure_mcp_client(),
+            )
+            .with_runtime_id(Some(crate::registry::RuntimeId::for_test(
+                crate::capsule::CapsuleId::from_static("test-capsule"),
+                1,
+            )));
+            engine
+                .load(&context)
+                .await
+                .expect("supported native stdio manifest should prepare");
+            assert_eq!(engine.prepared_allow_network(), Some(false));
+        }
+    }
+
     #[cfg(unix)]
     fn write_exiting_test_binary(path: &Path) {
         let src = ["/usr/bin/false", "/bin/false"]
@@ -141,6 +237,7 @@ mod tests {
             cli_socket_listener: None,
             capsule_registry: None,
             session_token: None,
+            device_sessions: Default::default(),
             allowance_store: None,
             identity_store: None,
             schema_catalog: std::sync::Arc::new(crate::schema_catalog::SchemaCatalog::new()),
@@ -220,6 +317,7 @@ mod tests {
             cli_socket_listener: None,
             capsule_registry: None,
             session_token: None,
+            device_sessions: Default::default(),
             allowance_store: None,
             identity_store: None,
             schema_catalog: std::sync::Arc::new(crate::schema_catalog::SchemaCatalog::new()),
@@ -231,6 +329,18 @@ mod tests {
             audit_sink: None,
         };
 
+        let error = engine
+            .load(&ctx)
+            .await
+            .expect_err("prepare must reject an unbound principal runtime");
+        assert!(error.to_string().contains("changed owners"), "{error}");
+        assert!(mcp_probe.inner().list_servers().await.is_empty());
+        ctx.principal_directory
+            .register(
+                ctx.principal.clone(),
+                astrid_core::PrincipalUid::from_bytes([1; 32]),
+            )
+            .unwrap();
         engine.load(&ctx).await.expect("preparation should succeed");
         assert!(
             mcp_probe.inner().list_servers().await.is_empty(),
@@ -313,6 +423,7 @@ mod tests {
             cli_socket_listener: None,
             capsule_registry: None,
             session_token: None,
+            device_sessions: Default::default(),
             allowance_store: None,
             identity_store: None,
             schema_catalog: std::sync::Arc::new(crate::schema_catalog::SchemaCatalog::new()),

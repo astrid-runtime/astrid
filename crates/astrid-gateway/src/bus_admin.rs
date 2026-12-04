@@ -47,7 +47,7 @@ use astrid_core::PrincipalId;
 use astrid_core::kernel_api::{
     AdminKernelRequest, AdminKernelResponse, AdminRequestKind, AdminResponseBody,
 };
-use astrid_events::ipc::{IpcMessage, IpcPayload};
+use astrid_events::ipc::{IpcMessage, IpcPayload, RequestOwnerId};
 use astrid_events::{AstridEvent, EventBus, EventMetadata};
 use astrid_uplink::{request_topic, response_topic};
 use serde_json::Value;
@@ -67,6 +67,7 @@ pub struct BusAdminClient {
     /// device's scope as an attenuation floor on `caller`'s authority. `None`
     /// for a legacy full-authority bearer or a bootstrap (`default`) caller.
     device_key_id: Option<String>,
+    request_owner: RequestOwnerId,
     timeout: Duration,
 }
 
@@ -84,6 +85,7 @@ impl BusAdminClient {
             caller,
             expected_source_id,
             device_key_id: None,
+            request_owner: RequestOwnerId::generate(),
             timeout: DEFAULT_TIMEOUT,
         }
     }
@@ -94,6 +96,13 @@ impl BusAdminClient {
     #[must_use]
     pub fn with_device_key_id(mut self, device_key_id: Option<String>) -> Self {
         self.device_key_id = device_key_id;
+        self
+    }
+
+    /// Bind the reply to one bearer, including bootstrap redemption clients.
+    #[must_use]
+    pub(crate) fn with_request_owner(mut self, request_owner: RequestOwnerId) -> Self {
+        self.request_owner = request_owner;
         self
     }
 
@@ -123,6 +132,7 @@ impl BusAdminClient {
         let payload = serde_json::to_value(&req).context("serialize AdminKernelRequest")?;
         let mut msg = IpcMessage::new(topic, IpcPayload::RawJson(payload), Uuid::nil())
             .with_principal(self.caller.to_string())
+            .with_request_owner(self.request_owner)
             // Host-stamp the gateway transport origin so no message published by
             // a gateway route inherits the `System` default; an admin op from
             // a remote bearer is `RemoteGateway`, never a local operator.
@@ -212,6 +222,7 @@ mod tests {
         let caller = PrincipalId::new("alice").expect("valid principal");
         let client = BusAdminClient::new(Arc::clone(&bus), caller, expected_source)
             .with_timeout(Duration::from_millis(150));
+        let owner = client.request_owner;
 
         let mut request_rx = bus.subscribe_topic_as("astrid.v1.admin.agent.list", "test");
         let bus_bg = Arc::clone(&bus);
@@ -220,6 +231,7 @@ mod tests {
             let AstridEvent::Ipc { message, .. } = &*event else {
                 panic!("expected IPC request");
             };
+            assert_eq!(message.request_owner, Some(owner));
             let value: Value = match &message.payload {
                 IpcPayload::RawJson(v) => v.clone(),
                 other => serde_json::to_value(other).expect("request payload serializes"),

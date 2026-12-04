@@ -520,6 +520,58 @@ async fn valid_explicit_allow_and_deny_survive_issue_and_redeem() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn pairing_preserves_a_live_registration_and_rotates_after_revocation() {
+    let (_dir, kernel) = fixture().await;
+    let caller = pid("device_registration");
+    seed(&kernel, &caller, &["self:*"], vec![]);
+    let mut legacy = load(&kernel, &caller);
+    legacy.profile_version = 1;
+    legacy
+        .save(&kernel.astrid_home, &caller)
+        .expect("save v1 profile");
+    let public_key = "d".repeat(64);
+    let key_id = device_key_id_fingerprint(&public_key);
+    let redeem = async || {
+        let response = handlers::dispatch(&kernel, &caller, issue(PairScopeArg::Full)).await;
+        let AdminResponseBody::PairToken(token) = response else {
+            panic!("pair token issue failed: {response:?}");
+        };
+        let response = handlers::dispatch(
+            &kernel,
+            &PrincipalId::default(),
+            AdminRequestKind::PairDeviceRedeem {
+                token: token.token,
+                public_key: public_key.clone(),
+            },
+        )
+        .await;
+        assert!(matches!(response, AdminResponseBody::PairTokenRedeemed(_)));
+        load(&kernel, &caller)
+            .auth
+            .device_by_key_id(&key_id)
+            .expect("device on disk")
+            .registration_id
+            .expect("fresh registration")
+    };
+    let original = redeem().await;
+    assert_eq!(redeem().await, original);
+    let response = handlers::dispatch(
+        &kernel,
+        &caller,
+        AdminRequestKind::PairDeviceRevoke {
+            principal: caller.clone(),
+            key_id: key_id.clone(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        response,
+        AdminResponseBody::PairDeviceRevoked { .. }
+    ));
+    assert_ne!(redeem().await, original);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn failed_pair_provisioning_does_not_burn_the_token() {
     let (_dir, kernel) = fixture().await;
     let caller = pid("retryable-pair");
@@ -769,6 +821,40 @@ async fn use_only_device_denied_pair_issue_but_holds_use_cap() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn post_rename_sync_error_withholds_ack_and_invalidates_the_live_profile() {
+    let (_dir, kernel) = fixture().await;
+    let caller = pid("device_owner");
+    let key = full_device('a');
+    let id = key.key_id.clone();
+    seed(&kernel, &caller, &["self:*"], vec![key]);
+    assert!(
+        kernel
+            .profile_cache
+            .resolve(&caller)
+            .unwrap()
+            .auth
+            .device_by_key_id(&id)
+            .is_some()
+    );
+    let response =
+        super::pair_device_handlers::revoke_with_failed_directory_sync(&kernel, &caller, &id).await;
+    assert!(load(&kernel, &caller).auth.device_by_key_id(&id).is_none());
+    assert!(
+        matches!(response, AdminResponseBody::Error(message) if message.contains("persistence is unconfirmed"))
+    );
+    assert!(
+        kernel
+            .profile_cache
+            .resolve(&caller)
+            .unwrap()
+            .auth
+            .device_by_key_id(&id)
+            .is_none()
+    );
+}
+
 // ── Criterion 4: list + revoke; revoked device fails closed at the gate ─
 
 #[tokio::test(flavor = "multi_thread")]
@@ -802,16 +888,28 @@ async fn list_and_revoke_round_trip_and_fail_closed() {
             .any(|d| d.key_id == scoped_id && matches!(d.scope, DeviceScope::Scoped { .. })),
     );
 
-    // Revoke the scoped device.
-    let resp = handlers::dispatch(
+    // Acknowledgement must follow release of the signed connection.
+    let mut live = kernel
+        .device_sessions()
+        .challenge(caller.clone())
+        .unwrap()
+        .bind(astrid_core::profile::DeviceKeyId::new(scoped_id.clone()).unwrap())
+        .unwrap();
+    let mut revoke = std::pin::pin!(handlers::dispatch(
         &kernel,
         &caller,
         AdminRequestKind::PairDeviceRevoke {
             principal: caller.clone(),
             key_id: scoped_id.clone(),
         },
-    )
-    .await;
+    ));
+    tokio::select! {
+        biased;
+        _ = &mut revoke => panic!("revocation acknowledged a live device session"),
+        () = live.retired() => {}
+    }
+    drop(live);
+    let resp = revoke.await;
     match resp {
         AdminResponseBody::PairDeviceRevoked { key_id } => assert_eq!(key_id, scoped_id),
         other => panic!("revoke must return PairDeviceRevoked: {other:?}"),

@@ -1341,3 +1341,78 @@ fn sanitize_guest_field_empty_string() {
     sanitize_guest_field(&mut s, MAX_RESOURCE_LEN, "resource", "test");
     assert!(s.is_empty());
 }
+
+#[tokio::test]
+async fn principal_retirement_during_approval_prevents_persistent_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = persistent_test_state(dir.path());
+    let owner = install_request_owner(&mut state);
+    let principal = state.effective_principal();
+    let tracker = std::sync::Arc::new(crate::engine::wasm::PrincipalInvocationTracker::default());
+    state.principal_invocations = Some(tracker.clone());
+    let bus = state.event_bus.clone();
+    let requests = bus.subscribe_topic(Topic::approval_request().as_str());
+    let task = tokio::task::spawn_blocking(move || {
+        approval::Host::request_approval(
+            &mut state,
+            approval_request("git push", "git push origin main"),
+        )
+    });
+    let (id, _, _) = await_approval_request(requests).await;
+    tracker.retire(&principal);
+    bus.publish(approval_response_event(
+        &id,
+        Some(principal.as_str()),
+        Some(owner),
+        "approve_always",
+    ));
+    assert!(matches!(
+        task.await.unwrap(),
+        Err(ErrorCode::StoreUnavailable)
+    ));
+    let fresh = persistent_test_state(dir.path());
+    assert!(!check_persisted_allowance(&fresh, &principal, "git push origin main").unwrap());
+}
+
+#[tokio::test]
+async fn transformed_display_text_requires_a_new_approval() {
+    for durable in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let mut state = persistent_test_state(home.path());
+        let principal = state.effective_principal();
+        if durable {
+            // The durable grant is the only store under test.
+            state.allowance_store = None;
+            state
+                .profile_cache
+                .as_ref()
+                .unwrap()
+                .persist_command_always(&principal, "list", state.hosted_workspace_root.to_str())
+                .unwrap();
+        } else {
+            let store = AllowanceStore::new();
+            create_allowance_from_decision(
+                &store,
+                &principal,
+                "list",
+                "approve_session",
+                Some(state.workspace_root.clone()),
+                "test",
+            );
+            state.allowance_store = Some(std::sync::Arc::new(store));
+        }
+        for resource in [
+            "list items ".to_owned(),
+            format!("list {}", "a".repeat(MAX_RESOURCE_LEN)),
+        ] {
+            let response =
+                approval::Host::request_approval(&mut state, approval_request("list", &resource))
+                    .unwrap();
+            assert_eq!(response.decision, ApprovalDecision::Denied);
+        }
+        let exact =
+            approval::Host::request_approval(&mut state, approval_request("list", "list items"))
+                .unwrap();
+        assert_eq!(exact.decision, ApprovalDecision::Allowance);
+    }
+}

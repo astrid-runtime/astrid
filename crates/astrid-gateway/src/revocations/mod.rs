@@ -15,6 +15,12 @@
 //! Persistence: principal and device epochs live in the fixed system control
 //! KV namespace [`REVOCATION_NAMESPACE`]. Updates use compare-and-swap/max
 //! semantics so concurrent gateway instances cannot move an epoch backwards.
+//! When a revoke names one unambiguous device owner, the fence is stored at
+//! `device/{principal}/{key_id}` and rejects only that principal. A successful
+//! revoke with a valid key id and no unambiguous owner writes the legacy
+//! global `device/{key_id}` row again; that row rejects every principal. The
+//! admin caller is never the device owner. Already-stored global rows stay in
+//! force.
 //! The old `etc/gateway-revocations.json` is accepted only as an explicit,
 //! one-time migration source and is removed after durable KV read-back. A
 //! successful CAS, or a successful maximum-epoch fallback write after a CAS
@@ -28,7 +34,6 @@
 //! critical sections are non-`await`-blocking by construction.
 
 use std::collections::HashMap;
-use std::hash::BuildHasher;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -37,12 +42,81 @@ use anyhow::Context;
 use astrid_core::PrincipalId;
 use astrid_storage::KvStore;
 
+mod legacy;
+mod wake;
+
+pub use legacy::{apply_device_revocation, record_device_max};
+pub(crate) use wake::StreamWake;
+
+/// Subscribe before reading persisted state, then process buffered events only
+/// after hydration succeeds so installing the snapshot cannot overwrite them.
+pub(crate) struct Subscriptions {
+    principals: astrid_events::EventReceiver,
+    devices: astrid_events::EventReceiver,
+}
+
+impl Subscriptions {
+    pub(crate) async fn hydrate(state: &crate::GatewayState) -> anyhow::Result<Option<Self>> {
+        let subscriptions = state.event_bus.as_ref().map(|bus| Self {
+            principals: bus
+                .subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "revocation_watcher"),
+            devices: bus
+                .subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "key_revocation_watcher"),
+        });
+        state.hydrate_revocations().await?;
+        Ok(subscriptions)
+    }
+
+    pub(crate) fn start(
+        subscriptions: Option<Self>,
+        state: &crate::GatewayState,
+        stream_wake: StreamWake,
+    ) {
+        if let Some(receivers) = subscriptions {
+            watch_principals(
+                receivers.principals,
+                Arc::clone(&state.revoked_at),
+                state.storage_kv.clone(),
+                Some(stream_wake.clone()),
+            );
+            watch_devices(
+                receivers.devices,
+                Arc::clone(&state.revoked_key_ids),
+                Arc::clone(&state.revoked_owner_devices),
+                state.storage_kv.clone(),
+                Some(stream_wake),
+            );
+        } else {
+            tracing::warn!(
+                "gateway running without a kernel event bus; live revocation events are unavailable"
+            );
+        }
+    }
+}
+
 /// Fixed host-only control namespace. Capsules never receive this scope.
 pub const REVOCATION_NAMESPACE: &str = "system:gateway:revocations";
 const PRINCIPAL_PREFIX: &str = "principal/";
 const DEVICE_PREFIX: &str = "device/";
 const MIGRATION_RECEIPT_KEY: &str = "migration/legacy-json-v1";
 const MAX_REVOCATION_ENTRIES: usize = 1_000_000;
+
+/// Owner-scoped device epochs. Nested maps let authentication borrow the
+/// bearer principal instead of cloning it; a key id is not a global identity.
+pub type OwnerDeviceEpochs = HashMap<PrincipalId, HashMap<String, u64>>;
+
+/// Durable revocation snapshot. `owner_devices` holds fences for one
+/// unambiguous owner. `legacy_devices` holds global `device/{key_id}` rows,
+/// both historical ones and a new row when a successful revoke has no
+/// unambiguous owner.
+pub struct LoadedRevocations {
+    /// Principal deletion epochs.
+    pub principals: HashMap<PrincipalId, u64>,
+    /// Global device fences. A known owner does not add a row here.
+    pub legacy_devices: HashMap<String, u64>,
+    /// Device fences scoped to the owning principal.
+    pub owner_devices: OwnerDeviceEpochs,
+}
 
 /// Released JSON file under `etc/`, retained only as a one-time migration
 /// source. Runtime authority is the system control KV namespace above.
@@ -170,29 +244,27 @@ pub async fn record_principal_max(
     }
 }
 
-/// Record the maximum device revocation epoch durably using the same CAS/max
-/// rule as principal revocations.
+/// Record the maximum device revocation epoch for one owning principal.
 ///
-/// A successful CAS, or a successful maximum-epoch fallback write after a
-/// CAS error, leaves a fence that startup hydration can restore. The function
-/// still returns an error after any CAS error so the HTTP caller withholds
-/// `204`, even when the fallback tombstone succeeded. If both writes fail,
-/// there is no durable fence; the caller may install a process-local maximum,
-/// but a later healthy empty KV cannot reconstruct it.
-pub async fn record_device_max(
+/// The durable key is `device/{owner}/{key_id}`. This never writes the legacy
+/// global `device/{key_id}` row, including the `u64::MAX` tombstone. A CAS
+/// error still returns `Err` after a successful tombstone so HTTP withholds
+/// 204. If both writes fail, only the caller can keep a process-local maximum.
+pub async fn record_owner_device_max(
     store: &dyn KvStore,
+    owner: &PrincipalId,
     key_id: &str,
     epoch: u64,
 ) -> anyhow::Result<u64> {
     if key_id.is_empty() || key_id.contains('/') {
         anyhow::bail!("invalid device revocation key id");
     }
-    let key = format!("{DEVICE_PREFIX}{key_id}");
+    let key = format!("{DEVICE_PREFIX}{owner}/{key_id}");
     loop {
         let current = store
             .get(REVOCATION_NAMESPACE, &key)
             .await
-            .map_err(|error| anyhow::anyhow!("read device revocation {key_id}: {error}"))?;
+            .map_err(|error| anyhow::anyhow!("read device revocation {owner}/{key_id}: {error}"))?;
         let current_epoch = current
             .as_deref()
             .map(|bytes| decode_epoch(bytes, &key))
@@ -213,66 +285,66 @@ pub async fn record_device_max(
             Ok(true) => return Ok(wanted),
             Ok(false) => {},
             Err(cas_error) => {
-                // Same fail-closed durability rule as principal deletion.
-                // MAX cannot be moved backward by a later CAS writer, so a
-                // successful fallback write is restart-durable. If this set
-                // also fails, no durable fence exists; the caller still gets
-                // the error and can retain only an in-memory MAX for the
-                // current process. Hydration aborts while KV is unavailable or
-                // corrupt, while an empty healthy KV cannot recreate the key.
+                // Tombstone this owner's key only. MAX cannot move backward, so
+                // a successful fallback is restart-durable for this principal.
+                // If the set also fails, no durable fence exists. Either way
+                // the caller gets `Err` and must not acknowledge HTTP 204.
                 store
                     .set(REVOCATION_NAMESPACE, &key, encode_epoch(u64::MAX))
                     .await
                     .map_err(|fallback_error| {
                         anyhow::anyhow!(
-                            "write device revocation {key_id}: CAS failed: {cas_error}; fail-closed tombstone failed: {fallback_error}"
+                            "write device revocation {owner}/{key_id}: CAS failed: {cas_error}; fail-closed tombstone failed: {fallback_error}"
                         )
                     })?;
-                // The tombstone keeps every bearer fail-closed, but the
-                // caller must still observe the publication failure. In
-                // particular, the HTTP revoke path cannot acknowledge 204
-                // when its normal CAS durability path faulted.
                 return Err(anyhow::anyhow!(
-                    "write device revocation {key_id}: CAS failed: {cas_error}; fail-closed tombstone installed"
+                    "write device revocation {owner}/{key_id}: CAS failed: {cas_error}; fail-closed tombstone installed"
                 ));
             },
         }
     }
 }
 
-fn publish_device_epoch<S: BuildHasher>(
-    revoked_key_ids: &RwLock<HashMap<String, u64, S>>,
+fn publish_owner_device_epoch(
+    revoked_owner_devices: &RwLock<OwnerDeviceEpochs>,
+    owner: &PrincipalId,
     key_id: &str,
     epoch: u64,
 ) -> u64 {
-    let mut guard = revoked_key_ids
+    let mut guard = revoked_owner_devices
         .write()
-        .expect("revoked-key-id map poisoned — fail-stop");
-    let previous = guard.get(key_id).copied().unwrap_or(0);
+        .expect("revoked-owner-device map poisoned — fail-stop");
+    let previous = guard
+        .get(owner)
+        .and_then(|devices| devices.get(key_id).copied())
+        .unwrap_or(0);
     let published = previous.max(epoch);
     if published > previous {
-        guard.insert(key_id.to_owned(), published);
+        guard
+            .entry(owner.clone())
+            .or_default()
+            .insert(key_id.to_owned(), published);
     }
     published
 }
 
-/// Publish a device revocation fence for the HTTP edge.
+/// Publish one principal's device fence after the durable write.
 ///
-/// Durable KV publication is completed before the in-memory map is updated,
-/// so a successful caller can expose HTTP 204 only after both the live gateway
-/// and a future restart have the same monotonic fence. If durable publication
-/// fails, an in-memory `u64::MAX` fence is still installed before the error is
-/// returned; callers must surface that error instead of acknowledging revoke.
-/// When CAS fails but the MAX fallback succeeds, the live MAX is also
-/// restart-durable. When both writes fail, only the current process has that
-/// MAX; a later start against unavailable or corrupt KV must abort hydration,
-/// while a healthy empty KV cannot reconstruct the fence. Without a KV backend
-/// (standalone operation), the requested epoch is intentionally in-memory-only
-/// and carries no restart durability claim; callers that need a degraded
-/// fail-closed fence can pass `u64::MAX` as the epoch.
-pub async fn apply_device_revocation<S: BuildHasher>(
-    revoked_key_ids: &RwLock<HashMap<String, u64, S>>,
+/// HTTP 204 is valid only when this returns `Ok`: the live owner map and a
+/// future restart then share that epoch. A persistence error still installs
+/// an in-memory `u64::MAX` for this owner before returning `Err`. A successful
+/// MAX tombstone is restart-durable; if both writes fail, only this process
+/// has it. Without storage, `epoch` is in-memory only (`u64::MAX` is the
+/// watcher's degraded fence).
+///
+/// # Panics
+///
+/// Panics if the owner-device revocation lock is poisoned.
+#[allow(clippy::implicit_hasher)] // map shape is internal to this module
+pub async fn apply_owner_device_revocation(
+    revoked_owner_devices: &RwLock<OwnerDeviceEpochs>,
     storage: Option<&dyn KvStore>,
+    owner: &PrincipalId,
     key_id: &str,
     epoch: u64,
 ) -> anyhow::Result<u64> {
@@ -281,23 +353,52 @@ pub async fn apply_device_revocation<S: BuildHasher>(
     }
 
     let durable_epoch = match storage {
-        Some(store) => match record_device_max(store, key_id, epoch).await {
+        Some(store) => match record_owner_device_max(store, owner, key_id, epoch).await {
             Ok(epoch) => epoch,
             Err(error) => {
-                publish_device_epoch(revoked_key_ids, key_id, u64::MAX);
+                publish_owner_device_epoch(revoked_owner_devices, owner, key_id, u64::MAX);
                 return Err(error);
             },
         },
         None => epoch,
     };
-    Ok(publish_device_epoch(revoked_key_ids, key_id, durable_epoch))
+    Ok(publish_owner_device_epoch(
+        revoked_owner_devices,
+        owner,
+        key_id,
+        durable_epoch,
+    ))
 }
 
-/// Load all durable principal and device epochs from the fixed control
-/// namespace. Every key/value is bounded and validated before publication.
-pub async fn load_from_store(
-    store: &dyn KvStore,
-) -> anyhow::Result<(HashMap<PrincipalId, u64>, HashMap<String, u64>)> {
+enum StoredDeviceKey<'a> {
+    /// `device/{key_id}` with no further slash: a historical global fence.
+    Legacy(&'a str),
+    /// `device/{principal}/{key_id}`: one owner's fence.
+    Owner { owner: PrincipalId, key_id: &'a str },
+}
+
+/// Zero slashes after `device/` is legacy and global. One slash is
+/// `principal/key_id`. Any other shape fails hydration.
+fn classify_stored_device_key(key: &str) -> anyhow::Result<StoredDeviceKey<'_>> {
+    let rest = key
+        .strip_prefix(DEVICE_PREFIX)
+        .filter(|rest| !rest.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("invalid device revocation key {key:?}"))?;
+    if let Some((owner, key_id)) = rest.split_once('/') {
+        if key_id.is_empty() || key_id.contains('/') {
+            anyhow::bail!("invalid device revocation key {key:?}");
+        }
+        let owner = PrincipalId::new(owner)
+            .map_err(|error| anyhow::anyhow!("invalid device revocation key {key:?}: {error}"))?;
+        Ok(StoredDeviceKey::Owner { owner, key_id })
+    } else {
+        Ok(StoredDeviceKey::Legacy(rest))
+    }
+}
+
+/// Load durable principal and device epochs. A malformed device key fails
+/// the whole load so startup does not expose an unfenced listener.
+pub async fn load_from_store(store: &dyn KvStore) -> anyhow::Result<LoadedRevocations> {
     let principal_keys = store
         .list_keys_with_prefix(REVOCATION_NAMESPACE, PRINCIPAL_PREFIX)
         .await
@@ -327,20 +428,33 @@ pub async fn load_from_store(
             })?;
         principals.insert(principal, decode_epoch(&value, &key)?);
     }
-    let mut devices = HashMap::with_capacity(device_keys.len());
+    let mut legacy_devices = HashMap::with_capacity(device_keys.len());
+    let mut owner_devices = OwnerDeviceEpochs::new();
     for key in device_keys {
-        let key_id = key
-            .strip_prefix(DEVICE_PREFIX)
-            .filter(|key_id| !key_id.is_empty() && !key_id.contains('/'))
-            .ok_or_else(|| anyhow::anyhow!("invalid device revocation key {key:?}"))?;
+        let stored = classify_stored_device_key(&key)?;
         let value = store
             .get(REVOCATION_NAMESPACE, &key)
             .await
             .map_err(|error| anyhow::anyhow!("read device revocation {key:?}: {error}"))?
             .ok_or_else(|| anyhow::anyhow!("device revocation {key:?} disappeared during load"))?;
-        devices.insert(key_id.to_owned(), decode_epoch(&value, &key)?);
+        let epoch = decode_epoch(&value, &key)?;
+        match stored {
+            StoredDeviceKey::Legacy(key_id) => {
+                legacy_devices.insert(key_id.to_owned(), epoch);
+            },
+            StoredDeviceKey::Owner { owner, key_id } => {
+                owner_devices
+                    .entry(owner)
+                    .or_default()
+                    .insert(key_id.to_owned(), epoch);
+            },
+        }
     }
-    Ok((principals, devices))
+    Ok(LoadedRevocations {
+        principals,
+        legacy_devices,
+        owner_devices,
+    })
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -391,9 +505,9 @@ pub async fn migrate_legacy_file(store: &dyn KvStore) -> anyhow::Result<bool> {
     for (principal, epoch) in &entries {
         record_principal_max(store, principal, *epoch).await?;
     }
-    let (principals, _) = load_from_store(store).await?;
+    let loaded = load_from_store(store).await?;
     for (principal, epoch) in &entries {
-        let durable = principals.get(principal).copied().ok_or_else(|| {
+        let durable = loaded.principals.get(principal).copied().ok_or_else(|| {
             anyhow::anyhow!("principal revocation {principal} missing after migration")
         })?;
         if durable < *epoch {
@@ -447,14 +561,30 @@ pub async fn migrate_legacy_file(store: &dyn KvStore) -> anyhow::Result<bool> {
 /// lock means an earlier writer crashed mid-update, and continuing
 /// against an undefined snapshot is worse than dropping the task.
 #[allow(clippy::implicit_hasher)] // map shape is internal to this module
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "preserve the public Arc-taking watcher API"
+)]
 pub fn spawn_watcher(
     bus: Arc<astrid_events::EventBus>,
     revoked_at: Arc<RwLock<HashMap<PrincipalId, u64>>>,
     storage: Option<Arc<dyn KvStore>>,
 ) {
+    watch_principals(
+        bus.subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "revocation_watcher"),
+        revoked_at,
+        storage,
+        None,
+    );
+}
+
+fn watch_principals(
+    mut receiver: astrid_events::EventReceiver,
+    revoked_at: Arc<RwLock<HashMap<PrincipalId, u64>>>,
+    storage: Option<Arc<dyn KvStore>>,
+    stream_wake: Option<StreamWake>,
+) {
     tokio::spawn(async move {
-        let mut receiver =
-            bus.subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "revocation_watcher");
         while let Some(event) = receiver.recv().await {
             let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
                 continue;
@@ -526,7 +656,7 @@ pub fn spawn_watcher(
                 u64::MAX
             };
 
-            {
+            let advanced = {
                 let mut guard = revoked_at
                     .write()
                     .expect("revocation map poisoned — fail-stop");
@@ -535,9 +665,17 @@ pub fn spawn_watcher(
                 // epoch backward.
                 let prev = guard.get(&principal).copied().unwrap_or(0);
                 if durable_epoch <= prev {
-                    continue;
+                    false
+                } else {
+                    guard.insert(principal.clone(), durable_epoch);
+                    true
                 }
-                guard.insert(principal.clone(), durable_epoch);
+            };
+            if !advanced {
+                continue;
+            }
+            if let Some(wake) = &stream_wake {
+                wake.published();
             }
             tracing::info!(
                 principal = %principal,
@@ -548,250 +686,255 @@ pub fn spawn_watcher(
     });
 }
 
-/// Spawn the per-device bearer-revocation watcher. Subscribes to the kernel's
-/// audit topic and adds a device's `key_id` to `revoked_key_ids` whenever a
-/// successful `admin.auth.pair.revoke` admin op lands, so a live device-scoped
-/// bearer is rejected at the HTTP edge immediately (the kernel cap-gate already
-/// fails it closed — this is defense in depth on the bearer).
+struct ParsedPairRevoke {
+    /// `Some` is the one unambiguous device owner. `None` keeps the legacy
+    /// global fence.
+    owner: Option<PrincipalId>,
+    key_id: String,
+    ts_epoch: u64,
+}
+
+fn validated_audit_principal(value: Option<&serde_json::Value>) -> Option<PrincipalId> {
+    let raw = value.and_then(serde_json::Value::as_str)?;
+    PrincipalId::new(raw).ok()
+}
+
+/// Resolve the device owner from trusted audit fields only.
 ///
-/// Detached: terminates when the bus is dropped (daemon shutdown). With a
-/// control KV, a successful CAS or MAX fallback is restored by startup
-/// hydration. If both writes fail, the helper reports an error after installing
-/// only a process-local MAX; startup aborts on unavailable/corrupt KV, while a
-/// healthy empty KV cannot reconstruct that fence. Without a control KV, the
-/// live watcher fence is intentionally non-durable.
+/// `target_principal` wins when it is a [`PrincipalId`]. Otherwise the
+/// principal embedded in the kernel's sanitized `PairDeviceRevoke` params
+/// (`params.params.principal`) is the request target. The envelope's
+/// `principal` field is the admin caller and is ignored. Two validated owners
+/// that differ are ambiguous, so neither is chosen.
+fn resolve_device_owner(envelope: &serde_json::Value) -> Option<PrincipalId> {
+    let target = validated_audit_principal(envelope.get("target_principal"));
+    let embedded = validated_audit_principal(
+        envelope
+            .get("params")
+            .and_then(|params| params.get("params"))
+            .and_then(|params| params.get("principal")),
+    );
+    match (target, embedded) {
+        (Some(target), Some(embedded)) if target != embedded => {
+            tracing::warn!(
+                target_principal = %target,
+                embedded_principal = %embedded,
+                "pair-device revoke owner fields disagree — retaining the legacy global device fence"
+            );
+            None
+        },
+        (Some(owner), _) | (None, Some(owner)) => Some(owner),
+        (None, None) => {
+            tracing::warn!(
+                "pair-device revoke has no unambiguous device owner — retaining the legacy global device fence"
+            );
+            None
+        },
+    }
+}
+
+fn audit_wall_clock_epoch() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
+}
+
+/// Parse a successful pair-revoke audit event.
+///
+/// A missing `key_id`, or one that is empty or contains `/`, is dropped so it
+/// cannot enter the control namespace and break hydration. No unambiguous
+/// owner still returns an event: the caller writes the legacy global fence.
+fn parse_pair_revoke_audit(event: &astrid_events::AstridEvent) -> Option<ParsedPairRevoke> {
+    let astrid_events::AstridEvent::Ipc { message, .. } = event else {
+        return None;
+    };
+    let astrid_events::ipc::IpcPayload::RawJson(value) = &message.payload else {
+        return None;
+    };
+    if value.get("method").and_then(serde_json::Value::as_str) != Some("admin.auth.pair.revoke") {
+        return None;
+    }
+    if value.get("outcome").and_then(serde_json::Value::as_str) != Some("success") {
+        return None;
+    }
+    let Some(key_id) = value
+        .get("params")
+        .and_then(|params| params.get("params"))
+        .and_then(|params| params.get("key_id"))
+        .and_then(serde_json::Value::as_str)
+    else {
+        tracing::warn!(
+            audit = ?value,
+            "pair-device revoke audit event missing key_id — cannot evict bearer"
+        );
+        return None;
+    };
+    if key_id.is_empty() || key_id.contains('/') {
+        tracing::warn!(
+            key_id = %key_id,
+            "pair-device revoke audit event has an invalid key_id — refusing to store it"
+        );
+        return None;
+    }
+    // `ts_epoch` from the audit envelope is the revocation moment; a bearer
+    // minted at-or-before it is dead, and one minted after a re-pair survives.
+    let ts_epoch = value
+        .get("ts_epoch")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or_else(audit_wall_clock_epoch);
+    Some(ParsedPairRevoke {
+        owner: resolve_device_owner(value),
+        key_id: key_id.to_owned(),
+        ts_epoch,
+    })
+}
+
+async fn record_scoped_device_revocation(
+    revoked_owner_devices: &RwLock<OwnerDeviceEpochs>,
+    storage: Option<&dyn KvStore>,
+    owner: &PrincipalId,
+    key_id: &str,
+    requested_epoch: u64,
+) {
+    match apply_owner_device_revocation(
+        revoked_owner_devices,
+        storage,
+        owner,
+        key_id,
+        requested_epoch,
+    )
+    .await
+    {
+        Ok(epoch) => {
+            tracing::info!(
+                principal = %owner,
+                key_id = %key_id,
+                revoked_at_epoch = epoch,
+                "device bearer revocation recorded"
+            );
+        },
+        Err(error) => {
+            tracing::error!(
+                error = %error,
+                principal = %owner,
+                key_id = %key_id,
+                "device revocation KV write failed; running with an in-memory fail-closed fence"
+            );
+        },
+    }
+}
+
+async fn record_legacy_device_revocation(
+    revoked_key_ids: &RwLock<HashMap<String, u64>>,
+    storage: Option<&dyn KvStore>,
+    key_id: &str,
+    requested_epoch: u64,
+) {
+    match apply_device_revocation(revoked_key_ids, storage, key_id, requested_epoch).await {
+        Ok(epoch) => {
+            tracing::info!(
+                key_id = %key_id,
+                revoked_at_epoch = epoch,
+                "legacy global device bearer revocation recorded"
+            );
+        },
+        Err(error) => {
+            tracing::error!(
+                error = %error,
+                key_id = %key_id,
+                "legacy device revocation KV write failed; running with an in-memory fail-closed fence"
+            );
+        },
+    }
+}
+
+async fn record_watched_device_revocation(
+    revoked_key_ids: &RwLock<HashMap<String, u64>>,
+    revoked_owner_devices: &RwLock<OwnerDeviceEpochs>,
+    storage: Option<&dyn KvStore>,
+    audit: &ParsedPairRevoke,
+) {
+    let requested_epoch = if storage.is_some() {
+        audit.ts_epoch
+    } else {
+        // Without a durable backend, preserve the watcher's historic
+        // fail-closed behavior rather than allowing a future bearer to pass
+        // after the kernel removed the key.
+        u64::MAX
+    };
+    if let Some(owner) = &audit.owner {
+        record_scoped_device_revocation(
+            revoked_owner_devices,
+            storage,
+            owner,
+            &audit.key_id,
+            requested_epoch,
+        )
+        .await;
+        return;
+    }
+    record_legacy_device_revocation(revoked_key_ids, storage, &audit.key_id, requested_epoch).await;
+}
+
+/// Spawn the device revocation watcher.
+///
+/// A successful `admin.auth.pair.revoke` with one unambiguous owner fences
+/// that principal only. A valid key id with no unambiguous owner, including
+/// disagreeing owner fields, writes the legacy global fence into
+/// `revoked_key_ids` and `device/{key_id}`. The audit caller is never the
+/// owner. An empty key id, or one containing `/`, is not stored. Detached
+/// until the bus drops. Without storage, the live fence is `u64::MAX`. When
+/// both KV writes fail, the live fence is process-local.
 ///
 /// # Panics
-/// Panics if the `revoked_key_ids` `RwLock` is poisoned — same fail-stop
-/// posture as the verify path.
+///
+/// Panics if a device revocation lock is poisoned.
 #[allow(clippy::implicit_hasher)] // map shape is internal to this module
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "preserve the public Arc-taking watcher API"
+)]
 pub fn spawn_key_revocation_watcher(
     bus: Arc<astrid_events::EventBus>,
-    revoked_key_ids: Arc<RwLock<std::collections::HashMap<String, u64>>>,
+    revoked_key_ids: Arc<RwLock<HashMap<String, u64>>>,
+    revoked_owner_devices: Arc<RwLock<OwnerDeviceEpochs>>,
     storage: Option<Arc<dyn KvStore>>,
 ) {
+    watch_devices(
+        bus.subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "key_revocation_watcher"),
+        revoked_key_ids,
+        revoked_owner_devices,
+        storage,
+        None,
+    );
+}
+
+fn watch_devices(
+    mut receiver: astrid_events::EventReceiver,
+    revoked_key_ids: Arc<RwLock<HashMap<String, u64>>>,
+    revoked_owner_devices: Arc<RwLock<OwnerDeviceEpochs>>,
+    storage: Option<Arc<dyn KvStore>>,
+    stream_wake: Option<StreamWake>,
+) {
     tokio::spawn(async move {
-        let mut receiver =
-            bus.subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "key_revocation_watcher");
         while let Some(event) = receiver.recv().await {
-            let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
+            let Some(audit) = parse_pair_revoke_audit(&event) else {
                 continue;
             };
-            let astrid_events::ipc::IpcPayload::RawJson(val) = &message.payload else {
-                continue;
-            };
-            // The top-level `method` is the kernel's wire-name for the op (see
-            // `admin_request_method`). Only successful device revocations evict.
-            if val.get("method").and_then(serde_json::Value::as_str)
-                != Some("admin.auth.pair.revoke")
-            {
-                continue;
-            }
-            if val.get("outcome").and_then(serde_json::Value::as_str) != Some("success") {
-                continue;
-            }
-            // `key_id` lives in the sanitized request params (a non-secret
-            // fingerprint, recorded verbatim): `params.params.key_id`.
-            let Some(key_id) = val
-                .get("params")
-                .and_then(|p| p.get("params"))
-                .and_then(|p| p.get("key_id"))
-                .and_then(serde_json::Value::as_str)
-            else {
-                tracing::warn!(
-                    audit = ?val,
-                    "pair-device revoke audit event missing key_id — cannot evict bearer"
-                );
-                continue;
-            };
-            // `ts_epoch` from the audit envelope is the revocation moment; a
-            // bearer minted at-or-before it is dead, one minted after a re-pair
-            // survives. Mirrors the principal-level `AgentDelete` watcher.
-            let ts_epoch = val
-                .get("ts_epoch")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or_else(|| {
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| d.as_secs())
-                });
-            let requested_epoch = if storage.is_some() {
-                ts_epoch
-            } else {
-                // Without a durable backend, preserve the watcher's historic
-                // fail-closed behavior rather than allowing a future bearer
-                // to pass the gateway after the kernel removed its key.
-                u64::MAX
-            };
-            let durable_epoch = match apply_device_revocation(
+            record_watched_device_revocation(
                 &revoked_key_ids,
+                &revoked_owner_devices,
                 storage.as_deref(),
-                key_id,
-                requested_epoch,
+                &audit,
             )
-            .await
-            {
-                Ok(epoch) => epoch,
-                Err(error) => {
-                    tracing::error!(
-                        error = %error,
-                        key_id = %key_id,
-                        "device revocation KV write failed; running with an in-memory fail-closed fence"
-                    );
-                    continue;
-                },
-            };
-            tracing::info!(key_id = %key_id, revoked_at_epoch = durable_epoch, "device bearer revocation recorded");
+            .await;
+            // Persistence errors still install a process-local fence.
+            if let Some(wake) = &stream_wake {
+                wake.published();
+            }
         }
     });
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Arc;
-
-    #[test]
-    fn empty_map_round_trips() {
-        let map: HashMap<PrincipalId, u64> = HashMap::new();
-        // Round-trip the serialisation only (not the disk path — that
-        // depends on $ASTRID_HOME and is exercised in integration).
-        let text = serde_json::to_string(
-            &map.iter()
-                .map(|(k, v)| (k.to_string(), *v))
-                .collect::<HashMap<String, u64>>(),
-        )
-        .unwrap();
-        assert_eq!(text, "{}");
-    }
-
-    #[test]
-    fn map_serialises_with_string_keys() {
-        let mut map = HashMap::new();
-        map.insert(PrincipalId::new("alice").unwrap(), 1_700_000_000_u64);
-        let raw: HashMap<String, u64> = map.iter().map(|(k, v)| (k.to_string(), *v)).collect();
-        let text = serde_json::to_string(&raw).unwrap();
-        assert!(text.contains("\"alice\""));
-        assert!(text.contains("1700000000"));
-    }
-
-    #[tokio::test]
-    async fn durable_epochs_are_monotonic_and_reloadable() {
-        let store = astrid_storage::MemoryKvStore::new();
-        let alice = PrincipalId::new("alice").unwrap();
-        assert_eq!(record_principal_max(&store, &alice, 50).await.unwrap(), 50);
-        assert_eq!(record_principal_max(&store, &alice, 20).await.unwrap(), 50);
-        assert_eq!(record_device_max(&store, "device-a", 9).await.unwrap(), 9);
-        assert_eq!(record_device_max(&store, "device-a", 12).await.unwrap(), 12);
-
-        let (principals, devices) = load_from_store(&store).await.unwrap();
-        assert_eq!(principals.get(&alice), Some(&50));
-        assert_eq!(devices.get("device-a"), Some(&12));
-    }
-
-    #[tokio::test]
-    async fn invalid_device_keys_never_enter_control_namespace() {
-        let store = astrid_storage::MemoryKvStore::new();
-        assert!(record_device_max(&store, "", 1).await.is_err());
-        assert!(record_device_max(&store, "device/a", 1).await.is_err());
-        assert!(load_from_store(&store).await.unwrap().1.is_empty());
-    }
-
-    #[tokio::test]
-    async fn watcher_records_agent_delete_event() {
-        let bus = Arc::new(astrid_events::EventBus::new());
-        let revoked_at: Arc<RwLock<HashMap<PrincipalId, u64>>> =
-            Arc::new(RwLock::new(HashMap::new()));
-
-        // Spawn the watcher BEFORE publishing — broadcast channels
-        // don't replay history to late subscribers.
-        let bus_clone = Arc::clone(&bus);
-        let revoked_clone = Arc::clone(&revoked_at);
-        spawn_watcher_no_persist(bus_clone, revoked_clone);
-
-        // Give the watcher a tick to subscribe.
-        tokio::task::yield_now().await;
-
-        let event = serde_json::json!({
-            "ts_epoch": 1_700_000_500_u64,
-            "method": "admin.agent.delete",
-            "required_capability": "self:agent:delete",
-            "principal": "admin",
-            "target_principal": "alice",
-            "params": {},
-            "outcome": "success",
-        });
-        let msg = astrid_events::ipc::IpcMessage::new(
-            astrid_events::ipc::Topic::from_raw(crate::routes::events::AUDIT_TOPIC),
-            astrid_events::ipc::IpcPayload::RawJson(event),
-            uuid::Uuid::nil(),
-        )
-        .with_principal("admin".to_string());
-        let _ = bus.publish(astrid_events::AstridEvent::Ipc {
-            metadata: astrid_events::EventMetadata::new("test"),
-            message: msg,
-        });
-
-        // Wait for the watcher to process — a short yield loop is
-        // enough here; if the event never lands, the assertion fails.
-        for _ in 0..50 {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            if revoked_at
-                .read()
-                .expect("read")
-                .contains_key(&PrincipalId::new("alice").unwrap())
-            {
-                break;
-            }
-        }
-
-        let guard = revoked_at.read().expect("read");
-        assert_eq!(
-            guard.get(&PrincipalId::new("alice").unwrap()).copied(),
-            Some(1_700_000_500),
-            "AgentDelete should record alice's epoch"
-        );
-    }
-
-    /// Test-only watcher that skips disk persistence — unit tests
-    /// don't bind a real `$ASTRID_HOME` and we want the assertion
-    /// to be about the in-memory map shape, not the file system.
-    fn spawn_watcher_no_persist(
-        bus: Arc<astrid_events::EventBus>,
-        revoked_at: Arc<RwLock<HashMap<PrincipalId, u64>>>,
-    ) {
-        tokio::spawn(async move {
-            let mut receiver =
-                bus.subscribe_topic_as(crate::routes::events::AUDIT_TOPIC, "revocation_watcher");
-            while let Some(event) = receiver.recv().await {
-                let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
-                    continue;
-                };
-                let astrid_events::ipc::IpcPayload::RawJson(val) = &message.payload else {
-                    continue;
-                };
-                if val.get("method").and_then(serde_json::Value::as_str)
-                    != Some("admin.agent.delete")
-                    || val.get("outcome").and_then(serde_json::Value::as_str) != Some("success")
-                {
-                    continue;
-                }
-                let Some(target) = val
-                    .get("target_principal")
-                    .and_then(serde_json::Value::as_str)
-                else {
-                    continue;
-                };
-                let Ok(principal) = PrincipalId::new(target) else {
-                    continue;
-                };
-                let ts_epoch = val
-                    .get("ts_epoch")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(0);
-                let mut guard = revoked_at.write().expect("write");
-                guard.insert(principal, ts_epoch);
-            }
-        });
-    }
-}
+mod tests;

@@ -161,6 +161,15 @@ impl Drop for ProcessStorageMount {
 pub trait ProcessStorageMountBroker: Send + Sync {
     /// Mount the authenticated principal's process view.
     async fn mount(&self, principal: &PrincipalId) -> Result<ProcessStorageMount, String>;
+
+    /// Mount storage for the immutable owner selected at guest admission.
+    async fn mount_for(
+        &self,
+        _principal: &PrincipalId,
+        _uid: astrid_core::PrincipalUid,
+    ) -> Result<ProcessStorageMount, String> {
+        Err("process storage broker does not support UID-bound projections".to_owned())
+    }
 }
 
 /// One immutable principal binding to the canonical workspace attachment.
@@ -272,11 +281,35 @@ impl WorkspaceBranchService {
     /// selected `workspace/default` attachment and never expose the complete
     /// owner catalog.
     pub async fn bind(&self, principal: &PrincipalId) -> Result<WorkspaceBranchBinding, String> {
+        self.bind_for(principal, None).await
+    }
+
+    /// Bind the workspace belonging to an already-admitted principal UID.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the alias has changed owners or the workspace cannot be opened.
+    pub async fn bind_for_uid(
+        &self,
+        principal: &PrincipalId,
+        uid: astrid_core::PrincipalUid,
+    ) -> Result<WorkspaceBranchBinding, String> {
+        self.bind_for(principal, Some(uid)).await
+    }
+
+    pub(crate) async fn bind_for(
+        &self,
+        principal: &PrincipalId,
+        expected: Option<astrid_core::PrincipalUid>,
+    ) -> Result<WorkspaceBranchBinding, String> {
         let _bind_guard = self.bind_lock.lock().await;
         let uid = self
             .directory
             .uid_for(principal)
             .map_err(|error| format!("resolve principal workspace identity: {error}"))?;
+        if expected.is_some_and(|admitted| admitted != uid) {
+            return Err("principal workspace identity changed before binding".to_owned());
+        }
         let owner = self.owner_for(uid).await?;
         let existing = self
             .bindings
@@ -705,6 +738,8 @@ pub struct CapsuleContext {
     /// Session token for authenticating CLI socket connections. Only set for
     /// capsules with `net_bind` capability (the CLI proxy capsule).
     pub session_token: Option<Arc<SessionToken>>,
+    /// Registry shared with the kernel that retires signed local sessions.
+    pub device_sessions: astrid_core::profile::device_sessions::DeviceSessions,
     /// Shared allowance store for capsule-level approval requests.
     pub allowance_store: Option<Arc<astrid_approval::AllowanceStore>>,
     /// Shared identity store for resolving platform users to `AstridUserId`.
@@ -784,6 +819,7 @@ impl CapsuleContext {
             cli_socket_listener,
             capsule_registry: None,
             session_token: None,
+            device_sessions: Default::default(),
             allowance_store: None,
             identity_store: None,
             schema_catalog: Arc::new(SchemaCatalog::new()),
@@ -851,6 +887,16 @@ impl CapsuleContext {
     #[must_use]
     pub fn with_session_token(mut self, token: Arc<SessionToken>) -> Self {
         self.session_token = Some(token);
+        self
+    }
+
+    /// Share the boot registry with the local signed-socket handshake.
+    #[must_use]
+    pub fn with_device_sessions(
+        mut self,
+        sessions: astrid_core::profile::device_sessions::DeviceSessions,
+    ) -> Self {
+        self.device_sessions = sessions;
         self
     }
 

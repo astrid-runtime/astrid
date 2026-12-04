@@ -8,7 +8,10 @@ use tracing::{debug, trace, warn};
 
 use astrid_core::PrincipalId;
 
+mod audit_publisher;
 mod dispatch;
+pub use audit_publisher::AuditPublisher;
+mod native_prompt;
 
 #[cfg(test)]
 use crate::route::MAX_SUBSCRIPTION_BUDGET_BYTES;
@@ -88,6 +91,8 @@ pub struct EventBus {
     ordered_delivery: crate::ordered_delivery::OrderedSlot,
     /// Registry for synchronous subscribers.
     registry: Arc<SubscriberRegistry>,
+    native_prompts: Arc<SubscriberRegistry>,
+    audit_publisher: Option<Arc<()>>,
     /// Channel capacity.
     capacity: usize,
     /// Monotonic sequence counter for IPC message ordering.
@@ -126,6 +131,8 @@ impl EventBus {
             delivery_admitter: Arc::new(parking_lot::RwLock::new(None)),
             ordered_delivery: Arc::new(parking_lot::Mutex::new(None)),
             registry: Arc::new(SubscriberRegistry::new()),
+            native_prompts: Arc::new(SubscriberRegistry::new()),
+            audit_publisher: None,
             capacity,
             ipc_seq: Arc::new(AtomicU64::new(1)),
             publish_order: Arc::new(parking_lot::ReentrantMutex::new(())),
@@ -171,6 +178,9 @@ impl EventBus {
         &self,
         event: AstridEvent,
     ) -> Result<crate::ReservedPublication<'_>, crate::DeliveryAdmissionError> {
+        if native_prompt::is_private_prompt(&event) || !self.admits_audit(&event, None) {
+            return Err(crate::DeliveryAdmissionError::Closed);
+        }
         let admitter = match self.delivery_admitter.read().as_ref() {
             Some(registered) => Some(
                 registered
@@ -291,11 +301,25 @@ impl EventBus {
 
     pub(crate) fn publish_reserved(
         &self,
-        mut event: AstridEvent,
+        event: AstridEvent,
         delivery: Option<Box<dyn crate::ReservedEventDelivery>>,
         handoff: Option<crate::ordered_delivery::ReservedHandoff>,
         guards: Vec<crate::RouteCommitGuard>,
     ) -> usize {
+        self.publish_authorized(event, delivery, handoff, guards, None)
+    }
+
+    fn publish_authorized(
+        &self,
+        mut event: AstridEvent,
+        delivery: Option<Box<dyn crate::ReservedEventDelivery>>,
+        handoff: Option<crate::ordered_delivery::ReservedHandoff>,
+        guards: Vec<crate::RouteCommitGuard>,
+        audit: Option<&AuditPublisher>,
+    ) -> usize {
+        if native_prompt::is_private_prompt(&event) || !self.admits_audit(&event, audit) {
+            return 0;
+        }
         // A lifecycle observer may control process lifetime. Keep sequence
         // assignment, transport publication, and synchronous observation in
         // one total order so a later disconnect can never overtake an earlier
@@ -736,6 +760,8 @@ impl Clone for EventBus {
             delivery_admitter: Arc::clone(&self.delivery_admitter),
             ordered_delivery: Arc::clone(&self.ordered_delivery),
             registry: Arc::clone(&self.registry),
+            native_prompts: Arc::clone(&self.native_prompts),
+            audit_publisher: self.audit_publisher.clone(),
             capacity: self.capacity,
             ipc_seq: Arc::clone(&self.ipc_seq),
             publish_order: Arc::clone(&self.publish_order),

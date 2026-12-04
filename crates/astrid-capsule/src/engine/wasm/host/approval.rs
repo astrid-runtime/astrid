@@ -164,8 +164,14 @@ fn persist_always(
 ///
 /// Trims whitespace, strips control characters, and enforces a character-count
 /// length cap. Logs a warning (with plugin ID and field name) when control
-/// characters were stripped or the string was truncated.
-fn sanitize_guest_field(s: &mut String, max_len: usize, field_name: &str, capsule_id: &str) {
+/// characters were stripped or the string was truncated. Returns whether the
+/// display text still equals the complete guest-supplied value.
+fn sanitize_guest_field(
+    s: &mut String,
+    max_len: usize,
+    field_name: &str,
+    capsule_id: &str,
+) -> bool {
     let trimmed = s.trim();
     let sanitized: String = trimmed
         .chars()
@@ -186,7 +192,9 @@ fn sanitize_guest_field(s: &mut String, max_len: usize, field_name: &str, capsul
         );
     }
 
+    let unchanged = *s == sanitized;
     *s = sanitized;
+    unchanged
 }
 
 /// Characters that do not contribute a command family.
@@ -406,9 +414,9 @@ impl approval::Host for HostState {
         &mut self,
         mut request: ApprovalRequest,
     ) -> Result<ApprovalResponse, ErrorCode> {
-        if !self.invocation_authority_active() {
-            return Err(ErrorCode::StoreUnavailable);
-        }
+        let request_principal = self
+            .begin_host_operation()
+            .map_err(|()| ErrorCode::StoreUnavailable)?;
         let allowance_store = self.allowance_store.clone();
         let event_bus = self.event_bus.clone();
         let runtime_handle = self.runtime_handle.clone();
@@ -429,7 +437,7 @@ impl approval::Host for HostState {
         if request.action.is_empty() {
             return Err(ErrorCode::InvalidInput);
         }
-        sanitize_guest_field(
+        let exact_resource = sanitize_guest_field(
             &mut request.target_resource,
             MAX_RESOURCE_LEN,
             "resource",
@@ -444,7 +452,8 @@ impl approval::Host for HostState {
             &request.target_resource,
         );
 
-        if check_persisted_allowance(self, &principal, &request.target_resource)? {
+        if exact_resource && check_persisted_allowance(self, &principal, &request.target_resource)?
+        {
             audit.granted(HostApprovalScope::Always, "remembered_consent");
             return Ok(ApprovalResponse {
                 decision: ApprovalDecision::Allowance,
@@ -452,7 +461,8 @@ impl approval::Host for HostState {
         }
 
         // Fast path: check existing allowances.
-        if let Some(ref store) = allowance_store
+        if exact_resource
+            && let Some(ref store) = allowance_store
             && check_allowance(store, &principal, &request.target_resource, ws_path)
         {
             tracing::debug!(
@@ -524,6 +534,8 @@ impl approval::Host for HostState {
             "Approval request details"
         );
 
+        // The prompt can outlive its originating principal.
+        drop(request_principal);
         // Block until response, timeout, or cancellation.
         let event = util::bounded_block_on_cancellable(
             &runtime_handle,
@@ -550,6 +562,13 @@ impl approval::Host for HostState {
                         IpcPayload::ApprovalResponse {
                             decision, reason, ..
                         } => {
+                            let _principal = self.begin_host_operation().map_err(|()| {
+                                audit.denied(
+                                    "authority_unavailable",
+                                    "could not re-admit the approval reply",
+                                );
+                                ErrorCode::StoreUnavailable
+                            })?;
                             if decision == "approve_always"
                                 && let Err(error) =
                                     persist_always(self, &principal, &request.action)

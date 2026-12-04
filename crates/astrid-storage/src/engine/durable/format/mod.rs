@@ -25,6 +25,8 @@ thread_local! {
     static RECOVERY_ARENA_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+mod duplicates;
+pub(in crate::engine::durable) use duplicates::duplicate_range;
 mod framed_append;
 mod indexed;
 mod location;
@@ -124,6 +126,13 @@ pub(super) fn verify_indexed_location<F: DurableIo>(
         ));
     }
     let mut identity_bytes = [0_u8; IDENTITY_PREFIX_BYTES + CURRENT_DIGEST_BYTES_USIZE];
+    if payload_len < identity_bytes.len() as u64 {
+        return Err(corrupt(
+            ARENA_FILE,
+            location.offset,
+            "indexed frame payload is shorter than its object identity",
+        ));
+    }
     arena
         .read_exact(&mut identity_bytes)
         .map_err(|source| io_error("read indexed object identity", source))?;

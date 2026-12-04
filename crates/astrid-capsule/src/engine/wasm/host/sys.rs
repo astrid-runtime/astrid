@@ -140,6 +140,9 @@ impl sys::Host for HostState {
     }
 
     fn signal_ready(&mut self) {
+        let Ok(_operation) = self.begin_host_operation() else {
+            return;
+        };
         if let Some(tx) = &self.ready_tx {
             let _ = tx.send(true);
             tracing::debug!(capsule = %self.capsule_id, "Capsule signaled ready");
@@ -208,9 +211,9 @@ impl sys::Host for HostState {
         &mut self,
         request: CapabilityCheckRequest,
     ) -> Result<CapabilityCheckResponse, ErrorCode> {
-        if !self.invocation_authority_active() {
-            return Err(ErrorCode::CapabilityDenied);
-        }
+        let _operation = self
+            .begin_host_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
         let registry = self.capsule_registry.clone();
         let rt_handle = self.runtime_handle.clone();
         let blocking_semaphore = self.blocking_semaphore.clone();
@@ -239,9 +242,9 @@ impl sys::Host for HostState {
     }
 
     fn enumerate_capabilities(&mut self) -> Vec<String> {
-        if !self.invocation_authority_active() {
+        let Ok(_operation) = self.begin_host_operation() else {
             return Vec::new();
-        }
+        };
         // Infallible self-introspection (the WIT returns a bare `list<string>`,
         // no `result`). The held-capability snapshot is taken once at load
         // (`CapabilitiesDef::held_names`) and stored on `HostState`, so this
@@ -456,6 +459,38 @@ mod sleep_watchdog_tests {
 }
 
 #[cfg(test)]
+mod ready_signal_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::engine::wasm::PrincipalInvocationTracker;
+    use crate::engine::wasm::test_fixtures::minimal_host_state;
+
+    #[tokio::test]
+    async fn retired_principal_cannot_signal_run_loop_ready() {
+        let principal = astrid_core::PrincipalId::new("ready-owner").unwrap();
+        let tracker = Arc::new(PrincipalInvocationTracker::default());
+        let mut state = minimal_host_state(tokio::runtime::Handle::current());
+        state.principal = principal.clone();
+        state.principal_invocations = Some(Arc::clone(&tracker));
+
+        let (live_tx, live_rx) = tokio::sync::watch::channel(false);
+        state.ready_tx = Some(live_tx);
+        sys::Host::signal_ready(&mut state);
+        assert!(*live_rx.borrow(), "live run loop must signal readiness");
+
+        let (retired_tx, retired_rx) = tokio::sync::watch::channel(false);
+        state.ready_tx = Some(retired_tx);
+        tracker.retire(&principal);
+        sys::Host::signal_ready(&mut state);
+        assert!(
+            !*retired_rx.borrow(),
+            "retired run loop must not signal readiness"
+        );
+    }
+}
+
+#[cfg(test)]
 mod log_chain_tests {
     use std::sync::Arc;
 
@@ -563,6 +598,10 @@ mod log_chain_tests {
 
 #[cfg(test)]
 mod capability_introspection_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::engine::wasm::PrincipalInvocationTracker;
     use crate::engine::wasm::bindings::astrid::sys::host::Host as SysHost;
     use crate::engine::wasm::test_fixtures::minimal_host_state;
 
@@ -583,6 +622,73 @@ mod capability_introspection_tests {
             state.enumerate_capabilities(),
             vec!["host_process".to_string(), "net_connect".to_string()],
         );
+    }
+
+    #[tokio::test]
+    async fn retired_principal_cannot_disclose_capabilities() {
+        let principal = astrid_core::PrincipalId::new("capability-owner").unwrap();
+        let tracker = Arc::new(PrincipalInvocationTracker::default());
+        let mut state = minimal_host_state(tokio::runtime::Handle::current());
+        state.principal = principal.clone();
+        state.principal_invocations = Some(Arc::clone(&tracker));
+        state.capability_names = vec!["host_process".to_owned()];
+        state.capsule_registry = Some(Arc::new(tokio::sync::RwLock::new(
+            crate::registry::CapsuleRegistry::new(),
+        )));
+        tracker.retire(&principal);
+
+        assert!(state.enumerate_capabilities().is_empty());
+        let result = state.check_capsule_capability(CapabilityCheckRequest {
+            source_uuid: uuid::Uuid::new_v4().to_string(),
+            capability: "host_process".to_owned(),
+        });
+        assert!(matches!(result, Err(ErrorCode::CapabilityDenied)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn principal_retirement_waits_for_capability_lookup() {
+        let principal = astrid_core::PrincipalId::new("capability-reader").unwrap();
+        let tracker = Arc::new(PrincipalInvocationTracker::default());
+        let registry = Arc::new(tokio::sync::RwLock::new(
+            crate::registry::CapsuleRegistry::new(),
+        ));
+        let held = registry.write().await;
+        let mut state = minimal_host_state(tokio::runtime::Handle::current());
+        state.principal = principal.clone();
+        state.principal_invocations = Some(Arc::clone(&tracker));
+        state.capsule_registry = Some(Arc::clone(&registry));
+        let reader = tokio::task::spawn_blocking(move || {
+            state.check_capsule_capability(CapabilityCheckRequest {
+                source_uuid: uuid::Uuid::new_v4().to_string(),
+                capability: "host_process".to_owned(),
+            })
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while tracker
+                .state
+                .lock()
+                .expect("principal tracker lock")
+                .active
+                .get(&principal)
+                .copied()
+                .unwrap_or(0)
+                == 0
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("capability lookup must enter principal admission");
+        tracker.retire(&principal);
+        let draining = tokio::spawn(async move { tracker.wait_for_quiescence(&principal).await });
+        tokio::task::yield_now().await;
+        assert!(
+            !draining.is_finished(),
+            "retirement must wait for the lookup"
+        );
+        drop(held);
+        assert!(!reader.await.unwrap().unwrap().allowed);
+        draining.await.unwrap();
     }
 }
 

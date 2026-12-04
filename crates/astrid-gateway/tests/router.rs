@@ -16,6 +16,8 @@
 //! 3. **The principal a client claims in the request body is
 //!    ignored** — the verified bearer is the only source of truth.
 
+#[path = "router/audit_scope.rs"]
+mod audit_scope;
 #[path = "router/sse_lifetime.rs"]
 mod sse_lifetime;
 
@@ -87,6 +89,9 @@ fn fresh_state_with_distro(distro: Option<&str>) -> Arc<GatewayState> {
         revoked_key_ids: std::sync::Arc::new(std::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
+        revoked_owner_devices: std::sync::Arc::new(std::sync::RwLock::new(
+            std::collections::HashMap::new(),
+        )),
         audit_log: None,
         session_id: None,
         gateway_route_uuid: uuid::Uuid::new_v4(),
@@ -94,6 +99,42 @@ fn fresh_state_with_distro(distro: Option<&str>) -> Arc<GatewayState> {
         topic_probe: None,
         registry_timeout: None,
     })
+}
+
+#[tokio::test]
+async fn prompt_publishes_the_verified_bearer_identity() {
+    let mut state = fresh_state_with_distro(None);
+    let bus = Arc::new(astrid_events::EventBus::new());
+    Arc::get_mut(&mut state).unwrap().event_bus = Some(bus.clone());
+    let mut prompts = bus.subscribe_topic(astrid_events::ipc::Topic::user_prompt().as_str());
+    let principal = PrincipalId::new("prompt-owner").unwrap();
+    let bearer = mint_bearer_scoped(&state.signing.signer, &principal, "0123456789abcdef", 600);
+    let caller = verify_bearer(&state, &bearer).unwrap();
+    let response = routes::build(state)
+        .oneshot(
+            Request::post("/api/agent/prompt")
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"text":"hello"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let event = tokio::time::timeout(std::time::Duration::from_secs(2), prompts.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
+        panic!("expected prompt")
+    };
+    assert_eq!(message.principal.as_deref(), Some(principal.as_str()));
+    assert_eq!(message.device_key_id, caller.device_key_id);
+    assert_eq!(message.request_owner, Some(caller.request_owner));
+    assert_eq!(
+        message.origin,
+        astrid_events::ipc::MessageOrigin::RemoteGateway
+    );
 }
 
 fn fresh_state_with_audit_log() -> (Arc<GatewayState>, Arc<AuditLog>, SessionId) {
@@ -110,6 +151,9 @@ fn fresh_state_with_audit_log() -> (Arc<GatewayState>, Arc<AuditLog>, SessionId)
         event_bus: None,
         revoked_at: std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         revoked_key_ids: std::sync::Arc::new(std::sync::RwLock::new(
+            std::collections::HashMap::new(),
+        )),
+        revoked_owner_devices: std::sync::Arc::new(std::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
         audit_log: Some(Arc::clone(&audit_log)),
@@ -952,8 +996,8 @@ async fn revoked_device_key_id_rejects_bearer() {
         .expect("scoped bearer verifies before revocation")
         .issued_at_epoch;
 
-    // Revoke at-or-after the bearer's iat (what the audit watcher records on a
-    // successful PairDeviceRevoke) → the bearer is a dead session.
+    // Legacy global row: an already-stored device fence still rejects this
+    // bearer. New revocations publish an owner-scoped fence instead.
     state
         .revoked_key_ids
         .write()

@@ -203,31 +203,24 @@ pub struct GatewayState {
     /// by orders of magnitude, and the critical sections are
     /// non-`await`-blocking.
     pub revoked_at: Arc<RwLock<HashMap<PrincipalId, u64>>>,
-    /// Per-device bearer revocation map: `key_id` → the epoch the device was
-    /// revoked via `PairDeviceRevoke`. Populated by a background task watching
-    /// the audit stream for successful `admin.auth.pair.revoke` ops. The auth
-    /// middleware rejects a device-scoped bearer whose `key_id` is present and
-    /// whose `iat` is at-or-before the recorded epoch — see
-    /// [`crate::auth::verify_bearer`].
+    /// Global device fences at `device/{key_id}`.
     ///
-    /// This is defense-in-depth on the HTTP path so a live bearer stops
-    /// immediately; the kernel cap-gate is the primary mechanism (a revoked
-    /// key is gone from `public_keys`, so every kernel request fails closed).
-    /// Keying on the revoke epoch (mirroring principal-level `revoked_at`)
-    /// rather than a bare membership set matters because a `key_id` is a
-    /// deterministic fingerprint of its pubkey: re-pairing the same key yields
-    /// the same id, so a bearer minted *after* a re-pair (`iat` > the recorded
-    /// epoch) authenticates again instead of being dead forever — and the map
-    /// is not a permanent, unbounded deny-list.
-    /// A normal CAS publication or a successful MAX fallback is persisted in
-    /// the kernel-owned control KV before an HTTP revoke returns 204 and is
-    /// hydrated before the listener is exposed, so a restart preserves that
-    /// fail-closed fence. If both writes fail, the HTTP revoke returns an
-    /// error and only the current process retains an in-memory MAX; startup
-    /// aborts when KV is unavailable or corrupt, while a healthy empty KV
-    /// cannot reconstruct the lost fence. With `storage_kv = None`, this map
-    /// is intentionally non-durable and carries no restart guarantee.
+    /// A key id is unique only within one principal, but a historical row
+    /// still rejects every principal after restart. A successful revoke with
+    /// a valid key and no unambiguous owner writes this map again. A known
+    /// owner does not.
     pub revoked_key_ids: Arc<RwLock<HashMap<String, u64>>>,
+    /// Owner-scoped device fences: principal, then key id, then epoch.
+    ///
+    /// Populated by device deletion and the `admin.auth.pair.revoke` watcher.
+    /// Authentication rejects a bearer only when this principal's fence, or a
+    /// legacy global row, is at or after `iat`. Re-pairing the same key keeps
+    /// the same id, so a later `iat` authenticates again. A normal CAS write
+    /// or a successful MAX tombstone is stored at `device/{principal}/{key_id}`
+    /// before HTTP 204 and hydrated before the listener is exposed. If both
+    /// writes fail, only this process keeps an in-memory MAX for that owner.
+    /// With `storage_kv = None`, the map is intentionally non-durable.
+    pub revoked_owner_devices: Arc<RwLock<crate::revocations::OwnerDeviceEpochs>>,
     /// Live audit-log handle backing `GET /api/sys/audit`. `Some`
     /// when the gateway is spawned by `astrid-daemon` (which holds
     /// the kernel's `Arc<AuditLog>`); `None` for the standalone-
@@ -296,6 +289,7 @@ impl std::fmt::Debug for GatewayState {
             .field("metrics_handle", &self.metrics_handle)
             .field("revoked_at", &self.revoked_at)
             .field("revoked_key_ids", &self.revoked_key_ids)
+            .field("revoked_owner_devices", &self.revoked_owner_devices)
             .field("audit_log", &self.audit_log)
             .field("session_id", &self.session_id)
             .field("gateway_route_uuid", &self.gateway_route_uuid)
@@ -358,6 +352,7 @@ impl GatewayState {
             event_bus,
             revoked_at,
             revoked_key_ids: Arc::new(RwLock::new(HashMap::new())),
+            revoked_owner_devices: Arc::new(RwLock::new(HashMap::new())),
             audit_log,
             session_id,
             gateway_route_uuid: Uuid::new_v4(),
@@ -377,8 +372,8 @@ impl GatewayState {
     ///
     /// # Panics
     ///
-    /// Panics if either in-memory revocation lock is poisoned, indicating an
-    /// earlier panic while mutating gateway security state.
+    /// Panics if a revocation lock is poisoned, indicating an earlier panic
+    /// while mutating gateway security state.
     pub async fn hydrate_revocations(&self) -> anyhow::Result<()> {
         let Some(store) = self.storage_kv.as_deref() else {
             if crate::revocations::legacy_file_exists()? {
@@ -389,15 +384,21 @@ impl GatewayState {
             return Ok(());
         };
         let _ = crate::revocations::migrate_legacy_file(store).await?;
-        let (principals, devices) = crate::revocations::load_from_store(store).await?;
+        let loaded = crate::revocations::load_from_store(store).await?;
         *self
             .revoked_at
             .write()
-            .expect("revocation map poisoned during startup hydration") = principals;
+            .expect("revocation map poisoned during startup hydration") = loaded.principals;
         *self
             .revoked_key_ids
             .write()
-            .expect("device revocation map poisoned during startup hydration") = devices;
+            .expect("device revocation map poisoned during startup hydration") =
+            loaded.legacy_devices;
+        *self
+            .revoked_owner_devices
+            .write()
+            .expect("owner device revocation map poisoned during startup hydration") =
+            loaded.owner_devices;
         Ok(())
     }
 
@@ -451,7 +452,8 @@ impl GatewayState {
     ) -> Result<crate::bus_admin::BusAdminClient, crate::error::GatewayError> {
         Ok(self
             .admin_client(caller.principal.clone())?
-            .with_device_key_id(caller.device_key_id.clone()))
+            .with_device_key_id(caller.device_key_id.clone())
+            .with_request_owner(caller.request_owner))
     }
 
     /// Build a bus-direct kernel client bound to an authenticated caller.
@@ -480,7 +482,8 @@ impl GatewayState {
         })?;
         Ok(
             crate::bus_kernel::BusKernelClient::new(bus, caller.principal.clone(), session_id.0)
-                .with_device_key_id(caller.device_key_id.clone()),
+                .with_device_key_id(caller.device_key_id.clone())
+                .with_request_owner(caller.request_owner),
         )
     }
 }

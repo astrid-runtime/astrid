@@ -28,6 +28,11 @@ fn request_owner_allows(message: &IpcMessage, client_owner: RequestOwnerId) -> b
             _ => false,
         };
     }
+    // Management responses always have one requesting connection. An ownerless
+    // in-process publication must not become a same-principal broadcast.
+    if routing::management_response_topic(message.topic.as_str()) {
+        return message.request_owner == Some(client_owner);
+    }
     message
         .request_owner
         .is_none_or(|owner| owner == client_owner)
@@ -212,112 +217,120 @@ impl Registry {
         });
         let weak_registry = Arc::downgrade(&registry);
         event_bus.observe_permanently(EVENT_SOURCE, move |event| {
-            let Some(registry) = weak_registry.upgrade() else {
-                return;
-            };
-            let Some(message) = event_message(event) else {
-                return;
-            };
-            if !routing::egress_allowed(event_topic(event).unwrap_or_default()) {
-                return;
+            if let Some(registry) = weak_registry.upgrade() {
+                registry.route_event(event);
             }
-
-            let turn_key = message.principal.as_deref().and_then(|principal| {
-                routing::outbound_session(message)
-                    .map(|session| (principal.to_owned(), session.to_owned()))
-            });
-            let turn_owner = turn_key.as_ref().and_then(|key| {
-                registry
-                    .active_turns
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(key)
-                    .copied()
-            });
-            let completed = routing::completed_chat_session(message).is_some();
-
-            // Match the bare frame written by `write_message` rather than the
-            // richer internal envelope (whose tagged RawJson representation
-            // is intentionally not the local wire shape). The fixed overhead
-            // conservatively covers topic, principal, source UUID, and JSON
-            // field syntax.
-            let event_bytes = message
-                .payload
-                .to_guest_bytes()
-                .map_or(usize::MAX, |bytes| {
-                    bytes
-                        .len()
-                        .saturating_add(message.topic.as_str().len())
-                        .saturating_add(message.principal.as_deref().map_or(0, str::len))
-                        .saturating_add(1024)
-                });
-            let event = Arc::new(event.clone());
-            let clients = registry
-                .clients
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut finished_owner = None;
-            for (id, client) in clients.iter() {
-                if turn_key.is_some() && turn_owner != Some(*id) {
-                    continue;
-                }
-                let mut session = client
-                    .session
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !routing::should_deliver(
-                    message,
-                    &client.principal,
-                    client.device_key_id.as_deref(),
-                    session.as_ref().map(|turn| turn.session_id.as_str()),
-                ) {
-                    continue;
-                }
-                let active_owner = session.as_ref().map(|turn| turn.request_owner);
-                // Ordinary chat frames require the host-stamped turn owner.
-                // Autonomous completion additionally needs a nonce bound by
-                // that owner and the same authenticated capsule producer.
-                let owner_allowed =
-                    client.owner_allows(&mut session, message, turn_key.is_some(), completed);
-                if !owner_allowed {
-                    continue;
-                }
-                // Legacy kernel elicitation has principal authority but
-                // no invocation owner. Bind its delivered copy to this
-                // authenticated connection, never to an unrelated chat.
-                let mut delivered = connection_owned_elicitation(&event, client.request_owner);
-                if turn_key.is_some()
-                    && message.request_owner.is_none()
-                    && let AstridEvent::Ipc { message, .. } = Arc::make_mut(&mut delivered)
-                {
-                    super::turn_correlation::bind_terminal(message, active_owner);
-                }
-                client.queue.enqueue(delivered, event_bytes);
-                if completed {
-                    finished_owner = Some(*id);
-                }
-            }
-            if completed
-                && let Some(owner) = finished_owner
-                && let Some(client) = clients.get(&owner)
-            {
-                *client
-                    .session
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-            }
-            drop(clients);
-            if completed && let (Some(key), Some(owner)) = (turn_key, finished_owner) {
-                let mut active = registry
-                    .active_turns
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if active.get(&key) == Some(&owner) {
-                    active.remove(&key);
-                }
+        });
+        let weak_registry = Arc::downgrade(&registry);
+        event_bus.observe_native_prompts(move |event| {
+            if let Some(registry) = weak_registry.upgrade() {
+                registry.route_event(event);
             }
         });
         registry
+    }
+
+    fn route_event(&self, event: &AstridEvent) {
+        let Some(message) = event_message(event) else {
+            return;
+        };
+        if !routing::egress_allowed(event_topic(event).unwrap_or_default()) {
+            return;
+        }
+
+        let turn_key = message.principal.as_deref().and_then(|principal| {
+            routing::outbound_session(message)
+                .map(|session| (principal.to_owned(), session.to_owned()))
+        });
+        let turn_owner = turn_key.as_ref().and_then(|key| {
+            self.active_turns
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(key)
+                .copied()
+        });
+        let completed = routing::completed_chat_session(message).is_some();
+
+        // Match the bare frame written by `write_message` rather than the
+        // richer internal envelope (whose tagged RawJson representation
+        // is intentionally not the local wire shape). The fixed overhead
+        // conservatively covers topic, principal, source UUID, and JSON
+        // field syntax.
+        let event_bytes = message
+            .payload
+            .to_guest_bytes()
+            .map_or(usize::MAX, |bytes| {
+                bytes
+                    .len()
+                    .saturating_add(message.topic.as_str().len())
+                    .saturating_add(message.principal.as_deref().map_or(0, str::len))
+                    .saturating_add(1024)
+            });
+        let event = Arc::new(event.clone());
+        let clients = self
+            .clients
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut finished_owner = None;
+        for (id, client) in clients.iter() {
+            if turn_key.is_some() && turn_owner != Some(*id) {
+                continue;
+            }
+            let mut session = client
+                .session
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !routing::should_deliver(
+                message,
+                &client.principal,
+                client.device_key_id.as_deref(),
+                session.as_ref().map(|turn| turn.session_id.as_str()),
+            ) {
+                continue;
+            }
+            let active_owner = session.as_ref().map(|turn| turn.request_owner);
+            // Ordinary chat frames require the host-stamped turn owner.
+            // Autonomous completion additionally needs a nonce bound by
+            // that owner and the same authenticated capsule producer.
+            let owner_allowed =
+                client.owner_allows(&mut session, message, turn_key.is_some(), completed);
+            if !owner_allowed {
+                continue;
+            }
+            // Legacy kernel elicitation has principal authority but
+            // no invocation owner. Bind its delivered copy to this
+            // authenticated connection, never to an unrelated chat.
+            let mut delivered = connection_owned_elicitation(&event, client.request_owner);
+            if turn_key.is_some()
+                && message.request_owner.is_none()
+                && let AstridEvent::Ipc { message, .. } = Arc::make_mut(&mut delivered)
+            {
+                super::turn_correlation::bind_terminal(message, active_owner);
+            }
+            client.queue.enqueue(delivered, event_bytes);
+            if completed {
+                finished_owner = Some(*id);
+            }
+        }
+        if completed
+            && let Some(owner) = finished_owner
+            && let Some(client) = clients.get(&owner)
+        {
+            *client
+                .session
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
+        drop(clients);
+        if completed && let (Some(key), Some(owner)) = (turn_key, finished_owner) {
+            let mut active = self
+                .active_turns
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if active.get(&key) == Some(&owner) {
+                active.remove(&key);
+            }
+        }
     }
 
     pub(super) fn subscribe(

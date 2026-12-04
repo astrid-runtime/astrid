@@ -219,10 +219,13 @@ async fn check_install_authority(grants: &[&str], allowed: bool, secret: Option<
         &kernel,
         &mut super::ManagementRateLimiter::new(),
         &mut super::install_batch::InstallBatchRegistry::default(),
-        topic,
-        caller,
-        None,
-        request,
+        super::ManagementRequest {
+            topic,
+            caller,
+            device_key_id: None,
+            recipient: super::ResponseRecipient::default(),
+            req: request,
+        },
     )
     .await;
     let response = terminal_install_response(&mut responses).await;

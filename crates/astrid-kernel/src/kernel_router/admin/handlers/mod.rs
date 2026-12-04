@@ -36,6 +36,7 @@ use tracing::{info, warn};
 
 use crate::kernel_router::AuthorizedRequest;
 
+mod agent_enabled;
 mod capsule_assignment;
 pub(super) mod creation_authority;
 mod distro_dispatch;
@@ -122,10 +123,10 @@ async fn dispatch_inner(
                 .await
         },
         AdminRequestKind::AgentEnable { principal } => {
-            agent_set_enabled(kernel, principal, true).await
+            agent_enabled::agent_set_enabled(kernel, principal, true).await
         },
         AdminRequestKind::AgentDisable { principal } => {
-            agent_set_enabled(kernel, principal, false).await
+            agent_enabled::agent_set_enabled(kernel, principal, false).await
         },
         AdminRequestKind::AgentList => {
             agent_list(kernel, caller, authorization, device_key_id).await
@@ -432,53 +433,6 @@ async fn pair_device_dispatch(
 }
 
 // ── Agent lifecycle ────────────────────────────────────────────────────
-
-async fn agent_set_enabled(
-    kernel: &Arc<crate::Kernel>,
-    principal: PrincipalId,
-    enabled: bool,
-) -> AdminResponseBody {
-    // Refuse to disable `default` — it is the bootstrap admin anchor and
-    // disabling it would lock the operator out of the management API
-    // (the Layer 5 preamble denies every request from a disabled
-    // principal). Re-enabling `default` is fine and idempotent.
-    if !enabled && principal == PrincipalId::default() {
-        return err_bad_input(
-            "cannot disable the `default` principal — it is the single-tenant bootstrap anchor"
-                .to_string(),
-        );
-    }
-
-    let _guard = kernel.admin_write_lock.lock().await;
-    let path = principal_profile_path(kernel, &principal);
-    if let Err(msg) = require_principal_exists(&principal, &path) {
-        return err_bad_input(msg);
-    }
-    let mut profile = match PrincipalProfile::load_from_path(&path) {
-        Ok(p) => p,
-        Err(e) => return err_profile(&principal, &e),
-    };
-    if profile.enabled == enabled {
-        // No-op but still invalidate cache so the invariant "post-write
-        // reads see current disk state" holds unconditionally.
-        kernel.profile_cache.invalidate(&principal);
-        return success_json(serde_json::json!({
-            "principal": principal.as_str(),
-            "enabled": enabled,
-            "changed": false,
-        }));
-    }
-    profile.enabled = enabled;
-    if let Err(e) = profile.save_to_path(&path) {
-        return err_profile(&principal, &e);
-    }
-    kernel.profile_cache.invalidate(&principal);
-    success_json(serde_json::json!({
-        "principal": principal.as_str(),
-        "enabled": enabled,
-        "changed": true,
-    }))
-}
 
 async fn agent_modify_from_req(
     kernel: &Arc<crate::Kernel>,
