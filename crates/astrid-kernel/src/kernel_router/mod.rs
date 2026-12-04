@@ -12,6 +12,7 @@ pub(crate) use install::env_edit::route_release_allowed;
 pub(crate) use install::env_journal::{
     Journal as InstallEnvironmentJournal, recover as recover_install_environment,
 };
+mod audit_emit;
 mod install_batch;
 mod install_batch_archive;
 mod install_generation;
@@ -22,12 +23,14 @@ mod inventory;
 mod principal_scope;
 mod projection_names;
 mod rate_limit;
+mod reload;
 mod request_policy;
 /// Kernel-response publishing envelope + the long-request keepalive pinger.
 mod response;
 mod resume_receipt;
 mod visibility;
 
+use audit_emit::record_admin_audit;
 pub(crate) use rate_limit::ManagementRateLimiter;
 #[cfg(test)]
 pub(crate) use rate_limit::rate_limit_for_request;
@@ -35,18 +38,21 @@ pub use request_policy::{
     AuthorityScope, kernel_request_method, required_capability, resolve_scope,
 };
 use request_policy::{omit_success_admin_audit, request_principal};
-pub(crate) use response::{KeepalivePinger, publish_response, workspace_commit_response};
+#[cfg(test)]
+pub(crate) use response::publish_response;
+pub(crate) use response::{
+    KeepalivePinger, ResponseRecipient, publish_response_for, workspace_commit_response,
+};
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use KernelRequest::{GetCapsuleInstallResumeReceipt as G, PutCapsuleInstallResumeReceipt as P};
-use astrid_audit::{AuditAction, AuditOutcome, AuthorizationProof};
+use astrid_audit::{AuditOutcome, AuthorizationProof};
 use astrid_capabilities::{CapabilityCheck, PermissionError};
 use astrid_core::groups::GroupConfig;
 use astrid_core::principal::PrincipalId;
 use astrid_core::profile::{DeviceScope, PrincipalProfile};
-use astrid_events::ipc::{IpcMessage, IpcPayload, Topic};
+use astrid_events::ipc::{IpcPayload, Topic};
 use astrid_events::kernel_api::{KernelRequest, KernelResponse};
 use tracing::{debug, info, warn};
 
@@ -61,6 +67,9 @@ use connection_tracker::register_connection_tracker;
 use connection_tracker::{ConnectionSignal, connection_signal};
 use device_scope::{resolve_device, resolve_device_scope};
 use inventory::visible_inventory_manifests;
+use reload::schedule_reload_capsules;
+#[cfg(test)]
+use reload::{FullReloadGuard, try_start_full_reload};
 use resume_receipt::{get as rg, put as rp};
 use visibility::CapsuleVisibility;
 
@@ -131,11 +140,12 @@ pub(crate) fn spawn_kernel_router(kernel: Arc<crate::Kernel>) -> astrid_runtime:
                                 reason = error.reason(),
                                 "Rejected kernel management request without a valid principal"
                             );
-                            publish_response(
+                            publish_response_for(
                                 &kernel,
                                 response_topic_for(&message.topic),
                                 message.principal.as_deref().unwrap_or("anonymous"),
                                 message.device_stamp(),
+                                ResponseRecipient::from_message(message),
                                 KernelResponse::Error(MANAGEMENT_CALLER_REQUIRED.to_string()),
                             );
                             continue;
@@ -202,6 +212,7 @@ async fn handle_request(
     device: astrid_events::ipc::DeviceStamp<'_>,
     req: KernelRequest,
 ) {
+    let recipient = ResponseRecipient::from_caller(&caller);
     let ManagementCaller {
         principal: caller,
         expected_uid,
@@ -211,11 +222,12 @@ async fn handle_request(
     let device_key_id = device.fingerprint;
     let response_topic = response_topic_for(&topic);
     let Some(_work) = kernel.runtime_work.admit() else {
-        publish_response(
+        publish_response_for(
             kernel,
             response_topic,
             caller.as_str(),
             device,
+            recipient,
             KernelResponse::Error("runtime is shutting down".to_owned()),
         );
         return;
@@ -292,11 +304,12 @@ async fn handle_request(
                 },
             )
             .await;
-            publish_response(
+            publish_response_for(
                 kernel,
                 response_topic,
                 caller.as_str(),
                 device,
+                recipient,
                 KernelResponse::Error(e.to_string()),
             );
             return;
@@ -306,11 +319,12 @@ async fn handle_request(
     let install_owners = match captured_install_owners {
         Ok(owners) => owners,
         Err(error) => {
-            publish_response(
+            publish_response_for(
                 kernel,
                 response_topic,
                 caller.as_str(),
                 device,
+                recipient,
                 KernelResponse::Error(error),
             );
             return;
@@ -319,11 +333,12 @@ async fn handle_request(
     if matches!(&req, KernelRequest::InstallCapsule { .. })
         && let Some(reason) = install_transport.ingress_denial()
     {
-        publish_response(
+        publish_response_for(
             kernel,
             response_topic,
             caller.as_str(),
             device,
+            recipient,
             KernelResponse::Error(reason.to_owned()),
         );
         return;
@@ -361,11 +376,12 @@ async fn handle_request(
                         },
                     )
                     .await;
-                    publish_response(
+                    publish_response_for(
                         kernel,
                         response_topic,
                         caller.as_str(),
                         device,
+                        recipient,
                         KernelResponse::Error(reason),
                     );
                     return;
@@ -404,11 +420,12 @@ async fn handle_request(
             },
         )
         .await;
-        publish_response(
+        publish_response_for(
             kernel,
             response_topic,
             caller.as_str(),
             device,
+            recipient,
             KernelResponse::Error(reason),
         );
         return;
@@ -437,11 +454,12 @@ async fn handle_request(
     if let Some(owners) = install_owners.as_ref()
         && let Err(error) = owners.ensure_current(&kernel.principal_directory)
     {
-        publish_response(
+        publish_response_for(
             kernel,
             response_topic,
             caller.as_str(),
             device,
+            recipient,
             KernelResponse::Error(error),
         );
         return;
@@ -456,7 +474,7 @@ async fn handle_request(
     // across every request — no per-endpoint config. Dropped before each
     // terminal publish below so the terminal frame is never preceded by a late
     // redundant ping.
-    let pinger = KeepalivePinger::spawn(kernel, response_topic.clone(), &caller, device);
+    let pinger = KeepalivePinger::spawn(kernel, response_topic.clone(), &caller, device, recipient);
     let res = match req {
         KernelRequest::BeginCapsuleInstallBatch { members, .. } => {
             match install_batch::InstallOwners::current(
@@ -705,11 +723,12 @@ async fn handle_request(
             // can't trail the shutdown confirmation.
             drop(pinger);
             // Publish response before signaling shutdown so the client gets confirmation.
-            publish_response(
+            publish_response_for(
                 kernel,
                 response_topic.clone(),
                 caller.as_str(),
                 device,
+                recipient,
                 KernelResponse::Success(serde_json::json!({"status": "shutting_down"})),
             );
             // Signal the daemon's main loop to exit gracefully.
@@ -761,53 +780,14 @@ async fn handle_request(
     // Stop the keepalive before the terminal frame so it isn't preceded by a
     // late redundant `Working`.
     drop(pinger);
-    publish_response(kernel, response_topic, caller.as_str(), device, res);
-}
-
-fn schedule_reload_capsules(kernel: Arc<crate::Kernel>) -> bool {
-    if !try_start_full_reload(&kernel.full_reload_in_flight) {
-        debug!("ReloadCapsules request coalesced; full reload already in flight");
-        return false;
-    }
-    astrid_runtime::spawn(async move {
-        let _guard = FullReloadGuard(&kernel.full_reload_in_flight);
-        unregister_failed_capsules(&kernel).await;
-        kernel.load_all_capsules().await;
-    });
-    true
-}
-
-fn try_start_full_reload(in_flight: &AtomicBool) -> bool {
-    !in_flight.swap(true, Ordering::AcqRel)
-}
-
-struct FullReloadGuard<'a>(&'a AtomicBool);
-
-impl Drop for FullReloadGuard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-
-async fn unregister_failed_capsules(kernel: &crate::Kernel) {
-    let failed: Vec<_> = {
-        let reg = kernel.capsules.read().await;
-        reg.cloned_values_with_principal()
-            .into_iter()
-            .filter_map(|(principal, capsule)| {
-                matches!(
-                    capsule.state(),
-                    astrid_capsule::capsule::CapsuleState::Failed(_)
-                )
-                .then(|| (principal, capsule.id().clone()))
-            })
-            .collect()
-    };
-
-    let mut reg = kernel.capsules.write().await;
-    for (principal, id) in failed {
-        let _ = reg.unregister_for(&principal, &id);
-    }
+    publish_response_for(
+        kernel,
+        response_topic,
+        caller.as_str(),
+        device,
+        recipient,
+        res,
+    );
 }
 
 #[derive(Debug)]
@@ -1006,82 +986,6 @@ pub(crate) struct AdminAuditEntry<'a> {
 /// test pins the two together so neither can drift.
 pub const AUDIT_TOPIC: &str = "astrid.v1.audit.entry";
 
-/// Append an `AdminRequest` audit entry for the given outcome.
-/// Persists to the on-disk log AND publishes a live event on
-/// [`AUDIT_TOPIC`]. Failures to persist are logged but do not abort
-/// the request — the audit log degrades to "continue + alert" by
-/// design. A bus-publish failure is similarly best-effort.
-async fn record_admin_audit(kernel: &crate::Kernel, entry: AdminAuditEntry<'_>) {
-    let AdminAuditEntry {
-        caller,
-        caller_uid,
-        method,
-        required_cap,
-        device_key_id,
-        target_principal,
-        params,
-        authorization,
-        outcome,
-    } = entry;
-    let action = AuditAction::AdminRequest {
-        method: method.to_string(),
-        required_capability: required_cap.to_string(),
-        target_principal: target_principal.clone(),
-        params: params.clone(),
-        device_key_id: device_key_id.map(str::to_owned),
-    };
-    if let Err(e) = kernel
-        .audit_log
-        .append_with_principal(
-            kernel.session_id.clone(),
-            caller.clone(),
-            action,
-            authorization.clone(),
-            outcome.clone(),
-        )
-        .await
-    {
-        warn!(
-            security_event = true,
-            principal = %caller,
-            method = method,
-            error = %e,
-            "Failed to persist admin-request audit entry — continuing"
-        );
-    }
-
-    // Live broadcast. Subscribers filter at the consumer end (the
-    // `principal` field is what the gateway's SSE handler uses).
-    // The payload is intentionally a flat JSON shape so SSE
-    // consumers don't have to reify the kernel-side enum types.
-    let event = serde_json::json!({
-        "ts_epoch": astrid_runtime::clock::now_epoch_secs(),
-        "method": method,
-        "required_capability": required_cap,
-        "principal": caller.to_string(),
-        "device_key_id": device_key_id,
-        "target_principal": target_principal.as_ref().map(ToString::to_string),
-        "params": params,
-        "outcome": match &outcome {
-            AuditOutcome::Success { .. } => "success",
-            AuditOutcome::Failure { .. } => "failure",
-        },
-    });
-    let msg = IpcMessage::new(
-        Topic::audit_entry(),
-        IpcPayload::RawJson(event),
-        uuid::Uuid::nil(),
-    )
-    .with_principal(caller.to_string());
-    let _ = kernel.audit_publisher.publish(
-        &kernel.event_bus,
-        astrid_events::AstridEvent::Ipc {
-            metadata: astrid_events::EventMetadata::new("kernel_router::audit")
-                .with_audit_principal_uid(caller_uid),
-            message: msg,
-        },
-    );
-}
 #[cfg(test)]
 mod get_status_audit_tests;
 #[cfg(test)]

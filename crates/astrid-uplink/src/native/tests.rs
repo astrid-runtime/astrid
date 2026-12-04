@@ -13,7 +13,7 @@ fn egress_event(principal: &str, payload_bytes: usize) -> AstridEvent {
     AstridEvent::Ipc {
         metadata: EventMetadata::new("test"),
         message: IpcMessage::new(
-            Topic::from_raw("astrid.v1.response.test"),
+            Topic::from_raw("registry.v1.response.test"),
             IpcPayload::RawJson(serde_json::Value::String("x".repeat(payload_bytes))),
             Uuid::nil(),
         )
@@ -791,6 +791,9 @@ async fn token_only_peer_is_anonymous_and_can_round_trip() {
     assert_eq!(message.source_id, Uuid::nil());
     assert_eq!(message.signature, None);
     assert_ne!(message.seq, u64::MAX, "bus must assign sequence");
+    let request_owner = message
+        .request_owner
+        .expect("native ingress stamps an owner");
 
     let response_topic = "astrid.v1.response.status.test";
     let response = IpcMessage::new(
@@ -798,7 +801,8 @@ async fn token_only_peer_is_anonymous_and_can_round_trip() {
         IpcPayload::RawJson(serde_json::json!({"ok": true})),
         Uuid::nil(),
     )
-    .with_principal("anonymous");
+    .with_principal("anonymous")
+    .with_request_owner(request_owner);
     bus.publish(AstridEvent::Ipc {
         metadata: EventMetadata::new("test"),
         message: response,

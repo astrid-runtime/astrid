@@ -25,6 +25,36 @@ fn terminal_failure_is_delivered_only_to_its_captured_owner() {
 }
 
 #[test]
+fn unowned_management_reply_is_not_a_native_broadcast() {
+    let bus = Arc::new(EventBus::new());
+    let registry = Registry::install(&bus);
+    let mut first = registry.subscribe_principal("alice".to_owned(), RequestOwnerId::generate());
+    let mut second = registry.subscribe_principal("alice".to_owned(), RequestOwnerId::generate());
+    for topic in [
+        "astrid.v1.response.status.request-a",
+        "astrid.v1.admin.response.agent.list",
+    ] {
+        bus.publish(AstridEvent::Ipc {
+            metadata: EventMetadata::new("test"),
+            message: IpcMessage::new(
+                Topic::from_raw(topic),
+                IpcPayload::RawJson(serde_json::json!({"status":"Success"})),
+                uuid::Uuid::nil(),
+            )
+            .with_principal("alice"),
+        });
+        assert!(
+            matches!(first.try_recv(), Err(TryRecvError::Empty)),
+            "{topic}"
+        );
+        assert!(
+            matches!(second.try_recv(), Err(TryRecvError::Empty)),
+            "{topic}"
+        );
+    }
+}
+
+#[test]
 fn unanswered_human_requests_have_a_bounded_lifetime_on_the_connection() {
     let queue = EgressQueue::new(
         "alice".into(),
@@ -337,8 +367,16 @@ fn queued_management_reply_selects_the_authenticated_registration() {
     let first = device(Some(uuid::Uuid::new_v4()));
     let replacement = device(Some(uuid::Uuid::new_v4()));
     let legacy = device(None);
-    let subscribe = |stamp| registry.subscribe("alice".into(), stamp, RequestOwnerId::generate());
-    let mut sockets = [subscribe(first), subscribe(replacement), subscribe(legacy)];
+    let owners = [
+        RequestOwnerId::generate(),
+        RequestOwnerId::generate(),
+        RequestOwnerId::generate(),
+    ];
+    let mut sockets = [
+        registry.subscribe("alice".into(), first, owners[0]),
+        registry.subscribe("alice".into(), replacement, owners[1]),
+        registry.subscribe("alice".into(), legacy, owners[2]),
+    ];
     for (recipient, stamp) in [first, replacement, legacy].into_iter().enumerate() {
         let mut reply = IpcMessage::new(
             Topic::admin_response("status"),
@@ -348,6 +386,7 @@ fn queued_management_reply_selects_the_authenticated_registration() {
         .with_principal("alice");
         reply.device_key_id = stamp.fingerprint.map(str::to_owned);
         reply.device_registration_id = stamp.registration;
+        reply.request_owner = Some(owners[recipient]);
         bus.publish(AstridEvent::Ipc {
             metadata: EventMetadata::new("kernel_router"),
             message: reply,

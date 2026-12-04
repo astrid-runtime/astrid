@@ -48,6 +48,7 @@ mod pair_profile_effect;
 mod principal_ownership;
 pub(super) mod profile_state;
 mod quota;
+mod redeem_audit;
 mod request_authorization;
 mod request_route;
 #[cfg(test)]
@@ -100,7 +101,10 @@ use astrid_events::kernel_api::{
 use tracing::warn;
 
 use super::caller::{CallerResolutionError, MANAGEMENT_CALLER_REQUIRED};
-use super::{AdminAuditEntry, AuthorityScope, publish_response, record_admin_audit};
+use super::{
+    AdminAuditEntry, AuthorityScope, ResponseRecipient, publish_response_for, record_admin_audit,
+};
+use redeem_audit::redeem_audit_proof;
 use request_authorization::{
     AdminAuthorizationContext, authorize_admin_request, record_admin_request_failure,
 };
@@ -162,6 +166,7 @@ pub(crate) fn spawn_admin_router(kernel: Arc<crate::Kernel>) -> astrid_runtime::
                             );
                             let kernel = Arc::clone(&kernel);
                             let response_topic = admin_response_topic(&message.topic);
+                            let recipient = ResponseRecipient::from_message(message);
                             let device =
                                 astrid_events::ipc::OwnedDeviceStamp::from(message.device_stamp());
                             astrid_runtime::spawn(async move {
@@ -169,6 +174,7 @@ pub(crate) fn spawn_admin_router(kernel: Arc<crate::Kernel>) -> astrid_runtime::
                                     &kernel,
                                     response_topic,
                                     device.as_stamp(),
+                                    recipient,
                                     req,
                                     error,
                                 )
@@ -219,6 +225,7 @@ fn reject_mismatched_topic(
 ) {
     const REASON: &str = "admin request topic does not match its operation";
     const AUDITED_TOPIC_CHARS: usize = 256;
+    let recipient = ResponseRecipient::from_caller(&caller);
     let super::ManagementCaller {
         principal: caller,
         expected_uid,
@@ -259,11 +266,12 @@ fn reject_mismatched_topic(
             )
             .await;
         }
-        publish_response(
+        publish_response_for(
             &kernel,
             response_topic,
             caller.as_str(),
             device,
+            recipient,
             AdminKernelResponse::for_request(
                 req.request_id,
                 AdminResponseBody::Error(REASON.into()),
@@ -279,16 +287,18 @@ async fn reject_admin_request_without_caller(
     kernel: &Arc<crate::Kernel>,
     response_topic: Topic,
     device: astrid_events::ipc::DeviceStamp<'_>,
+    recipient: ResponseRecipient,
     req: AdminKernelRequest,
     error: CallerResolutionError,
 ) {
     let caller = PrincipalId::anonymous();
     let Some(_work) = kernel.runtime_work.admit() else {
-        publish_response(
+        publish_response_for(
             kernel,
             response_topic,
             caller.as_str(),
             device,
+            recipient,
             AdminKernelResponse::for_request(
                 req.request_id,
                 AdminResponseBody::Error("runtime is shutting down".into()),
@@ -317,11 +327,12 @@ async fn reject_admin_request_without_caller(
         },
     )
     .await;
-    publish_response(
+    publish_response_for(
         kernel,
         response_topic,
         caller.as_str(),
         device,
+        recipient,
         AdminKernelResponse::for_request(
             req.request_id,
             AdminResponseBody::Error(MANAGEMENT_CALLER_REQUIRED.to_string()),
@@ -799,29 +810,6 @@ pub fn admin_target_principal(req: &AdminRequestKind) -> Option<&PrincipalId> {
     }
 }
 
-/// Map a redeem handler's response to the audit `(authorization, outcome)`
-/// pair. Redeems bypass the capability preamble (the token is the auth),
-/// so the outcome can only be known *after* the handler runs: a rejected
-/// token (`Error`) must record a `Denied` / `Failure` row so brute-force
-/// or forged-token attempts are visible in the audit log itself, not only
-/// in tracing; a mint records the `System` / `Success` row.
-fn redeem_audit_proof(body: &AdminResponseBody) -> (AuthorizationProof, AuditOutcome) {
-    match body {
-        AdminResponseBody::Error(reason) => (
-            AuthorizationProof::Denied {
-                reason: reason.clone(),
-            },
-            AuditOutcome::failure(reason.clone()),
-        ),
-        _ => (
-            AuthorizationProof::System {
-                reason: "redeem (invite or pair-device): token is the auth".to_string(),
-            },
-            AuditOutcome::success(),
-        ),
-    }
-}
-
 /// Redeem requests use the token as authorization, so dispatch must complete
 /// before the audit row can record the real allow-or-deny outcome.
 async fn handle_redeem_admin_request(
@@ -830,6 +818,7 @@ async fn handle_redeem_admin_request(
     request_id: Option<String>,
     caller: PrincipalId,
     device: astrid_events::ipc::DeviceStamp<'_>,
+    recipient: ResponseRecipient,
     kind: AdminRequestKind,
 ) {
     let method = admin_request_method(&kind);
@@ -853,15 +842,41 @@ async fn handle_redeem_admin_request(
         },
     )
     .await;
-    publish_response(
+    publish_response_for(
         kernel,
         response_topic,
         caller.as_str(),
         device,
+        recipient,
         AdminKernelResponse::for_request(request_id, body),
     );
 }
 
+fn publish_shutdown_reply(
+    kernel: &Arc<crate::Kernel>,
+    response_topic: Topic,
+    caller: &PrincipalId,
+    device: astrid_events::ipc::DeviceStamp<'_>,
+    recipient: ResponseRecipient,
+    request_id: Option<String>,
+) {
+    publish_response_for(
+        kernel,
+        response_topic,
+        caller.as_str(),
+        device,
+        recipient,
+        AdminKernelResponse::for_request(
+            request_id,
+            AdminResponseBody::Error("runtime is shutting down".to_owned()),
+        ),
+    );
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep authorization, retirement, and the captured reply recipient in one owner lifetime"
+)]
 async fn handle_admin_request(
     kernel: &Arc<crate::Kernel>,
     topic: Topic,
@@ -869,6 +884,7 @@ async fn handle_admin_request(
     device: astrid_events::ipc::DeviceStamp<'_>,
     req: AdminKernelRequest,
 ) {
+    let recipient = ResponseRecipient::from_caller(&caller);
     let super::ManagementCaller {
         principal: caller,
         expected_uid,
@@ -878,15 +894,13 @@ async fn handle_admin_request(
     let response_topic = admin_response_topic(&topic);
     let request_id = req.request_id.clone();
     let Some(_work) = kernel.runtime_work.admit() else {
-        publish_response(
+        publish_shutdown_reply(
             kernel,
             response_topic,
-            caller.as_str(),
+            &caller,
             device,
-            AdminKernelResponse::for_request(
-                request_id,
-                AdminResponseBody::Error("runtime is shutting down".to_owned()),
-            ),
+            recipient,
+            request_id,
         );
         return;
     };
@@ -894,8 +908,16 @@ async fn handle_admin_request(
         req.kind,
         AdminRequestKind::InviteRedeem { .. } | AdminRequestKind::PairDeviceRedeem { .. }
     ) {
-        handle_redeem_admin_request(kernel, response_topic, request_id, caller, device, req.kind)
-            .await;
+        handle_redeem_admin_request(
+            kernel,
+            response_topic,
+            request_id,
+            caller,
+            device,
+            recipient,
+            req.kind,
+        )
+        .await;
         return;
     }
 
@@ -930,11 +952,12 @@ async fn handle_admin_request(
     let authorization = match authorize_admin_request(kernel, &context, &req.kind).await {
         Ok(authorization) => authorization,
         Err(error) => {
-            publish_response(
+            publish_response_for(
                 kernel,
                 response_topic,
                 caller.as_str(),
                 device,
+                recipient,
                 AdminKernelResponse::for_request(request_id, AdminResponseBody::Error(error)),
             );
             return;
@@ -961,14 +984,16 @@ async fn handle_admin_request(
         );
         return;
     }
-    publish_response(
+    let reply = astrid_core::kernel_api::AdminRetirementReply {
+        response: AdminKernelResponse::for_request(request_id, body),
+        self_retirement,
+    };
+    publish_response_for(
         kernel,
         response_topic,
         caller.as_str(),
         device,
-        astrid_core::kernel_api::AdminRetirementReply {
-            response: AdminKernelResponse::for_request(request_id, body),
-            self_retirement,
-        },
+        recipient,
+        reply,
     );
 }

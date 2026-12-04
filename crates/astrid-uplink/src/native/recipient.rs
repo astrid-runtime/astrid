@@ -85,6 +85,13 @@ pub(super) fn ordinary_owner(stamp: Option<u128>, expected: u128) -> (allowed: b
     match stamp { Some(actual) => actual == expected, None => true }
 }
 
+/// A management response has exactly one requesting native connection.
+pub(super) fn management_owner(stamp: Option<u128>, expected: u128) -> (allowed: bool)
+    ensures allowed == (stamp == Some(expected)),
+{
+    stamp == Some(expected)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct ResponseCorrelation {
     pub(super) producer: u128,

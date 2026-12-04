@@ -3,17 +3,51 @@
 //! Split out of `kernel_router/mod.rs` to keep that file under the 1000-line CI
 //! threshold. Holds the canonical response envelope helpers and the RAII
 //! [`KeepalivePinger`] that emits [`KernelResponse::Working`] frames while a slow
-//! handler is in flight. The dispatcher in `mod.rs` re-exports these so every
-//! existing call site is unchanged.
+//! handler is in flight. The dispatcher passes the captured recipient through
+//! these helpers so terminal and keepalive frames use one envelope shape.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use astrid_core::PrincipalUid;
 use astrid_core::principal::PrincipalId;
-use astrid_events::ipc::{DeviceStamp, IpcMessage, IpcPayload, Topic};
+use astrid_events::ipc::{DeviceStamp, IpcMessage, IpcPayload, RequestOwnerId, Topic};
 use astrid_events::kernel_api::KernelResponse;
 use serde::Serialize;
 
+/// Reply address captured before a management handler can await or mutate.
+#[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Default))]
+pub(crate) struct ResponseRecipient {
+    pub(crate) request_owner: Option<RequestOwnerId>,
+    pub(crate) principal_uid: Option<PrincipalUid>,
+}
+
+impl ResponseRecipient {
+    pub(super) fn from_message(message: &IpcMessage) -> Self {
+        let trusted_transport = matches!(
+            message.origin,
+            astrid_events::ipc::MessageOrigin::LocalSocket
+                | astrid_events::ipc::MessageOrigin::RemoteGateway
+        );
+        Self {
+            request_owner: message.request_owner,
+            principal_uid: trusted_transport
+                .then_some(message.transport_principal_uid)
+                .flatten()
+                .map(PrincipalUid::from_bytes),
+        }
+    }
+
+    pub(super) fn from_caller(caller: &super::ManagementCaller) -> Self {
+        Self {
+            request_owner: caller.request_owner,
+            principal_uid: caller.expected_uid,
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn publish_response<R: Serialize>(
     kernel: &Arc<crate::Kernel>,
     response_topic: Topic,
@@ -21,8 +55,26 @@ pub(crate) fn publish_response<R: Serialize>(
     device: DeviceStamp<'_>,
     res: R,
 ) {
+    publish_response_for(
+        kernel,
+        response_topic,
+        principal,
+        device,
+        ResponseRecipient::default(),
+        res,
+    );
+}
+
+pub(crate) fn publish_response_for<R: Serialize>(
+    kernel: &Arc<crate::Kernel>,
+    response_topic: Topic,
+    principal: &str,
+    device: DeviceStamp<'_>,
+    recipient: ResponseRecipient,
+    res: R,
+) {
     if let Ok(val) = serde_json::to_value(res) {
-        publish_response_value(kernel, response_topic, principal, device, val);
+        publish_response_value_for(kernel, response_topic, principal, device, recipient, val);
     }
 }
 
@@ -34,16 +86,25 @@ pub(crate) fn publish_response<R: Serialize>(
 /// on the response topic with the **identical** envelope the uplink already
 /// reads for the terminal response — the uplink can't tell a keepalive frame
 /// apart from a real one by envelope shape, only by the inner variant.
-pub(crate) fn publish_response_value(
+fn publish_response_value_for(
     kernel: &Arc<crate::Kernel>,
     response_topic: Topic,
     principal: &str,
     device: DeviceStamp<'_>,
+    recipient: ResponseRecipient,
     val: serde_json::Value,
 ) {
     let _ = kernel.reply_publisher.publish(
         &kernel.event_bus,
-        response_event(kernel, response_topic, principal, device, None, None, val),
+        response_event(
+            kernel,
+            response_topic,
+            principal,
+            device,
+            recipient.request_owner,
+            recipient.principal_uid,
+            val,
+        ),
     );
 }
 
@@ -107,12 +168,14 @@ impl KeepalivePinger {
         response_topic: Topic,
         principal: &PrincipalId,
         device: DeviceStamp<'_>,
+        recipient: ResponseRecipient,
     ) -> Self {
         Self::spawn_with_interval(
             kernel,
             response_topic,
             principal,
             device,
+            recipient,
             KEEPALIVE_INTERVAL,
         )
     }
@@ -125,6 +188,7 @@ impl KeepalivePinger {
         response_topic: Topic,
         principal: &PrincipalId,
         device: DeviceStamp<'_>,
+        recipient: ResponseRecipient,
         interval: Duration,
     ) -> Self {
         let kernel = Arc::clone(kernel);
@@ -136,11 +200,12 @@ impl KeepalivePinger {
                 let Ok(val) = serde_json::to_value(KernelResponse::Working) else {
                     return;
                 };
-                publish_response_value(
+                publish_response_value_for(
                     &kernel,
                     response_topic.clone(),
                     &principal,
                     device.as_stamp(),
+                    recipient,
                     val,
                 );
             }
@@ -189,6 +254,50 @@ pub(crate) async fn workspace_commit_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn management_dispatch_preserves_the_native_request_owner() {
+        use astrid_core::kernel_api::{AdminKernelRequest, AdminRequestKind};
+        use astrid_events::kernel_api::KernelRequest;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = astrid_core::dirs::AstridHome::from_path(dir.path());
+        let kernel = crate::test_kernel_with_home(home).await;
+        drop(super::super::spawn_kernel_router(Arc::clone(&kernel)));
+
+        let owner = RequestOwnerId::generate();
+        for (topic, response_topic, payload) in [
+            (
+                Topic::kernel_request("status.reply_owner"),
+                Topic::kernel_response("status.reply_owner"),
+                serde_json::to_value(KernelRequest::GetStatus).expect("kernel request"),
+            ),
+            (
+                Topic::admin_request("group.list.reply_owner"),
+                Topic::admin_response("group.list.reply_owner"),
+                serde_json::to_value(AdminKernelRequest::from(AdminRequestKind::GroupList))
+                    .expect("admin request"),
+            ),
+        ] {
+            let mut receiver = kernel.event_bus.subscribe_topic(response_topic.as_str());
+            let request = IpcMessage::new(topic, IpcPayload::RawJson(payload), kernel.session_id.0)
+                .with_principal("default")
+                .with_request_owner(owner)
+                .with_origin(astrid_events::ipc::MessageOrigin::LocalSocket);
+            kernel.event_bus.publish(astrid_events::AstridEvent::Ipc {
+                metadata: astrid_events::EventMetadata::new("test"),
+                message: request,
+            });
+            let event = astrid_runtime::time::timeout(Duration::from_secs(2), receiver.recv())
+                .await
+                .expect("management reply within 2s")
+                .expect("management reply event");
+            let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
+                panic!("expected IPC response");
+            };
+            assert_eq!(message.request_owner, Some(owner));
+        }
+    }
 
     #[tokio::test]
     async fn terminal_response_is_scoped_to_principal_and_device() {
@@ -249,6 +358,7 @@ mod tests {
                 fingerprint: Some("device-a"),
                 registration: Some(uuid::Uuid::from_u128(17)),
             },
+            ResponseRecipient::default(),
             interval,
         );
 

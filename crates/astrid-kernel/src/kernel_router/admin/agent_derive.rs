@@ -37,6 +37,7 @@ pub(super) fn try_dispatch(
     };
     let response_topic = super::admin_response_topic(&message.topic);
     let device = astrid_events::ipc::OwnedDeviceStamp::from(message.device_stamp());
+    let recipient = super::super::ResponseRecipient::from_message(message);
     match super::super::resolve_management_caller(message) {
         Ok(caller) => {
             let kernel = Arc::clone(kernel);
@@ -48,8 +49,15 @@ pub(super) fn try_dispatch(
         Err(error) => {
             let kernel = Arc::clone(kernel);
             astrid_runtime::spawn(async move {
-                reject_without_caller(&kernel, response_topic, device.as_stamp(), request, error)
-                    .await;
+                reject_without_caller(
+                    &kernel,
+                    response_topic,
+                    device.as_stamp(),
+                    recipient,
+                    request,
+                    error,
+                )
+                .await;
             });
         },
     }
@@ -60,6 +68,7 @@ async fn reject_without_caller(
     kernel: &Arc<crate::Kernel>,
     response_topic: Topic,
     device: astrid_events::ipc::DeviceStamp<'_>,
+    recipient: super::super::ResponseRecipient,
     request: AgentDeriveKernelRequest,
     error: CallerResolutionError,
 ) {
@@ -69,6 +78,7 @@ async fn reject_without_caller(
             response_topic,
             &PrincipalId::anonymous(),
             device,
+            recipient,
             request.request_id,
             AdminResponseBody::Error("runtime is shutting down".to_owned()),
         );
@@ -98,6 +108,7 @@ async fn reject_without_caller(
         response_topic,
         &caller,
         device,
+        recipient,
         request.request_id,
         AdminResponseBody::Error(MANAGEMENT_CALLER_REQUIRED.to_string()),
     );
@@ -110,6 +121,7 @@ async fn handle_request(
     device: astrid_events::ipc::DeviceStamp<'_>,
     request: AgentDeriveKernelRequest,
 ) {
+    let recipient = super::super::ResponseRecipient::from_caller(&caller);
     let super::super::ManagementCaller {
         principal: caller,
         expected_uid,
@@ -121,6 +133,7 @@ async fn handle_request(
             response_topic,
             &caller,
             device,
+            recipient,
             request.request_id,
             AdminResponseBody::Error("runtime is shutting down".to_owned()),
         );
@@ -188,6 +201,7 @@ async fn handle_request(
         response_topic,
         &caller,
         device,
+        recipient,
         request.request_id,
         body,
     );
@@ -198,14 +212,16 @@ fn publish(
     response_topic: Topic,
     caller: &PrincipalId,
     device: astrid_events::ipc::DeviceStamp<'_>,
+    recipient: super::super::ResponseRecipient,
     request_id: Option<String>,
     body: AdminResponseBody,
 ) {
-    super::publish_response(
+    super::publish_response_for(
         kernel,
         response_topic,
         caller.as_str(),
         device,
+        recipient,
         AdminKernelResponse::for_request(request_id, body),
     );
 }

@@ -35,10 +35,16 @@ fn request_owner_allows(message: &IpcMessage, client_owner: RequestOwnerId) -> b
             _ => false,
         };
     }
-    super::recipient::ordinary_owner(
-        message.request_owner.map(RequestOwnerId::as_u128),
-        client_owner.as_u128(),
-    )
+    let stamp = message.request_owner.map(RequestOwnerId::as_u128);
+    if message.topic.as_str().starts_with("astrid.v1.response.")
+        || message
+            .topic
+            .as_str()
+            .starts_with("astrid.v1.admin.response.")
+    {
+        return super::recipient::management_owner(stamp, client_owner.as_u128());
+    }
+    super::recipient::ordinary_owner(stamp, client_owner.as_u128())
 }
 
 struct PendingReply {

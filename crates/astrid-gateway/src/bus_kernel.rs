@@ -44,6 +44,7 @@ pub struct BusKernelClient {
     principal_uid: Option<[u8; 32]>,
     device_key_id: Option<String>,
     registration: Option<Uuid>,
+    request_owner: RequestOwnerId,
     expected_source_id: Uuid,
     install_authority: Option<(RequestOwnerId, astrid_events::GatewayInstallAuthority)>,
     timeout: Duration,
@@ -59,6 +60,7 @@ impl BusKernelClient {
             principal_uid: None,
             device_key_id: None,
             registration: None,
+            request_owner: RequestOwnerId::generate(),
             expected_source_id,
             install_authority: None,
             timeout: DEFAULT_TIMEOUT,
@@ -79,6 +81,7 @@ impl BusKernelClient {
         self.principal_uid = caller.principal_uid.map(|uid| *uid.as_bytes());
         self.device_key_id.clone_from(&caller.device_key_id);
         self.registration = caller.registration_id.map(Into::into);
+        self.request_owner = caller.request_owner;
         self
     }
 
@@ -133,6 +136,7 @@ impl BusKernelClient {
         )
         .map_err(|source| KernelClientError::Build { source })?;
         msg.transport_principal_uid = self.principal_uid;
+        msg.request_owner = Some(self.request_owner);
         let topic = want_response.as_str().to_string();
 
         let mut metadata = EventMetadata::new("astrid-gateway::bus_kernel");
@@ -389,6 +393,7 @@ mod tests {
         let caller = PrincipalId::new("alice").expect("valid principal");
         let client = BusKernelClient::new(Arc::clone(&bus), caller, source)
             .with_timeout(Duration::from_secs(2));
+        let request_owner = client.request_owner;
 
         // Subscribe to the request topic BEFORE the client publishes, so the
         // faux-kernel task cannot miss the request frame (the client subscribes
@@ -400,6 +405,7 @@ mod tests {
             let AstridEvent::Ipc { message, .. } = &*event else {
                 panic!("expected IPC request");
             };
+            assert_eq!(message.request_owner, Some(request_owner));
             let response_topic = Topic::kernel_response(
                 message
                     .topic
