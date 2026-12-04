@@ -116,9 +116,12 @@ A changed or missing profile cancels the decision. With a profile cache,
 durable approval compares the captured profile again under the cache write
 lock and loads the enabled profile before saving. Removing a non-default
 profile prevents its recreation through consent. A durable approval has no
-duplicate process-lifetime allowance. Direct filesystem edits, alias ownership
-across profile replacement, and the interval between consent and socket
-connection still require separate treatment.
+duplicate process-lifetime allowance. `hop::admit` pairs the consent decision
+with one exact method and URL before the HTTP audit wait. A withdrawn grant
+does not cancel that already admitted hop; a redirect starts a new admission.
+Direct filesystem edits, alias ownership across profile replacement, and the
+refinement from this admission through the reqwest builder, DNS resolution and
+socket connection still require separate treatment.
 
 ## Outbound TCP destination selection
 
