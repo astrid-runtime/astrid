@@ -54,6 +54,9 @@ use axum::response::Response;
 use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier};
 
+mod issuance;
+pub(crate) use issuance::mint_live_device_bearer;
+
 use crate::error::GatewayError;
 use crate::state::GatewayState;
 
@@ -451,7 +454,7 @@ mod tests {
         }
     }
 
-    fn test_state() -> Arc<GatewayState> {
+    pub(super) fn test_state() -> Arc<GatewayState> {
         let cfg = crate::config::GatewayConfig::default();
         Arc::new(GatewayState {
             config: cfg,

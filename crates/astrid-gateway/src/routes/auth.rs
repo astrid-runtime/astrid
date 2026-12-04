@@ -19,7 +19,7 @@ use axum::http::Request;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::auth::{CallerContext, mint_bearer, mint_bearer_scoped};
+use crate::auth::{CallerContext, mint_bearer, mint_bearer_scoped, mint_live_device_bearer};
 use crate::error::{ErrorBody, GatewayError, GatewayResult};
 use crate::state::GatewayState;
 
@@ -352,6 +352,7 @@ pub async fn post_pair_device_issue(
     responses(
         (status = 200, body = PairDeviceRedeemResponse, description = "Device's key registered; session bearer attached."),
         (status = 400, body = ErrorBody, description = "Malformed token / public key."),
+        (status = 401, body = ErrorBody, description = "New session lost authority before issuance."),
         (status = 429, body = ErrorBody, description = "Per-IP rate limit hit; respect `retry_after_secs`."),
         (status = 500, body = ErrorBody, description = "Upstream daemon unreachable or an unexpected response shape."),
         (status = 502, body = ErrorBody, description = "Kernel rejected the redeem (e.g. invalid / expired / consumed token)."),
@@ -418,23 +419,14 @@ pub async fn post_pair_device_redeem(
     // The new device's bearer is scoped to ITS key_id (returned by the kernel
     // redeem), so the device authenticates as — and is attenuated to — its own
     // registered key at the cap-gate, not the principal's full authority.
-    let session_token = mint_bearer_scoped(
-        &state.signing.signer,
-        &redeemed.principal,
-        &redeemed.key_id,
-        state.config.session_lifetime_secs,
-    );
-    let session_expires_at_epoch = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-        .saturating_add(state.config.session_lifetime_secs);
+    let issued = mint_live_device_bearer(&state, &redeemed.principal, &redeemed.key_id).await?;
 
     Ok(Json(PairDeviceRedeemResponse {
         principal: redeemed.principal,
         public_key_fingerprint: redeemed.public_key_fingerprint,
         key_id: redeemed.key_id,
-        session_token,
-        session_expires_at_epoch,
+        session_token: issued.token,
+        session_expires_at_epoch: issued.expires_at_epoch,
     }))
 }
 
