@@ -198,35 +198,6 @@ impl Drop for Issue<'_> {
     }
 }
 
-/// Result of deciding whether an alias-keyed profile disable may be saved.
-pub(crate) enum DisableProfileCommit {
-    Written {
-        changed: bool,
-    },
-    /// The alias already names a different generation. The caller must not save.
-    Rebound,
-}
-
-/// Save a disabled profile only while `captured` is still this alias's binding.
-///
-/// The profile path is alias-keyed. The directory read lock is held across the
-/// sample and `save`, so a rename or replacement cannot land underneath the
-/// write. A mismatch returns [`DisableProfileCommit::Rebound`] without saving
-/// and without writing the previous enabled bit back onto a replacement.
-pub(crate) fn commit_disabled_profile<E>(
-    directory: &astrid_storage::PrincipalDirectory,
-    alias: &PrincipalId,
-    captured: Option<PrincipalUid>,
-    save: impl FnOnce() -> Result<bool, E>,
-) -> Result<DisableProfileCommit, E> {
-    directory.with_alias_binding(alias, |observed| {
-        if observed != captured {
-            return Ok(DisableProfileCommit::Rebound);
-        }
-        save().map(|changed| DisableProfileCommit::Written { changed })
-    })
-}
-
 /// Drain the requester captured before the profile decision.
 ///
 /// A changed binding never selects the newer UID. A mismatch closes only the

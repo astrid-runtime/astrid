@@ -41,11 +41,8 @@ use crate::Kernel;
 
 mod admin_projection;
 mod requester_lifecycle;
-pub(crate) use requester_lifecycle::{
-    DisableProfileCommit, PendingMountIssues, commit_disabled_profile, retire_disabled_alias,
-    retire_requester,
-};
 use requester_lifecycle::{Issue, Requester};
+pub(crate) use requester_lifecycle::{PendingMountIssues, retire_disabled_alias, retire_requester};
 mod callback_frame;
 mod lease_authority;
 use lease_authority::{LeaseAuthority, admitted_requester_uid, resolve_owner};
