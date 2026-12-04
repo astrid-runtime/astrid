@@ -90,3 +90,145 @@ async fn concurrent_admit_after_failed_cleanup_does_not_hold_lock_across_join() 
     );
     assert!(cache.lock().await.is_empty());
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mount_for_launch_failure_fences_until_cleanup_can_finish() {
+    // Branch, owner, then Fleet shared. Each case must enter mount_for's
+    // launch-failure arm, not the cleanup helper used by the other tests.
+    for (fail_at, fleet) in [(0_usize, false), (1, false), (2, true)] {
+        check_mount_for_launch_failure(fail_at, fleet).await;
+    }
+}
+
+#[cfg(unix)]
+async fn check_mount_for_launch_failure(fail_at: usize, fleet: bool) {
+    let home = tempfile::tempdir().expect("process projection home");
+    let astrid_home = astrid_core::dirs::AstridHome::from_path(home.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(astrid_home).await;
+    if fleet {
+        assign_default_principal_to_fleet(&kernel).await;
+    }
+    let caller = PrincipalId::default();
+    let uid = kernel
+        .principal_directory
+        .uid_for(&caller)
+        .expect("default principal uid");
+    let broker = KernelProcessStorageMountBroker::new(Arc::downgrade(&kernel));
+    broker.install_test_launcher(fail_at);
+
+    let error = mount_for_launch_error(&broker, &caller, uid).await;
+    assert!(
+        error.contains("injected process provider launch failure"),
+        "fail_at={fail_at} fleet={fleet}: {error}"
+    );
+    let expected_leases = if fleet { 3 } else { 2 };
+    assert_eq!(
+        kernel.storage_mounts.len(),
+        expected_leases,
+        "fail_at={fail_at} fleet={fleet} leases: {error}"
+    );
+    assert_launch_failure_is_fenced(&broker).await;
+
+    broker.release_test_launch_wedge().await;
+    broker.reset_test_launcher_for_clean_failure();
+    let cleaned = mount_for_launch_error(&broker, &caller, uid).await;
+    assert!(
+        cleaned.contains("injected process provider launch failure"),
+        "clean fail_at={fail_at} fleet={fleet}: {cleaned}"
+    );
+    assert!(
+        broker.projections.lock().await.is_empty(),
+        "clean failure must remove the same-key fence: {cleaned}"
+    );
+    assert!(
+        kernel.storage_mounts.is_empty(),
+        "clean failure must revoke every projection lease: {cleaned}"
+    );
+    let process_storage = kernel.astrid_home.run_dir().join("process-storage");
+    let leftover = std::fs::read_dir(&process_storage).map_or(0, std::iter::Iterator::count);
+    assert_eq!(
+        leftover, 0,
+        "process storage root must be empty after clean launch failure"
+    );
+    drop(home);
+}
+
+#[cfg(unix)]
+async fn mount_for_launch_error(
+    broker: &KernelProcessStorageMountBroker,
+    caller: &PrincipalId,
+    uid: astrid_core::PrincipalUid,
+) -> String {
+    use astrid_capsule::context::ProcessStorageMountBroker as _;
+
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        broker.mount_for(caller, uid),
+    )
+    .await
+    {
+        Ok(Err(error)) => error,
+        Ok(Ok(_)) => panic!("injected provider launch must fail"),
+        Err(elapsed) => panic!("mount_for launch failure must not hang: {elapsed}"),
+    }
+}
+
+#[cfg(unix)]
+async fn assert_launch_failure_is_fenced(broker: &KernelProcessStorageMountBroker) {
+    let projections = broker.projections.lock().await;
+    assert_eq!(projections.len(), 1, "launch failure must retain one fence");
+    let projection = projections.values().next().expect("fenced projection");
+    assert!(
+        projection.cleanup_failed.load(Ordering::Acquire),
+        "failed STOP must keep cleanup_failed set"
+    );
+    let mount_root = projection
+        .workspace_mountpoint
+        .parent()
+        .expect("projection mount root");
+    assert!(
+        mount_root.exists(),
+        "failed STOP must retain the mount root"
+    );
+}
+
+#[cfg(unix)]
+async fn assign_default_principal_to_fleet(kernel: &Kernel) {
+    use astrid_core::{FleetGenesis, FleetIdentity, PrincipalOwnership, UserGenesis, UserIdentity};
+
+    let user = UserIdentity::from_genesis(UserGenesis::from_parts(
+        uuid::Uuid::from_u128(0x2592),
+        chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("user timestamp"),
+        [0x59; 32],
+    ))
+    .expect("test fleet user");
+    let fleet = FleetIdentity::from_genesis(FleetGenesis::from_parts(
+        uuid::Uuid::from_u128(0x2593),
+        chrono::DateTime::from_timestamp(1_700_000_001, 0).expect("fleet timestamp"),
+        user.uid,
+    ))
+    .expect("test fleet");
+    kernel
+        .ownership_store()
+        .create_user(user.clone())
+        .await
+        .expect("create fleet user");
+    kernel
+        .ownership_store()
+        .create_fleet(fleet.clone())
+        .await
+        .expect("create fleet");
+    kernel
+        .ownership_store()
+        .assign_principal(PrincipalOwnership {
+            principal_uid: kernel
+                .principal_directory
+                .uid_for(&PrincipalId::default())
+                .expect("default principal uid"),
+            fleet_uid: fleet.uid,
+            assigned_by: user.uid,
+        })
+        .await
+        .expect("assign default principal to fleet");
+}

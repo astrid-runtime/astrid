@@ -53,6 +53,9 @@ pub(crate) struct KernelProcessStorageMountBroker {
             std::collections::BTreeMap<ProcessProjectionKey, Arc<CachedProcessProjection>>,
         >,
     >,
+    /// Present only while a unit test replaces provider startup.
+    #[cfg(all(test, unix))]
+    launcher: std::sync::Mutex<Option<Arc<TestProcessLauncher>>>,
 }
 
 #[cfg(any(unix, windows))]
@@ -61,7 +64,80 @@ impl KernelProcessStorageMountBroker {
         Self {
             kernel,
             projections: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
+            #[cfg(all(test, unix))]
+            launcher: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Production uses the coinstalled provider name. macOS resolves the
+    /// `FSKit` name before launch, so an injected test uses a different name
+    /// and fails in the launch arm instead of container lookup.
+    #[cfg_attr(not(all(test, target_os = "macos")), allow(clippy::unused_self))]
+    fn projection_provider_name(&self) -> &'static str {
+        #[cfg(all(test, target_os = "macos"))]
+        if self.launcher_installed() {
+            return "astrid-test-process-provider";
+        }
+        platform_process_provider_name()
+    }
+
+    async fn start_projection_provider(
+        &self,
+        launch: &StorageProviderServiceLaunchV1,
+    ) -> Result<tokio::process::Child, process_launch::ProcessProviderLaunchError> {
+        #[cfg(all(test, unix))]
+        if let Some(outcome) = self.injected_process_launch(launch) {
+            return outcome;
+        }
+        process_launch::launch_process_provider(launch).await
+    }
+
+    #[cfg(all(test, unix))]
+    fn install_test_launcher(&self, fail_at: usize) {
+        let launcher = Arc::new(TestProcessLauncher {
+            fail_at,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            clean_failure: AtomicBool::new(false),
+            wedge: std::sync::Mutex::new(None),
+        });
+        *self.launcher.lock().expect("test launcher lock") = Some(launcher);
+    }
+
+    #[cfg(all(test, unix))]
+    async fn release_test_launch_wedge(&self) {
+        let wedge = self
+            .launcher
+            .lock()
+            .expect("test launcher lock")
+            .as_ref()
+            .and_then(|launcher| launcher.wedge.lock().expect("test launch wedge").take());
+        if let Some(wedge) = wedge {
+            wedge.task.abort();
+            let _ = wedge.task.await;
+            let _ = std::fs::remove_file(wedge.path);
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    fn reset_test_launcher_for_clean_failure(&self) {
+        let guard = self.launcher.lock().expect("test launcher lock");
+        let launcher = guard.as_ref().expect("test launcher is installed");
+        launcher.calls.store(0, Ordering::Release);
+        launcher.clean_failure.store(true, Ordering::Release);
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    fn launcher_installed(&self) -> bool {
+        self.launcher.lock().expect("test launcher lock").is_some()
+    }
+
+    #[cfg(all(test, unix))]
+    fn injected_process_launch(
+        &self,
+        launch: &StorageProviderServiceLaunchV1,
+    ) -> Option<Result<tokio::process::Child, process_launch::ProcessProviderLaunchError>> {
+        let launcher = self.launcher.lock().expect("test launcher lock").clone()?;
+        Some(launcher.launch(launch))
     }
 }
 
@@ -157,7 +233,7 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
         let parent_start = parent_start_identity(parent_pid)
             .ok_or_else(|| "resolve process creation identity for provider lifetime".to_owned())?;
 
-        let provider = platform_process_provider_name();
+        let provider = self.projection_provider_name();
         let paths = process_launch::ProjectionPaths {
             mount_root: mount_root.clone(),
             workspace_mountpoint: workspace_mountpoint.clone(),
@@ -324,7 +400,7 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
                         token: token.clone(),
                     },
                 });
-        let branch_child = match process_launch::launch_process_provider(&branch_launch).await {
+        let branch_child = match self.start_projection_provider(&branch_launch).await {
             Ok(child) => child,
             Err(error) => {
                 let mut failed = process_launch::failed_launch(
@@ -346,7 +422,7 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
                 return Err(error.message);
             },
         };
-        let owner_child = match process_launch::launch_process_provider(&owner_launch).await {
+        let owner_child = match self.start_projection_provider(&owner_launch).await {
             Ok(child) => child,
             Err(error) => {
                 let mut failed = process_launch::failed_launch(
@@ -375,7 +451,7 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
             },
         };
         let mut shared_child = if let Some(shared_launch) = shared_launch.clone() {
-            match process_launch::launch_process_provider(&shared_launch).await {
+            match self.start_projection_provider(&shared_launch).await {
                 Ok(child) => Some((child, shared_launch)),
                 Err(error) => {
                     let mut failed = process_launch::failed_launch(
@@ -709,4 +785,97 @@ async fn ensure_fleet_shared(
     })
     .await
     .map_err(|error| format!("Fleet shared preparation worker failed: {error}"))?
+}
+
+#[cfg(all(test, unix))]
+struct TestProcessLauncher {
+    fail_at: usize,
+    calls: std::sync::atomic::AtomicUsize,
+    clean_failure: AtomicBool,
+    wedge: std::sync::Mutex<Option<TestLaunchWedge>>,
+}
+
+#[cfg(all(test, unix))]
+struct TestLaunchWedge {
+    path: PathBuf,
+    task: tokio::task::JoinHandle<()>,
+}
+
+#[cfg(all(test, unix))]
+fn injected_launch_error(
+    residual_child: Option<tokio::process::Child>,
+) -> process_launch::ProcessProviderLaunchError {
+    process_launch::ProcessProviderLaunchError {
+        message: "injected process provider launch failure".to_owned(),
+        residual_child,
+    }
+}
+
+#[cfg(all(test, unix))]
+fn spawn_injected_provider(program: &str, args: &[&str]) -> tokio::process::Child {
+    let mut command = tokio::process::Command::new(program);
+    command.args(args).kill_on_drop(true);
+    command.spawn().expect("spawn injected process provider")
+}
+
+#[cfg(all(test, unix))]
+fn spawn_ready_control(control_path: &std::path::Path) -> tokio::task::JoinHandle<()> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = astrid_core::local_transport::bind(control_path)
+        .expect("bind injected provider control socket");
+    tokio::spawn(async move {
+        loop {
+            let Ok(mut stream) = astrid_core::local_transport::accept(&listener).await else {
+                break;
+            };
+            let mut saw_newline = false;
+            let mut byte = [0_u8; 1];
+            for _ in 0..8192 {
+                match stream.read(&mut byte).await {
+                    Ok(1) if byte[0] == b'\n' => {
+                        saw_newline = true;
+                        break;
+                    },
+                    Ok(1) => {},
+                    _ => break,
+                }
+            }
+            if saw_newline {
+                let _ = stream.write_all(b"{\"status\":\"ready\"}\n").await;
+                let _ = stream.flush().await;
+            }
+        }
+    })
+}
+
+#[cfg(all(test, unix))]
+impl TestProcessLauncher {
+    #[expect(
+        clippy::result_large_err,
+        reason = "rollback must receive the residual child inside the production launch error"
+    )]
+    fn launch(
+        &self,
+        launch: &StorageProviderServiceLaunchV1,
+    ) -> Result<tokio::process::Child, process_launch::ProcessProviderLaunchError> {
+        let call = self.calls.fetch_add(1, Ordering::AcqRel);
+        if call < self.fail_at {
+            return Ok(spawn_injected_provider("/usr/bin/true", &[]));
+        }
+        if self.clean_failure.load(Ordering::Acquire) {
+            return Err(injected_launch_error(None));
+        }
+        let child = spawn_injected_provider("/bin/sleep", &["30"]);
+        self.arm_ready_socket(&launch.control_path);
+        Err(injected_launch_error(Some(child)))
+    }
+
+    fn arm_ready_socket(&self, control_path: &std::path::Path) {
+        let task = spawn_ready_control(control_path);
+        *self.wedge.lock().expect("test launch wedge") = Some(TestLaunchWedge {
+            path: control_path.to_path_buf(),
+            task,
+        });
+    }
 }
