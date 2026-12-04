@@ -63,6 +63,18 @@ const AUDIT_TOPIC: &str = "astrid.v1.audit.entry";
 /// replies in this family through `Topic::admin_response`.
 const KERNEL_ADMIN_RESPONSE_PREFIX: &str = "astrid.v1.admin.response.";
 
+/// Kernel management clients use `astrid.v1.response.<operation>.<correlation>`.
+/// Guest MCP brokers use the single-segment `astrid.v1.response.<request-id>`
+/// form. A manifest's trailing wildcard covers both depths, so the host must
+/// reserve the correlated kernel form before consulting the manifest.
+const KERNEL_RESPONSE_PREFIX: &str = "astrid.v1.response.";
+
+fn reserved_guest_reply_topic(topic: &str) -> bool {
+    astrid_events::ipc::delivery_failure::is_failure_topic(topic)
+        || topic
+            .strip_prefix(KERNEL_RESPONSE_PREFIX)
+            .is_some_and(|suffix| suffix.contains('.'))
+}
 /// Whether `pattern` (a subscribe topic pattern) covers the audit topic —
 /// i.e. a subscription to `pattern` would receive `astrid.v1.audit.entry`
 /// events.
@@ -245,8 +257,8 @@ async fn publish_inner(
     if !state.invocation_authority_active() {
         return Err(ErrorCode::CapabilityDenied);
     }
-    // Reserved receipts are emitted only by the dispatcher, never by guests.
-    if astrid_events::ipc::delivery_failure::is_failure_topic(&topic) {
+    // Reserved receipts and correlated kernel replies have host-only producers.
+    if reserved_guest_reply_topic(&topic) {
         return Err(ErrorCode::CapabilityDenied);
     }
     if topic.starts_with(KERNEL_ADMIN_RESPONSE_PREFIX) {
@@ -915,3 +927,7 @@ mod delivery_tests;
 #[cfg(test)]
 #[path = "ipc/reserved_reply_tests.rs"]
 mod reserved_reply_tests;
+
+#[cfg(test)]
+#[path = "ipc/correlated_reply_tests.rs"]
+mod correlated_reply_tests;
