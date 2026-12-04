@@ -123,6 +123,43 @@ pub(crate) proof fn extend_recovered_image<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Ve
     append_accepted(before,after,extended,start,end,body,limit,scheme,decode,recode,hash);
 }
 
+/// Replay a whole ordered batch of appended frames. Every intermediate image
+/// retains the preceding bytes; every transition consumes the frame at that
+/// image's exact old end. This is the journal-side obligation for a group,
+/// before relating production writes and crash recovery to these images.
+pub(crate) proof fn extend_recovered_batch<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    states:Seq<Map<P,(RootState,u64)>>,images:Seq<Seq<u8>>,ends:Seq<u64>,bodies:Seq<Seq<u8>>,
+    count:nat,limit:u64,scheme:root_wire::Scheme,decode:D,recode:C,hash:H)
+    requires states.len()==bodies.len()+1,images.len()==states.len(),ends.len()==states.len(),
+        count<=bodies.len(),ends[0] as int==images[0].len(),
+        recovered(states[0],images[0],ends[0],limit,scheme,decode,recode,hash),
+        forall|i:int| 0<=i<bodies.len() ==> {
+            &&& (#[trigger] ends[i]) as int==images[i].len()
+            &&& ends[i]<=images[i+1].len()
+            &&& images[i+1].take(ends[i] as int)==images[i]
+            &&& ends[i+1] as int==ends[i] as int+52+bodies[i].len()
+            &&& frame_scan::authentic(images[i+1],ends[i],bodies[i],ROOT_MAGIC,FRAME_VERSION,limit,hash)
+            &&& journal_apply::step(bodies[i],ends[i],scheme,states[i],states[i+1],decode,recode)
+        },
+    ensures recovered(states[count as int],images[count as int],ends[count as int],limit,scheme,decode,recode,hash),
+    decreases count,
+{
+    if count>0 {
+        assert forall|i:int| 0<=i<bodies.len() implies {
+            &&& (#[trigger] ends[i]) as int==images[i].len()
+            &&& ends[i]<=images[i+1].len()
+            &&& images[i+1].take(ends[i] as int)==images[i]
+            &&& ends[i+1] as int==ends[i] as int+52+bodies[i].len()
+            &&& frame_scan::authentic(images[i+1],ends[i],bodies[i],ROOT_MAGIC,FRAME_VERSION,limit,hash)
+            &&& journal_apply::step(bodies[i],ends[i],scheme,states[i],states[i+1],decode,recode)
+        } by {}
+        extend_recovered_batch(states,images,ends,bodies,(count-1) as nat,limit,scheme,decode,recode,hash);
+        let i=(count-1) as int;
+        extend_recovered_image(states[i],states[i+1],images[i],images[i+1],ends[i],ends[i+1],
+            bodies[i],limit,scheme,decode,recode,hash);
+    }
+}
+
 /// A framing error is reached only after replaying the entire authenticated prefix.
 pub(crate) closed spec fn stopped<R:FrameReader,P,D,C,H>(reader:&R,at:u64,end:u64,error:crate::frame_repair::FrameError<R::Error>,
     limit:u64,scheme:root_wire::Scheme,decode:D,recode:C,hash:H) -> bool
