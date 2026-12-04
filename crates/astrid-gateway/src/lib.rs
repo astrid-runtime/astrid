@@ -188,7 +188,8 @@ where
     warn_if_plaintext_non_loopback(addr);
     let subscriptions = revocations::Subscriptions::hydrate(&state).await?;
     let workspace_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    revocations::Subscriptions::start(subscriptions, &state);
+    let stream_wake = revocations::StreamWake::new();
+    revocations::Subscriptions::start(subscriptions, &state, stream_wake.clone());
     serve_http_listener(
         state,
         listener,
@@ -196,6 +197,7 @@ where
         workspace_root,
         astrid_core::dirs::WorkspaceLayout::default(),
         routes::events::CapabilityProbe::new(capability_probe),
+        stream_wake,
     )
     .await
 }
@@ -214,6 +216,8 @@ async fn run_inner(
         )
     })?;
 
+    let stream_wake = revocations::StreamWake::new();
+
     if let Some(tls_cfg) = state.config.tls.as_ref() {
         let subscriptions = revocations::Subscriptions::hydrate(&state).await?;
         // TLS path: bind via axum-server, layer rustls in front of
@@ -221,13 +225,16 @@ async fn run_inner(
         // doesn't apply here — axum-server opens its own listener.
         info!(addr = %addr, scheme = "https", "astrid-gateway listening (TLS)");
         let rustls = tls::load_rustls_config(tls_cfg).await?;
-        revocations::Subscriptions::start(subscriptions, &state);
-        let router = tls::apply_hsts(routes::build_with_workspace_and_probe(
-            state,
-            workspace_root,
-            workspace_layout,
-            capability_probe,
-        ));
+        revocations::Subscriptions::start(subscriptions, &state, stream_wake.clone());
+        let router = tls::apply_hsts(
+            routes::build_with_workspace_and_probe(
+                state,
+                workspace_root,
+                workspace_layout,
+                capability_probe,
+            )
+            .layer(axum::Extension(stream_wake)),
+        );
         return tls::serve_https(addr, router, rustls, shutdown).await;
     }
 
@@ -238,7 +245,7 @@ async fn run_inner(
     let listener = TcpListener::bind(addr)
         .await
         .with_context(|| format!("failed to bind gateway listener on {addr}"))?;
-    revocations::Subscriptions::start(subscriptions, &state);
+    revocations::Subscriptions::start(subscriptions, &state, stream_wake.clone());
     serve_http_listener(
         state,
         listener,
@@ -246,6 +253,7 @@ async fn run_inner(
         workspace_root,
         workspace_layout,
         capability_probe,
+        stream_wake,
     )
     .await
 }
@@ -266,6 +274,7 @@ async fn serve_http_listener(
     workspace_root: std::path::PathBuf,
     workspace_layout: astrid_core::dirs::WorkspaceLayout,
     capability_probe: routes::events::CapabilityProbe,
+    stream_wake: revocations::StreamWake,
 ) -> Result<()> {
     let bound = listener
         .local_addr()
@@ -277,7 +286,8 @@ async fn serve_http_listener(
         workspace_root,
         workspace_layout,
         capability_probe,
-    );
+    )
+    .layer(axum::Extension(stream_wake));
     // `into_make_service_with_connect_info::<SocketAddr>()` is what
     // populates the `ConnectInfo<SocketAddr>` request extension that
     // `routes::auth::post_redeem` extracts for per-IP rate limiting.

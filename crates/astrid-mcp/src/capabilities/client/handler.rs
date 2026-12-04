@@ -15,7 +15,8 @@ use super::helpers::{
     estimate_json_size, extract_inbound_content, extract_platform_user_id, normalize_platform_name,
 };
 use super::notice::{
-    MAX_CONTEXT_BYTES, MAX_NOTIFICATION_PAYLOAD_BYTES, MAX_PLATFORM_USER_ID_BYTES, ServerNotice,
+    ConnectionIdentity, MAX_CONTEXT_BYTES, MAX_NOTIFICATION_PAYLOAD_BYTES,
+    MAX_PLATFORM_USER_ID_BYTES, ServerNotice,
 };
 
 /// Bridge between astrid capability handlers and the rmcp `ClientHandler` trait.
@@ -26,8 +27,8 @@ use super::notice::{
 pub(crate) struct AstridClientHandler {
     pub(super) server_name: String,
     pub(super) inner: Arc<CapabilitiesHandler>,
-    /// Channel for pushing notifications (tools changed, etc.) back to the
-    /// `McpClient`. `None` if the caller does not care about notifications.
+    pub(super) connection: ConnectionIdentity,
+    /// Channel for pushing notifications back to the `McpClient`.
     pub(super) notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
     /// Capsule ID for anti-spoofing validation on inbound notifications.
     pub(super) capsule_id: String,
@@ -49,11 +50,16 @@ impl AstridClientHandler {
         Self {
             server_name: server_name.into(),
             inner,
+            connection: ConnectionIdentity::default(),
             notice_tx: None,
             capsule_id: String::new(),
             inbound_tx: None,
             registered_uplinks: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    pub(crate) fn connection(&self) -> &ConnectionIdentity {
+        &self.connection
     }
 
     /// Attach a notice sender so that notifications (tool refreshes,

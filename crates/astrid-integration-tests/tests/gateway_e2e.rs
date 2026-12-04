@@ -54,7 +54,7 @@ use astrid_audit::{AuditAction, AuditOutcome, AuthorizationProof};
 use astrid_core::kernel_api::{AdminRequestKind, AdminResponseBody};
 use astrid_core::{AuthMethod, DeviceKey, DeviceScope, PrincipalId, PrincipalProfile};
 use astrid_events::AstridEvent;
-use astrid_events::ipc::{IpcMessage, IpcPayload, Topic};
+use astrid_events::ipc::{IpcPayload, Topic};
 use astrid_gateway::{GatewayConfig, GatewayState, routes};
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -79,21 +79,16 @@ fn looks_like_sandbox_block(err: &std::io::Error) -> bool {
     err.kind() == std::io::ErrorKind::PermissionDenied || err.raw_os_error() == Some(1) // EPERM
 }
 
-fn publish_audit_marker(event_bus: &astrid_events::EventBus, principal: &str, marker: &str) {
-    let payload = serde_json::json!({
-        "principal": principal,
-        "method": marker,
-    });
-    let message = IpcMessage::new(
-        Topic::from_raw("astrid.v1.audit.entry"),
-        IpcPayload::RawJson(payload),
-        uuid::Uuid::nil(),
-    )
-    .with_principal(principal.to_owned());
-    let _ = event_bus.publish(AstridEvent::Ipc {
-        metadata: astrid_events::EventMetadata::new("gateway_sse_policy_test"),
-        message,
-    });
+async fn request_audit_marker(state: &GatewayState, principal: &PrincipalId, marker: &str) {
+    state
+        .admin_client(principal.clone())
+        .expect("admin client")
+        .request(AdminRequestKind::EnvList {
+            principal: principal.clone(),
+            capsule: Some(marker.to_owned()),
+        })
+        .await
+        .expect("kernel handled the audited request");
 }
 
 async fn append_audit_marker(
@@ -205,7 +200,7 @@ async fn assert_scoped_admin_audit_history(
 async fn assert_scoped_admin_audit_stream(
     client: &reqwest::Client,
     address: std::net::SocketAddr,
-    kernel: &astrid_kernel::Kernel,
+    state: &GatewayState,
     principal: &PrincipalId,
     bob: &PrincipalId,
     bearer: &str,
@@ -224,22 +219,14 @@ async fn assert_scoped_admin_audit_stream(
         scoped_observed.contains("\"firehose\":false"),
         "scoped admin ready frame must report firehose=false: {scoped_observed}"
     );
-    publish_audit_marker(
-        &kernel.event_bus,
-        bob.as_str(),
-        "BobHiddenFromScopedAdminStream",
-    );
+    request_audit_marker(state, bob, "BobHiddenFromScopedAdminStream").await;
     assert_sse_marker_absent(
         &mut scoped_response,
         &mut scoped_observed,
         "BobHiddenFromScopedAdminStream",
     )
     .await;
-    publish_audit_marker(
-        &kernel.event_bus,
-        principal.as_str(),
-        "CallerOwnScopedAdminStream",
-    );
+    request_audit_marker(state, principal, "CallerOwnScopedAdminStream").await;
     wait_for_sse_marker(
         &mut scoped_response,
         &mut scoped_observed,
@@ -252,7 +239,6 @@ async fn assert_scoped_admin_audit_stream(
 async fn assert_live_audit_revocation(
     client: &reqwest::Client,
     address: std::net::SocketAddr,
-    kernel: &astrid_kernel::Kernel,
     state: &GatewayState,
     principal: &PrincipalId,
     device_key_id: String,
@@ -273,7 +259,7 @@ async fn assert_live_audit_revocation(
     let mut observed = String::new();
     wait_for_sse_marker(&mut response, &mut observed, "ready").await;
 
-    publish_audit_marker(&kernel.event_bus, "bob", "BobVisibleBeforeRevocation");
+    request_audit_marker(state, &PrincipalId::default(), "BobVisibleBeforeRevocation").await;
     wait_for_sse_marker(&mut response, &mut observed, "BobVisibleBeforeRevocation").await;
 
     let revoke = state
@@ -310,11 +296,7 @@ async fn assert_live_audit_revocation(
     .await
     .expect("gateway must observe device revocation");
 
-    publish_audit_marker(
-        &kernel.event_bus,
-        principal.as_str(),
-        "CallerOwnAfterRevocation",
-    );
+    request_audit_marker(state, principal, "CallerOwnAfterRevocation").await;
     tokio::time::timeout(Duration::from_secs(3), async {
         while let Some(chunk) = response.chunk().await.expect("read SSE response") {
             observed.push_str(&String::from_utf8_lossy(&chunk));
@@ -410,19 +392,11 @@ async fn check_live_audit_device_attenuation(
         &self_list_bearer,
     )
     .await;
-    assert_scoped_admin_audit_stream(
-        &client,
-        address,
-        kernel,
-        &principal,
-        &bob,
-        &self_list_bearer,
-    )
-    .await;
+    assert_scoped_admin_audit_stream(&client, address, state, &principal, &bob, &self_list_bearer)
+        .await;
     assert_live_audit_revocation(
         &client,
         address,
-        kernel,
         state,
         &principal,
         audit_device_key_id,
@@ -473,43 +447,20 @@ async fn check_unauthenticated_routes(router: Router) {
     );
 }
 
-async fn check_audit_bus_roundtrip(event_bus: &astrid_events::EventBus) {
-    let mut bus_rx = event_bus.subscribe_topic("astrid.v1.audit.entry");
-    let payload = serde_json::json!({
-        "ts_epoch": 1_700_000_000_u64,
-        "method": "TestRoundTrip",
-        "required_capability": "none",
-        "principal": PrincipalId::default().to_string(),
-        "target_principal": serde_json::Value::Null,
-        "params": serde_json::Value::Null,
-        "outcome": "success",
-    });
-    let msg = IpcMessage::new(
-        Topic::audit_entry(),
-        IpcPayload::RawJson(payload.clone()),
-        uuid::Uuid::nil(),
-    );
-    event_bus.publish(AstridEvent::Ipc {
-        metadata: astrid_events::EventMetadata::new("gateway_e2e_test"),
-        message: msg,
-    });
-
-    let recv = tokio::time::timeout(std::time::Duration::from_secs(2), bus_rx.recv()).await;
-    let event = recv
-        .expect("audit event timed out within 2s — bus wiring is broken")
+async fn check_audit_bus_roundtrip(event_bus: &astrid_events::EventBus, state: &GatewayState) {
+    let mut bus_rx = event_bus.subscribe_topic(Topic::AUDIT_ENTRY);
+    request_audit_marker(state, &PrincipalId::default(), "TestRoundTrip").await;
+    let event = tokio::time::timeout(Duration::from_secs(2), bus_rx.recv())
+        .await
+        .expect("audit event timed out within 2s")
         .expect("event sender dropped before publish");
-    if let AstridEvent::Ipc { message, .. } = &*event {
-        if let IpcPayload::RawJson(v) = &message.payload {
-            assert_eq!(
-                v["method"], "TestRoundTrip",
-                "payload must round-trip intact"
-            );
-        } else {
-            panic!("expected RawJson payload, got {:?}", message.payload);
-        }
-    } else {
-        panic!("expected Ipc event variant");
-    }
+    let AstridEvent::Ipc { message, .. } = &*event else {
+        panic!("expected an IPC event");
+    };
+    let IpcPayload::RawJson(payload) = &message.payload else {
+        panic!("expected a JSON audit payload");
+    };
+    assert_eq!(payload["params"]["params"]["capsule"], "TestRoundTrip");
 }
 
 async fn check_bearer_roundtrip(router: Router, state: &GatewayState) {
@@ -647,12 +598,8 @@ async fn kernel_and_gateway_boot_against_shared_home() {
 
     // ── Audit event bus round-trip ──────────────────────────────
     //
-    // Subscribe to the same topic the SSE handler uses, then
-    // publish a synthetic audit event via the kernel's bus and
-    // confirm it reaches us. This proves the bus → SSE wiring
-    // (everything below the HTTP layer) works against the live
-    // kernel.
-    check_audit_bus_roundtrip(&kernel.event_bus).await;
+    // Receive a real kernel audit event on the topic used by the SSE handler.
+    check_audit_bus_roundtrip(&kernel.event_bus, &state).await;
 
     // ── Bearer / verify round-trip + agent fail-fast ──
     //

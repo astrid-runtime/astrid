@@ -11,6 +11,7 @@ use astrid_events::kernel_api::{
 use serde_json::Value;
 use tracing::warn;
 
+use super::ResponseRecipient;
 use super::handlers::{err_bad_input, principal_profile_path};
 use super::{AdminAuditEntry, CallerResolutionError, MANAGEMENT_CALLER_REQUIRED};
 
@@ -31,17 +32,34 @@ pub(super) fn try_dispatch(
     };
     let response_topic = super::admin_response_topic(&message.topic);
     let device_key_id = super::resolve_device_key_id(message);
+    let recipient = ResponseRecipient::from_message(message);
     match super::resolve_caller(message) {
         Ok(caller) => {
             let kernel = Arc::clone(kernel);
             astrid_runtime::spawn(async move {
-                handle_request(&kernel, response_topic, caller, device_key_id, request).await;
+                handle_request(
+                    &kernel,
+                    response_topic,
+                    caller,
+                    device_key_id,
+                    recipient,
+                    request,
+                )
+                .await;
             });
         },
         Err(error) => {
             let kernel = Arc::clone(kernel);
             astrid_runtime::spawn(async move {
-                reject_without_caller(&kernel, response_topic, device_key_id, request, error).await;
+                reject_without_caller(
+                    &kernel,
+                    response_topic,
+                    device_key_id,
+                    recipient,
+                    request,
+                    error,
+                )
+                .await;
             });
         },
     }
@@ -52,6 +70,7 @@ async fn reject_without_caller(
     kernel: &Arc<crate::Kernel>,
     response_topic: Topic,
     device_key_id: Option<String>,
+    recipient: ResponseRecipient,
     request: AgentDeriveKernelRequest,
     error: CallerResolutionError,
 ) {
@@ -61,6 +80,7 @@ async fn reject_without_caller(
             response_topic,
             &PrincipalId::anonymous(),
             device_key_id.as_deref(),
+            recipient,
             request.request_id,
             AdminResponseBody::Error("runtime is shutting down".to_owned()),
         );
@@ -89,6 +109,7 @@ async fn reject_without_caller(
         response_topic,
         &caller,
         device_key_id.as_deref(),
+        recipient,
         request.request_id,
         AdminResponseBody::Error(MANAGEMENT_CALLER_REQUIRED.to_string()),
     );
@@ -99,6 +120,7 @@ async fn handle_request(
     response_topic: Topic,
     caller: PrincipalId,
     device_key_id: Option<String>,
+    recipient: ResponseRecipient,
     request: AgentDeriveKernelRequest,
 ) {
     let Some(_work) = kernel.runtime_work.admit() else {
@@ -107,6 +129,7 @@ async fn handle_request(
             response_topic,
             &caller,
             device_key_id.as_deref(),
+            recipient,
             request.request_id,
             AdminResponseBody::Error("runtime is shutting down".to_owned()),
         );
@@ -171,6 +194,7 @@ async fn handle_request(
         response_topic,
         &caller,
         device_key_id.as_deref(),
+        recipient,
         request.request_id,
         body,
     );
@@ -181,14 +205,16 @@ fn publish(
     response_topic: Topic,
     caller: &PrincipalId,
     device_key_id: Option<&str>,
+    recipient: ResponseRecipient,
     request_id: Option<String>,
     body: AdminResponseBody,
 ) {
-    super::publish_response(
+    super::publish_response_for(
         kernel,
         response_topic,
         caller.as_str(),
         device_key_id,
+        recipient,
         AdminKernelResponse::for_request(request_id, body),
     );
 }
