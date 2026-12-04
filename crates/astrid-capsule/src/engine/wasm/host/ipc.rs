@@ -58,6 +58,11 @@ const MAX_RECV_TIMEOUT_MS: u64 = 60_000;
 /// silently leave every audit subscription on the unscoped firehose default).
 const AUDIT_TOPIC: &str = "astrid.v1.audit.entry";
 
+/// Kernel-owned replies cannot be minted by a guest, even when its manifest
+/// grants a broad IPC publish pattern. The native admin router constructs
+/// replies in this family through `Topic::admin_response`.
+const KERNEL_ADMIN_RESPONSE_PREFIX: &str = "astrid.v1.admin.response.";
+
 /// Whether `pattern` (a subscribe topic pattern) covers the audit topic —
 /// i.e. a subscription to `pattern` would receive `astrid.v1.audit.entry`
 /// events.
@@ -242,6 +247,9 @@ async fn publish_inner(
     }
     // Reserved receipts are emitted only by the dispatcher, never by guests.
     if astrid_events::ipc::delivery_failure::is_failure_topic(&topic) {
+        return Err(ErrorCode::CapabilityDenied);
+    }
+    if topic.starts_with(KERNEL_ADMIN_RESPONSE_PREFIX) {
         return Err(ErrorCode::CapabilityDenied);
     }
     if topic.len() > 256 {
@@ -903,3 +911,7 @@ mod audit_scope_tests;
 #[cfg(test)]
 #[path = "ipc/delivery_tests.rs"]
 mod delivery_tests;
+
+#[cfg(test)]
+#[path = "ipc/reserved_reply_tests.rs"]
+mod reserved_reply_tests;
