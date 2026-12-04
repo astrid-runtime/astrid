@@ -190,10 +190,13 @@ impl Topic {
         Self(format!("astrid.v1.request.{suffix}"))
     }
 
+    /// Prefix shared by kernel response and MCP broker reply topics.
+    pub const KERNEL_RESPONSE_PREFIX: &str = "astrid.v1.response.";
+
     /// A kernel-management response topic: `astrid.v1.response.<suffix>`.
     #[must_use]
     pub fn kernel_response(suffix: impl std::fmt::Display) -> Self {
-        Self(format!("astrid.v1.response.{suffix}"))
+        Self(format!("{}{suffix}", Self::KERNEL_RESPONSE_PREFIX))
     }
 
     /// A reload-capsule request topic:
@@ -207,7 +210,10 @@ impl Topic {
     /// `astrid.v1.response.reload_capsule.<correlation>`.
     #[must_use]
     pub fn reload_capsule_response(correlation: impl std::fmt::Display) -> Self {
-        Self(format!("astrid.v1.response.reload_capsule.{correlation}"))
+        Self(format!(
+            "{}reload_capsule.{correlation}",
+            Self::KERNEL_RESPONSE_PREFIX
+        ))
     }
 
     // --- admin family ----------------------------------------------------
@@ -376,6 +382,7 @@ mod tests {
 
     #[test]
     fn kernel_request_response_strings() {
+        assert_eq!(Topic::KERNEL_RESPONSE_PREFIX, "astrid.v1.response.");
         assert_eq!(
             Topic::kernel_request("status.abc").as_str(),
             "astrid.v1.request.status.abc"
