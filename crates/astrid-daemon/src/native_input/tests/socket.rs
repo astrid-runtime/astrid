@@ -11,7 +11,9 @@ use astrid_core::session_token::{
 use astrid_crypto::KeyPair;
 use astrid_events::{AstridEvent, EventBus, EventMetadata};
 use astrid_types::Topic;
-use astrid_types::ipc::{IpcMessage, IpcPayload, OnboardingField, OnboardingFieldType};
+use astrid_types::ipc::{
+    IpcMessage, IpcPayload, OnboardingField, OnboardingFieldType, RequestOwnerId,
+};
 use astrid_uplink::native::{NativeUplink, private_elicit::REPLY_TOPIC};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -157,6 +159,33 @@ fn spawn_private(
     (server, token, shutdown, bus)
 }
 
+async fn observed_connection_owner(stream: &mut LocalStream, bus: &EventBus) -> RequestOwnerId {
+    let topic = Topic::from_raw("astrid.v1.request.status");
+    let mut observed = bus.subscribe_topic(topic.as_str());
+    let probe = IpcMessage::new(
+        topic,
+        IpcPayload::RawJson(serde_json::json!({"probe": "owner"})),
+        Uuid::new_v4(),
+    );
+    let bytes = serde_json::to_vec(&probe).unwrap();
+    stream
+        .write_u32(u32::try_from(bytes.len()).unwrap())
+        .await
+        .unwrap();
+    stream.write_all(&bytes).await.unwrap();
+    stream.flush().await.unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(2), observed.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let AstridEvent::Ipc { message, .. } = &*event else {
+        panic!("expected the native ingress probe");
+    };
+    message
+        .request_owner
+        .expect("native ingress stamps its connection owner")
+}
+
 #[tokio::test]
 async fn signed_socket_writer_delivers_to_the_addressed_registration() {
     let native = signed_native();
@@ -168,6 +197,7 @@ async fn signed_socket_writer_delivers_to_the_addressed_registration() {
         .await
         .unwrap()
         .unwrap();
+    let original_owner = observed_connection_owner(&mut original, &bus).await;
     let replacement = DeviceKey::new(
         native.key.export_public_key().to_hex(),
         DeviceScope::Full,
@@ -187,11 +217,18 @@ async fn signed_socket_writer_delivers_to_the_addressed_registration() {
         .unwrap()
         .unwrap();
 
+    let current_owner = observed_connection_owner(&mut current, &bus).await;
+    assert_ne!(original_owner, current_owner);
+
     let topic = Topic::admin_response("status");
-    for (label, device) in [
-        ("original", Some(&native.device)),
-        ("current", Some(&replacement)),
-        ("both", None),
+    // The ownerless frame must be dropped. The later owned frames make that
+    // observable without relying on a timeout to prove an absence.
+    for (label, device, owner) in [
+        ("original", Some(&native.device), Some(original_owner)),
+        ("current", Some(&replacement), Some(current_owner)),
+        ("both", None, None),
+        ("tail-original", Some(&native.device), Some(original_owner)),
+        ("tail-current", Some(&replacement), Some(current_owner)),
     ] {
         let mut message = IpcMessage::new(
             topic.clone(),
@@ -199,6 +236,7 @@ async fn signed_socket_writer_delivers_to_the_addressed_registration() {
             Uuid::nil(),
         )
         .with_principal("alice");
+        message.request_owner = owner;
         if let Some(device) = device {
             message.device_key_id = Some(device.key_id.clone());
             message.device_registration_id = device.registration_id.map(Into::into);
@@ -208,13 +246,16 @@ async fn signed_socket_writer_delivers_to_the_addressed_registration() {
             message,
         });
     }
-    for (socket, expected) in [(&mut original, "original"), (&mut current, "current")] {
-        for label in [expected, "both"] {
+    for (socket, expected, owner) in [
+        (&mut original, "original", original_owner),
+        (&mut current, "current", current_owner),
+    ] {
+        for label in [expected.to_owned(), format!("tail-{expected}")] {
             let frame: serde_json::Value =
                 serde_json::from_slice(&read_frame(socket).await).unwrap();
             assert_eq!(
                 frame,
-                serde_json::json!({"topic":topic, "payload":{"label":label}, "source_id":Uuid::nil(), "principal":"alice"})
+                serde_json::json!({"topic":topic, "payload":{"label":label}, "source_id":Uuid::nil(), "principal":"alice", "request_owner":owner.to_string()})
             );
         }
     }
