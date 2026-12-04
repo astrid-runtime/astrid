@@ -140,6 +140,9 @@ impl sys::Host for HostState {
     }
 
     fn signal_ready(&mut self) {
+        let Ok(_operation) = self.begin_host_operation() else {
+            return;
+        };
         if let Some(tx) = &self.ready_tx {
             let _ = tx.send(true);
             tracing::debug!(capsule = %self.capsule_id, "Capsule signaled ready");
@@ -452,6 +455,38 @@ mod sleep_watchdog_tests {
             Err(ErrorCode::Cancelled)
         ));
         assert!(!state.recv_yielded);
+    }
+}
+
+#[cfg(test)]
+mod ready_signal_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::engine::wasm::PrincipalInvocationTracker;
+    use crate::engine::wasm::test_fixtures::minimal_host_state;
+
+    #[tokio::test]
+    async fn retired_principal_cannot_signal_run_loop_ready() {
+        let principal = astrid_core::PrincipalId::new("ready-owner").unwrap();
+        let tracker = Arc::new(PrincipalInvocationTracker::default());
+        let mut state = minimal_host_state(tokio::runtime::Handle::current());
+        state.principal = principal.clone();
+        state.principal_invocations = Some(Arc::clone(&tracker));
+
+        let (live_tx, live_rx) = tokio::sync::watch::channel(false);
+        state.ready_tx = Some(live_tx);
+        sys::Host::signal_ready(&mut state);
+        assert!(*live_rx.borrow(), "live run loop must signal readiness");
+
+        let (retired_tx, retired_rx) = tokio::sync::watch::channel(false);
+        state.ready_tx = Some(retired_tx);
+        tracker.retire(&principal);
+        sys::Host::signal_ready(&mut state);
+        assert!(
+            !*retired_rx.borrow(),
+            "retired run loop must not signal readiness"
+        );
     }
 }
 
