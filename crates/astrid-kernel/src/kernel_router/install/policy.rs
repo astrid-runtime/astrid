@@ -88,29 +88,25 @@ pub(in crate::kernel_router) fn capture(
                 .then_some(InstallPermit::Registered(session));
         }
 
-        match key.as_ref() {
-            Some(key) => {
-                let session = kernel
-                    .device_sessions
-                    .bind_current(&caller, key.clone(), |_, _| {
-                        current()
-                            .then_some(registration)
-                            .ok_or(DeviceSessionError::Retired)
-                    })
-                    .ok()?;
-                session
-                    .with_live_poll(current)
-                    .unwrap_or(false)
-                    .then_some(InstallPermit::Registered(session))
-            },
-            None if matches!(&transport, InstallTransport::Gateway(_)) => {
-                let receipt = kernel.device_sessions.principal_effect(&caller).ok()?;
-                receipt
-                    .with_live_poll(current)
-                    .unwrap_or(false)
-                    .then_some(InstallPermit::Principal(receipt))
-            },
-            None => current().then_some(InstallPermit::Policy),
+        if let Some(key) = key.as_ref() {
+            let session = kernel
+                .device_sessions
+                .bind_current(&caller, key.clone(), |_, _| {
+                    current()
+                        .then_some(registration)
+                        .ok_or(DeviceSessionError::Retired)
+                })
+                .ok()?;
+            session
+                .with_live_poll(current)
+                .unwrap_or(false)
+                .then_some(InstallPermit::Registered(session))
+        } else {
+            let receipt = kernel.device_sessions.principal_effect(&caller).ok()?;
+            receipt
+                .with_live_poll(current)
+                .unwrap_or(false)
+                .then_some(InstallPermit::Principal(receipt))
         }
     })
 }
@@ -126,8 +122,7 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn unkeyed_http_install_requires_the_original_bearer_and_drains_on_principal_retirement()
-    {
+    async fn unkeyed_install_requires_the_original_bearer_and_drains_on_principal_retirement() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let root = tempfile::tempdir().unwrap();
@@ -172,8 +167,17 @@ mod tests {
             stamp,
             InstallTransport::Gateway(Some(authority)),
         );
+        let local = capture(
+            &kernel,
+            &owners,
+            &authorization,
+            stamp,
+            InstallTransport::Other,
+        );
         let admitted = admission.permit(uid).unwrap();
         assert!(matches!(&admitted, InstallPermit::Principal(_)));
+        let local_admitted = local.permit(uid).unwrap();
+        assert!(matches!(&local_admitted, InstallPermit::Principal(_)));
         live.store(false, Ordering::Release);
         assert!(admission.permit(uid).is_err());
         let mut retired = std::pin::pin!(kernel.device_sessions.retire_principal(&caller));
@@ -185,6 +189,7 @@ mod tests {
             .is_pending()
         );
         drop(admitted);
+        drop(local_admitted);
         tokio::time::timeout(std::time::Duration::from_secs(2), retired)
             .await
             .unwrap()

@@ -55,6 +55,9 @@ pub(crate) async fn mint_live_bound_device_bearer(
         if principal_fence >= now.as_secs() {
             return Err(GatewayError::Unauthorized);
         }
+        if Instant::now() >= deadline {
+            return Err(GatewayError::Unauthorized);
+        }
         if now.as_secs() > fence {
             let bearer = mint_bound_device_bearer(
                 &state.signing.signer,
