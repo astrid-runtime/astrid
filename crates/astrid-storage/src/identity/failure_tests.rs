@@ -17,6 +17,22 @@ struct FailingSetKv {
     relink_after_scan: std::sync::Mutex<Option<(String, Vec<u8>)>>,
     reassign_before_delete: std::sync::Mutex<Option<(String, Vec<u8>)>>,
     scan_override: std::sync::Mutex<Option<Vec<crate::kv::KvEntry>>>,
+    pause_user_delete: std::sync::Mutex<Option<Arc<PauseUserDelete>>>,
+}
+
+#[derive(Debug)]
+struct PauseUserDelete {
+    entered: tokio::sync::Semaphore,
+    release: tokio::sync::Semaphore,
+}
+
+impl Default for PauseUserDelete {
+    fn default() -> Self {
+        Self {
+            entered: tokio::sync::Semaphore::new(0),
+            release: tokio::sync::Semaphore::new(0),
+        }
+    }
 }
 
 impl FailingSetKv {
@@ -78,6 +94,19 @@ impl KvStore for FailingSetKv {
     }
 
     async fn delete(&self, namespace: &str, key: &str) -> StorageResult<bool> {
+        let pause = key
+            .starts_with("user/")
+            .then(|| self.pause_user_delete.lock().unwrap().take())
+            .flatten();
+        if let Some(pause) = pause {
+            pause.entered.add_permits(1);
+            pause
+                .release
+                .acquire()
+                .await
+                .expect("test releases the paused user deletion")
+                .forget();
+        }
         self.reassign_at_delete_boundary(namespace, key).await?;
         self.inner.delete(namespace, key).await
     }
@@ -122,6 +151,52 @@ impl KvStore for FailingSetKv {
     async fn clear_namespace(&self, namespace: &str) -> StorageResult<u64> {
         self.inner.clear_namespace(namespace).await
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_link_cannot_outlive_user_deletion() {
+    let backend = Arc::new(FailingSetKv::default());
+    let store =
+        KvIdentityStore::new(ScopedKvStore::new(backend.clone(), "system:identity").unwrap());
+    let user = store.create_user(Some("target")).await.unwrap();
+    let pause = Arc::new(PauseUserDelete::default());
+    *backend.pause_user_delete.lock().unwrap() = Some(Arc::clone(&pause));
+
+    let deleting = store.clone();
+    let deletion = tokio::spawn(async move { deleting.delete_user(user.id).await });
+    tokio::time::timeout(std::time::Duration::from_secs(3), pause.entered.acquire())
+        .await
+        .expect("deletion reaches its final user-record write")
+        .expect("test deletion signal remains open")
+        .forget();
+
+    let linking = store.clone();
+    let mut link =
+        tokio::spawn(async move { linking.link("service", "late", user.id, "operator").await });
+    let early = tokio::time::timeout(std::time::Duration::from_millis(200), &mut link)
+        .await
+        .ok();
+    pause.release.add_permits(1);
+
+    assert!(deletion.await.unwrap().unwrap());
+    let linked = match early {
+        Some(result) => result.unwrap(),
+        None => link.await.unwrap(),
+    };
+    assert!(matches!(linked, Err(IdentityError::UserNotFound(id)) if id == user.id));
+    assert!(store.get_user(user.id).await.unwrap().is_none());
+    assert!(
+        backend
+            .inner
+            .get(
+                "system:identity",
+                &KvIdentityStore::link_key("service", "late")
+            )
+            .await
+            .unwrap()
+            .is_none(),
+        "a link to the deleted user survived the deletion"
+    );
 }
 
 #[tokio::test]
