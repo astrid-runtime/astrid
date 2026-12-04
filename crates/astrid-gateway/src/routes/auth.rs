@@ -444,7 +444,7 @@ pub async fn post_pair_device_redeem(
     } else {
         None
     };
-    let session_token = mint_live_bound_device_bearer(
+    let issued = mint_live_bound_device_bearer(
         &state,
         &redeemed.principal,
         &redeemed.key_id,
@@ -452,19 +452,14 @@ pub async fn post_pair_device_redeem(
         principal_uid,
     )
     .await?;
-    let session_expires_at_epoch = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-        .saturating_add(state.config.session_lifetime_secs);
-
     let reply = Json(PairDeviceRedeemResponse {
         principal: redeemed.principal,
         public_key_fingerprint: redeemed.public_key_fingerprint,
         key_id: redeemed.key_id,
-        session_token: session_token.clone(),
-        session_expires_at_epoch,
+        session_token: issued.token.clone(),
+        session_expires_at_epoch: issued.expires_at_epoch,
     });
-    protect_issued_bearer(&state, &session_token, reply.into_response())
+    protect_issued_bearer(&state, &issued.token, reply.into_response())
 }
 
 /// Handler: `POST /api/auth/refresh`. Issues a new bearer for the

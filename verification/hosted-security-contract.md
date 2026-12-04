@@ -939,8 +939,11 @@ Gateway pair redemption puts the kernel-returned registration into the signed de
 bearer. On refresh the gateway signs the same registration as the verified input.
 After a successful same-key re-pair, the gateway waits until the whole-second
 device revocation fence is older than the proposed issue epoch, then verifies
-the newly minted bearer before its response handoff. A maximum tombstone or a
-principal deletion in the current epoch fails closed. The native clock,
+the newly minted bearer before its response handoff. The reply expiry is read
+from that verified bearer. The admission device and principal fences stay fixed
+across the bounded wait; a newer revoke denies instead of becoming a new wait
+target. A stable historical principal fence can allow the kernel-admitted
+generation, while an advanced fence or a maximum tombstone fails closed. The native clock,
 revocation-map observations, kernel registration lookup, and race between
 redeem and delivery remain production refinement obligations; a passing
 same-second regression does not establish them.
