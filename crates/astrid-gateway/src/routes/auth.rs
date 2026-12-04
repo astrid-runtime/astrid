@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::auth::{
-    CallerContext, mint_bound_device_bearer, mint_principal_bearer, protect_issued_bearer,
+    CallerContext, mint_bound_device_bearer, mint_live_bound_device_bearer, mint_principal_bearer,
+    protect_issued_bearer,
 };
 use crate::error::{ErrorBody, GatewayError, GatewayResult};
 use crate::state::GatewayState;
@@ -443,14 +444,14 @@ pub async fn post_pair_device_redeem(
     } else {
         None
     };
-    let session_token = mint_bound_device_bearer(
-        &state.signing.signer,
+    let session_token = mint_live_bound_device_bearer(
+        &state,
         &redeemed.principal,
         &redeemed.key_id,
         redeemed.registration_id,
         principal_uid,
-        state.config.session_lifetime_secs,
-    );
+    )
+    .await?;
     let session_expires_at_epoch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())

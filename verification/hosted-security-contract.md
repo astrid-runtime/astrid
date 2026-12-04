@@ -937,6 +937,13 @@ generation remain outside these theorems.
 
 Gateway pair redemption puts the kernel-returned registration into the signed device
 bearer. On refresh the gateway signs the same registration as the verified input.
+After a successful same-key re-pair, the gateway waits until the whole-second
+device revocation fence is older than the proposed issue epoch, then verifies
+the newly minted bearer before its response handoff. A maximum tombstone or a
+principal deletion in the current epoch fails closed. The native clock,
+revocation-map observations, kernel registration lookup, and race between
+redeem and delivery remain production refinement obligations; a passing
+same-second regression does not establish them.
 Legacy bearers keep their existing format and have no registration ID. The v4
 transcript proof binds the exact first five encoded fields and the canonical UUID.
 Equal transcripts with dot-free registration strings require both inputs to be equal.

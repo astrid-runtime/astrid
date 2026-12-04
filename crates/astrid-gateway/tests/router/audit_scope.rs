@@ -39,9 +39,10 @@ async fn firehose_grant_after_initial_probe_preserves_self_only_page() {
             .unwrap();
         let resp = router.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        assert!(
-            observations.load(Ordering::SeqCst) >= 2,
-            "expected a post-grant audit probe"
+        assert_eq!(
+            observations.load(Ordering::SeqCst),
+            1,
+            "the denied initial probe fixes this page to self-only scope"
         );
         let bytes = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();

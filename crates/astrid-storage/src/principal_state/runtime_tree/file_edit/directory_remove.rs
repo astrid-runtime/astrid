@@ -86,8 +86,7 @@ pub(super) fn capture(root: &Path, relative: &Path) -> io::Result<Option<Identit
     }
     #[cfg(windows)]
     {
-        let _parent = parent;
-        let _leaf = leaf;
+        let _ = (parent, leaf);
         let selected = astrid_core::platform_fs::CapturedDirectory::open(&root.join(relative))?;
         Ok(Some(Identity::Windows {
             identity: selected.identity(),
@@ -125,8 +124,7 @@ pub(super) fn remove(root: &Path, relative: &Path, expected: Option<Identity>) -
     }
     #[cfg(windows)]
     {
-        let _parent = parent;
-        let _leaf = leaf;
+        let _ = (parent, leaf);
         let selected = astrid_core::platform_fs::CapturedDirectory::open(&root.join(relative))?;
         if Some(Identity::Windows {
             identity: selected.identity(),

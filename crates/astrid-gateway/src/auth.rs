@@ -51,8 +51,10 @@
 //! body.
 
 mod frame_poll;
+mod issuance;
 mod lifetime;
 mod response_body;
+pub(crate) use issuance::mint_live_bound_device_bearer;
 pub(crate) use response_body::{ScopedFrame, ScopedFrames};
 pub(crate) mod revocation_ack;
 
