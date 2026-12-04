@@ -837,16 +837,7 @@ mod capability_introspection_tests {
             })
         });
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            while tracker
-                .state
-                .lock()
-                .expect("principal tracker lock")
-                .active
-                .get(&principal)
-                .copied()
-                .unwrap_or(0)
-                == 0
-            {
+            while tracker.active(&principal) == 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(1)).await;
             }
         })
