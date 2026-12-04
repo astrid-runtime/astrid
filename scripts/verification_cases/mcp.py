@@ -830,10 +830,10 @@ def defects():
     command = Path("crates/astrid-mcp/src/server/stdio_policy.rs")
     consumer = Path("verification/hosted_mcp_peer.rs")
     for name, source, original, changed, error in [
-        ("ignores TCP peer restrictions", policy, "domains.is_empty() && peers.is_empty()", "domains.is_empty()", policy),
+        ("ignores TCP peer restrictions", policy, "domains.is_empty() && listeners.is_empty() && peers.is_empty()", "domains.is_empty() && listeners.is_empty()", policy),
         ("may admit a trusted capsule", policy, "!settings.trusted && !settings.allow_network", "!settings.allow_network", consumer),
         ("may admit unrestricted networking", policy, "!settings.trusted && !settings.allow_network", "!settings.trusted", consumer),
-        ("may reject an empty manifest", policy, "None => domains.len() > 0 || peers.len() > 0", "None => true", consumer),
+        ("may reject an empty manifest", policy, "None => domains.len() > 0 || listeners.len() > 0 || peers.len() > 0", "None => true", consumer),
         ("widens the sandbox network flag", command, "builder.sandboxed(program,config,allow_network)", "builder.sandboxed(program,config,true)", command),
         ("retries a sandbox error directly", command, "builder.sandboxed(program,config,allow_network)",
          "match builder.sandboxed(program,config,allow_network) { Ok(t) => Ok(t), Err(_) => Ok(builder.direct(program,config)) }", command),

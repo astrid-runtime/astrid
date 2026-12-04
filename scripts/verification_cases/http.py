@@ -290,9 +290,9 @@ def defects():
     source = Path("crates/astrid-gateway/src/routes/events/disclosure.rs")
     trace = Path("verification/hosted_audit_disclosure.rs")
     for label, old in [
-        ("can substitute another record", "selected == record"),
-        ("can omit a firehose entry", "firehose ==> out.is_some()"),
-        ("can disclose another owner's entry", "(out.is_some() <==> (field matches Some(value) && value@ == caller@))"),
+        ("can substitute another record", "out == if firehose || !required { Some((record, required)) } else { None }"),
+        ("can omit a firehose entry", "out == if authenticated && (firehose || !requires_firehose) {\n        Some((record, requires_firehose))\n    } else {\n        None\n    }"),
+        ("can disclose another owner's entry", "required == !(actor matches Some(principal) && principal@ == caller@)"),
     ]:
         yield (
             f"audit SSE selector {label}", source,

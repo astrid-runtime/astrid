@@ -543,7 +543,7 @@ run_adversarial_capsule_smoke() {
   status="$(http_status POST /api/agent/elicit-response "$ops_bearer" \
     "{\"request_id\":\"$elicit_request_id\",\"value\":\"wrong principal must not satisfy\"}" \
     "$ARTIFACTS/adversarial-elicit-wrong-principal.json")"
-  assert_status "wrong-principal elicit response accepted but ignored by waiter" "$status" 202
+  assert_status "wrong-principal elicit response rejected without consuming waiter" "$status" 404
   sleep 0.5
   if ! kill -0 "$elicit_cli_pid" 2>/dev/null; then
     wait "$elicit_cli_pid" || true

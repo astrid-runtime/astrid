@@ -7,7 +7,7 @@ from .common import replace_once
 
 def request_identity_defects():
     for label, clause in [
-        ("signed session liveness", "retired.ensures((&s,),false) && identity.ensures((&s,),i)"),
+        ("signed session liveness", "lookup.ensures((rep,),Ok(Source::Signed(identity)))"),
         ("registered identity", "registered.ensures((rep,),identity)"),
         ("typed lookup error", "lookup.ensures((rep,),Err(e))"),
     ]:
@@ -43,7 +43,7 @@ def request_identity_defects():
         ("loses barrier failure", publication, "Err(e)=>barrier.ensures((&self.publication().0,),Err(e))", "Err(_)=>true"),
         ("loses write success", publication, "&& write.ensures((&target,profile),Ok(()))", ""),
         ("loses the drained receipt", publication, "r==receipt && ", ""),
-        ("loses barrier success", publication, "&& barrier.ensures((&self.publication().0,),Ok(()))", ""),
+        ("loses barrier success", publication, "Ok(r)=>r==receipt && barrier.ensures((&self.publication().0,),Ok(()))", "Ok(r)=>r==receipt"),
     ]:
         yield (
             f"device publication {label}", source,

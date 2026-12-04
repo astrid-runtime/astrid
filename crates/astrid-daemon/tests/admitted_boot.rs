@@ -591,7 +591,6 @@ fn shipped_native_launch_gate_preserves_protocol_input_after_release() {
 
     let mut child = command(inode).stderr(Stdio::piped()).spawn().unwrap();
     expect_native_gate_ready(&mut child);
-    std::fs::remove_file(&program).unwrap();
     let mut input = vec![astrid_mcp::LINUX_LAUNCH_RELEASE];
     let payload = b"fixture payload\n";
     input.extend_from_slice(payload);

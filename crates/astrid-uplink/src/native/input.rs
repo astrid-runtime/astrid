@@ -23,7 +23,7 @@ pub(super) struct PendingInput<'a> {
 }
 
 impl<'a> PendingInput<'a> {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn new(
         bus: &'a EventBus,
         identity: &'a AuthenticatedIdentity,

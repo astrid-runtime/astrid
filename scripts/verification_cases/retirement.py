@@ -82,7 +82,7 @@ def defects():
     )
     runtime = Path("crates/astrid-kernel/src/runtime_work/state.rs")
     for label, original, changed in [
-        ("admit after closing", "if self.closing {", "if false {"),
+        ("admit after closing", "if self.closing {\n            return false;", "if false {\n            return false;"),
         ("omit the admitted count", "self.active = active;\n        true", "true"),
         ("forget to close", "self.closing = true;", ""),
         ("report drained with active work", "self.closing && self.active == 0", "self.closing"),

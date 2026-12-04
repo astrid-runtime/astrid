@@ -339,7 +339,7 @@ def defects():
         (
             "native egress delivers disallowed topics",
             NATIVE_RECIPIENT,
-            lambda text: replace_once(text, "    allowed\n        && match", "    true\n        && match"),
+            lambda text: replace_once(text, "    allowed\n        && (target.uid.is_none()", "    true\n        && (target.uid.is_none()"),
         ),
         (
             "untargeted native message is broadcast on every topic",

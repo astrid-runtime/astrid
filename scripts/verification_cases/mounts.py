@@ -176,7 +176,7 @@ def defects():
         (
             "profile-only retirement closes unrelated management requesters",
             LEASE_RESERVATION,
-            lambda text: replace_once(text, "Self::Management(name) => name == alias,", "Self::Management(name) => true,"),
+            lambda text: replace_once(text, "Self::Management(name) => name == alias\n                && (matches!(scope, RequesterRetirement::AliasAndCaptured) || uid.is_none()),", "Self::Management(name) => true,"),
         ),
         (
             "native mount recognizes home as the shared subtree",
@@ -270,9 +270,9 @@ def defects():
             lambda source: replace_once(source, "None => false,", "None => true,"),
         ),
         (
-            "revoked callback lease is live before its expiry",
+            "stale callback lease is admitted",
             LEASE_CALLBACK,
-            lambda text: replace_once(text, "\n    !revoked && within_deadlines\n", "\n    within_deadlines\n"),
+            lambda text: replace_once(text, "if !live { Admission::Stale }", "if false { Admission::Stale }"),
         ),
         (
             "callback drops the inclusive expiry boundary",

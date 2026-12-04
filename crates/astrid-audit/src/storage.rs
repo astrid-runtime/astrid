@@ -18,6 +18,7 @@ mod append_batch;
 mod binding;
 pub(crate) mod blind_move;
 mod census;
+mod debug;
 #[cfg(test)]
 mod frozen;
 mod global;
@@ -990,12 +991,6 @@ impl AuditStorage for KvAuditStorage {
             .close()
             .await
             .map_err(|e| AuditError::StorageError(e.to_string()))
-    }
-}
-
-impl std::fmt::Debug for KvAuditStorage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("KvAuditStorage").finish_non_exhaustive()
     }
 }
 
