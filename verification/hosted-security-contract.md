@@ -67,13 +67,18 @@ session registry, source key selection and returned secret still need a
 machine-checked production refinement. Other `sys` effects remain separate
 inventory obligations.
 
-The five identity imports now acquire the caller's device session as well as
-the principal invocation guard before entering the blocking policy and store
-path. A storage-blocked user creation keeps device retirement pending; after
-retirement, the old registration cannot create another user. The production
-store still receives caller-supplied identity targets under the manifest's
-operation-wide grant. A machine-checked selector for each exact target, plus
-storage publication and restart refinement, remains open.
+The five identity imports acquire the caller's device session as well as the
+principal invocation guard before entering the blocking policy and store path.
+A storage-blocked user creation keeps device retirement pending; after
+retirement, the old registration cannot create another user. Each import now
+constructs one owned `IdentityEffect`. Its checked `operation` selector supplies
+the manifest check, and the same value supplies the operands to exactly one
+storage call. The production store receives those caller-supplied targets under
+the manifest's operation-wide grant; this does not create target-specific
+policy. The exact operand transfer is source-inspected and covered by a
+real-store regression, but principal UID, runtime generation, store publication,
+partial user-creation writes, restart and guest reply still lack one
+machine-checked production refinement.
 
 Both request-context imports resolve the borrowed representation as a typed stream. The shared resolver preserves a typed lookup error. For Unix and TCP streams it consults the same Store's registration at that representation. For a signed stream it holds the acquired socket, the exact captured alias and UID binding, and the live device signal while constructing the returned string. These are the same scope checks used around signed transport polls. A missing, rebound or retired signed socket yields no identity even when the Store has a conflicting registration. The checked selector composes both projections, both sources and the directory and device predicates. Native regressions drive both imports after alias replacement and after retirement and re-pairing. The string marshalling and return into Wasmtime, native lock correspondence, and the use of a previously copied identity remain refinement obligations.
 
@@ -757,7 +762,17 @@ declared strings. A resolve grant permits resolution only. A link grant
 also permits creating or removing links and listing a user's links. An admin
 grant permits all five operations, including user creation. The checked
 decision requires at least one sufficient grant, independent of its position
-in the list. All five host methods acquire the effective principal’s operation guard where its tracker is installed, before waiting for capacity. A WIT user-creation regression holds the backend write, observes principal retirement waiting, then releases the write and checks the stored user and denial at all five imports. A machine-checked connection from the lifecycle guard, caller and device registration to the actual store arguments and reply remains open.
+in the list. All five host methods acquire the effective principal’s operation
+guard where its tracker is installed, before waiting for capacity. Each builds
+an `IdentityEffect` whose verified operation selector is used by the shared
+dispatch before the matched storage call. A WIT user-creation regression holds
+the backend write, observes principal retirement waiting, then releases the
+write and checks the stored user and denial at all five imports. A separate
+real-store regression checks the five resulting imports and that a denied link
+does not overwrite the stored target. `CreateUser` can persist its user record
+before a later name-index write fails, so a failed call may leave a record.
+The lifecycle guard, immutable caller UID and runtime generation, exact backend
+publication and guest-visible reply are not yet one checked refinement.
 
 ## Guest key-value storage
 

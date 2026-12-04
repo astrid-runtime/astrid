@@ -182,6 +182,16 @@ def defects():
             lambda source: replace_once(source, "while i < grants.len()", "while i < grants.len() && i == 0"),
         ),
         (
+            "identity link effect checks the resolve grant",
+            Path("crates/astrid-capsule/src/security/identity.rs"),
+            lambda source: edit_function(
+                source,
+                "operation",
+                "Self::Link { .. } => IdentityOperation::Link,",
+                "Self::Link { .. } => IdentityOperation::Resolve,",
+            ),
+        ),
+        (
             "typed runtime accepts an unregistered owner",
             INVOCATION_OWNER,
             lambda text: replace_once(text, "(Some(_), None) => false", "(Some(_), None) => true"),
