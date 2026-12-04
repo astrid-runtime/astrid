@@ -7,9 +7,8 @@ use crate::engine::wasm::bindings::astrid::identity::host::{
 };
 use crate::engine::wasm::host::util;
 use crate::engine::wasm::host_state::HostState;
-use crate::security::IdentityOperation;
+use crate::security::IdentityEffect;
 
-/// Map a storage / security error to a typed identity [`ErrorCode`].
 fn map_store_err(err: impl std::fmt::Display) -> ErrorCode {
     let s = err.to_string();
     if s.contains("not found") {
@@ -20,6 +19,107 @@ fn map_store_err(err: impl std::fmt::Display) -> ErrorCode {
         ErrorCode::CapabilityDenied
     } else {
         ErrorCode::StoreUnavailable
+    }
+}
+
+enum IdentityOutput {
+    Resolved(IdentityResolveResponse),
+    Unit,
+    Created(IdentityCreateUserResponse),
+    Links(Vec<PlatformLink>),
+}
+
+impl HostState {
+    /// The caller holds invocation and device guards across this call. Grant
+    /// selection and backend operands come from the same owned request.
+    fn run_identity_effect(&self, effect: IdentityEffect) -> Result<IdentityOutput, ErrorCode> {
+        let identity_store = self
+            .identity_store
+            .clone()
+            .ok_or(ErrorCode::StoreUnavailable)?;
+        let security = self.security.clone().ok_or(ErrorCode::CapabilityDenied)?;
+        let capsule_id = self.capsule_id.to_string();
+
+        util::bounded_block_on(&self.runtime_handle, &self.blocking_semaphore, async move {
+            security
+                .check_identity(&capsule_id, effect.operation())
+                .await
+                .map_err(|e| ErrorCode::Unknown(format!("security: {e}")))?;
+
+            match effect {
+                IdentityEffect::Resolve {
+                    platform,
+                    platform_user_id,
+                } => {
+                    let user = identity_store
+                        .resolve(&platform, &platform_user_id)
+                        .await
+                        .map_err(map_store_err)?
+                        .ok_or(ErrorCode::LinkNotFound)?;
+                    Ok(IdentityOutput::Resolved(IdentityResolveResponse {
+                        user_id: user.id.to_string(),
+                        display_name: user.display_name,
+                    }))
+                },
+                IdentityEffect::Link {
+                    platform,
+                    platform_user_id,
+                    user_id,
+                    method,
+                } => {
+                    identity_store
+                        .link(
+                            &platform,
+                            &platform_user_id,
+                            uuid::Uuid::from_bytes(user_id),
+                            &method,
+                        )
+                        .await
+                        .map_err(map_store_err)?;
+                    Ok(IdentityOutput::Unit)
+                },
+                IdentityEffect::Unlink {
+                    platform,
+                    platform_user_id,
+                } => {
+                    let removed = identity_store
+                        .unlink(&platform, &platform_user_id)
+                        .await
+                        .map_err(map_store_err)?;
+                    if removed {
+                        Ok(IdentityOutput::Unit)
+                    } else {
+                        Err(ErrorCode::LinkNotFound)
+                    }
+                },
+                IdentityEffect::CreateUser { display_name } => {
+                    let user = identity_store
+                        .create_user(display_name.as_deref())
+                        .await
+                        .map_err(map_store_err)?;
+                    Ok(IdentityOutput::Created(IdentityCreateUserResponse {
+                        user_id: user.id.to_string(),
+                    }))
+                },
+                IdentityEffect::ListLinks { user_id } => {
+                    let links = identity_store
+                        .list_links(uuid::Uuid::from_bytes(user_id))
+                        .await
+                        .map_err(map_store_err)?;
+                    Ok(IdentityOutput::Links(
+                        links
+                            .into_iter()
+                            .map(|link| PlatformLink {
+                                platform: link.platform,
+                                platform_user_id: link.platform_user_id,
+                                linked_at: link.linked_at.to_rfc3339(),
+                                method: link.method,
+                            })
+                            .collect(),
+                    ))
+                },
+            }
+        })
     }
 }
 
@@ -34,35 +134,12 @@ impl identity::Host for HostState {
         let _device = self
             .begin_device_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
-        let identity_store = self
-            .identity_store
-            .clone()
-            .ok_or(ErrorCode::StoreUnavailable)?;
-
-        let security = self.security.clone().ok_or(ErrorCode::CapabilityDenied)?;
-
-        let capsule_id = self.capsule_id.to_string();
-        let runtime_handle = self.runtime_handle.clone();
-        let blocking_semaphore = self.blocking_semaphore.clone();
-
-        let result = util::bounded_block_on(&runtime_handle, &blocking_semaphore, async {
-            security
-                .check_identity(&capsule_id, IdentityOperation::Resolve)
-                .await
-                .map_err(|e| ErrorCode::Unknown(format!("security: {e}")))?;
-
-            identity_store
-                .resolve(&request.platform, &request.platform_user_id)
-                .await
-                .map_err(map_store_err)
-        })?;
-
-        match result {
-            Some(user) => Ok(IdentityResolveResponse {
-                user_id: user.id.to_string(),
-                display_name: user.display_name,
-            }),
-            None => Err(ErrorCode::LinkNotFound),
+        match self.run_identity_effect(IdentityEffect::Resolve {
+            platform: request.platform,
+            platform_user_id: request.platform_user_id,
+        })? {
+            IdentityOutput::Resolved(response) => Ok(response),
+            _ => Err(ErrorCode::StoreUnavailable),
         }
     }
 
@@ -75,33 +152,15 @@ impl identity::Host for HostState {
             .map_err(|()| ErrorCode::CapabilityDenied)?;
         let user_id =
             uuid::Uuid::parse_str(&request.astrid_user_id).map_err(|_| ErrorCode::InvalidInput)?;
-
-        let identity_store = self
-            .identity_store
-            .clone()
-            .ok_or(ErrorCode::StoreUnavailable)?;
-        let security = self.security.clone().ok_or(ErrorCode::CapabilityDenied)?;
-        let capsule_id = self.capsule_id.to_string();
-        let runtime_handle = self.runtime_handle.clone();
-        let blocking_semaphore = self.blocking_semaphore.clone();
-
-        util::bounded_block_on(&runtime_handle, &blocking_semaphore, async {
-            security
-                .check_identity(&capsule_id, IdentityOperation::Link)
-                .await
-                .map_err(|e| ErrorCode::Unknown(format!("security: {e}")))?;
-
-            identity_store
-                .link(
-                    &request.platform,
-                    &request.platform_user_id,
-                    user_id,
-                    &request.method,
-                )
-                .await
-                .map(|_| ())
-                .map_err(map_store_err)
-        })
+        match self.run_identity_effect(IdentityEffect::Link {
+            platform: request.platform,
+            platform_user_id: request.platform_user_id,
+            user_id: user_id.into_bytes(),
+            method: request.method,
+        })? {
+            IdentityOutput::Unit => Ok(()),
+            _ => Err(ErrorCode::StoreUnavailable),
+        }
     }
 
     fn identity_unlink(&mut self, request: IdentityUnlinkRequest) -> Result<(), ErrorCode> {
@@ -111,31 +170,13 @@ impl identity::Host for HostState {
         let _device = self
             .begin_device_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
-        let identity_store = self
-            .identity_store
-            .clone()
-            .ok_or(ErrorCode::StoreUnavailable)?;
-        let security = self.security.clone().ok_or(ErrorCode::CapabilityDenied)?;
-        let capsule_id = self.capsule_id.to_string();
-        let runtime_handle = self.runtime_handle.clone();
-        let blocking_semaphore = self.blocking_semaphore.clone();
-
-        let removed = util::bounded_block_on(&runtime_handle, &blocking_semaphore, async {
-            security
-                .check_identity(&capsule_id, IdentityOperation::Unlink)
-                .await
-                .map_err(|e| ErrorCode::Unknown(format!("security: {e}")))?;
-
-            identity_store
-                .unlink(&request.platform, &request.platform_user_id)
-                .await
-                .map_err(map_store_err)
-        })?;
-
-        if !removed {
-            return Err(ErrorCode::LinkNotFound);
+        match self.run_identity_effect(IdentityEffect::Unlink {
+            platform: request.platform,
+            platform_user_id: request.platform_user_id,
+        })? {
+            IdentityOutput::Unit => Ok(()),
+            _ => Err(ErrorCode::StoreUnavailable),
         }
-        Ok(())
     }
 
     fn identity_create_user(
@@ -148,30 +189,12 @@ impl identity::Host for HostState {
         let _device = self
             .begin_device_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
-        let identity_store = self
-            .identity_store
-            .clone()
-            .ok_or(ErrorCode::StoreUnavailable)?;
-        let security = self.security.clone().ok_or(ErrorCode::CapabilityDenied)?;
-        let capsule_id = self.capsule_id.to_string();
-        let runtime_handle = self.runtime_handle.clone();
-        let blocking_semaphore = self.blocking_semaphore.clone();
-
-        let created = util::bounded_block_on(&runtime_handle, &blocking_semaphore, async {
-            security
-                .check_identity(&capsule_id, IdentityOperation::CreateUser)
-                .await
-                .map_err(|e| ErrorCode::Unknown(format!("security: {e}")))?;
-
-            identity_store
-                .create_user(request.display_name.as_deref())
-                .await
-                .map_err(map_store_err)
-        })?;
-
-        Ok(IdentityCreateUserResponse {
-            user_id: created.id.to_string(),
-        })
+        match self.run_identity_effect(IdentityEffect::CreateUser {
+            display_name: request.display_name,
+        })? {
+            IdentityOutput::Created(response) => Ok(response),
+            _ => Err(ErrorCode::StoreUnavailable),
+        }
     }
 
     fn identity_list_links(
@@ -186,36 +209,14 @@ impl identity::Host for HostState {
             .map_err(|()| ErrorCode::CapabilityDenied)?;
         let user_id =
             uuid::Uuid::parse_str(&astrid_user_id).map_err(|_| ErrorCode::InvalidInput)?;
-
-        let identity_store = self
-            .identity_store
-            .clone()
-            .ok_or(ErrorCode::StoreUnavailable)?;
-        let security = self.security.clone().ok_or(ErrorCode::CapabilityDenied)?;
-        let capsule_id = self.capsule_id.to_string();
-        let runtime_handle = self.runtime_handle.clone();
-        let blocking_semaphore = self.blocking_semaphore.clone();
-
-        let links = util::bounded_block_on(&runtime_handle, &blocking_semaphore, async {
-            security
-                .check_identity(&capsule_id, IdentityOperation::ListLinks)
-                .await
-                .map_err(|e| ErrorCode::Unknown(format!("security: {e}")))?;
-
-            identity_store
-                .list_links(user_id)
-                .await
-                .map_err(map_store_err)
-        })?;
-
-        Ok(links
-            .into_iter()
-            .map(|l| PlatformLink {
-                platform: l.platform,
-                platform_user_id: l.platform_user_id,
-                linked_at: l.linked_at.to_rfc3339(),
-                method: l.method,
-            })
-            .collect())
+        match self.run_identity_effect(IdentityEffect::ListLinks {
+            user_id: user_id.into_bytes(),
+        })? {
+            IdentityOutput::Links(links) => Ok(links),
+            _ => Err(ErrorCode::StoreUnavailable),
+        }
     }
 }
+
+#[cfg(test)]
+mod tests;

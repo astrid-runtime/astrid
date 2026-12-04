@@ -21,6 +21,43 @@ pub enum IdentityOperation {
     CreateUser,
 }
 
+/// One guest identity-store request, including every target operand that the
+/// backend receives. The manifest capability remains operation-wide; it does
+/// not grant a narrower platform or user scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum IdentityEffect {
+    Resolve { platform: String, platform_user_id: String },
+    Link { platform: String, platform_user_id: String, user_id: [u8; 16], method: String },
+    Unlink { platform: String, platform_user_id: String },
+    CreateUser { display_name: Option<String> },
+    ListLinks { user_id: [u8; 16] },
+}
+
+impl IdentityEffect {
+    pub(crate) open spec fn operation_spec(&self) -> IdentityOperation {
+        match self {
+            Self::Resolve { .. } => IdentityOperation::Resolve,
+            Self::Link { .. } => IdentityOperation::Link,
+            Self::Unlink { .. } => IdentityOperation::Unlink,
+            Self::CreateUser { .. } => IdentityOperation::CreateUser,
+            Self::ListLinks { .. } => IdentityOperation::ListLinks,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn operation(&self) -> (operation: IdentityOperation)
+        ensures operation == self.operation_spec(),
+    {
+        match self {
+            Self::Resolve { .. } => IdentityOperation::Resolve,
+            Self::Link { .. } => IdentityOperation::Link,
+            Self::Unlink { .. } => IdentityOperation::Unlink,
+            Self::CreateUser { .. } => IdentityOperation::CreateUser,
+            Self::ListLinks { .. } => IdentityOperation::ListLinks,
+        }
+    }
+}
+
 impl IdentityOperation {
     pub open spec fn required_name(self) -> Seq<char> {
         match self {
