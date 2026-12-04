@@ -28,6 +28,8 @@ mod delivery_tests;
 mod failure_tests;
 #[path = "dispatcher/reply_tests.rs"]
 mod reply_tests;
+#[path = "dispatcher_grant_identity_tests.rs"]
+mod grant_identity_tests;
 
 /// A minimal mock capsule for dispatch tests.
 #[derive(Clone)]
@@ -1095,7 +1097,7 @@ mod access_enforcement {
     /// Build a resolver rooted at a fresh tempdir home, plus a handle to
     /// the home so the test can write principal profiles to disk. The
     /// `TempDir` is returned so it outlives the resolver.
-    fn resolver_fixture() -> (tempfile::TempDir, AstridHome, CapsuleAccessResolver) {
+    pub(super) fn resolver_fixture() -> (tempfile::TempDir, AstridHome, CapsuleAccessResolver) {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = AstridHome::from_path(dir.path());
         let cache = Arc::new(PrincipalProfileCache::with_home(home.clone()));
@@ -1114,13 +1116,13 @@ mod access_enforcement {
     }
 
     /// Write a principal profile to `etc/profiles/{principal}.toml`.
-    fn write_profile(home: &AstridHome, principal: &str, profile: &PrincipalProfile) {
+    pub(super) fn write_profile(home: &AstridHome, principal: &str, profile: &PrincipalProfile) {
         let pid = PrincipalId::new(principal).unwrap();
         profile.save(home, &pid).expect("save profile");
     }
 
     /// A non-admin profile granted the given capsule ids.
-    fn agent_with_capsules(capsules: &[&str]) -> PrincipalProfile {
+    pub(super) fn agent_with_capsules(capsules: &[&str]) -> PrincipalProfile {
         PrincipalProfile {
             capsules: capsules.iter().map(|c| (*c).to_string()).collect(),
             ..PrincipalProfile::default()
@@ -1146,7 +1148,7 @@ mod access_enforcement {
         spawn_with_capsule_in_views(resolver, capsule_name, interceptor_event, &["default"])
     }
 
-    fn spawn_with_capsule_in_views(
+    pub(super) fn spawn_with_capsule_in_views(
         resolver: CapsuleAccessResolver,
         capsule_name: &str,
         interceptor_event: &str,
@@ -1334,62 +1336,6 @@ mod access_enforcement {
             uuid::Uuid::parse_str(&request_id).is_ok() && !request_id.is_empty(),
             "request_id must be a non-empty UUID, got {request_id:?}"
         );
-        handle.abort();
-    }
-
-    #[tokio::test]
-    async fn reserved_grant_offer_carries_the_principal_sampled_before_commit() {
-        let (_dir, home, resolver) = resolver_fixture();
-        write_profile(&home, "bob", &agent_with_capsules(&[]));
-        let directory = astrid_storage::PrincipalDirectory::default();
-        let principal = PrincipalId::new("bob").unwrap();
-        let original = astrid_core::PrincipalUid::from_bytes([10; 32]);
-        directory.register(principal.clone(), original).unwrap();
-        let topic = "tool.v1.execute.do_thing";
-        let (_invoked, bus, handle) = spawn_with_capsule_in_views(
-            resolver.with_grant_directory(directory.clone()),
-            "secret-tool",
-            topic,
-            &["bob"],
-        );
-        let mut approval = bus.subscribe_topic("astrid.v1.approval");
-        tokio::task::yield_now().await;
-        let event = AstridEvent::Ipc {
-            metadata: astrid_events::EventMetadata::new("test"),
-            message: astrid_events::ipc::IpcMessage::new(
-                Topic::from_raw(topic),
-                IpcPayload::Custom {
-                    data: serde_json::json!({}),
-                },
-                uuid::Uuid::nil(),
-            )
-            .with_principal("bob")
-            .with_request_owner(astrid_events::ipc::RequestOwnerId::generate()),
-        };
-        let reserved = bus.reserve_publication(event).await.unwrap();
-        directory
-            .rename(
-                original,
-                &principal,
-                PrincipalId::new("former-bob").unwrap(),
-            )
-            .unwrap();
-        directory
-            .register(principal, astrid_core::PrincipalUid::from_bytes([11; 32]))
-            .unwrap();
-        reserved.publish().unwrap();
-
-        let event = tokio::time::timeout(Duration::from_secs(2), approval.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let AstridEvent::Ipc { metadata, message } = &*event else {
-            panic!("expected a grant request");
-        };
-        assert!(
-            matches!(&message.payload, IpcPayload::GrantRequired { principal, .. } if principal == "bob")
-        );
-        assert_eq!(metadata.grant_principal_uid(), Some(original));
         handle.abort();
     }
 

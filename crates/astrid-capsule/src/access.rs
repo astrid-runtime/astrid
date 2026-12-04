@@ -252,6 +252,15 @@ impl CapsuleAccessResolver {
         self
     }
 
+    /// Resolve the durable principal a grant-on-use prompt may name.
+    ///
+    /// `None` publishes no prompt. That covers a topic outside the
+    /// user-invocable surface, a missing request owner, an invalid principal,
+    /// and a principal that has no uid in the grant directory. An unset
+    /// directory is the same fail-closed case: the prompt would have no
+    /// durable uid to bind. The production kernel installs the directory with
+    /// [`Self::with_grant_directory`]; a test that expects `GrantRequired`
+    /// has to do the same.
     pub(crate) fn grant_subject(
         &self,
         topic: &str,
