@@ -27,11 +27,10 @@ pub(crate) use rate_limit::ManagementRateLimiter;
 #[cfg(test)]
 pub(crate) use rate_limit::rate_limit_for_request;
 use reload::schedule_reload_capsules;
-pub use request_policy::AuthorityScope;
-use request_policy::{
-    kernel_request_method, omit_success_admin_audit, request_target_principal, required_capability,
-    resolve_scope,
+pub use request_policy::{
+    AuthorityScope, kernel_request_method, required_capability, resolve_scope,
 };
+use request_policy::{omit_success_admin_audit, request_target_principal};
 #[cfg(test)]
 pub(crate) use response::publish_response;
 pub(crate) use response::{KeepalivePinger, workspace_commit_response};

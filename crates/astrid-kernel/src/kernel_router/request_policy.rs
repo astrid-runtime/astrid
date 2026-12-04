@@ -18,7 +18,7 @@ pub enum AuthorityScope {
 
 /// Return the authority scope the caller is exercising for `request`.
 #[must_use]
-pub(super) fn resolve_scope(request: &KernelRequest, caller: &PrincipalId) -> AuthorityScope {
+pub fn resolve_scope(request: &KernelRequest, caller: &PrincipalId) -> AuthorityScope {
     match request {
         KernelRequest::ReloadCapsules => AuthorityScope::Global,
         KernelRequest::InstallCapsule {
@@ -71,7 +71,7 @@ pub(super) fn request_target_principal(
 
 /// Return the static capability required to satisfy `request` under `scope`.
 #[must_use]
-pub(super) fn required_capability(request: &KernelRequest, scope: AuthorityScope) -> &'static str {
+pub fn required_capability(request: &KernelRequest, scope: AuthorityScope) -> &'static str {
     match (request, scope) {
         (KernelRequest::Shutdown { .. }, _) => "system:shutdown",
         (KernelRequest::GetStatus, _) => "system:status",
@@ -134,7 +134,7 @@ pub(super) fn omit_success_admin_audit(request: &KernelRequest) -> bool {
 
 /// Short identifier used for rate-limit labels and audit method names.
 #[must_use]
-pub(super) fn kernel_request_method(request: &KernelRequest) -> &'static str {
+pub fn kernel_request_method(request: &KernelRequest) -> &'static str {
     match request {
         KernelRequest::ReloadCapsules => "ReloadCapsules",
         KernelRequest::ReloadCapsule { .. } => "ReloadCapsule",
