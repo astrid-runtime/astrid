@@ -9,8 +9,8 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use crate::engine::{KvProjectionEngine, KvProjectionError};
-use crate::storage_model::{ModelError, RootState};
+use crate::engine::KvProjectionEngine;
+use crate::storage_model::RootState;
 use parking_lot::Mutex;
 
 use self::context::{Replacement, TreeContext};
@@ -27,6 +27,7 @@ use crate::error::{StorageError, StorageResult};
 use crate::principal_graph::PRINCIPAL_GRAPH_VERSION;
 
 mod adapter;
+mod commit_result;
 mod context;
 mod delta;
 mod handoff;
@@ -355,8 +356,12 @@ where
             let tree = projection.tree;
             let validated_projection = projection.clone();
             let transaction = context.finish_projection(header, &projection)?;
-            match self.engine.commit_kv_root(transaction) {
-                Ok(outcome) => {
+            commit_result::require_owner(owner, transaction.principal())?;
+            match commit_result::commit(self.engine.as_ref(), transaction) {
+                Ok(commit_result::CommitResult::Published {
+                    owner: committed_owner,
+                    root,
+                }) => {
                     // A delta projection keeps the checkpoint tree unchanged;
                     // its totals include the overlay and therefore must never
                     // be cached as validation for that checkpoint tree.
@@ -376,8 +381,8 @@ where
                     };
                     self.validation.publish_if_current(
                         self.engine.as_ref(),
-                        owner.clone(),
-                        outcome.root(),
+                        committed_owner,
+                        root,
                         validated_projection,
                         checkpoint,
                         epoch,
@@ -387,7 +392,7 @@ where
                     }
                     return Ok(result);
                 },
-                Err(KvProjectionError::Model(ModelError::RootConflict { .. })) => {},
+                Ok(commit_result::CommitResult::Retry) => {},
                 Err(error) => return Err(map_engine(&error)),
             }
         }
@@ -467,30 +472,35 @@ where
         else {
             return Ok(false);
         };
+        commit_result::require_owner(owner, transaction.principal())?;
         let commit = transaction.commit();
+        let transaction_owner = transaction.principal().clone();
         let transaction = transaction.with_kv_checkpoint_publication(|| {
             KvCheckpointPublication::new(
                 Arc::clone(&self.validation),
-                owner.clone(),
+                transaction_owner,
                 commit,
                 rebased.clone(),
                 validation,
                 epoch,
             )
         });
-        match self.engine.commit_kv_root(transaction) {
-            Ok(outcome) => {
+        match commit_result::commit(self.engine.as_ref(), transaction) {
+            Ok(commit_result::CommitResult::Published {
+                owner: committed_owner,
+                root,
+            }) => {
                 self.validation.publish_if_current(
                     self.engine.as_ref(),
-                    owner,
-                    outcome.root(),
+                    committed_owner,
+                    root,
                     rebased,
                     Some(validation),
                     epoch,
                 );
                 Ok(true)
             },
-            Err(KvProjectionError::Model(ModelError::RootConflict { .. })) => Ok(false),
+            Ok(commit_result::CommitResult::Retry) => Ok(false),
             Err(error) => Err(map_engine(&error)),
         }
     }
