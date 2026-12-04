@@ -259,6 +259,19 @@ issuance. For a fleet view, authorization still depends on the ownership graph
 and workspace branch descriptor. The proof of UID selection does not discharge
 provider startup, cache lifetime, fleet ownership changes or callback teardown.
 
+The process broker's `mount_for` creates a private root and mountpoints,
+prepares owner or Fleet backing directories, issues two or three leases, and
+launches a matching number of provider children before caching a projection.
+Its close path stops and reaps each child, confirms unmount, revokes the leases
+and removes the root; a failed step retains the resources for a later retry.
+The providers poll the parent process identity and callback health. These
+native effects need a checked transition from the admitted UID and selected
+branch through each lease, launch and cache publication, including rollback
+after partial launch. Parent death and a new daemon generation also require a
+restart argument for old endpoints, mounted paths and private-root remnants.
+No theorem in this section currently discharges that process-projection
+lifecycle.
+
 
 Native mount callbacks decode a V1 operation directly or translate a V2 request
 to that operation. The checked callback gate consumes the decoded operation.

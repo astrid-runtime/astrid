@@ -326,6 +326,35 @@ domain. The authority for a response must cover its recipient.
 | Admin | Audit | `AuditStats`, `AuditPrune`, `AuditHealth`, `AuditHeads`, `AuditExport`, `AuditAnchorMark`, `AuditAnchorStatus` | Selected chains, exported entries, prune boundary and anchor |
 | Admin | Storage mounts | `StorageMountIssue`, `StorageMountStatus`, `StorageMountSync`, `StorageMountRevoke` | Mount owner, mount identity, sync target and revocation state |
 
+Guest process execution has a separate native storage-projection effect path;
+it is not an `AdminRequestKind` variant and therefore is not counted by this
+management wire inventory. After process admission, the host passes the
+invocation's admitted storage UID to `ProcessStorageMountBroker::mount_for`.
+For a pathless workspace or home, the kernel binds that UID to the selected
+workspace branch, prepares the acting principal's private home (and Fleet
+shared root when applicable), creates a private process mount root, and issues
+workspace, owner-home and optional Fleet-shared leases. It then launches one
+native provider per lease with a parent lifetime identity, control token,
+mountpoint and callback endpoint, and caches the resulting projection by UID,
+owner, branch and access mode. These are filesystem, credential, listener and
+child-process effects reachable from a guest process call even when the
+requested child has not yet started. The checked UID selector alone does not
+authorize or refine this effect fan-out.
+
+The required production refinement must bind the admitted UID, selected
+branch and owner to every prepared directory, issued lease and provider launch;
+show that a partially launched projection cannot be handed to a guest; and
+account for cancellation or failure after each lease and child-process effect.
+On last close or retirement, it must establish the ordered stop/reap,
+confirmed unmount, lease revocation and private-root cleanup for the exact
+projection. For abrupt daemon exit and restart, it must show that old provider
+credentials and callback endpoints cannot regain authority and that any
+remaining native mounts or private roots cannot be reused as a new projection.
+The source audit has not yet established complete startup reclamation of
+process-projection resources. The native provider parent-liveness checks and
+the callback restart regression are evidence for narrower boundaries, not
+this whole lifecycle claim.
+
 The `hosted_management_inventory` integration test reads the supported method
 names from both production Serde decoders, adds the explicitly declared diagnostic method and derivation topic, and compares each subscriber with the table. Each method occurs once and has a target obligation. This checks
 wire coverage; the handler and sink refinement obligations are tracked separately.
