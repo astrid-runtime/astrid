@@ -1568,7 +1568,7 @@ async fn cancelled_revocation_still_drains_an_admitted_read() {
         .await;
     }
     assert!(kernel.storage_mount_mutations.try_lock().is_ok());
-    assert!(lease.callback_path.exists());
+    assert!(astrid_core::local_transport::endpoint_is_present(&lease.callback_path).unwrap());
     assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
     assert!(matches!(
         dispatch_v1_operation(&state, &lease.lease_token, StorageFilesystemOperationV1::VolumeInfo)
@@ -1583,7 +1583,9 @@ async fn cancelled_revocation_still_drains_an_admitted_read() {
     ));
     // The listener still owns cleanup after the revoke future was dropped.
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while kernel.storage_mounts.contains_key(&lease.mount_id) || lease.callback_path.exists() {
+        while kernel.storage_mounts.contains_key(&lease.mount_id)
+            || astrid_core::local_transport::endpoint_is_present(&lease.callback_path).unwrap()
+        {
             tokio::task::yield_now().await;
         }
     })
