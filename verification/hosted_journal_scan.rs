@@ -31,6 +31,47 @@ pub(crate) proof fn successful_trace<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,
     choose|calls,states| #[trigger] reconstructs(calls,states,table,image,end,limit,scheme,decode,recode,hash)
 }
 
+/// Extend a recovered physical prefix by one authenticated, accepted journal
+/// frame. The predecessor map is the result of scanning the entire prefix,
+/// rather than an independently chosen state for the appended transition.
+pub(crate) proof fn append_accepted<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    before:Map<P,(RootState,u64)>,after:Map<P,(RootState,u64)>,image:Seq<u8>,start:u64,end:u64,
+    body:Seq<u8>,limit:u64,scheme:root_wire::Scheme,decode:D,recode:C,hash:H)
+    requires recovered(before,image,start,limit,scheme,decode,recode,hash),
+        end as int==start as int+52+body.len(),
+        frame_scan::authentic(image,start,body,ROOT_MAGIC,FRAME_VERSION,limit,hash),
+        journal_apply::step(body,start,scheme,before,after,decode,recode),
+    ensures recovered(after,image,end,limit,scheme,decode,recode,hash),
+{
+    let (calls,states)=successful_trace(before,image,start,limit,scheme,decode,recode,hash);
+    let extended=calls.push((start,body));
+    let history=states.push(after);
+    assert(frame_scan::boundary(calls,calls.len(),0)==start);
+    assert(frame_scan::boundary(extended,extended.len(),0)==end);
+    assert forall|i:int| 0<=i<extended.len() implies
+        (#[trigger] extended[i]).0==frame_scan::boundary(extended,i as nat,0) &&
+        frame_scan::authentic(image,extended[i].0,extended[i].1,ROOT_MAGIC,FRAME_VERSION,limit,hash) by {
+        if i<calls.len() {
+            assert(extended[i]==calls[i]);
+            assert(frame_scan::boundary(extended,i as nat,0)==frame_scan::boundary(calls,i as nat,0));
+        } else {
+            assert(i==calls.len());
+        }
+    }
+    assert forall|i:int| 0<=i<extended.len() implies
+        #[trigger] journal_apply::step(extended[i].1,extended[i].0,scheme,history[i],history[i+1],decode,recode) by {
+        if i<calls.len() {
+            assert(extended[i]==calls[i]);
+            assert(history[i]==states[i] && history[i+1]==states[i+1]);
+        } else {
+            assert(i==calls.len());
+            assert(history[i]==before && history[i+1]==after);
+        }
+    }
+    assert(reconstructs(extended,history,after,image,end,limit,scheme,decode,recode,hash));
+    assert(recovered(after,image,end,limit,scheme,decode,recode,hash));
+}
+
 /// A framing error is reached only after replaying the entire authenticated prefix.
 pub(crate) closed spec fn stopped<R:FrameReader,P,D,C,H>(reader:&R,at:u64,end:u64,error:crate::frame_repair::FrameError<R::Error>,
     limit:u64,scheme:root_wire::Scheme,decode:D,recode:C,hash:H) -> bool
