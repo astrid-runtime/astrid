@@ -43,6 +43,8 @@ pub(super) mod env_journal;
 pub(super) mod policy;
 mod transaction_owner;
 
+use crate::principal_install_gate::PrincipalInstallGuard;
+
 use super::install_batch_archive::{self, ArchiveSnapshot};
 use directory_source::DirectorySource;
 use env_edit::EnvEdit;
@@ -162,6 +164,10 @@ pub(super) async fn handle_install_capsule(
             Err(error) => return KernelResponse::Error(error),
         };
 
+    let install_guard = match admit_install(kernel, target).await {
+        Ok(guard) => guard,
+        Err(error) => return KernelResponse::Error(error),
+    };
     let package = match prepare_install_source(
         source,
         kernel.astrid_home.root(),
@@ -204,6 +210,7 @@ pub(super) async fn handle_install_capsule(
         authority,
         env: env.to_vec(),
         options,
+        install_guard,
     };
     let Some((transaction, work)) =
         transaction_owner::attach(transaction, kernel.runtime_work.admit_owned())
@@ -227,6 +234,37 @@ pub(super) async fn handle_install_capsule(
     }
 }
 
+pub(super) async fn admit_install(
+    kernel: &crate::Kernel,
+    target: &astrid_core::PrincipalId,
+) -> Result<Arc<PrincipalInstallGuard>, String> {
+    let guard = kernel
+        .principal_install_gate
+        .try_enter(target)
+        .ok_or_else(|| {
+            format!(
+                "principal {target} has an install, provisioning, or retirement in progress; retry"
+            )
+        })?;
+    // Exclude a new deletion reservation while checking for one retained
+    // by an interrupted deletion, including after daemon restart.
+    kernel
+        .ownership_store
+        .ensure_alias_available(target)
+        .await
+        .map_err(|error| format!("principal {target} is unavailable for install: {error}"))?;
+    if let Some(store) = kernel.principal_store.as_ref()
+        && crate::invite::PendingEnrollment::exists(store.kv().as_ref(), target)
+            .await
+            .map_err(|error| format!("check invite enrollment for {target}: {error}"))?
+    {
+        return Err(format!(
+            "principal {target} has a pending invite enrollment"
+        ));
+    }
+    Ok(guard)
+}
+
 struct InstallTransaction {
     target: astrid_core::PrincipalId,
     owner: astrid_core::PrincipalUid,
@@ -234,6 +272,8 @@ struct InstallTransaction {
     authority: CapsuleInstallAuthority,
     env: Vec<CapsuleInstallEnv>,
     options: InstallOptions,
+    /// Alias exclusion held through compensation. Workers keep a clone.
+    install_guard: Arc<PrincipalInstallGuard>,
 }
 
 /// Validate the captured directory binding before reading or staging the source.
@@ -265,6 +305,7 @@ async fn execute_install_transaction(
         authority,
         env,
         mut options,
+        install_guard,
     } = transaction;
     let target = &target;
     let admitted_uid = owner;
@@ -286,13 +327,27 @@ async fn execute_install_transaction(
     let install = match package {
         InstallSource::Archive(archive) => {
             install_batch_archive::run_authorized_archive_install(
-                kernel, target, *archive, home, options, authority,
+                kernel,
+                target,
+                *archive,
+                home,
+                options,
+                authority,
+                Arc::clone(&install_guard),
             )
             .await
         },
         InstallSource::Directory(snapshot) => {
-            run_authorized_directory_install(kernel, target, *snapshot, home, options, authority)
-                .await
+            run_authorized_directory_install(
+                kernel,
+                target,
+                *snapshot,
+                home,
+                options,
+                authority,
+                Arc::clone(&install_guard),
+            )
+            .await
         },
     };
     let output = match install {
@@ -476,11 +531,14 @@ async fn run_authorized_directory_install(
     home: astrid_core::dirs::AstridHome,
     options: InstallOptions,
     authority: CapsuleInstallAuthority,
+    install_guard: Arc<PrincipalInstallGuard>,
 ) -> Result<InstallOutput, String> {
     let workspace_layout = kernel.workspace_layout.clone();
     let workspace_root = kernel.workspace_root.clone();
     let principal = principal.clone();
     tokio::task::spawn_blocking(move || {
+        // Transaction keeps its Arc. This clone outlives a cancelled async waiter.
+        let _install_guard = install_guard;
         let _worker_permit = options.worker_admission()?;
         let path = snapshot.path();
         let authority =

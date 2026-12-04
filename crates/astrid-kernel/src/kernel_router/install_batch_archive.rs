@@ -115,11 +115,14 @@ pub(super) async fn run_authorized_archive_install(
     home: astrid_core::dirs::AstridHome,
     options: InstallOptions,
     authority: CapsuleInstallAuthority,
+    install_guard: std::sync::Arc<crate::principal_install_gate::PrincipalInstallGuard>,
 ) -> Result<InstallOutput, String> {
     let workspace_layout = kernel.workspace_layout.clone();
     let workspace_root = kernel.workspace_root.clone();
     let principal = principal.clone();
     tokio::task::spawn_blocking(move || {
+        // Transaction keeps its Arc. This clone outlives a cancelled async waiter.
+        let _install_guard = install_guard;
         let _worker_permit = options.worker_admission()?;
         let authority = if authority == CapsuleInstallAuthority::Automatic {
             AuthorityDecision::Automatic

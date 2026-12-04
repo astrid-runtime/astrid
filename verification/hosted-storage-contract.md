@@ -2,6 +2,8 @@
 
 This chapter is part of the [security contract for hosted Astrid](hosted-security-contract.md).
 
+The shipped native daemon opens `RuntimePrincipalStore` with `DurableEnginePolicy::default()`. That policy disables new transaction-WAL writes: acknowledged root transactions take the ordered arena-sync, root-journal and container-sync path in `DurableEngine::persist_group_legacy`. Recovery still replays an existing transaction WAL even when new WAL writes are disabled. The restart proof must therefore establish the default journal path first and also cover a previously enabled WAL that can remain on disk. The WAL writer/readback lemmas below do not by themselves discharge the default daemon's acknowledged-marker guarantee.
+
 All seven operations in `astrid:kv/host@1.0.0` enter through `impl kv::Host for HostState` in `crates/astrid-capsule/src/engine/wasm/host/kv.rs`. Get, set, delete and compare-and-swap take a key. List, paginated list and clear take a prefix. Both list operations call the same backend prefix listing. The cursor and limit select a page after that listing returns.
 
 The shared host adapter checks invocation authority and, where installed, acquires the effective principal's tracker guard before handing the selected scoped store to the operation. It holds admission through the semaphore wait and completion of the storage future. The scoped store supplies the namespace to the backend independently of the guest's key or prefix.

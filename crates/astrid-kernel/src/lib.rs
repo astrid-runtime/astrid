@@ -92,6 +92,7 @@ mod legacy_migration_barrier;
 #[cfg(unix)]
 mod native_boot;
 mod native_input;
+mod principal_install_gate;
 mod runtime_work;
 mod shutdown;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -498,6 +499,7 @@ pub struct Kernel {
     /// cover reads. Tokio's `Mutex` is not poisonable — no
     /// `PoisonError::into_inner` dance required.
     pub(crate) admin_write_lock: Arc<Mutex<()>>,
+    principal_install_gate: principal_install_gate::PrincipalInstallGate,
     /// Admission fence for work that must finish before durable stores close.
     runtime_work: Arc<runtime_work::RuntimeWork>,
     gateway_principal_fences: astrid_storage::gateway_fences::PrincipalFences,
@@ -1452,6 +1454,7 @@ impl Kernel {
             groups,
             astrid_home: home,
             admin_write_lock: Arc::new(Mutex::new(())),
+            principal_install_gate: principal_install_gate::PrincipalInstallGate::default(),
             runtime_work: Arc::default(),
             gateway_principal_fences: Arc::default(),
             gateway_device_fences: Arc::default(),
@@ -3638,6 +3641,7 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
         groups,
         astrid_home: home,
         admin_write_lock: Arc::new(Mutex::new(())),
+        principal_install_gate: principal_install_gate::PrincipalInstallGate::default(),
         runtime_work: Arc::default(),
         gateway_principal_fences: Arc::default(),
         gateway_device_fences: Arc::default(),

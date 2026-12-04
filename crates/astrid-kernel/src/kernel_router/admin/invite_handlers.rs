@@ -19,6 +19,8 @@ use tracing::{info, warn};
 
 pub(super) mod ownership;
 
+use super::agent_delete::reserve_install_exclusion;
+
 use crate::invite::{self, DurableInviteStore, Invite, MAX_EXPIRY_SECS};
 
 /// Domain-separated BLAKE3 fingerprint of an Ed25519 public key. Surfaced as
@@ -198,6 +200,18 @@ pub(crate) async fn invite_redeem(
         return err_internal(format!("profile rejected: {e}"));
     }
 
+    let _install_guard = match reserve_install_exclusion(kernel, &principal) {
+        Ok(guard) => guard,
+        Err(response) => return response,
+    };
+
+    if kernel.principal_directory.uid_for(&principal).is_ok() {
+        return err_internal("invite principal alias already has an identity".into());
+    }
+    let Ok(pending) = store.mark_enrollment(&principal).await else {
+        return err_internal("invite enrollment reservation failed".into());
+    };
+
     // Reuse the existing identity-store + profile-save flow used by
     // the regular agent.create. We can't call `agent_create` directly
     // because the redeem path needs the pre-built `AuthConfig`, but
@@ -214,8 +228,10 @@ pub(crate) async fn invite_redeem(
     // definite commit loss, so only then is this attempt's exact UID rolled
     // back. A storage error leaves the provisioned identity in place because
     // the commit may have succeeded and deleting it could invalidate a winner.
+    // The same commit removes the pending marker. When commit did not happen,
+    // the retained marker blocks hosted installs even after daemon restart.
     match store
-        .consume_with_ownership(&chosen, &kernel.ownership_store, uid)
+        .consume_with_ownership(&chosen, &kernel.ownership_store, uid, &pending)
         .await
     {
         Ok(true) => {},
@@ -694,6 +710,47 @@ mod tests {
                 .await
                 .expect("reload consumed store")
                 .is_empty()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn install_admission_requires_durable_invite_commit() {
+        let (_dir, kernel) = fixture().await;
+        let token = issue_token(&kernel).await;
+        let principal = PrincipalId::new("pending-invite").unwrap();
+        let store = invite_store(&kernel).unwrap();
+        let reservation = kernel.principal_install_gate.try_enter(&principal).unwrap();
+        let pending = store.mark_enrollment(&principal).await.unwrap();
+        kernel
+            .identity_store
+            .create_principal(principal.clone(), [9; 32])
+            .await
+            .unwrap();
+        let uid = kernel.principal_directory.uid_for(&principal).unwrap();
+
+        // Simulate the enrollment handler returning with an unknown result.
+        drop(reservation);
+        let admission = super::super::super::install::admit_install(&kernel, &principal).await;
+        assert!(matches!(admission, Err(error) if error.contains("pending invite enrollment")));
+
+        let reopened = invite_store(&kernel).unwrap();
+        let reservation = kernel.principal_install_gate.try_enter(&principal).unwrap();
+        let invite = reopened
+            .redeemable(&invite::hash_token(&token))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            reopened
+                .consume_with_ownership(&invite, &kernel.ownership_store, uid, &pending)
+                .await
+                .unwrap()
+        );
+        drop(reservation);
+        assert!(
+            super::super::super::install::admit_install(&kernel, &principal)
+                .await
+                .is_ok()
         );
     }
 

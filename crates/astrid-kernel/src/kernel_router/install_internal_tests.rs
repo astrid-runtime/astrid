@@ -692,6 +692,7 @@ async fn dropping_install_observer_keeps_environment_rollback_and_shutdown_permi
         }
         Some(astrid_capsule_install::InstallPermit::Policy)
     });
+    let gated_principal = principal.clone();
     let observer = tokio::spawn({
         let kernel = Arc::clone(&kernel);
         async move {
@@ -724,6 +725,12 @@ async fn dropping_install_observer_keeps_environment_rollback_and_shutdown_permi
     );
     observer.abort();
     assert!(observer.await.unwrap_err().is_cancelled());
+    assert!(
+        kernel
+            .principal_install_gate
+            .try_enter(&gated_principal)
+            .is_none()
+    );
 
     let mut drain = std::pin::pin!(kernel.runtime_work.close());
     assert!(
@@ -740,6 +747,12 @@ async fn dropping_install_observer_keeps_environment_rollback_and_shutdown_permi
         Some(b"previous".as_slice())
     );
     assert!(kernel.env_install_fence.try_write().is_ok());
+    assert!(
+        kernel
+            .principal_install_gate
+            .try_enter(&gated_principal)
+            .is_some()
+    );
 }
 
 #[tokio::test]
@@ -766,6 +779,7 @@ async fn authorized_directory_install_uses_the_captured_tree() {
     let gate = InstallAdmission::new(move |owner| {
         (owner == uid).then_some(astrid_capsule_install::InstallPermit::Policy)
     });
+    let install_guard = admit_install(&kernel, &principal).await.unwrap();
     let source = path.to_str().unwrap();
     let InstallSource::Directory(snapshot) =
         prepare_install_source(source, kernel.astrid_home.root(), uid, Some(&gate), None)
@@ -786,6 +800,7 @@ async fn authorized_directory_install_uses_the_captured_tree() {
         kernel.astrid_home.clone(),
         options,
         CapsuleInstallAuthority::ExplicitApproval,
+        install_guard,
     )
     .await
     .unwrap();
@@ -817,6 +832,9 @@ pub(super) async fn install_without_activation(
         .uid_for(caller)
         .expect("caller UID");
     let source_name = archive.display().to_string();
+    let install_guard = super::admit_install(kernel, caller)
+        .await
+        .expect("admit install");
     let options = super::daemon_install_options(kernel, uid, &source_name, None, None, None);
     let prepared = install_batch_archive::prepare_archive(&archive, None).expect("prepare archive");
     install_batch_archive::run_authorized_archive_install(
@@ -826,6 +844,7 @@ pub(super) async fn install_without_activation(
         kernel.astrid_home.clone(),
         options,
         astrid_core::kernel_api::CapsuleInstallAuthority::Automatic,
+        install_guard,
     )
     .await
     .expect("install")

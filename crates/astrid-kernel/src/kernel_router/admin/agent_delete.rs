@@ -8,6 +8,8 @@ use astrid_core::principal::PrincipalId;
 use astrid_events::kernel_api::AdminResponseBody;
 use tracing::{info, warn};
 
+use crate::principal_install_gate::PrincipalInstallGuard;
+
 mod authority;
 #[cfg(test)]
 mod tests;
@@ -64,11 +66,15 @@ pub(super) async fn agent_delete(
             "principal deletion blocked by legacy secret provenance: {error}"
         ));
     }
-    let pending = match prepare_identity_removal_with_authority(kernel, &principal, authority).await
-    {
-        Ok(pending) => pending,
+    let install_guard = match reserve_install_exclusion(kernel, &principal) {
+        Ok(guard) => guard,
         Err(response) => return response,
     };
+    let pending =
+        match prepare_identity_removal_with_authority(kernel, &install_guard, authority).await {
+            Ok(pending) => pending,
+            Err(response) => return response,
+        };
     {
         // Serialize the retirement edge against capsule construction and live
         // replacement. A loader that won the lock finishes before retirement;
@@ -135,7 +141,7 @@ pub(super) async fn agent_delete(
     }
     kernel.profile_cache.invalidate(&principal);
 
-    if let Err(response) = finish_identity_removal(kernel, &principal, pending).await {
+    if let Err(response) = finish_identity_removal(kernel, pending).await {
         return response;
     }
 
@@ -152,6 +158,7 @@ pub(super) struct PendingIdentityRemoval {
     user: Option<astrid_core::AstridUserId>,
     principal_uid: Option<astrid_core::PrincipalUid>,
     ownership_guard: Option<astrid_storage::PrincipalDeletionGuard>,
+    install_guard: Arc<PrincipalInstallGuard>,
 }
 
 impl PendingIdentityRemoval {
@@ -205,16 +212,17 @@ impl PendingIdentityRemoval {
 
 pub(super) async fn prepare_identity_removal(
     kernel: &Arc<crate::Kernel>,
-    principal: &PrincipalId,
+    install_guard: &Arc<PrincipalInstallGuard>,
 ) -> Result<PendingIdentityRemoval, AdminResponseBody> {
-    prepare_identity_removal_with_authority(kernel, principal, None).await
+    prepare_identity_removal_with_authority(kernel, install_guard, None).await
 }
 
 pub(super) async fn prepare_initialization_rollback(
     kernel: &Arc<crate::Kernel>,
-    principal: &PrincipalId,
+    install_guard: &Arc<PrincipalInstallGuard>,
     initialization: &astrid_storage::ownership::PrincipalInitialization,
 ) -> Result<PendingIdentityRemoval, AdminResponseBody> {
+    let principal = install_guard.principal();
     let user = kernel
         .identity_store
         .resolve(AGENT_IDENTITY_PLATFORM, principal.as_str())
@@ -240,14 +248,16 @@ pub(super) async fn prepare_initialization_rollback(
         user: Some(user),
         principal_uid: Some(identity.uid),
         ownership_guard: Some(guard),
+        install_guard: Arc::clone(install_guard),
     })
 }
 
 async fn prepare_identity_removal_with_authority(
     kernel: &Arc<crate::Kernel>,
-    principal: &PrincipalId,
+    install_guard: &Arc<PrincipalInstallGuard>,
     authority: Option<&DeletionAuthority>,
 ) -> Result<PendingIdentityRemoval, AdminResponseBody> {
+    let principal = install_guard.principal();
     let linked = kernel
         .identity_store
         .resolve(AGENT_IDENTITY_PLATFORM, principal.as_str())
@@ -302,7 +312,24 @@ async fn prepare_identity_removal_with_authority(
         user: resolved,
         principal_uid,
         ownership_guard,
+        install_guard: Arc::clone(install_guard),
     })
+}
+
+pub(super) fn reserve_install_exclusion(
+    kernel: &crate::Kernel,
+    principal: &PrincipalId,
+) -> Result<Arc<PrincipalInstallGuard>, AdminResponseBody> {
+    // The caller may hold the admin lock while an install needs it to stage
+    // or roll back environment values. Refuse contention instead of waiting.
+    kernel
+        .principal_install_gate
+        .try_enter(principal)
+        .ok_or_else(|| {
+            err_bad_input(format!(
+                "principal {principal} has an install, provisioning, or retirement in progress; retry"
+            ))
+        })
 }
 
 async fn recover_or_reserve_legacy_alias(
@@ -325,14 +352,15 @@ async fn recover_or_reserve_legacy_alias(
 
 pub(super) async fn finish_identity_removal(
     kernel: &Arc<crate::Kernel>,
-    principal: &PrincipalId,
     pending: PendingIdentityRemoval,
 ) -> Result<(), AdminResponseBody> {
     let PendingIdentityRemoval {
         user,
         principal_uid,
         ownership_guard,
+        install_guard,
     } = pending;
+    let principal = install_guard.principal();
     if let Some(user) = user {
         match kernel.identity_store.delete_user(user.id).await {
             Ok(true) => {},
