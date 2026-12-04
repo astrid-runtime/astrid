@@ -22,6 +22,11 @@ const RANDOM_BYTES_CAP: u64 = 4096;
 /// Cap on a single `sleep-ns` request (60 seconds in nanoseconds).
 const SLEEP_NS_CAP: u64 = 60_000_000_000;
 
+#[cfg(test)]
+std::thread_local! {
+    static LOG_ADMITTED: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
+}
+
 impl sys::Host for HostState {
     fn get_config(&mut self, key: String) -> Result<Option<String>, ErrorCode> {
         let _operation = self
@@ -79,6 +84,15 @@ impl sys::Host for HostState {
         let Ok(operation) = self.begin_host_operation() else {
             return;
         };
+        let Ok(_device) = self.begin_device_operation() else {
+            return;
+        };
+        #[cfg(test)]
+        LOG_ADMITTED.with(|hook| {
+            if let Some(entered) = hook.borrow_mut().take() {
+                entered.send(()).expect("log admission observer is alive");
+            }
+        });
         let capsule_id = self.capsule_id.as_str().to_owned();
         let resolved = crate::engine::wasm::native_logs::resolve(self, operation.as_ref());
         let timestamp = std::time::SystemTime::now()
@@ -632,6 +646,76 @@ mod log_chain_tests {
         state.capsule_log = Some(log_file);
 
         state.log(LogLevel::Error, "post-poison line".into());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn device_retirement_waits_for_guest_log_write() {
+        use std::sync::Arc;
+
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("device.log");
+        let file = open_log(&path);
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let locked_file = Arc::clone(&file);
+        let holder = std::thread::spawn(move || {
+            let _held = locked_file.lock().unwrap();
+            held_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        held_rx.recv().unwrap();
+
+        let principal = astrid_core::PrincipalId::new("device-logger").unwrap();
+        let mut state = make_host_state();
+        state.principal = principal.clone();
+        let key =
+            crate::engine::wasm::test_fixtures::register_stream_caller(&mut state, home.path());
+        let sessions = state.device_sessions.clone();
+        let cache = state.profile_cache.clone().unwrap();
+        state.invocation_capsule_log = Some(file);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let logger = std::thread::spawn(move || {
+            LOG_ADMITTED.with(|hook| *hook.borrow_mut() = Some(entered_tx));
+            state.log(LogLevel::Info, "admitted device log".into());
+            state
+        });
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("guest log reaches the file write");
+        assert!(
+            !logger.is_finished(),
+            "log write must wait for the held file"
+        );
+        assert!(matches!(
+            cache.remove_paired_device(&principal, &key).unwrap(),
+            crate::profile_cache::DeviceRemoval::Removed(_)
+        ));
+        let mut retirement = tokio::spawn(async move { sessions.retire(&principal, &key).await });
+        let completed_before_log =
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut retirement)
+                .await
+                .ok();
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        let mut state = logger.join().unwrap();
+        if completed_before_log.is_none() {
+            retirement.await.unwrap().unwrap();
+        }
+        assert!(
+            completed_before_log.is_none(),
+            "device retirement acknowledged before the log write"
+        );
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("admitted device log")
+        );
+        state.log(LogLevel::Info, "retired device log".into());
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("retired device log")
+        );
     }
 
     #[test]
