@@ -31,6 +31,41 @@ pub(crate) proof fn successful_trace<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,
     choose|calls,states| #[trigger] reconstructs(calls,states,table,image,end,limit,scheme,decode,recode,hash)
 }
 
+/// An append cannot change the scan result for the bytes that preceded it.
+#[verifier::spinoff_prover]
+pub(crate) proof fn retained_history<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    table:Map<P,(RootState,u64)>,prior:Seq<u8>,extended:Seq<u8>,end:u64,limit:u64,
+    scheme:root_wire::Scheme,decode:D,recode:C,hash:H)
+    requires end as int==prior.len(),end<=extended.len(),extended.take(end as int)==prior,
+        recovered(table,prior,end,limit,scheme,decode,recode,hash),
+    ensures recovered(table,extended,end,limit,scheme,decode,recode,hash),
+{
+    let (calls,states)=successful_trace(table,prior,end,limit,scheme,decode,recode,hash);
+    assert(frame_scan::traversed(calls,0,end as int,prior,ROOT_MAGIC,FRAME_VERSION,limit,hash));
+    assert forall|i:int| 0<=i<calls.len() implies
+        (#[trigger] calls[i]).0==frame_scan::boundary(calls,i as nat,0) &&
+        frame_scan::authentic(extended,calls[i].0,calls[i].1,ROOT_MAGIC,FRAME_VERSION,limit,hash) by {
+        assert(calls[i].0==frame_scan::boundary(calls,i as nat,0));
+        assert(frame_scan::authentic(prior,calls[i].0,calls[i].1,ROOT_MAGIC,FRAME_VERSION,limit,hash));
+        let at=calls[i].0 as int;
+        let next=at+52+calls[i].1.len();
+        assert(0<=at && next<=prior.len() && next<=end && end<=extended.len());
+        assert(extended.subrange(0,end as int)==prior);
+        assert forall|j:int| 0<=j<next-at implies (#[trigger] extended[at+j])==prior[at+j] by {
+            assert(0<=at+j<end);
+            vstd::seq_lib::lemma_seq_take_index(extended,end as int,at+j);
+        }
+        assert(extended.subrange(at,next) =~= prior.subrange(at,next));
+        let (body,sum)=choose|body:&[u8],sum:[u8;32]| body@==calls[i].1 &&
+            #[trigger] hash.ensures((ROOT_MAGIC,calls[i].1.len() as u64,body),sum) &&
+            prior.subrange(at,next)==crate::arena_frame::header_bytes(ROOT_MAGIC,FRAME_VERSION,calls[i].1.len() as u64,sum)+calls[i].1;
+        assert(extended.subrange(at,next)==crate::arena_frame::header_bytes(ROOT_MAGIC,FRAME_VERSION,calls[i].1.len() as u64,sum)+calls[i].1);
+        assert(frame_scan::authentic(extended,calls[i].0,calls[i].1,ROOT_MAGIC,FRAME_VERSION,limit,hash));
+    }
+    assert(reconstructs(calls,states,table,extended,end,limit,scheme,decode,recode,hash));
+    assert(recovered(table,extended,end,limit,scheme,decode,recode,hash));
+}
+
 /// Extend a recovered physical prefix by one authenticated, accepted journal
 /// frame. The predecessor map is the result of scanning the entire prefix,
 /// rather than an independently chosen state for the appended transition.
@@ -70,6 +105,22 @@ pub(crate) proof fn append_accepted<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H
     }
     assert(reconstructs(extended,history,after,image,end,limit,scheme,decode,recode,hash));
     assert(recovered(after,image,end,limit,scheme,decode,recode,hash));
+}
+
+/// Compose an old journal image with an appended frame, using the old scan
+/// certificate rather than presupposing one on the new image.
+pub(crate) proof fn extend_recovered_image<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+    before:Map<P,(RootState,u64)>,after:Map<P,(RootState,u64)>,prior:Seq<u8>,extended:Seq<u8>,
+    start:u64,end:u64,body:Seq<u8>,limit:u64,scheme:root_wire::Scheme,decode:D,recode:C,hash:H)
+    requires start as int==prior.len(),start<=extended.len(),extended.take(start as int)==prior,
+        recovered(before,prior,start,limit,scheme,decode,recode,hash),
+        end as int==start as int+52+body.len(),
+        frame_scan::authentic(extended,start,body,ROOT_MAGIC,FRAME_VERSION,limit,hash),
+        journal_apply::step(body,start,scheme,before,after,decode,recode),
+    ensures recovered(after,extended,end,limit,scheme,decode,recode,hash),
+{
+    retained_history(before,prior,extended,start,limit,scheme,decode,recode,hash);
+    append_accepted(before,after,extended,start,end,body,limit,scheme,decode,recode,hash);
 }
 
 /// A framing error is reached only after replaying the entire authenticated prefix.

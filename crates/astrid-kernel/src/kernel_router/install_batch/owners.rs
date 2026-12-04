@@ -5,6 +5,12 @@ use astrid_storage::PrincipalDirectory;
 
 mod identity;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Owner {
+    alias: PrincipalId,
+    uid: PrincipalUid,
+}
+
 impl Owner {
     fn binding(&self) -> identity::Binding<'_> {
         identity::Binding {
@@ -14,13 +20,7 @@ impl Owner {
     }
 }
 
-#[derive(Debug, Clone)]
-struct Owner {
-    alias: PrincipalId,
-    uid: PrincipalUid,
-}
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::kernel_router) struct InstallOwners {
     caller: Owner,
     target: Owner,

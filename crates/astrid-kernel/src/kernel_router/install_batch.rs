@@ -271,6 +271,7 @@ impl InstallBatchRegistry {
         &mut self,
         owners: &InstallOwners,
         context: &CapsuleInstallBatchContext,
+        source: &str,
         provenance: Option<&CapsuleInstallProvenance>,
     ) -> Result<InstallBatchReservation, String> {
         self.prune_expired();
@@ -292,6 +293,7 @@ impl InstallBatchRegistry {
                 context.member_id
             ));
         }
+        let source_path = Path::new(source.strip_prefix("file://").unwrap_or(source));
         if member.completed {
             if member.recovery_attempted {
                 return Err(format!(
@@ -302,6 +304,15 @@ impl InstallBatchRegistry {
             // Consume the recovery slot before hashing. A same-size tampered
             // source must not provide an unmetered hashing oracle.
             member.recovery_attempted = true;
+            let source_file = open_batch_archive_source(source_path, &member.declaration)?;
+            let exact_digest =
+                digest_open_batch_archive_source(source_path, source_file, &member.declaration)?;
+            if exact_digest != member.declaration.source_digest {
+                return Err(format!(
+                    "capsule '{}' completed batch source no longer matches its declaration",
+                    context.member_id
+                ));
+            }
             return Ok(InstallBatchReservation::Completed(
                 member.declaration.clone(),
             ));
@@ -312,6 +323,7 @@ impl InstallBatchRegistry {
                 context.member_id
             ));
         }
+        open_batch_archive_source(source_path, &member.declaration)?;
         member.attempts = member.attempts.saturating_add(1);
         Ok(InstallBatchReservation::Pending(member.declaration.clone()))
     }
@@ -641,6 +653,7 @@ mod tests {
                 .reserve(
                     &InstallOwners::test_pair(("other", 3), ("worker", 2)),
                     &context,
+                    source.path().to_str().unwrap(),
                     Some(&provenance),
                 )
                 .unwrap_err()
@@ -651,6 +664,7 @@ mod tests {
                 .reserve(
                     &InstallOwners::test_pair(("default", 1), ("other-target", 3)),
                     &context,
+                    source.path().to_str().unwrap(),
                     Some(&provenance),
                 )
                 .unwrap_err()
@@ -678,7 +692,7 @@ mod tests {
             assert_ne!(new_lease.batch_id, lease.batch_id);
             assert!(
                 registry
-                    .reserve(&replacement, &context, None)
+                    .reserve(&replacement, &context, "unused", None)
                     .unwrap_err()
                     .contains("does not belong")
             );
@@ -732,7 +746,12 @@ mod tests {
         };
         assert!(
             registry
-                .reserve(&owners, &context, Some(&wrong),)
+                .reserve(
+                    &owners,
+                    &context,
+                    source.path().to_str().unwrap(),
+                    Some(&wrong),
+                )
                 .unwrap_err()
                 .contains("digest")
         );
@@ -743,15 +762,41 @@ mod tests {
                 .unwrap_err()
                 .contains("size or type")
         );
+        assert!(
+            registry
+                .reserve(
+                    &owners,
+                    &context,
+                    wrong_size.path().to_str().unwrap(),
+                    Some(&provenance),
+                )
+                .unwrap_err()
+                .contains("size or type")
+        );
         registry
-            .reserve(&owners, &context, Some(&provenance))
+            .reserve(
+                &owners,
+                &context,
+                source.path().to_str().unwrap(),
+                Some(&provenance),
+            )
             .expect("first bounded attempt");
         registry
-            .reserve(&owners, &context, Some(&provenance))
+            .reserve(
+                &owners,
+                &context,
+                source.path().to_str().unwrap(),
+                Some(&provenance),
+            )
             .expect("second bounded attempt");
         assert!(
             registry
-                .reserve(&owners, &context, Some(&provenance),)
+                .reserve(
+                    &owners,
+                    &context,
+                    source.path().to_str().unwrap(),
+                    Some(&provenance),
+                )
                 .unwrap_err()
                 .contains("attempt budget")
         );
@@ -784,26 +829,46 @@ mod tests {
 
         assert!(matches!(
             registry
-                .reserve(&owners, &context, Some(&provenance),)
+                .reserve(
+                    &owners,
+                    &context,
+                    source.path().to_str().unwrap(),
+                    Some(&provenance),
+                )
                 .expect("first install attempt"),
             InstallBatchReservation::Pending(_)
         ));
         assert!(matches!(
             registry
-                .reserve(&owners, &context, Some(&provenance),)
+                .reserve(
+                    &owners,
+                    &context,
+                    source.path().to_str().unwrap(),
+                    Some(&provenance),
+                )
                 .expect("second install attempt"),
             InstallBatchReservation::Pending(_)
         ));
         registry.complete(&owners, &context).expect("mark complete");
         assert!(matches!(
             registry
-                .reserve(&owners, &context, Some(&provenance),)
+                .reserve(
+                    &owners,
+                    &context,
+                    source.path().to_str().unwrap(),
+                    Some(&provenance),
+                )
                 .expect("completed reservation"),
             InstallBatchReservation::Completed(_)
         ));
         assert!(
             registry
-                .reserve(&owners, &context, Some(&provenance),)
+                .reserve(
+                    &owners,
+                    &context,
+                    source.path().to_str().unwrap(),
+                    Some(&provenance),
+                )
                 .unwrap_err()
                 .contains("recovery budget")
         );
@@ -826,7 +891,7 @@ mod tests {
         };
         let mut registry = InstallBatchRegistry::default();
         let batch_id = registry
-            .begin(&owners, vec![declaration])
+            .begin(&owners, vec![declaration.clone()])
             .expect("batch lease")
             .batch_id;
         let context = CapsuleInstallBatchContext {
@@ -834,22 +899,40 @@ mod tests {
             member_id: "one".to_owned(),
         };
         registry
-            .reserve(&owners, &context, Some(&provenance))
+            .reserve(
+                &owners,
+                &context,
+                source.path().to_str().unwrap(),
+                Some(&provenance),
+            )
             .expect("install attempt");
         registry.complete(&owners, &context).expect("mark complete");
         std::fs::write(source.path(), b"y").expect("tampered source bytes");
-        let reservation = registry
-            .reserve(&owners, &context, Some(&provenance))
-            .expect("one recovery attempt");
         assert!(
-            verify_completed_archive_source(source.path(), reservation.member())
+            verify_completed_archive_source(source.path(), &declaration)
+                .unwrap_err()
+                .contains("no longer matches")
+        );
+        assert!(
+            registry
+                .reserve(
+                    &owners,
+                    &context,
+                    source.path().to_str().unwrap(),
+                    Some(&provenance),
+                )
                 .unwrap_err()
                 .contains("no longer matches")
         );
         std::fs::write(source.path(), b"x").expect("restore source bytes");
         assert!(
             registry
-                .reserve(&owners, &context, Some(&provenance),)
+                .reserve(
+                    &owners,
+                    &context,
+                    source.path().to_str().unwrap(),
+                    Some(&provenance),
+                )
                 .unwrap_err()
                 .contains("recovery budget")
         );
@@ -877,7 +960,12 @@ mod tests {
         registry.expire_for_test(reserve_batch);
         assert!(
             registry
-                .reserve(&owners, &context, Some(&provenance),)
+                .reserve(
+                    &owners,
+                    &context,
+                    source.path().to_str().unwrap(),
+                    Some(&provenance),
+                )
                 .unwrap_err()
                 .contains("absent or expired")
         );

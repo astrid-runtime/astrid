@@ -347,6 +347,7 @@ async fn handle_request(
     };
     let batch_reservation = match &req {
         KernelRequest::InstallCapsule {
+            source,
             provenance,
             batch: Some(context),
             ..
@@ -355,8 +356,9 @@ async fn handle_request(
                 install_owners.as_ref(),
                 &kernel.principal_directory,
             )
-            .and_then(|owners| install_batches.reserve(owners, context, provenance.as_ref()))
-            {
+            .and_then(|owners| {
+                install_batches.reserve(owners, context, source, provenance.as_ref())
+            }) {
                 Ok(member) => Some(member),
                 Err(reason) => {
                     record_admin_audit(
