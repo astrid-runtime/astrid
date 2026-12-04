@@ -38,6 +38,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
 mod device_audit;
+mod wake;
+
+pub(crate) use wake::StreamWake;
 
 use anyhow::Context;
 use astrid_core::{PrincipalId, profile::DeviceKeyId};
@@ -465,6 +468,7 @@ impl Subscriptions {
     pub(crate) fn start(
         state: &crate::GatewayState,
         subscriptions: Option<Self>,
+        stream_wake: StreamWake,
     ) -> Option<RunningObservers> {
         let Some(receivers) = subscriptions else {
             if state.event_bus.is_none() {
@@ -483,6 +487,7 @@ impl Subscriptions {
                     state.storage_kv.clone(),
                     Some(stopping.clone()),
                     receivers.admission.clone(),
+                    Some(stream_wake.clone()),
                 )
             }),
             devices: receivers.devices.map(|receiver| {
@@ -492,6 +497,7 @@ impl Subscriptions {
                     state.storage_kv.clone(),
                     Some(stopping),
                     receivers.admission,
+                    Some(stream_wake),
                 )
             }),
             stop,
@@ -582,6 +588,7 @@ pub fn spawn_watcher(
         storage,
         None,
         None,
+        None,
     ));
 }
 
@@ -591,6 +598,7 @@ fn watch_principals(
     storage: Option<Arc<dyn KvStore>>,
     mut stop: Option<tokio::sync::watch::Receiver<bool>>,
     admission: Option<RevocationWorkAdmission>,
+    stream_wake: Option<StreamWake>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(event) = receive_live(&mut receiver, stop.as_mut()).await {
@@ -684,6 +692,9 @@ fn watch_principals(
                 }
                 guard.insert(principal.clone(), durable_epoch);
             }
+            if let Some(wake) = &stream_wake {
+                wake.published();
+            }
             tracing::info!(
                 principal = %principal,
                 revoked_at_epoch = durable_epoch,
@@ -724,6 +735,7 @@ pub fn spawn_key_revocation_watcher(
         storage,
         None,
         None,
+        None,
     ));
 }
 
@@ -733,6 +745,7 @@ fn watch_devices(
     storage: Option<Arc<dyn KvStore>>,
     mut stop: Option<tokio::sync::watch::Receiver<bool>>,
     admission: Option<RevocationWorkAdmission>,
+    stream_wake: Option<StreamWake>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(event) = receive_live(&mut receiver, stop.as_mut()).await {
@@ -749,6 +762,10 @@ fn watch_devices(
             let observed =
                 record_watched_device_revocation(&revoked_key_ids, storage.as_deref(), &audit)
                     .await;
+            // A persistence error can still leave a process-local fence.
+            if let Some(wake) = &stream_wake {
+                wake.published();
+            }
             let key_id = audit.key_id.as_str();
             let durable_epoch = match observed {
                 Ok(epoch) => epoch,

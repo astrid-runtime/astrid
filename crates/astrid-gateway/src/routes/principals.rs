@@ -219,6 +219,10 @@ pub async fn delete_principal(
 ) -> GatewayResult<StatusCode> {
     let principal = PrincipalId::new(&id)
         .map_err(|e| GatewayError::BadRequest(format!("invalid principal id: {e}")))?;
+    let wake = req
+        .extensions()
+        .get::<crate::revocations::StreamWake>()
+        .cloned();
     let caller = caller_from(&req)?;
     let client = state.admin_client_for(caller)?;
     let resp = client
@@ -226,7 +230,12 @@ pub async fn delete_principal(
         .await
         .map_err(daemon_internal)?;
     match resp {
-        AdminResponseBody::Success(_) => Ok(StatusCode::NO_CONTENT),
+        AdminResponseBody::Success(_) => {
+            if let Some(wake) = &wake {
+                wake.published();
+            }
+            Ok(StatusCode::NO_CONTENT)
+        },
         AdminResponseBody::Error(msg) if msg.contains("does not exist") => {
             Err(GatewayError::NotFound)
         },
@@ -528,6 +537,10 @@ pub async fn delete_principal_device(
     let principal = PrincipalId::new(&id)
         .map_err(|e| GatewayError::BadRequest(format!("invalid principal id: {e}")))?;
     // Keep the route owner through reply correlation and the scoped fence handoff.
+    let wake = req
+        .extensions()
+        .get::<crate::revocations::StreamWake>()
+        .cloned();
     let caller = caller_from(&req)?;
     let client = state.admin_client_for(caller)?;
     let reply = client
@@ -539,7 +552,7 @@ pub async fn delete_principal_device(
             key_id: retired_key,
             retired_calling_device,
         } => {
-            crate::auth::revocation_ack::finish_retirement(
+            let result = crate::auth::revocation_ack::finish_retirement(
                 &state,
                 req,
                 (&principal, &key_id),
@@ -547,7 +560,11 @@ pub async fn delete_principal_device(
                 retired_calling_device,
                 reply.self_retirement.as_ref(),
             )
-            .await
+            .await;
+            if let Some(wake) = &wake {
+                wake.published();
+            }
+            result
         },
         AdminResponseBody::PairDeviceActivationCancelled {
             key_id: cancelled_key,

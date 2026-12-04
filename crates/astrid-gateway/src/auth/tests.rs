@@ -661,3 +661,114 @@ fn stamp_ipc_leaves_unscoped_device_key_unset() {
     assert_eq!(stamped.request_owner, Some(caller.request_owner));
     assert_eq!(stamped.origin, MessageOrigin::RemoteGateway);
 }
+
+#[tokio::test]
+async fn idle_event_stream_closes_when_its_device_is_revoked() {
+    use futures::StreamExt;
+
+    let state = test_state();
+    let principal = PrincipalId::new("alice").expect("valid principal");
+    let bearer = mint_legacy_bearer(&state.signing.signer, &principal, Some("device-pending"));
+    let caller = verify_bearer(&state, &bearer).expect("valid bearer");
+    let issued = caller.issued_at_epoch;
+    let wake = crate::revocations::StreamWake::new();
+    let body = Body::from_stream(futures::stream::pending::<
+        Result<axum::body::Bytes, std::convert::Infallible>,
+    >());
+    let mut guarded = guard_event_stream(body, caller, Arc::clone(&state), Some(wake.subscribe()))
+        .into_data_stream();
+    let mut next = std::pin::pin!(guarded.next());
+    assert!(futures::poll!(next.as_mut()).is_pending());
+
+    state
+        .revoked_key_ids
+        .write()
+        .expect("revocation map")
+        .insert("other-device".to_owned(), issued);
+    wake.published();
+    assert!(futures::poll!(next.as_mut()).is_pending());
+
+    state
+        .revoked_key_ids
+        .write()
+        .expect("revocation map")
+        .insert("device-pending".to_owned(), issued);
+    wake.published();
+    let end = tokio::time::timeout(std::time::Duration::from_secs(1), next)
+        .await
+        .expect("revocation must wake the blocked body");
+    assert!(end.is_none());
+}
+
+#[tokio::test]
+async fn idle_event_stream_closes_when_its_owner_device_is_revoked() {
+    use futures::StreamExt;
+
+    let state = test_state();
+    let principal = PrincipalId::new("alice").expect("valid principal");
+    let bearer = mint_legacy_bearer(&state.signing.signer, &principal, Some("device-pending"));
+    let caller = verify_bearer(&state, &bearer).expect("valid bearer");
+    let issued = caller.issued_at_epoch;
+    let owner = caller.principal.clone();
+    let wake = crate::revocations::StreamWake::new();
+    let body = Body::from_stream(futures::stream::pending::<
+        Result<axum::body::Bytes, std::convert::Infallible>,
+    >());
+    let mut guarded = guard_event_stream(body, caller, Arc::clone(&state), Some(wake.subscribe()))
+        .into_data_stream();
+    let mut next = std::pin::pin!(guarded.next());
+    assert!(futures::poll!(next.as_mut()).is_pending());
+
+    state
+        .revoked_key_ids
+        .write()
+        .expect("revocation map")
+        .insert(
+            astrid_storage::gateway_fences::device_address(owner.as_str(), "other-device"),
+            issued,
+        );
+    wake.published();
+    assert!(futures::poll!(next.as_mut()).is_pending());
+
+    state
+        .revoked_key_ids
+        .write()
+        .expect("revocation map")
+        .insert(
+            astrid_storage::gateway_fences::device_address(owner.as_str(), "device-pending"),
+            issued,
+        );
+    wake.published();
+    let end = tokio::time::timeout(std::time::Duration::from_secs(1), next)
+        .await
+        .expect("revocation must wake the blocked body");
+    assert!(end.is_none());
+}
+
+#[tokio::test]
+async fn event_stream_delivers_a_ready_frame_after_an_unrelated_revocation() {
+    use futures::StreamExt;
+
+    let state = test_state();
+    let principal = PrincipalId::new("alice").expect("valid principal");
+    let bearer = mint_legacy_bearer(&state.signing.signer, &principal, None);
+    let caller = verify_bearer(&state, &bearer).expect("valid bearer");
+    let wake = crate::revocations::StreamWake::new();
+    let mut stream = guard_event_stream(
+        Body::from("data: retained\n\n"),
+        caller,
+        Arc::clone(&state),
+        Some(wake.subscribe()),
+    )
+    .into_data_stream();
+
+    state
+        .revoked_at
+        .write()
+        .expect("revocation map")
+        .insert(PrincipalId::new("bob").expect("valid principal"), u64::MAX);
+    wake.published();
+    let frame = stream.next().await.expect("retained frame").expect("body");
+    assert_eq!(frame, "data: retained\n\n");
+    assert!(stream.next().await.is_none());
+}

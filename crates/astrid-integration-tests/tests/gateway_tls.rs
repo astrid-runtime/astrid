@@ -176,6 +176,8 @@ async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, 
     let peer = mint_bearer(&state.signing.signer, &bob, 3600);
     let issued = verify_bearer(state, &bearer).unwrap().issued_at_epoch;
     let paired = verify_bearer(state, &device).unwrap().issued_at_epoch;
+    // The fixture certificate names localhost, not the bind address. The
+    // client already resolves that name to this listener.
     let url = format!("https://localhost:{}/api/auth/me", addr.port());
     for token in [&bearer, &device] {
         assert_eq!(
@@ -189,6 +191,11 @@ async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, 
             reqwest::StatusCode::OK
         );
     }
+    // The wake is edge-triggered, so these idle bodies must already be subscribed.
+    let events = format!("https://localhost:{}/api/events", addr.port());
+    let mut alice_events = open_idle_event_stream(client, &events, &bearer).await;
+    let mut device_events = open_idle_event_stream(client, &events, &device).await;
+    let mut peer_events = open_idle_event_stream(client, &events, &peer).await;
     for record in [
         serde_json::json!({"method":"admin.agent.delete","outcome":"success","target_principal":"alice","ts_epoch":issued}),
         serde_json::json!({"method":"admin.auth.pair.revoke","outcome":"success","target_principal":"bob","ts_epoch":paired,"params":{"params":{"key_id":key}}}),
@@ -231,6 +238,11 @@ async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, 
         state.revoked_key_ids.read().unwrap().get(key).is_none(),
         "an unambiguous owner must not install a global device fence"
     );
+    assert_streams_after_revocation(
+        &mut [&mut alice_events, &mut device_events],
+        &mut peer_events,
+    )
+    .await;
     for (token, expected) in [
         (&bearer, reqwest::StatusCode::UNAUTHORIZED),
         (&device, reqwest::StatusCode::UNAUTHORIZED),
@@ -247,6 +259,303 @@ async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, 
             expected
         );
     }
+}
+
+struct IdleEventBody {
+    chunks: std::pin::Pin<Box<dyn futures::Stream<Item = Result<Vec<u8>, String>> + Send>>,
+}
+
+async fn open_idle_event_stream(client: &reqwest::Client, url: &str, token: &str) -> IdleEventBody {
+    use futures::StreamExt;
+
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.get(url).bearer_auth(token).send(),
+    )
+    .await
+    .expect("event stream response")
+    .expect("event stream request");
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::OK,
+        "authenticated events: {url}"
+    );
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        content_type
+            .split(';')
+            .next()
+            .is_some_and(|mime| { mime.trim().eq_ignore_ascii_case("text/event-stream") }),
+        "live events must be an event stream, got {content_type}"
+    );
+    let mut chunks = Box::pin(response.bytes_stream().map(|chunk| {
+        chunk
+            .map(|bytes| bytes.to_vec())
+            .map_err(|error| error.to_string())
+    }));
+    let mut collected = String::new();
+    let deadline = tokio::time::Instant::now()
+        .checked_add(std::time::Duration::from_secs(3))
+        .expect("idle stream deadline");
+    while !collected.contains("event: ready") {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "ready frame missing from {url}, saw {collected:?}"
+        );
+        let chunk = tokio::time::timeout(remaining, chunks.next())
+            .await
+            .expect("ready frame")
+            .expect("event stream closed before ready")
+            .expect("ready bytes");
+        collected.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    IdleEventBody { chunks }
+}
+
+async fn assert_streams_after_revocation(
+    revoked: &mut [&mut IdleEventBody],
+    survivor: &mut IdleEventBody,
+) {
+    let deadline = tokio::time::Instant::now()
+        .checked_add(std::time::Duration::from_secs(3))
+        .expect("idle stream deadline");
+    let close_revoked = async {
+        for body in revoked.iter_mut() {
+            stream_ends_before(body, deadline).await;
+        }
+    };
+    tokio::join!(close_revoked, stream_stays_open(survivor, deadline),);
+}
+
+async fn stream_ends_before(body: &mut IdleEventBody, deadline: tokio::time::Instant) {
+    use futures::StreamExt;
+
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "revoked idle event stream stayed open"
+        );
+        match tokio::time::timeout(remaining, body.chunks.next()).await {
+            Err(elapsed) => panic!("revoked idle event stream stayed open: {elapsed}"),
+            Ok(None) => return,
+            Ok(Some(Err(_error))) => return,
+            Ok(Some(Ok(bytes))) => {
+                let text = String::from_utf8_lossy(&bytes);
+                assert!(
+                    !text.contains("keep-alive"),
+                    "revoked stream emitted a keepalive: {text}"
+                );
+            },
+        }
+    }
+}
+
+async fn stream_stays_open(body: &mut IdleEventBody, deadline: tokio::time::Instant) {
+    use futures::StreamExt;
+
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return;
+        }
+        match tokio::time::timeout(remaining, body.chunks.next()).await {
+            Err(_elapsed) => return,
+            Ok(None) => panic!("unrelated bearer stream closed"),
+            Ok(Some(Err(error))) => panic!("unrelated bearer stream closed: {error}"),
+            Ok(Some(Ok(bytes))) => {
+                let text = String::from_utf8_lossy(&bytes);
+                assert!(
+                    text.trim().is_empty(),
+                    "unrelated stream produced {text:?} instead of staying idle"
+                );
+            },
+        }
+    }
+}
+
+fn http_gateway_state(
+    addr: SocketAddr,
+    session: astrid_core::SessionId,
+    bus: Arc<astrid_events::EventBus>,
+) -> Arc<GatewayState> {
+    let cfg = GatewayConfig {
+        enabled: true,
+        listen: addr.to_string(),
+        tls: None,
+        ..GatewayConfig::default()
+    };
+    cfg.validate().expect("plain gateway config validates");
+    Arc::new(GatewayState {
+        config: cfg,
+        signing: SigningMaterial::fresh(),
+        distribution: Arc::new(DistributionInfo::single_tenant()),
+        onboarding: Arc::new(OnboardingFields::default()),
+        redeem_limiter: tokio::sync::Mutex::default(),
+        metrics_handle: astrid_gateway::metrics::install_recorder().expect("recorder"),
+        event_bus: Some(bus),
+        storage_kv: None,
+        revoked_at: std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+        revoked_key_ids: std::sync::Arc::new(std::sync::RwLock::new(
+            std::collections::HashMap::new(),
+        )),
+        audit_log: None,
+        session_id: Some(session),
+        kernel_principal_fences: false,
+        kernel_device_fences: true,
+        active_registration: None,
+        response_authority: None,
+        principal_directory: None,
+        gateway_route_uuid: uuid::Uuid::new_v4(),
+        readiness_probe: None,
+        topic_probe: None,
+        registry_timeout: None,
+    })
+}
+
+fn spawn_device_revoke_responder(
+    bus: Arc<astrid_events::EventBus>,
+    publisher: astrid_events::KernelReplyPublisher,
+    source: uuid::Uuid,
+    live_fences: astrid_storage::gateway_fences::DeviceFences,
+) {
+    use astrid_core::kernel_api::{AdminKernelResponse, AdminRequestKind, AdminResponseBody};
+    use astrid_events::ipc::{IpcMessage, IpcPayload};
+    use astrid_events::{AstridEvent, EventMetadata};
+
+    let probe = AdminRequestKind::PairDeviceRevoke {
+        principal: astrid_core::PrincipalId::new("bob").expect("principal"),
+        key_id: "cafecafecafecafe".to_owned(),
+    };
+    let request_topic = astrid_uplink::request_topic(&probe);
+    let response_topic = astrid_uplink::response_topic(&probe);
+    let mut requests = bus.subscribe_topic_as(request_topic.as_str(), "device-delete-test");
+    tokio::spawn(async move {
+        let event = requests.recv().await.expect("device revoke request");
+        let AstridEvent::Ipc { message, .. } = &*event else {
+            panic!("device revoke request must be IPC");
+        };
+        let value = match &message.payload {
+            IpcPayload::RawJson(value) => value.clone(),
+            other => serde_json::to_value(other).expect("request payload"),
+        };
+        let request_id = value
+            .get("request_id")
+            .and_then(serde_json::Value::as_str)
+            .expect("request id")
+            .to_owned();
+        live_fences
+            .write()
+            .expect("kernel owned device fence")
+            .insert(
+                astrid_storage::gateway_fences::device_address("bob", "cafecafecafecafe"),
+                u64::MAX,
+            );
+        let body = AdminKernelResponse::for_request(
+            Some(request_id),
+            AdminResponseBody::PairDeviceRevoked {
+                key_id: "cafecafecafecafe".to_owned(),
+                retired_calling_device: false,
+            },
+        );
+        let payload = serde_json::to_value(body).expect("response payload");
+        let message = IpcMessage::new(response_topic, IpcPayload::RawJson(payload), source);
+        let _ = publisher.publish(
+            &bus,
+            AstridEvent::Ipc {
+                metadata: EventMetadata::new("gateway-tls-test"),
+                message,
+            },
+        );
+    });
+}
+
+async fn wait_until_gateway_serves(client: &reqwest::Client, url: &str) {
+    let mut last_err = None;
+    for _ in 0..50 {
+        match client.get(url).send().await {
+            Ok(response) if response.status().is_success() => return,
+            Ok(response) => last_err = Some(format!("status {}", response.status())),
+            Err(error) => last_err = Some(error.to_string()),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("gateway never served {url}: {last_err:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_event_stream_closes_after_device_delete() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral bind");
+    let addr = listener.local_addr().expect("local addr");
+    drop(listener);
+
+    let session = astrid_core::SessionId::new();
+    let source = session.0;
+    let (bus, publisher) = astrid_events::EventBus::new_kernel();
+    let state = http_gateway_state(addr, session, Arc::new(bus));
+    spawn_device_revoke_responder(
+        state.event_bus.clone().expect("event bus"),
+        publisher,
+        source,
+        Arc::clone(&state.revoked_key_ids),
+    );
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let serving = Arc::clone(&state);
+    let server = tokio::spawn(async move {
+        astrid_gateway::run(serving, async move {
+            let _ = shutdown_rx.await;
+        })
+        .await
+    });
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("client");
+    let root = format!("http://{addr}");
+    wait_until_gateway_serves(&client, &format!("{root}/api/openapi.json")).await;
+
+    let bob = astrid_core::PrincipalId::new("bob").expect("bob");
+    let alice = astrid_core::PrincipalId::new("alice").expect("alice");
+    let device = astrid_gateway::auth::mint_bearer_scoped(
+        &state.signing.signer,
+        &bob,
+        "cafecafecafecafe",
+        3600,
+    );
+    let administrator = astrid_gateway::auth::mint_bearer(&state.signing.signer, &bob, 3600);
+    let peer = astrid_gateway::auth::mint_bearer(&state.signing.signer, &alice, 3600);
+    let events = format!("{root}/api/events");
+    let mut device_events = open_idle_event_stream(&client, &events, &device).await;
+    let mut peer_events = open_idle_event_stream(&client, &events, &peer).await;
+
+    let deleted = client
+        .delete(format!(
+            "{root}/api/sys/principals/bob/devices/cafecafecafecafe"
+        ))
+        .bearer_auth(&administrator)
+        .send()
+        .await
+        .expect("delete device");
+    let status = deleted.status();
+    let body = deleted.text().await.expect("delete response body");
+    assert_eq!(status, reqwest::StatusCode::NO_CONTENT, "{body}");
+    assert_streams_after_revocation(&mut [&mut device_events], &mut peer_events).await;
+    // The surviving stream is still open. Drop both clients before shutdown
+    // so graceful stop is not held by the idle peer connection.
+    drop(device_events);
+    drop(peer_events);
+
+    let _ = shutdown_tx.send(());
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        .await
+        .expect("server shut down within 5s");
 }
 
 #[tokio::test]

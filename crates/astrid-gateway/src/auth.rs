@@ -587,13 +587,17 @@ pub async fn require_session(
         .strip_prefix("Bearer ")
         .ok_or(GatewayError::Unauthorized)?;
     let caller = verify_bearer(&state, raw)?;
+    let wake = req
+        .extensions()
+        .get::<crate::revocations::StreamWake>()
+        .cloned();
     req.extensions_mut().insert(caller.clone());
     let admission = revocation_ack::Admission::attach(&mut req);
     let mut response = next.run(req).await;
     if let Some(acknowledgement) = admission.take_acknowledgement(&mut response) {
         return Ok(acknowledgement);
     }
-    protect_response(&state, &caller, response, Some(&admission))
+    protect_response(&state, &caller, response, Some(&admission), wake)
 }
 
 /// Return a newly issued bearer only through its authenticated delivery scope.
@@ -603,7 +607,7 @@ pub(crate) fn protect_issued_bearer(
     response: Response,
 ) -> Result<Response, GatewayError> {
     let caller = verify_bearer(state, bearer)?;
-    protect_response(state, &caller, response, None)
+    protect_response(state, &caller, response, None, None)
 }
 
 fn protect_response(
@@ -611,6 +615,7 @@ fn protect_response(
     caller: &CallerContext,
     mut response: Response,
     admission: Option<&revocation_ack::Admission>,
+    wake: Option<crate::revocations::StreamWake>,
 ) -> Result<Response, GatewayError> {
     let is_event_stream = response
         .headers()
@@ -627,7 +632,7 @@ fn protect_response(
     if scoped.is_some() && capability.is_some() {
         return Err(GatewayError::Unauthorized);
     }
-    caller.release_response(state, capability.as_ref(), || {
+    let protected = caller.release_response(state, capability.as_ref(), || {
         response.map(|body| {
             response_body::bind(
                 body,
@@ -638,6 +643,46 @@ fn protect_response(
                 is_event_stream,
             )
         })
+    })?;
+    if !is_event_stream {
+        return Ok(protected);
+    }
+    let receiver = wake.map(|signal| signal.subscribe());
+    Ok(protected.map(|body| guard_event_stream(body, caller.clone(), Arc::clone(state), receiver)))
+}
+
+fn guard_event_stream(
+    body: Body,
+    caller: CallerContext,
+    state: Arc<GatewayState>,
+    mut wake: Option<tokio::sync::watch::Receiver<()>>,
+) -> Body {
+    use futures::StreamExt;
+    let mut source = body.into_data_stream();
+    Body::from_stream(async_stream::stream! {
+        while caller.check_lifetime(&state).is_ok() {
+            let frame = if let Some(wake) = &mut wake {
+                tokio::select! {
+                    biased;
+                    // Ready data still passes the lifetime check below.
+                    frame = source.next() => frame,
+                    changed = wake.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        // The signal carries no authority. Re-check this bearer.
+                        continue;
+                    },
+                }
+            } else {
+                source.next().await
+            };
+            let Some(frame) = frame else { break };
+            if caller.check_lifetime(&state).is_err() {
+                break;
+            }
+            yield frame;
+        }
     })
 }
 
