@@ -400,11 +400,11 @@ run_agent_request_http_guardrails() {
   status="$(http_status POST /api/agent/elicit-response "$user_bearer" \
     "{\"request_id\":\"$elicit_request_id\",\"value\":\"answered\",\"principal\":\"default\"}" \
     "$ARTIFACTS/elicit-response-spoofed-principal.json")"
-  assert_status "elicit response body principal ignored" "$status" 202
+  assert_status "unknown elicit request rejected despite body principal" "$status" 404
   status="$(http_status POST /api/agent/elicit-response "$user_bearer" \
     "{\"request_id\":\"$elicit_request_id\"}" \
     "$ARTIFACTS/elicit-response-cancel.json")"
-  assert_status "elicit response cancel sentinel accepted" "$status" 202
+  assert_status "unknown elicit cancel sentinel rejected" "$status" 404
   status="$(http_status POST /api/agent/approval-response "" \
     '{"request_id":"approval-unauth","decision":"approve"}' \
     "$ARTIFACTS/approval-response-unauth.json")"
@@ -553,9 +553,9 @@ run_adversarial_capsule_smoke() {
   fi
 
   status="$(http_status POST /api/agent/elicit-response "$user_bearer" \
-    "{\"request_id\":\"$elicit_request_id\",\"value\":\"$elicit_answer\"}" \
+    "{\"request_id\":\"$elicit_request_id\",\"value\":\"$elicit_answer\",\"principal\":\"$ops_principal\"}" \
     "$ARTIFACTS/adversarial-elicit-user.json")"
-  assert_status "same-principal elicit response accepted" "$status" 202
+  assert_status "same-principal elicit response uses bearer despite body principal" "$status" 202
   local elicit_rc=0
   wait "$elicit_cli_pid" || elicit_rc=$?
   terminate_pid "$elicit_stream_pid"

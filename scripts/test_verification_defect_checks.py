@@ -125,6 +125,28 @@ class Results(unittest.TestCase):
 
 
 class Defects(unittest.TestCase):
+    def test_mutation_snapshot_contains_every_entry_module(self) -> None:
+        entry = checks.ROOT / checks.ENTRY
+        with tempfile.TemporaryDirectory(prefix="astrid-mutation-input-test-") as scratch:
+            copied = pathlib.Path(scratch)
+            checks.copy_inputs(checks.ROOT, copied)
+            selected_path = None
+            for line in entry.read_text().splitlines():
+                path = re.fullmatch(r'#\[path = "([^"]+)"\]', line)
+                if path:
+                    selected_path = path.group(1)
+                    continue
+                module = re.fullmatch(r'(?:pub )?mod (\w+);', line)
+                if module is None:
+                    continue
+                relative = (
+                    (entry.parent / selected_path).resolve().relative_to(checks.ROOT)
+                    if selected_path is not None
+                    else checks.ENTRY.parent / f"{module.group(1)}.rs"
+                )
+                self.assertTrue((copied / relative).is_file(), str(relative))
+                selected_path = None
+
     def test_every_defect_applies_to_the_sources(self) -> None:
         for name, relative, defect, *_ in [*checks.defects(), *checks.consumer_defects()]:
             with self.subTest(defect=name):

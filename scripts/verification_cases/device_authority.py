@@ -47,7 +47,8 @@ def request_identity_defects():
     ]:
         yield (
             f"device publication {label}", source,
-            lambda s, a=original, b=changed: replace_once(s, a, b), device_trace,
+            lambda s, a=original, b=changed: replace_once(s, a, b),
+            publication if label == "loses barrier success" else device_trace,
         )
 
 
