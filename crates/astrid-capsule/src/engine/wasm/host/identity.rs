@@ -31,6 +31,9 @@ impl identity::Host for HostState {
         let _admission = self
             .begin_host_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
+        let _device = self
+            .begin_device_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
         let identity_store = self
             .identity_store
             .clone()
@@ -67,6 +70,9 @@ impl identity::Host for HostState {
         let _admission = self
             .begin_host_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
+        let _device = self
+            .begin_device_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
         let user_id =
             uuid::Uuid::parse_str(&request.astrid_user_id).map_err(|_| ErrorCode::InvalidInput)?;
 
@@ -102,6 +108,9 @@ impl identity::Host for HostState {
         let _admission = self
             .begin_host_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
+        let _device = self
+            .begin_device_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
         let identity_store = self
             .identity_store
             .clone()
@@ -136,6 +145,9 @@ impl identity::Host for HostState {
         let _admission = self
             .begin_host_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
+        let _device = self
+            .begin_device_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
         let identity_store = self
             .identity_store
             .clone()
@@ -168,6 +180,9 @@ impl identity::Host for HostState {
     ) -> Result<Vec<PlatformLink>, ErrorCode> {
         let _admission = self
             .begin_host_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
+        let _device = self
+            .begin_device_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
         let user_id =
             uuid::Uuid::parse_str(&astrid_user_id).map_err(|_| ErrorCode::InvalidInput)?;

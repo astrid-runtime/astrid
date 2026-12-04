@@ -59,6 +59,14 @@ The function and implicit destructor counts below come from the resolved kernel 
 | `astrid:sys/host@1.0.0` | 10 | 0 | `sys.rs` | Account for config and capability disclosure, log writes, readiness, sleep, clock and randomness. |
 | `astrid:uplink/host@1.0.0` | 2 | 0 | `uplink.rs` | Bind registration and queued inbound delivery to the capsule, selected uplink and platform identity. |
 
+The five identity imports now acquire the caller's device session as well as
+the principal invocation guard before entering the blocking policy and store
+path. A storage-blocked user creation keeps device retirement pending; after
+retirement, the old registration cannot create another user. The production
+store still receives caller-supplied identity targets under the manifest's
+operation-wide grant. A machine-checked selector for each exact target, plus
+storage publication and restart refinement, remains open.
+
 Both request-context imports resolve the borrowed representation as a typed stream. The shared resolver preserves a typed lookup error. For Unix and TCP streams it consults the same Store's registration at that representation. For a signed stream it holds the acquired socket, the exact captured alias and UID binding, and the live device signal while constructing the returned string. These are the same scope checks used around signed transport polls. A missing, rebound or retired signed socket yields no identity even when the Store has a conflicting registration. The checked selector composes both projections, both sources and the directory and device predicates. Native regressions drive both imports after alias replacement and after retirement and re-pairing. The string marshalling and return into Wasmtime, native lock correspondence, and the use of a previously copied identity remain refinement obligations.
 
 For the registry snapshot used by device retirement, the receipt theorem composes production channel selection with final closure certification. Given faithful channel identities and closure observations, a receipt for the requested principal and key exists exactly when every matching serving slot has closed. An open receiver for another device does not prevent certification. A Unix regression stops an admitted identity read inside its projection and lets the serving task release its socket. With only the projection retaining the socket, the test observes refusal of a new read and a pending retirement. Releasing the projection permits the receipt for that principal and key. The theorem assumes the native watch and reference-count semantics exercised by this test. Delivery of the completed string to guest memory remains outside the ordering claim.

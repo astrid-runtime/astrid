@@ -885,3 +885,89 @@ async fn identity_creation_holds_principal_admission_through_storage() {
         Err(ErrorCode::CapabilityDenied)
     ));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn identity_creation_holds_the_calling_device_until_storage_finishes() {
+    use crate::engine::wasm::bindings::astrid::identity::host::{
+        ErrorCode, Host, IdentityCreateUserRequest,
+    };
+    use astrid_core::profile::{AuthMethod, DeviceKey, DeviceKeyId, DeviceScope, PrincipalProfile};
+    use astrid_storage::{KvIdentityStore, MemoryKvStore, ScopedKvStore};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(dir.path());
+    let principal = alice();
+    let first = DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0);
+    let replacement = DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0);
+    let key = DeviceKeyId::new(first.key_id.clone()).unwrap();
+    let mut profile = PrincipalProfile::default();
+    profile.auth.methods.push(AuthMethod::Keypair);
+    profile.add_device(first.clone());
+    profile.save(&home, &principal).unwrap();
+    let cache = Arc::new(crate::profile_cache::PrincipalProfileCache::with_home(
+        home.clone(),
+    ));
+    let entered = Arc::new(tokio::sync::Barrier::new(2));
+    let release = Arc::new(tokio::sync::Barrier::new(2));
+    let backend = Arc::new(BlockingSetStore {
+        block_first_set: true.into(),
+        inner: MemoryKvStore::new(),
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+    });
+    let identities = Arc::new(KvIdentityStore::new(
+        ScopedKvStore::new(backend, "system:identity").unwrap(),
+    ));
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.profile_cache = Some(Arc::clone(&cache));
+    state.identity_store = Some(identities);
+    state.security = Some(Arc::new(crate::security::AllowAllGate));
+    let mut caller = msg_from(&principal).with_device_key_id(first.key_id);
+    caller.device_registration_id = first.registration_id.map(Into::into);
+    state.caller_context = Some(caller);
+    let sessions = state.device_sessions.clone();
+    let request = || IdentityCreateUserRequest { display_name: None };
+
+    let operation = tokio::spawn(async move {
+        let result = state.identity_create_user(request());
+        (state, result)
+    });
+    let timeout = Duration::from_secs(5);
+    tokio::time::timeout(timeout, entered.wait())
+        .await
+        .expect("identity backend entered");
+    profile.auth.public_keys.clear();
+    profile.save(&home, &principal).unwrap();
+    cache.invalidate(&principal);
+    let mut retirement = std::pin::pin!(sessions.retire(&principal, &key));
+    tokio::select! {
+        biased;
+        result = &mut retirement => panic!("acknowledged pending identity write: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    release.wait().await;
+    let (mut state, created) = tokio::time::timeout(timeout, operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(created.is_ok());
+    tokio::time::timeout(timeout, retirement)
+        .await
+        .unwrap()
+        .unwrap();
+
+    profile.add_device(replacement.clone());
+    profile.save(&home, &principal).unwrap();
+    cache.invalidate(&principal);
+    assert!(matches!(
+        state.identity_create_user(request()),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    state
+        .caller_context
+        .as_mut()
+        .unwrap()
+        .device_registration_id = replacement.registration_id.map(Into::into);
+    assert!(state.identity_create_user(request()).is_ok());
+}
