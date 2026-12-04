@@ -3,17 +3,37 @@
 //! Split out of `kernel_router/mod.rs` to keep that file under the 1000-line CI
 //! threshold. Holds the canonical response envelope helpers and the RAII
 //! [`KeepalivePinger`] that emits [`KernelResponse::Working`] frames while a slow
-//! handler is in flight. The dispatcher in `mod.rs` re-exports these so every
-//! existing call site is unchanged.
+//! handler is in flight. The dispatcher passes the captured recipient through
+//! these helpers so terminal and keepalive frames use one envelope shape.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use astrid_core::principal::PrincipalId;
-use astrid_events::ipc::{IpcMessage, IpcPayload, Topic};
+use astrid_events::ipc::{IpcMessage, IpcPayload, RequestOwnerId, Topic};
 use astrid_events::kernel_api::KernelResponse;
 use serde::Serialize;
 
+/// The recipient captured at ingress, before a management handler can await.
+#[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Default))]
+pub(crate) struct ResponseRecipient {
+    request_owner: Option<RequestOwnerId>,
+}
+
+impl ResponseRecipient {
+    pub(super) fn from_message(message: &IpcMessage) -> Self {
+        Self {
+            request_owner: message.request_owner,
+        }
+    }
+
+    fn apply(self, message: &mut IpcMessage) {
+        message.request_owner = self.request_owner;
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn publish_response<R: Serialize>(
     kernel: &Arc<crate::Kernel>,
     response_topic: Topic,
@@ -21,8 +41,33 @@ pub(crate) fn publish_response<R: Serialize>(
     device_key_id: Option<&str>,
     res: R,
 ) {
+    publish_response_for(
+        kernel,
+        response_topic,
+        principal,
+        device_key_id,
+        ResponseRecipient::default(),
+        res,
+    );
+}
+
+pub(super) fn publish_response_for<R: Serialize>(
+    kernel: &Arc<crate::Kernel>,
+    response_topic: Topic,
+    principal: &str,
+    device_key_id: Option<&str>,
+    recipient: ResponseRecipient,
+    res: R,
+) {
     if let Ok(val) = serde_json::to_value(res) {
-        publish_response_value(kernel, response_topic, principal, device_key_id, val);
+        publish_response_value_for(
+            kernel,
+            response_topic,
+            principal,
+            device_key_id,
+            recipient,
+            val,
+        );
     }
 }
 
@@ -34,11 +79,12 @@ pub(crate) fn publish_response<R: Serialize>(
 /// on the response topic with the **identical** envelope the uplink already
 /// reads for the terminal response — the uplink can't tell a keepalive frame
 /// apart from a real one by envelope shape, only by the inner variant.
-pub(crate) fn publish_response_value(
+fn publish_response_value_for(
     kernel: &Arc<crate::Kernel>,
     response_topic: Topic,
     principal: &str,
     device_key_id: Option<&str>,
+    recipient: ResponseRecipient,
     val: serde_json::Value,
 ) {
     let mut msg = IpcMessage::new(
@@ -48,6 +94,7 @@ pub(crate) fn publish_response_value(
     )
     .with_principal(principal);
     msg.device_key_id = device_key_id.map(str::to_owned);
+    recipient.apply(&mut msg);
     let _ = kernel.event_bus.publish(astrid_events::AstridEvent::Ipc {
         metadata: astrid_events::EventMetadata::new("kernel_router"),
         message: msg,
@@ -89,12 +136,14 @@ impl KeepalivePinger {
         response_topic: Topic,
         principal: &PrincipalId,
         device_key_id: Option<&str>,
+        recipient: ResponseRecipient,
     ) -> Self {
         Self::spawn_with_interval(
             kernel,
             response_topic,
             principal,
             device_key_id,
+            recipient,
             KEEPALIVE_INTERVAL,
         )
     }
@@ -107,6 +156,7 @@ impl KeepalivePinger {
         response_topic: Topic,
         principal: &PrincipalId,
         device_key_id: Option<&str>,
+        recipient: ResponseRecipient,
         interval: Duration,
     ) -> Self {
         let kernel = Arc::clone(kernel);
@@ -118,11 +168,12 @@ impl KeepalivePinger {
                 let Ok(val) = serde_json::to_value(KernelResponse::Working) else {
                     return;
                 };
-                publish_response_value(
+                publish_response_value_for(
                     &kernel,
                     response_topic.clone(),
                     &principal,
                     device_key_id.as_deref(),
+                    recipient,
                     val,
                 );
             }
@@ -215,11 +266,15 @@ mod tests {
 
         let interval = std::time::Duration::from_millis(40);
         let principal = PrincipalId::new("alice").expect("valid principal");
+        let owner = RequestOwnerId::generate();
         let pinger = KeepalivePinger::spawn_with_interval(
             &kernel,
             response_topic.clone(),
             &principal,
             Some("device-a"),
+            ResponseRecipient {
+                request_owner: Some(owner),
+            },
             interval,
         );
 
@@ -241,6 +296,7 @@ mod tests {
                     {
                         assert_eq!(message.principal.as_deref(), Some("alice"));
                         assert_eq!(message.device_key_id.as_deref(), Some("device-a"));
+                        assert_eq!(message.request_owner, Some(owner));
                         working_seen += 1;
                     }
                 },

@@ -219,10 +219,13 @@ mod tests {
                 &kernel,
                 &mut limits,
                 &mut batches,
-                Topic::kernel_request(alias),
-                owner.clone(),
-                None,
-                request
+                super::super::ManagementRequest {
+                    topic: Topic::kernel_request(alias),
+                    caller: owner.clone(),
+                    device_key_id: None,
+                    recipient: super::super::ResponseRecipient::default(),
+                    req: request,
+                }
             ));
             tokio::select! {
                 biased;

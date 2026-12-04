@@ -115,6 +115,7 @@ async fn production_assignment_audits_the_final_result_once() {
             Topic::from_raw("astrid.v1.admin.quota.assign_user"),
             caller.clone(),
             None,
+            crate::kernel_router::response::ResponseRecipient::default(),
             AdminKernelRequest {
                 request_id: Some("assign-audit".into()),
                 kind: request(requested),
