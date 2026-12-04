@@ -27,6 +27,9 @@ impl sys::Host for HostState {
         let _operation = self
             .begin_host_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
+        let _device = self
+            .begin_device_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
         // Manifest-declared secrets route through the host-only SecretStore
         // projections at invocation time, never through `self.config` or the
         // guest's ordinary KV namespace. Lookup precedence is the effective
@@ -437,6 +440,59 @@ mod retirement_secret_tests {
         let (mut state, result) = reader.join().unwrap();
         assert_eq!(result.unwrap().as_deref(), Some("secret-value"));
         draining.await.unwrap();
+        assert!(matches!(
+            sys::Host::get_config(&mut state, "API_KEY".to_string()),
+            Err(ErrorCode::CapabilityDenied)
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn device_retirement_waits_for_secret_config_read_and_rejects_late_read() {
+        let home = tempfile::tempdir().unwrap();
+        let principal = astrid_core::PrincipalId::new("device-secret-reader").unwrap();
+        let mut state = minimal_host_state(tokio::runtime::Handle::current());
+        state.principal = principal.clone();
+        let key =
+            crate::engine::wasm::test_fixtures::register_stream_caller(&mut state, home.path());
+        let sessions = state.device_sessions.clone();
+        let cache = state.profile_cache.clone().unwrap();
+        state.secret_env.insert("API_KEY".to_string());
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        state.secret_store = Arc::new(BlockingSecretStore {
+            entered: entered_tx,
+            release: std::sync::Mutex::new(release_rx),
+        });
+        state.invocation_secret_store = Some(Arc::clone(&state.secret_store));
+        let reader = std::thread::spawn(move || {
+            let result = sys::Host::get_config(&mut state, "API_KEY".to_string());
+            (state, result)
+        });
+        entered_rx.recv().unwrap();
+
+        assert!(matches!(
+            cache.remove_paired_device(&principal, &key).unwrap(),
+            crate::profile_cache::DeviceRemoval::Removed(_)
+        ));
+
+        let mut retirement = tokio::spawn(async move { sessions.retire(&principal, &key).await });
+        let completed_before_read =
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut retirement)
+                .await
+                .ok();
+        release_tx.send(()).unwrap();
+        let (mut state, result) = reader.join().unwrap();
+        assert_eq!(result.unwrap().as_deref(), Some("secret-value"));
+        if completed_before_read.is_none() {
+            retirement.await.unwrap().unwrap();
+        }
+        assert!(
+            completed_before_read.is_none(),
+            "device retirement acknowledged while the secret read was active"
+        );
+
+        state.secret_env.clear();
         assert!(matches!(
             sys::Host::get_config(&mut state, "API_KEY".to_string()),
             Err(ErrorCode::CapabilityDenied)

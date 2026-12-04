@@ -59,6 +59,14 @@ The function and implicit destructor counts below come from the resolved kernel 
 | `astrid:sys/host@1.0.0` | 10 | 0 | `sys.rs` | Account for config and capability disclosure, log writes, readiness, sleep, clock and randomness. |
 | `astrid:uplink/host@1.0.0` | 2 | 0 | `uplink.rs` | Bind registration and queued inbound delivery to the capsule, selected uplink and platform identity. |
 
+The `sys.get-config` adapter retains the principal operation and the caller's
+exact device session through the synchronous SecretStore read. A paused read
+regression checks that device retirement waits for that read, then denies a
+late read after the profile removes the registration. The native SecretStore,
+session registry, source key selection and returned secret still need a
+machine-checked production refinement. Other `sys` effects remain separate
+inventory obligations.
+
 The five identity imports now acquire the caller's device session as well as
 the principal invocation guard before entering the blocking policy and store
 path. A storage-blocked user creation keeps device retirement pending; after
