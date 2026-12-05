@@ -176,6 +176,14 @@ fn network_effect_register_names_every_resolved_import_and_drop() {
     );
 }
 
+#[test]
+fn system_effect_register_names_every_resolved_import_and_drop() {
+    effect_register_names_every_resolved_import_and_drop(
+        "### System effect register",
+        "astrid:sys/host@1.0.0",
+    );
+}
+
 fn effect_register_names_every_resolved_import_and_drop(section_name: &str, interface_name: &str) {
     let register = include_str!("../../../verification/hosted-guest-effect-register.md");
     let table = register

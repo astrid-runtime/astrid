@@ -263,6 +263,27 @@ The five blocking single-stream operations (read, skip, write-and-flush, flush a
 
 The input-stream, output-stream, pollable and I/O error destructors use the owned handle delivered by component lowering. Under an exclusive table borrow they inspect the resource type and whether it has children, then pass that same table and handle to the destructor. The removal callback requires an owned, childless entry with a successful typed lookup. Verus checks each invocation against that precondition. The selector proves the three refusals and the exact handoff on success. Cleanup can run after caller cancellation. The native stream destructors await WASI cancellation; a pollable created with an owned private parent delegates parent removal to WASI. Native regressions check direct refusal of a borrowed handle, that a subscribed stream survives child disposal, that an owned private parent drains with its pollable, and that unrelated resources survive each step. Component ownership lowering, identity across table resets, child edges in Wasmtime, and the effects of native cancellation are trusted at this boundary.
 
+### System effect register
+
+These rows exhaust `astrid:sys/host@1.0.0` in the resolved kernel world.
+Clocks and entropy are host nondeterminism available to the guest; they do not
+address a principal-owned object. The other calls disclose host state or
+publish a host effect. This is an inventory of source behavior, not a proof of
+native correspondence.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `get-config` | Discloses a configured or principal-overlay value, including a declared secret; records a revealed secret for HTTP audit redaction | `sys.rs` | Bind the key, invoking principal, secret scope, returned value and redaction record across retirement. |
+| `get-caller` | Discloses the captured caller principal, source and timestamp | `sys.rs` | Bind the caller context to this invocation and device generation. |
+| `log` | Publishes a guest log to configured native outputs | `sys.rs` | Bind log level, payload, capsule identity and selected output to the admitted invocation and live device. |
+| `signal-ready` | Sends a readiness signal through the configured channel | `sys.rs` | Bind the signal to this capsule generation and reject publication after retirement. |
+| `clock-ms` | Discloses wall-clock time from the host clock | `sys.rs` | State the trusted clock assumption and bound the returned conversion; no principal-owned target. |
+| `clock-monotonic-ns` | Discloses elapsed host time since a process anchor | `sys.rs` | State the trusted monotonic-clock assumption and conversion bound; no principal-owned target. |
+| `sleep-ns` | Waits on the host runtime and marks guest yield progress after a positive completed sleep | `sys.rs` | Bind wait completion and progress marking to cancellation, device retirement and the invoking generation. |
+| `random-bytes` | Returns bounded bytes from the OS CSPRNG | `sys.rs` | Bind the returned length and bytes to the successful entropy call; state the trusted CSPRNG assumption. |
+| `check-capsule-capability` | Looks up a source instance in the effective principal's registry and discloses a capability decision | `sys.rs` | Bind source UUID, capability name, registry snapshot and returned decision through the blocking lookup and retirement. |
+| `enumerate-capabilities` | Discloses the held capability names captured at load | `sys.rs` | Bind the captured snapshot to the invocation's capsule generation and reject disclosure after retirement. |
+
 ### Guest command approvals
 
 A guest prompt subscribes to its UUID-specific reply topic before publication. Command approval and local-egress consent use the same checked comparison of the responder's stamped principal and authenticated request owner. Both classify the reply bytes using the exact three wire spellings for one-shot, session and persistent consent. Every other byte string yields denial.
