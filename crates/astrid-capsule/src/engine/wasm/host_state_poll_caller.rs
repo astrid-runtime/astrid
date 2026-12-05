@@ -8,10 +8,9 @@
 use std::sync::{Arc, Mutex};
 
 /// Caller identity last published by one store's poll entry points.
-#[derive(Clone)]
 pub(crate) struct PollCallerStamp {
-    pub(crate) principal: astrid_core::principal::PrincipalId,
-    pub(crate) generation: Option<u64>,
+    principal: astrid_core::principal::PrincipalId,
+    generation: Option<u64>,
 }
 
 impl PollCallerStamp {
@@ -41,12 +40,16 @@ impl PollCallerStamp {
         guard.generation = generation;
     }
 
-    pub(crate) fn observe(
+    /// Compare under the lock. Callers must not clone [`PrincipalId`] to admit
+    /// a poll.
+    pub(crate) fn matches(
         stamp: &Mutex<Self>,
-    ) -> (astrid_core::principal::PrincipalId, Option<u64>) {
+        principal: &astrid_core::principal::PrincipalId,
+        generation: Option<u64>,
+    ) -> bool {
         let guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (guard.principal.clone(), guard.generation)
+        &guard.principal == principal && guard.generation == generation
     }
 }

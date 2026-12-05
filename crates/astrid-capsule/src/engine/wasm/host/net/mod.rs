@@ -99,6 +99,25 @@ impl HostState {
         self.net_stream_count = self.net_stream_count.saturating_sub(1);
     }
 
+    /// Undo a readiness reservation that was taken and then discarded.
+    ///
+    /// Readiness increments the shared stream counters before `accept` claims
+    /// the socket. `net_stream_count` stays unchanged until that claim.
+    pub(in crate::engine::wasm) fn release_pending_net_stream(&mut self) {
+        let decremented = self.capsule_net_stream_count.fetch_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |count| count.checked_sub(1),
+        );
+        debug_assert!(decremented.is_ok(), "network stream quota underflow");
+        let local = self.local_net_stream_count.fetch_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |count| count.checked_sub(1),
+        );
+        debug_assert!(local.is_ok(), "local network stream quota underflow");
+    }
+
     pub(in crate::engine::wasm) fn claim_reserved_net_stream(&mut self) {
         self.net_stream_count += 1;
     }
@@ -139,6 +158,10 @@ pub(super) struct TcpListenerBinding {
     generation: Option<u64>,
     cancel_tokens: PrincipalCancelTokens,
     poll_caller: Arc<std::sync::Mutex<PollCallerStamp>>,
+    /// Deterministic pause after admission and before the kernel accept.
+    /// Production builds omit it.
+    #[cfg(test)]
+    accept_gate: Option<Arc<tcp_listener::AcceptGate>>,
 }
 
 /// Lease on a `shared_listeners` registry entry for one guest slot.

@@ -21,7 +21,7 @@ mod signed_socket;
 pub use signed_socket::SignedSocket;
 pub(crate) use signed_socket::SocketAuthority;
 
-#[path = "poll_caller.rs"]
+#[path = "host_state_poll_caller.rs"]
 mod poll_caller;
 pub(crate) use poll_caller::PollCallerStamp;
 

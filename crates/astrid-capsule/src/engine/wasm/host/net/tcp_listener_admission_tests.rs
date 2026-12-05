@@ -148,6 +148,10 @@ struct PreparedListener {
 }
 
 async fn prepare_listener() -> PreparedListener {
+    prepare_bound_listener(true).await
+}
+
+async fn prepare_bound_listener(connect: bool) -> PreparedListener {
     let audit = Arc::new(AcceptAudit::default());
     let mut state = minimal_host_state(tokio::runtime::Handle::current());
     state.system_runtime = true;
@@ -161,15 +165,21 @@ async fn prepare_listener() -> PreparedListener {
         .expect("loopback bind");
     let listener_rep = listener.rep();
     let (raw, addr) = listener_parts(&state, listener_rep);
-    let client = tokio::net::TcpStream::connect(addr)
-        .await
-        .expect("client connect");
+    let client = if connect {
+        Some(
+            tokio::net::TcpStream::connect(addr)
+                .await
+                .expect("client connect"),
+        )
+    } else {
+        None
+    };
     PreparedListener {
         state,
         listener_rep,
         listener,
         audit,
-        client: Some(client),
+        client,
         raw,
     }
 }
@@ -230,7 +240,22 @@ async fn readiness_effect(shift: Option<AdmissionShift>) -> ReadinessEffect {
     if let Some(shift) = shift {
         apply_shift(&mut prepared.state, shift);
     }
-    drive_host_pollable(&mut prepared.state, prepared.listener_rep, poll_rep);
+    if shift.is_some() {
+        // A denied pollable must stay pending. Blocking would wait until
+        // cancellation and hide an immediate false ready.
+        let ready = tokio::task::block_in_place(|| {
+            HostPollable::ready(
+                &mut prepared.state,
+                Resource::<Pollable>::new_borrow(poll_rep),
+            )
+        });
+        assert!(
+            !ready,
+            "denied readiness pollable completed instead of staying pending"
+        );
+    } else {
+        drive_host_pollable(&mut prepared.state, prepared.listener_rep, poll_rep);
+    }
     measure(&mut prepared).await
 }
 
@@ -323,5 +348,215 @@ async fn shifted_caller_cannot_subscribe_readiness() {
             Resource::new_borrow(prepared.listener_rep),
         );
         assert!(result.is_err(), "subscribe was admitted after {shift:?}");
+    }
+}
+
+fn arm_gate(state: &mut HostState, rep: u32) -> Arc<super::tcp_listener::AcceptGate> {
+    let gate = super::tcp_listener::AcceptGate::new();
+    let slot = state
+        .resource_table
+        .get_mut::<TcpListenerSlot>(&Resource::new_borrow(rep))
+        .expect("listener slot");
+    slot.binding.arm_accept_gate(Arc::clone(&gate));
+    gate
+}
+
+fn retire_bound(
+    tokens: &crate::engine::wasm::host_state::PrincipalCancelTokens,
+    parent: &tokio_util::sync::CancellationToken,
+    principal: &astrid_core::PrincipalId,
+) {
+    let token = {
+        let mut map = tokens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.entry(principal.clone())
+            .or_insert_with(|| parent.child_token())
+            .clone()
+    };
+    token.cancel();
+}
+
+fn assert_no_reservation(state: &HostState, audit: &AcceptAudit) {
+    assert_eq!(state.capsule_net_stream_count.load(Ordering::Acquire), 0);
+    assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 0);
+    assert_eq!(state.net_stream_count, 0);
+    assert_eq!(audit.len(), 0, "unadmitted accept was audited");
+}
+
+async fn assert_peer_closed(mut client: tokio::net::TcpStream) {
+    let mut buf = [0u8; 1];
+    let read =
+        tokio::time::timeout(std::time::Duration::from_millis(500), client.read(&mut buf)).await;
+    assert!(
+        matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+        "unadmitted accept kept the socket open: {read:?}"
+    );
+}
+
+async fn retire_during_fresh_accept(poll: bool) {
+    let mut prepared = prepare_listener().await;
+    let alice = astrid_core::PrincipalId::new("alice").expect("alice");
+    let tokens = Arc::clone(&prepared.state.principal_cancel_tokens);
+    let parent = prepared.state.cancel_token.clone();
+    let gate = arm_gate(&mut prepared.state, prepared.listener_rep);
+    let mut state = prepared.state;
+    let listener_rep = prepared.listener_rep;
+    let task = tokio::spawn(async move {
+        let result = tokio::task::block_in_place(|| {
+            if poll {
+                HostTcpListener::poll_accept(&mut state, Resource::new_borrow(listener_rep), 5_000)
+            } else {
+                HostTcpListener::accept(&mut state, Resource::new_borrow(listener_rep)).map(Some)
+            }
+        });
+        (state, result)
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), gate.wait_entered())
+        .await
+        .expect("fresh accept did not reach the pre-accept gate");
+    retire_bound(&tokens, &parent, &alice);
+    gate.release();
+    let (state, result) = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+        .await
+        .expect("accept did not return after retirement")
+        .expect("accept task");
+    assert!(
+        matches!(result, Err(ErrorCode::CapabilityDenied)),
+        "in-flight retirement still delivered a socket: {result:?}"
+    );
+    assert_no_reservation(&state, &prepared.audit);
+    let client = prepared.client.take().expect("queued client");
+    assert_peer_closed(client).await;
+    prepared.state = state;
+    keep_listener_slot(&prepared);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retired_during_accept_does_not_reserve_or_audit() {
+    retire_during_fresh_accept(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retired_during_poll_accept_does_not_reserve_or_audit() {
+    retire_during_fresh_accept(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retired_during_readiness_drops_the_socket_without_audit() {
+    let mut prepared = prepare_bound_listener(false).await;
+    let alice = astrid_core::PrincipalId::new("alice").expect("alice");
+    let tokens = Arc::clone(&prepared.state.principal_cancel_tokens);
+    let parent = prepared.state.cancel_token.clone();
+    let gate = arm_gate(&mut prepared.state, prepared.listener_rep);
+    let pollable = HostTcpListener::subscribe_readiness(
+        &mut prepared.state,
+        Resource::new_borrow(prepared.listener_rep),
+    )
+    .expect("readiness subscription");
+    let poll_rep = pollable.rep();
+    let addr = prepared.raw.local_addr().expect("listener address");
+    let mut state = prepared.state;
+    let task = tokio::spawn(async move {
+        let result = tokio::task::block_in_place(|| {
+            HostPollable::block(&mut state, Resource::<Pollable>::new_borrow(poll_rep))
+        });
+        (state, result)
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), gate.wait_entered())
+        .await
+        .expect("readiness did not reach the pre-accept gate");
+    retire_bound(&tokens, &parent, &alice);
+    gate.release();
+    let client = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect after retirement");
+    let (state, result) = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+        .await
+        .expect("readiness did not return after the dropped accept")
+        .expect("readiness task");
+    assert!(result.is_ok(), "readiness block failed: {result:?}");
+    assert_no_reservation(&state, &prepared.audit);
+    assert!(
+        !pending_is_published(&pending_connection(&state, prepared.listener_rep)),
+        "retired readiness published a socket"
+    );
+    assert_peer_closed(client).await;
+    prepared.state = state;
+    keep_listener_slot(&prepared);
+}
+
+struct ReadyNow;
+
+#[async_trait::async_trait]
+impl wasmtime_wasi::p2::Pollable for ReadyNow {
+    async fn ready(&mut self) {}
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn list_poll_uses_the_published_caller() {
+    let mut prepared = prepare_listener().await;
+    let alice = astrid_core::PrincipalId::new("alice").expect("alice");
+    // Seed the stamp with the binder. Only `astrid:io/poll` `poll` may
+    // republish it in this test; `ready` and `block` would hide a missing
+    // publish on the list-poll entry.
+    crate::engine::wasm::host_state::PollCallerStamp::publish(
+        &prepared.state.poll_caller,
+        alice,
+        prepared.state.runtime_generation,
+    );
+    let listener_pollable = HostTcpListener::subscribe_readiness(
+        &mut prepared.state,
+        Resource::new_borrow(prepared.listener_rep),
+    )
+    .expect("readiness subscription");
+    apply_shift(&mut prepared.state, AdmissionShift::ForeignCaller);
+    let ready_resource = prepared
+        .state
+        .resource_table
+        .push(ReadyNow)
+        .expect("ready pollable");
+    let ready_pollable =
+        wasmtime_wasi::p2::subscribe(&mut prepared.state.resource_table, ready_resource)
+            .expect("ready subscription");
+    let listener_rep = listener_pollable.rep();
+    let ready_rep = ready_pollable.rep();
+    let indices = tokio::task::block_in_place(|| {
+        crate::engine::wasm::bindings::astrid::io::poll::Host::poll(
+            &mut prepared.state,
+            vec![
+                Resource::new_borrow(listener_rep),
+                Resource::new_borrow(ready_rep),
+            ],
+        )
+    })
+    .expect("list poll");
+    assert!(
+        !indices.contains(&0) && indices.contains(&1),
+        "list poll treated the shifted listener as ready: {indices:?}"
+    );
+    let effect = measure(&mut prepared).await;
+    assert_no_accept_effect(effect);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_readiness_does_not_reserve_or_audit() {
+    for _ in 0..16 {
+        let mut prepared = prepare_listener().await;
+        let pollable = HostTcpListener::subscribe_readiness(
+            &mut prepared.state,
+            Resource::new_borrow(prepared.listener_rep),
+        )
+        .expect("readiness subscription");
+        prepared.state.cancel_token.cancel();
+        let ready = tokio::task::block_in_place(|| {
+            HostPollable::ready(
+                &mut prepared.state,
+                Resource::<Pollable>::new_borrow(pollable.rep()),
+            )
+        });
+        let effect = measure(&mut prepared).await;
+        assert_no_accept_effect(effect);
+        let _ = ready;
     }
 }
