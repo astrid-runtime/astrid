@@ -43,7 +43,12 @@ impl HostState {
 
     fn audit_launch_refusal(&self, op: &'static str, command: &str, error: &ErrorCode) {
         if matches!(error, ErrorCode::CapabilityDenied) {
-            super::record_process_denied(self, op, command, "principal authority retired");
+            let reason = if self.invocation_profile_authorized {
+                "principal authority retired"
+            } else {
+                "invocation profile denied"
+            };
+            super::record_process_denied(self, op, command, reason);
         } else {
             super::audit_process(self, op, command, &Err::<(), _>(error));
         }

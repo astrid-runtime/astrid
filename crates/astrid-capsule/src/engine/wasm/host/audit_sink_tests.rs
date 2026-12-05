@@ -316,6 +316,40 @@ async fn cancelled_process_launches_report_one_failed_audit_each() {
 }
 
 #[tokio::test]
+async fn refused_process_profile_audits_the_actual_denial() {
+    use crate::engine::wasm::bindings::astrid::process1_1_0::host::{
+        ErrorCode, Host, SpawnRequest,
+    };
+    let (mut state, sink) = state_with_sink(tokio::runtime::Handle::current());
+    state.invocation_profile_authorized = false;
+    let request = SpawnRequest {
+        cmd: "must-not-execute".into(),
+        args: vec![],
+        stdin: None,
+        env: vec![],
+        cwd: None,
+        limits: None,
+        file_injections: vec![],
+        label: None,
+        keep_stdin_open: None,
+        overflow: None,
+        log_ring_bytes: None,
+        exit_retention_ms: None,
+        idle_timeout_ms: None,
+        max_lifetime_ms: None,
+    };
+    assert!(matches!(
+        state.spawn(request),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert_eq!(sink.snapshot().len(), 1);
+    assert!(matches!(
+        &sink.snapshot()[0].2,
+        CapturedOutcome::Denied(reason) if reason.contains("invocation profile denied")
+    ));
+}
+
+#[tokio::test]
 async fn audit_process_reports_spawn() {
     let (state, sink) = state_with_sink(tokio::runtime::Handle::current());
     let alice = PrincipalId::new("alice").unwrap();

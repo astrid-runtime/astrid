@@ -440,9 +440,7 @@ impl process::Host for HostState {
         // non-zero — surfacing Cancelled here avoids fork+exec
         // immediately followed by tracker-less orphaning if the
         // capsule is being torn down right now.
-        if self.effective_cancel_token().is_cancelled() {
-            return Err(ErrorCode::Cancelled);
-        }
+        self.ensure_audited_process_launch("astrid:process/host.spawn-background", &cmd_for_audit)?;
 
         admit_spawn(self, &cmd_for_audit)?;
         let process_mount = prepare_process_storage_mount(
@@ -725,9 +723,7 @@ impl process::Host for HostState {
         if request.idle_timeout_ms == Some(0) {
             return Err(ErrorCode::InvalidInput);
         }
-        if self.effective_cancel_token().is_cancelled() {
-            return Err(ErrorCode::Cancelled);
-        }
+        self.ensure_audited_process_launch("astrid:process/host.spawn-persistent", &cmd_for_audit)?;
 
         admit_spawn(self, &cmd_for_audit)?;
         let process_mount = prepare_process_storage_mount(
@@ -885,6 +881,7 @@ impl process::Host for HostState {
                     (pipe, r)
                 });
             let Some((pipe, write_res)) = write else {
+                managed::kill_and_reap(&mut child);
                 let result: Result<String, ErrorCode> = Err(ErrorCode::Cancelled);
                 audit_process(
                     self,
@@ -895,6 +892,7 @@ impl process::Host for HostState {
                 return result;
             };
             if write_res.is_err() {
+                managed::kill_and_reap(&mut child);
                 let result: Result<String, ErrorCode> = Err(ErrorCode::Unknown(
                     "spawn-persistent: stdin prelude write failed".to_string(),
                 ));
