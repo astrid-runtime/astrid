@@ -2891,6 +2891,23 @@ impl Kernel {
         id: &astrid_capsule_types::CapsuleId,
         principal: &PrincipalId,
     ) -> Result<(), anyhow::Error> {
+        if self.reload_one_capsule_if_present(id, principal).await? {
+            Ok(())
+        } else {
+            anyhow::bail!(
+                "capsule '{id}' was not found in the install directories or failed to load"
+            )
+        }
+    }
+
+    /// Reload or discover a capsule. A successful `false` means discovery
+    /// left no registered capsule to refresh. Activation errors propagate.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    pub(crate) async fn reload_one_capsule_if_present(
+        &self,
+        id: &astrid_capsule_types::CapsuleId,
+        principal: &PrincipalId,
+    ) -> Result<bool, anyhow::Error> {
         let view_guard = self.lock_capsule_view(principal, id).await;
         let observed_runtime = self.capsules.read().await.runtime_id_for(principal, id);
         if let Some(runtime) = observed_runtime {
@@ -2930,13 +2947,11 @@ impl Kernel {
                     .map_err(|error| anyhow::anyhow!("capsule '{id}' failed to load: {error:#}"))?;
             }
             if self.capsules.read().await.get_for(principal, id).is_none() {
-                return Err(anyhow::anyhow!(
-                    "capsule '{id}' was not found in the install directories or failed to load"
-                ));
+                return Ok(false);
             }
             self.publish_capsules_loaded().await;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Remove every capsule view owned by `principal` before that principal's
