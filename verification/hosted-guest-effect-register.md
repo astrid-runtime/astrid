@@ -448,6 +448,14 @@ implicit destructor. The 1.0 adapter in `process/compat.rs` translates to the
 1.1 implementation in `process/mod.rs`, including its resource handle. The
 table names the shared effect, but each compatibility conversion and returned
 resource tag remains an independent production-refinement obligation.
+Every process launch variant calls `prepare_sandboxed_command`, whose
+`SandboxCommand::wrap_with_process_paths` returns an error before native spawn
+on platforms other than Linux and macOS. The process imports remain linked on
+those platforms, but this source boundary excludes child creation there under
+the current implementation. The Unix-only retirement signal paths therefore
+cover the currently reachable native child launch platforms; a future Windows
+sandbox implementation would reopen this obligation. Proving the production
+call-path exclusion and registry/resource-table emptiness remains open.
 
 | WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
 | --- | --- | --- | --- |
