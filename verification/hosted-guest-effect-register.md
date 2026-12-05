@@ -424,6 +424,46 @@ a handle the guest cannot obtain through this interface.
 | `[drop]http-stream` | Drops the selected response stream and completes its exchange | `http/mod.rs` | Bind exact cleanup, pending read cancellation and audit completion. |
 | `[drop]http-upload` | Returns success without native upload cleanup | `http/mod.rs` | Prove no upload handle was issued through the guest ABI. |
 
+### Process effect register
+
+The following WIT names exhaust both `astrid:process/host@1.0.0` and
+`astrid:process/host@1.1.0`; each version resolves 27 functions and one
+implicit destructor. The 1.0 adapter in `process/compat.rs` translates to the
+1.1 implementation in `process/mod.rs`, including its resource handle. The
+table names the shared effect, but each compatibility conversion and returned
+resource tag remains an independent production-refinement obligation.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `process-handle.read-logs` | Drains stdout/stderr buffers and may reap a completed child and close its storage mount | `process/handle.rs` | Bind handle, creator, returned bytes, reap and mount closure to admission. |
+| `process-handle.write-stdin` | Refuses; no child stdin write | `process/handle.rs` | Prove no native write or unrelated process effect. |
+| `process-handle.close-stdin` | Refuses; no child stdin close | `process/handle.rs` | Prove no native close. |
+| `process-handle.signal` | On Unix, signals the selected child PID; other platforms refuse | `process/handle.rs` | Bind current child identity, signal and OS target under PID reuse and retirement. |
+| `process-handle.kill` | Kills and reaps the selected child, drains logs and closes its mount | `process/handle.rs` | Bind exact child, creator, signal outcome, logs and cleanup. |
+| `process-handle.wait` | Waits for the selected child; successful completion reaps it and closes its mount | `process/handle.rs` | Bind child, timeout, cancellation, exit status and cleanup. |
+| `process-handle.wait-with-output` | Refuses; no wait or output drain | `process/handle.rs` | Prove no native wait or disclosure. |
+| `process-handle.os-pid` | Discloses the selected live child's OS PID | `process/handle.rs` | Bind PID to the checked child and creator; account for PID reuse. |
+| `process-handle.subscribe-exit` | Allocates an always-ready pollable sentinel | `process/handle.rs` | Prove no child observation or native effect through the sentinel. |
+| `process-handle.subscribe-logs` | Allocates an always-ready pollable sentinel | `process/handle.rs` | Prove no log disclosure through the sentinel. |
+| `spawn` | Launches a bounded child, supplies argv/environment/roots and returns its output | `process/mod.rs` | Bind executable, full arguments, environment, physical roots, child and output through launch and cancellation. |
+| `spawn-background` | Launches a child and allocates an owned process handle | `process/mod.rs` | Bind launch target, creator, quota, live child and allocated handle. |
+| `spawn-persistent` | Launches a child retained in the persistent process registry | `process/mod.rs` | Bind launch and registry identity, principal, generation, file injections and cleanup across restart. |
+| `attach` | Refuses handle materialization even for an admitted ID | `process/host_ops_methods.rs` | Prove no resource allocation or process effect. |
+| `list-processes` | Discloses matching persistent process metadata | `process/host_ops_methods.rs` | Bind filter, caller, capsule and every returned registry entry. |
+| `status` | Discloses one persistent process's status | `process/host_ops_methods.rs` | Bind ID, caller, capsule and returned status. |
+| `status-many` | Discloses statuses for the supplied persistent process IDs | `process/host_ops_methods.rs` | Bind each ID and result to the same caller/capsule snapshot. |
+| `read-logs` | Discloses buffered logs for an ID-keyed persistent process | `process/host_ops_methods.rs` | Bind ID, caller, capsule, cursor state and returned bytes. |
+| `read-since` | Discloses a bounded log chunk from a selected stream and cursor | `process/host_ops_methods.rs` | Bind ID, stream, cursor, returned bytes and next cursor. |
+| `write-stdin` | Writes supplied bytes to an ID-keyed persistent child | `process/host_ops_methods.rs` | Bind actual child stdin, bytes and write count to admission across cancellation. |
+| `close-stdin` | Closes stdin for an ID-keyed persistent child | `process/host_ops_methods.rs` | Bind actual child and close result to admission. |
+| `signal` | Signals an ID-keyed persistent child | `process/host_ops_methods.rs` | Bind signal and actual child/PID under reuse and retirement. |
+| `wait` | Waits on an ID-keyed persistent child | `process/host_ops_methods.rs` | Bind timeout, cancellation, exit and reap to the selected registry entry. |
+| `stop` | Requests stop for an ID-keyed persistent child with optional grace | `process/host_ops_methods.rs` | Bind target, grace, signal escalation, exit and cleanup. |
+| `release-process` | Releases an ID-keyed persistent registry entry | `process/host_ops_methods.rs` | Bind registry removal and child lifecycle to the exact owner and ID. |
+| `watch` | Refuses; no lifecycle event subscription is armed | `process/host_ops_methods.rs` | Prove no route or native effect is installed. |
+| `unwatch` | Returns success without changing a route while watch is deferred | `process/host_ops_methods.rs` | Prove no hidden route or event effect. |
+| `[drop]process-handle` | Removes the selected handle, unregisters its PID, kills/reaps a live child and closes its mount | `process/handle.rs` | Bind exact owner, table entry, PID tracker, child cleanup and mount under cancellation and reuse. |
+
 ### Guest command approvals
 
 A guest prompt subscribes to its UUID-specific reply topic before publication. Command approval and local-egress consent use the same checked comparison of the responder's stamped principal and authenticated request owner. Both classify the reply bytes using the exact three wire spellings for one-shot, session and persistent consent. Every other byte string yields denial.
