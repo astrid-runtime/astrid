@@ -121,6 +121,38 @@ fn refuse_queued_mount_effect<G, P, E, R, F>(
     crate::worker::Worker::new(guard, effect).retain(callback).run_admitted(permit, sink)
 }
 
+// The scheduler can let revoke seal after effect admission and before the
+// worker enters its sink. Neither admission count can disappear on sealing.
+fn finish_admitted_mount_effect<G, P, E, R, F>(
+    state: &mut State, guard: G, callback: P, effect: E, sink: F,
+) -> (result: R)
+    where F: FnOnce(&(), &(G, P), E) -> R,
+    requires
+        old(state).parts() == (false, 1usize),
+        sink.requires((&(), &(guard, callback), effect)),
+    ensures
+        final(state).parts() == (true, 0usize),
+        sink.ensures((&(), &(guard, callback), effect), result),
+{
+    let entered = state.admit();
+    assert(entered);
+    state.close();
+    let drain = state.observe_drain();
+    assert(drain.is_none());
+    let result = crate::worker::Worker::new(guard, effect)
+        .retain(callback)
+        .run_admitted(Some(()), sink);
+    let after_effect = state.release();
+    assert(after_effect == Some(false));
+    let drain = state.observe_drain();
+    assert(drain.is_none());
+    let after_callback = state.release();
+    assert(after_callback == Some(true));
+    let drain = state.observe_drain();
+    assert(drain.is_some());
+    result.unwrap()
+}
+
 // Volume queries have no serialization guard. The counted callback permit
 // still travels with the issued backing through the synchronous sink.
 fn mount_volume_retains_admission<P, B, R, F>(

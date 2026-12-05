@@ -517,7 +517,10 @@ callback permit with the issued backing, without a serialization guard.
 All three workers use checked dispatch that invokes the selected target
 only while holding a fresh effect permit from the same lease. The
 composition with the checked state gate rejects a queued sink after
-sealing. Dropping the async waiter leaves the guards with the worker.
+sealing. If sealing follows backend admission, the checked composition
+allows the selected sink to finish while both admissions remain counted.
+Neither sealing nor release of the effect permit alone produces drain
+evidence. Dropping the async waiter leaves the guards with the worker.
 Mutation accounting is released before its counted callback permit.
 Revocation waits for the counted work before conditionally
 removing the same lease instance from the registry. The checked gate
