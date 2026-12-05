@@ -187,12 +187,11 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn write_exiting_test_binary(path: &Path) {
-        let src = ["/usr/bin/false", "/bin/false"]
-            .into_iter()
-            .find(|candidate| Path::new(candidate).is_file())
-            .expect("test host has false binary");
-        fs::copy(src, path).expect("copy false binary");
+    fn write_spawn_marker_script(path: &Path) {
+        // Touch a marker in the process working directory. The host engine
+        // sets that directory to the capsule dir, so a real spawn is visible
+        // to the test. Admission refusal must leave the marker absent.
+        fs::write(path, "#!/bin/sh\ntouch spawned-marker\nexit 1\n").expect("script");
 
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -267,6 +266,31 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn assert_fat_slice_admission(message: &str, marker: &Path) {
+        if cfg!(target_os = "linux") {
+            assert!(
+                !message.contains("no durable process custody"),
+                "linux must not use the non-Linux admission refusal: {message}"
+            );
+            assert!(
+                message.contains("Failed to start MCP server")
+                    || message.contains("lifecycle")
+                    || message.contains("handshake"),
+                "linux failure must be sandbox start or MCP handshake, got {message}"
+            );
+        } else {
+            assert!(
+                message.contains("no durable process custody"),
+                "non-Linux must refuse before spawn, got {message}"
+            );
+            assert!(
+                !marker.exists(),
+                "fat-binary slice ran even though admission should refuse"
+            );
+        }
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_fat_binary_resolution() {
         let temp_dir = tempdir().unwrap();
@@ -280,7 +304,7 @@ mod tests {
         let host_triple = env!("TARGET");
         let arch_slice = bin_dir.join(host_triple);
         #[cfg(unix)]
-        write_exiting_test_binary(&arch_slice);
+        write_spawn_marker_script(&arch_slice);
 
         // The user granted capability for "bin/my-tool"
         let manifest = dummy_manifest("bin/my-tool", vec!["bin/my-tool"]);
@@ -307,36 +331,14 @@ mod tests {
         let bus = std::sync::Arc::new(astrid_events::EventBus::new());
         let mem_kv = std::sync::Arc::new(astrid_storage::MemoryKvStore::new());
         let kv = astrid_storage::ScopedKvStore::new(mem_kv, "test").unwrap();
-        let ctx = CapsuleContext {
-            principal: astrid_core::PrincipalId::default(),
-            workspace_root: std::path::PathBuf::from("/"),
-            workspace_source: crate::context::WorkspaceSource::HostedPortal(
-                std::path::PathBuf::from("/"),
-            ),
-            home_root: None,
-            principal_directory: astrid_storage::PrincipalDirectory::default(),
-            principal_store: None,
-            #[cfg(not(target_family = "wasm"))]
-            workspace_branches: None,
-            #[cfg(not(target_family = "wasm"))]
-            process_storage_mount_broker: None,
-            event_bus: bus,
-            secret_elicits: None,
+        let ctx = CapsuleContext::new(
+            astrid_core::PrincipalId::default(),
+            std::path::PathBuf::from("/"),
+            None,
             kv,
-            cli_socket_listener: None,
-            capsule_registry: None,
-            session_token: None,
-            device_sessions: Default::default(),
-            allowance_store: None,
-            identity_store: None,
-            schema_catalog: std::sync::Arc::new(crate::schema_catalog::SchemaCatalog::new()),
-            profile_cache: None,
-            user_cpu: None,
-            overlay_registry: None,
-            group_config: None,
-            local_egress: Vec::new(),
-            audit_sink: None,
-        };
+            bus,
+            None,
+        );
 
         let error = engine
             .load(&ctx)
@@ -351,34 +353,85 @@ mod tests {
             )
             .unwrap();
         engine.load(&ctx).await.expect("preparation should succeed");
+        let prepared = engine
+            .prepared_command()
+            .expect("load stores the resolved slice")
+            .to_string();
+        assert!(
+            prepared.ends_with(host_triple),
+            "fat binary resolution must select the host slice before spawn, got {prepared}"
+        );
+        assert_eq!(engine.prepared_trusted(), Some(false));
         assert!(
             mcp_probe.inner().list_servers().await.is_empty(),
             "load must not start the stdio child before generation activation"
         );
+        let marker = capsule_dir.join("spawned-marker");
         let result =
-            tokio::time::timeout(std::time::Duration::from_secs(1), engine.activate()).await;
+            tokio::time::timeout(std::time::Duration::from_secs(5), engine.activate()).await;
         let _ = engine.unload().await;
+        let message = result
+            .expect("activation must not hang")
+            .expect_err("activation must fail")
+            .to_string();
+        assert_fat_slice_admission(&message, &marker);
+    }
 
-        // It should attempt the connection and fail at the handshake step (meaning it successfully found and spawned the fat binary slice)
-        match result {
-            Ok(Err(error)) => {
-                let message = error.to_string();
-                assert!(
-                    message.contains("MCP handshake failed")
-                        || message.contains("Failed to start MCP server")
-                        || message.contains("Failed to connect MCP host engine"),
-                    "Expected handshake or start failure, got: {message}"
-                );
-            },
-            Err(_) => {
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                assert!(
-                    mcp_probe.inner().list_servers().await.is_empty(),
-                    "cancelled activation must remove the partially started server"
-                );
-            },
-            Ok(Ok(())) => panic!("exiting test binary unexpectedly completed MCP activation"),
-        }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[tokio::test]
+    async fn non_linux_mcp_host_engine_refuses_before_spawn() {
+        let root = tempdir().unwrap();
+        let capsule_dir = root.path();
+        let script = capsule_dir.join("host-engine.sh");
+        let marker = capsule_dir.join("spawned-marker");
+        write_spawn_marker_script(&script);
+        let command = script.display().to_string();
+        let manifest = dummy_manifest(&command, vec![command.as_str()]);
+        let server = manifest.mcp_servers[0].clone();
+        let mut engine = McpHostEngine::new(
+            manifest,
+            server,
+            capsule_dir.to_path_buf(),
+            test_secure_mcp_client(),
+        )
+        .with_runtime_id(Some(crate::registry::RuntimeId::for_test(
+            crate::capsule::CapsuleId::from_static("test-capsule"),
+            1,
+        )));
+        let kv = astrid_storage::ScopedKvStore::new(
+            std::sync::Arc::new(astrid_storage::MemoryKvStore::new()),
+            "test",
+        )
+        .unwrap();
+        let ctx = CapsuleContext::new(
+            astrid_core::PrincipalId::default(),
+            capsule_dir.to_path_buf(),
+            None,
+            kv,
+            std::sync::Arc::new(astrid_events::EventBus::new()),
+            None,
+        );
+        ctx.principal_directory
+            .register(
+                ctx.principal.clone(),
+                astrid_core::PrincipalUid::from_bytes([1; 32]),
+            )
+            .unwrap();
+
+        engine.load(&ctx).await.expect("preparation should succeed");
+        assert_eq!(engine.prepared_trusted(), Some(false));
+        let activated =
+            tokio::time::timeout(std::time::Duration::from_secs(5), engine.activate()).await;
+        let message = activated
+            .expect("admission must not hang")
+            .expect_err("non-Linux host engine must fail closed")
+            .to_string();
+        assert!(message.contains("no durable process custody"), "{message}");
+        assert!(
+            !marker.exists(),
+            "host engine spawned despite the admission gate"
+        );
+        let _ = engine.unload().await;
     }
 
     #[tokio::test]
