@@ -5,13 +5,77 @@ use vstd::prelude::*;
 use vstd::{
     laws_eq::obeys_concrete_eq,
     std_specs::{
-        hash::{hash_map_inv, obeys_key_model},
+        hash::{builds_valid_hashers, hash_map_inv, obeys_key_model},
         iter::IteratorSpec,
     },
 };
 
 verus! {
 broadcast use {vstd::std_specs::hash::group_hash_axioms, vstd::seq_lib::group_seq_properties};
+
+/// Check each descriptor before replacement can modify the uplink index.
+pub(super) fn replacement_conflict<K: Eq+Hash+Copy,O: Eq,D,F: Fn(&D) -> K>(
+    entries: &HashMap<K,(O,D)>, owner: &O, pending: &[D], id_of: F,
+) -> (conflict: Option<K>)
+    requires hash_map_inv(entries), obeys_key_model::<K>(), obeys_concrete_eq::<K>(),
+        obeys_concrete_eq::<O>(),
+        builds_valid_hashers::<std::hash::RandomState>(),
+        forall|i: int| 0 <= i < pending@.len() ==> id_of.requires((&pending[i],)),
+    ensures conflict.is_none() ==> exists|ids: Seq<K>| ids.len() == pending@.len()
+        && ids.no_duplicates() && forall|i: int| 0 <= i < ids.len() ==>
+            #[trigger] id_of.ensures((&pending[i],), ids[i])
+            && (!entries@.contains_key(ids[i]) || entries@[ids[i]].0 == *owner),
+{
+    proof { reveal(obeys_concrete_eq); }
+    let mut seen = HashMap::<K, ()>::new();
+    let ghost mut ids = Seq::<K>::empty();
+    let mut index = 0;
+    while index < pending.len()
+        invariant 0 <= index <= pending@.len(), hash_map_inv(&seen),
+            obeys_key_model::<K>(), obeys_concrete_eq::<K>(), obeys_concrete_eq::<O>(),
+            builds_valid_hashers::<std::hash::RandomState>(), hash_map_inv(entries),
+            forall|i: int| 0 <= i < pending@.len() ==> id_of.requires((&pending[i],)),
+            ids.len() == index, ids.no_duplicates(), seen@.dom() =~= ids.to_set(),
+            forall|i: int| 0 <= i < index ==>
+                #[trigger] id_of.ensures((&pending[i],), ids[i])
+                    && (!entries@.contains_key(ids[i]) || entries@[ids[i]].0 == *owner),
+        decreases pending@.len() - index,
+    {
+        proof { reveal(obeys_concrete_eq); }
+        let id = id_of(&pending[index]);
+        let row = entries.get(&id);
+        assert(row == if entries@.contains_key(id) { Some(&entries@[id]) } else { None });
+        if let Some((registered, _)) = row {
+            let same = O::eq(registered, owner);
+            assert(same == (*registered == *owner));
+            if !same { return Some(id); }
+        }
+        assert(!entries@.contains_key(id) || entries@[id].0 == *owner);
+        let ghost prior = seen@.dom();
+        if seen.insert(id, ()).is_some() {
+            return Some(id);
+        }
+        proof {
+            assert(!prior.contains(id));
+            assert(prior =~= ids.to_set());
+            assert(!ids.contains(id));
+            let before = ids;
+            ids = ids.push(id);
+            assert forall|i: int| 0 <= i <= index implies
+                #[trigger] id_of.ensures((&pending[i],), ids[i])
+                    && (!entries@.contains_key(ids[i]) || entries@[ids[i]].0 == *owner) by {
+                if i < index {
+                    assert(ids[i] == before[i]);
+                    assert(id_of.ensures((&pending[i],), before[i]));
+                } else {
+                    assert(ids[i] == id);
+                }
+            }
+        }
+        index += 1;
+    }
+    None
+}
 
 pub(super) fn descriptor<'a,K:Eq+Hash,O,D>(entries:&'a HashMap<K,(O,D)>, id:&K) -> (out:Option<&'a D>)
     requires hash_map_inv(entries), obeys_key_model::<K>(), obeys_concrete_eq::<K>(),

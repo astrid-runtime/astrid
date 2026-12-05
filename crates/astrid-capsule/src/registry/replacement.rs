@@ -17,19 +17,12 @@ impl CheckedSystemUplinks {
         id: &CapsuleId,
         descriptors: Vec<UplinkDescriptor>,
     ) -> CapsuleResult<Self> {
-        let mut pending = std::collections::HashSet::new();
-        for descriptor in &descriptors {
-            if registry
-                .uplinks
-                .get(&descriptor.id)
-                .is_some_and(|(owner, _)| owner != id)
-                || !pending.insert(descriptor.id)
-            {
-                return Err(CapsuleError::UnsupportedEntryPoint(format!(
-                    "Uplink already registered: {}",
-                    descriptor.id
-                )));
-            }
+        if let Some(conflict) =
+            super::uplink_index::replacement_conflict(&registry.uplinks, id, &descriptors, |d| d.id)
+        {
+            return Err(CapsuleError::UnsupportedEntryPoint(format!(
+                "Uplink already registered: {conflict}"
+            )));
         }
         Ok(Self(descriptors))
     }

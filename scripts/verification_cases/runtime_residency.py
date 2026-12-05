@@ -111,6 +111,15 @@ def defects():
             registration,
         )
     replacement = Path("crates/astrid-capsule/src/registry/generation_replacement.rs")
+    uplinks = Path("crates/astrid-capsule/src/registry/uplink_index.rs")
+    yield (
+        "replacement accepts duplicate uplink identifiers", uplinks,
+        lambda s: replace_once(s, "        if seen.insert(id, ()).is_some() {\n            return Some(id);\n        }", "        seen.insert(id, ());"),
+    )
+    yield (
+        "replacement accepts another package's uplink", uplinks,
+        lambda s: replace_once(s, "            if !same { return Some(id); }", ""),
+    )
     yield (
         "reserved system candidate may use principal scope", replacement,
         lambda s: replace_once(s, "    RuntimeScope::eq(&reserved.key().scope(), &RuntimeScope::SystemResident)\n        && K::eq(reserved.key().capsule_id(), package)", "    K::eq(reserved.key().capsule_id(), package)"),
