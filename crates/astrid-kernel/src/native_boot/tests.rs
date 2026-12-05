@@ -149,6 +149,45 @@ async fn native_boot_keeps_the_recovered_principal_fences() {
     kernel.shutdown(None).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_boot_refuses_to_publish_authority_from_an_invalid_graph() {
+    let (directory, home, store, singleton, _) = fixture().await;
+    store
+        .kv()
+        .set(
+            astrid_storage::ownership::OWNERSHIP_NAMESPACE,
+            "graph-v1",
+            b"{".to_vec(),
+        )
+        .await
+        .unwrap();
+    store.pack_and_retire_runtime_projection(&home).unwrap();
+    drop(store);
+    drop(singleton);
+
+    let result = crate::Kernel::boot_configured_in_home(
+        home.clone(),
+        astrid_core::SessionId::new(),
+        directory.path().join("workspace"),
+        std::collections::HashMap::new(),
+        WorkspaceLayout::default(),
+        |_| Ok(Default::default()),
+    )
+    .await;
+    let Err(error) = result else {
+        panic!("boot published authority from an invalid ownership graph");
+    };
+    assert!(error.to_string().contains("ownership graph"), "{error}");
+
+    let (reopened, _singleton, _) = open(&home).await.unwrap();
+    let persisted = reopened
+        .kv()
+        .get(astrid_storage::ownership::OWNERSHIP_NAMESPACE, "graph-v1")
+        .await
+        .unwrap();
+    assert_eq!(persisted.as_deref(), Some(b"{".as_slice()));
+}
+
 #[tokio::test]
 async fn interrupted_retirement_resumes_before_home_ensure_through_native_boot() {
     let (_directory, home, store, singleton, ledger) = fixture().await;
