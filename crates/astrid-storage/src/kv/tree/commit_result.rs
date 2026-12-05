@@ -153,6 +153,26 @@ mod tests {
     }
 
     #[test]
+    fn commit_receipt_advances_an_existing_generation_exactly_once() {
+        let commit_id = ObjectId::new([3; 32]);
+        let prior = RootState {
+            generation: RootGeneration::new(4),
+            commit: ObjectId::new([2; 32]),
+        };
+        for (generation, accepted) in [(4, false), (5, true), (6, false)] {
+            let returned = RootState {
+                generation: RootGeneration::new(generation),
+                commit: commit_id,
+            };
+            assert_eq!(
+                validate_root(Some(prior), commit_id, returned).is_ok(),
+                accepted,
+                "generation {generation}"
+            );
+        }
+    }
+
+    #[test]
     fn commit_receipt_refuses_a_different_admitted_owner() {
         assert!(require_owner("alice", &"alice").is_ok());
         assert!(matches!(
