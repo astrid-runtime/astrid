@@ -1519,6 +1519,84 @@ async fn revoke_drains_a_worker_after_its_waiter_is_cancelled() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admin_revocation_acknowledges_only_after_an_admitted_write_finishes() {
+    use crate::kernel_router::admin::{dispatch_as_operator, seed_operator};
+    use astrid_events::kernel_api::{AdminRequestKind, AdminResponseBody};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    seed_operator(&kernel).await;
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadWrite,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    let gate = Arc::new(WorkerTestGate {
+        entered: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    *state.effect_test_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let write = tokio::spawn({
+        let state = Arc::clone(&state);
+        let token = lease.lease_token.clone();
+        async move { dispatch_v1_operation(&state, &token, create("admitted.txt")).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), gate.entered.acquire())
+        .await
+        .expect("write must reach effect admission")
+        .unwrap()
+        .forget();
+
+    let mut revoke = std::pin::pin!(dispatch_as_operator(
+        &kernel,
+        &caller,
+        AdminRequestKind::StorageMountRevoke {
+            mount_id: lease.mount_id,
+        },
+    ));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        std::future::poll_fn(|cx| {
+            assert!(revoke.as_mut().poll(cx).is_pending());
+            if state.is_live() {
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(())
+            }
+        }),
+    )
+    .await
+    .expect("revoke must seal while the write remains admitted");
+    assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
+    assert!(matches!(
+        dispatch_v1_operation(&state, &lease.lease_token, create("late.txt")).await,
+        StorageFilesystemOutcomeV1::Failure(error) if error.code == "stale-lease"
+    ));
+    gate.release.add_permits(1);
+    assert!(matches!(
+        write.await.unwrap(),
+        StorageFilesystemOutcomeV1::Success(_)
+    ));
+    let receipt = revoke.await;
+    assert!(matches!(
+        receipt,
+        AdminResponseBody::Success(value) if value["mount_id"] == serde_json::json!(lease.mount_id)
+    ));
+    assert_eq!(state.in_flight_mutations.load(Ordering::Acquire), 0);
+    assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_revocation_still_drains_an_admitted_read() {
     let temporary = tempfile::tempdir().unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
