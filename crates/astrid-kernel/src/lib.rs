@@ -1739,7 +1739,7 @@ impl Kernel {
         dir: PathBuf,
         principal: &PrincipalId,
     ) -> Result<(), anyhow::Error> {
-        let _work = self
+        let work = self
             .runtime_work
             .admit()
             .ok_or_else(|| anyhow::anyhow!("runtime is shutting down"))?;
@@ -1830,39 +1830,68 @@ impl Kernel {
                 .write()
                 .await
                 .reserve_runtime_id(id.clone(), wasm_hash.clone(), scope)?;
-        let mut capsule = self
+        let candidate = self
             .build_capsule_runtime(
                 manifest,
                 &runtime_dir,
                 (!system_runtime).then_some(principal),
                 runtime_id.clone(),
+                &work,
             )
             .await?;
 
-        if let Err(error) = activate_and_wait_ready(&id, capsule.as_mut()).await {
-            capsule_removal::unload_rejected_runtime(capsule, &id).await;
+        self.finish_initial_load(
+            candidate,
+            runtime_id,
+            &wasm_hash,
+            system_runtime,
+            principal,
+            &manifest_path,
+        )
+        .await
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    async fn finish_initial_load(
+        &self,
+        mut candidate: capsule_runtime::PendingCapsuleLoad,
+        runtime_id: astrid_capsule::registry::RuntimeId,
+        artifact: &astrid_capsule::registry::WasmHash,
+        system_runtime: bool,
+        principal: &PrincipalId,
+        manifest_path: &Path,
+    ) -> Result<(), anyhow::Error> {
+        let id = candidate.capsule().id().clone();
+        if let Err(error) = activate_and_wait_ready(&id, candidate.capsule_mut()).await {
+            candidate.cleanup().await;
             return Err(error);
         }
 
         if !manifest_path.exists() {
-            unload_loaded_capsule_after_source_disappeared(capsule, &id, principal, &manifest_path)
-                .await;
+            unload_loaded_capsule_after_source_disappeared(
+                candidate,
+                &id,
+                principal,
+                manifest_path,
+            )
+            .await;
             return Ok(());
         }
 
-        self.publish_initial_runtime(capsule, runtime_id, &wasm_hash, system_runtime, principal)
+        self.publish_initial_runtime(candidate, runtime_id, artifact, system_runtime, principal)
             .await
     }
 
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     async fn publish_initial_runtime(
         &self,
-        mut candidate: Box<dyn astrid_capsule::capsule::Capsule>,
+        mut candidate: capsule_runtime::PendingCapsuleLoad,
         runtime_id: astrid_capsule::registry::RuntimeId,
         artifact: &astrid_capsule::registry::WasmHash,
         system_runtime: bool,
         principal: &PrincipalId,
     ) -> Result<(), anyhow::Error> {
-        let id = candidate.id().clone();
+        let id = candidate.capsule().id().clone();
         let mut registry = self.capsules.write().await;
         let already_in_view = registry.get_for(principal, &id).is_some();
         let system_winner = system_runtime && registry.contains_system_runtime(&id, artifact);
@@ -1874,26 +1903,19 @@ impl Kernel {
                 }
             }
             drop(registry);
-            candidate.request_cancel();
-            if let Err(error) = candidate.unload().await {
-                tracing::warn!(capsule_id = %id, %principal, %error, "Redundant capsule candidate failed to unload");
-            }
+            candidate.cleanup().await;
             return Ok(());
         }
 
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-        let identity = capsule_audit::CapsuleIdentity::of(candidate.as_ref());
+        let identity = capsule_audit::CapsuleIdentity::of(candidate.capsule());
         let owner = Some(principal.clone());
         if let Err(publication) =
-            registry.try_register_reserved_runtime(candidate, runtime_id, principal, owner)
+            registry.try_register_reserved_runtime(candidate.take(), runtime_id, principal, owner)
         {
             drop(registry);
-            let mut candidate = publication.capsule;
-            candidate.retire();
-            candidate.request_cancel();
-            if let Err(cleanup) = candidate.unload().await {
-                tracing::warn!(capsule_id = %id, %cleanup, "Failed to unload rejected publication candidate");
-            }
+            candidate.restore(publication.capsule);
+            candidate.cleanup().await;
             return Err(anyhow::anyhow!(publication.error));
         }
         if let Some(capsule) = registry.get_for(principal, &id) {
@@ -2001,12 +2023,13 @@ impl Kernel {
                 .write()
                 .await
                 .reserve_runtime_id(id.clone(), artifact, actual_scope)?;
-        let capsule = self
+        let mut candidate = self
             .build_capsule_runtime(
                 manifest,
                 &runtime_dir,
                 (!system_runtime).then_some(principal),
                 runtime_id.clone(),
+                work,
             )
             .await?;
         // Own the activated candidate before the first cancellation point in
@@ -2014,7 +2037,7 @@ impl Kernel {
         // the admitted continuation keeps shutdown waiting for its unload.
         let mut pending = capsule_restart::PendingRestart::new(
             PreparedRuntimeReplacement {
-                capsule,
+                capsule: candidate.take(),
                 runtime_id,
                 principal_uid,
                 system_runtime,
@@ -3222,22 +3245,14 @@ fn explicit_workspace_portal_root(installed_dir: &Path) -> Option<PathBuf> {
         .then(|| project_root.to_path_buf())
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 async fn unload_loaded_capsule_after_source_disappeared(
-    mut capsule: Box<dyn astrid_capsule::capsule::Capsule>,
+    mut candidate: capsule_runtime::PendingCapsuleLoad,
     id: &astrid_capsule_types::CapsuleId,
     principal: &PrincipalId,
     manifest_path: &Path,
 ) {
-    capsule.request_cancel();
-    if let Err(e) = capsule.unload().await {
-        tracing::warn!(
-            capsule_id = %id,
-            principal = %principal,
-            path = %manifest_path.display(),
-            error = %e,
-            "Capsule unload failed after source disappeared before registration"
-        );
-    }
+    candidate.cleanup().await;
     tracing::warn!(
         capsule_id = %id,
         principal = %principal,

@@ -3107,6 +3107,12 @@ impl ExecutionEngine for WasmEngine {
             tracker.retire_all();
             tracker.wait_for_all().await;
         }
+        // A run-loop invocation does not pass through invoke_interceptor's
+        // principal tracker. Cancellation is requested above; wait until its
+        // Store-owning task has actually exited before replacement publishes.
+        while self.run_handles.iter().any(|handle| !handle.is_finished()) {
+            astrid_runtime::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     }
 
     async fn wait_ready(&self, timeout: std::time::Duration) -> crate::capsule::ReadyStatus {
@@ -4393,6 +4399,10 @@ fn wasm_exports_contain(name: &str, wasm_bytes: &[u8]) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+#[path = "run_quiescence_tests.rs"]
+mod run_quiescence_tests;
 
 #[cfg(test)]
 mod tests {
