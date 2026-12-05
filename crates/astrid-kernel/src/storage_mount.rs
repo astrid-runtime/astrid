@@ -718,11 +718,15 @@ fn remove_retired_lease(
                 .map_err(|error| format!("clean up storage mount {id}: {error}"))
         },
         |id, retired| {
-            if let Some(kernel) = kernel {
-                kernel
+            if let Some(kernel) = kernel
+                && kernel
                     .storage_mounts
-                    .remove_if(id, |_, current| Arc::ptr_eq(current, retired));
+                    .remove_if(id, |_, current| Arc::ptr_eq(current, retired))
+                    .is_none()
+            {
+                return Err(format!("storage mount {id} removal was not confirmed"));
             }
+            Ok(())
         },
     )?;
     Ok(MountRevocation { mount_id: id })

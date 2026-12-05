@@ -138,7 +138,7 @@ fn failed_endpoint_preserves_mount_cleanup_error<E, Manifest, Directory>(
 fn finish_drained_mount<I, L, Select, Cleanup, Remove>(
     state: &mut State, remaining: usize, id: I, lease: &L, select: Select, cleanup: Cleanup, remove: Remove,
 ) -> (result: (I, Result<bool, String>))
-    where Select: FnOnce(&I, &L) -> bool, Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L),
+    where Select: FnOnce(&I, &L) -> bool, Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L) -> Result<(), String>,
     requires
         old(state).parts() == (true, remaining),
         select.requires((&id, lease)),
@@ -148,8 +148,9 @@ fn finish_drained_mount<I, L, Select, Cleanup, Remove>(
         final(state).parts() == (true, 0usize),
         result.0 == id,
         result.1 == Ok(true) ==> cleanup.ensures((lease,), Ok(()))
-            && remove.ensures((&id, lease), ()),
-        result.1 matches Err(error) ==> cleanup.ensures((lease,), Err(error)),
+            && remove.ensures((&id, lease), Ok(())),
+        result.1 matches Err(error) ==> cleanup.ensures((lease,), Err(error))
+            || cleanup.ensures((lease,), Ok(())) && remove.ensures((&id, lease), Err(error)),
 {
     let (id, lease) = drain_sealed_mount(state, remaining, (id, lease));
     let invoked = crate::mount_retirement::cleanup_before_removal(&id, lease, select, cleanup, remove);
@@ -164,7 +165,7 @@ fn finish_mount_connections<I, L, Select, Cleanup, Remove>(
     connection_count: usize, callback_count: usize,
     id: I, lease: &L, select: Select, cleanup: Cleanup, remove: Remove,
 ) -> (receipt: (I, Result<bool, String>))
-    where Select: FnOnce(&I, &L) -> bool, Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L),
+    where Select: FnOnce(&I, &L) -> bool, Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L) -> Result<(), String>,
     requires
         old(connections).parts().1 == connection_count,
         old(callbacks).parts().1 == callback_count,
@@ -176,8 +177,9 @@ fn finish_mount_connections<I, L, Select, Cleanup, Remove>(
         final(callbacks).parts() == (true, 0usize),
         receipt.0 == id,
         receipt.1 == Ok(true) ==> cleanup.ensures((lease,), Ok(()))
-            && remove.ensures((&id, lease), ()),
-        receipt.1 matches Err(error) ==> cleanup.ensures((lease,), Err(error)),
+            && remove.ensures((&id, lease), Ok(())),
+        receipt.1 matches Err(error) ==> cleanup.ensures((lease,), Err(error))
+            || cleanup.ensures((lease,), Ok(())) && remove.ensures((&id, lease), Err(error)),
 {
     callbacks.close();
     connections.close();
@@ -341,7 +343,7 @@ fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Q, Select, Cleanup, Remove
     compare_previous_credential: C,
     old_listener_attempts: usize,
 ) -> (result: (R, I, Result<bool, String>, (Q, crate::storage_callback::Admission<&'a L, crate::storage_filesystem::StorageFilesystemOperationV1>)))
-    where F: FnOnce(&(), &(G, P), E) -> R, Select: FnOnce(&I, &L) -> bool, Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L),
+    where F: FnOnce(&(), &(G, P), E) -> R, Select: FnOnce(&I, &L) -> bool, Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L) -> Result<(), String>,
     requires
         peers as int + 2 <= usize::MAX,
         !old(state).parts().0,
@@ -357,8 +359,9 @@ fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Q, Select, Cleanup, Remove
         sink.ensures((&(), &(guard, callback), effect), result.0),
         result.1 == revoked_id,
         result.2 == Ok(true) ==> cleanup.ensures((revoked,), Ok(()))
-            && remove.ensures((&revoked_id, revoked), ()),
-        result.2 matches Err(error) ==> cleanup.ensures((revoked,), Err(error)),
+            && remove.ensures((&revoked_id, revoked), Ok(())),
+        result.2 matches Err(error) ==> cleanup.ensures((revoked,), Err(error))
+            || cleanup.ensures((revoked,), Ok(())) && remove.ensures((&revoked_id, revoked), Err(error)),
         result.3.0 == request_id,
         !(result.3.1 is Accepted),
 {

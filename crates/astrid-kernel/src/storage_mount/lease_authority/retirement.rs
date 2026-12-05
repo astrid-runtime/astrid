@@ -33,7 +33,7 @@ pub(crate) fn cleanup_before_removal<I, L, Select, Cleanup, Remove>(
     remove: Remove,
 ) -> (result: Result<bool, String>)
     where Select: FnOnce(&I, &L) -> bool,
-        Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L),
+        Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L) -> Result<(), String>,
     requires
         select.requires((id, lease)),
         cleanup.requires((lease,)),
@@ -41,15 +41,17 @@ pub(crate) fn cleanup_before_removal<I, L, Select, Cleanup, Remove>(
     ensures match result {
         Ok(false) => select.ensures((id, lease), false),
         Ok(true) => select.ensures((id, lease), true)
-            && cleanup.ensures((lease,), Ok(())) && remove.ensures((id, lease), ()),
-        Err(error) => select.ensures((id, lease), true) && cleanup.ensures((lease,), Err(error)),
+            && cleanup.ensures((lease,), Ok(())) && remove.ensures((id, lease), Ok(())),
+        Err(error) => select.ensures((id, lease), true)
+            && (cleanup.ensures((lease,), Err(error))
+                || cleanup.ensures((lease,), Ok(())) && remove.ensures((id, lease), Err(error))),
     },
 {
     if !select(id, lease) {
         return Ok(false);
     }
     cleanup(lease)?;
-    remove(id, lease);
+    remove(id, lease)?;
     Ok(true)
 }
 
