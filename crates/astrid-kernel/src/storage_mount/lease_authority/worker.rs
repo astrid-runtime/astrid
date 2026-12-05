@@ -49,6 +49,11 @@ impl<G, E> Worker<G, E> {
                 Some(permit) => matches.ensures((&permit, &self.binding().1), result.is_some()),
                 None => true,
             },
+            match (result, admission) {
+                (Some(value), Some(permit)) =>
+                    sink.ensures((&permit, &self.binding().0, self.binding().1), value),
+                _ => true,
+            },
     {
         let admission = match admission {
             Some(permit) if matches(&permit, &self.effect) => Some(permit),
@@ -57,7 +62,7 @@ impl<G, E> Worker<G, E> {
         self.run_admitted(admission, sink)
     }
 
-    pub(crate) fn run_admitted<P, R, F>(self, admission: Option<P>, sink: F) -> (result: Option<R>)
+    fn run_admitted<P, R, F>(self, admission: Option<P>, sink: F) -> (result: Option<R>)
         where F: FnOnce(&P, &G, E) -> R,
         requires admission matches Some(permit) ==>
             sink.requires((&permit, &self.binding().0, self.binding().1)),

@@ -118,7 +118,22 @@ fn refuse_queued_mount_effect<G, P, E, R, F>(
     let entered = state.admit();
     assert(!entered);
     let permit = if entered { Some(()) } else { None };
-    crate::worker::Worker::new(guard, effect).retain(callback).run_admitted(permit, sink)
+    crate::worker::Worker::new(guard, effect).retain(callback)
+        .run_matching(permit, |_, _| true, sink)
+}
+
+// A permit is present, but the gate identity comparator refuses it.
+fn refuse_wrong_mount_gate<G, E, P, R, F, M>(
+    guard: G, effect: E, permit: P, compare: M, sink: F,
+) -> (result: Option<R>)
+    where F: FnOnce(&P, &G, E) -> R, M: FnOnce(&P, &E) -> bool,
+    requires
+        compare.requires((&permit, &effect)),
+        !compare.ensures((&permit, &effect), true),
+        sink.requires((&permit, &guard, effect)),
+    ensures result.is_none(),
+{
+    crate::worker::Worker::new(guard, effect).run_matching(Some(permit), compare, sink)
 }
 
 // The scheduler can let revoke seal after effect admission and before the
@@ -143,7 +158,7 @@ fn finish_admitted_mount_effect<G, P, E, R, F>(
     assert(drain.is_none());
     let result = crate::worker::Worker::new(guard, effect)
         .retain(callback)
-        .run_admitted(Some(()), sink);
+        .run_matching(Some(()), |_, _| -> (matches: bool) ensures matches { true }, sink);
     let after_effect = state.release();
     assert(after_effect == Some(false));
     let drain = state.observe_drain();
