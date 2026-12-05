@@ -111,7 +111,7 @@ impl PendingMountIssues {
 }
 
 impl PendingMountIssues {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Reservations> {
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, Reservations> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

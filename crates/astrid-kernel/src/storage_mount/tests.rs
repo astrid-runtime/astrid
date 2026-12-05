@@ -291,7 +291,7 @@ fn callback_endpoint_is_present(path: &Path) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn idle_tick_drains_an_in_flight_read_and_keeps_another_mount() {
+async fn retirement_drains_an_in_flight_read_and_keeps_another_mount() {
     let root = tempfile::tempdir().unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(root.path().join(".astrid"));
     let kernel = Arc::new(crate::test_kernel_with_home(home).await);
