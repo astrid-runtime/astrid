@@ -189,7 +189,7 @@ fn every_effectful_resolved_import_has_a_complete_named_register() {
                 .types
                 .values()
                 .any(|ty| matches!(resolve.types[*ty].kind, TypeDefKind::Resource));
-            (interface.functions.len() > 0 || has_drop).then(|| resolve.id_of(*id).unwrap())
+            (!interface.functions.is_empty() || has_drop).then(|| resolve.id_of(*id).unwrap())
         })
         .collect();
     let mapped: BTreeSet<_> = EFFECT_REGISTERS

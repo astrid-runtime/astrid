@@ -404,6 +404,9 @@ impl elicit::Host for HostState {
         let _operation = self
             .begin_host_operation()
             .map_err(|()| ErrorCode::Cancelled)?;
+        let _device = self
+            .begin_device_operation()
+            .map_err(|()| ErrorCode::Cancelled)?;
         self.effective_secret_store()
             .exists(&key)
             .map_err(|_| ErrorCode::StoreUnavailable)
