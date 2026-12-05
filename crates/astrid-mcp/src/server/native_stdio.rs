@@ -17,9 +17,7 @@
 //! not a custody claim. WASM guest process spawns are a separate path.
 
 use crate::config::ServerConfig;
-#[cfg(not(target_os = "linux"))]
-use crate::error::McpError;
-use crate::error::McpResult;
+use crate::error::{McpError, McpResult};
 
 /// How [`super::StdioStart`] may create the process.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

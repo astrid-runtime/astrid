@@ -205,6 +205,8 @@ async fn failed_mount_cleanup_retains_the_sealed_lease_for_retry() {
         kernel.storage_mounts.get(&lease.mount_id).unwrap().value(),
         &state
     ));
+    assert!(!local_transport::endpoint_is_present(&lease.callback_path).unwrap());
+    assert!(!lease.resource_path.join(LEASE_MANIFEST_NAME).exists());
     assert!(!state.is_live());
     assert!(state.accept_callback().is_none());
     assert_eq!(std::fs::read(&retained).unwrap(), b"leave untouched");
