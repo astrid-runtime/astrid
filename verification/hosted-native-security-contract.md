@@ -575,8 +575,9 @@ fresh writable lease cannot admit any operation, including a write.
 The restart argument depends on termination of the old process and its
 in-process workers, and on the token generator and hash assumptions.
 The checked composition joins an admitted effect and its callback,
-derives the old mount ID from drain evidence, and rejects the old
-credential at a replacement listener under those assumptions. The
+derives the old mount ID from drain evidence, selects cleanup for the
+same drained lease only if the removal adapter succeeds, and rejects
+the old credential at a replacement listener under those assumptions. The
 comparison is supplied to the proof as an input. A live replacement
 requires a callable comparison whose contract rules out a match.
 After acknowledgement, the old gate remains sealed and empty for any
