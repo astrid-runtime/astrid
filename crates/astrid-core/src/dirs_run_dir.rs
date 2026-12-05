@@ -7,6 +7,55 @@ use super::AstridHome;
 
 const VARIABLE: &str = "ASTRID_RUN_DIR";
 
+#[derive(Debug, Clone)]
+pub(super) enum RunDirectory {
+    Ambient,
+    Default,
+    External(PathBuf),
+}
+
+impl AstridHome {
+    /// Capture the validated run-directory selection for one native lifecycle.
+    ///
+    /// # Errors
+    /// Returns an error if the selected run directory is unsafe.
+    pub fn bind_runtime_dir(mut self) -> io::Result<Self> {
+        self.run_dir = match resolved(&self)? {
+            Some(path) => RunDirectory::External(path),
+            None => RunDirectory::Default,
+        };
+        Ok(self)
+    }
+
+    /// Ephemeral runtime directory (`run/`).
+    #[must_use]
+    pub fn run_dir(&self) -> PathBuf {
+        match &self.run_dir {
+            RunDirectory::Ambient => {
+                configured_path(self).unwrap_or_else(|_| self.root.join("run"))
+            },
+            RunDirectory::Default => self.root.join("run"),
+            RunDirectory::External(path) => path.clone(),
+        }
+    }
+
+    /// Reject an `ASTRID_RUN_DIR` override that can overlap durable authority.
+    ///
+    /// Admission calls this before creating the durable root or any running
+    /// projection. Path-only callers get a disposable fallback below the root
+    /// rather than a sentinel file, but they must never drive lifecycle work
+    /// without first passing [`Self::ensure`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the override is empty, relative, traverses a
+    /// parent, is redirected, or is physically equal to, inside, or a parent
+    /// of the durable root.
+    pub fn validate_run_dir(&self) -> io::Result<()> {
+        validate(self)
+    }
+}
+
 pub(super) fn configured_path(home: &AstridHome) -> io::Result<PathBuf> {
     resolved(home).map(|path| path.unwrap_or_else(|| home.root().join("run")))
 }
@@ -16,10 +65,14 @@ pub(super) fn validate(home: &AstridHome) -> io::Result<()> {
 }
 
 fn resolved(home: &AstridHome) -> io::Result<Option<PathBuf>> {
-    let Some(raw) = std::env::var_os(VARIABLE) else {
-        return Ok(None);
+    let path = match &home.run_dir {
+        RunDirectory::Ambient => match std::env::var_os(VARIABLE) {
+            Some(raw) => PathBuf::from(raw),
+            None => return Ok(None),
+        },
+        RunDirectory::Default => return Ok(None),
+        RunDirectory::External(path) => path.clone(),
     };
-    let path = PathBuf::from(raw);
     if path.as_os_str().is_empty() {
         return Err(invalid("must not be empty"));
     }
