@@ -24,18 +24,19 @@ impl Kernel {
     ///
     /// The keyed lifecycle fence remains held until the old view has quiesced,
     /// its final runtime has unloaded, and the refreshed capsule inventory has
-    /// been published.
+    /// been published. Internal principal reclamation waits for this fence
+    /// because it may run after the principal's identity was unlinked.
     ///
     /// # Errors
     ///
-    /// Returns an error if the lifecycle fence stays busy past the deadline
-    /// or the registry fails to unregister a capsule it reported as present.
+    /// Returns an error if the registry fails to unregister a capsule it
+    /// reported as present.
     pub(crate) async fn unload_one_capsule(
         &self,
         id: &CapsuleId,
         principal: &PrincipalId,
     ) -> Result<bool, anyhow::Error> {
-        let view_guard = self.lock_capsule_view_for_removal(id, principal).await?;
+        let view_guard = self.lock_capsule_view(principal, id).await;
         self.unload_one_capsule_with_view_guard(id, principal, &view_guard, None)
             .await
     }

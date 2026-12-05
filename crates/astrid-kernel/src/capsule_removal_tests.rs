@@ -55,7 +55,8 @@ async fn removal_requests_time_out_while_restart_owns_the_view() {
     let id = CapsuleId::new("busy-removal").unwrap();
     let principal = PrincipalId::default();
     let held = kernel.lock_capsule_view(&principal, &id).await;
-    let unload = kernel.unload_one_capsule(&id, &principal);
+    let uid = kernel.principal_directory.uid_for(&principal).unwrap();
+    let unload = kernel.unload_one_capsule_bound(&id, &principal, Some(uid));
     let remove = kernel.remove_one_capsule(&id, &principal, false);
     let (unload, remove) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         tokio::join!(unload, remove)
@@ -74,8 +75,22 @@ async fn removal_requests_time_out_while_restart_owns_the_view() {
             .to_string()
             .contains("lifecycle is busy")
     );
+    let reclaim_unload = kernel.unload_one_capsule(&id, &principal);
+    tokio::pin!(reclaim_unload);
+    assert!(
+        tokio::time::timeout(
+            kernel
+                .runtime_limits
+                .restart_quiesce_timeout
+                .saturating_mul(2),
+            &mut reclaim_unload,
+        )
+        .await
+        .is_err(),
+        "internal reclamation must keep waiting beyond the management deadline"
+    );
     drop(held);
-    assert!(!kernel.unload_one_capsule(&id, &principal).await.unwrap());
+    assert!(!reclaim_unload.await.unwrap());
 }
 
 #[async_trait::async_trait]

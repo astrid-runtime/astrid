@@ -611,9 +611,10 @@ pub struct TimeoutsSection {
     /// instead of SIGKILL. Unlike `idle_secs` / `approval_secs`, workspace
     /// config may raise this value.
     pub daemon_ready_secs: u64,
-    /// Maximum time to drain admitted work from an old capsule generation
-    /// during live restart. Expiry leaves that generation retired; a later
-    /// restart may retry. Workspace config may shorten, but not extend, it.
+    /// Time budget for live restart drainage, and for both the view-lock and
+    /// response waits of manual unload and removal requests. Restart expiry
+    /// leaves the old generation retired so a later restart can retry.
+    /// Workspace config may only shorten this budget.
     pub restart_quiesce_secs: u64,
 }
 
