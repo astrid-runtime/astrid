@@ -122,6 +122,41 @@ mod tests {
     use super::RuntimeWork;
 
     #[tokio::test]
+    async fn panicking_blocking_worker_releases_nested_and_owned_permits() {
+        use std::sync::Arc;
+        use tokio::sync::oneshot;
+
+        let work = Arc::new(RuntimeWork::default());
+        let callback = work.admit_owned().unwrap();
+        let worker_gate = Arc::clone(&work);
+        let (entered, admitted) = oneshot::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        let worker = tokio::task::spawn_blocking(move || {
+            let _callback = callback;
+            let _effect = worker_gate.admit().unwrap();
+            entered.send(()).unwrap();
+            resume
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            panic!("exercise worker unwinding");
+        });
+        admitted.await.unwrap();
+        let mut close = std::pin::pin!(work.close_and_drain());
+        std::future::poll_fn(|cx| {
+            assert!(close.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        release.send(()).unwrap();
+        assert!(worker.await.unwrap_err().is_panic());
+        let drain = tokio::time::timeout(std::time::Duration::from_secs(5), close)
+            .await
+            .unwrap();
+        drain.acknowledge(&work, ());
+        assert!(work.admit().is_none());
+    }
+
+    #[tokio::test]
     async fn owned_observer_work_drains_before_close() {
         let work = std::sync::Arc::new(RuntimeWork::default());
         let permit = work.admit_owned().unwrap();
