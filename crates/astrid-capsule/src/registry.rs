@@ -29,7 +29,7 @@ mod uplinks;
 mod view_owner;
 pub use runtime_id::{RuntimeId, RuntimeKey, RuntimeScope, WasmHash};
 
-fn capsule_source_uuid(id: &CapsuleId, artifact: &WasmHash) -> Uuid {
+pub(crate) fn capsule_source_uuid(id: &CapsuleId, artifact: &WasmHash) -> Uuid {
     const CAPSULE_ID_NAMESPACE: Uuid = Uuid::from_u128(0x310714d5_9c6d_4c94_8187_75258f393bb6);
     let seed = format!("{}\0{}", id.as_str(), artifact.as_str());
     Uuid::new_v5(&CAPSULE_ID_NAMESPACE, seed.as_bytes())

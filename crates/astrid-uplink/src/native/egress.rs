@@ -52,6 +52,40 @@ struct PendingReply {
     phase: Phase,
 }
 
+/// The guest host may emit a native response only with the dispatch-selected
+/// producer ticket. Kernel replies have the reserved nil source. Recheck the
+/// ticket when dequeuing, because a generation can retire after enqueue.
+fn response_producer_allows(event: &AstridEvent) -> bool {
+    let AstridEvent::Ipc { metadata, message } = event else {
+        return true;
+    };
+    // Native kernel publishers use a non-nil session source too. Only the
+    // guest IPC host can set `wasm_guest`, and it cannot let the guest change
+    // that metadata or attach a response ticket through the wire format.
+    if metadata.source != "wasm_guest"
+        || !message
+            .topic
+            .as_str()
+            .starts_with(Topic::KERNEL_RESPONSE_PREFIX)
+    {
+        return true;
+    }
+    message.response_ticket.as_ref().is_some_and(|ticket| {
+        message.principal.as_deref().is_some_and(|principal| {
+            ticket.matches_frame(
+                &message.topic,
+                principal,
+                message.request_owner,
+                message.source_id,
+            )
+        })
+    })
+}
+
+fn queued_response_producer_allows(event: &AstridEvent) -> bool {
+    response_producer_allows(event)
+}
+
 #[derive(Default)]
 struct QueueState {
     events: DeliveryQueue<QueuedFrame>,
@@ -270,7 +304,9 @@ impl Registry {
         let Some(message) = event_message(event) else {
             return;
         };
-        if !routing::egress_allowed(event_topic(event).unwrap_or_default()) {
+        if !routing::egress_allowed(event_topic(event).unwrap_or_default())
+            || !response_producer_allows(event)
+        {
             return;
         }
 
@@ -774,7 +810,12 @@ impl EgressQueue {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 match state.events.receive() {
-                    Receipt::Event(event) => return Ok(event),
+                    Receipt::Event(event) => {
+                        if queued_response_producer_allows(&event.event) {
+                            return Ok(event);
+                        }
+                        continue;
+                    },
                     Receipt::Closed => return Err(RecvError::Lagged),
                     Receipt::Empty => {},
                 }
@@ -788,10 +829,16 @@ impl EgressQueue {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match state.events.receive() {
-            Receipt::Event(event) => Ok(event),
-            Receipt::Closed => Err(TryRecvError::Lagged),
-            Receipt::Empty => Err(TryRecvError::Empty),
+        loop {
+            match state.events.receive() {
+                Receipt::Event(event) => {
+                    if queued_response_producer_allows(&event.event) {
+                        return Ok(event);
+                    }
+                },
+                Receipt::Closed => return Err(TryRecvError::Lagged),
+                Receipt::Empty => return Err(TryRecvError::Empty),
+            }
         }
     }
 }

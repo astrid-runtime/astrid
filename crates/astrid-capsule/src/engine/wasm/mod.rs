@@ -2169,6 +2169,7 @@ impl ExecutionEngine for WasmEngine {
             let memory_ledger = memory_ledger.clone();
             let st_principal = ctx.principal.clone();
             let st_system_runtime = system_runtime;
+            let st_runtime_generation = self.runtime_id.as_ref().map(crate::registry::RuntimeId::generation);
             let st_capsule_registry = ctx.capsule_registry.clone();
             let st_allowance_store = ctx.allowance_store.clone();
             let st_secret_elicits = ctx.secret_elicits.clone();
@@ -2241,6 +2242,7 @@ impl ExecutionEngine for WasmEngine {
                 system_runtime: st_system_runtime,
                 runtime_owner_uid,
                 capsule_uuid,
+                runtime_generation: st_runtime_generation,
                 caller_context: None,
                 interceptor_active: false,
                 invocation_kv: None,
@@ -3721,6 +3723,7 @@ async fn build_lifecycle_host_state(
         system_runtime: false,
         runtime_owner_uid: admitted_uid,
         capsule_uuid: uuid::Uuid::new_v4(),
+        runtime_generation: None,
         caller_context: None,
         interceptor_active: false,
         invocation_kv: None,

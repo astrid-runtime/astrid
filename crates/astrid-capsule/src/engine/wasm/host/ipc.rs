@@ -69,7 +69,7 @@ const KERNEL_ADMIN_RESPONSE_PREFIX: &str = "astrid.v1.admin.response.";
 /// kernel clients use one-segment suffixes. A manifest's trailing wildcard
 /// covers both depths, so this guard reserves the correlated shape before
 /// consulting the manifest; producer binding for one-segment replies is
-/// tracked separately in #2583.
+/// enforced by the host-selected response ticket below.
 fn reserved_guest_reply_topic(topic: &str) -> bool {
     astrid_events::ipc::delivery_failure::is_failure_topic(topic)
         || topic
@@ -225,6 +225,7 @@ struct PublishAuthority<'a> {
     origin: astrid_events::ipc::MessageOrigin,
     transport_uid: Option<astrid_core::PrincipalUid>,
     socket_session: Option<&'a astrid_core::profile::device_sessions::DeviceSession>,
+    reply_ticket_eligible: bool,
 }
 
 /// Shared publish path used by [`ipc::Host::publish`] and
@@ -259,6 +260,7 @@ async fn publish_inner(
         origin,
         transport_uid,
         socket_session,
+        reply_ticket_eligible,
     } = authority;
 
     let transport_binding = transport_uid.map(|uid| (principal.clone(), uid));
@@ -287,6 +289,28 @@ async fn publish_inner(
     if topic.starts_with(KERNEL_ADMIN_RESPONSE_PREFIX) {
         return Err(ErrorCode::CapabilityDenied);
     }
+    // Every one-segment native response is host-owned unless this exact
+    // invocation received the selected broker reply ticket. The source UUID alone
+    // is content-derived and can recur after a same-artifact reload; the
+    // ticket also binds the current runtime generation and request owner.
+    let response_ticket = if topic.starts_with(Topic::KERNEL_RESPONSE_PREFIX) {
+        let ticket = reply_ticket_eligible
+            .then(|| state.caller_context.as_ref()?.response_ticket.as_ref())
+            .flatten()
+            .filter(|ticket| {
+                ticket.authorizes(
+                    &Topic::from_raw(&topic),
+                    principal.as_str(),
+                    request_owner,
+                    state.capsule_uuid,
+                    state.runtime_generation,
+                )
+            })
+            .ok_or(ErrorCode::CapabilityDenied)?;
+        Some(ticket.clone())
+    } else {
+        None
+    };
     if topic.len() > 256 {
         return Err(ErrorCode::InvalidInput);
     }
@@ -367,6 +391,7 @@ async fn publish_inner(
     if let Some(owner) = request_owner {
         message = message.with_request_owner(owner);
     }
+    message.response_ticket = response_ticket.clone();
 
     message.delivery_id = delivery_id;
     message.transport_principal_uid = transport_uid.map(|uid| *uid.as_bytes());
@@ -396,7 +421,14 @@ async fn publish_inner(
     let _operation = state
         .begin_host_operation()
         .map_err(|()| ErrorCode::CapabilityDenied)?;
-    if cancel_token.is_cancelled() {
+    // Retirement while waiting must not let the old invocation commit an
+    // effect after its view has been revoked. Dropping releases all permits.
+    if !state.invocation_authority_active()
+        || cancel_token.is_cancelled()
+        || response_ticket
+            .as_ref()
+            .is_some_and(|ticket| !ticket.is_live())
+    {
         return Err(ErrorCode::CapabilityDenied);
     }
     let published = match transport_binding {
@@ -465,6 +497,7 @@ async fn publish_for_caller(
         origin,
         transport_uid,
         socket_session: None,
+        reply_ticket_eligible: true,
     };
     publish_inner(state, topic, payload, authority).await
 }
@@ -612,6 +645,7 @@ impl ipc::Host for HostState {
                     origin,
                     transport_uid: signed.as_ref().map(|(socket, _)| socket.principal_uid),
                     socket_session: session,
+                    reply_ticket_eligible: false,
                 },
             );
             match session {

@@ -309,6 +309,9 @@ pub struct HostState {
     pub interceptor_active: bool,
     /// The unique session UUID for this plugin's execution state.
     pub capsule_uuid: uuid::Uuid,
+    /// Kernel-reserved runtime incarnation; absent test/compatibility state
+    /// cannot publish a selected native broker reply.
+    pub(crate) runtime_generation: Option<u64>,
     /// Workspace root directory (file operations are confined here).
     ///
     /// For a non-git workspace this is the copy-on-write **merged** path (an

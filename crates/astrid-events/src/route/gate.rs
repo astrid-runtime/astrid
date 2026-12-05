@@ -1,6 +1,11 @@
 //! Shared publication gate for staged routed subscriptions.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use astrid_types::Topic;
+use astrid_types::ipc::{RequestOwnerId, ResponseTicket};
+use uuid::Uuid;
 
 mod state;
 
@@ -19,6 +24,7 @@ impl std::fmt::Debug for state::GateState {
 #[derive(Clone, Debug)]
 pub struct RouteAdmissionGate {
     state: Arc<state::GateState>,
+    response_live: Arc<AtomicBool>,
     commit: Arc<parking_lot::Mutex<()>>,
     retired: Arc<tokio::sync::Notify>,
 }
@@ -35,6 +41,7 @@ impl RouteAdmissionGate {
     pub fn published() -> Self {
         Self {
             state: Arc::new(state::GateState::new(true)),
+            response_live: Arc::new(AtomicBool::new(true)),
             commit: Arc::new(parking_lot::Mutex::new(())),
             retired: Arc::new(tokio::sync::Notify::new()),
         }
@@ -45,6 +52,7 @@ impl RouteAdmissionGate {
     pub fn staged() -> Self {
         Self {
             state: Arc::new(state::GateState::new(false)),
+            response_live: Arc::new(AtomicBool::new(false)),
             commit: Arc::new(parking_lot::Mutex::new(())),
             retired: Arc::new(tokio::sync::Notify::new()),
         }
@@ -54,11 +62,15 @@ impl RouteAdmissionGate {
     pub fn publish(&self) {
         let _guard = self.commit.lock();
         self.state.publish();
+        if state::admits(self.state.observe()) {
+            self.response_live.store(true, Ordering::Release);
+        }
     }
 
     /// Atomically reject all future events for a retiring runtime.
     pub fn retire(&self) {
         let _guard = self.commit.lock();
+        self.response_live.store(false, Ordering::Release);
         self.state.retire();
         self.retired.notify_waiters();
     }
@@ -72,6 +84,27 @@ impl RouteAdmissionGate {
     /// Linearize delivery after extracting the payload from its private queue.
     pub(super) fn release<T>(&self, pending: T) -> Option<T> {
         state::release(self.state.observe(), pending)
+    }
+
+    /// Mint host-only reply authority for this exact live runtime generation.
+    #[must_use]
+    pub fn response_ticket(
+        &self,
+        topic: Topic,
+        principal: String,
+        owner: RequestOwnerId,
+        source_id: Uuid,
+        generation: u64,
+    ) -> Option<ResponseTicket> {
+        let _guard = self.commit_guard()?;
+        Some(ResponseTicket::from_host_generation(
+            topic,
+            principal,
+            owner,
+            source_id,
+            generation,
+            Arc::downgrade(&self.response_live),
+        ))
     }
 
     /// Wait for permanent retirement, including retirement before registration.
@@ -186,5 +219,31 @@ mod tests {
         });
         assert!(!gate.is_published());
         assert!(gate.commit_guard().is_none());
+    }
+
+    #[test]
+    fn response_ticket_expires_when_generation_is_retired_or_dropped() {
+        let topic = Topic::kernel_response("request-id");
+        let owner = RequestOwnerId::generate();
+        let source = Uuid::new_v4();
+        let gate = RouteAdmissionGate::published();
+        let ticket = gate
+            .response_ticket(topic.clone(), "alice".into(), owner, source, 7)
+            .unwrap();
+        assert!(ticket.authorizes(&topic, "alice", Some(owner), source, Some(7)));
+        gate.retire();
+        assert!(!ticket.is_live());
+        gate.publish();
+        assert!(
+            !ticket.is_live(),
+            "retired generation cannot revive its ticket"
+        );
+
+        let gate = RouteAdmissionGate::published();
+        let ticket = gate
+            .response_ticket(topic, "alice".into(), owner, source, 8)
+            .unwrap();
+        drop(gate);
+        assert!(!ticket.is_live());
     }
 }

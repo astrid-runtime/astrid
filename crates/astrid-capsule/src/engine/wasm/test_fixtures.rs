@@ -106,6 +106,7 @@ pub(crate) fn minimal_host_state(rt: tokio::runtime::Handle) -> HostState {
         system_runtime: false,
         runtime_owner_uid: None,
         capsule_uuid: uuid::Uuid::new_v4(),
+        runtime_generation: None,
         caller_context: None,
         interceptor_active: false,
         invocation_kv: None,

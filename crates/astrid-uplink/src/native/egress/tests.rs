@@ -6,6 +6,50 @@ use astrid_types::ipc::{IpcMessage, IpcPayload};
 use super::*;
 
 #[test]
+fn forged_and_retired_broker_replies_never_reach_native_socket() {
+    let bus = Arc::new(EventBus::new());
+    let registry = Registry::install(&bus);
+    let owner = RequestOwnerId::generate();
+    let mut socket = registry.subscribe("alice".to_owned(), DeviceStamp::default(), owner);
+    let topic = Topic::kernel_response("request-id");
+    let source = uuid::Uuid::new_v4();
+    let reply = || {
+        IpcMessage::new(
+            topic.clone(),
+            IpcPayload::RawJson(serde_json::json!({"kind":"tool.call"})),
+            source,
+        )
+        .with_principal("alice")
+        .with_request_owner(owner)
+    };
+    bus.publish(AstridEvent::Ipc {
+        metadata: EventMetadata::new("wasm_guest"),
+        message: reply(),
+    });
+    assert!(matches!(socket.try_recv(), Err(TryRecvError::Empty)));
+
+    let gate = astrid_events::RouteAdmissionGate::published();
+    let mut selected = reply();
+    selected.response_ticket =
+        gate.response_ticket(topic.clone(), "alice".to_owned(), owner, source, 7);
+    bus.publish(AstridEvent::Ipc {
+        metadata: EventMetadata::new("wasm_guest"),
+        message: selected,
+    });
+    gate.retire();
+    assert!(matches!(socket.try_recv(), Err(TryRecvError::Empty)));
+
+    bus.publish(AstridEvent::Ipc {
+        metadata: EventMetadata::new("kernel_router"),
+        message: reply(),
+    });
+    assert!(
+        socket.try_recv().is_ok(),
+        "native kernel producer remains valid"
+    );
+}
+
+#[test]
 fn terminal_failure_is_delivered_only_to_its_captured_owner() {
     let owner = RequestOwnerId::generate();
     let foreign = RequestOwnerId::generate();
