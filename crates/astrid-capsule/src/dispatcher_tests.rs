@@ -26,10 +26,10 @@ mod consumer_lifecycle_tests;
 mod delivery_tests;
 #[path = "dispatcher/failure_tests.rs"]
 mod failure_tests;
-#[path = "dispatcher/reply_tests.rs"]
-mod reply_tests;
 #[path = "dispatcher_grant_identity_tests.rs"]
 mod grant_identity_tests;
+#[path = "dispatcher/reply_tests.rs"]
+mod reply_tests;
 
 /// A minimal mock capsule for dispatch tests.
 #[derive(Clone)]
