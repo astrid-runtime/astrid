@@ -12,7 +12,7 @@ impl ServerManager {
     /// A manager override wins. Otherwise this is [`SandboxPolicy::from_env`],
     /// the same `ASTRID_SANDBOX_POLICY` value the sandbox builder reads.
     #[cfg(target_os = "linux")]
-    fn effective_sandbox_policy(&self) -> astrid_workspace::SandboxPolicy {
+    pub(super) fn effective_sandbox_policy(&self) -> astrid_workspace::SandboxPolicy {
         self.sandbox_policy_override
             .unwrap_or_else(astrid_workspace::SandboxPolicy::from_env)
     }
@@ -65,7 +65,9 @@ const UNTRUSTED_LINUX_SANDBOX_OFF: &str =
 /// Returns [`McpError::AuthorizationFailed`] when `policy` is
 /// [`astrid_workspace::SandboxPolicy::Off`].
 #[cfg(any(test, target_os = "linux"))]
-fn admit_untrusted_linux_sandbox(policy: astrid_workspace::SandboxPolicy) -> McpResult<()> {
+pub(super) fn admit_untrusted_linux_sandbox(
+    policy: astrid_workspace::SandboxPolicy,
+) -> McpResult<()> {
     if policy == astrid_workspace::SandboxPolicy::Off {
         return Err(McpError::AuthorizationFailed {
             reason: UNTRUSTED_LINUX_SANDBOX_OFF.to_owned(),

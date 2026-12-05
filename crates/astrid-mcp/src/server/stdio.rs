@@ -22,7 +22,7 @@ use crate::config::ServerConfig;
 use crate::error::McpError;
 use crate::error::McpResult;
 
-/// How [`super::ServerManager::connect_stdio_server`] may create the process.
+/// How [`super::ServerManager::start_stdio_server`] may create the process.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum NativeStdioLaunch {
     /// Explicit operator exclusion: direct, unsandboxed, inherits the daemon
