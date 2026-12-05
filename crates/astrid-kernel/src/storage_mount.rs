@@ -428,18 +428,27 @@ pub(crate) async fn sync_lease(
     .map_err(|error| format!("mount sync worker failed: {error}"))?
 }
 
+/// The mount selected by a completed explicit revocation.
+#[derive(Debug)]
+pub(crate) struct MountRevocation {
+    mount_id: StorageMountId,
+}
+
+impl MountRevocation {
+    pub(crate) fn mount_id(self) -> StorageMountId {
+        self.mount_id
+    }
+}
+
 /// Revoke one lease and drain its accepted callbacks before cleanup.
 pub(crate) async fn revoke_lease(
     kernel: &Kernel,
     caller: &PrincipalId,
     allow_cross_owner: bool,
     mount_id: StorageMountId,
-) -> Result<(), String> {
-    finish_revoke(
-        kernel,
-        owned_lease(kernel, caller, allow_cross_owner, mount_id)?,
-    )
-    .await
+) -> Result<MountRevocation, String> {
+    let state = owned_lease(kernel, caller, allow_cross_owner, mount_id)?;
+    Ok(retire_lease(Some(kernel), &state).await)
 }
 
 /// Revoke a projection lease if it is still recorded.
@@ -455,7 +464,10 @@ pub(crate) async fn revoke_lease_if_present(
 ) -> Result<(), String> {
     match lookup_lease(kernel, caller, allow_cross_owner, mount_id)? {
         None => Ok(()),
-        Some(state) => finish_revoke(kernel, state).await,
+        Some(state) => {
+            retire_lease(Some(kernel), &state).await;
+            Ok(())
+        },
     }
 }
 
@@ -492,17 +504,18 @@ fn owned_lease(
     Ok(state)
 }
 
-async fn finish_revoke(kernel: &Kernel, state: Arc<StorageMountLeaseState>) -> Result<(), String> {
-    retire_lease(Some(kernel), &state).await;
-    Ok(())
-}
-
-async fn retire_lease(kernel: Option<&Kernel>, state: &Arc<StorageMountLeaseState>) {
+async fn retire_lease(
+    kernel: Option<&Kernel>,
+    state: &Arc<StorageMountLeaseState>,
+) -> MountRevocation {
     state.seal_callbacks();
     // A callback waiting for the mutation lock still owns its lease permit.
     // Drain without either the mutation lock or the issue reservation lock.
     let drained = state.callbacks.close_and_drain().await;
     remove_retired_lease(kernel, state, drained);
+    MountRevocation {
+        mount_id: state.issued.scope.id,
+    }
 }
 
 fn remove_retired_lease(

@@ -1860,7 +1860,10 @@ async fn check_worker_drain(case: WorkerCase) {
                 if code == "stale-lease"
         ));
     }
-    revocation.await.unwrap().unwrap();
+    assert_eq!(
+        revocation.await.unwrap().unwrap().mount_id(),
+        lease.mount_id
+    );
     assert_eq!(state.in_flight_mutations.load(Ordering::Acquire), 0);
     assert_eq!(state.dirty.load(Ordering::Acquire), sync);
     assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));

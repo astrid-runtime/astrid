@@ -518,7 +518,9 @@ the closure. Revocation waits for the counted work before conditionally
 removing the same lease instance from the registry. The checked gate
 produces a drain observation only when it is sealed and empty. The
 runtime binds that observation to the specific gate, and removal
-requires the observation for the lease being retired. Path cleanup alone
+requires the observation for the lease being retired. The administrative
+success response takes its mount ID from the completed revocation receipt.
+Path cleanup alone
 does not establish authority retirement.
 
 The replacement kernel and the restart test fixture use the same
