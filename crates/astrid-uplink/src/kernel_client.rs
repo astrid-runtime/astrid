@@ -555,6 +555,14 @@ mod tests {
             "reload_capsules"
         );
         assert_eq!(
+            topic_suffix(&KernelRequest::ReloadCapsule { id: "demo".into() }),
+            "reload_capsule"
+        );
+        assert_eq!(
+            topic_suffix(&KernelRequest::UnloadCapsule { id: "demo".into() }),
+            "unload_capsule"
+        );
+        assert_eq!(
             topic_suffix(&KernelRequest::Shutdown { reason: None }),
             "shutdown"
         );
@@ -727,6 +735,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let req = read_request_frame(&mut srv_read).await;
             let topic = response_topic_of(&req);
+            assert!(topic.starts_with("astrid.v1.response.unload_capsule."));
             // Three keepalives, then the real answer.
             for _ in 0..3 {
                 write_response(&mut srv_write, &topic, &KernelResponse::Working)
@@ -736,16 +745,19 @@ mod tests {
             write_response(
                 &mut srv_write,
                 &topic,
-                &KernelResponse::Success(serde_json::json!({ "ok": true })),
+                &KernelResponse::Success(serde_json::json!({ "status": "unloaded" })),
             )
             .await
             .unwrap();
         });
 
         let mut client = test_client(client_stream, Duration::from_secs(5));
-        let resp = client.request(KernelRequest::GetStatus).await.unwrap();
+        let resp = client
+            .request(KernelRequest::UnloadCapsule { id: "demo".into() })
+            .await
+            .unwrap();
         assert!(
-            matches!(resp, KernelResponse::Success(v) if v == serde_json::json!({ "ok": true })),
+            matches!(resp, KernelResponse::Success(v) if v == serde_json::json!({ "status": "unloaded" })),
             "terminal Success must be returned, keepalives swallowed",
         );
         server.await.unwrap();

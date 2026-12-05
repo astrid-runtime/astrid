@@ -36,15 +36,7 @@ pub(crate) async fn nudge_daemon_reload(capsule_ids: &[String]) {
     if !daemon_socket_reachable().await {
         return;
     }
-    // One fresh session UUID, used for BOTH the connection's SessionId and each
-    // message source_id, so these requests are attributed to a real client
-    // session — never the reserved nil UUID, which is SYSTEM_SESSION_UUID.
-    let session_uuid = uuid::Uuid::new_v4();
-    let session = astrid_core::SessionId::from_uuid(session_uuid);
-    let mut client = match classify_live_client(
-        crate::socket_client::connect_for_workspace(session, crate::principal::current(), None)
-            .await,
-    ) {
+    let mut client = match connect_live_client().await {
         Ok(Some(client)) => client,
         Ok(None) => return,
         Err(error) => {
@@ -54,50 +46,25 @@ pub(crate) async fn nudge_daemon_reload(capsule_ids: &[String]) {
     };
 
     for id in capsule_ids {
-        let Ok(val) = serde_json::to_value(KernelRequest::ReloadCapsule { id: id.clone() }) else {
-            continue;
-        };
-        // Per-request correlation suffix: the kernel router mirrors the
-        // request-topic suffix onto the response topic, so a slow or timed-out
-        // reload's late response can never be mis-read as the next capsule's
-        // response in this loop.
-        let correlation = uuid::Uuid::new_v4().simple().to_string();
-        let request_topic = astrid_types::Topic::reload_capsule_request(&correlation);
-        let response_topic = astrid_types::Topic::reload_capsule_response(&correlation);
-        let msg = astrid_types::ipc::IpcMessage::new(
-            request_topic,
-            astrid_types::ipc::IpcPayload::RawJson(val),
-            session_uuid,
-        );
-        if client.send_message(msg).await.is_err() {
-            continue;
-        }
-
-        // Confirm the daemon reloaded (it replies only after the load completes),
-        // so the line we print is truthful. A timeout is non-fatal.
-        let Ok(raw) = client
-            .read_until_topic(response_topic.as_str(), std::time::Duration::from_secs(15))
+        match client
+            .request(KernelRequest::ReloadCapsule { id: id.clone() })
             .await
-        else {
-            eprintln!(
-                "Note: installed '{id}' to disk, but the running daemon didn't confirm a live reload in time — it will load on the next daemon start."
-            );
-            continue;
-        };
-
-        match crate::socket_client::SocketClient::extract_kernel_response(&raw) {
-            Some(KernelResponse::Success(_)) => {
+        {
+            Ok(KernelResponse::Success(_)) => {
                 eprintln!("Live: the running daemon loaded '{id}' — no restart needed.");
             },
-            Some(KernelResponse::Error(reason)) => {
+            Ok(KernelResponse::Error(reason)) => {
                 eprintln!(
                     "Note: installed '{id}' to disk, but the daemon declined a live reload ({reason}); it will load on the next daemon start."
                 );
             },
-            _ => {
+            Err(error) if error.is_timeout() => {
                 eprintln!(
-                    "Note: installed '{id}' to disk, but couldn't confirm a live reload; it will load on the next daemon start."
+                    "Note: installed '{id}' to disk, but the running daemon didn't confirm a live reload in time and may still be working."
                 );
+            },
+            _ => {
+                eprintln!("Note: installed '{id}' to disk, but couldn't confirm a live reload.");
             },
         }
     }
@@ -122,43 +89,22 @@ pub(crate) async fn try_daemon_unload(capsule_id: &str) -> anyhow::Result<LiveUn
     if capsule_id.is_empty() || !daemon_socket_reachable().await {
         return Ok(LiveUnload::NoDaemon);
     }
-    let session_uuid = uuid::Uuid::new_v4();
-    let session = astrid_core::SessionId::from_uuid(session_uuid);
-    let Some(mut client) = classify_live_client(
-        crate::socket_client::connect_for_workspace(session, crate::principal::current(), None)
-            .await,
-    )
-    .context("refusing to unload from a daemon with a different workspace selection")?
+    let Some(mut client) = connect_live_client()
+        .await
+        .context("refusing to unload from a daemon with a different workspace selection")?
     else {
         return Ok(LiveUnload::NoDaemon);
     };
 
-    let val = serde_json::to_value(KernelRequest::UnloadCapsule {
-        id: capsule_id.to_string(),
-    })
-    .context("failed to encode live capsule unload request")?;
-    let correlation = uuid::Uuid::new_v4().simple().to_string();
-    let request_topic =
-        astrid_types::Topic::kernel_request(format!("unload_capsule.{correlation}"));
-    let response_topic =
-        astrid_types::Topic::kernel_response(format!("unload_capsule.{correlation}"));
-    let msg = astrid_types::ipc::IpcMessage::new(
-        request_topic,
-        astrid_types::ipc::IpcPayload::RawJson(val),
-        session_uuid,
-    );
-    client
-        .send_message(msg)
-        .await
-        .context("failed to send live capsule unload request")?;
-
-    let raw = client
-        .read_until_topic(response_topic.as_str(), std::time::Duration::from_secs(15))
+    let response = client
+        .request(KernelRequest::UnloadCapsule {
+            id: capsule_id.to_string(),
+        })
         .await
         .context("running daemon did not confirm live capsule unload")?;
 
-    match crate::socket_client::SocketClient::extract_kernel_response(&raw) {
-        Some(KernelResponse::Success(data)) => {
+    match response {
+        KernelResponse::Success(data) => {
             match data.get("status").and_then(serde_json::Value::as_str) {
                 Some("unloaded") => Ok(LiveUnload::Unloaded),
                 Some("not_loaded") => Ok(LiveUnload::NotLoaded),
@@ -166,7 +112,7 @@ pub(crate) async fn try_daemon_unload(capsule_id: &str) -> anyhow::Result<LiveUn
                 None => bail!("running daemon returned unload success without a status"),
             }
         },
-        Some(KernelResponse::Error(reason)) => {
+        KernelResponse::Error(reason) => {
             bail!("running daemon declined live capsule unload: {reason}")
         },
         _ => bail!("running daemon returned a malformed live capsule unload response"),
@@ -178,6 +124,15 @@ async fn daemon_socket_reachable() -> bool {
     matches!(
         astrid_core::local_transport::connect_outcome(&path).await,
         Ok(astrid_core::local_transport::ConnectOutcome::Connected(_))
+    )
+}
+
+async fn connect_live_client() -> anyhow::Result<Option<astrid_uplink::KernelClient>> {
+    classify_live_client(
+        crate::socket_client::connect_workspace_client(None, || {
+            astrid_uplink::KernelClient::connect(crate::principal::current())
+        })
+        .await,
     )
 }
 
