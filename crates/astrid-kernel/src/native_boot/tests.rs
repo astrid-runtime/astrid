@@ -97,6 +97,48 @@ fn interrupt_retirement(home: &AstridHome, store: RuntimePrincipalStore, singlet
     drop(singleton);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_boot_keeps_the_recovered_principal_fences() {
+    use astrid_core::PrincipalId;
+    use astrid_core::profile::device_sessions::DeviceSessionError;
+    use astrid_storage::OwnershipStore;
+
+    let (directory, home, store, singleton, _) = fixture().await;
+    let retiring = PrincipalId::new("retiring-at-boot").unwrap();
+    let ownership = OwnershipStore::new(store.kv(), store.principal_directory()).unwrap();
+    drop(
+        ownership
+            .guard_legacy_alias_deletion(retiring.clone())
+            .await
+            .unwrap(),
+    );
+    drop(ownership);
+    store.pack_and_retire_runtime_projection(&home).unwrap();
+    drop(store);
+    drop(singleton);
+
+    let (kernel, _) = crate::Kernel::boot_configured_in_home(
+        home,
+        astrid_core::SessionId::new(),
+        directory.path().join("workspace"),
+        std::collections::HashMap::new(),
+        WorkspaceLayout::default(),
+        |_| Ok(Default::default()),
+    )
+    .await
+    .unwrap();
+
+    assert!(kernel.capabilities.is_principal_retiring(&retiring).await);
+    assert!(matches!(
+        kernel.device_sessions.challenge(retiring),
+        Err(DeviceSessionError::PrincipalRetiring)
+    ));
+    let unrelated = PrincipalId::new("unrelated-at-boot").unwrap();
+    assert!(!kernel.capabilities.is_principal_retiring(&unrelated).await);
+    assert!(kernel.device_sessions.challenge(unrelated).is_ok());
+    kernel.shutdown(None).await;
+}
+
 #[tokio::test]
 async fn interrupted_retirement_resumes_before_home_ensure_through_native_boot() {
     let (_directory, home, store, singleton, ledger) = fixture().await;
