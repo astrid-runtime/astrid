@@ -1,11 +1,12 @@
-//! Compose the production broker ticket, native recipient and live socket selectors.
-//! The native route supplies these observations from one queued frame and socket.
+//! Compose the broker ticket checked at dequeue with recipient and socket checks.
+//! `AdmittedFrame` retains the checked event. Ticket retirement after dequeue
+//! does not rescind that admission; the recipient is checked at the socket.
 use vstd::prelude::*;
 
 verus! {
 
 fn broker_reply_to_socket(
-    ticket: &crate::ipc_ticket::Ticket<'_>,
+    ticket_at_dequeue: &crate::ipc_ticket::Ticket<'_>,
     topic: &[u8],
     principal: &[u8],
     owner: Option<u128>,
@@ -21,12 +22,12 @@ fn broker_reply_to_socket(
     socket_registration: Option<u128>,
     must_capture_uid: bool,
 ) -> (admitted: bool)
-    ensures admitted ==> ticket.live
-        && ticket.topic@ == topic@
-        && ticket.principal@ == principal@
-        && ticket.source == source
-        && owner == Some(ticket.owner)
-        && ticket.owner == socket_owner
+    ensures admitted ==> ticket_at_dequeue.live
+        && ticket_at_dequeue.topic@ == topic@
+        && ticket_at_dequeue.principal@ == principal@
+        && ticket_at_dequeue.source == source
+        && owner == Some(ticket_at_dequeue.owner)
+        && ticket_at_dequeue.owner == socket_owner
         && principal@ == socket_principal@
         && (match socket_uid {
             Some(uid) => (live_uid matches Some(current) && current@ == uid@)
@@ -49,7 +50,7 @@ fn broker_reply_to_socket(
         registration: socket_registration,
         session: None,
     };
-    crate::ipc_ticket::matches_frame(ticket, &frame)
+    crate::ipc_ticket::matches_frame(ticket_at_dequeue, &frame)
         && crate::native_recipient::management_owner(owner, socket_owner)
         && crate::native_recipient::admits(
             &offered, &socket, true, false,
@@ -76,6 +77,30 @@ fn different_owner_refused(
         Some(uid), None, None, principal, other_owner,
         Some(uid), Some(uid), None, None, true,
     )
+}
+
+/// A retired generation may finish a reply admitted at dequeue, but its
+/// admitted frame still cannot be delivered to a different connection owner.
+fn retirement_after_dequeue_preserves_recipient(
+    topic: &[u8], principal: &[u8], uid: &[u8; 32],
+    owner: u128, other_owner: u128, source: u128,
+) -> (wrong_owner: bool)
+    requires owner != other_owner,
+    ensures !wrong_owner,
+{
+    let ticket_at_dequeue = crate::ipc_ticket::Ticket {
+        topic, principal, owner, source, generation: 1, live: true,
+    };
+    let ticket_after_retirement = crate::ipc_ticket::Ticket {
+        topic, principal, owner, source, generation: 1, live: false,
+    };
+    assert(!ticket_after_retirement.live);
+    let wrong_owner = broker_reply_to_socket(
+        &ticket_at_dequeue, topic, principal, Some(owner), source,
+        Some(uid), None, None, principal, other_owner,
+        Some(uid), Some(uid), None, None, true,
+    );
+    wrong_owner
 }
 
 }
