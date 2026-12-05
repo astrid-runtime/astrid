@@ -51,6 +51,10 @@ ENV_REFRESH_TICKET = Path("crates/astrid-kernel/src/kernel_router/admin/handlers
 ACTIVATION_ENV_OWNER = Path("crates/astrid-capsule/src/engine/env_owner.rs")
 ROUTE_HANDOFF = Path("crates/astrid-kernel/src/capsule_restart/route_handoff.rs")
 INPUTS = [
+    Path("crates/astrid-capsule/src/engine/wasm/host/sys/entropy_admission.rs"),
+    Path("verification/hosted_entropy_admission.rs"),
+    Path("crates/astrid-events/src/ipc_ticket.rs"),
+    Path("verification/hosted_broker_reply.rs"),
     Path("verification/hosted_self_retirement.rs"),
     Path("verification/hosted_admin_request_route.rs"),
     Path("verification/hosted_gateway_admin_reply.rs"),
