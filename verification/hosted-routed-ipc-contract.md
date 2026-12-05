@@ -120,4 +120,3 @@ for the original registration and observes execution for the replacement. Native
 and guest failure receipts carry the registration of the request. These checks
 establish admission observations. In-flight effects require their own lifetime
 fences. Kernel management and reply routing remain separate obligations.
-
