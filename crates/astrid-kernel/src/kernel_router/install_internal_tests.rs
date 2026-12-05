@@ -645,14 +645,7 @@ async fn dropping_install_observer_keeps_environment_rollback_and_shutdown_permi
         crate::test_kernel_with_home(astrid_core::dirs::AstridHome::from_path(home.path())).await;
     let principal = PrincipalId::default();
     let uid = kernel.principal_directory.uid_for(&principal).unwrap();
-    let source = home.path().join("source");
-    std::fs::create_dir(&source).unwrap();
-    std::fs::write(
-        source.join("Capsule.toml"),
-        "[package]\nname = 'fixture'\nversion = '1.0.0'\n[env.PLAIN]\ntype = 'text'\n",
-    )
-    .unwrap();
-    let source = source.to_str().unwrap().to_owned();
+    let source = install_env_fixture(home.path());
     let value = CapsuleInstallEnv {
         key: "PLAIN".into(),
         value: "staged".into(),
@@ -742,17 +735,32 @@ async fn dropping_install_observer_keeps_environment_rollback_and_shutdown_permi
     tokio::time::timeout(Duration::from_secs(10), drain)
         .await
         .unwrap();
+    assert_install_rollback_and_release(&kernel, &namespace, &key, &gated_principal).await;
+}
+
+async fn assert_install_rollback_and_release(
+    kernel: &crate::Kernel,
+    namespace: &str,
+    key: &str,
+    principal: &PrincipalId,
+) {
     assert_eq!(
-        kernel.kv.get(&namespace, &key).await.unwrap().as_deref(),
+        kernel.kv.get(namespace, key).await.unwrap().as_deref(),
         Some(b"previous".as_slice())
     );
     assert!(kernel.env_install_fence.try_write().is_ok());
-    assert!(
-        kernel
-            .principal_install_gate
-            .try_enter(&gated_principal)
-            .is_some()
-    );
+    assert!(kernel.principal_install_gate.try_enter(principal).is_some());
+}
+
+fn install_env_fixture(root: &std::path::Path) -> String {
+    let source = root.join("source");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(
+        source.join("Capsule.toml"),
+        "[package]\nname = 'fixture'\nversion = '1.0.0'\n[env.PLAIN]\ntype = 'text'\n",
+    )
+    .unwrap();
+    source.to_str().unwrap().to_owned()
 }
 
 #[tokio::test]

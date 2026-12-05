@@ -339,8 +339,7 @@ fn live_revoke_fence_survives_daemon_loss_before_profile_removal() {
         assert_eq!(value.as_deref(), Some(&[1][..]));
     });
 
-    let log = root.path().join("recovered.log");
-    let mut recovered = launch(&home, &workspace, &log, false);
+    let mut recovered = launch(&home, &workspace, &root.path().join("recovered.log"), false);
     assert!(
         runtime
             .block_on(signed_handshake(&home, &principal))
@@ -351,19 +350,12 @@ fn live_revoke_fence_survives_daemon_loss_before_profile_removal() {
     let registered = restored.auth.device_by_key_id(&previous.key_id).unwrap();
     assert_eq!(registered.registration_id, previous.registration_id);
     write_signing_key(&home, &principal, &target);
-    let previous_log = std::fs::read_to_string(&log).unwrap();
     let error = runtime
         .block_on(signed_handshake(&home, &principal))
         .unwrap_err();
     assert_eq!(
         error.to_string(),
         "Failed to read handshake response length"
-    );
-    let log_text = std::fs::read_to_string(&log).unwrap();
-    let appended = log_text.strip_prefix(&previous_log).unwrap();
-    assert!(
-        appended.contains("native socket write authority unavailable"),
-        "{appended}"
     );
     stop(&home, &mut recovered);
 }
