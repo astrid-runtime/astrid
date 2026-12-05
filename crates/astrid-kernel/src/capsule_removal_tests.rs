@@ -17,6 +17,31 @@ struct BlockingQuiesceCapsule {
 }
 
 #[tokio::test]
+async fn lifecycle_requests_reject_a_different_bound_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let kernel =
+        crate::test_kernel_with_home(astrid_core::dirs::AstridHome::from_path(dir.path())).await;
+    let principal = PrincipalId::default();
+    assert!(kernel.principal_directory.uid_for(&principal).is_ok());
+    let id = CapsuleId::new("owner-bound-removal").unwrap();
+    let wrong_owner = Some(astrid_core::PrincipalUid::from_bytes([0x72; 32]));
+    let unload = kernel
+        .unload_one_capsule_bound(&id, &principal, wrong_owner)
+        .await;
+    let remove = kernel
+        .remove_one_capsule_bound(&id, &principal, true, wrong_owner)
+        .await;
+    for result in [unload, remove] {
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("principal binding changed")
+        );
+    }
+}
+
+#[tokio::test]
 async fn removal_requests_time_out_while_restart_owns_the_view() {
     let directory = tempfile::tempdir().unwrap();
     let kernel = crate::test_kernel_with_home_and_limits(

@@ -206,6 +206,7 @@ async fn handle_request(
         req,
     } = request;
     let response_topic = response_topic_for(&topic);
+    let admitted_uid = kernel.principal_directory.uid_for(&caller).ok();
     let Some(request_work) = kernel.runtime_work.admit() else {
         publish_response_for(
             kernel,
@@ -451,7 +452,7 @@ async fn handle_request(
                 device_key_id.as_deref(),
                 recipient,
             );
-            let res = capsule_lifecycle_response(&kernel, req, &caller).await;
+            let res = capsule_lifecycle_response(&kernel, req, &caller, admitted_uid).await;
             drop(pinger);
             publish_response_for(
                 &kernel,
@@ -732,6 +733,7 @@ async fn capsule_lifecycle_response(
     kernel: &Arc<crate::Kernel>,
     request: KernelRequest,
     caller: &PrincipalId,
+    admitted_uid: Option<astrid_core::PrincipalUid>,
 ) -> KernelResponse {
     match request {
         KernelRequest::ReloadCapsule { id } => reload_capsule_response(kernel, &id, caller).await,
@@ -743,7 +745,10 @@ async fn capsule_lifecycle_response(
             // (CapsuleId::new rejects unsafe ids) before using it as a registry
             // key — never construct it unchecked from untrusted input.
             match astrid_capsule::capsule::CapsuleId::new(id.clone()) {
-                Ok(cap_id) => match kernel.unload_one_capsule(&cap_id, caller).await {
+                Ok(cap_id) => match kernel
+                    .unload_one_capsule_bound(&cap_id, caller, admitted_uid)
+                    .await
+                {
                     Ok(true) => KernelResponse::Success(
                         serde_json::json!({"status": "unloaded", "capsule": id}),
                     ),
@@ -762,7 +767,10 @@ async fn capsule_lifecycle_response(
             force: _,
             purge,
         } => match astrid_capsule::capsule::CapsuleId::new(id.clone()) {
-            Ok(cap_id) => match kernel.remove_one_capsule(&cap_id, caller, purge).await {
+            Ok(cap_id) => match kernel
+                .remove_one_capsule_bound(&cap_id, caller, purge, admitted_uid)
+                .await
+            {
                 Ok(true) => {
                     KernelResponse::Success(serde_json::json!({"status": "removed", "capsule": id}))
                 },

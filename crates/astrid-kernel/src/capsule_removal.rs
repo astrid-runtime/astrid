@@ -36,7 +36,22 @@ impl Kernel {
         principal: &PrincipalId,
     ) -> Result<bool, anyhow::Error> {
         let view_guard = self.lock_capsule_view_for_removal(id, principal).await?;
-        self.unload_one_capsule_with_view_guard(id, principal, &view_guard)
+        self.unload_one_capsule_with_view_guard(id, principal, &view_guard, None)
+            .await
+    }
+
+    pub(crate) async fn unload_one_capsule_bound(
+        &self,
+        id: &CapsuleId,
+        principal: &PrincipalId,
+        expected_owner: Option<astrid_core::PrincipalUid>,
+    ) -> Result<bool, anyhow::Error> {
+        let identity_guard = self.admin_write_lock.lock().await;
+        let view_guard = self.lock_capsule_view_for_removal(id, principal).await?;
+        if self.principal_directory.uid_for(principal).ok() != expected_owner {
+            anyhow::bail!("principal binding changed before unloading capsule '{id}'");
+        }
+        self.unload_one_capsule_with_view_guard(id, principal, &view_guard, Some(identity_guard))
             .await
     }
 
@@ -46,6 +61,7 @@ impl Kernel {
         id: &CapsuleId,
         principal: &PrincipalId,
         _view_guard: &CapsuleViewGuard,
+        identity_guard: Option<tokio::sync::MutexGuard<'_, ()>>,
     ) -> Result<bool, anyhow::Error> {
         let load_guard = self.capsule_load_lock.lock().await;
         let removed = {
@@ -67,6 +83,7 @@ impl Kernel {
             removed.capsule.request_cancel();
         }
         drop(load_guard);
+        drop(identity_guard);
         removed.capsule.quiesce_for(principal).await;
 
         if removed.torn_down {
@@ -127,12 +144,29 @@ impl Kernel {
     /// Returns an error when the durable store or owner mapping is unavailable,
     /// the registry mutation fails, the live view cannot be unloaded, or the
     /// selected capsule's KV namespace cannot be reclaimed.
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(all(test, not(target_family = "wasm")))]
     pub(crate) async fn remove_one_capsule(
         &self,
         id: &CapsuleId,
         principal: &PrincipalId,
         purge: bool,
+    ) -> Result<bool, anyhow::Error> {
+        self.remove_one_capsule_bound(
+            id,
+            principal,
+            purge,
+            self.principal_directory.uid_for(principal).ok(),
+        )
+        .await
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) async fn remove_one_capsule_bound(
+        &self,
+        id: &CapsuleId,
+        principal: &PrincipalId,
+        purge: bool,
+        expected_owner: Option<astrid_core::PrincipalUid>,
     ) -> Result<bool, anyhow::Error> {
         // Identity mutations use the same barrier. Keep the mutable alias
         // bound to one immutable UID until every alias-addressed state
@@ -147,6 +181,9 @@ impl Kernel {
             .principal_directory
             .uid_for(principal)
             .map_err(|error| anyhow::anyhow!("resolve durable owner for {principal}: {error}"))?;
+        if expected_owner != Some(uid) {
+            anyhow::bail!("principal binding changed before removing capsule '{id}'");
+        }
         let owner = astrid_storage::StateOwner::Principal(uid);
         let snapshot = store
             .capsules()
@@ -164,7 +201,7 @@ impl Kernel {
         // fails, the package remains authoritative and can be retried on the
         // next request; no live runtime is left without its registry source.
         let _ = self
-            .unload_one_capsule_with_view_guard(id, principal, &view_guard)
+            .unload_one_capsule_with_view_guard(id, principal, &view_guard, None)
             .await?;
         let removed = match store.capsules().remove_checked(
             &owner,
@@ -197,11 +234,12 @@ impl Kernel {
     }
 
     #[cfg(target_family = "wasm")]
-    pub(crate) async fn remove_one_capsule(
+    pub(crate) async fn remove_one_capsule_bound(
         &self,
         _id: &CapsuleId,
         _principal: &PrincipalId,
         _purge: bool,
+        _expected_owner: Option<astrid_core::PrincipalUid>,
     ) -> Result<bool, anyhow::Error> {
         Err(anyhow::anyhow!(
             "durable capsule removal is unavailable on portable hosts"
