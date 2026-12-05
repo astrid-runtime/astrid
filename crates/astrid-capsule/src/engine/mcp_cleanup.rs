@@ -157,3 +157,53 @@ pub(super) fn report_retirement<R>(phase: &mut Phase, held: bool, work: Cleanup,
     if finish_after_activation(phase, held, work) { Some(result) } else { None }
 }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn begin_freezes_the_registered_name() {
+        let mut phase = Phase::Open(None);
+        assert!(phase.register("capsule:test".to_string()));
+        assert!(phase.register("capsule:replaced".to_string()));
+
+        let worker = phase.begin().expect("open phase elects one worker");
+        assert_eq!(worker.target(), Some("capsule:replaced"));
+        assert!(!phase.register("other-server".to_string()));
+        assert!(phase.begin().is_none());
+        assert_eq!(phase.target().as_deref(), Some("capsule:replaced"));
+
+        assert!(phase.finish(worker));
+        assert!(phase.target().is_none());
+        assert!(!phase.register("late-server".to_string()));
+        assert!(phase.begin().is_none());
+    }
+
+    #[test]
+    fn empty_retirement_rejects_later_registration() {
+        let mut phase = Phase::Open(None);
+        let worker = phase
+            .begin()
+            .expect("empty registration still elects a worker");
+        assert!(worker.target().is_none());
+        assert!(!phase.register("late-server".to_string()));
+        assert!(phase.finish(worker));
+        assert!(matches!(phase, Phase::Done));
+    }
+
+    #[test]
+    fn foreign_token_cannot_complete_cleanup() {
+        let mut current = Phase::Open(None);
+        let mut foreign = Phase::Open(None);
+        assert!(current.register("capsule:one".to_string()));
+        assert!(foreign.register("capsule:two".to_string()));
+
+        let own = current.begin().expect("current worker");
+        let other = foreign.begin().expect("foreign worker");
+        assert!(!current.finish(other));
+        assert_eq!(current.target().as_deref(), Some("capsule:one"));
+        assert!(current.finish(own));
+        assert!(current.target().is_none());
+    }
+}
