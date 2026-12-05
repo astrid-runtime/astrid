@@ -35,6 +35,28 @@ impl<G, E> Worker<G, E> {
     }
 
     /// Run the sink only while holding fresh admission for the effect.
+    pub(crate) fn run_matching<P, R, F, M>(
+        self, admission: Option<P>, matches: M, sink: F,
+    ) -> (result: Option<R>)
+        where F: FnOnce(&P, &G, E) -> R, M: FnOnce(&P, &E) -> bool,
+        requires
+            admission matches Some(permit) ==> matches.requires((&permit, &self.binding().1)),
+            admission matches Some(permit) ==>
+                sink.requires((&permit, &self.binding().0, self.binding().1)),
+        ensures
+            admission.is_none() ==> result.is_none(),
+            match admission {
+                Some(permit) => matches.ensures((&permit, &self.binding().1), result.is_some()),
+                None => true,
+            },
+    {
+        let admission = match admission {
+            Some(permit) if matches(&permit, &self.effect) => Some(permit),
+            _ => None,
+        };
+        self.run_admitted(admission, sink)
+    }
+
     pub(crate) fn run_admitted<P, R, F>(self, admission: Option<P>, sink: F) -> (result: Option<R>)
         where F: FnOnce(&P, &G, E) -> R,
         requires admission matches Some(permit) ==>
