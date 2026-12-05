@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::engine::wasm::{
     PrincipalInvocationTracker,
     bindings::astrid::uplink::host::{ErrorCode, Host, UplinkProfile},
-    test_fixtures::minimal_host_state,
+    test_fixtures::{minimal_host_state, register_stream_caller},
 };
 use crate::security::CapsuleSecurityGate;
 use astrid_core::PrincipalId;
@@ -167,4 +167,47 @@ async fn uplink_selector_holds_the_callers_runtime_guard_through_enqueue() {
     assert_eq!(sent, Some(()));
     assert_eq!(tracker.active(&caller), 0);
     assert_eq!(rx.try_recv().unwrap(), (23, "in flight"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retired_caller_device_cannot_register_or_enqueue_uplink() {
+    let home = tempfile::tempdir().expect("device profile home");
+    let principal = PrincipalId::new("uplink-device-caller").unwrap();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.principal = principal.clone();
+    state.has_uplink_capability = true;
+    let key = register_stream_caller(&mut state, home.path());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    state.inbound_tx = Some(tx);
+    let id = state
+        .uplink_register("first".into(), "chat".into(), UplinkProfile::Chat)
+        .expect("live caller registers");
+    assert!(matches!(
+        state
+            .profile_cache
+            .as_ref()
+            .expect("live profile cache")
+            .remove_paired_device(&principal, &key)
+            .unwrap(),
+        crate::profile_cache::DeviceRemoval::Removed(_)
+    ));
+    state
+        .device_sessions
+        .retire(&principal, &key)
+        .await
+        .expect("retire device");
+
+    assert!(matches!(
+        state.uplink_register("second".into(), "chat".into(), UplinkProfile::Chat),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert_eq!(state.uplinks().len(), 1);
+    assert!(matches!(
+        state.uplink_send(id, "user".into(), "late".into()),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        rx.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
 }

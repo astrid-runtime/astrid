@@ -64,6 +64,11 @@ impl uplink::Host for HostState {
 
         let uplink_id = descriptor.id.to_string();
 
+        // The policy check may wait; admit the caller's current device at the
+        // registration effect instead of retaining it across that wait.
+        let _device = self
+            .begin_device_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
         self.register_uplink(descriptor).map_err(|e| {
             if e.contains("limit") {
                 ErrorCode::Quota
@@ -92,6 +97,9 @@ impl uplink::Host for HostState {
         }
 
         let uplink_uuid: uuid::Uuid = uplink_id.parse().map_err(|_| ErrorCode::InvalidInput)?;
+        let _device = self
+            .begin_device_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
         let inbound_tx = self.inbound_tx.as_ref();
         crate::engine::wasm::guest_uplink::send(
             admission,

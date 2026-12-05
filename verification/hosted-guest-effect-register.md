@@ -506,4 +506,12 @@ Each pooled Wasmtime store owns a descriptor vector and takes its uplink capabil
 
 Send supplies the verified selector with the store's registry, the parsed uplink ID, the operation guard and the guest's two message fields. The selector calls the enqueue closure on the first descriptor with that ID. The closure passes the selected descriptor's ID and platform to the message builder, which normalizes the platform, and reports the result of the channel's nonblocking send. The composition in `verification/hosted_uplink_model.rs` checks refusal for a retired or saturated tracker, absence of a matching descriptor, and the exact fields and active count observed at the modeled sink.
 
+Native registration now acquires the stamped caller-device session after the
+possibly blocking policy check and holds it through descriptor insertion.
+Native send acquires that session after parsing the requested ID and holds it
+through the selected channel enqueue. A device-retirement regression denies
+both effects while leaving the previously registered descriptor intact. The
+checked selector models the principal operation; composing its call and sink
+with this exact device-generation session is still an open refinement.
+
 The registry belongs to the capsule instance. Returning a pooled store clears invocation state but retains its registered descriptors. A later caller on that store with the uplink capability and matching ID can send using a retained descriptor. The verified selector takes a generic guard and sink. Its tracked-call theorem uses a single principal's transition state and a tuple-valued sink. The concrete guard destructor, message builder and channel operation are exercised by runtime tests and still require implementation refinement. The tracked-call theorem assumes a tracker. The pooled constructor installs one. Constructors with optional or absent trackers require separate reachability analysis. The proof still needs to establish the authority of each store configuration, the binding between a runtime guard and its principal generation, and channel creation and lifetime. The tracked tree exposes the receiver to embedders through `take_inbound_rx`. Successful enqueue alone establishes no claim about processing by a downstream recipient.
