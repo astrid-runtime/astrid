@@ -959,3 +959,6 @@ fn hash_for_and_principals_viewing_hash_separate_two_versions_of_one_id() {
 
 #[path = "registry/source_lookup_tests.rs"]
 mod source_lookup_tests;
+
+#[path = "registry/reserved_replacement_tests.rs"]
+mod reserved_replacement_tests;
