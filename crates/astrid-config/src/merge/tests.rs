@@ -1063,6 +1063,28 @@ fn test_daemon_ready_secs_can_increase() {
 }
 
 #[test]
+fn workspace_cannot_extend_restart_quiescence_deadline() {
+    let baseline: toml::Value = toml::from_str("[timeouts]\nrestart_quiesce_secs = 60\n").unwrap();
+    let longer: toml::Value = toml::from_str("[timeouts]\nrestart_quiesce_secs = 120\n").unwrap();
+    let mut merged = baseline.clone();
+    deep_merge(&mut merged, &longer);
+    enforce_restrictions(&mut merged, &baseline, &longer);
+    assert_eq!(
+        merged["timeouts"]["restart_quiesce_secs"].as_integer(),
+        Some(60)
+    );
+
+    let shorter: toml::Value = toml::from_str("[timeouts]\nrestart_quiesce_secs = 10\n").unwrap();
+    let mut merged = baseline.clone();
+    deep_merge(&mut merged, &shorter);
+    enforce_restrictions(&mut merged, &baseline, &shorter);
+    assert_eq!(
+        merged["timeouts"]["restart_quiesce_secs"].as_integer(),
+        Some(10)
+    );
+}
+
+#[test]
 fn test_allow_http_hooks_cannot_enable() {
     let baseline: toml::Value = toml::from_str(
         r"

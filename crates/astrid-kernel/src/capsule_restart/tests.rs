@@ -1,5 +1,5 @@
 use super::{PendingRestart, RestartOutcome, unload_replaced_runtime};
-use crate::PreparedRuntimeReplacement;
+use crate::{PreparedRuntimeReplacement, runtime_work::RuntimeWork};
 use astrid_capsule::capsule::{Capsule, CapsuleState};
 use astrid_capsule::context::CapsuleContext;
 use astrid_capsule_types::{
@@ -14,6 +14,8 @@ struct AbandonedCandidate {
     manifest: CapsuleManifest,
     retired: Arc<std::sync::atomic::AtomicBool>,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
+    unload_started: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    unload_release: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     unloaded: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 
@@ -42,6 +44,11 @@ impl Capsule for AbandonedCandidate {
     async fn unload(&mut self) -> CapsuleResult<()> {
         assert!(self.retired.load(std::sync::atomic::Ordering::SeqCst));
         assert!(self.cancelled.load(std::sync::atomic::Ordering::SeqCst));
+        if let Some(started) = self.unload_started.lock().unwrap().take() {
+            let _ = started.send(());
+        }
+        let release = self.unload_release.lock().unwrap().take().unwrap();
+        let _ = release.await;
         if let Some(done) = self.unloaded.lock().unwrap().take() {
             let _ = done.send(());
         }
@@ -61,27 +68,52 @@ async fn abandoned_restart_candidate_is_cancelled_and_unloaded() {
         .unwrap();
     let retired = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (started, unload_started) = tokio::sync::oneshot::channel();
+    let (release, unload_release) = tokio::sync::oneshot::channel();
     let (done, unloaded) = tokio::sync::oneshot::channel();
-    let candidate = PendingRestart::new(PreparedRuntimeReplacement {
-        capsule: Box::new(AbandonedCandidate {
-            id,
-            manifest: CapsuleManifest::default(),
-            retired: Arc::clone(&retired),
-            cancelled: Arc::clone(&cancelled),
-            unloaded: std::sync::Mutex::new(Some(done)),
-        }),
-        runtime_id,
-        principal_uid: None,
-        system_runtime: true,
-    });
+    let work = RuntimeWork::default();
+    let request = work.admit().unwrap();
+    let candidate = PendingRestart::new(
+        PreparedRuntimeReplacement {
+            capsule: Box::new(AbandonedCandidate {
+                id,
+                manifest: CapsuleManifest::default(),
+                retired: Arc::clone(&retired),
+                cancelled: Arc::clone(&cancelled),
+                unload_started: std::sync::Mutex::new(Some(started)),
+                unload_release: std::sync::Mutex::new(Some(unload_release)),
+                unloaded: std::sync::Mutex::new(Some(done)),
+            }),
+            runtime_id,
+            principal_uid: None,
+            system_runtime: true,
+        },
+        request.split(),
+    );
 
     drop(candidate);
     assert!(retired.load(std::sync::atomic::Ordering::SeqCst));
     assert!(cancelled.load(std::sync::atomic::Ordering::SeqCst));
+    drop(request);
+    tokio::time::timeout(std::time::Duration::from_secs(5), unload_started)
+        .await
+        .expect("abandoned candidate unload must start")
+        .expect("candidate unload must report start");
+    let mut closing = Box::pin(work.close());
+    assert!(
+        std::future::Future::poll(
+            closing.as_mut(),
+            &mut std::task::Context::from_waker(std::task::Waker::noop())
+        )
+        .is_pending(),
+        "runtime shutdown must wait for abandoned candidate unload"
+    );
+    release.send(()).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), unloaded)
         .await
         .expect("abandoned candidate unload must be scheduled")
         .expect("candidate unload must signal completion");
+    closing.await;
 }
 
 struct UnloadProbe {

@@ -433,6 +433,10 @@ idle_secs = 3600  # 1 hour
 # Workspace config may raise this (not decrease-only like idle_secs).
 daemon_ready_secs = 600
 
+# Maximum wait for old capsule work to drain during live restart (seconds).
+# Expiry leaves the old view closed; workspace config may only shorten it.
+restart_quiesce_secs = 60
+
 # ============================================================================
 # Session Management
 # ============================================================================

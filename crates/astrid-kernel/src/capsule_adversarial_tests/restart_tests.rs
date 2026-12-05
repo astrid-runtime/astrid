@@ -13,6 +13,19 @@ struct HeldOldRuntime {
     retired: Arc<std::sync::atomic::AtomicBool>,
 }
 
+async fn assert_original_registered(
+    kernel: &Arc<crate::Kernel>,
+    principal: &PrincipalId,
+    id: &CapsuleId,
+    original: &astrid_capsule::registry::RuntimeId,
+) {
+    assert_eq!(
+        kernel.capsules.read().await.runtime_id_for(principal, id),
+        Some(original.clone()),
+        "the old generation must remain registered until its work drains"
+    );
+}
+
 #[async_trait::async_trait]
 impl Capsule for HeldOldRuntime {
     fn id(&self) -> &CapsuleId {
@@ -142,5 +155,109 @@ async fn restart_drains_a_held_old_runtime_before_publishing_replacement() {
                 .unwrap()
         ),
         "the published view must point to the replacement"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn abandoned_restart_releases_lifecycle_lock_and_retry_drains_old_runtime() {
+    let (_home_temp, home) = scratch_home();
+    let kernel = crate::test_kernel_with_home(home).await;
+    let principal = PrincipalId::default();
+    let uid = kernel.principal_directory.uid_for(&principal).unwrap();
+    let id = CapsuleId::from_static("restart-abandoned-old");
+    let source = tempfile::tempdir().unwrap();
+    let wasm = write_component_source(source.path(), id.as_str(), None);
+    let package = publish_component_source(&kernel, &principal, source.path(), None).unwrap();
+    let target = durable_target(&kernel, &principal, &package, id.as_str());
+    materialize_capsule_package(&package, &target).unwrap();
+    let hash = blake3::hash(&wasm).to_hex().to_string();
+    kernel
+        .principal_store
+        .as_ref()
+        .unwrap()
+        .content()
+        .put(
+            &astrid_storage::StateOwner::System,
+            &astrid_storage::ContentName::new(format!("bin/{hash}.wasm")).unwrap(),
+            &wasm,
+        )
+        .unwrap();
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let retired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let original_runtime = kernel
+        .capsules
+        .write()
+        .await
+        .register_principal_runtime(
+            Box::new(HeldOldRuntime {
+                id: id.clone(),
+                manifest: astrid_capsule::discovery::load_manifest(&target.join("Capsule.toml"))
+                    .unwrap(),
+                source: target,
+                entered: Arc::clone(&entered),
+                release: Arc::clone(&release),
+                retired: Arc::clone(&retired),
+            }),
+            WasmHash::from_raw("restart-abandoned-generation"),
+            &principal,
+            uid,
+        )
+        .unwrap();
+    let held_old = kernel
+        .capsules
+        .read()
+        .await
+        .get_for(&principal, &id)
+        .unwrap();
+    let restarting = {
+        let kernel = Arc::clone(&kernel);
+        let id = id.clone();
+        let principal = principal.clone();
+        tokio::spawn(async move { kernel.restart_capsule(&id, &principal, None).await })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .expect("first restart must begin draining the old runtime");
+    let lifecycle_guard = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        kernel.capsule_load_lock.lock(),
+    )
+    .await
+    .expect("draining restart must release the global lifecycle lock");
+    drop(lifecycle_guard);
+    restarting.abort();
+    restarting.await.unwrap_err();
+    assert!(retired.load(std::sync::atomic::Ordering::SeqCst));
+    assert_original_registered(&kernel, &principal, &id, &original_runtime).await;
+
+    let retrying = {
+        let kernel = Arc::clone(&kernel);
+        let id = id.clone();
+        let principal = principal.clone();
+        tokio::spawn(async move { kernel.restart_capsule(&id, &principal, None).await })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .expect("retry must drain the old runtime again");
+    assert_original_registered(&kernel, &principal, &id, &original_runtime).await;
+    release.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(5), retrying)
+        .await
+        .expect("retry must finish after old work releases")
+        .unwrap()
+        .unwrap();
+    assert!(
+        !Arc::ptr_eq(
+            &held_old,
+            &kernel
+                .capsules
+                .read()
+                .await
+                .get_for(&principal, &id)
+                .unwrap()
+        ),
+        "retry must publish a new generation"
     );
 }

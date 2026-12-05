@@ -76,34 +76,60 @@ impl CapsuleRegistry {
         principal: &PrincipalId,
         uid: PrincipalUid,
     ) -> CapsuleResult<ReplacedRuntime> {
+        self.try_replace_principal_runtime_reserved(
+            expected,
+            replacement,
+            runtime_id,
+            principal,
+            uid,
+        )
+        .map_err(|rejected| rejected.error)
+    }
+
+    /// Publish a reserved principal generation or return its candidate for teardown.
+    pub fn try_replace_principal_runtime_reserved(
+        &mut self,
+        expected: &RuntimeId,
+        replacement: Box<dyn Capsule>,
+        runtime_id: RuntimeId,
+        principal: &PrincipalId,
+        uid: PrincipalUid,
+    ) -> Result<ReplacedRuntime, RuntimePublicationError> {
         let id = replacement.id().clone();
         if runtime_id.key.scope() != RuntimeScope::Principal(uid)
             || runtime_id.key.capsule_id() != &id
         {
-            return Err(CapsuleError::ExecutionFailed(format!(
-                "reserved runtime identity does not match principal replacement '{id}'"
-            )));
+            return Err(RuntimePublicationError {
+                capsule: replacement,
+                error: CapsuleError::ExecutionFailed(format!(
+                    "reserved runtime identity does not match principal replacement '{id}'"
+                )),
+            });
         }
         if !replacement.manifest().uplinks.is_empty() {
-            return Err(CapsuleError::UnsupportedEntryPoint(format!(
-                "uplink capsule '{id}' requires explicit system runtime scope"
-            )));
+            return Err(RuntimePublicationError {
+                capsule: replacement,
+                error: CapsuleError::UnsupportedEntryPoint(format!(
+                    "uplink capsule '{id}' requires explicit system runtime scope"
+                )),
+            });
         }
         if expected.key.scope() != RuntimeScope::Principal(uid)
             || self.runtime_id_for(principal, &id).as_ref() != Some(expected)
         {
-            return Err(CapsuleError::ExecutionFailed(format!(
-                "runtime generation changed before replacing '{id}' for '{principal}'"
-            )));
+            return Err(RuntimePublicationError {
+                capsule: replacement,
+                error: CapsuleError::ExecutionFailed(format!(
+                    "runtime generation changed before replacing '{id}' for '{principal}'"
+                )),
+            });
         }
-        let previous = self
-            .swap_runtime(
-                expected,
-                runtime_id.clone(),
-                replacement,
-                Some(principal.clone()),
-            )
-            .map_err(|rejected| rejected.error)?;
+        let previous = self.swap_runtime(
+            expected,
+            runtime_id.clone(),
+            replacement,
+            Some(principal.clone()),
+        )?;
         Ok(ReplacedRuntime {
             runtime_id,
             previous,

@@ -1,6 +1,6 @@
 //! Principal-scoped replacement with lifecycle admission.
 
-use super::{Kernel, PreparedRuntimeReplacement, capsule_audit};
+use super::{Kernel, PreparedRuntimeReplacement, capsule_audit, runtime_work::WorkPermit};
 use astrid_capsule_types::error::CapsuleError;
 use astrid_core::PrincipalId;
 use std::{
@@ -11,15 +11,23 @@ use std::{
 /// Own a ready replacement until its registry publication consumes it. A
 /// cancelled restart must not detach activated run-loop workers by dropping
 /// their `JoinHandle`s without first requesting cancellation and unload.
-struct PendingRestart(Option<PreparedRuntimeReplacement>);
+struct PendingRestart {
+    prepared: Option<PreparedRuntimeReplacement>,
+    cleanup_work: Option<WorkPermit>,
+}
 
 impl PendingRestart {
-    fn new(prepared: PreparedRuntimeReplacement) -> Self {
-        Self(Some(prepared))
+    fn new(prepared: PreparedRuntimeReplacement, cleanup_work: WorkPermit) -> Self {
+        Self {
+            prepared: Some(prepared),
+            cleanup_work: Some(cleanup_work),
+        }
     }
 
     fn take(&mut self) -> PreparedRuntimeReplacement {
-        self.0.take().expect("pending restart candidate exists")
+        self.prepared
+            .take()
+            .expect("pending restart candidate exists")
     }
 }
 
@@ -27,26 +35,35 @@ impl Deref for PendingRestart {
     type Target = PreparedRuntimeReplacement;
 
     fn deref(&self) -> &Self::Target {
-        self.0.as_ref().expect("pending restart candidate exists")
+        self.prepared
+            .as_ref()
+            .expect("pending restart candidate exists")
     }
 }
 
 impl DerefMut for PendingRestart {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.0.as_mut().expect("pending restart candidate exists")
+        self.prepared
+            .as_mut()
+            .expect("pending restart candidate exists")
     }
 }
 
 impl Drop for PendingRestart {
     fn drop(&mut self) {
-        let Some(mut prepared) = self.0.take() else {
+        let Some(mut prepared) = self.prepared.take() else {
             return;
         };
+        let cleanup_work = self
+            .cleanup_work
+            .take()
+            .expect("pending restart cleanup retains admitted work");
         let id = prepared.capsule.id().clone();
         prepared.capsule.retire();
         prepared.capsule.request_cancel();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
+                let _work = cleanup_work;
                 if let Err(error) = prepared.capsule.unload().await {
                     tracing::warn!(capsule_id = %id, %error, "Failed to unload abandoned restart candidate");
                 }
@@ -80,11 +97,11 @@ impl Kernel {
         principal: &PrincipalId,
         expected_runtime: Option<&astrid_capsule::registry::RuntimeId>,
     ) -> Result<RestartOutcome, anyhow::Error> {
-        let _work = self
+        let work = self
             .runtime_work
             .admit()
             .ok_or_else(|| anyhow::anyhow!("runtime is shutting down"))?;
-        self.restart_capsule_admitted(id, principal, expected_runtime)
+        self.restart_capsule_admitted(id, principal, expected_runtime, &work)
             .await
     }
 
@@ -93,6 +110,7 @@ impl Kernel {
         id: &astrid_capsule_types::CapsuleId,
         principal: &PrincipalId,
         expected_runtime: Option<&astrid_capsule::registry::RuntimeId>,
+        work: &WorkPermit,
     ) -> Result<RestartOutcome, anyhow::Error> {
         let Some((source_dir, current_runtime)) =
             self.restart_source(id, principal, expected_runtime).await?
@@ -103,15 +121,9 @@ impl Kernel {
         // Prepare and prove a route-gated replacement while the current
         // generation remains visible and healthy. A preparation or readiness
         // failure leaves the running view untouched.
-        let mut prepared = PendingRestart::new(
-            self.prepare_runtime_replacement(
-                id,
-                &source_dir,
-                principal,
-                current_runtime.key().scope(),
-            )
-            .await?,
-        );
+        let mut prepared = self
+            .prepare_restart_candidate(id, &source_dir, principal, &current_runtime, work)
+            .await?;
 
         let identity = capsule_audit::CapsuleIdentity::of(prepared.capsule.as_ref());
         let load_guard = self.capsule_load_lock.lock().await;
@@ -121,12 +133,22 @@ impl Kernel {
             anyhow::bail!("cannot replace capsule '{id}' for retiring principal '{principal}'");
         }
         let preflight = self
-            .quiesce_old_generation(id, principal, &current_runtime, &prepared)
+            .retire_old_generation(id, principal, &current_runtime, &prepared)
             .await;
-        if !matches!(preflight, Ok(true)) {
+        let Ok(Some((old, viewers))) = preflight else {
             drop(load_guard);
             discard_prepared_runtime(id, &mut prepared).await;
             return preflight.map(|_| RestartOutcome::Superseded);
+        };
+        drop(load_guard);
+        let load_guard = self
+            .drain_old_generation(id, &current_runtime, &old, viewers)
+            .await?;
+        drop(old);
+        if self.capabilities.is_principal_retiring(principal).await {
+            drop(load_guard);
+            discard_prepared_runtime(id, &mut prepared).await;
+            anyhow::bail!("cannot replace capsule '{id}' for retiring principal '{principal}'");
         }
         let (mut previous, replacement) = {
             let mut registry = self.capsules.write().await;
@@ -137,26 +159,14 @@ impl Kernel {
                 return Ok(RestartOutcome::Superseded);
             }
             let prepared = prepared.take();
-            let replaced = if prepared.system_runtime {
-                match registry.try_replace_system_runtime_reserved(
+            let publication = if prepared.system_runtime {
+                registry.try_replace_system_runtime_reserved(
                     &current_runtime,
                     prepared.capsule,
                     prepared.runtime_id,
-                ) {
-                    Ok(replaced) => replaced,
-                    Err(mut rejected) => {
-                        drop(registry);
-                        drop(load_guard);
-                        rejected.capsule.retire();
-                        rejected.capsule.request_cancel();
-                        if let Err(cleanup) = rejected.capsule.unload().await {
-                            tracing::warn!(capsule_id = %id, %cleanup, "Failed to unload rejected replacement publication");
-                        }
-                        return Err(anyhow::anyhow!(rejected.error));
-                    },
-                }
+                )
             } else {
-                registry.replace_principal_runtime_reserved(
+                registry.try_replace_principal_runtime_reserved(
                     &current_runtime,
                     prepared.capsule,
                     prepared.runtime_id,
@@ -164,7 +174,20 @@ impl Kernel {
                     prepared
                         .principal_uid
                         .expect("principal replacement resolved durable uid"),
-                )?
+                )
+            };
+            let replaced = match publication {
+                Ok(replaced) => replaced,
+                Err(mut rejected) => {
+                    drop(registry);
+                    drop(load_guard);
+                    rejected.capsule.retire();
+                    rejected.capsule.request_cancel();
+                    if let Err(cleanup) = rejected.capsule.unload().await {
+                        tracing::warn!(capsule_id = %id, %cleanup, "Failed to unload rejected replacement publication");
+                    }
+                    return Err(anyhow::anyhow!(rejected.error));
+                },
             };
             let replacement = registry
                 .get_for(principal, id)
@@ -220,17 +243,32 @@ impl Kernel {
         Ok(Some((source_dir, runtime_id)))
     }
 
-    async fn quiesce_old_generation(
+    async fn prepare_restart_candidate(
+        &self,
+        id: &astrid_capsule_types::CapsuleId,
+        source_dir: &std::path::Path,
+        principal: &PrincipalId,
+        current_runtime: &astrid_capsule::registry::RuntimeId,
+        work: &WorkPermit,
+    ) -> Result<PendingRestart, anyhow::Error> {
+        let prepared = self
+            .prepare_runtime_replacement(id, source_dir, principal, current_runtime.key().scope())
+            .await?;
+        Ok(PendingRestart::new(prepared, work.split()))
+    }
+
+    async fn retire_old_generation(
         &self,
         id: &astrid_capsule_types::CapsuleId,
         principal: &PrincipalId,
         current_runtime: &astrid_capsule::registry::RuntimeId,
         prepared: &PreparedRuntimeReplacement,
-    ) -> Result<bool, anyhow::Error> {
+    ) -> Result<Option<(Arc<dyn astrid_capsule::capsule::Capsule>, Vec<PrincipalId>)>, anyhow::Error>
+    {
         let (old, viewers) = {
             let registry = self.capsules.read().await;
             if registry.runtime_id_for(principal, id).as_ref() != Some(current_runtime) {
-                return Ok(false);
+                return Ok(None);
             }
             if prepared.system_runtime {
                 registry.validate_system_runtime_replacement(
@@ -255,10 +293,74 @@ impl Kernel {
         for viewer in &viewers {
             old.request_cancel_for(viewer);
         }
-        for viewer in &viewers {
-            old.quiesce_for(viewer).await;
+        Ok(Some((old, viewers)))
+    }
+
+    async fn drain_old_generation<'a>(
+        &'a self,
+        id: &astrid_capsule_types::CapsuleId,
+        current_runtime: &astrid_capsule::registry::RuntimeId,
+        old: &Arc<dyn astrid_capsule::capsule::Capsule>,
+        mut viewers: Vec<PrincipalId>,
+    ) -> Result<tokio::sync::MutexGuard<'a, ()>, anyhow::Error> {
+        let deadline = astrid_runtime::time::Instant::now()
+            .checked_add(self.runtime_limits.restart_quiesce_timeout)
+            .ok_or_else(|| anyhow::anyhow!("restart quiescence deadline overflow"))?;
+        let mut drained = Vec::new();
+        loop {
+            for viewer in viewers.drain(..) {
+                let remaining =
+                    deadline.saturating_duration_since(astrid_runtime::time::Instant::now());
+                astrid_runtime::time::timeout(remaining, old.quiesce_for(&viewer))
+                    .await
+                    .map_err(|_| {
+                        anyhow::anyhow!(
+                            "old capsule '{id}' did not quiesce before restart deadline"
+                        )
+                    })?;
+                drained.push(viewer);
+            }
+            // System runtimes can be called with a principal that is not an
+            // attached registry view (including caller-less default calls).
+            // The instance retirement fence closes those admissions as well.
+            let remaining =
+                deadline.saturating_duration_since(astrid_runtime::time::Instant::now());
+            astrid_runtime::time::timeout(remaining, old.quiesce_all())
+                .await
+                .map_err(|_| {
+                    anyhow::anyhow!(
+                        "old capsule '{id}' retained in-flight work past restart deadline"
+                    )
+                })?;
+            let remaining =
+                deadline.saturating_duration_since(astrid_runtime::time::Instant::now());
+            let load_guard = astrid_runtime::time::timeout(
+                remaining,
+                self.capsule_load_lock.lock(),
+            )
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "capsule '{id}' restart could not reacquire lifecycle lock before deadline"
+                )
+            })?;
+            let attached = self
+                .capsules
+                .read()
+                .await
+                .principals_viewing_runtime(current_runtime);
+            viewers = attached
+                .into_iter()
+                .filter(|viewer| !drained.contains(viewer))
+                .collect();
+            if viewers.is_empty() {
+                return Ok(load_guard);
+            }
+            for viewer in &viewers {
+                old.request_cancel_for(viewer);
+            }
+            drop(load_guard);
         }
-        Ok(true)
     }
 }
 
