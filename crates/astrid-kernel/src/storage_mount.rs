@@ -314,7 +314,7 @@ async fn issue_bound_lease(
     });
 
     #[cfg(any(unix, windows))]
-    let listener = bind_private_listener(&callback_path)?;
+    let listener = bind_private_listener(&resource_path, &callback_path)?;
     #[cfg(not(any(unix, windows)))]
     return Err("native mount callback transport is not implemented on this platform".to_owned());
 
@@ -550,17 +550,24 @@ async fn expire_idle_lease(kernel: Option<&Kernel>, state: &Arc<StorageMountLeas
 }
 
 #[cfg(any(unix, windows))]
-fn bind_private_listener(callback_path: &Path) -> Result<LocalListener, String> {
-    let listener = local_transport::bind(callback_path)
-        .map_err(|error| format!("bind private mount callback endpoint: {error}"))?;
+fn bind_private_listener(
+    resource_path: &Path,
+    callback_path: &Path,
+) -> Result<LocalListener, String> {
+    let listener = local_transport::bind(callback_path).map_err(|error| {
+        // This attempt did not acquire the endpoint. Remove only its empty
+        // resource directory, which may be separate from the endpoint.
+        let _ = std::fs::remove_dir(resource_path);
+        format!("bind private mount callback endpoint: {error}")
+    })?;
 
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        std::fs::set_permissions(callback_path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|error| format!("restrict private mount callback socket: {error}"))?;
-        validate_private_listener(callback_path)?;
+    if let Err(error) = validate_private_listener(callback_path) {
+        // The transport already applied mode 0600 and this attempt owns the
+        // bound socket. Close it before removing its path and directory.
+        drop(listener);
+        cleanup_resource(resource_path, callback_path);
+        return Err(error);
     }
 
     Ok(listener)
