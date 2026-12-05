@@ -1520,6 +1520,15 @@ async fn revoke_drains_a_worker_after_its_waiter_is_cancelled() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn admin_revocation_acknowledges_only_after_an_admitted_write_finishes() {
+    check_admin_revoke_drains_admitted_write(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admin_revocation_drains_an_admitted_write_with_a_cancelled_waiter() {
+    check_admin_revoke_drains_admitted_write(true).await;
+}
+
+async fn check_admin_revoke_drains_admitted_write(cancel_waiter: bool) {
     use crate::kernel_router::admin::{dispatch_as_operator, seed_operator};
     use astrid_events::kernel_api::{AdminRequestKind, AdminResponseBody};
 
@@ -1577,22 +1586,38 @@ async fn admin_revocation_acknowledges_only_after_an_admitted_write_finishes() {
     )
     .await
     .expect("revoke must seal while the write remains admitted");
+    let write = if cancel_waiter {
+        write.abort();
+        assert!(write.await.unwrap_err().is_cancelled());
+        assert_eq!(state.in_flight_mutations.load(Ordering::Acquire), 1);
+        std::future::poll_fn(|cx| {
+            assert!(revoke.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        None
+    } else {
+        Some(write)
+    };
     assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
     assert!(matches!(
         dispatch_v1_operation(&state, &lease.lease_token, create("late.txt")).await,
         StorageFilesystemOutcomeV1::Failure(error) if error.code == "stale-lease"
     ));
     gate.release.add_permits(1);
-    assert!(matches!(
-        write.await.unwrap(),
-        StorageFilesystemOutcomeV1::Success(_)
-    ));
+    if let Some(write) = write {
+        assert!(matches!(
+            write.await.unwrap(),
+            StorageFilesystemOutcomeV1::Success(_)
+        ));
+    }
     let receipt = revoke.await;
     assert!(matches!(
         receipt,
         AdminResponseBody::Success(value) if value["mount_id"] == serde_json::json!(lease.mount_id)
     ));
     assert_eq!(state.in_flight_mutations.load(Ordering::Acquire), 0);
+    assert!(state.dirty.load(Ordering::Acquire));
     assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
 }
 
