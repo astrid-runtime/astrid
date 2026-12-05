@@ -4,7 +4,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::process_stop::stop_process_provider;
-use super::*;
+use super::{Arc, Kernel, PathBuf, PrincipalId, StorageMountId, revoke_lease_if_present};
+
+#[cfg(test)]
+use super::{
+    CachedProcessProjection, Ordering, ProcessProjectionKey, StateOwner, StorageFilesystemTargetV1,
+    StorageMountLeaseV1, StorageProviderAccessV1, StorageProviderViewV1,
+    admit_cached_process_projection, issue_lease, revoke_lease,
+};
 
 const UNMOUNT_CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
 const UNMOUNT_CONFIRM_INTERVAL: Duration = Duration::from_millis(50);
