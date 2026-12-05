@@ -459,7 +459,7 @@ async fn complete_grant(kernel: &Arc<Kernel>, request_id: &str, entry: PendingGr
                 capsule = %entry.capsule_id,
                 %request_id,
                 reason = refusal.as_str(),
-                "grant-on-use: durable principal has no live binding; decision not recorded and no result published"
+                "grant-on-use: approval refused with no alias to record on; decision not recorded and no result published"
             );
             return;
         },
@@ -552,8 +552,10 @@ impl GrantRefusal {
 /// false if it already was. `Ok((alias, Err(refusal)))` when the durable
 /// principal is still bound to `alias` but nothing was granted, so the
 /// refusal is recorded on that alias's chain. `Err(refusal)` when the
-/// principal has no live alias to record on. Every refusal is also logged as
-/// a security event at the site that detected it.
+/// principal has no live alias to record on. A refusal that leaves the
+/// principal bound is logged as a security event where it is detected. One
+/// with no alias to record on is logged once by `complete_grant`, with the
+/// request id.
 async fn grant_capsule(
     kernel: &Arc<Kernel>,
     principal: &str,
@@ -606,15 +608,7 @@ async fn grant_capsule(
             );
             Ok((alias, Err(GrantRefusal::BindingChanged)))
         },
-        Ok(None) => {
-            warn!(
-                security_event = true,
-                principal = %pid,
-                capsule = %capsule_id,
-                "grant-on-use: durable principal has no live binding; no grant (fail-closed)"
-            );
-            Err(GrantRefusal::BindingChanged)
-        },
+        Ok(None) => Err(GrantRefusal::BindingChanged),
         Err(error) => {
             warn!(
                 security_event = true,

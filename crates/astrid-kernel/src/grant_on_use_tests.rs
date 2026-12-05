@@ -87,6 +87,15 @@ fn publish_grant_required(kernel: &Kernel, request_id: &str, principal: &str, ca
     });
 }
 
+/// Disable a seeded principal's profile on disk.
+fn disable_profile(home: &AstridHome, principal: &str) {
+    let pid = PrincipalId::new(principal).expect("valid principal");
+    let path = PrincipalProfile::path_for(home, &pid);
+    let mut profile = PrincipalProfile::load_from_path(&path).expect("seeded profile");
+    profile.enabled = false;
+    profile.save_to_path(&path).expect("save profile");
+}
+
 /// Publish a consent response on the per-request response topic as a specific
 /// principal (the ACL-authorized path the broker/uplink uses).
 fn publish_response_as_owner(
@@ -873,6 +882,65 @@ async fn approve_after_the_durable_principal_is_retired_records_nothing() {
             )
         }),
         "the freed name must carry no decision for the retired principal's request: {entries:?}"
+    );
+}
+
+/// SECURITY: an approval for a principal whose profile is disabled grants
+/// nothing. The refusal is recorded as a denial that names that reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approve_for_a_disabled_principal_is_refused_and_recorded() {
+    use astrid_audit::{AuditAction, AuthorizationProof};
+
+    let (_dir, home, kernel) = fixture().await;
+    seed_profile(&home, "x", &[]);
+    disable_profile(&home, "x");
+
+    let rid = "rid-disabled";
+    publish_grant_required(&kernel, rid, "x", "cap");
+    settle().await;
+    publish_response_as(&kernel, rid, "x", "approve");
+
+    assert_no_grant(&home, "x", "cap").await;
+    let entries = drained_entries(&kernel, "x", 1, |entries| {
+        entries.iter().any(|e| {
+            matches!(
+                &e.action,
+                AuditAction::ApprovalDenied {
+                    request_id: Some(id),
+                    ..
+                } if id == rid
+            )
+        })
+    })
+    .await;
+    let decision = entries
+        .iter()
+        .find(|e| {
+            matches!(
+                &e.action,
+                AuditAction::ApprovalDenied {
+                    request_id: Some(id),
+                    ..
+                } if id == rid
+            )
+        })
+        .expect("the refusal is recorded on the principal's chain");
+    assert!(
+        matches!(
+            &decision.action,
+            AuditAction::ApprovalDenied {
+                request_id: Some(id),
+                reason: Some(reason),
+                ..
+            } if id == rid && reason == "principal profile is disabled"
+        ),
+        "the refusal must be a denial that names the disabled profile: {:?}",
+        decision.action
+    );
+    assert!(
+        matches!(&decision.authorization, AuthorizationProof::Denied { .. }),
+        "the refusal is authorized as a denial: {:?}",
+        decision.authorization
     );
 }
 
