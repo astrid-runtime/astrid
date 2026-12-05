@@ -406,10 +406,10 @@ async fn retiring_a_partially_written_prompt_refuses_the_next_socket_poll() {
     };
     let request_id = uuid::Uuid::new_v4();
     let pending = NativePromptLifetime::new(request_id);
-    let frame = egress::QueuedFrame {
+    let frame = egress::AdmittedFrame::for_test(egress::QueuedFrame {
         event: Arc::new(private_prompt_event(&identity, request_id)),
         prompt: Some(pending.lease()),
-    };
+    });
     let mut stream_state = std::collections::HashMap::new();
     let mut write = pin!(forward_queued(
         &mut writer,
@@ -482,13 +482,13 @@ async fn queued_audit_frame_cannot_resume_after_export_permission_is_revoked() {
     .with_principal("alice")
     .with_request_owner(identity.request_owner);
     message.transport_principal_uid = Some(*uid.as_bytes());
-    let frame = super::egress::QueuedFrame {
+    let frame = super::egress::AdmittedFrame::for_test(super::egress::QueuedFrame {
         event: Arc::new(AstridEvent::Ipc {
             metadata: EventMetadata::new("kernel_router"),
             message,
         }),
         prompt: None,
-    };
+    });
     let mut accumulators = std::collections::HashMap::new();
     let mut pending = pin!(crate::native::output::forward_queued(
         &mut writer,

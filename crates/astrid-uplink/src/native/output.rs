@@ -26,7 +26,7 @@ pub(super) fn protected_audit_capability(message: &IpcMessage) -> Option<&'stati
 
 pub(super) async fn forward_connection_egress(
     writer: &mut write_authority::ScopedWriter<'_, impl AsyncWrite + Unpin>,
-    outbound: Result<egress::QueuedFrame, egress::RecvError>,
+    outbound: Result<egress::AdmittedFrame, egress::RecvError>,
     binding: &NativeDeliveryBinding<'_>,
     accumulators: &mut HashMap<String, Option<String>>,
 ) -> Option<Arc<AstridEvent>> {
@@ -39,7 +39,7 @@ pub(super) async fn forward_connection_egress(
         tracing::warn!(%principal, %error, "local uplink write failed");
         return None;
     }
-    Some(frame.event)
+    Some(frame.into_event())
 }
 
 pub(super) async fn drain_outbound_on_shutdown(
@@ -75,15 +75,15 @@ pub(super) async fn drain_outbound_on_shutdown(
 
 pub(super) async fn forward_queued(
     writer: &mut write_authority::ScopedWriter<'_, impl AsyncWrite + Unpin>,
-    frame: &egress::QueuedFrame,
+    frame: &egress::AdmittedFrame,
     binding: &NativeDeliveryBinding<'_>,
     accumulators: &mut HashMap<String, Option<String>>,
 ) -> std::io::Result<()> {
     if binding.lookup.is_some()
-        && let AstridEvent::Ipc { message, .. } = &*frame.event
+        && let AstridEvent::Ipc { message, .. } = &**frame.event()
         && let Some(capability) = protected_audit_capability(message)
     {
-        if frame.prompt.is_some()
+        if frame.prompt().is_some()
             || message.transport_principal_uid.is_none()
             || message.request_owner != Some(binding.identity.request_owner)
         {
@@ -94,14 +94,14 @@ pub(super) async fn forward_queued(
         }
         return forward_outbound(
             &mut writer.for_audit(capability),
-            &frame.event,
+            frame.event(),
             binding,
             accumulators,
         )
         .await;
     }
-    let Some(lease) = frame.prompt.as_ref() else {
-        return forward_outbound(writer, &frame.event, binding, accumulators).await;
+    let Some(lease) = frame.prompt() else {
+        return forward_outbound(writer, frame.event(), binding, accumulators).await;
     };
     let mut writer = writer.for_prompt(lease);
     let mut retired_while_pending = false;
@@ -111,7 +111,7 @@ pub(super) async fn forward_queued(
             retired_while_pending = true;
             Err(write_authority::prompt_retired())
         },
-        result = forward_outbound(&mut writer, &frame.event, binding, accumulators) => result,
+        result = forward_outbound(&mut writer, frame.event(), binding, accumulators) => result,
     };
     if writer.discarded(retired_while_pending) {
         // No bytes entered the socket, so the connection can write another

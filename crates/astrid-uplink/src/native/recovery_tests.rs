@@ -976,14 +976,8 @@ async fn active_cancellation_preserves_blocked_management_and_human_reply() {
     )
     .await
     .unwrap();
-    assert!(
-        pending.is_some() && control.is_some(),
-        "unrelated input is not dropped"
-    );
-    assert!(
-        cancellation.is_some(),
-        "active cancellation gets independent admission"
-    );
+    assert!(pending.is_some() && control.is_some(), "other slots remain");
+    assert!(cancellation.is_some(), "cancellation admitted");
     tokio::time::timeout(
         CANCEL_FORWARD_TIMEOUT + std::time::Duration::from_secs(1),
         wait_pending(&mut cancellation),
@@ -992,20 +986,23 @@ async fn active_cancellation_preserves_blocked_management_and_human_reply() {
     .unwrap()
     .unwrap();
     drop(cancellation.take());
-    let terminal = receiver
+    let queue = receiver
         .egress_queue(
             identity.request_owner,
             identity.principal.as_str(),
             identity.principal_uid,
             identity.device_stamp(),
         )
-        .expect("queue belongs to test connection")
+        .expect("queue belongs to test connection");
+    let terminal = queue
         .recv()
         .await
         .expect("native terminal despite non-draining consumer");
-    assert!(matches!(&*terminal.event, AstridEvent::Ipc { message, .. }
+    assert!(
+        matches!(&**terminal.event(), AstridEvent::Ipc { message, .. }
         if message.request_owner == Some(retired)
-        && matches!(message.payload, IpcPayload::AgentResponse { is_final: true, .. })));
+        && matches!(message.payload, IpcPayload::AgentResponse { is_final: true, .. }))
+    );
     assert_eq!(receiver.session(), None);
     let mut published = bus.subscribe();
     capacity.add_permits(1);

@@ -133,6 +133,31 @@ pub(super) struct QueuedFrame {
     pub(super) prompt: Option<NativePromptLease>,
 }
 
+/// A frame that passed the producer check while leaving this connection's
+/// queue. Only the queue can construct this value in production. The native
+/// writer consumes it without reconstructing or replacing the checked event.
+pub(super) struct AdmittedFrame(QueuedFrame);
+
+impl AdmittedFrame {
+    pub(super) fn event(&self) -> &Arc<AstridEvent> {
+        &self.0.event
+    }
+
+    pub(super) fn prompt(&self) -> Option<&NativePromptLease> {
+        self.0.prompt.as_ref()
+    }
+
+    pub(super) fn into_event(self) -> Arc<AstridEvent> {
+        self.0.event
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(frame: QueuedFrame) -> Self {
+        assert!(queued_response_producer_allows(&frame.event));
+        Self(frame)
+    }
+}
+
 pub(super) struct EgressQueue {
     principal: String,
     principal_uid: Option<PrincipalUid>,
@@ -682,12 +707,12 @@ impl Subscription {
 
     #[cfg(test)]
     pub(super) async fn recv(&mut self) -> Result<Arc<AstridEvent>, RecvError> {
-        self.queue.recv().await.map(|frame| frame.event)
+        self.queue.recv().await.map(AdmittedFrame::into_event)
     }
 
     #[cfg(test)]
     pub(super) fn try_recv(&mut self) -> Result<Arc<AstridEvent>, TryRecvError> {
-        self.queue.try_recv().map(|frame| frame.event)
+        self.queue.try_recv().map(AdmittedFrame::into_event)
     }
 }
 
@@ -800,7 +825,7 @@ impl EgressQueue {
         self.ready.notify_one();
     }
 
-    pub(super) async fn recv(&self) -> Result<QueuedFrame, RecvError> {
+    pub(super) async fn recv(&self) -> Result<AdmittedFrame, RecvError> {
         loop {
             // Register before inspecting state so a publisher cannot notify
             // between the empty check and this task beginning to wait.
@@ -813,7 +838,7 @@ impl EgressQueue {
                 match state.events.receive() {
                     Receipt::Event(event) => {
                         if queued_response_producer_allows(&event.event) {
-                            return Ok(event);
+                            return Ok(AdmittedFrame(event));
                         }
                         continue;
                     },
@@ -825,7 +850,7 @@ impl EgressQueue {
         }
     }
 
-    pub(super) fn try_recv(&self) -> Result<QueuedFrame, TryRecvError> {
+    pub(super) fn try_recv(&self) -> Result<AdmittedFrame, TryRecvError> {
         let mut state = self
             .state
             .lock()
@@ -834,7 +859,7 @@ impl EgressQueue {
             match state.events.receive() {
                 Receipt::Event(event) => {
                     if queued_response_producer_allows(&event.event) {
-                        return Ok(event);
+                        return Ok(AdmittedFrame(event));
                     }
                 },
                 Receipt::Closed => return Err(TryRecvError::Lagged),
