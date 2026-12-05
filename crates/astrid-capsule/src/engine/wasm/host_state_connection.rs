@@ -28,8 +28,14 @@ impl ConnectionIdentity {
         Self {
             principal,
             device_key_id,
+            registration_id: None,
             request_owner: astrid_events::ipc::RequestOwnerId::generate(),
         }
+    }
+
+    pub(crate) fn with_registration(mut self, registration_id: Option<uuid::Uuid>) -> Self {
+        self.registration_id = registration_id;
+        self
     }
 }
 
@@ -57,6 +63,7 @@ impl HostState {
         self.ingress_publication = None;
         self.ingress_principal = None;
         self.ingress_device_key_id = None;
+        self.ingress_device_registration_id = None;
         self.ingress_request_owner = None;
         self.ingress_origin = None;
         self.ingress_socket = None;

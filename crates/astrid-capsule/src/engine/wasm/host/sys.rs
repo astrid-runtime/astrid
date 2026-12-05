@@ -20,6 +20,12 @@ const RANDOM_BYTES_CAP: u64 = 4096;
 /// Cap on a single `sleep-ns` request (60 seconds in nanoseconds).
 const SLEEP_NS_CAP: u64 = 60_000_000_000;
 
+#[cfg(test)]
+std::thread_local! {
+    static CAPABILITY_LOOKUP_ADMITTED: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 impl sys::Host for HostState {
     fn get_config(&mut self, key: String) -> Result<Option<String>, ErrorCode> {
         let _operation = self
@@ -55,6 +61,12 @@ impl sys::Host for HostState {
     }
 
     fn get_caller(&mut self) -> Result<CallerContext, ErrorCode> {
+        let _operation = self
+            .begin_host_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
+        let _device = self
+            .begin_device_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
         if let Some(ref msg) = self.caller_context {
             Ok(CallerContext {
                 principal: msg.principal.clone(),
@@ -143,6 +155,9 @@ impl sys::Host for HostState {
         let Ok(_operation) = self.begin_host_operation() else {
             return;
         };
+        let Ok(_device) = self.begin_device_operation() else {
+            return;
+        };
         if let Some(tx) = &self.ready_tx {
             let _ = tx.send(true);
             tracing::debug!(capsule = %self.capsule_id, "Capsule signaled ready");
@@ -214,6 +229,17 @@ impl sys::Host for HostState {
         let _operation = self
             .begin_host_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
+        let _device = self
+            .begin_device_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
+        #[cfg(test)]
+        CAPABILITY_LOOKUP_ADMITTED.with(|hook| {
+            if let Some(entered) = hook.borrow_mut().take() {
+                entered
+                    .send(())
+                    .expect("capability lookup observer is alive");
+            }
+        });
         let registry = self.capsule_registry.clone();
         let rt_handle = self.runtime_handle.clone();
         let blocking_semaphore = self.blocking_semaphore.clone();
@@ -245,6 +271,9 @@ impl sys::Host for HostState {
         let Ok(_operation) = self.begin_host_operation() else {
             return Vec::new();
         };
+        let Ok(_device) = self.begin_device_operation() else {
+            return Vec::new();
+        };
         // Infallible self-introspection (the WIT returns a bare `list<string>`,
         // no `result`). The held-capability snapshot is taken once at load
         // (`CapabilitiesDef::held_names`) and stored on `HostState`, so this
@@ -255,6 +284,18 @@ impl sys::Host for HostState {
         self.capability_names.clone()
     }
 }
+
+#[cfg(test)]
+#[path = "sys/capability_device_tests.rs"]
+mod capability_device_tests;
+
+#[cfg(test)]
+#[path = "sys/caller_device_tests.rs"]
+mod caller_device_tests;
+
+#[cfg(test)]
+#[path = "sys/ready_device_tests.rs"]
+mod ready_device_tests;
 
 /// Resolve a secret-typed env value through host-only KV SecretStore scopes.
 ///

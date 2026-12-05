@@ -643,7 +643,7 @@ async fn device_retirement_drains_wasmtime_socket_and_captured_publication() {
         let rep = super::super::unix_listener::install_accepted(
             &mut state,
             socket,
-            Some((principal.clone(), key.as_str().to_owned(), session)),
+            Some((principal.clone(), key.as_str().to_owned(), None, session)),
         )
         .unwrap()
         .rep();

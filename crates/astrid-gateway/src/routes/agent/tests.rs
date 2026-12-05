@@ -16,6 +16,7 @@ fn device_caller() -> CallerContext {
         issued_at_epoch: 1,
         expires_at_epoch: 60,
         device_key_id: Some("0123456789abcdef".to_owned()),
+        device_registration_id: None,
         request_owner: RequestOwnerId::generate(),
     }
 }

@@ -84,6 +84,21 @@ impl DeviceScope {
 #[serde(transparent)]
 pub struct DeviceRegistrationId(uuid::Uuid);
 
+impl DeviceRegistrationId {
+    /// The persisted UUID. The field stays private so callers cannot mint an
+    /// identity that did not come from pairing.
+    #[must_use]
+    pub const fn as_uuid(self) -> uuid::Uuid {
+        self.0
+    }
+}
+
+impl From<DeviceRegistrationId> for uuid::Uuid {
+    fn from(id: DeviceRegistrationId) -> Self {
+        id.0
+    }
+}
+
 /// A public key registered to a principal, with the capability scope the
 /// device pairing was granted.
 ///

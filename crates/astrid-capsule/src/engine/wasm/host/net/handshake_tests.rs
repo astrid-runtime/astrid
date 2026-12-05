@@ -52,6 +52,10 @@ fn challenge_signature_verifies_against_registered_key() {
             &nonce_hex,
             &signature
         )
+        .map(|(id, registration)| {
+            assert_eq!(registration, registered.registration_id);
+            id
+        })
         .as_deref(),
         Ok(registered.key_id.as_str()),
         "valid signature must verify and return the matched device key_id"
@@ -291,7 +295,13 @@ async fn handshake_signed_returns_verified_principal() {
     let verified = server_task.await.unwrap().expect("handshake ok");
     let expected_key_id = full_device(&keypair).key_id;
     assert_eq!(
-        verified.map(|(p, key, _session)| (p, key)),
+        verified.map(|(p, key, registration, _session)| {
+            assert!(
+                registration.is_some(),
+                "saved device registration must be returned"
+            );
+            (p, key)
+        }),
         Some((principal, expected_key_id)),
         "a valid signed handshake yields the verified principal and matched device key_id"
     );
