@@ -5935,14 +5935,11 @@ mod tests {
         assert!(registry.get_for(&bob, &shared_id).is_some());
     }
 
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    mod health_restart_tests;
+
     /// A test capsule that reports `Failed` from `check_health`, for the health
     /// monitor dedup test.
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    mod health_restart_tests {
-        use super::*;
-        include!("health_restart_tests.rs");
-    }
-
     struct FailingTestCapsule {
         id: CapsuleId,
         manifest: CapsuleManifest,

@@ -222,60 +222,12 @@ impl Kernel {
             discard_prepared_runtime(&mut prepared).await;
             anyhow::bail!("cannot replace capsule '{id}' for retiring principal '{principal}'");
         }
-        let (mut previous, replacement) = {
-            let mut registry = self.capsules.write().await;
-            if registry.runtime_id_for(principal, id).as_ref() != Some(&current_runtime) {
-                drop((registry, load_guard));
-                discard_prepared_runtime(&mut prepared).await;
-                return Ok(RestartOutcome::Superseded);
-            }
-            let candidate = prepared.take();
-            let reservation = candidate.runtime_id.clone();
-            let principal_uid = candidate.principal_uid;
-            let publication = if candidate.system_runtime {
-                registry.try_replace_system_runtime_reserved(
-                    &current_runtime,
-                    candidate.capsule,
-                    candidate.runtime_id,
-                )
-            } else {
-                registry.try_replace_principal_runtime_reserved(
-                    &current_runtime,
-                    candidate.capsule,
-                    candidate.runtime_id,
-                    principal,
-                    candidate
-                        .principal_uid
-                        .expect("principal replacement resolved durable uid"),
-                )
-            };
-            let replaced = match publication {
-                Ok(replaced) => replaced,
-                Err(rejected) => {
-                    let error = prepared.restore_rejected(
-                        rejected,
-                        reservation,
-                        principal_uid,
-                        candidate.system_runtime,
-                    );
-                    drop((registry, load_guard));
-                    discard_prepared_runtime(&mut prepared).await;
-                    return Err(anyhow::anyhow!(error));
-                },
-            };
-            let replacement = registry
-                .get_for(principal, id)
-                .expect("replacement generation was atomically published");
-
-            // The old generation was retired and its attached views drained
-            // before this atomic registry replacement.
-            for viewer in registry.principals_viewing_runtime(&replaced.runtime_id) {
-                replacement.resume_for(&viewer);
-            }
-            replacement.publish();
-            (replaced.previous, replacement)
+        let Some((mut previous, replacement)) = self
+            .publish_restart_candidate(id, principal, &current_runtime, &mut prepared, load_guard)
+            .await?
+        else {
+            return Ok(RestartOutcome::Superseded);
         };
-        drop(load_guard);
         capsule_audit::record_capsule_loaded(self, principal, identity, "replace").await;
 
         let outcome = unload_replaced_runtime(id, &mut previous).await;
@@ -291,6 +243,74 @@ impl Kernel {
         }
 
         Ok(outcome)
+    }
+
+    async fn publish_restart_candidate(
+        &self,
+        id: &astrid_capsule_types::CapsuleId,
+        principal: &PrincipalId,
+        current_runtime: &astrid_capsule::registry::RuntimeId,
+        prepared: &mut PendingRestart,
+        load_guard: tokio::sync::MutexGuard<'_, ()>,
+    ) -> Result<
+        Option<(
+            Arc<dyn astrid_capsule::capsule::Capsule>,
+            Arc<dyn astrid_capsule::capsule::Capsule>,
+        )>,
+        anyhow::Error,
+    > {
+        let mut registry = self.capsules.write().await;
+        if registry.runtime_id_for(principal, id).as_ref() != Some(current_runtime) {
+            drop((registry, load_guard));
+            discard_prepared_runtime(prepared).await;
+            return Ok(None);
+        }
+        let candidate = prepared.take();
+        let reservation = candidate.runtime_id.clone();
+        let principal_uid = candidate.principal_uid;
+        let publication = if candidate.system_runtime {
+            registry.try_replace_system_runtime_reserved(
+                current_runtime,
+                candidate.capsule,
+                candidate.runtime_id,
+            )
+        } else {
+            registry.try_replace_principal_runtime_reserved(
+                current_runtime,
+                candidate.capsule,
+                candidate.runtime_id,
+                principal,
+                candidate
+                    .principal_uid
+                    .expect("principal replacement resolved durable uid"),
+            )
+        };
+        let replaced = match publication {
+            Ok(replaced) => replaced,
+            Err(rejected) => {
+                let error = prepared.restore_rejected(
+                    rejected,
+                    reservation,
+                    principal_uid,
+                    candidate.system_runtime,
+                );
+                drop((registry, load_guard));
+                discard_prepared_runtime(prepared).await;
+                return Err(anyhow::anyhow!(error));
+            },
+        };
+        let replacement = registry
+            .get_for(principal, id)
+            .expect("replacement generation was atomically published");
+
+        // The old generation was retired and its attached views drained
+        // before this atomic registry replacement.
+        for viewer in registry.principals_viewing_runtime(&replaced.runtime_id) {
+            replacement.resume_for(&viewer);
+        }
+        replacement.publish();
+        drop((registry, load_guard));
+        Ok(Some((replaced.previous, replacement)))
     }
 
     async fn restart_source(

@@ -11,6 +11,7 @@ struct HeldOldRuntime {
     entered: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Notify>,
     retired: Arc<std::sync::atomic::AtomicBool>,
+    whole_runtime: bool,
 }
 
 async fn assert_original_registered(
@@ -30,6 +31,7 @@ struct HeldRuntimeControls {
     entered: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Notify>,
     retired: Arc<std::sync::atomic::AtomicBool>,
+    whole_runtime: bool,
 }
 
 impl HeldRuntimeControls {
@@ -38,6 +40,7 @@ impl HeldRuntimeControls {
             entered: Arc::new(tokio::sync::Notify::new()),
             release: Arc::new(tokio::sync::Notify::new()),
             retired: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            whole_runtime: false,
         }
     }
 }
@@ -79,6 +82,7 @@ async fn register_held_runtime(
                 entered: Arc::clone(&controls.entered),
                 release: Arc::clone(&controls.release),
                 retired: Arc::clone(&controls.retired),
+                whole_runtime: controls.whole_runtime,
             }),
             WasmHash::from_raw("held-old-generation"),
             principal,
@@ -132,13 +136,54 @@ impl Capsule for HeldOldRuntime {
     }
 
     async fn quiesce_for(&self, _: &PrincipalId) {
-        self.entered.notify_one();
-        self.release.notified().await;
+        if !self.whole_runtime {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+    }
+
+    async fn quiesce_all(&self) {
+        if self.whole_runtime {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
     }
 
     fn source_dir(&self) -> Option<&Path> {
         Some(&self.source)
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_waits_for_whole_runtime_work_before_replacing_it() {
+    let (_temporary, home) = scratch_home();
+    let kernel = crate::test_kernel_with_home(home).await;
+    let principal = PrincipalId::default();
+    let id = CapsuleId::from_static("restart-held-whole-runtime");
+    let controls = HeldRuntimeControls {
+        whole_runtime: true,
+        ..HeldRuntimeControls::new()
+    };
+    let original = register_held_runtime(&kernel, &principal, &id, &controls).await;
+    let replacing = {
+        let kernel = Arc::clone(&kernel);
+        let id = id.clone();
+        let principal = principal.clone();
+        tokio::spawn(async move { kernel.restart_capsule(&id, &principal, None).await })
+    };
+    let deadline = std::time::Duration::from_secs(5);
+    tokio::time::timeout(deadline, controls.entered.notified())
+        .await
+        .expect("restart reached whole-runtime quiescence");
+    assert_original_registered(&kernel, &principal, &id, &original).await;
+    controls.release.notify_one();
+    tokio::time::timeout(deadline, replacing)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let current = kernel.capsules.read().await.runtime_id_for(&principal, &id);
+    assert!(current.is_some_and(|runtime| runtime != original));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -502,6 +547,7 @@ async fn cancelled_restart_preparation_unloads_candidate_and_keeps_old_view() {
                 source: target,
                 entered: Arc::new(tokio::sync::Notify::new()),
                 release: Arc::new(tokio::sync::Notify::new()),
+                whole_runtime: false,
                 retired: Arc::clone(&retired),
             }),
             WasmHash::from_raw("restart-preparation-old-generation"),

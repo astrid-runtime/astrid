@@ -1,3 +1,5 @@
+use super::*;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn held_health_restart_does_not_block_another_runtime_or_duplicate_itself() {
     let (_d, home) = scratch_home();
