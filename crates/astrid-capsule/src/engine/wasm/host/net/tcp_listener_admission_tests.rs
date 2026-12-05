@@ -361,6 +361,16 @@ fn arm_gate(state: &mut HostState, rep: u32) -> Arc<super::tcp_listener::AcceptG
     gate
 }
 
+fn arm_delivery_gate(state: &mut HostState, rep: u32) -> Arc<super::tcp_listener::AcceptGate> {
+    let gate = super::tcp_listener::AcceptGate::new();
+    let slot = state
+        .resource_table
+        .get_mut::<TcpListenerSlot>(&Resource::new_borrow(rep))
+        .expect("listener slot");
+    slot.binding.arm_reserved_delivery_gate(Arc::clone(&gate));
+    gate
+}
+
 fn retire_bound(
     tokens: &crate::engine::wasm::host_state::PrincipalCancelTokens,
     parent: &tokio_util::sync::CancellationToken,
@@ -559,4 +569,138 @@ async fn cancelled_readiness_does_not_reserve_or_audit() {
         assert_no_accept_effect(effect);
         let _ = ready;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn run_loop_retirement_does_not_complete_readiness() {
+    let audit = Arc::new(AcceptAudit::default());
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.system_runtime = true;
+    state.runtime_generation = Some(7);
+    state.audit_sink = Some(audit.clone());
+    let alice = astrid_core::PrincipalId::new("alice").expect("alice");
+    state.caller_context = Some(caller_message(&alice));
+    // The run-loop store installs this before bind, so the slot used to
+    // capture the same token retirement cancels.
+    state.install_invocation_cancel_token(Some(&alice));
+
+    let listener = state
+        .bind_tcp("127.0.0.1".into(), 0)
+        .expect("loopback bind");
+    let listener_rep = listener.rep();
+    let (_raw, addr) = listener_parts(&state, listener_rep);
+    let client = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("queue connection");
+    let pollable =
+        HostTcpListener::subscribe_readiness(&mut state, Resource::new_borrow(listener_rep))
+            .expect("readiness subscription");
+    let poll_rep = pollable.rep();
+    retire_principal(&state, &alice);
+
+    let ready = tokio::task::block_in_place(|| {
+        HostPollable::ready(&mut state, Resource::<Pollable>::new_borrow(poll_rep))
+    });
+    assert!(
+        !ready,
+        "principal retirement completed readiness without accepting"
+    );
+    assert!(
+        !pending_is_published(&pending_connection(&state, listener_rep)),
+        "retired readiness published a socket"
+    );
+    assert_eq!(state.capsule_net_stream_count.load(Ordering::Acquire), 0);
+    assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 0);
+    assert_eq!(audit.len(), 0);
+
+    crate::engine::wasm::resume_principal_token(&state.principal_cancel_tokens, &alice);
+    state.install_invocation_cancel_token(Some(&alice));
+    let resumed = tokio::spawn(async move {
+        tokio::task::block_in_place(|| drive_host_pollable(&mut state, listener_rep, poll_rep));
+        state
+    });
+    let state = tokio::time::timeout(std::time::Duration::from_secs(5), resumed)
+        .await
+        .expect("resumed readiness did not accept the queued connection")
+        .expect("readiness task");
+    assert!(
+        pending_is_published(&pending_connection(&state, listener_rep)),
+        "resumed readiness did not accept the queued connection"
+    );
+    assert_eq!(state.capsule_net_stream_count.load(Ordering::Acquire), 1);
+    assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 1);
+    assert_eq!(state.net_stream_count, 0);
+    assert_eq!(audit.len(), 1);
+    drop(client);
+    let _ = (listener, pollable);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retired_reserved_delivery_releases_the_pending_reservation() {
+    let mut prepared = prepare_listener().await;
+    let alice = astrid_core::PrincipalId::new("alice").expect("alice");
+    let pollable = HostTcpListener::subscribe_readiness(
+        &mut prepared.state,
+        Resource::new_borrow(prepared.listener_rep),
+    )
+    .expect("readiness subscription");
+    drive_host_pollable(&mut prepared.state, prepared.listener_rep, pollable.rep());
+    assert!(pending_is_published(&pending_connection(
+        &prepared.state,
+        prepared.listener_rep
+    )));
+    assert_eq!(
+        prepared
+            .state
+            .capsule_net_stream_count
+            .load(Ordering::Acquire),
+        1
+    );
+    assert_eq!(
+        prepared
+            .state
+            .local_net_stream_count
+            .load(Ordering::Acquire),
+        1
+    );
+    assert_eq!(prepared.state.net_stream_count, 0);
+    assert_eq!(prepared.audit.len(), 1);
+
+    let gate = arm_delivery_gate(&mut prepared.state, prepared.listener_rep);
+    let tokens = Arc::clone(&prepared.state.principal_cancel_tokens);
+    let parent = prepared.state.cancel_token.clone();
+    let mut state = prepared.state;
+    let listener_rep = prepared.listener_rep;
+    let task = tokio::spawn(async move {
+        let result = tokio::task::block_in_place(|| {
+            HostTcpListener::accept(&mut state, Resource::new_borrow(listener_rep))
+        });
+        (state, result)
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), gate.wait_entered())
+        .await
+        .expect("reserved delivery did not reach the pause");
+    retire_bound(&tokens, &parent, &alice);
+    gate.release();
+    let (state, result) = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+        .await
+        .expect("accept did not return after retirement")
+        .expect("accept task");
+    assert!(
+        matches!(result, Err(ErrorCode::CapabilityDenied)),
+        "retired reserved delivery still returned a socket: {result:?}"
+    );
+    assert_eq!(state.capsule_net_stream_count.load(Ordering::Acquire), 0);
+    assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 0);
+    assert_eq!(state.net_stream_count, 0);
+    assert_eq!(
+        prepared.audit.len(),
+        1,
+        "discard emitted another accept audit"
+    );
+    let client = prepared.client.take().expect("queued client");
+    assert_peer_closed(client).await;
+    prepared.state = state;
+    keep_listener_slot(&prepared);
+    let _ = pollable;
 }

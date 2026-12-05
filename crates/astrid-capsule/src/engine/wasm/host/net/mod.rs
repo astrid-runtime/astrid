@@ -162,6 +162,10 @@ pub(super) struct TcpListenerBinding {
     /// Production builds omit it.
     #[cfg(test)]
     accept_gate: Option<Arc<tcp_listener::AcceptGate>>,
+    /// Deterministic pause after a reserved socket is taken and before delivery.
+    /// Production builds omit it.
+    #[cfg(test)]
+    reserved_delivery_gate: Option<Arc<tcp_listener::AcceptGate>>,
 }
 
 /// Lease on a `shared_listeners` registry entry for one guest slot.
@@ -733,7 +737,12 @@ impl net::Host for HostState {
                 stream_count: Arc::clone(&self.capsule_net_stream_count),
                 local_stream_count: Arc::clone(&self.local_net_stream_count),
             }),
-            cancel_token: self.effective_cancel_token(),
+            // Not `effective_cancel_token`: that is the principal child on a
+            // run-loop store. Retirement cancels it, and readiness would
+            // complete without accepting. Resume removes the map tombstone
+            // but cannot uncancel a token this slot already captured. This
+            // child ends with the instance. Listener closure is the Weak.
+            cancel_token: self.cancel_token.child_token(),
             binding: TcpListenerBinding::capture(self),
             share,
             listener_count,

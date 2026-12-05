@@ -60,6 +60,8 @@ impl TcpListenerBinding {
             poll_caller: std::sync::Arc::clone(&state.poll_caller),
             #[cfg(test)]
             accept_gate: None,
+            #[cfg(test)]
+            reserved_delivery_gate: None,
         }
     }
 
@@ -107,8 +109,20 @@ impl TcpListenerBinding {
     }
 
     #[cfg(test)]
+    pub(super) fn arm_reserved_delivery_gate(&mut self, gate: Arc<AcceptGate>) {
+        self.reserved_delivery_gate = Some(gate);
+    }
+
+    #[cfg(test)]
     async fn pause_before_accept(&self) {
         if let Some(gate) = &self.accept_gate {
+            gate.pause().await;
+        }
+    }
+
+    #[cfg(test)]
+    async fn pause_before_reserved_delivery(&self) {
+        if let Some(gate) = &self.reserved_delivery_gate {
             gate.pause().await;
         }
     }
@@ -127,6 +141,7 @@ impl TcpListenerBinding {
             generation,
             cancel_tokens: HostState::new_principal_cancel_tokens(),
             accept_gate: None,
+            reserved_delivery_gate: None,
         }
     }
 }
@@ -329,6 +344,24 @@ impl HostState {
         Ok(Resource::new_own(resource.rep()))
     }
 
+    /// Hold a reserved socket between removal and delivery so a test can retire
+    /// the caller with `reserved == true`. Production builds do not call it.
+    #[cfg(test)]
+    fn pause_reserved_delivery(&self, binding: &TcpListenerBinding) {
+        if binding.reserved_delivery_gate.is_none() {
+            return;
+        }
+        let binding = binding.clone();
+        let runtime = self.runtime_handle.clone();
+        let semaphore = self.blocking_semaphore.clone();
+        // The instance token, not the principal overlay. Retirement is the
+        // event under test and must not abort this pause before delivery.
+        let cancel = self.cancel_token.clone();
+        let _ = util::bounded_block_on_cancellable(&runtime, &semaphore, &cancel, async move {
+            binding.pause_before_reserved_delivery().await;
+        });
+    }
+
     /// Drop a socket that arrived after the caller was no longer admitted.
     /// A readiness reservation is released. Nothing is audited.
     fn discard_unadmitted_tcp(&mut self, accepted: DeliveredTcp) {
@@ -343,6 +376,10 @@ impl HostState {
         binding: &TcpListenerBinding,
         accepted: DeliveredTcp,
     ) -> Result<Resource<TcpStream>, ErrorCode> {
+        #[cfg(test)]
+        if accepted.reserved {
+            self.pause_reserved_delivery(binding);
+        }
         if !binding.admits_caller(&self.effective_principal(), self.runtime_generation) {
             self.discard_unadmitted_tcp(accepted);
             return Err(ErrorCode::CapabilityDenied);
