@@ -328,6 +328,83 @@ fn private_prompt_event(identity: &AuthenticatedIdentity, request_id: uuid::Uuid
 }
 
 #[tokio::test]
+async fn broker_reply_retirement_straddles_dequeue_and_scoped_socket_write() {
+    use super::super::output::forward_queued;
+    use astrid_events::{EventBus, EventMetadata, RouteAdmissionGate};
+    use astrid_types::{
+        Topic,
+        ipc::{IpcMessage, IpcPayload},
+    };
+
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let identity = identity(uid);
+    let sessions = DeviceSessions::default();
+    let device = session_for(&sessions, &identity);
+    let live = Arc::new(Mutex::new(true));
+    let authority = authority(&live, uid);
+    let socket_polls = Arc::new(AtomicUsize::new(0));
+    let socket = RecordingSocket {
+        live,
+        writes: Arc::clone(&socket_polls),
+        flushes: Arc::default(),
+        shutdowns: Arc::default(),
+        suspend_body: false,
+    };
+    let mut writer = ScopedWriter::new(socket, &identity, Some(&authority), Some(&device));
+    let bus = Arc::new(EventBus::new());
+    let registry = egress::Registry::install(&bus);
+    let receiver = registry.subscribe_bound(
+        identity.principal.to_string(),
+        identity.principal_uid,
+        identity.device_stamp(),
+        identity.request_owner,
+    );
+    let (binding, queue) =
+        NativeDeliveryBinding::open(&identity, Some(&authority.lookup), &receiver).unwrap();
+    let topic = Topic::kernel_response("request-id");
+    let source = uuid::Uuid::new_v4();
+    let publish = |gate: &RouteAdmissionGate| {
+        let mut message = IpcMessage::new(
+            topic.clone(),
+            IpcPayload::RawJson(serde_json::json!({"kind":"tool.call"})),
+            source,
+        )
+        .with_principal(identity.principal.as_str())
+        .with_request_owner(identity.request_owner)
+        .with_device_key_id(identity.device_key_id.clone().unwrap());
+        message.device_registration_id = identity.device_stamp().registration;
+        message.transport_principal_uid = Some(*uid.as_bytes());
+        message.response_ticket = gate.response_ticket(
+            topic.clone(),
+            identity.principal.to_string(),
+            identity.request_owner,
+            source,
+            7,
+        );
+        bus.publish(AstridEvent::Ipc {
+            metadata: EventMetadata::new("wasm_guest"),
+            message,
+        });
+    };
+
+    let retired_before_dequeue = RouteAdmissionGate::published();
+    publish(&retired_before_dequeue);
+    retired_before_dequeue.retire();
+    assert!(matches!(queue.try_recv(), Err(egress::TryRecvError::Empty)));
+    assert_eq!(socket_polls.load(Ordering::Relaxed), 0);
+
+    let retired_after_dequeue = RouteAdmissionGate::published();
+    publish(&retired_after_dequeue);
+    let admitted = queue.try_recv().expect("live broker reply admitted");
+    retired_after_dequeue.retire();
+    let mut stream_state = std::collections::HashMap::new();
+    forward_queued(&mut writer, &admitted, &binding, &mut stream_state)
+        .await
+        .expect("admitted reply may finish under recipient guard");
+    assert_eq!(socket_polls.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
 async fn cancelled_prompt_is_discarded_from_the_signed_queue_before_any_frame_bytes() {
     use super::super::output::forward_queued;
     use astrid_events::{EventBus, NativePromptLifetime};
