@@ -474,7 +474,10 @@ locks still need refinement against a concurrent directory change.
 
 The production reservation transitions are checked. A matching retirement
 closes a reservation; a publication claim consumes it. A closed reservation
-cannot publish. The lease trace model represents preparation, publication,
+cannot publish. The runtime checks that the issue belongs to the current
+kernel and that the issued mount ID and requester match the reserved scope
+before claiming publication. The checked claim rejects a mismatch without
+claiming publication. The issue is then dropped. The lease trace model represents preparation, publication,
 callback admission, explicit revoke, requester retirement and restart for one
 mount identity. Revocation, matching retirement and restart permanently close
 that identity in the model. A verified consumer takes a runtime phase equal to

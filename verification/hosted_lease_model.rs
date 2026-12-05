@@ -99,9 +99,16 @@ impl<T,B> RuntimeLease<T,B> {
             ok == (old(self).phase() == Phase::Preparing),
             final(self).phase() == step(old(self).phase(), Event::Publish),
     {
-        let ok = self.issue.claim_publication();
+        let ok = self.issue.claim_matching_publication(true);
         if ok { self.published = true; }
         ok
+    }
+
+    fn refuse_mismatched_publication(&mut self)
+        ensures *final(self) == *old(self),
+    {
+        let published = self.issue.claim_matching_publication(false);
+        assert(!published);
     }
 
     fn retire(&mut self, affected: bool)

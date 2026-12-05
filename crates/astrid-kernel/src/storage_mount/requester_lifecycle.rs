@@ -9,7 +9,7 @@ use astrid_core::{PrincipalId, PrincipalUid};
 use super::lease_authority::reservation::{RequesterKey, RequesterRetirement, Reservation};
 use super::{Kernel, StorageMountLeaseState, retire_lease};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum Requester {
     Registered(PrincipalUid),
     // Global management authority can have a profile without a storage UID.
@@ -173,20 +173,31 @@ impl<'a> Issue<'a> {
                     .expect("test must release prepared listener");
             }
         }
-        self.publish(|| {
-            kernel
-                .storage_mounts
-                .insert(state.issued.scope.id, Arc::clone(state));
-            start_listener();
-        })
+        let scope = &state.issued.scope;
+        let matches_mount =
+            self.id == scope.id && std::ptr::eq(self.issues, &kernel.pending_mount_issues);
+        self.publish(
+            |requester| matches_mount && requester == &scope.requester,
+            || {
+                kernel
+                    .storage_mounts
+                    .insert(state.issued.scope.id, Arc::clone(state));
+                start_listener();
+            },
+        )
     }
 
-    fn publish(self, install: impl FnOnce()) -> bool {
+    fn publish(
+        self,
+        matches_scope: impl FnOnce(&Requester) -> bool,
+        install: impl FnOnce(),
+    ) -> bool {
         let mut pending = self.issues.lock();
-        if !pending
-            .get_mut(&self.id)
-            .is_some_and(Reservation::claim_publication)
-        {
+        let Some(reservation) = pending.get_mut(&self.id) else {
+            return false;
+        };
+        let matches_scope = reservation.requester().is_some_and(matches_scope);
+        if !reservation.claim_matching_publication(matches_scope) {
             return false;
         }
         install();
@@ -297,8 +308,8 @@ mod tests {
         .unwrap();
         retire_requester(&kernel, &renamed, Some(uid)).await;
         assert!(Issue::begin(&kernel, id, Requester::Registered(uid)).is_err());
-        assert!(!prepared.publish(|| panic!("retired issue published")));
-        assert!(other.publish(|| {}));
+        assert!(!prepared.publish(|_| true, || panic!("retired issue published")));
+        assert!(other.publish(|_| true, || {}));
         assert!(kernel.pending_mount_issues.lock().is_empty());
         let abandoned = Issue::begin(&kernel, id, Requester::Registered(uid)).unwrap();
         drop(abandoned);

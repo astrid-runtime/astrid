@@ -21,6 +21,15 @@ impl<R> Reservation<R> {
         if affected { *self = Self::Closed; }
     }
 
+    /// Claim only the preparation selected for the issued lease.
+    pub(crate) fn claim_matching_publication(&mut self, matches_scope: bool) -> (admitted: bool)
+        ensures
+            admitted == (matches_scope && *old(self) is Preparing),
+            *final(self) == if matches_scope { Self::Closed } else { *old(self) },
+    {
+        matches_scope && self.claim_publication()
+    }
+
     pub(crate) fn claim_publication(&mut self) -> (admitted: bool)
         ensures
             *final(self) == Self::Closed,
