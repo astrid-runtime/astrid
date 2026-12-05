@@ -304,10 +304,18 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, revo
     };
     let old: StorageMountLeaseV1 =
         serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+    if revoke {
+        // Recreate only the persisted description, as if cleanup had left
+        // it behind. No live callback endpoint or registry entry survives.
+        astrid_core::platform_fs::ensure_private_directory(&resource).unwrap();
+        write_private_manifest(&resource.join(LEASE_MANIFEST_NAME), &old).unwrap();
+    }
     let home = astrid_core::dirs::AstridHome::from_path(root.path().join("runtime"));
     let file = home.root().join(FILE);
     check_host_before_restart(home.root(), &file, interrupt);
     let kernel = crate::test_kernel_with_home(home.clone()).await;
+    assert!(kernel.storage_mounts.is_empty());
+    assert!(kernel.pending_mount_issues.lock().is_empty());
     if system {
         let marker =
             astrid_storage::ContentName::new("run/.system-mount-file-edit-v1.json").unwrap();

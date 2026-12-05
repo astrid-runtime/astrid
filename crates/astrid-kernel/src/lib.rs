@@ -454,12 +454,7 @@ pub struct Kernel {
     /// Live native filesystem leases, each fixed to one authenticated caller
     /// and one typed storage owner.
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    pub(crate) storage_mounts: Arc<
-        DashMap<
-            astrid_core::storage_provider::StorageMountId,
-            Arc<storage_mount::StorageMountLeaseState>,
-        >,
-    >,
+    pub(crate) storage_mounts: storage_mount::LiveMounts,
     /// Linearizes read-modify-publish filesystem mutations across all native
     /// mounts so concurrent views cannot lose non-overlapping writes.
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -1369,6 +1364,8 @@ impl Kernel {
         );
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         let native_log_root = capsule_runtime::capture_native_log_root(&home);
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        let (pending_mount_issues, storage_mounts) = storage_mount::new_mount_authority();
         let kernel = Arc::new(Self {
             session_id: session_id.clone(),
             event_bus,
@@ -1445,9 +1442,9 @@ impl Kernel {
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             user_cpu,
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-            pending_mount_issues: storage_mount::PendingMountIssues::default(),
+            pending_mount_issues,
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-            storage_mounts: Arc::new(DashMap::new()),
+            storage_mounts,
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             storage_mount_mutations: Arc::new(Mutex::new(())),
             profile_cache,
@@ -3558,6 +3555,8 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
     ));
 
     let native_log_root = capsule_runtime::capture_native_log_root(&home);
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    let (pending_mount_issues, storage_mounts) = storage_mount::new_mount_authority();
     let kernel = Arc::new(Kernel {
         session_id: session_id.clone(),
         event_bus,
@@ -3632,9 +3631,9 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
         )),
         ownership_store,
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-        pending_mount_issues: storage_mount::PendingMountIssues::default(),
+        pending_mount_issues,
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-        storage_mounts: Arc::new(DashMap::new()),
+        storage_mounts,
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         storage_mount_mutations: Arc::new(Mutex::new(())),
         profile_cache: Arc::new(PrincipalProfileCache::with_home(home.clone())),

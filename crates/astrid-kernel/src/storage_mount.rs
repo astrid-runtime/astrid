@@ -74,6 +74,17 @@ pub(super) use process_broker::{
 };
 
 const MAX_CALLBACK_FRAME_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) type LiveMounts = Arc<dashmap::DashMap<StorageMountId, Arc<StorageMountLeaseState>>>;
+
+/// Mount authority begins empty on every kernel boot. Files left by a
+/// previous process are provider metadata and cannot populate these tables.
+pub(crate) fn new_mount_authority() -> (PendingMountIssues, LiveMounts) {
+    (
+        PendingMountIssues::default(),
+        Arc::new(dashmap::DashMap::new()),
+    )
+}
+
 const LEASE_MANIFEST_NAME: &str = "lease.json";
 const STALE_LEASE: &str = "storage mount lease is expired or revoked";
 

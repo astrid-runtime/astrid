@@ -519,9 +519,12 @@ runtime binds that observation to the specific gate, and removal
 requires the observation for the lease being retired. Path cleanup alone
 does not establish authority retirement.
 
-The replacement kernel initializes its lease registry and pending issue
-table empty. A manifest describes a lease but does not recreate its
-in-memory authority. Issuance creates a fresh random token, and callback
+The replacement kernel and the restart test fixture use the same
+`new_mount_authority` constructor for empty lease and pending issue tables.
+The constructor accepts no persisted mount data. The post-revocation
+restart test leaves an old manifest on disk and checks that both tables
+start empty, the old endpoint stays unavailable, and a fresh writable
+lease rejects the old credential. Issuance creates a fresh random token, and callback
 authentication compares its hash against the hash on the issued lease.
 The checked callback gate runs that comparison only on a live lease.
 Composing the gate with operation admission shows that a mismatch on a
