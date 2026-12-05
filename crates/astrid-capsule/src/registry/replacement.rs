@@ -194,10 +194,10 @@ impl CapsuleRegistry {
             .and_then(|entry| entry.owner_alias.clone());
         let replaced = self.swap_runtime(expected, runtime_id, replacement, owner_alias)?;
         let id = replaced.runtime_id.key().capsule_id();
-        self.unregister_capsule_uplinks(id);
-        for descriptor in descriptors.0 {
-            self.uplinks.insert(descriptor.id, (id.clone(), descriptor));
-        }
+        let mut descriptors = descriptors.0;
+        // The checked writer consumes from the end. Preserve the descriptor order.
+        descriptors.reverse();
+        super::uplink_index::replace_checked(&mut self.uplinks, id, descriptors, |d| d.id);
         Ok(replaced)
     }
 

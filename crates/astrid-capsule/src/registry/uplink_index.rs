@@ -98,6 +98,66 @@ pub(super) fn withdraw<K:Eq+Hash+Copy,O:Eq,D>(entries:&mut HashMap<K,(O,D)>, own
     assert(entries@ =~= before.restrict(before.dom().filter(|id:K| before[id].0 != *owner)));
 }
 
+/// Replace one package's descriptors after checking their IDs against the index.
+pub(super) fn replace_checked<K: Eq+Hash+Copy,O: Eq+Clone,D,F: Fn(&D) -> K>(
+    entries: &mut HashMap<K,(O,D)>, owner: &O, descriptors: Vec<D>, id_of: F,
+)
+    requires hash_map_inv(old(entries)), obeys_key_model::<K>(), obeys_concrete_eq::<K>(),
+        obeys_concrete_eq::<O>(), vstd::pervasive::obeys_clone_eq::<O>(),
+        forall|d: D| descriptors@.contains(d) ==> id_of.requires((&d,)),
+        forall|d: D,k: K| descriptors@.contains(d) && #[trigger] id_of.ensures((&d,), k)
+            && old(entries)@.contains_key(k) ==> old(entries)@[k].0 == *owner,
+    ensures hash_map_inv(final(entries)),
+        forall|k: K| old(entries)@.contains_key(k) && old(entries)@[k].0 != *owner ==>
+            final(entries)@.contains_key(k) && #[trigger] final(entries)@[k] == old(entries)@[k],
+        forall|k: K| final(entries)@.contains_key(k) && (#[trigger] final(entries)@[k]).0 == *owner ==>
+            descriptors@.contains(final(entries)@[k].1) && id_of.ensures((&final(entries)@[k].1,), k),
+{
+    let ghost before = entries@;
+    withdraw(entries, owner);
+    let ghost initial = descriptors@;
+    let mut remaining = descriptors;
+    while remaining.len() > 0
+        invariant hash_map_inv(entries), obeys_key_model::<K>(), obeys_concrete_eq::<K>(),
+            obeys_concrete_eq::<O>(), vstd::pervasive::obeys_clone_eq::<O>(),
+            before == old(entries)@,
+            forall|d: D| remaining@.contains(d) ==> initial.contains(d),
+            forall|d: D| initial.contains(d) ==> #[trigger] id_of.requires((&d,)),
+            forall|d: D,k: K| initial.contains(d) && #[trigger] id_of.ensures((&d,), k)
+                && old(entries)@.contains_key(k) ==> old(entries)@[k].0 == *owner,
+            forall|k: K| before.contains_key(k) && (#[trigger] before[k]).0 != *owner ==>
+                entries@.contains_key(k) && entries@[k] == before[k],
+            forall|k: K| entries@.contains_key(k) && (#[trigger] entries@[k]).0 == *owner ==>
+                initial.contains(entries@[k].1) && id_of.ensures((&entries@[k].1,), k),
+        decreases remaining@.len(),
+    {
+        let ghost prior = remaining@;
+        let descriptor = remaining.pop().unwrap();
+        assert(prior.contains(descriptor));
+        assert(initial.contains(descriptor));
+        assert(id_of.requires((&descriptor,)));
+        let id = id_of(&descriptor);
+        assert(id_of.ensures((&descriptor,), id));
+        assert(!before.contains_key(id) || before[id].0 == *owner);
+        let selected_owner = owner.clone();
+        proof {
+            reveal(vstd::pervasive::obeys_clone_eq);
+            assert(vstd::pervasive::cloned(*owner, selected_owner));
+        }
+        let ghost previous = entries@;
+        entries.insert(id, (selected_owner, descriptor));
+        assert forall|k: K| before.contains_key(k) && (#[trigger] before[k]).0 != *owner implies
+            entries@.contains_key(k) && entries@[k] == before[k] by {
+            assert(k != id);
+            assert(previous.contains_key(k) && previous[k] == before[k]);
+        }
+    }
+    assert forall|k: K| old(entries)@.contains_key(k) && old(entries)@[k].0 != *owner implies
+        entries@.contains_key(k) && #[trigger] entries@[k] == old(entries)@[k] by {
+        assert(before[k] == old(entries)@[k]);
+    }
+}
+
 /// Keep package registrations while any principal still has that package in its view.
 pub(super) fn prune_unviewed<P:Eq+Hash,O:Eq+Hash,V,D,K:Eq+Hash+Copy>(
     views:&HashMap<P,HashMap<O,V>>, entries:&mut HashMap<K,(O,D)>, package:&O)

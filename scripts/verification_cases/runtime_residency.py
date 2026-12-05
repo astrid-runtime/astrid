@@ -113,6 +113,10 @@ def defects():
     replacement = Path("crates/astrid-capsule/src/registry/generation_replacement.rs")
     uplinks = Path("crates/astrid-capsule/src/registry/uplink_index.rs")
     yield (
+        "system replacement leaves the retired uplink registrations", uplinks,
+        lambda s: replace_once(s, "    withdraw(entries, owner);\n    let ghost initial", "    let ghost initial"),
+    )
+    yield (
         "replacement accepts duplicate uplink identifiers", uplinks,
         lambda s: replace_once(s, "        if seen.insert(id, ()).is_some() {\n            return Some(id);\n        }", "        seen.insert(id, ());"),
     )
