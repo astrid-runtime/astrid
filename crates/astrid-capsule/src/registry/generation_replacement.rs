@@ -14,6 +14,33 @@ type Id<K, A> = RuntimeId<K, A, RuntimeScope>;
 verus! {
 broadcast use vstd::std_specs::hash::group_hash_axioms;
 
+pub(super) enum ReservationRefusal {
+    AlreadyInstalled,
+    NotNewer,
+}
+
+/// Check that publication cannot overwrite another generation or re-use the predecessor.
+pub(super) fn admit_reservation<K: Eq + Hash, A: Eq + Hash, C: ?Sized, P>(
+    instances: &HashMap<Id<K,A>, instance_swap::Entry<C,P>>,
+    expected: &Id<K,A>,
+    reserved: &Id<K,A>,
+) -> (result: Result<(), ReservationRefusal>)
+    requires hash_map_inv(instances), obeys_key_model::<Id<K,A>>(), obeys_concrete_eq::<Id<K,A>>(),
+    ensures result == if instances@.contains_key(*reserved) {
+        Err(ReservationRefusal::AlreadyInstalled)
+    } else if reserved.identity().1 <= expected.identity().1 {
+        Err(ReservationRefusal::NotNewer)
+    } else { Ok(()) },
+{
+    if instances.contains_key(reserved) {
+        return Err(ReservationRefusal::AlreadyInstalled);
+    }
+    if reserved.generation() <= expected.generation() {
+        return Err(ReservationRefusal::NotNewer);
+    }
+    Ok(())
+}
+
 pub(super) enum PrincipalRefusal {
     Reservation,
     Uplink,

@@ -267,24 +267,25 @@ impl CapsuleRegistry {
         expected: &RuntimeId,
         reserved: &RuntimeId,
     ) -> CapsuleResult<()> {
+        use super::generation_replacement::{ReservationRefusal, admit_reservation};
+
         let id = reserved.key().capsule_id();
-        if self.instances.contains_key(reserved) {
-            return Err(CapsuleError::ExecutionFailed(format!(
-                "reserved generation {} of '{id}' is already installed and cannot replace \
+        admit_reservation(&self.instances, expected, reserved).map_err(|refusal| {
+            CapsuleError::ExecutionFailed(match refusal {
+                ReservationRefusal::AlreadyInstalled => format!(
+                    "reserved generation {} of '{id}' is already installed and cannot replace \
                  installed generation {}",
-                reserved.generation(),
-                expected.generation()
-            )));
-        }
-        if reserved.generation() <= expected.generation() {
-            return Err(CapsuleError::ExecutionFailed(format!(
-                "reserved generation {} of '{id}' is not newer than installed generation {} \
+                    reserved.generation(),
+                    expected.generation()
+                ),
+                ReservationRefusal::NotNewer => format!(
+                    "reserved generation {} of '{id}' is not newer than installed generation {} \
                  and cannot replace it",
-                reserved.generation(),
-                expected.generation()
-            )));
-        }
-        Ok(())
+                    reserved.generation(),
+                    expected.generation()
+                ),
+            })
+        })
     }
 
     pub(super) fn next_runtime_id(

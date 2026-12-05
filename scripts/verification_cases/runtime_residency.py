@@ -111,6 +111,14 @@ def defects():
             registration,
         )
     replacement = Path("crates/astrid-capsule/src/registry/generation_replacement.rs")
+    yield (
+        "replacement admits an installed reservation", replacement,
+        lambda s: replace_once(s, "    if instances.contains_key(reserved) {\n        return Err(ReservationRefusal::AlreadyInstalled);\n    }\n", ""),
+    )
+    yield (
+        "replacement admits a reservation older than its predecessor", replacement,
+        lambda s: replace_once(s, "    if reserved.generation() <= expected.generation() {\n        return Err(ReservationRefusal::NotNewer);\n    }\n", ""),
+    )
     for name, clause in [
         ("loses the rejected candidate", "previous == Err(self.candidate)"),
         ("loses the installed capsule", "self.materialize.ensures((self.candidate,),final(instances)@[next].capsule)"),
