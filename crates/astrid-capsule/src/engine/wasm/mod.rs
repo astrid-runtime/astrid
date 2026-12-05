@@ -1468,7 +1468,7 @@ fn install_principal_overlays_sync(
 /// cancelled entry and cannot mint fresh authority. A principal with no prior
 /// invocation still receives a cancelled tombstone. Explicit view registration
 /// removes the tombstone through [`resume_principal_token`].
-fn cancel_principal_token(
+pub(crate) fn cancel_principal_token(
     tokens: &PrincipalCancelTokens,
     parent: &tokio_util::sync::CancellationToken,
     principal: &astrid_core::principal::PrincipalId,

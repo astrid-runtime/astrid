@@ -1,6 +1,6 @@
 //! Per-store caller observed by pollable futures.
 //!
-//! `Pollable::ready` cannot see [`HostState`](super::host_state::HostState).
+//! `Pollable::ready` cannot see [`HostState`](super::HostState).
 //! `astrid:io/poll` publishes the live principal and runtime generation here
 //! before the wasmtime future runs. Each store owns a fresh stamp so a
 //! preserved resource table is admitted against the store that polls it.
@@ -14,7 +14,7 @@ pub(crate) struct PollCallerStamp {
 }
 
 impl PollCallerStamp {
-    /// Stamp owned by one [`HostState`](super::host_state::HostState).
+    /// Stamp owned by one [`HostState`](super::HostState).
     ///
     /// Clone the `Arc` into resources of that same store. Do not reuse it
     /// when constructing another store.
@@ -40,8 +40,8 @@ impl PollCallerStamp {
         guard.generation = generation;
     }
 
-    /// Compare under the lock. Callers must not clone [`PrincipalId`] to admit
-    /// a poll.
+    /// Compare under the lock. Read `principal` and `generation` only through
+    /// this method; an unlocked field read could admit against a stale caller.
     pub(crate) fn matches(
         stamp: &Mutex<Self>,
         principal: &astrid_core::principal::PrincipalId,

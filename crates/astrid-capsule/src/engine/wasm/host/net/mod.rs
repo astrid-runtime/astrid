@@ -599,6 +599,10 @@ impl net::Host for HostState {
         let shareable = self.share_tcp_listeners && port != 0;
         let mut share = None;
         let mut listener_count = None;
+        // The authority of the slot being created. A socket this call binds
+        // follows the live caller; a socket a sibling already bound keeps the
+        // sibling's caller.
+        let mut binding = None;
         let listener: Arc<tokio::net::TcpListener> = if !shareable {
             let rt = self.runtime_handle.clone();
             let sem = self.blocking_semaphore.clone();
@@ -643,6 +647,10 @@ impl net::Host for HostState {
                         previous > 0,
                         "occupied shared listener must have a live holder"
                     );
+                    binding = Some(TcpListenerBinding::for_principal(
+                        self,
+                        existing.get().principal.clone(),
+                    ));
                     SharedBind::Listener(Arc::clone(&existing.get().listener))
                 },
                 dashmap::mapref::entry::Entry::Vacant(vacant) => {
@@ -670,6 +678,7 @@ impl net::Host for HostState {
                                 vacant.insert(SharedTcpListener {
                                     listener: Arc::clone(&listener),
                                     holders: std::sync::atomic::AtomicUsize::new(1),
+                                    principal: self.effective_principal(),
                                 });
                                 SharedBind::Listener(listener)
                             }
@@ -743,7 +752,7 @@ impl net::Host for HostState {
             // but cannot uncancel a token this slot already captured. This
             // child ends with the instance. Listener closure is the Weak.
             cancel_token: self.cancel_token.child_token(),
-            binding: TcpListenerBinding::capture(self),
+            binding: binding.unwrap_or_else(|| TcpListenerBinding::capture(self)),
             share,
             listener_count,
         };

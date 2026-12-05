@@ -1,5 +1,16 @@
 //! `HostTcpListener` impl — inbound TCP server hosting.
 
+/// Peer endpoint recorded for a refusal that happened before an accept.
+const UNACCEPTED_PEER: &str = "unaccepted";
+
+/// Host-observed local endpoint of a listener, for an audit record.
+fn listener_endpoint(listener: &tokio::net::TcpListener) -> String {
+    listener.local_addr().map_or_else(
+        |error| format!("unknown ({error})"),
+        |addr| addr.to_string(),
+    )
+}
+
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -9,7 +20,7 @@ use wasmtime_wasi::p2::{DynPollable, Pollable, subscribe};
 
 use super::{
     HostState, MAX_ACTIVE_STREAMS, PendingTcpAccepted, PendingTcpConnection, TcpListenerBinding,
-    TcpListenerSlot, audit_net_accept, map_io_err,
+    TcpListenerSlot, audit_net_accept, map_io_err, record_net_denied,
 };
 use crate::audit_sink::{HostAuditEvent, HostAuditOutcome, HostAuditSink};
 use crate::engine::wasm::bindings::astrid::net::host::{
@@ -52,9 +63,23 @@ impl AcceptGate {
 }
 
 impl TcpListenerBinding {
+    /// Authority of a slot that binds its own socket: the live caller.
     pub(super) fn capture(state: &HostState) -> Self {
+        Self::for_principal(state, state.effective_principal())
+    }
+
+    /// Authority of a slot on a socket that another holder bound.
+    ///
+    /// The principal is the first holder's. The stamp and the retirement map
+    /// belong to this store, so a worker that joins a sibling's socket reads
+    /// its own `astrid:io/poll` publication while the socket stays bound to
+    /// the caller that declared the port.
+    pub(super) fn for_principal(
+        state: &HostState,
+        principal: astrid_core::principal::PrincipalId,
+    ) -> Self {
         Self {
-            principal: state.effective_principal(),
+            principal,
             generation: state.runtime_generation,
             cancel_tokens: std::sync::Arc::clone(&state.principal_cancel_tokens),
             poll_caller: std::sync::Arc::clone(&state.poll_caller),
@@ -69,19 +94,27 @@ impl TcpListenerBinding {
         &self.principal
     }
 
-    /// Live `accept`, `poll-accept`, and `subscribe-readiness` caller.
+    /// Admit the live `accept`, `poll-accept`, and `subscribe-readiness`
+    /// caller, or say why not.
     ///
     /// An owner-bound listener follows the live caller, including on a run-loop
     /// store. A different caller is refused. Retirement is a cancelled token
-    /// for the bound principal, not the cached wait token.
-    pub(super) fn admits_caller(
+    /// for the bound principal, not the cached wait token. The reason is for
+    /// the audit record; the guest only learns that it was refused.
+    pub(super) fn refusal(
         &self,
         principal: &astrid_core::principal::PrincipalId,
         generation: Option<u64>,
-    ) -> bool {
-        &self.principal == principal
-            && self.generation == generation
-            && !self.bound_principal_retired()
+    ) -> Option<&'static str> {
+        if self.bound_principal_retired() {
+            Some("listener caller is retired")
+        } else if self.generation != generation {
+            Some("listener belongs to another runtime generation")
+        } else if &self.principal != principal {
+            Some("listener is bound to another caller")
+        } else {
+            None
+        }
     }
 
     /// Pollable future. The stamp is whatever `astrid:io/poll` last published.
@@ -314,8 +347,18 @@ impl HostState {
 
     fn admitted_tcp_listener(&self, rep: u32) -> Result<TcpListenerParts, ErrorCode> {
         let parts = self.tcp_listener_slot(rep)?;
-        let (_, _, _, binding) = &parts;
-        if !binding.admits_caller(&self.effective_principal(), self.runtime_generation) {
+        let (listener, _, _, binding) = &parts;
+        if let Some(reason) = binding.refusal(&self.effective_principal(), self.runtime_generation)
+        {
+            let local_addr = listener_endpoint(listener);
+            record_net_denied(
+                self,
+                HostAuditEvent::NetAccept {
+                    local_addr: &local_addr,
+                    peer_addr: UNACCEPTED_PEER,
+                },
+                reason,
+            );
             return Err(ErrorCode::CapabilityDenied);
         }
         Ok(parts)
@@ -384,7 +427,16 @@ impl HostState {
         if accepted.reserved {
             self.pause_reserved_delivery(binding);
         }
-        if !binding.admits_caller(&self.effective_principal(), self.runtime_generation) {
+        if let Some(reason) = binding.refusal(&self.effective_principal(), self.runtime_generation)
+        {
+            record_net_denied(
+                self,
+                HostAuditEvent::NetAccept {
+                    local_addr: &accepted.local_addr,
+                    peer_addr: &accepted.peer_addr,
+                },
+                reason,
+            );
             self.discard_unadmitted_tcp(accepted);
             return Err(ErrorCode::CapabilityDenied);
         }
@@ -553,7 +605,17 @@ impl HostTcpListener for HostState {
         let (listener, pending, cancel_token, binding) = self
             .tcp_listener_slot(self_.rep())
             .expect("component model supplied a valid TCP listener resource");
-        if !binding.admits_caller(&self.effective_principal(), self.runtime_generation) {
+        if let Some(reason) = binding.refusal(&self.effective_principal(), self.runtime_generation)
+        {
+            let local_addr = listener_endpoint(&listener);
+            record_net_denied(
+                self,
+                HostAuditEvent::NetAccept {
+                    local_addr: &local_addr,
+                    peer_addr: UNACCEPTED_PEER,
+                },
+                reason,
+            );
             return Err(wasmtime::Error::msg("TCP listener readiness denied"));
         }
         // Capture these before the table borrow. A method argument cannot

@@ -71,9 +71,14 @@ pub struct TcpStreamSlot {
 /// One bound loopback TCP listener plus the number of live guest slots
 /// holding it. The last slot drop evicts the registry entry so the OS
 /// socket actually closes.
+///
+/// `principal` is the caller that bound the socket. Every slot that joins
+/// the entry inherits that authority, so a worker that re-binds under a
+/// peer's event holds a slot the peer cannot accept from.
 pub struct SharedTcpListener {
     pub listener: Arc<tokio::net::TcpListener>,
     pub holders: std::sync::atomic::AtomicUsize,
+    pub principal: astrid_core::principal::PrincipalId,
 }
 
 /// The lifecycle phase a capsule is currently executing in.

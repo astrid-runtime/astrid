@@ -4,9 +4,11 @@
 //! an accepted socket, a reserved stream, and an accept audit — not the
 //! readiness bool. These cases are the fail-closed contract for a caller who
 //! did not bind, a restarted runtime generation, and a retired principal.
+//! Every refusal is audited, and a shared socket stays bound to the caller
+//! that declared the port.
 
 use std::net::SocketAddr;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -20,6 +22,7 @@ use crate::engine::wasm::bindings::astrid::io::poll::{
 use crate::engine::wasm::bindings::astrid::net::host::{
     ErrorCode, Host as _, HostTcpListener, TcpListener,
 };
+use crate::engine::wasm::cancel_principal_token;
 use crate::engine::wasm::host_state::HostState;
 use crate::engine::wasm::test_fixtures::minimal_host_state;
 
@@ -36,12 +39,14 @@ struct ReadinessEffect {
     quota: usize,
     local_quota: usize,
     audits: usize,
+    refusals: usize,
     still_queued: bool,
 }
 
 #[derive(Default)]
 struct AcceptAudit {
     principals: Mutex<Vec<astrid_core::PrincipalId>>,
+    refusals: Mutex<Vec<(astrid_core::PrincipalId, String)>>,
 }
 
 impl HostAuditSink for AcceptAudit {
@@ -49,13 +54,23 @@ impl HostAuditSink for AcceptAudit {
         &self,
         principal: &astrid_core::PrincipalId,
         event: HostAuditEvent<'_>,
-        _outcome: HostAuditOutcome<'_>,
+        outcome: HostAuditOutcome<'_>,
     ) {
-        if matches!(event, HostAuditEvent::NetAccept { .. }) {
-            self.principals
+        let HostAuditEvent::NetAccept { .. } = event else {
+            return;
+        };
+        match outcome {
+            HostAuditOutcome::Allowed => self
+                .principals
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(principal.clone());
+                .push(principal.clone()),
+            HostAuditOutcome::Denied(reason) => self
+                .refusals
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((principal.clone(), reason.to_owned())),
+            _ => {},
         }
     }
 }
@@ -66,6 +81,13 @@ impl AcceptAudit {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len()
+    }
+
+    fn refusals(&self) -> Vec<(astrid_core::PrincipalId, String)> {
+        self.refusals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -79,16 +101,11 @@ fn caller_message(principal: &astrid_core::PrincipalId) -> astrid_events::ipc::I
 }
 
 fn retire_principal(state: &HostState, principal: &astrid_core::PrincipalId) {
-    let token = {
-        let mut map = state
-            .principal_cancel_tokens
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.entry(principal.clone())
-            .or_insert_with(|| state.cancel_token.child_token())
-            .clone()
-    };
-    token.cancel();
+    cancel_principal_token(
+        &state.principal_cancel_tokens,
+        &state.cancel_token,
+        principal,
+    );
 }
 
 fn listener_parts(state: &HostState, rep: u32) -> (Arc<tokio::net::TcpListener>, SocketAddr) {
@@ -206,6 +223,7 @@ async fn measure(prepared: &mut PreparedListener) -> ReadinessEffect {
         .local_net_stream_count
         .load(Ordering::Acquire);
     let audits = prepared.audit.len();
+    let refusals = prepared.audit.refusals().len();
     let client = prepared.client.take().expect("queued client");
     let still_queued = connection_still_queued(client, Arc::clone(&prepared.raw)).await;
     ReadinessEffect {
@@ -213,6 +231,7 @@ async fn measure(prepared: &mut PreparedListener) -> ReadinessEffect {
         quota,
         local_quota,
         audits,
+        refusals,
         still_queued,
     }
 }
@@ -267,8 +286,22 @@ fn assert_no_accept_effect(effect: ReadinessEffect) {
             && effect.quota == 0
             && effect.local_quota == 0
             && effect.audits == 0
+            && effect.refusals == 0
             && effect.still_queued,
         "readiness performed an accept effect: {effect:?}"
+    );
+}
+
+/// A direct refusal performs no accept effect and leaves one audit record.
+fn assert_audited_refusal(effect: &ReadinessEffect) {
+    assert!(
+        !effect.pending
+            && effect.quota == 0
+            && effect.local_quota == 0
+            && effect.audits == 0
+            && effect.refusals == 1
+            && effect.still_queued,
+        "refused listener call had the wrong effect: {effect:?}"
     );
 }
 
@@ -320,7 +353,9 @@ async fn direct_listener_effect(shift: AdmissionShift, poll: bool) -> ReadinessE
         matches!(result, Err(ErrorCode::CapabilityDenied)),
         "listener call was not denied: {result:?}"
     );
-    measure(&mut prepared).await
+    let effect = measure(&mut prepared).await;
+    assert_audited_refusal(&effect);
+    effect
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -330,8 +365,8 @@ async fn shifted_caller_accept_and_poll_accept_do_not_accept() {
         AdmissionShift::NextGeneration,
         AdmissionShift::RetiredPrincipal,
     ] {
-        assert_no_accept_effect(direct_listener_effect(shift, false).await);
-        assert_no_accept_effect(direct_listener_effect(shift, true).await);
+        direct_listener_effect(shift, false).await;
+        direct_listener_effect(shift, true).await;
     }
 }
 
@@ -345,11 +380,17 @@ async fn shifted_caller_cannot_subscribe_readiness() {
         let mut prepared = prepare_listener().await;
         keep_listener_slot(&prepared);
         apply_shift(&mut prepared.state, shift);
+        let before = prepared.audit.refusals().len();
         let result = HostTcpListener::subscribe_readiness(
             &mut prepared.state,
             Resource::new_borrow(prepared.listener_rep),
         );
         assert!(result.is_err(), "subscribe was admitted after {shift:?}");
+        assert_eq!(
+            prepared.audit.refusals().len(),
+            before + 1,
+            "readiness refusal was not audited after {shift:?}"
+        );
     }
 }
 
@@ -378,15 +419,7 @@ fn retire_bound(
     parent: &tokio_util::sync::CancellationToken,
     principal: &astrid_core::PrincipalId,
 ) {
-    let token = {
-        let mut map = tokens
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.entry(principal.clone())
-            .or_insert_with(|| parent.child_token())
-            .clone()
-    };
-    token.cancel();
+    cancel_principal_token(tokens, parent, principal);
 }
 
 fn assert_no_reservation(state: &HostState, audit: &AcceptAudit) {
@@ -438,6 +471,11 @@ async fn retire_during_fresh_accept(poll: bool) {
         "in-flight retirement still delivered a socket: {result:?}"
     );
     assert_no_reservation(&state, &prepared.audit);
+    assert_eq!(
+        prepared.audit.refusals().len(),
+        1,
+        "retirement refusal was not audited"
+    );
     let client = prepared.client.take().expect("queued client");
     assert_peer_closed(client).await;
     prepared.state = state;
@@ -783,4 +821,113 @@ async fn retired_reserved_delivery_releases_the_pending_reservation() {
     prepared.state = state;
     keep_listener_slot(&prepared);
     let _ = pollable;
+}
+
+fn shared_store(
+    caller: &str,
+    registry: &Arc<
+        dashmap::DashMap<(String, u16), crate::engine::wasm::host_state::SharedTcpListener>,
+    >,
+    quota: &Arc<AtomicUsize>,
+    audit: Arc<AcceptAudit>,
+) -> HostState {
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.system_runtime = true;
+    state.runtime_generation = Some(7);
+    state.audit_sink = Some(audit);
+    state.caller_context = Some(caller_message(
+        &astrid_core::PrincipalId::new(caller).expect("caller principal"),
+    ));
+    state.share_tcp_listeners = true;
+    state.shared_listeners = Arc::clone(registry);
+    state.tcp_listener_count = Arc::clone(quota);
+    state
+}
+
+fn bound_principal(state: &HostState, rep: u32) -> astrid_core::PrincipalId {
+    state
+        .resource_table
+        .get::<TcpListenerSlot>(&Resource::new_borrow(rep))
+        .expect("listener slot")
+        .binding
+        .principal()
+        .clone()
+}
+
+/// A run-loop worker that binds a sibling's port while a peer's event is live
+/// joins the socket but not its authority. The peer cannot accept from the
+/// socket the owner declared; the owner still can.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_socket_stays_bound_to_the_caller_that_declared_the_port() {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("port probe");
+    let port = probe.local_addr().expect("probe address").port();
+    drop(probe);
+
+    let registry = HostState::new_shared_listeners();
+    let quota = Arc::new(AtomicUsize::new(0));
+    let audit = Arc::new(AcceptAudit::default());
+    let alice = astrid_core::PrincipalId::new("alice").expect("alice");
+    let bob = astrid_core::PrincipalId::new("bob").expect("bob");
+
+    let mut owner = shared_store("alice", &registry, &quota, Arc::clone(&audit));
+    let owner_listener = owner
+        .bind_tcp("127.0.0.1".into(), port)
+        .expect("owner binds");
+    let owner_rep = owner_listener.rep();
+    let addr = listener_parts(&owner, owner_rep).1;
+
+    let mut peer_worker = shared_store("bob", &registry, &quota, Arc::clone(&audit));
+    let peer_listener = peer_worker
+        .bind_tcp("127.0.0.1".into(), port)
+        .expect("the sibling joins the declared socket");
+    let peer_rep = peer_listener.rep();
+    assert_eq!(bound_principal(&peer_worker, peer_rep), alice);
+    assert_eq!(registry.len(), 1, "one socket serves both slots");
+    assert_eq!(
+        quota.load(Ordering::Acquire),
+        1,
+        "one socket is charged once"
+    );
+
+    let client = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("client connect");
+    assert!(matches!(
+        HostTcpListener::accept(&mut peer_worker, Resource::new_borrow(peer_rep)),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(
+        HostTcpListener::subscribe_readiness(&mut peer_worker, Resource::new_borrow(peer_rep))
+            .is_err(),
+        "the peer subscribed to readiness on the owner's socket"
+    );
+    let refusals = audit.refusals();
+    assert_eq!(
+        refusals
+            .iter()
+            .map(|(principal, _)| principal.clone())
+            .collect::<Vec<_>>(),
+        [bob.clone(), bob.clone()],
+        "the peer's refusals are audited under the peer: {refusals:?}"
+    );
+    assert!(
+        refusals
+            .iter()
+            .all(|(_, reason)| reason == "listener is bound to another caller"),
+        "unexpected refusal reasons: {refusals:?}"
+    );
+
+    let pollable =
+        HostTcpListener::subscribe_readiness(&mut owner, Resource::new_borrow(owner_rep))
+            .expect("the owner subscribes to its own socket");
+    drive_host_pollable(&mut owner, owner_rep, pollable.rep());
+    HostTcpListener::accept(&mut owner, Resource::new_borrow(owner_rep))
+        .expect("the owner accepts the connection the peer left queued");
+    drop(client);
+
+    drop(peer_worker);
+    assert_eq!(registry.len(), 1, "the owner's slot keeps the socket");
+    drop(owner);
+    assert!(registry.is_empty(), "the last slot closed the socket");
+    assert_eq!(quota.load(Ordering::Acquire), 0);
 }
