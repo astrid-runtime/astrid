@@ -87,6 +87,46 @@ The function and implicit destructor counts below come from the resolved kernel 
 | `astrid:sys/host@1.0.0` | 10 | 0 | `sys.rs` | Account for config and capability disclosure, log writes, readiness, sleep, clock and randomness. |
 | `astrid:uplink/host@1.0.0` | 2 | 0 | `uplink.rs` | Bind registration and queued inbound delivery to the capsule, selected uplink and platform identity. |
 
+### Filesystem effect register
+
+The following rows exhaust `astrid:fs/host@1.0.0` in the resolved kernel world.
+They describe source-observed adapter behavior, not verified refinement. A
+`refuses` row returns an error before the adapter calls the VFS; its absence of
+native effects still needs a machine-checked production argument. The live
+operations use `resolve_guest_path`, `admit_vfs` and `with_vfs_operation` in
+`fs/mod.rs`; the selected mount, path, native callback and final bytes remain
+refinement obligations. The live adapters also admit or publish audit events;
+their audit sink effects and error paths need the same correspondence. The
+implicit destructor releases a guest resource but does not perform native file
+I/O in its adapter.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `file-handle.read-at` | Refuses; no positional read | `fs/file_handle.rs` | Prove no native read or disclosure. |
+| `file-handle.write-at` | Refuses; no positional write | `fs/file_handle.rs` | Prove no native write. |
+| `file-handle.sync-data` | Refuses; no file sync | `fs/file_handle.rs` | Prove no native sync. |
+| `file-handle.sync-all` | Refuses; no file sync | `fs/file_handle.rs` | Prove no native sync. |
+| `file-handle.stat` | Refuses; no metadata read | `fs/file_handle.rs` | Prove no native stat or disclosure. |
+| `file-handle.set-len` | Refuses; no truncate | `fs/file_handle.rs` | Prove no native truncate. |
+| `fs-open` | Refuses; no file handle allocated | `fs/mod.rs` | Prove no native open or resource insertion. |
+| `fs-exists` | Probes existence at the resolved VFS path | `fs/mod.rs` | Bind returned boolean to the admitted path and mount. |
+| `fs-mkdir` | Probes parent then creates at the resolved VFS path | `fs/mod.rs` | Bind parent check and final create to the admitted target under races. |
+| `fs-mkdir-all` | Creates directories at the resolved VFS path | `fs/mod.rs` | Bind every created component to the admitted target. |
+| `fs-readdir` | Discloses names at the resolved VFS directory | `fs/mod.rs` | Bind returned names to that directory and caller generation. |
+| `fs-stat` | Discloses metadata at the resolved VFS path | `fs/mod.rs` | Bind returned metadata to that path and caller generation. |
+| `fs-stat-symlink` | Refuses; no symlink metadata read | `fs/mod.rs` | Prove no native lstat or disclosure. |
+| `fs-unlink` | Deletes at the resolved VFS path | `fs/mod.rs` | Bind the actual deleted object to the admitted target under races. |
+| `read-file` | Stats, opens, reads and closes the resolved VFS file | `fs/mod.rs` | Bind returned bytes and size limit to the selected object under races. |
+| `write-file` | Opens, writes and closes the resolved VFS file | `fs/mod.rs` | Bind bytes, audit hash and final object to the admitted target. |
+| `fs-append` | Refuses; no append | `fs/mod.rs` | Prove no native write. |
+| `fs-copy` | Refuses; no copy | `fs/mod.rs` | Prove no native read or write. |
+| `fs-rename` | Refuses; no rename | `fs/mod.rs` | Prove no native rename. |
+| `fs-remove-dir-all` | Refuses; no recursive deletion | `fs/mod.rs` | Prove no native deletion. |
+| `fs-canonicalize` | Refuses; no canonical path disclosure | `fs/mod.rs` | Prove no native path lookup or disclosure. |
+| `fs-read-link` | Refuses; no link-target disclosure | `fs/mod.rs` | Prove no native readlink or disclosure. |
+| `fs-hard-link` | Refuses; no hard link | `fs/mod.rs` | Prove no native link creation. |
+| `[drop]file-handle` | Releases the guest resource; no native file I/O in adapter | `fs/file_handle.rs` | Bind resource-table disposal; prove no native file effect. |
+
 The `sys.get-config` adapter retains the principal operation and the caller's
 exact device session through the synchronous SecretStore read. A paused read
 regression checks that device retirement waits for that read, then denies a

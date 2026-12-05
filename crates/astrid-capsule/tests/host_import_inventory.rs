@@ -1,6 +1,6 @@
 //! Detect changes to the import surface used by the production linker.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::Path;
 
@@ -132,6 +132,71 @@ fn guest_effect_contract_covers_the_resolved_interfaces_and_resource_drops() {
             resolve.id_of(*id).unwrap(),
             (interface.functions.len(), drops),
         );
+    }
+    assert_eq!(documented, actual);
+}
+
+#[test]
+fn filesystem_effect_register_names_every_resolved_import_and_drop() {
+    let contract = include_str!("../../../verification/hosted-security-contract.md");
+    let table = contract
+        .split_once("### Filesystem effect register")
+        .expect("filesystem effect register")
+        .1;
+    let mut documented = BTreeSet::new();
+    for row in table
+        .lines()
+        .skip_while(|line| !line.starts_with("| WIT function or destructor |"))
+        .skip(2)
+        .take_while(|line| line.starts_with("| `"))
+    {
+        let mut cells = row.trim_matches('|').split('|').map(str::trim);
+        let name = cells.next().unwrap().trim_matches('`');
+        assert!(!cells.next().unwrap().is_empty(), "{name} effect");
+        let adapter = cells.next().unwrap().trim_matches('`');
+        assert!(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src/engine/wasm/host")
+                .join(adapter)
+                .is_file(),
+            "{name} adapter"
+        );
+        assert!(!cells.next().unwrap().is_empty(), "{name} proof obligation");
+        assert!(documented.insert(name.to_owned()), "duplicate {name}");
+    }
+
+    let mut resolve = Resolve::default();
+    let wit = Path::new(env!("CARGO_MANIFEST_DIR")).join("wit-staging");
+    let (package, _) = resolve.push_dir(wit).unwrap();
+    let world = resolve.packages[package].worlds["kernel"];
+    let interface = resolve.worlds[world]
+        .imports
+        .values()
+        .find_map(|item| match item {
+            WorldItem::Interface { id, .. }
+                if resolve.id_of(*id).as_deref() == Some("astrid:fs/host@1.0.0") =>
+            {
+                Some(&resolve.interfaces[*id])
+            },
+            _ => None,
+        })
+        .expect("filesystem host interface");
+    let mut actual = BTreeSet::new();
+    for function in interface.functions.values() {
+        let name = match function.kind.resource() {
+            Some(ty) => format!(
+                "{}.{}",
+                resolve.types[ty].name.as_deref().expect("named resource"),
+                function.item_name()
+            ),
+            None => function.item_name().to_owned(),
+        };
+        assert!(actual.insert(name));
+    }
+    for (resource, ty) in &interface.types {
+        if matches!(resolve.types[*ty].kind, TypeDefKind::Resource) {
+            assert!(actual.insert(format!("[drop]{resource}")));
+        }
     }
     assert_eq!(documented, actual);
 }
