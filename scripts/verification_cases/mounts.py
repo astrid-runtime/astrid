@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "orderly shutdown skips sealing the mount gates",
+            Path("verification/hosted_runtime_work.rs"),
+            lambda text: replace_once(
+                text,
+                "        let lease = &mut leases[i];\n        lease.close();",
+                "        let lease = &mut leases[i];",
+            ),
+        ),
+        (
             "mount retirement reports cleanup without invoking it",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(

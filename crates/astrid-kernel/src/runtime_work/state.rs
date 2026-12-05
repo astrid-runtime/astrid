@@ -28,6 +28,13 @@ impl State {
         (self.closing, self.active)
     }
 
+    #[cfg(verus_keep_ghost)]
+    pub(super) fn active_count(&self) -> (count: usize)
+        ensures count == self.parts().1,
+    {
+        self.active
+    }
+
     pub(super) const fn new() -> (state: Self)
         ensures state.parts() == (false, 0usize),
     {

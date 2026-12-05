@@ -43,6 +43,57 @@ fn close_before_finishing(state: &mut State) -> (drained: bool)
     drained
 }
 
+// Shutdown closes issuance, finishes outstanding issuances, then closes
+// the callback gates of the resulting leases. No lease can be admitted
+// between the issuance drain and storage finalization.
+fn shutdown_mounts_before_storage(
+    issuance: &mut State,
+    leases: &mut Vec<State>,
+    issuance_count: usize,
+)
+    requires old(issuance).parts().1 == issuance_count,
+    ensures
+        final(issuance).parts() == (true, 0usize),
+        final(leases)@.len() == old(leases)@.len(),
+        forall |i: int| 0 <= i < final(leases)@.len() ==>
+            #[trigger] final(leases)@[i].parts() == (true, 0usize),
+{
+    issuance.close();
+    drain_sealed_mount(issuance, issuance_count, ());
+    let rejected = issuance.admit();
+    assert(!rejected);
+
+    let mut i = 0;
+    while i < leases.len()
+        invariant
+            0 <= i <= leases@.len(),
+            leases@.len() == old(leases)@.len(),
+            forall |j: int| 0 <= j < i ==> #[trigger] leases@[j].parts().0,
+        decreases leases@.len() - i,
+    {
+        let lease = &mut leases[i];
+        lease.close();
+        i += 1;
+    }
+
+    let mut i = 0;
+    while i < leases.len()
+        invariant
+            0 <= i <= leases@.len(),
+            leases@.len() == old(leases)@.len(),
+            forall |j: int| 0 <= j < leases@.len() ==> #[trigger] leases@[j].parts().0,
+            forall |j: int| 0 <= j < i ==> #[trigger] leases@[j].parts() == (true, 0usize),
+        decreases leases@.len() - i,
+    {
+        assert(leases@[i as int].parts().0);
+        let lease = &mut leases[i];
+        assert(lease.parts().0);
+        let active = lease.active_count();
+        drain_sealed_mount(lease, active, ());
+        i += 1;
+    }
+}
+
 // Once the production gate seals, an arbitrary number of existing
 // admissions can drain, and no intervening admission changes that count.
 fn drain_sealed_mount<T>(state: &mut State, mut remaining: usize, id: T) -> (receipt: T)

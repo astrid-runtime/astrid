@@ -488,6 +488,11 @@ The verified cleanup consumer passes the same drained allocation to the
 registry removal adapter and, if the adapter reports success, to native
 resource cleanup. The acknowledgement identifies the drained lease.
 Registry exclusion and filesystem cleanup remain native adapter obligations.
+The orderly shutdown proof consumer drains the issuance gate, then seals
+every gate in the resulting lease snapshot before waiting for any callback
+drain. It establishes that no new issuance can enter and that all supplied
+lease gates are sealed and empty. Integration of the main-side shutdown
+ordering and its snapshot with these gate transitions is tracked in #2627.
 The lease trace model represents preparation, publication,
 callback admission, explicit revoke, requester retirement and restart for one
 mount identity. Revocation, matching retirement and restart permanently close
