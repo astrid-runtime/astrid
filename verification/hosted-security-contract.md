@@ -102,14 +102,17 @@ principal operation, and `begin_device_operation` retains its caller device.
 | `clock-monotonic-ns` | Discloses elapsed time from a process anchor | No live operation guard; reads `Instant` | Classify the process anchor and observation as ambient or specify a scoped admission. |
 | `sleep-ns` | Uses a blocking slot and timer for at most 60 seconds | Duration cap, bounded semaphore and invocation cancellation token | Bind the charged slot and cancellation observation to the invoking generation, including a retired caller. |
 | `random-bytes` | Draws up to 4,096 bytes from the OS CSPRNG | Length cap and fallible `SysRng` read | Classify entropy access as ambient or bind its resource use and returned bytes to a scoped admission. |
-| `check-capsule-capability` | Discloses one named capability of a selected installed capsule | Principal operation, UUID parse, registry read and principal-scoped instance lookup | The source-included scoped lookup checks alias precedence and unique legacy selection; compose that selected instance with the capability name and returned decision across the async registry wait. |
-| `enumerate-capabilities` | Discloses the held-capability snapshot captured at load | Principal operation, then a clone of `capability_names` | Prove the snapshot belongs to that generation and specify whether it remains readable after grant withdrawal. |
+| `check-capsule-capability` | Discloses one named capability of a selected installed capsule | Principal operation, UUID parse, registry read and principal-scoped instance lookup; no caller-device operation guard | The source-included scoped lookup checks alias precedence and unique legacy selection. Bind the selected instance, requested capability, returned decision and caller registration across the async registry wait and device retirement. |
+| `enumerate-capabilities` | Discloses the held-capability snapshot captured at load | Principal operation, then a clone of `capability_names`; no caller-device operation guard | Prove the snapshot belongs to that generation and specify whether it remains readable after device or grant withdrawal. |
 
-The `get-caller`, clock, sleep and random imports have no common live device
-guard today. That observation alone does not establish a violation: the policy
-must first classify each disclosure or resource use and then prove its claimed
-admission or explicitly include it in the trusted ambient boundary. Until
-then, none of these rows closes the whole-host claim.
+The `get-caller`, clock, sleep, random and both capability-introspection
+imports have no common live device guard today. The first four need an explicit
+policy classification before treating their observations as ambient. Capability
+introspection is principal-scoped; its returned data must be bound to a chosen
+registration policy across retirement or the lack of such a requirement must
+be justified. A pending `check-capsule-capability` registry read currently
+holds a principal operation but no device operation. Source inspection alone
+does not establish an end-to-end exploit or close any of these obligations.
 
 The five identity imports acquire the caller's device session as well as the
 principal invocation guard before entering the blocking policy and store path.
