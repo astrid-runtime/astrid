@@ -36,6 +36,17 @@ pub(crate) struct DrainedWork<'a> {
 }
 
 impl DrainedWork<'_> {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn select<T, R>(
+        self,
+        gate: &RuntimeWork,
+        subject: T,
+        select: impl FnOnce(T) -> R,
+    ) -> R {
+        assert!(std::ptr::eq(self.gate, gate));
+        self.observation.select(subject, select)
+    }
+
     pub(crate) fn acknowledge<T>(self, gate: &RuntimeWork, identity: T) -> T {
         assert!(std::ptr::eq(self.gate, gate));
         self.observation.acknowledge(identity)
@@ -151,6 +162,26 @@ impl Drop for OwnedWorkPermit {
 #[cfg(test)]
 mod tests {
     use super::RuntimeWork;
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn shutdown_selection_checks_gate_identity_before_running() {
+        let gate = RuntimeWork::default();
+        let other = RuntimeWork::default();
+        let called = std::cell::Cell::new(false);
+        let drain = gate.close_and_drain().await;
+        let mismatch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drain.select(&other, &other, |_| called.set(true));
+        }));
+        assert!(mismatch.is_err());
+        assert!(!called.get());
+
+        let selected = gate
+            .close_and_drain()
+            .await
+            .select(&gate, &gate, |gate| gate);
+        assert!(std::ptr::eq(selected, &gate));
+    }
 
     #[tokio::test]
     async fn panicking_blocking_worker_releases_nested_and_owned_permits() {

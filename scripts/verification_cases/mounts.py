@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount shutdown selects the snapshot before lifecycle drains",
+            Path("verification/hosted_runtime_work.rs"),
+            lambda text: replace_once(
+                text,
+                "    let Some(drained) = lifecycle.observe_drain() else { return None; };\n    Some(drained.select(kernel, snapshot))",
+                "    Some(snapshot(kernel))",
+            ),
+        ),
+        (
             "mount restart proof skips draining old connections",
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(

@@ -43,6 +43,20 @@ fn close_before_finishing(state: &mut State) -> (drained: bool)
     drained
 }
 
+// Mount selection consumes the lifecycle gate observation and keeps the
+// exact kernel passed to the native snapshot adapter.
+fn select_shutdown_mounts<K, S, Select: FnOnce(K) -> S>(
+    lifecycle: &State, kernel: K, snapshot: Select,
+) -> (result: Option<S>)
+    requires lifecycle.parts() == (true, 0usize) ==> snapshot.requires((kernel,)),
+    ensures
+        result.is_some() == (lifecycle.parts() == (true, 0usize)),
+        result matches Some(mounts) ==> snapshot.ensures((kernel,), mounts),
+{
+    let Some(drained) = lifecycle.observe_drain() else { return None; };
+    Some(drained.select(kernel, snapshot))
+}
+
 // Shutdown closes issuance, finishes outstanding issuances, then closes
 // both gates of each resulting lease before draining any of them.
 // No lease can be admitted

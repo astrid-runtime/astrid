@@ -502,7 +502,9 @@ draining any lease. It establishes that no new issuance can enter and
 that both gates on every supplied lease are sealed and empty. The hosted
 runtime holds a lifecycle work
 permit through mount publication and requires drain evidence from the same
-kernel gate before collecting the live lease snapshot. Its checked snapshot
+kernel gate before collecting the live lease snapshot. Verus checks that
+the selection callback receives the kernel carried by the drain consumer.
+The native adapter checks gate identity before invoking it. Its checked snapshot
 consumer passes every selected allocation to callback sealing and forwards
 that same sequence to async retirement. The listener task owns the native
 handle and the only completion sender. It drops the pending accept future,

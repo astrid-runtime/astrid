@@ -604,15 +604,14 @@ pub(crate) async fn drain_shutdown_mounts(
     kernel: &Kernel,
     drained: crate::runtime_work::DrainedWork<'_>,
 ) -> astrid_storage::StorageResult<()> {
-    let kernel = drained.acknowledge(&kernel.runtime_work, kernel);
-    let snapshot = {
+    let snapshot = drained.select(&kernel.runtime_work, kernel, |kernel| {
         let _issues = kernel.pending_mount_issues.lock();
         kernel
             .storage_mounts
             .iter()
             .map(|entry| Arc::clone(entry.value()))
             .collect()
-    };
+    });
     let sealed = lease_authority::shutdown::seal_snapshot(snapshot, |lease| {
         StorageMountLeaseState::seal_callbacks(lease);
     });

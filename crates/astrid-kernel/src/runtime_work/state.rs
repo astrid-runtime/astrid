@@ -23,6 +23,16 @@ impl DrainObservation {
         identity
     }
 
+    /// Select from the same subject carried through the drain witness.
+    #[cfg(any(not(target_family = "wasm"), verus_keep_ghost))]
+    pub(super) fn select<T, R, Select: FnOnce(T) -> R>(self, subject: T, select: Select)
+        -> (result: R)
+        requires select.requires((subject,)),
+        ensures select.ensures((subject,), result),
+    {
+        select(self.acknowledge(subject))
+    }
+
     /// Consume an additional, independently checked drain without changing
     /// the retirement subject selected by the first observation.
     #[cfg(any(unix, windows, verus_keep_ghost))]
