@@ -159,7 +159,9 @@ fn finish_drained_mount<I, L, Select, Cleanup, Remove>(
 
 // Connection handlers and their detached native workers have separate
 // gates. Neither can be admitted after sealing. The retirement receipt
-// follows both drains and is bound to the same lease.
+// follows both drains and is bound to the same lease. Drain callbacks
+// first, as in native retirement. Listener exit before observing the
+// connection drain is enforced by the native adapter.
 fn finish_mount_connections<I, L, Select, Cleanup, Remove>(
     connections: &mut State, callbacks: &mut State,
     connection_count: usize, callback_count: usize,
@@ -183,8 +185,11 @@ fn finish_mount_connections<I, L, Select, Cleanup, Remove>(
 {
     callbacks.close();
     connections.close();
+    drain_sealed_mount(callbacks, callback_count, ());
     drain_sealed_mount(connections, connection_count, ());
-    finish_drained_mount(callbacks, callback_count, id, lease, select, cleanup, remove)
+    let (id, lease) = acknowledge_mount_drains(callbacks, connections, (id, lease)).unwrap();
+    let invoked = crate::mount_retirement::cleanup_before_removal(&id, lease, select, cleanup, remove);
+    (id, invoked)
 }
 
 // The receipt consumer receives both observations and preserves the
