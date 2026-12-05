@@ -3,6 +3,9 @@ use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 
 use super::*;
 
+#[path = "retirement_retry_tests.rs"]
+mod retirement_retry_tests;
+
 #[cfg(unix)]
 #[path = "cleanup_tests.rs"]
 mod cleanup_tests;
@@ -319,9 +322,8 @@ async fn idle_tick_drains_an_in_flight_read_and_keeps_another_mount() {
     state.expiry.elapse_idle_for_test();
     let detach_state = Arc::clone(&state);
     let detach_kernel = Arc::clone(&kernel);
-    let detach = tokio::spawn(async move {
-        expire_idle_lease(Some(detach_kernel.as_ref()), &detach_state).await
-    });
+    let detach =
+        tokio::spawn(async move { retire_lease(detach_kernel.as_ref(), &detach_state).await });
     while !state.revoked.load(Ordering::Acquire) {
         tokio::task::yield_now().await;
     }
@@ -339,7 +341,7 @@ async fn idle_tick_drains_an_in_flight_read_and_keeps_another_mount() {
         read.await.unwrap(),
         StorageFilesystemOutcomeV1::Failure(error) if error.code == "stale-lease"
     ));
-    assert!(detach.await.unwrap());
+    detach.await.unwrap().unwrap();
     assert!(!kernel.storage_mounts.contains_key(&first_mount_id));
     assert!(kernel.storage_mounts.contains_key(&second_mount_id));
     assert!(!callback_endpoint_is_present(&first_callback));

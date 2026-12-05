@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use astrid_core::storage_provider::StorageMountId;
 use astrid_core::{PrincipalId, PrincipalUid};
 
-use super::{Kernel, StorageMountLeaseState, cleanup_resource};
+use super::{Kernel, StorageMountLeaseState, retire_lease};
 
 #[derive(Clone)]
 pub(super) enum Requester {
@@ -277,13 +277,10 @@ async fn retire_matching(
         }
         retired
     };
-    if retired.is_empty() {
-        return;
-    }
-    let _drain = kernel.storage_mount_mutations.lock().await;
     for state in retired {
-        kernel.storage_mounts.remove(&state.mount_id);
-        cleanup_resource(&state.resource_path, &state.callback_path);
+        if let Err(error) = retire_lease(kernel, &state).await {
+            tracing::warn!(principal = %alias, %error, "Requester mount cleanup remains pending");
+        }
     }
 }
 
