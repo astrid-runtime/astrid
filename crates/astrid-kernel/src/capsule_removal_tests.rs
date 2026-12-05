@@ -16,6 +16,43 @@ struct BlockingQuiesceCapsule {
     release: Arc<tokio::sync::Notify>,
 }
 
+#[tokio::test]
+async fn removal_requests_time_out_while_restart_owns_the_view() {
+    let directory = tempfile::tempdir().unwrap();
+    let kernel = crate::test_kernel_with_home_and_limits(
+        astrid_core::dirs::AstridHome::from_path(directory.path()),
+        astrid_capsule_types::CapsuleRuntimeLimits {
+            restart_quiesce_timeout: std::time::Duration::from_millis(100),
+            ..Default::default()
+        },
+    )
+    .await;
+    let id = CapsuleId::new("busy-removal").unwrap();
+    let principal = PrincipalId::default();
+    let held = kernel.lock_capsule_view(&principal, &id).await;
+    let unload = kernel.unload_one_capsule(&id, &principal);
+    let remove = kernel.remove_one_capsule(&id, &principal, false);
+    let (unload, remove) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(unload, remove)
+    })
+    .await
+    .expect("both requests must reject a busy view");
+    assert!(
+        unload
+            .unwrap_err()
+            .to_string()
+            .contains("lifecycle is busy")
+    );
+    assert!(
+        remove
+            .unwrap_err()
+            .to_string()
+            .contains("lifecycle is busy")
+    );
+    drop(held);
+    assert!(!kernel.unload_one_capsule(&id, &principal).await.unwrap());
+}
+
 #[async_trait::async_trait]
 impl Capsule for BlockingQuiesceCapsule {
     fn id(&self) -> &CapsuleId {

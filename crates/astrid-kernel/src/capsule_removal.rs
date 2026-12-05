@@ -7,6 +7,19 @@ use astrid_storage::CapsuleInstallExpectation;
 use crate::{CapsuleViewGuard, Kernel};
 
 impl Kernel {
+    async fn lock_capsule_view_for_removal(
+        &self,
+        id: &CapsuleId,
+        principal: &PrincipalId,
+    ) -> Result<CapsuleViewGuard, anyhow::Error> {
+        astrid_runtime::time::timeout(
+            self.runtime_limits.restart_quiesce_timeout,
+            self.lock_capsule_view(principal, id),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("capsule '{id}' lifecycle is busy; retry unload or removal"))
+    }
+
     /// Unload a single capsule by id without a daemon restart.
     ///
     /// The keyed lifecycle fence remains held until the old view has quiesced,
@@ -15,14 +28,14 @@ impl Kernel {
     ///
     /// # Errors
     ///
-    /// Returns an error only if the registry fails to unregister a capsule it
-    /// reported as present.
+    /// Returns an error if the lifecycle fence stays busy past the deadline
+    /// or the registry fails to unregister a capsule it reported as present.
     pub(crate) async fn unload_one_capsule(
         &self,
         id: &CapsuleId,
         principal: &PrincipalId,
     ) -> Result<bool, anyhow::Error> {
-        let view_guard = self.lock_capsule_view(principal, id).await;
+        let view_guard = self.lock_capsule_view_for_removal(id, principal).await?;
         self.unload_one_capsule_with_view_guard(id, principal, &view_guard)
             .await
     }
@@ -125,7 +138,7 @@ impl Kernel {
         // bound to one immutable UID until every alias-addressed state
         // mutation below has committed.
         let _identity_guard = self.admin_write_lock.lock().await;
-        let view_guard = self.lock_capsule_view(principal, id).await;
+        let view_guard = self.lock_capsule_view_for_removal(id, principal).await?;
         let store = self
             .principal_store
             .clone()
