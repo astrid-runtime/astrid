@@ -3625,6 +3625,15 @@ impl ExecutionEngine for WasmEngine {
     }
 
     fn check_health(&self) -> crate::capsule::CapsuleState {
+        // A restart deadline deliberately leaves the retired generation in
+        // the registry with its routes closed. Report it as failed so the
+        // health monitor can retry after backoff instead of treating a
+        // non-running interceptor pool as recovered.
+        if !self.route_admission_gate.is_published() {
+            return crate::capsule::CapsuleState::Failed(
+                "WASM runtime generation is not published".into(),
+            );
+        }
         // Any worker's run task finishing means its loop exited unexpectedly
         // — treat the capsule as failed, including the `bind_workers > 1` case.
         if self.run_handles.iter().any(|h| h.is_finished()) {

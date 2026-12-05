@@ -1,0 +1,84 @@
+use super::*;
+use astrid_core::profile::PrincipalProfile;
+
+fn send(kernel: &crate::Kernel, principal: &PrincipalId, suffix: &str, request: KernelRequest) {
+    let message = IpcMessage::new(
+        Topic::kernel_request(suffix),
+        IpcPayload::RawJson(serde_json::to_value(request).expect("serialize request")),
+        kernel.session_id.0,
+    )
+    .with_principal(principal.to_string());
+    let _ = kernel.event_bus.publish(astrid_events::AstridEvent::Ipc {
+        metadata: astrid_events::EventMetadata::new("test"),
+        message,
+    });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn held_reload_does_not_block_management_status() {
+    let dir = tempfile::tempdir().expect("home");
+    let home = astrid_core::dirs::AstridHome::from_path(dir.path());
+    let kernel = crate::test_kernel_with_home(home).await;
+    let principal = PrincipalId::new("reload-operator").expect("principal");
+    PrincipalProfile {
+        grants: vec!["self:capsule:reload".into(), "system:status".into()],
+        ..Default::default()
+    }
+    .save_to_path(&PrincipalProfile::path_for(&kernel.astrid_home, &principal))
+    .expect("seed management grants");
+    kernel.profile_cache.invalidate(&principal);
+    drop(spawn_kernel_router(Arc::clone(&kernel)));
+
+    let id = astrid_capsule::capsule::CapsuleId::new("held-reload").unwrap();
+    let view_guard = kernel.lock_capsule_view(&principal, &id).await;
+    let mut reload_rx = kernel
+        .event_bus
+        .subscribe_topic(Topic::kernel_response("held-reload").as_str());
+    let mut status_rx = kernel
+        .event_bus
+        .subscribe_topic(Topic::kernel_response("during-reload").as_str());
+    send(
+        &kernel,
+        &principal,
+        "held-reload",
+        KernelRequest::ReloadCapsule { id: id.to_string() },
+    );
+    send(
+        &kernel,
+        &principal,
+        "during-reload",
+        KernelRequest::GetStatus,
+    );
+
+    let status = astrid_runtime::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let event = status_rx.recv().await.expect("status response");
+            if let astrid_events::AstridEvent::Ipc { message, .. } = &*event
+                && let IpcPayload::RawJson(value) = &message.payload
+            {
+                break serde_json::from_value::<KernelResponse>(value.clone()).unwrap();
+            }
+        }
+    })
+    .await
+    .expect("status must respond while reload awaits its view lock");
+    assert!(matches!(status, KernelResponse::Status(_)), "{status:?}");
+    drop(view_guard);
+
+    let reload = astrid_runtime::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let event = reload_rx.recv().await.expect("reload response");
+            if let astrid_events::AstridEvent::Ipc { message, .. } = &*event
+                && let IpcPayload::RawJson(value) = &message.payload
+            {
+                let response: KernelResponse = serde_json::from_value(value.clone()).unwrap();
+                if !matches!(response, KernelResponse::Working) {
+                    break response;
+                }
+            }
+        }
+    })
+    .await
+    .expect("reload must answer after the view lock is released");
+    assert!(matches!(reload, KernelResponse::Error(_)), "{reload:?}");
+}

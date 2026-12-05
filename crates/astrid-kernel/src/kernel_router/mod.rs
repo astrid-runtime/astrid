@@ -206,7 +206,7 @@ async fn handle_request(
         req,
     } = request;
     let response_topic = response_topic_for(&topic);
-    let Some(_work) = kernel.runtime_work.admit() else {
+    let Some(request_work) = kernel.runtime_work.admit() else {
         publish_response_for(
             kernel,
             response_topic,
@@ -433,6 +433,35 @@ async fn handle_request(
         return;
     }
 
+    // A restart can wait for the old generation to quiesce until its configured
+    // deadline. Keep the admitted request and its reply alive independently so
+    // status, shutdown and other management requests can still be handled.
+    if let KernelRequest::ReloadCapsule { id } = &req {
+        let kernel = Arc::clone(kernel);
+        let id = id.clone();
+        astrid_runtime::spawn(async move {
+            let _work = request_work;
+            let pinger = KeepalivePinger::spawn(
+                &kernel,
+                response_topic.clone(),
+                &caller,
+                device_key_id.as_deref(),
+                recipient,
+            );
+            let res = reload_capsule_response(&kernel, &id, &caller).await;
+            drop(pinger);
+            publish_response_for(
+                &kernel,
+                response_topic,
+                caller.as_str(),
+                device_key_id.as_deref(),
+                recipient,
+                res,
+            );
+        });
+        return;
+    }
+
     // Keepalive pinger: from here until the terminal response is published, emit
     // a `KernelResponse::Working` frame every `KEEPALIVE_INTERVAL` so a waiting
     // uplink treats a slow-but-live handler (chiefly `InstallCapsule`, which
@@ -607,24 +636,7 @@ async fn handle_request(
             };
             KernelResponse::Success(serde_json::json!({ "status": status }))
         },
-        KernelRequest::ReloadCapsule { id } => {
-            // Hot-swap a single capsule (or add it if not yet loaded) without a
-            // daemon restart. The kernel publishes capsules_loaded on success so
-            // the tool surface refreshes. `id` is client-supplied over IPC, so
-            // validate it (CapsuleId::new rejects unsafe ids) before using it as
-            // a registry key — never construct it unchecked from untrusted input.
-            match astrid_capsule::capsule::CapsuleId::new(id.clone()) {
-                Ok(cap_id) => match kernel.reload_one_capsule(&cap_id, &caller).await {
-                    Ok(()) => KernelResponse::Success(
-                        serde_json::json!({"status": "reloaded", "capsule": id}),
-                    ),
-                    Err(e) => {
-                        KernelResponse::Error(format!("reload of capsule '{id}' failed: {e}"))
-                    },
-                },
-                Err(e) => KernelResponse::Error(format!("invalid capsule id '{id}': {e}")),
-            }
-        },
+        KernelRequest::ReloadCapsule { id } => reload_capsule_response(kernel, &id, &caller).await,
         KernelRequest::UnloadCapsule { id } => {
             // Unload a single capsule from the running daemon without a restart.
             // The on-disk removal that triggers this is authoritative and
@@ -747,6 +759,26 @@ async fn handle_request(
         recipient,
         res,
     );
+}
+
+async fn reload_capsule_response(
+    kernel: &crate::Kernel,
+    id: &str,
+    caller: &PrincipalId,
+) -> KernelResponse {
+    // Validate the untrusted id before using it as a registry key. The kernel
+    // publishes capsules_loaded after a successful hot-swap.
+    match astrid_capsule::capsule::CapsuleId::new(id.to_owned()) {
+        Ok(cap_id) => match kernel.reload_one_capsule(&cap_id, caller).await {
+            Ok(()) => {
+                KernelResponse::Success(serde_json::json!({"status": "reloaded", "capsule": id}))
+            },
+            Err(error) => {
+                KernelResponse::Error(format!("reload of capsule '{id}' failed: {error}"))
+            },
+        },
+        Err(error) => KernelResponse::Error(format!("invalid capsule id '{id}': {error}")),
+    }
 }
 
 /// Resolve the authenticating device `key_id` from an incoming [`IpcMessage`].
@@ -1041,6 +1073,8 @@ mod install_audit_tests;
 mod install_env_activation_tests;
 #[cfg(test)]
 mod install_owner_response_tests;
+#[cfg(test)]
+mod reload_concurrency_tests;
 #[cfg(test)]
 mod reload_rate_limit_tests;
 #[cfg(test)]

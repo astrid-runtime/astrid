@@ -29,6 +29,56 @@ impl PendingRestart {
             .take()
             .expect("pending restart candidate exists")
     }
+
+    fn restore(&mut self, prepared: PreparedRuntimeReplacement) {
+        assert!(
+            self.prepared.replace(prepared).is_none(),
+            "candidate restored once"
+        );
+    }
+
+    fn restore_rejected(
+        &mut self,
+        rejected: astrid_capsule::registry::RuntimePublicationError,
+        runtime_id: astrid_capsule::registry::RuntimeId,
+        principal_uid: Option<astrid_core::PrincipalUid>,
+        system_runtime: bool,
+    ) -> CapsuleError {
+        self.restore(PreparedRuntimeReplacement {
+            capsule: rejected.capsule,
+            runtime_id,
+            principal_uid,
+            system_runtime,
+        });
+        rejected.error
+    }
+
+    fn spawn_cleanup(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        let mut prepared = self.prepared.take()?;
+        let cleanup_work = self
+            .cleanup_work
+            .take()
+            .expect("pending restart cleanup retains admitted work");
+        let id = prepared.capsule.id().clone();
+        prepared.capsule.retire();
+        prepared.capsule.request_cancel();
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            tracing::error!(capsule_id = %id, "No runtime available to unload abandoned restart candidate");
+            return None;
+        };
+        Some(runtime.spawn(async move {
+            let _work = cleanup_work;
+            if let Err(error) = prepared.capsule.unload().await {
+                tracing::warn!(capsule_id = %id, %error, "Failed to unload abandoned restart candidate");
+            }
+        }))
+    }
+
+    async fn cleanup(&mut self) {
+        if let Some(task) = self.spawn_cleanup() {
+            let _ = task.await;
+        }
+    }
 }
 
 impl Deref for PendingRestart {
@@ -51,26 +101,7 @@ impl DerefMut for PendingRestart {
 
 impl Drop for PendingRestart {
     fn drop(&mut self) {
-        let Some(mut prepared) = self.prepared.take() else {
-            return;
-        };
-        let cleanup_work = self
-            .cleanup_work
-            .take()
-            .expect("pending restart cleanup retains admitted work");
-        let id = prepared.capsule.id().clone();
-        prepared.capsule.retire();
-        prepared.capsule.request_cancel();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                let _work = cleanup_work;
-                if let Err(error) = prepared.capsule.unload().await {
-                    tracing::warn!(capsule_id = %id, %error, "Failed to unload abandoned restart candidate");
-                }
-            });
-        } else {
-            tracing::error!(capsule_id = %id, "No runtime available to unload abandoned restart candidate");
-        }
+        let _ = self.spawn_cleanup();
     }
 }
 
@@ -129,7 +160,7 @@ impl Kernel {
         let load_guard = self.capsule_load_lock.lock().await;
         if self.capabilities.is_principal_retiring(principal).await {
             drop(load_guard);
-            discard_prepared_runtime(id, &mut prepared).await;
+            discard_prepared_runtime(&mut prepared).await;
             anyhow::bail!("cannot replace capsule '{id}' for retiring principal '{principal}'");
         }
         let preflight = self
@@ -137,7 +168,7 @@ impl Kernel {
             .await;
         let Ok(Some((old, viewers))) = preflight else {
             drop(load_guard);
-            discard_prepared_runtime(id, &mut prepared).await;
+            discard_prepared_runtime(&mut prepared).await;
             return preflight.map(|_| RestartOutcome::Superseded);
         };
         drop(load_guard);
@@ -147,46 +178,48 @@ impl Kernel {
         drop(old);
         if self.capabilities.is_principal_retiring(principal).await {
             drop(load_guard);
-            discard_prepared_runtime(id, &mut prepared).await;
+            discard_prepared_runtime(&mut prepared).await;
             anyhow::bail!("cannot replace capsule '{id}' for retiring principal '{principal}'");
         }
         let (mut previous, replacement) = {
             let mut registry = self.capsules.write().await;
             if registry.runtime_id_for(principal, id).as_ref() != Some(&current_runtime) {
-                drop(registry);
-                drop(load_guard);
-                discard_prepared_runtime(id, &mut prepared).await;
+                drop((registry, load_guard));
+                discard_prepared_runtime(&mut prepared).await;
                 return Ok(RestartOutcome::Superseded);
             }
-            let prepared = prepared.take();
-            let publication = if prepared.system_runtime {
+            let candidate = prepared.take();
+            let reservation = candidate.runtime_id.clone();
+            let principal_uid = candidate.principal_uid;
+            let publication = if candidate.system_runtime {
                 registry.try_replace_system_runtime_reserved(
                     &current_runtime,
-                    prepared.capsule,
-                    prepared.runtime_id,
+                    candidate.capsule,
+                    candidate.runtime_id,
                 )
             } else {
                 registry.try_replace_principal_runtime_reserved(
                     &current_runtime,
-                    prepared.capsule,
-                    prepared.runtime_id,
+                    candidate.capsule,
+                    candidate.runtime_id,
                     principal,
-                    prepared
+                    candidate
                         .principal_uid
                         .expect("principal replacement resolved durable uid"),
                 )
             };
             let replaced = match publication {
                 Ok(replaced) => replaced,
-                Err(mut rejected) => {
-                    drop(registry);
-                    drop(load_guard);
-                    rejected.capsule.retire();
-                    rejected.capsule.request_cancel();
-                    if let Err(cleanup) = rejected.capsule.unload().await {
-                        tracing::warn!(capsule_id = %id, %cleanup, "Failed to unload rejected replacement publication");
-                    }
-                    return Err(anyhow::anyhow!(rejected.error));
+                Err(rejected) => {
+                    let error = prepared.restore_rejected(
+                        rejected,
+                        reservation,
+                        principal_uid,
+                        candidate.system_runtime,
+                    );
+                    drop((registry, load_guard));
+                    discard_prepared_runtime(&mut prepared).await;
+                    return Err(anyhow::anyhow!(error));
                 },
             };
             let replacement = registry
@@ -319,7 +352,7 @@ impl Kernel {
                     .await
                     .map_err(|_| {
                         anyhow::anyhow!(
-                            "old capsule '{id}' did not quiesce before restart deadline"
+                            "old capsule '{id}' did not quiesce before restart deadline; its registered generation remains retired until retry"
                         )
                     })?;
                 drained.push(viewer);
@@ -333,7 +366,7 @@ impl Kernel {
                 .await
                 .map_err(|_| {
                     anyhow::anyhow!(
-                        "old capsule '{id}' retained in-flight work past restart deadline"
+                        "old capsule '{id}' retained in-flight work past restart deadline; its registered generation remains retired until retry"
                     )
                 })?;
             let remaining =
@@ -345,7 +378,7 @@ impl Kernel {
             .await
             .map_err(|_| {
                 anyhow::anyhow!(
-                    "capsule '{id}' restart could not reacquire lifecycle lock before deadline"
+                    "capsule '{id}' restart could not reacquire lifecycle lock before deadline; its registered generation remains retired until retry"
                 )
             })?;
             let attached = self
@@ -368,16 +401,8 @@ impl Kernel {
     }
 }
 
-pub(super) async fn discard_prepared_runtime(
-    id: &astrid_capsule_types::CapsuleId,
-    prepared: &mut PendingRestart,
-) {
-    prepared.capsule.retire();
-    prepared.capsule.request_cancel();
-    if let Err(cleanup) = prepared.capsule.unload().await {
-        tracing::warn!(capsule_id = %id, %cleanup, "Failed to unload rejected replacement candidate");
-    }
-    drop(prepared.take());
+pub(super) async fn discard_prepared_runtime(prepared: &mut PendingRestart) {
+    prepared.cleanup().await;
 }
 
 #[cfg(test)]

@@ -2053,7 +2053,7 @@ impl Kernel {
         #[cfg(test)]
         capsule_restart::preparation_test_hook::pause(id).await;
         if let Err(error) = activate_and_wait_ready(id, pending.capsule.as_mut()).await {
-            capsule_restart::discard_prepared_runtime(id, &mut pending).await;
+            capsule_restart::discard_prepared_runtime(&mut pending).await;
             return Err(error);
         }
         Ok(pending)
@@ -3347,11 +3347,20 @@ fn test_workspace_selection(home: &astrid_core::dirs::AstridHome) -> WorkspaceSe
 }
 
 #[cfg(test)]
+pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -> Arc<Kernel> {
+    test_kernel_with_home_and_limits(home, astrid_capsule_types::CapsuleRuntimeLimits::default())
+        .await
+}
+
+#[cfg(test)]
 #[expect(
     clippy::too_many_lines,
     reason = "the complete kernel test fixture keeps every security-relevant dependency explicit"
 )]
-pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -> Arc<Kernel> {
+pub(crate) async fn test_kernel_with_home_and_limits(
+    home: astrid_core::dirs::AstridHome,
+    runtime_limits: astrid_capsule_types::CapsuleRuntimeLimits,
+) -> Arc<Kernel> {
     use astrid_capsule::profile_cache::PrincipalProfileCache;
 
     home.ensure()
@@ -3478,7 +3487,7 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         compiled_wasm: astrid_capsule::engine::wasm::CompiledWasmCache::default(),
         native_log_root,
-        runtime_limits: astrid_capsule_types::CapsuleRuntimeLimits::default(),
+        runtime_limits,
         local_egress: std::sync::RwLock::new(None),
         #[cfg(not(target_family = "wasm"))]
         native_secret_inputs: OnceLock::new(),
