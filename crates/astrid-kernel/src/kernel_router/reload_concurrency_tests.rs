@@ -45,6 +45,13 @@ async fn lifecycle_response_timeout_keeps_the_admitted_worker() {
     )
     .await;
     let principal = PrincipalId::new("timeout-operator").unwrap();
+    kernel
+        .principal_directory
+        .register(
+            principal.clone(),
+            astrid_core::PrincipalUid::from_bytes([113; 32]),
+        )
+        .unwrap();
     PrincipalProfile {
         grants: vec!["self:capsule:remove".into()],
         ..Default::default()
@@ -98,6 +105,88 @@ async fn lifecycle_response_timeout_keeps_the_admitted_worker() {
     .expect("the timed-out lifecycle worker must release capacity when done");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn detached_unload_rejects_a_rebound_caller() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(dir.path());
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::new("rebound-operator").unwrap();
+    let admitted = astrid_core::PrincipalUid::from_bytes([115; 32]);
+    kernel
+        .principal_directory
+        .register(caller.clone(), admitted)
+        .unwrap();
+    PrincipalProfile {
+        grants: vec!["self:capsule:remove".into(), "system:status".into()],
+        ..Default::default()
+    }
+    .save_to_path(&PrincipalProfile::path_for(&kernel.astrid_home, &caller))
+    .unwrap();
+    kernel.profile_cache.invalidate(&caller);
+    let identity = kernel.admin_write_lock.lock().await;
+    let mut unload = kernel
+        .event_bus
+        .subscribe_topic(Topic::kernel_response("rebound-unload").as_str());
+    let mut status = kernel
+        .event_bus
+        .subscribe_topic(Topic::kernel_response("rebound-barrier").as_str());
+    drop(spawn_kernel_router(Arc::clone(&kernel)));
+
+    send(
+        &kernel,
+        &caller,
+        "rebound-unload",
+        KernelRequest::UnloadCapsule {
+            id: "held-owner".into(),
+        },
+    );
+    send(
+        &kernel,
+        &caller,
+        "rebound-barrier",
+        KernelRequest::GetStatus,
+    );
+    assert!(matches!(
+        terminal_response(&mut status).await,
+        KernelResponse::Status(_)
+    ));
+    kernel
+        .principal_directory
+        .rename(
+            admitted,
+            &caller,
+            PrincipalId::new("former-operator").unwrap(),
+        )
+        .unwrap();
+    kernel
+        .principal_directory
+        .register(caller, astrid_core::PrincipalUid::from_bytes([116; 32]))
+        .unwrap();
+    drop(identity);
+    assert!(matches!(
+        terminal_response(&mut unload).await,
+        KernelResponse::Error(message) if message.contains("principal binding changed")
+    ));
+}
+
+async fn terminal_response(rx: &mut astrid_events::EventReceiver) -> KernelResponse {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let event = rx.recv().await.expect("lifecycle reply");
+            if let astrid_events::AstridEvent::Ipc { message, .. } = &*event
+                && let IpcPayload::RawJson(value) = &message.payload
+            {
+                let reply = serde_json::from_value(value.clone()).unwrap();
+                if !matches!(reply, KernelResponse::Working) {
+                    break reply;
+                }
+            }
+        }
+    })
+    .await
+    .expect("terminal lifecycle reply within five seconds")
+}
+
 async fn check_held_lifecycle_request(
     request: impl FnOnce(String) -> KernelRequest,
     expect_error: bool,
@@ -113,6 +202,13 @@ async fn check_held_lifecycle_request(
     )
     .await;
     let principal = PrincipalId::new("reload-operator").expect("principal");
+    kernel
+        .principal_directory
+        .register(
+            principal.clone(),
+            astrid_core::PrincipalUid::from_bytes([114; 32]),
+        )
+        .unwrap();
     PrincipalProfile {
         grants: vec![
             "self:capsule:reload".into(),

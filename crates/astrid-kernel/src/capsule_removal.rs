@@ -49,7 +49,8 @@ impl Kernel {
     ) -> Result<bool, anyhow::Error> {
         let identity_guard = self.admin_write_lock.lock().await;
         let view_guard = self.lock_capsule_view_for_removal(id, principal).await?;
-        if self.principal_directory.uid_for(principal).ok() != expected_owner {
+        let current_owner = self.principal_directory.uid_for(principal)?;
+        if expected_owner != Some(current_owner) {
             anyhow::bail!("principal binding changed before unloading capsule '{id}'");
         }
         self.unload_one_capsule_with_view_guard(id, principal, &view_guard, Some(identity_guard))
