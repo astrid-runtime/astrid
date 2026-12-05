@@ -14,6 +14,8 @@ pub(crate) struct TestLauncherConfig {
     pub(crate) launch_call: usize,
     pub(crate) lease_attempt: Option<usize>,
     pub(crate) before_lease: bool,
+    /// Fail inside `complete_provider_handshake` instead of returning before it.
+    pub(crate) fail_handshake: bool,
 }
 
 pub(super) struct TestProcessLauncher {
@@ -24,6 +26,7 @@ pub(super) struct TestProcessLauncher {
     fail_lease_at: Option<usize>,
     lease_attempts: std::sync::atomic::AtomicUsize,
     fail_before_lease: AtomicBool,
+    fail_handshake: bool,
 }
 
 struct TestLaunchWedge {
@@ -37,7 +40,18 @@ fn injected_launch_error(
     process_launch::ProcessProviderLaunchError {
         message: "injected process provider launch failure".to_owned(),
         residual_child,
+        stderr_task: None,
     }
+}
+
+fn spawn_handshake_failure_child() -> tokio::process::Child {
+    let mut command = tokio::process::Command::new("/bin/sleep");
+    command
+        .args(["30"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    command.spawn().expect("spawn handshake failure provider")
 }
 
 fn spawn_injected_provider(program: &str, args: &[&str]) -> tokio::process::Child {
@@ -115,6 +129,16 @@ impl KernelProcessStorageMountBroker {
             launch_call: fail_at,
             lease_attempt: None,
             before_lease: false,
+            fail_handshake: false,
+        });
+    }
+
+    pub(super) fn install_handshake_failure_launcher(&self) {
+        self.install_test_launcher_config(TestLauncherConfig {
+            launch_call: usize::MAX,
+            lease_attempt: None,
+            before_lease: false,
+            fail_handshake: true,
         });
     }
 
@@ -127,6 +151,7 @@ impl KernelProcessStorageMountBroker {
             fail_lease_at: config.lease_attempt,
             lease_attempts: std::sync::atomic::AtomicUsize::new(0),
             fail_before_lease: AtomicBool::new(config.before_lease),
+            fail_handshake: config.fail_handshake,
         });
         *self.launcher.lock().expect("test launcher lock") = Some(launcher);
     }
@@ -200,6 +225,24 @@ impl KernelProcessStorageMountBroker {
     #[cfg(all(test, target_os = "macos"))]
     pub(super) fn launcher_installed(&self) -> bool {
         self.launcher.lock().expect("test launcher lock").is_some()
+    }
+
+    /// First launch enters the production handshake with a live child whose
+    /// stdout is closed and whose control socket accepts STOP and never answers.
+    pub(super) fn take_handshake_failure_child(
+        &self,
+        launch: &StorageProviderServiceLaunchV1,
+    ) -> Option<tokio::process::Child> {
+        let launcher = self.launcher.lock().expect("test launcher lock").clone()?;
+        if !launcher.fail_handshake {
+            return None;
+        }
+        let call = launcher.calls.fetch_add(1, Ordering::AcqRel);
+        if call > 0 {
+            return None;
+        }
+        launcher.arm_stalled_socket(&launch.control_path);
+        Some(spawn_handshake_failure_child())
     }
 
     pub(super) fn injected_process_launch(

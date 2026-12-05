@@ -1,16 +1,17 @@
 //! Fail-closed launch and rollback for one process-storage projection.
 //!
-//! Launch failure happens before the healthy cache insert. Rollback inserts a
-//! same-key fence under the projection lock, drops that lock, then uses the
-//! existing cleanup path for every issued lease, residual child, and the mount
-//! root. Other projection keys are not stalled on STOP, unmount, or revocation.
-//! A finished rollback removes the fence. A failed STOP/reap leaves it so the
-//! next admit retries cleanup instead of starting a second provider pair.
+//! Launch failure happens before the healthy cache insert. A post-spawn failure
+//! returns the live child and its stderr reader without STOP or reap: the
+//! caller still holds the projection lock. Rollback inserts a same-key fence
+//! under that lock, drops it, and only then uses the existing cleanup path for
+//! every issued lease, residual child, and the mount root. Other projection
+//! keys are not stalled on STOP, unmount, or revocation. A finished rollback
+//! removes the fence. A failed STOP/reap leaves it so the next admit retries
+//! cleanup instead of starting a second provider pair.
 
 use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
 
-use super::process_stop::stop_process_provider;
 use super::*;
 
 #[cfg(any(unix, windows))]
@@ -259,31 +260,61 @@ pub(super) async fn parent_tokens_or_rollback<'guard>(
 pub(super) struct ProcessProviderLaunchError {
     pub(super) message: String,
     pub(super) residual_child: Option<tokio::process::Child>,
+    /// Joined only after rollback. STOP closes the pipe; joining first would
+    /// wait on the provider while the caller still held the projection lock.
+    pub(super) stderr_task: Option<tokio::task::JoinHandle<Vec<u8>>>,
 }
 
 #[cfg(any(unix, windows))]
-#[allow(clippy::too_many_lines)]
+fn idle_provider_error(message: String) -> ProcessProviderLaunchError {
+    ProcessProviderLaunchError {
+        message,
+        residual_child: None,
+        stderr_task: None,
+    }
+}
+
+/// Keep the child. Cleanup stops it after the projection lock is released.
+#[cfg(any(unix, windows))]
+fn live_provider_error(
+    child: tokio::process::Child,
+    message: String,
+    stderr_task: Option<tokio::task::JoinHandle<Vec<u8>>>,
+) -> ProcessProviderLaunchError {
+    ProcessProviderLaunchError {
+        message,
+        residual_child: Some(child),
+        stderr_task,
+    }
+}
+
+#[cfg(any(unix, windows))]
 pub(super) async fn launch_process_provider(
     launch: &StorageProviderServiceLaunchV1,
 ) -> Result<tokio::process::Child, ProcessProviderLaunchError> {
-    let binary = find_process_provider(platform_process_provider_name()).map_err(|message| {
-        ProcessProviderLaunchError {
-            message,
-            residual_child: None,
-        }
-    })?;
+    let binary =
+        find_process_provider(platform_process_provider_name()).map_err(idle_provider_error)?;
     let mut command = tokio::process::Command::new(binary);
     command
         .arg(platform_process_provider_argument())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = command
+    let child = command
         .spawn()
-        .map_err(|error| ProcessProviderLaunchError {
-            message: format!("launch native storage provider: {error}"),
-            residual_child: None,
-        })?;
+        .map_err(|error| idle_provider_error(format!("launch native storage provider: {error}")))?;
+    complete_provider_handshake(child, launch).await
+}
+
+/// Readiness handshake for a spawned provider.
+///
+/// Every failure returns the live child. This function must not STOP, reap, or
+/// join stderr: `mount_for` still holds the projection cache across the call.
+#[cfg(any(unix, windows))]
+pub(super) async fn complete_provider_handshake(
+    mut child: tokio::process::Child,
+    launch: &StorageProviderServiceLaunchV1,
+) -> Result<tokio::process::Child, ProcessProviderLaunchError> {
     let stderr_task = child.stderr.take().map(|stderr| {
         tokio::spawn(async move {
             let mut bytes = Vec::new();
@@ -295,42 +326,34 @@ pub(super) async fn launch_process_provider(
     let payload = match serde_json::to_vec(launch) {
         Ok(payload) => payload,
         Err(error) => {
-            return Err(abort_process_provider(
+            return Err(live_provider_error(
                 child,
-                launch,
                 format!("encode native storage provider launch: {error}"),
                 stderr_task,
-            )
-            .await);
+            ));
         },
     };
     let Some(mut stdin) = child.stdin.take() else {
-        return Err(abort_process_provider(
+        return Err(live_provider_error(
             child,
-            launch,
             "native storage provider stdin unavailable".to_owned(),
             stderr_task,
-        )
-        .await);
+        ));
     };
     if let Err(error) = stdin.write_all(&payload).await {
-        return Err(abort_process_provider(
+        return Err(live_provider_error(
             child,
-            launch,
             format!("send native storage provider launch: {error}"),
             stderr_task,
-        )
-        .await);
+        ));
     }
     drop(stdin);
     let Some(stdout) = child.stdout.take() else {
-        return Err(abort_process_provider(
+        return Err(live_provider_error(
             child,
-            launch,
             "native storage provider stdout unavailable".to_owned(),
             stderr_task,
-        )
-        .await);
+        ));
     };
     let mut line = String::new();
     let reader = tokio::io::BufReader::new(stdout);
@@ -342,69 +365,58 @@ pub(super) async fn launch_process_provider(
     {
         Ok(Ok(read)) => read,
         Ok(Err(error)) => {
-            return Err(abort_process_provider(
+            return Err(live_provider_error(
                 child,
-                launch,
                 format!("read native storage provider readiness: {error}"),
                 stderr_task,
-            )
-            .await);
+            ));
         },
         Err(_) => {
-            return Err(abort_process_provider(
+            return Err(live_provider_error(
                 child,
-                launch,
                 "timed out waiting for native storage provider readiness".to_owned(),
                 stderr_task,
-            )
-            .await);
+            ));
         },
     };
     if read > 64 * 1024 || !line.ends_with('\n') {
-        return Err(abort_process_provider(
+        return Err(live_provider_error(
             child,
-            launch,
             "native storage provider readiness frame is malformed or oversized".to_owned(),
             stderr_task,
-        )
-        .await);
+        ));
     }
     let line = line.strip_suffix('\n').unwrap_or(&line);
     let line = line.strip_suffix('\r').unwrap_or(line);
     if let Err(error) = validate_process_provider_ready(launch, line) {
-        return Err(abort_process_provider(child, launch, error, stderr_task).await);
+        return Err(live_provider_error(child, error, stderr_task));
     }
     drop(stderr_task);
     Ok(child)
 }
 
+/// Fence and clean up, then attach provider stderr captured during STOP.
 #[cfg(any(unix, windows))]
-async fn abort_process_provider(
-    mut child: tokio::process::Child,
-    launch: &StorageProviderServiceLaunchV1,
+pub(super) async fn report_failed_launch(
+    projections: &ProjectionCache,
+    guard: tokio::sync::MutexGuard<'_, ProjectionMap>,
+    failed: FailedProjection,
     message: String,
     stderr_task: Option<tokio::task::JoinHandle<Vec<u8>>>,
-) -> ProcessProviderLaunchError {
-    let stopped = stop_process_provider(
-        &mut child,
-        launch.control_path.clone(),
-        launch.parent.token.clone(),
-    )
-    .await;
-    let residual_child = if stopped { None } else { Some(child) };
-    let diagnostics = match stderr_task {
-        Some(task) => task.await.ok().and_then(|bytes| {
-            (!bytes.is_empty()).then(|| String::from_utf8_lossy(&bytes).trim().to_owned())
-        }),
-        None => None,
+) -> String {
+    rollback_failed_launch(projections, guard, failed).await;
+    let Some(task) = stderr_task else {
+        return message;
     };
-    let message = diagnostics.map_or_else(
-        || message.clone(),
-        |diagnostics| format!("{message}; provider diagnostics: {diagnostics}"),
-    );
-    ProcessProviderLaunchError {
-        message,
-        residual_child,
+    let Ok(bytes) = task.await else {
+        return message;
+    };
+    let diagnostics = String::from_utf8_lossy(&bytes);
+    let diagnostics = diagnostics.trim();
+    if diagnostics.is_empty() {
+        message
+    } else {
+        format!("{message}; provider diagnostics: {diagnostics}")
     }
 }
 

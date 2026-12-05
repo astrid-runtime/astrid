@@ -209,6 +209,55 @@ async fn cleanup_fence_is_held(broker: &KernelProcessStorageMountBroker) -> bool
 }
 
 #[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn launch_handshake_failure_releases_projection_lock_before_stop() {
+    let fixture = ProjectionFailureFixture::open(false).await;
+    fixture.broker.install_handshake_failure_launcher();
+    let uid = fixture.uid;
+    let launched = {
+        let broker = Arc::clone(&fixture.broker);
+        tokio::spawn(async move { mount_for_result(&broker, uid).await })
+    };
+
+    wait_for_cleanup_fence(&fixture.broker).await;
+    let guard = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        fixture.broker.projections.lock(),
+    )
+    .await
+    .expect("projection lock must be free while STOP handles a handshake failure");
+    drop(guard);
+
+    let calls_before_retry = fixture.broker.launch_calls();
+    let retry = {
+        let broker = Arc::clone(&fixture.broker);
+        tokio::spawn(async move { mount_for_result(&broker, uid).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    assert!(
+        !retry.is_finished(),
+        "same-key retry must stay pending behind the handshake-failure fence"
+    );
+    assert_eq!(
+        fixture.broker.launch_calls(),
+        calls_before_retry,
+        "fenced retry must not enter provider launch"
+    );
+    retry.abort();
+    let _ = retry.await;
+    fixture.broker.release_test_launch_wedge().await;
+    let launched = launched.await.expect("launch task");
+    let Err(error) = launched else {
+        panic!("handshake failure must return Err");
+    };
+    assert!(
+        error.contains("native storage provider stdout unavailable"),
+        "failure must come from the production handshake return: {error}"
+    );
+    assert_projection_cleaned(&fixture, "handshake failure").await;
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mount_for_pre_lease_and_lease_failures_leave_no_projection() {
     for fleet in [false, true] {
@@ -231,6 +280,7 @@ async fn check_pre_lease_failure(fleet: bool) {
             launch_call: usize::MAX,
             lease_attempt: None,
             before_lease: true,
+            fail_handshake: false,
         });
     let error = mount_for_error(&fixture.broker, fixture.uid).await;
     assert!(
@@ -263,6 +313,7 @@ async fn check_lease_attempt_failure(attempt: usize, fleet: bool) {
             launch_call: usize::MAX,
             lease_attempt: Some(attempt),
             before_lease: false,
+            fail_handshake: false,
         });
     let error = mount_for_error(&fixture.broker, fixture.uid).await;
     assert!(
