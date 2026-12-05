@@ -7,6 +7,52 @@ use vstd::{laws_eq::obeys_concrete_eq, std_specs::hash::{hash_map_inv, obeys_key
 type Id = RuntimeId<u64,[u8;32],RuntimeScope>;
 
 verus! {
+// Compose the production preflight and publication with no intervening
+// mutation of the uplink index, as under the native registry write lock.
+fn publish_approved_uplinks<D>(
+    entries: &mut HashMap<u64, (u64, (u64,D))>,
+    owner: u64,
+    descriptors: Vec<(u64,D)>,
+) -> (conflict: Option<u64>)
+    requires hash_map_inv(old(entries)),
+        vstd::std_specs::hash::builds_valid_hashers::<std::hash::RandomState>(),
+    ensures
+        conflict.is_some() ==> final(entries)@ == old(entries)@,
+{
+    let id_of = |d: &(u64,D)| -> (id: u64) ensures id == d.0 { d.0 };
+    let slice = descriptors.as_slice();
+    let ghost pending = slice@;
+    let conflict = crate::uplink_index::replacement_conflict(entries, &owner, slice, id_of);
+    if let Some(id) = conflict { return Some(id); }
+    assert(conflict.is_none());
+    proof {
+        assert(pending == descriptors@);
+        let ids = choose|ids: Seq<u64>| ids.len() == pending.len() && ids.no_duplicates()
+            && forall|i: int| 0 <= i < ids.len() ==>
+                #[trigger] id_of.ensures((&slice[i],), ids[i])
+                && (!entries@.contains_key(ids[i]) || entries@[ids[i]].0 == owner);
+        assert forall|d: (u64,D)| pending.contains(d) && entries@.contains_key(d.0) implies
+            entries@[d.0].0 == owner by {
+            let i = pending.index_of(d);
+            assert(0 <= i < pending.len());
+            assert(id_of.ensures((&slice[i],), ids[i]));
+            assert(ids[i] == d.0);
+        }
+        assert forall|a: (u64,D), b: (u64,D)| pending.contains(a) && pending.contains(b) && a.0 == b.0
+            implies a == b by {
+            let i = pending.index_of(a);
+            let j = pending.index_of(b);
+            assert(0 <= i < pending.len() && 0 <= j < pending.len());
+            assert(id_of.ensures((&slice[i],), ids[i]));
+            assert(id_of.ensures((&slice[j],), ids[j]));
+            assert(ids[i] == a.0 && ids[j] == b.0);
+            assert(i == j);
+        }
+    }
+    crate::uplink_index::replace_checked(entries, &owner, descriptors, id_of);
+    None
+}
+
 // The key model for the derived native identity remains an explicit premise.
 // The handle type is allowed to be unsized, as in the production capsule trait object.
 fn lookup<C: ?Sized, A>(views: &HashMap<u64,HashMap<u64,Id>>, instances: &HashMap<Id,Entry<C,A>>,
