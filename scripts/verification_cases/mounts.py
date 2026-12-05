@@ -20,6 +20,11 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "requester disable can acknowledge failed mount cleanup",
+            LEASE_RESERVATION,
+            lambda text: replace_once(text, "        cleanup?;\n", ""),
+        ),
+        (
             "mount receipt proceeds with no connection drain observation",
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(

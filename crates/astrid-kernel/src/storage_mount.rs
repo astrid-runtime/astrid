@@ -562,17 +562,27 @@ pub(crate) async fn drain_shutdown_mounts(
     let sealed = lease_authority::shutdown::seal_snapshot(snapshot, |lease| {
         StorageMountLeaseState::seal_callbacks(lease);
     });
+    retire_mount_snapshot(kernel, sealed)
+        .await
+        .map_err(astrid_storage::StorageError::Internal)
+}
+
+/// Each entry already has its admission sealed by the snapshot producer.
+/// Drain all entries even when cleanup fails for an earlier lease.
+async fn retire_mount_snapshot(
+    kernel: &Kernel,
+    leases: Vec<Arc<StorageMountLeaseState>>,
+) -> Result<(), String> {
     let mut failures = Vec::new();
-    for lease in sealed {
+    for lease in leases {
         if let Err(error) = retire_lease(Some(kernel), &lease).await {
-            tracing::warn!(mount_id = %lease.issued.scope.id, %error, "Mount cleanup failed during shutdown");
             failures.push(error);
         }
     }
     if failures.is_empty() {
         Ok(())
     } else {
-        Err(astrid_storage::StorageError::Internal(failures.join("; ")))
+        Err(failures.join("; "))
     }
 }
 

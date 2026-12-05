@@ -266,3 +266,47 @@ async fn retained_shutdown_reports_mount_cleanup_error_and_drains_other_leases()
         .await
         .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn requester_disable_reports_failed_cleanup_and_preserves_the_sealed_lease() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let uid = kernel.principal_directory.uid_for(&caller).unwrap();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let retained = lease.resource_path.join("retained");
+    std::fs::write(&retained, b"keep").unwrap();
+
+    let error = retire_disabled_alias(&kernel, &caller, Some(uid))
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains(&format!("clean up storage mount {}", lease.mount_id)),
+        "{error}"
+    );
+    assert!(
+        !kernel
+            .storage_mounts
+            .get(&lease.mount_id)
+            .unwrap()
+            .is_live()
+    );
+
+    std::fs::remove_file(retained).unwrap();
+    retire_disabled_alias(&kernel, &caller, Some(uid))
+        .await
+        .unwrap();
+    assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
+}

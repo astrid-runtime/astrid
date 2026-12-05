@@ -7,7 +7,7 @@ use astrid_core::storage_provider::StorageMountId;
 use astrid_core::{PrincipalId, PrincipalUid};
 
 use super::lease_authority::reservation::{RequesterKey, RequesterRetirement, Reservation};
-use super::{Kernel, StorageMountLeaseState, retire_lease};
+use super::{Kernel, StorageMountLeaseState, retire_mount_snapshot};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Requester {
@@ -219,18 +219,16 @@ pub(crate) async fn retire_disabled_alias(
 ) -> Result<(), String> {
     let observed = kernel.principal_directory.uid_for(alias).ok();
     let scope = disable_scope(captured, observed);
-    retire_matching(kernel, alias, captured, scope).await;
+    let cleanup = retire_matching(kernel, alias, captured, scope).await;
     // The directory can change while published mounts are being removed.
     // A success after that change would hide a generation this drain did not select.
     let after = kernel.principal_directory.uid_for(alias).ok();
-    if scope.stable_through_drain(
+    scope.finish_disable(
         observed.map(|uid| *uid.as_bytes()),
         after.map(|uid| *uid.as_bytes()),
-    ) {
-        Ok(())
-    } else {
-        Err("storage mount requester changed while disabling".to_owned())
-    }
+        cleanup,
+        "storage mount requester changed while disabling".to_owned(),
+    )
 }
 
 fn disable_scope(
@@ -248,7 +246,11 @@ pub(crate) async fn retire_requester(
     alias: &PrincipalId,
     uid: Option<PrincipalUid>,
 ) {
-    retire_matching(kernel, alias, uid, RequesterRetirement::AliasAndCaptured).await;
+    if let Err(error) =
+        retire_matching(kernel, alias, uid, RequesterRetirement::AliasAndCaptured).await
+    {
+        tracing::warn!(principal = %alias, %error, "Requester mount cleanup remains pending");
+    }
 }
 
 async fn retire_matching(
@@ -256,7 +258,7 @@ async fn retire_matching(
     alias: &PrincipalId,
     uid: Option<PrincipalUid>,
     scope: RequesterRetirement,
-) {
+) -> Result<(), String> {
     let retired = {
         let mut pending = kernel.pending_mount_issues.lock();
         for reservation in pending.values_mut() {
@@ -279,11 +281,7 @@ async fn retire_matching(
         }
         retired
     };
-    for state in retired {
-        if let Err(error) = retire_lease(Some(kernel), &state).await {
-            tracing::warn!(mount_id = %state.issued.scope.id, %error, "Requester mount cleanup failed");
-        }
-    }
+    retire_mount_snapshot(kernel, retired).await
 }
 
 #[cfg(test)]

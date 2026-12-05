@@ -91,6 +91,28 @@ impl RequesterRetirement {
             && matches!(Self::for_disable(observed, after), Self::AliasAndCaptured)
     }
 
+    /// Acknowledge only after complete cleanup and a stable requester binding.
+    pub(crate) fn finish_disable<E>(
+        self, observed: Option<[u8; 32]>, after: Option<[u8; 32]>,
+        cleanup: Result<(), E>, changed: E,
+    ) -> (result: Result<(), E>)
+        ensures result == match cleanup {
+            Err(error) => Err(error),
+            Ok(()) => if self is AliasAndCaptured && match (observed, after) {
+                (Some(before), Some(current)) => before@ == current@,
+                (None, None) => true,
+                _ => false,
+            } { Ok(()) } else { Err(changed) },
+        },
+    {
+        cleanup?;
+        if self.stable_through_drain(observed, after) {
+            Ok(())
+        } else {
+            Err(changed)
+        }
+    }
+
     pub(crate) fn for_disable(
         captured: Option<[u8; 32]>,
         observed: Option<[u8; 32]>,

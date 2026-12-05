@@ -481,8 +481,9 @@ lease only on success. Registry insertion and listener startup take that
 same allocation while the issue lock is held. A rejected issue is dropped.
 Requester retirement uses the checked selection to pass affected live leases
 to sealing and retain those same allocations for drain. Disable acknowledges
-only if the captured and observed identities agree before drain and the
-post-drain observation still agrees. These observations do not establish
+only if cleanup completes, the captured and observed identities agree
+before drain, and the post-drain observation still agrees. A cleanup
+failure leaves the affected lease sealed and available for retry. These observations do not establish
 continuous directory stability between samples.
 Under the issue lock, the verified cleanup consumer selects the same
 drained allocation, forwards it to native resource cleanup, and releases
