@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use astrid_audit::{AuditOutcome, AuthorizationProof};
 use astrid_core::principal::PrincipalId;
-use astrid_events::kernel_api::AdminRequestKind;
+use astrid_events::kernel_api::{AdminRequestKind, AdminResponseBody};
 use tracing::warn;
 
 use super::audit_handlers;
@@ -134,6 +134,7 @@ pub(super) async fn authorize_admin_request(
             AdminRequestKind::QuotaSet { .. }
                 | AdminRequestKind::QuotaAssignUser { .. }
                 | AdminRequestKind::PairDeviceIssue { .. }
+                | AdminRequestKind::PairDeviceRevoke { .. }
         )
     {
         return Ok(authorization);
@@ -161,6 +162,24 @@ async fn record_admin_success(
         },
     )
     .await;
+}
+
+/// Emit the event the gateway consumes only after the revoke handler finishes.
+pub(super) async fn record_pair_revoke_outcome(
+    kernel: &Arc<crate::Kernel>,
+    context: &AdminAuthorizationContext<'_>,
+    body: &AdminResponseBody,
+) {
+    match body {
+        AdminResponseBody::PairDeviceRevoked { .. } => record_admin_success(kernel, context).await,
+        AdminResponseBody::Error(error) => {
+            record_admin_request_failure(kernel, context, error).await;
+        },
+        _ => {
+            record_admin_request_failure(kernel, context, "unexpected device revocation response")
+                .await;
+        },
+    }
 }
 
 /// Record the terminal decision after pairing has rechecked policy and attempted the mint.
