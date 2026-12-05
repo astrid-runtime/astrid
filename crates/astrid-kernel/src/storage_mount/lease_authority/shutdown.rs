@@ -3,6 +3,27 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Seal exactly the mounts returned by the kernel's snapshot adapter.
+pub(crate) fn select_and_seal<K, L, Snapshot: FnOnce(K) -> Vec<L>, Seal: Fn(&L)>(
+    kernel: K,
+    snapshot: Snapshot,
+    seal: Seal,
+) -> (sealed: Vec<L>)
+    requires
+        snapshot.requires((kernel,)),
+        forall|leases: Vec<L>, i: int| snapshot.ensures((kernel,), leases)
+            && 0 <= i < leases@.len() ==> seal.requires((&leases[i],)),
+    ensures
+        exists|leases: Vec<L>| snapshot.ensures((kernel,), leases) && sealed@ == leases@,
+        forall|i: int| 0 <= i < sealed@.len() ==> seal.ensures((&sealed[i],), ()),
+{
+    let leases = snapshot(kernel);
+    let ghost selected = leases;
+    let sealed = seal_snapshot(leases, seal);
+    assert(snapshot.ensures((kernel,), selected) && sealed@ == selected@);
+    sealed
+}
+
 #[expect(clippy::arithmetic_side_effects, reason = "Verus checks the cursor remains below the snapshot length")]
 pub(crate) fn seal_snapshot<L, Seal: Fn(&L)>(
     leases: Vec<L>,

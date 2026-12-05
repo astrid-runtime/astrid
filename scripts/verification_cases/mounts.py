@@ -24,8 +24,8 @@ def defects():
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(
                 text,
-                "    let Some(drained) = lifecycle.observe_drain() else { return None; };\n    Some(drained.select(kernel, snapshot))",
-                "    Some(snapshot(kernel))",
+                "    let Some(drained) = lifecycle.observe_drain() else { return None; };\n    let select =",
+                "    let Some(drained) = lifecycle.observe_drain() else {\n        return Some(crate::mount_shutdown::select_and_seal(kernel, snapshot, seal));\n    };\n    let select =",
             ),
         ),
         (

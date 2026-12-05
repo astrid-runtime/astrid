@@ -45,16 +45,27 @@ fn close_before_finishing(state: &mut State) -> (drained: bool)
 
 // Mount selection consumes the lifecycle gate observation and keeps the
 // exact kernel passed to the native snapshot adapter.
-fn select_shutdown_mounts<K, S, Select: FnOnce(K) -> S>(
-    lifecycle: &State, kernel: K, snapshot: Select,
-) -> (result: Option<S>)
-    requires lifecycle.parts() == (true, 0usize) ==> snapshot.requires((kernel,)),
+fn select_shutdown_mounts<K, L, Snapshot: FnOnce(K) -> Vec<L>, Seal: Fn(&L)>(
+    lifecycle: &State, kernel: K, snapshot: Snapshot, seal: Seal,
+) -> (result: Option<Vec<L>>)
+    requires
+        lifecycle.parts() == (true, 0usize) ==> snapshot.requires((kernel,)),
+        forall|leases: Vec<L>, i: int| snapshot.ensures((kernel,), leases)
+            && 0 <= i < leases@.len() ==> seal.requires((&leases[i],)),
     ensures
         result.is_some() == (lifecycle.parts() == (true, 0usize)),
-        result matches Some(mounts) ==> snapshot.ensures((kernel,), mounts),
+        result matches Some(mounts) ==>
+            (exists|leases: Vec<L>| snapshot.ensures((kernel,), leases) && mounts@ == leases@)
+            && (forall|i: int| 0 <= i < mounts@.len() ==> seal.ensures((&mounts[i],), ())),
 {
     let Some(drained) = lifecycle.observe_drain() else { return None; };
-    Some(drained.select(kernel, snapshot))
+    let select = |source: K| -> (mounts: Vec<L>)
+        requires source == kernel,
+        ensures
+            exists|leases: Vec<L>| snapshot.ensures((kernel,), leases) && mounts@ == leases@,
+            forall|i: int| 0 <= i < mounts@.len() ==> seal.ensures((&mounts[i],), ()),
+    { crate::mount_shutdown::select_and_seal(source, snapshot, seal) };
+    Some(drained.select(kernel, select))
 }
 
 // Shutdown closes issuance, finishes outstanding issuances, then closes
