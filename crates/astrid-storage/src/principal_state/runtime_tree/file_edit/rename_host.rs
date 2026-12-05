@@ -1,4 +1,5 @@
 //! Retain native rename operands and reject an unrelated host destination.
+use super::rename_decision::{HostMove, choose_host_move};
 use cap_std::{ambient_authority, fs::Dir};
 use std::{
     ffi::OsStr,
@@ -227,8 +228,12 @@ pub(super) fn finish(
         .ok_or_else(|| io::Error::other("missing recorded system mount rename source"))?;
     let source_now = from.capture(directory)?;
     let target_now = to.capture(directory)?.map(|(stamp, _)| stamp);
-    match source_now {
-        Some((stamp, handle)) if stamp == source_stamp && target_now == before_target.entry => {
+    match choose_host_move(
+        source_now.map(|(stamp, handle)| (stamp == source_stamp, handle)),
+        target_now == before_target.entry,
+        target_now == Some(source_stamp),
+    ) {
+        HostMove::Move(handle) => {
             #[cfg(unix)]
             {
                 let _handle = handle;
@@ -250,8 +255,8 @@ pub(super) fn finish(
                 ));
             }
         },
-        None if target_now == Some(source_stamp) => {},
-        _ => {
+        HostMove::AlreadyMoved => {},
+        HostMove::Unexpected => {
             return Err(io::Error::other(
                 "system mount rename operands no longer match their intent",
             ));

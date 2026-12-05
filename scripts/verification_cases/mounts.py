@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "rename recovery accepts an unrelated native destination",
+            Path("crates/astrid-storage/src/principal_state/runtime_tree/file_edit/rename_decision.rs"),
+            lambda text: replace_once(
+                text,
+                "Some((true, handle)) if target_unchanged => HostMove::Move(handle),",
+                "Some((true, handle)) => HostMove::Move(handle),",
+            ),
+        ),
+        (
             "rename recovery acknowledges a host move without invoking it",
             Path("crates/astrid-storage/src/principal_state/runtime_tree/file_edit/rename_decision.rs"),
             lambda text: replace_once(

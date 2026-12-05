@@ -6,6 +6,24 @@ verus! {
 #[derive(PartialEq, Eq)]
 pub(super) enum Phase { Unchanged, Committed, Unexpected }
 
+/// Decide from the observed operands whether recovery can move the source.
+pub(super) enum HostMove<H> { Move(H), AlreadyMoved, Unexpected }
+
+pub(super) fn choose_host_move<H>(
+    source: Option<(bool, H)>, target_unchanged: bool, target_is_source: bool,
+) -> (decision: HostMove<H>)
+    ensures
+        (decision is AlreadyMoved) == (source.is_none() && target_is_source),
+        (decision is Move) == (source matches Some((true, _)) && target_unchanged),
+        decision matches HostMove::Move(handle) ==> source == Some((true, handle)),
+{
+    match source {
+        Some((true, handle)) if target_unchanged => HostMove::Move(handle),
+        None if target_is_source => HostMove::AlreadyMoved,
+        _ => HostMove::Unexpected,
+    }
+}
+
 /// Only the committed phase can invoke the native rename adapter.
 pub(super) fn finish<P, E, Move: FnOnce(P) -> Result<bool, E>, Unexpected: FnOnce() -> E>(
     phase: Phase, paths: P, unexpected: Unexpected, apply: Move,

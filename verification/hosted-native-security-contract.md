@@ -519,8 +519,11 @@ receipt for that intent after the native repair completes.
 Rename recovery invokes the host move only after the checked catalog
 classifier observes the committed source and destination identities. The
 checked host handoff reports success only after the adapter succeeds for
-the supplied operands. Native identity observation and the move itself
-remain adapter obligations.
+the supplied operands. The native adapter's checked branch only selects a
+move with the captured source handle and an unchanged destination. It
+recognizes an already-completed move only when the source is absent and
+the destination has its stamp. Identity observation, path stability during
+the syscall, and the move itself remain adapter obligations.
 Owner conversion, filesystem construction, confinement,
 host filesystem operations and worker completion require further refinement.
 
