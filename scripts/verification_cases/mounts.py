@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "a mount callback admits a different operation for the request ID",
+            LEASE_CALLBACK,
+            lambda text: replace_once(
+                text,
+                "(id, admit(lease, live, authenticated, writable, operation))",
+                "(id, admit(lease, live, authenticated, writable, Operation::Sync))",
+            ),
+        ),
+        (
             "a capsule publication path ignores the component boundary",
             operation,
             lambda text: replace_once(

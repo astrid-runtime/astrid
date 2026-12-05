@@ -174,6 +174,19 @@ impl<L, T, H> Admitted<Destinations<L, T, H>, Operation> {
 
 pub(crate) enum Admission<L, O> { Stale, Unauthorized, ReadOnly, Accepted(Admitted<L, O>) }
 
+/// Keep the wire correlation identity with the decision for this operation.
+pub(crate) fn admit_request<I, L>(
+    id: I, lease: L, live: bool, authenticated: bool, writable: bool, operation: Operation,
+) -> (request: (I, Admission<L, Operation>))
+    ensures
+        request.0 == id,
+        (request.1 is Accepted) == (live && authenticated && (access_class(operation) != OperationClass::Write || writable)),
+        request.1 matches Admission::Accepted(actual) ==>
+            actual.binding() == (lease, operation, access_class(operation)),
+{
+    (id, admit(lease, live, authenticated, writable, operation))
+}
+
 pub(crate) fn admit<L>(
     lease: L, live: bool, authenticated: bool, writable: bool, operation: Operation,
 ) -> (outcome: Admission<L, Operation>)

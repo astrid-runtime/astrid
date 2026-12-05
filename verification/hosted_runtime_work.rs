@@ -201,14 +201,15 @@ fn finish_admitted_mount_effect<G, P, E, R, F>(
 
 // Compose the admitted worker, drain acknowledgement, and replacement
 // listener under the replacement credential mismatch assumption.
-fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Remove, C: FnOnce() -> bool>(
+fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Q, Remove, C: FnOnce() -> bool>(
     state: &mut State, peers: usize, guard: G, callback: P, effect: E, sink: F,
     revoked_id: I, revoked: &'a L, remove: Remove, replacement: &'a L,
+    request_id: Q,
     operation: crate::storage_filesystem::StorageFilesystemOperationV1,
     replacement_live: bool,
     compare_previous_credential: C,
     old_listener_attempts: usize,
-) -> (result: (R, I, Option<&'a L>, crate::storage_callback::Admission<&'a L, crate::storage_filesystem::StorageFilesystemOperationV1>))
+) -> (result: (R, I, Option<&'a L>, (Q, crate::storage_callback::Admission<&'a L, crate::storage_filesystem::StorageFilesystemOperationV1>)))
     where F: FnOnce(&(), &(G, P), E) -> R, Remove: FnOnce(&I, &L) -> bool,
     requires
         peers as int + 2 <= usize::MAX,
@@ -224,13 +225,14 @@ fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Remove, C: FnOnce() -> boo
         result.1 == revoked_id,
         result.2.is_some() ==> result.2 == Some(revoked),
         remove.ensures((&revoked_id, revoked), result.2.is_some()),
-        !(result.3 is Accepted),
+        result.3.0 == request_id,
+        !(result.3.1 is Accepted),
 {
     let completed = finish_admitted_mount_effect(state, peers, guard, callback, effect, sink);
     let (receipt, cleanup) = finish_drained_mount(state, peers, revoked_id, revoked, remove);
     refuse_after_mount_receipt(state, old_listener_attempts);
     let admission = crate::lease_model::previous_credential_cannot_enter_fresh_listener(
-        replacement, operation, replacement_live, true, compare_previous_credential,
+        request_id, replacement, operation, replacement_live, true, compare_previous_credential,
     );
     (completed, receipt, cleanup, admission)
 }

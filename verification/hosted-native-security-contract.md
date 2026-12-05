@@ -570,6 +570,10 @@ start empty, the old endpoint stays unavailable, and a fresh writable
 lease rejects the old credential. Issuance creates a fresh random token, and callback
 authentication compares its hash against the hash on the issued lease.
 The checked callback gate runs that comparison only on a live lease.
+The callback admission function carries the decoded request ID alongside
+its decision for that exact operation and lease. The native dispatcher
+reuses that ID when constructing either wire-version reply. Framing and
+transport delivery remain native adapter obligations.
 Composing the gate with operation admission shows that a mismatch on a
 fresh writable lease cannot admit any operation, including a write.
 The restart argument depends on termination of the old process and its

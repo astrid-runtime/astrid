@@ -41,7 +41,8 @@ use callback_frame::{
 };
 mod lease_authority;
 use lease_authority::callback::{
-    Admission, Admitted, Destinations, Effect, Issued, OperationClass, admit, prepare_worker,
+    Admission, Admitted, Destinations, Effect, Issued, OperationClass, admit_request,
+    prepare_worker,
 };
 use lease_authority::destination::Backend;
 use lease_authority::worker::Worker;
@@ -672,18 +673,19 @@ async fn dispatch_request(
     callback: CallbackRequest,
 ) -> CallbackResponse {
     let request = callback.request;
-    let request_id = request.request_id.clone();
     let live = state.is_live();
     let authenticated = lease_authority::callback::authenticates_live_lease(live, || {
         token_matches(&state.token_hash, &request.lease_token)
     });
-    let outcome = match admit(
+    let (request_id, admission) = admit_request(
+        request.request_id,
         state.issued.bind(state),
         live,
         authenticated,
         state.access == StorageProviderAccessV1::ReadWrite,
         request.operation,
-    ) {
+    );
+    let outcome = match admission {
         Admission::Stale => failure("stale-lease", STALE_LEASE),
         Admission::Unauthorized => failure("unauthorized", "storage mount lease token is invalid"),
         Admission::ReadOnly => {

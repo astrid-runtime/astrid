@@ -44,11 +44,10 @@ async fn callback(
     stream.read_exact(&mut response_length).await.unwrap();
     let mut response = vec![0_u8; u32::from_be_bytes(response_length) as usize];
     stream.read_exact(&mut response).await.unwrap();
-    decode_outcome_v2(
-        serde_json::from_slice::<StorageFilesystemResponseV2>(&response)
-            .unwrap()
-            .outcome,
-    )
+    let response: StorageFilesystemResponseV2 = serde_json::from_slice(&response).unwrap();
+    assert_eq!(response.protocol_version, request.protocol_version);
+    assert_eq!(response.request_id, request.request_id);
+    decode_outcome_v2(response.outcome)
 }
 
 async fn callback_v1(
@@ -84,6 +83,7 @@ async fn request_v1(
     stream.read_exact(&mut response).await.unwrap();
     let response: StorageFilesystemResponseV1 = serde_json::from_slice(&response).unwrap();
     assert_eq!(response.protocol_version, STORAGE_FILESYSTEM_PROTOCOL_V1);
+    assert_eq!(response.request_id, request.request_id);
     response.outcome
 }
 
