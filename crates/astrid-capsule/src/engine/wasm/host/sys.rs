@@ -124,6 +124,9 @@ impl sys::Host for HostState {
         let Ok(_operation) = self.begin_host_operation() else {
             return;
         };
+        let Ok(_device) = self.begin_device_operation() else {
+            return;
+        };
         if let Some(tx) = &self.ready_tx {
             let _ = tx.send(true);
             tracing::debug!(capsule = %self.capsule_id, "Capsule signaled ready");
@@ -258,6 +261,10 @@ mod capability_device_tests;
 #[cfg(test)]
 #[path = "sys/caller_device_tests.rs"]
 mod caller_device_tests;
+
+#[cfg(test)]
+#[path = "sys/ready_device_tests.rs"]
+mod ready_device_tests;
 
 /// Resolve a secret-typed env value through host-only KV SecretStore scopes.
 ///
