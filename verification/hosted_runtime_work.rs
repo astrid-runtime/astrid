@@ -124,50 +124,54 @@ fn drain_sealed_mount<T>(state: &mut State, mut remaining: usize, id: T) -> (rec
 
 // The replacement observed by the registry does not authorize path cleanup
 // for a different lease, even after the old lease has fully drained.
-fn finish_drained_mount<I, L, Remove, Cleanup>(
-    state: &mut State, remaining: usize, id: I, lease: &L, remove: Remove, cleanup: Cleanup,
-) -> (result: (I, bool))
-    where Remove: FnOnce(&I, &L) -> bool, Cleanup: FnOnce(&L),
+fn finish_drained_mount<I, L, Select, Cleanup, Remove>(
+    state: &mut State, remaining: usize, id: I, lease: &L, select: Select, cleanup: Cleanup, remove: Remove,
+) -> (result: (I, Result<bool, String>))
+    where Select: FnOnce(&I, &L) -> bool, Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L),
     requires
         old(state).parts() == (true, remaining),
+        select.requires((&id, lease)),
         remove.requires((&id, lease)),
         cleanup.requires((lease,)),
     ensures
         final(state).parts() == (true, 0usize),
         result.0 == id,
-        remove.ensures((&id, lease), result.1),
-        result.1 ==> cleanup.ensures((lease,), ()),
+        result.1 == Ok(true) ==> cleanup.ensures((lease,), Ok(()))
+            && remove.ensures((&id, lease), ()),
+        result.1 matches Err(error) ==> cleanup.ensures((lease,), Err(error)),
 {
     let (id, lease) = drain_sealed_mount(state, remaining, (id, lease));
-    let invoked = crate::mount_retirement::cleanup_after_removal(&id, lease, remove, cleanup);
+    let invoked = crate::mount_retirement::cleanup_before_removal(&id, lease, select, cleanup, remove);
     (id, invoked)
 }
 
 // Connection handlers and their detached native workers have separate
 // gates. Neither can be admitted after sealing. The retirement receipt
 // follows both drains and is bound to the same lease.
-fn finish_mount_connections<I, L, Remove, Cleanup>(
+fn finish_mount_connections<I, L, Select, Cleanup, Remove>(
     connections: &mut State, callbacks: &mut State,
     connection_count: usize, callback_count: usize,
-    id: I, lease: &L, remove: Remove, cleanup: Cleanup,
-) -> (receipt: (I, bool))
-    where Remove: FnOnce(&I, &L) -> bool, Cleanup: FnOnce(&L),
+    id: I, lease: &L, select: Select, cleanup: Cleanup, remove: Remove,
+) -> (receipt: (I, Result<bool, String>))
+    where Select: FnOnce(&I, &L) -> bool, Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L),
     requires
         old(connections).parts().1 == connection_count,
         old(callbacks).parts().1 == callback_count,
+        select.requires((&id, lease)),
         remove.requires((&id, lease)),
         cleanup.requires((lease,)),
     ensures
         final(connections).parts() == (true, 0usize),
         final(callbacks).parts() == (true, 0usize),
         receipt.0 == id,
-        remove.ensures((&id, lease), receipt.1),
-        receipt.1 ==> cleanup.ensures((lease,), ()),
+        receipt.1 == Ok(true) ==> cleanup.ensures((lease,), Ok(()))
+            && remove.ensures((&id, lease), ()),
+        receipt.1 matches Err(error) ==> cleanup.ensures((lease,), Err(error)),
 {
     callbacks.close();
     connections.close();
     drain_sealed_mount(connections, connection_count, ());
-    finish_drained_mount(callbacks, callback_count, id, lease, remove, cleanup)
+    finish_drained_mount(callbacks, callback_count, id, lease, select, cleanup, remove)
 }
 
 // The receipt consumer receives both observations and preserves the
@@ -317,21 +321,22 @@ fn finish_admitted_mount_effect<G, P, E, R, F>(
 
 // Compose the admitted worker, drain acknowledgement, and replacement
 // listener under the replacement credential mismatch assumption.
-fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Q, Remove, Cleanup, C: FnOnce() -> bool>(
+fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Q, Select, Cleanup, Remove, C: FnOnce() -> bool>(
     state: &mut State, peers: usize, guard: G, callback: P, effect: E, sink: F,
-    revoked_id: I, revoked: &'a L, remove: Remove, cleanup: Cleanup, replacement: &'a L,
+    revoked_id: I, revoked: &'a L, select: Select, cleanup: Cleanup, remove: Remove, replacement: &'a L,
     request_id: Q,
     operation: crate::storage_filesystem::StorageFilesystemOperationV1,
     replacement_live: bool,
     compare_previous_credential: C,
     old_listener_attempts: usize,
-) -> (result: (R, I, bool, (Q, crate::storage_callback::Admission<&'a L, crate::storage_filesystem::StorageFilesystemOperationV1>)))
-    where F: FnOnce(&(), &(G, P), E) -> R, Remove: FnOnce(&I, &L) -> bool, Cleanup: FnOnce(&L),
+) -> (result: (R, I, Result<bool, String>, (Q, crate::storage_callback::Admission<&'a L, crate::storage_filesystem::StorageFilesystemOperationV1>)))
+    where F: FnOnce(&(), &(G, P), E) -> R, Select: FnOnce(&I, &L) -> bool, Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L),
     requires
         peers as int + 2 <= usize::MAX,
         !old(state).parts().0,
         old(state).parts().1 as int == peers as int + 1,
         sink.requires((&(), &(guard, callback), effect)),
+        select.requires((&revoked_id, revoked)),
         remove.requires((&revoked_id, revoked)),
         cleanup.requires((revoked,)),
         replacement_live ==> compare_previous_credential.requires(()),
@@ -340,13 +345,14 @@ fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Q, Remove, Cleanup, C: FnO
         final(state).parts() == (true, 0usize),
         sink.ensures((&(), &(guard, callback), effect), result.0),
         result.1 == revoked_id,
-        remove.ensures((&revoked_id, revoked), result.2),
-        result.2 ==> cleanup.ensures((revoked,), ()),
+        result.2 == Ok(true) ==> cleanup.ensures((revoked,), Ok(()))
+            && remove.ensures((&revoked_id, revoked), ()),
+        result.2 matches Err(error) ==> cleanup.ensures((revoked,), Err(error)),
         result.3.0 == request_id,
         !(result.3.1 is Accepted),
 {
     let completed = finish_admitted_mount_effect(state, peers, guard, callback, effect, sink);
-    let (receipt, cleanup) = finish_drained_mount(state, peers, revoked_id, revoked, remove, cleanup);
+    let (receipt, cleanup) = finish_drained_mount(state, peers, revoked_id, revoked, select, cleanup, remove);
     refuse_after_mount_receipt(state, old_listener_attempts);
     let admission = crate::lease_model::previous_credential_cannot_enter_fresh_listener(
         request_id, replacement, operation, replacement_live, true, compare_previous_credential,

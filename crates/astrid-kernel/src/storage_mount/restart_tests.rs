@@ -306,7 +306,7 @@ async fn delayed_retirement_preserves_a_replaced_registry_entry() {
         .storage_mounts
         .insert(old.mount_id, Arc::clone(&successor));
     drop(_issues);
-    let receipt = retire_lease(Some(&kernel), &state).await;
+    let receipt = retire_lease(Some(&kernel), &state).await.unwrap();
     assert_eq!(receipt.mount_id(), old.mount_id);
     assert!(Arc::ptr_eq(
         kernel.storage_mounts.get(&old.mount_id).unwrap().value(),
@@ -318,7 +318,7 @@ async fn delayed_retirement_preserves_a_replaced_registry_entry() {
     kernel
         .storage_mounts
         .insert(old.mount_id, Arc::clone(&state));
-    retire_lease(Some(&kernel), &state).await;
+    retire_lease(Some(&kernel), &state).await.unwrap();
     revoke_lease(
         &kernel,
         &PrincipalId::default(),

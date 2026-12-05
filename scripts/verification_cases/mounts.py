@@ -55,12 +55,12 @@ def defects():
             ),
         ),
         (
-            "mount retirement reports cleanup without invoking it",
+            "mount retirement removes the lease after failed cleanup",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(
                 text,
-                "        cleanup(target);\n        true",
-                "        true",
+                "    cleanup(lease)?;",
+                "    let _ = cleanup(lease);",
             ),
         ),
         (

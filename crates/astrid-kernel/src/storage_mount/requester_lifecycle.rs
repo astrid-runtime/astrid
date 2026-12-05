@@ -280,7 +280,9 @@ async fn retire_matching(
         retired
     };
     for state in retired {
-        retire_lease(Some(kernel), &state).await;
+        if let Err(error) = retire_lease(Some(kernel), &state).await {
+            tracing::warn!(mount_id = %state.issued.scope.id, %error, "Requester mount cleanup failed");
+        }
     }
 }
 

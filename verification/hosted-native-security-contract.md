@@ -484,10 +484,12 @@ to sealing and retain those same allocations for drain. Disable acknowledges
 only if the captured and observed identities agree before drain and the
 post-drain observation still agrees. These observations do not establish
 continuous directory stability between samples.
-The verified cleanup consumer passes the same drained allocation to the
-registry removal adapter and, if the adapter reports success, to native
-resource cleanup. The acknowledgement identifies the drained lease.
-Registry exclusion and filesystem cleanup remain native adapter obligations.
+Under the issue lock, the verified cleanup consumer selects the same
+drained allocation, forwards it to native resource cleanup, and releases
+its registry slot only after successful cleanup. On failure the sealed lease
+remains registered for retry. A missing path counts as already cleaned.
+The acknowledgement identifies the drained lease. Registry exclusion and
+filesystem cleanup remain native adapter obligations.
 The orderly shutdown proof consumer drains the issuance gate, then seals
 every gate in the resulting lease snapshot before waiting for any callback
 drain. It establishes that no new issuance can enter and that all supplied

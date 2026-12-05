@@ -172,3 +172,48 @@ async fn revocation_joins_an_accepted_connection_before_acknowledging() {
         .unwrap();
     assert_eq!(receipt.mount_id(), lease.mount_id);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_mount_cleanup_retains_the_sealed_lease_for_retry() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+
+    // A real nonempty directory error makes the earlier resource removals
+    // succeed and leaves just the final directory cleanup to retry.
+    let retained = lease.resource_path.join("retained");
+    std::fs::write(&retained, b"leave untouched").unwrap();
+    let error = revoke_lease(&kernel, &caller, false, lease.mount_id)
+        .await
+        .unwrap_err();
+    assert!(error.contains("clean up storage mount"), "{error}");
+    assert!(Arc::ptr_eq(
+        kernel.storage_mounts.get(&lease.mount_id).unwrap().value(),
+        &state
+    ));
+    assert!(!state.is_live());
+    assert!(state.accept_callback().is_none());
+    assert_eq!(std::fs::read(&retained).unwrap(), b"leave untouched");
+
+    std::fs::remove_file(retained).unwrap();
+    let receipt = revoke_lease(&kernel, &caller, false, lease.mount_id)
+        .await
+        .unwrap();
+    assert_eq!(receipt.mount_id(), lease.mount_id);
+    assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
+    assert!(!lease.resource_path.exists());
+}

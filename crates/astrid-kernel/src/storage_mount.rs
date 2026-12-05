@@ -478,8 +478,9 @@ pub(crate) async fn revoke_lease(
     allow_cross_owner: bool,
     mount_id: StorageMountId,
 ) -> Result<MountRevocation, String> {
-    let state = owned_lease(kernel, caller, allow_cross_owner, mount_id)?;
-    Ok(retire_lease(Some(kernel), &state).await)
+    let state = lookup_lease(kernel, caller, allow_cross_owner, mount_id)?
+        .ok_or_else(|| format!("storage mount lease {mount_id} was not found"))?;
+    retire_lease(Some(kernel), &state).await
 }
 
 /// Revoke a projection lease if it is still recorded.
@@ -495,10 +496,7 @@ pub(crate) async fn revoke_lease_if_present(
 ) -> Result<(), String> {
     match lookup_lease(kernel, caller, allow_cross_owner, mount_id)? {
         None => Ok(()),
-        Some(state) => {
-            retire_lease(Some(kernel), &state).await;
-            Ok(())
-        },
+        Some(state) => retire_lease(Some(kernel), &state).await.map(|_| ()),
     }
 }
 
@@ -565,14 +563,16 @@ pub(crate) async fn drain_shutdown_mounts(
         StorageMountLeaseState::seal_callbacks(lease);
     });
     for lease in sealed {
-        retire_lease(Some(kernel), &lease).await;
+        if let Err(error) = retire_lease(Some(kernel), &lease).await {
+            tracing::warn!(mount_id = %lease.issued.scope.id, %error, "Mount cleanup failed during shutdown");
+        }
     }
 }
 
 async fn retire_lease(
     kernel: Option<&Kernel>,
     state: &Arc<StorageMountLeaseState>,
-) -> MountRevocation {
+) -> Result<MountRevocation, String> {
     state.seal_callbacks();
     // A callback waiting for the mutation lock still owns its lease permit.
     // Drain without either the mutation lock or the issue reservation lock.
@@ -624,24 +624,34 @@ fn remove_retired_lease(
     kernel: Option<&Kernel>,
     state: &Arc<StorageMountLeaseState>,
     drained: MountDrain<'_>,
-) -> MountRevocation {
+) -> Result<MountRevocation, String> {
     let (id, state) = drained.acknowledge(state);
     // Keep path cleanup ordered against reserving the same mount ID again.
     let _issues = kernel.map(|kernel| kernel.pending_mount_issues.lock());
-    lease_authority::retirement::cleanup_after_removal(
+    lease_authority::retirement::cleanup_before_removal(
         &id,
         state,
         |id, retired| {
             kernel.is_none_or(|kernel| {
                 kernel
                     .storage_mounts
-                    .remove_if(id, |_, current| Arc::ptr_eq(current, retired))
-                    .is_some()
+                    .get(id)
+                    .is_some_and(|current| Arc::ptr_eq(current.value(), retired))
             })
         },
-        |retired| cleanup_resource(&retired.resource_path, &retired.callback_path),
-    );
-    MountRevocation { mount_id: id }
+        |retired| {
+            remove_mount_resources(&retired.resource_path, &retired.callback_path)
+                .map_err(|error| format!("clean up storage mount {id}: {error}"))
+        },
+        |id, retired| {
+            if let Some(kernel) = kernel {
+                kernel
+                    .storage_mounts
+                    .remove_if(id, |_, current| Arc::ptr_eq(current, retired));
+            }
+        },
+    )?;
+    Ok(MountRevocation { mount_id: id })
 }
 
 #[cfg(any(unix, windows))]
@@ -769,7 +779,9 @@ async fn serve_listener(
     }
     let MountedListener { socket, exit } = listener;
     lease_authority::retirement::close_listener(socket, exit, drop, drop);
-    retire_lease(kernel.upgrade().as_deref(), &state).await;
+    if let Err(error) = retire_lease(kernel.upgrade().as_deref(), &state).await {
+        tracing::warn!(mount_id = %state.issued.scope.id, %error, "Mount listener could not finish cleanup");
+    }
 }
 
 #[cfg(any(unix, windows))]
@@ -1035,6 +1047,24 @@ fn cleanup_resource(resource_path: &Path, callback_path: &Path) {
     // The parent is shared across leases (and Unix daemon processes). Another
     // creator may already hold it open before creating its UUID directory;
     // unlinking the empty parent here would make that mkdirat fail with ENOENT.
+}
+
+/// Retired lease cleanup is retryable. Treat a missing path as completed.
+fn remove_mount_resources(resource_path: &Path, callback_path: &Path) -> io::Result<()> {
+    let absent_ok = |result: io::Result<()>| {
+        result.or_else(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        })
+    };
+    absent_ok(local_transport::remove_endpoint(callback_path))?;
+    absent_ok(std::fs::remove_file(
+        resource_path.join(LEASE_MANIFEST_NAME),
+    ))?;
+    absent_ok(std::fs::remove_dir(resource_path))
 }
 
 #[cfg(all(test, any(unix, windows)))]
