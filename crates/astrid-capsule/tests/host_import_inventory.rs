@@ -184,6 +184,14 @@ fn system_effect_register_names_every_resolved_import_and_drop() {
     );
 }
 
+#[test]
+fn guest_kv_effect_register_names_every_resolved_import_and_drop() {
+    effect_register_names_every_resolved_import_and_drop(
+        "### Guest KV effect register",
+        "astrid:kv/host@1.0.0",
+    );
+}
+
 fn effect_register_names_every_resolved_import_and_drop(section_name: &str, interface_name: &str) {
     let register = include_str!("../../../verification/hosted-guest-effect-register.md");
     let table = register

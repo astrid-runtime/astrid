@@ -284,6 +284,24 @@ native correspondence.
 | `check-capsule-capability` | Looks up a source instance in the effective principal's registry and discloses a capability decision | `sys.rs` | Bind source UUID, capability name, registry snapshot and returned decision through the blocking lookup and retirement. |
 | `enumerate-capabilities` | Discloses the held capability names captured at load | `sys.rs` | Bind the captured snapshot to the invocation's capsule generation and reject disclosure after retirement. |
 
+### Guest KV effect register
+
+These rows exhaust `astrid:kv/host@1.0.0` in the resolved kernel world.
+Every call passes through `with_kv_operation`, which selects the invocation's
+`ScopedKvStore`, holds a host operation guard, and acquires a device guard
+inside the blocking callback. The storage operation and its backing namespace
+still require production refinement, including cancellation and restart.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `kv-get` | Reads and discloses the selected key's value | `kv.rs` | Bind the returned bytes, key and selected principal/capsule namespace through the backend read. |
+| `kv-set` | Writes the supplied bytes at the selected key | `kv.rs` | Bind the actual durable key, value and namespace to admission, including commit after cancellation. |
+| `kv-delete` | Deletes the selected key | `kv.rs` | Bind the removed key and namespace to admission and account for a missing key. |
+| `kv-list-keys` | Discloses matching key names, refusing a result over 1,024 keys | `kv.rs` | Bind each disclosed name to the admitted prefix and namespace at the backend snapshot. |
+| `kv-list-keys-page` | Reads matching keys, sorts and slices them using the supplied cursor and bounded limit | `kv.rs` | Bind page contents and next cursor to one backend result and the admitted namespace. |
+| `kv-clear-prefix` | Deletes keys matching the supplied prefix and returns a count | `kv.rs` | Bind every deleted key and count to the admitted prefix and namespace across a partial failure. |
+| `kv-cas` | Compares expected bytes and conditionally writes new bytes at the selected key | `kv.rs` | Prove atomic comparison and actual commit in the selected namespace under concurrent writers. |
+
 ### Guest command approvals
 
 A guest prompt subscribes to its UUID-specific reply topic before publication. Command approval and local-egress consent use the same checked comparison of the responder's stamped principal and authenticated request owner. Both classify the reply bytes using the exact three wire spellings for one-shot, session and persistent consent. Every other byte string yields denial.
