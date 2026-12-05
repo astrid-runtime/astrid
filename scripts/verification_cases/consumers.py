@@ -945,6 +945,16 @@ def consumer_defects():
         )
     consumer = Path("verification/hosted_lease_model.rs")
     yield (
+        "mount lifecycle accepts a worker that can ignore a permit mismatch",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(
+            source,
+            "Some(permit) => matches.ensures((&permit, &self.binding().1), result.is_some()),",
+            "Some(_) => true,",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "worker loses the sink's completion guarantee",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
         lambda source: replace_once(source,
