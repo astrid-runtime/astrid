@@ -108,8 +108,14 @@ impl RuntimePrincipalStore {
         + Send
         + 'static,
     ) -> StorageResult<ProjectionNameDiagnostic> {
-        self.projection_name_diagnostic_for_alias_retaining(alias, uid, preset, (), with_authority)
-            .await
+        self.projection_name_diagnostic_for_alias_retaining(
+            alias,
+            uid,
+            preset,
+            projection_work::WithoutAdmission,
+            with_authority,
+        )
+        .await
     }
 
     /// Inspect the captured catalog and retain work admission on the blocking worker.
@@ -124,7 +130,7 @@ impl RuntimePrincipalStore {
         alias: PrincipalId,
         uid: PrincipalUid,
         preset: ProjectionNamePolicyPreset,
-        work: impl Send + 'static,
+        work: impl projection_work::AdmissionKeepAlive,
         with_authority: impl for<'read> FnOnce(
             ProjectionCatalogRead<'read>,
         ) -> StorageResult<ProjectionCatalogNames<'read>>
@@ -133,17 +139,22 @@ impl RuntimePrincipalStore {
     ) -> StorageResult<ProjectionNameDiagnostic> {
         let content = Arc::clone(&self.content);
         let directory = self.principal_directory();
-        projection_work::run(work, move || {
-            let read = ProjectionCatalogRead {
-                content: &content,
-                directory: &directory,
-                alias: &alias,
-                uid,
-                preset,
-            };
-            let result = with_authority(read)?;
-            plan_diagnostic(&result.names, result.preset)
-        })
+        projection_work::run(
+            work,
+            #[cfg(feature = "test-support")]
+            self.take_projection_gate(),
+            move || {
+                let read = ProjectionCatalogRead {
+                    content: &content,
+                    directory: &directory,
+                    alias: &alias,
+                    uid,
+                    preset,
+                };
+                let result = with_authority(read)?;
+                plan_diagnostic(&result.names, result.preset)
+            },
+        )
         .await
     }
 }

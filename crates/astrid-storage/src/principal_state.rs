@@ -81,6 +81,10 @@ mod runtime_root_admission;
 #[cfg(test)]
 mod runtime_tests;
 mod runtime_tree;
+pub use projection_work::AdmissionKeepAlive;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use projection_work::ProjectionWorkerGate;
 pub use runtime_tree::file_edit::{
     RuntimeProjectionEdit, SystemProjectionMutation, system_projection_path_allowed,
 };
@@ -480,9 +484,29 @@ pub struct RuntimePrincipalStore {
     content: Arc<NativePrincipalContentStore>,
     staging: Arc<OnceLock<Arc<NativeContentStagingArea>>>,
     principals: PrincipalDirectory,
+    /// Test hook: the gate this store's next projection worker parks on.
+    #[cfg(feature = "test-support")]
+    projection_gate: Arc<parking_lot::Mutex<Option<ProjectionWorkerGate>>>,
 }
 
 impl RuntimePrincipalStore {
+    /// Park this store's next projection worker after it takes its permit.
+    ///
+    /// Available with `test-support` for a test that observes shutdown while
+    /// the worker still holds its admission. The gate is per store, so tests
+    /// on separate kernels do not take each other's worker.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn park_next_projection_worker(&self, gate: ProjectionWorkerGate) {
+        *self.projection_gate.lock() = Some(gate);
+    }
+
+    /// Take the armed gate, releasing the lock before the worker is queued.
+    #[cfg(feature = "test-support")]
+    fn take_projection_gate(&self) -> Option<ProjectionWorkerGate> {
+        self.projection_gate.lock().take()
+    }
+
     /// Native scratch directory for a durable principal in this opened runtime.
     #[must_use]
     pub fn principal_tmp_dir(&self, uid: PrincipalUid) -> std::path::PathBuf {

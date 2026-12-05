@@ -77,6 +77,8 @@ mod capsule_metadata;
 #[cfg(test)]
 mod connection_tracker_tests;
 #[cfg(test)]
+mod projection_name_drain_tests;
+#[cfg(test)]
 mod test_util;
 
 /// Spawns the kernel management API and registers connection tracking.

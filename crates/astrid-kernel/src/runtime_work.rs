@@ -139,6 +139,9 @@ impl Drop for WorkPermit<'_> {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
+impl astrid_storage::principal_state::AdmissionKeepAlive for OwnedWorkPermit {}
+
 impl Drop for OwnedWorkPermit {
     fn drop(&mut self) {
         self.0.release();

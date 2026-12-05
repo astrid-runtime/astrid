@@ -555,6 +555,8 @@ async fn assemble_runtime_store(
         content,
         staging: Arc::clone(&staging),
         principals,
+        #[cfg(feature = "test-support")]
+        projection_gate: Arc::new(parking_lot::Mutex::new(None)),
     };
     if restore_projection {
         crate::principal_state::runtime_tree::reconcile_running_projection(
