@@ -79,8 +79,12 @@ async fn native_windows_preread_replays_full_signed_handshake() {
         .await
         .expect("server task")
         .expect("production handshake validator");
-    let (verified_principal, verified_key, session) =
+    let (verified_principal, verified_key, registration, session) =
         verified.expect("server must bind the principal and exact registered device key");
+    assert!(
+        registration.is_some(),
+        "registered device must carry its generation"
+    );
     assert_eq!(verified_principal, principal);
     assert_eq!(
         verified_key, expected_key_id,

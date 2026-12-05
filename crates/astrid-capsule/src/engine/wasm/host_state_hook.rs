@@ -169,6 +169,7 @@ impl HostState {
             ingress_publication: None,
             ingress_principal: None,
             ingress_device_key_id: None,
+            ingress_device_registration_id: None,
             ingress_request_owner: None,
             ingress_origin: None,
             ingress_socket: None,

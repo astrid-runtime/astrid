@@ -281,7 +281,7 @@ async fn workspace_portal_discovery_and_runtime_keep_the_selected_hosted_portal(
         )
         .unwrap();
 
-    let work = kernel.runtime_work.admit().unwrap();
+    let work = kernel.runtime_work.admit_owned().unwrap();
     let runtime = kernel
         .build_capsule_runtime(
             manifest,

@@ -250,6 +250,14 @@ pub struct IpcMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_key_id: Option<String>,
 
+    /// Persisted registration that authenticated this device, captured at ingress.
+    ///
+    /// Legacy device registrations have no generation. Host publishers inherit
+    /// the original value when forwarding work or creating a response. A live
+    /// registration presented without this value is fail-closed at admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_registration_id: Option<Uuid>,
+
     /// Exact authenticated connection that owns this request, if any.
     ///
     /// Host-derived internal metadata. Guests cannot choose this value: host
@@ -316,6 +324,7 @@ impl IpcMessage {
             seq: 0,
             principal: None,
             device_key_id: None,
+            device_registration_id: None,
             request_owner: None,
             origin: MessageOrigin::System,
         }
@@ -344,6 +353,16 @@ impl IpcMessage {
     #[must_use]
     pub fn with_device_key_id(mut self, id: impl Into<String>) -> Self {
         self.device_key_id = Some(id.into());
+        self
+    }
+
+    /// Set the registration captured with [`device_key_id`](Self::device_key_id).
+    ///
+    /// Host publishers copy the value that ingress already verified. They do
+    /// not look the registration up again.
+    #[must_use]
+    pub fn with_device_registration_id(mut self, id: impl Into<Option<Uuid>>) -> Self {
+        self.device_registration_id = id.into();
         self
     }
 

@@ -1,6 +1,6 @@
 //! Principal-scoped replacement with lifecycle admission.
 
-use super::{Kernel, PreparedRuntimeReplacement, capsule_audit, runtime_work::WorkPermit};
+use super::{Kernel, PreparedRuntimeReplacement, capsule_audit, runtime_work::OwnedWorkPermit};
 use astrid_capsule_types::error::CapsuleError;
 use astrid_core::PrincipalId;
 use std::{
@@ -43,11 +43,11 @@ impl Drop for ActiveRestart<'_> {
 /// their `JoinHandle`s without first requesting cancellation and unload.
 pub(super) struct PendingRestart {
     prepared: Option<PreparedRuntimeReplacement>,
-    cleanup_work: Option<WorkPermit>,
+    cleanup_work: Option<OwnedWorkPermit>,
 }
 
 impl PendingRestart {
-    pub(super) fn new(prepared: PreparedRuntimeReplacement, cleanup_work: WorkPermit) -> Self {
+    pub(super) fn new(prepared: PreparedRuntimeReplacement, cleanup_work: OwnedWorkPermit) -> Self {
         Self {
             prepared: Some(prepared),
             cleanup_work: Some(cleanup_work),
@@ -160,7 +160,7 @@ impl Kernel {
     ) -> Result<RestartOutcome, anyhow::Error> {
         let work = self
             .runtime_work
-            .admit()
+            .admit_owned()
             .ok_or_else(|| anyhow::anyhow!("runtime is shutting down"))?;
         self.restart_capsule_admitted(id, principal, expected_runtime, &work)
             .await
@@ -171,7 +171,7 @@ impl Kernel {
         id: &astrid_capsule_types::CapsuleId,
         principal: &PrincipalId,
         expected_runtime: Option<&astrid_capsule::registry::RuntimeId>,
-        work: &WorkPermit,
+        work: &OwnedWorkPermit,
     ) -> Result<RestartOutcome, anyhow::Error> {
         let Some((source_dir, current_runtime)) =
             self.restart_source(id, principal, expected_runtime).await?
@@ -343,7 +343,7 @@ impl Kernel {
         source_dir: &std::path::Path,
         principal: &PrincipalId,
         current_runtime: &astrid_capsule::registry::RuntimeId,
-        work: &WorkPermit,
+        work: &OwnedWorkPermit,
     ) -> Result<PendingRestart, anyhow::Error> {
         let mut shutdown = self.shutdown_tx.subscribe();
         tokio::select! {

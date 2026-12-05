@@ -10,40 +10,65 @@ struct State {
 }
 
 #[derive(Default)]
-struct RuntimeWorkInner {
+pub(crate) struct RuntimeWork {
     state: Mutex<State>,
     drained: Notify,
 }
 
-#[derive(Default)]
-pub(crate) struct RuntimeWork(Arc<RuntimeWorkInner>);
+pub(crate) struct WorkPermit<'a>(&'a RuntimeWork);
 
-pub(crate) struct WorkPermit(Arc<RuntimeWorkInner>);
+/// One admission that may be shared with a worker it must outlive.
+///
+/// Every clone shares the admission. The count is released once, when the
+/// last clone drops. The field is never read; it exists for its `Drop`.
+#[derive(Clone)]
+pub(crate) struct OwnedWorkPermit {
+    _admission: Arc<Admission>,
+}
+
+struct Admission(Arc<RuntimeWork>);
 
 impl RuntimeWork {
     fn state(&self) -> MutexGuard<'_, State> {
         // Only scalar updates occur while held. A panic cannot leave a partial
         // external publication; admission still observes the closing fence.
-        self.0
-            .state
+        self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub(crate) fn admit(&self) -> Option<WorkPermit> {
+    pub(crate) fn admit(&self) -> Option<WorkPermit<'_>> {
+        self.try_count().then(|| WorkPermit(self))
+    }
+
+    pub(crate) fn admit_owned(self: &Arc<Self>) -> Option<OwnedWorkPermit> {
+        self.try_count().then(|| OwnedWorkPermit {
+            _admission: Arc::new(Admission(Arc::clone(self))),
+        })
+    }
+
+    fn try_count(&self) -> bool {
         let mut state = self.state();
         if state.closing {
-            return None;
+            return false;
         }
         state.active = state.active.strict_add(1);
-        Some(WorkPermit(Arc::clone(&self.0)))
+        true
+    }
+
+    fn release(&self) {
+        let mut state = self.state();
+        state.active = state.active.strict_sub(1);
+        if state.active == 0 {
+            self.drained.notify_waiters();
+        }
     }
 
     pub(crate) async fn close(&self) {
         self.state().closing = true;
         loop {
             // Register before testing the count so the last drop cannot be lost.
-            let notified = self.0.drained.notified();
+            let notified = self.drained.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
             if self.state().active == 0 {
@@ -54,36 +79,25 @@ impl RuntimeWork {
     }
 }
 
-impl WorkPermit {
-    /// Continue an already admitted operation in a task that may outlive its
-    /// caller. Shutdown still waits for both permits after admission closes.
-    pub(crate) fn split(&self) -> Self {
-        let mut state = self
-            .0
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.active = state.active.strict_add(1);
-        Self(Arc::clone(&self.0))
+impl Drop for WorkPermit<'_> {
+    fn drop(&mut self) {
+        self.0.release();
     }
 }
 
-impl Drop for WorkPermit {
+impl Drop for Admission {
     fn drop(&mut self) {
-        let mut state = self
-            .0
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.active = state.active.strict_sub(1);
-        if state.active == 0 {
-            self.0.drained.notify_waiters();
-        }
+        self.0.release();
     }
 }
+
+#[cfg(not(target_family = "wasm"))]
+impl astrid_storage::principal_state::AdmissionKeepAlive for OwnedWorkPermit {}
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::RuntimeWork;
 
     #[tokio::test]
@@ -115,10 +129,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn admitted_cleanup_continues_after_shutdown_closes_admission() {
-        let work = RuntimeWork::default();
-        let request = work.admit().unwrap();
-        let cleanup = request.split();
+    async fn an_owned_permit_is_released_by_its_last_clone() {
+        let work = Arc::new(RuntimeWork::default());
+        let owned = work.admit_owned().expect("admit");
+        let worker = owned.clone();
+        drop(owned);
+
         let mut close = Box::pin(work.close());
         assert!(
             std::future::Future::poll(
@@ -127,17 +143,11 @@ mod tests {
             )
             .is_pending()
         );
-        assert!(work.admit().is_none());
-        drop(request);
-        assert!(
-            std::future::Future::poll(
-                close.as_mut(),
-                &mut std::task::Context::from_waker(std::task::Waker::noop())
-            )
-            .is_pending(),
-            "shutdown must retain the cleanup continuation"
-        );
-        drop(cleanup);
-        close.await;
+        assert!(work.admit_owned().is_none());
+
+        drop(worker);
+        tokio::time::timeout(std::time::Duration::from_secs(5), close)
+            .await
+            .expect("the last clone releases the admission");
     }
 }

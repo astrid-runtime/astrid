@@ -71,6 +71,7 @@ fn elicit_request_event(
     field: OnboardingField,
     principal: String,
     device_key_id: Option<String>,
+    device_registration_id: Option<Uuid>,
 ) -> AstridEvent {
     let mut message = IpcMessage::new(
         topic,
@@ -84,6 +85,9 @@ fn elicit_request_event(
     .with_principal(principal);
     if let Some(device_key_id) = device_key_id {
         message = message.with_device_key_id(device_key_id);
+    }
+    if let Some(id) = device_registration_id {
+        message = message.with_device_registration_id(id);
     }
     AstridEvent::Ipc {
         message,
@@ -218,6 +222,7 @@ impl elicit::Host for HostState {
             capsule_id.clone(),
             field,
             originating_principal.clone(),
+            None,
             None,
         ));
 
@@ -505,6 +510,7 @@ mod tests {
             "test".to_owned(),
             field,
             "agent-alice".to_owned(),
+            None,
             None,
         );
 

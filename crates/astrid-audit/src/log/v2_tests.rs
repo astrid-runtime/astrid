@@ -264,6 +264,7 @@ async fn a_store_with_a_registry_refuses_v1_appends() {
             .append_inner(EntryRequest {
                 session_id: session.clone(),
                 principal,
+                principal_uid: None,
                 actor: None,
                 action: AuditAction::ConfigReloaded,
                 authorization: AuthorizationProof::System {
@@ -369,6 +370,86 @@ async fn the_chain_is_bound_to_the_principal_uid() {
     assert_eq!(first.principal_uid, Some(PrincipalUid::from_bytes([7; 32])));
     assert_ne!(first.chain_id, chain[2].v2.as_ref().unwrap().chain_id);
     assert_eq!(chain[2].previous_hash, chain[1].content_hash());
+    assert!(log.verify_chain(&session).await.unwrap().valid);
+}
+
+#[tokio::test]
+async fn append_keeps_the_admitted_uid_while_waiting_for_the_chain() {
+    let log = AuditLog::in_memory(runtime());
+    let saved_uid = PrincipalUid::from_bytes([7; 32]);
+    let resolver = Arc::new(Uids(std::sync::Mutex::new(Some(saved_uid))));
+    let mut enabled = config(&key(1));
+    enabled.principals = Some(resolver.clone());
+    log.enable_entry_v2(enabled).await.unwrap();
+    let session = SessionId::new();
+    let principal = alice();
+    let chain = Arc::new(tokio::sync::Mutex::new(None));
+    log.chain_heads.lock().unwrap().insert(
+        ChainKey {
+            session_id: session.clone(),
+            principal: Some(principal.clone()),
+        },
+        Arc::clone(&chain),
+    );
+    let writer = chain.lock().await;
+    let mut append = std::pin::pin!(log.append_with_principal(
+        session.clone(),
+        principal.clone(),
+        AuditAction::ConfigReloaded,
+        AuthorizationProof::System {
+            reason: "test".into()
+        },
+        AuditOutcome::success(),
+    ));
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(append.as_mut().poll(cx).is_pending()))
+            .await
+    );
+    *resolver.0.lock().unwrap() = Some(PrincipalUid::from_bytes([8; 32]));
+    drop(writer);
+    append.await.unwrap();
+    let entries = log
+        .get_principal_entries(&session, Some(&principal))
+        .await
+        .unwrap();
+    assert_eq!(
+        entries[0].v2.as_ref().unwrap().principal_uid,
+        Some(saved_uid)
+    );
+    assert!(log.verify_chain(&session).await.unwrap().valid);
+}
+
+#[tokio::test]
+async fn batch_keeps_an_unresolved_uid_while_waiting_for_the_coordinator() {
+    let log = AuditLog::in_memory(runtime());
+    let resolver = Arc::new(Uids(std::sync::Mutex::new(None)));
+    let mut enabled = config(&key(1));
+    enabled.principals = Some(resolver.clone());
+    log.enable_entry_v2(enabled).await.unwrap();
+    let session = SessionId::new();
+    let principal = alice();
+    let coordinator = log.append_coordinator.lock().await;
+    let mut append = std::pin::pin!(log.append_batch_with_principal(vec![(
+        session.clone(),
+        principal.clone(),
+        AuditAction::ConfigReloaded,
+        AuthorizationProof::System {
+            reason: "test".into()
+        },
+        AuditOutcome::success(),
+    )]));
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(append.as_mut().poll(cx).is_pending()))
+            .await
+    );
+    *resolver.0.lock().unwrap() = Some(PrincipalUid::from_bytes([8; 32]));
+    drop(coordinator);
+    assert!(append.await[0].is_ok());
+    let entries = log
+        .get_principal_entries(&session, Some(&principal))
+        .await
+        .unwrap();
+    assert_eq!(entries[0].v2.as_ref().unwrap().principal_uid, None);
     assert!(log.verify_chain(&session).await.unwrap().valid);
 }
 
@@ -628,6 +709,7 @@ fn request(session: &SessionId, principal: Option<PrincipalId>) -> EntryRequest 
     EntryRequest {
         session_id: session.clone(),
         principal,
+        principal_uid: None,
         actor: None,
         action: AuditAction::ConfigReloaded,
         authorization: AuthorizationProof::System {

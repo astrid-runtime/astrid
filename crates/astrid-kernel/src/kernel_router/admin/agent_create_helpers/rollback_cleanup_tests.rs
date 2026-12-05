@@ -284,7 +284,7 @@ async fn rollback_closes_only_mounts_from_the_captured_generation() {
     let install_guard = kernel
         .principal_install_gate
         .try_enter(&alias)
-        .expect("rollback holds the install exclusion for the captured alias");
+        .expect("install admission is free before rollback");
     let rollback = {
         let kernel = std::sync::Arc::clone(&kernel);
         let install_guard = std::sync::Arc::clone(&install_guard);

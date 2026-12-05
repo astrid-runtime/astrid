@@ -541,6 +541,28 @@ impl PrincipalProfile {
         Some(device)
     }
 
+    /// The single active key whose persisted registration matches `generation`.
+    ///
+    /// Equal `Some` values match. `None` with `None` is a legacy registration
+    /// that was persisted before generations existed. A live registration
+    /// presented without its generation, or a generation with no persisted
+    /// registration, is denied. Re-pairing the same fingerprint mints a new
+    /// registration, so an old generation cannot keep using the key.
+    #[must_use]
+    pub fn active_registration<S: AsRef<str>>(
+        &self,
+        id: &DeviceKeyId<S>,
+        generation: Option<uuid::Uuid>,
+    ) -> Option<&DeviceKey> {
+        let device = self.active_device(id)?;
+        let stored = device.registration_id.map(uuid::Uuid::from);
+        match (stored, generation) {
+            (Some(stored), Some(presented)) if stored == presented => Some(device),
+            (None, None) => Some(device),
+            _ => None,
+        }
+    }
+
     /// Borrow the process-global default profile.
     ///
     /// Layer 3's `effective_profile()` accessor returns `&PrincipalProfile`,
@@ -604,6 +626,42 @@ mod tests {
         assert_eq!(p.quotas.max_cpu_fuel_per_sec, DEFAULT_MAX_CPU_FUEL_PER_SEC);
         assert_eq!(p.quotas.max_in_flight_calls, DEFAULT_MAX_IN_FLIGHT_CALLS);
         p.validate().expect("defaults validate");
+    }
+
+    #[test]
+    fn active_registration_matches_only_the_captured_generation() {
+        let mut profile = PrincipalProfile::default();
+        profile.auth.methods.push(AuthMethod::Keypair);
+        let legacy = DeviceKey {
+            registration_id: None,
+            ..DeviceKey::new("aa".repeat(32), DeviceScope::Full, None, 0)
+        };
+        let current = DeviceKey::new("bb".repeat(32), DeviceScope::Full, None, 0);
+        let stored = current
+            .registration_id
+            .expect("new keys carry a registration");
+        let legacy_id = DeviceKeyId::new(legacy.key_id.clone()).unwrap();
+        let current_id = DeviceKeyId::new(current.key_id.clone()).unwrap();
+        profile.add_device(legacy);
+        profile.add_device(current);
+
+        assert!(profile.active_registration(&legacy_id, None).is_some());
+        assert!(
+            profile
+                .active_registration(&legacy_id, Some(stored.into()))
+                .is_none()
+        );
+        assert!(
+            profile
+                .active_registration(&current_id, Some(stored.into()))
+                .is_some()
+        );
+        assert!(profile.active_registration(&current_id, None).is_none());
+        assert!(
+            profile
+                .active_registration(&current_id, Some(uuid::Uuid::nil()))
+                .is_none()
+        );
     }
 
     #[test]

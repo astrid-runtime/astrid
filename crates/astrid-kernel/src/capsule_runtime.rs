@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-use super::runtime_work::WorkPermit;
+use super::runtime_work::OwnedWorkPermit;
 use super::{Kernel, PrincipalId, explicit_workspace_portal_root};
 #[cfg(test)]
 use super::{capsule_adversarial_tests, ingress_readiness};
@@ -14,15 +14,15 @@ use super::{capsule_adversarial_tests, ingress_readiness};
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub(super) struct PendingCapsuleLoad {
     capsule: Option<Box<dyn astrid_capsule::capsule::Capsule>>,
-    cleanup_work: Option<WorkPermit>,
+    cleanup_work: Option<OwnedWorkPermit>,
 }
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 impl PendingCapsuleLoad {
-    fn new(capsule: Box<dyn astrid_capsule::capsule::Capsule>, work: &WorkPermit) -> Self {
+    fn new(capsule: Box<dyn astrid_capsule::capsule::Capsule>, work: &OwnedWorkPermit) -> Self {
         Self {
             capsule: Some(capsule),
-            cleanup_work: Some(work.split()),
+            cleanup_work: Some(work.clone()),
         }
     }
 
@@ -107,7 +107,7 @@ impl Kernel {
         dir: &std::path::Path,
         principal: Option<&PrincipalId>,
         runtime_id: astrid_capsule::registry::RuntimeId,
-        work: &WorkPermit,
+        work: &OwnedWorkPermit,
     ) -> Result<PendingCapsuleLoad, anyhow::Error> {
         self.verify_workspace_capsule_tree(dir)?;
         let load_principal = principal.cloned().unwrap_or_default();

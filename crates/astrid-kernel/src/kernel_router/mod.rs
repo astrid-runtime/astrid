@@ -65,6 +65,8 @@ mod capsule_metadata;
 #[cfg(test)]
 mod connection_tracker_tests;
 #[cfg(test)]
+mod projection_name_drain_tests;
+#[cfg(test)]
 mod test_util;
 
 /// Spawns the kernel management API and registers connection tracking.
@@ -207,7 +209,7 @@ async fn handle_request(
     } = request;
     let response_topic = response_topic_for(&topic);
     let admitted_uid = kernel.principal_directory.uid_for(&caller).ok();
-    let Some(request_work) = kernel.runtime_work.admit() else {
+    let Some(request_work) = kernel.runtime_work.admit_owned() else {
         publish_response_for(
             kernel,
             response_topic,

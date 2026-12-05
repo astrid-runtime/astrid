@@ -19,7 +19,9 @@ use axum::http::Request;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::auth::{CallerContext, mint_bearer, mint_bearer_scoped, mint_live_device_bearer};
+use crate::auth::{
+    CallerContext, mint_bearer, mint_bearer_registered, mint_bearer_scoped, mint_live_device_bearer,
+};
 use crate::error::{ErrorBody, GatewayError, GatewayResult};
 use crate::state::GatewayState;
 
@@ -419,7 +421,13 @@ pub async fn post_pair_device_redeem(
     // The new device's bearer is scoped to ITS key_id (returned by the kernel
     // redeem), so the device authenticates as — and is attenuated to — its own
     // registered key at the cap-gate, not the principal's full authority.
-    let issued = mint_live_device_bearer(&state, &redeemed.principal, &redeemed.key_id).await?;
+    let issued = mint_live_device_bearer(
+        &state,
+        &redeemed.principal,
+        &redeemed.key_id,
+        redeemed.registration_id.map(uuid::Uuid::from),
+    )
+    .await?;
 
     Ok(Json(PairDeviceRedeemResponse {
         principal: redeemed.principal,
@@ -461,14 +469,21 @@ pub async fn post_refresh(
     // scoped bearer re-mints scoped to the SAME key_id, a legacy bearer
     // re-mints as legacy. Otherwise a scoped device could shed its
     // attenuation simply by refreshing.
-    let session_token = match &caller.device_key_id {
-        Some(key_id) => mint_bearer_scoped(
+    let session_token = match (&caller.device_key_id, caller.device_registration_id) {
+        (Some(key_id), Some(registration)) => mint_bearer_registered(
+            &state.signing.signer,
+            &caller.principal,
+            key_id,
+            registration,
+            state.config.session_lifetime_secs,
+        ),
+        (Some(key_id), None) => mint_bearer_scoped(
             &state.signing.signer,
             &caller.principal,
             key_id,
             state.config.session_lifetime_secs,
         ),
-        None => mint_bearer(
+        (None, _) => mint_bearer(
             &state.signing.signer,
             &caller.principal,
             state.config.session_lifetime_secs,

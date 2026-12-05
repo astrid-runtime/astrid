@@ -248,12 +248,20 @@ enum PublishPath {
     PublishAs(astrid_events::ipc::MessageOrigin),
 }
 
+/// Host-captured device identity for one publication. The registration is the
+/// generation that arrived with the fingerprint, not a fresh profile lookup.
+#[derive(Clone, Copy)]
+struct PublishedDevice<'a> {
+    key_id: Option<&'a str>,
+    registration_id: Option<uuid::Uuid>,
+}
+
 async fn publish_inner(
     state: &mut HostState,
     topic: String,
     payload: String,
     principal_str: String,
-    device_key_id: Option<&str>,
+    device: PublishedDevice<'_>,
     request_owner: Option<astrid_events::ipc::RequestOwnerId>,
     path: PublishPath,
 ) -> Result<(), ErrorCode> {
@@ -370,8 +378,11 @@ async fn publish_inner(
             .with_origin(origin);
     // Stamp the host-derived authenticating-device fingerprint so the kernel
     // cap-gate can apply the device's scope as an attenuation floor.
-    if let Some(id) = device_key_id {
+    if let Some(id) = device.key_id {
         message = message.with_device_key_id(id);
+    }
+    if let Some(id) = device.registration_id {
+        message = message.with_device_registration_id(id);
     }
     if let Some(owner) = request_owner {
         message = message.with_request_owner(owner);
@@ -520,6 +531,10 @@ impl ipc::Host for HostState {
             .caller_context
             .as_ref()
             .and_then(|message| message.device_key_id.clone());
+        let device_registration_id = self
+            .caller_context
+            .as_ref()
+            .and_then(|message| message.device_registration_id);
         let request_owner = self
             .caller_context
             .as_ref()
@@ -529,7 +544,10 @@ impl ipc::Host for HostState {
             topic,
             payload,
             principal_str,
-            device_key_id.as_deref(),
+            PublishedDevice {
+                key_id: device_key_id.as_deref(),
+                registration_id: device_registration_id,
+            },
             request_owner,
             PublishPath::Caller(origin),
         )
@@ -570,6 +588,7 @@ impl ipc::Host for HostState {
         // `None` for an unbound (unauthenticated) connection — the anonymous
         // stamp already fails closed on every capability check.
         let device_key_id = self.ingress_device_key_id.clone();
+        let device_registration_id = self.ingress_device_registration_id;
         let request_owner = self.ingress_request_owner;
         // The transport origin is host-derived from the SAME in-flight
         // connection (recorded by the framed read that pulled this frame),
@@ -588,8 +607,9 @@ impl ipc::Host for HostState {
             Some(socket)
                 if socket.identity.principal.as_str() == effective.as_str()
                     && socket.identity.device_key_id == device_key_id
+                    && socket.identity.registration_id == device_registration_id
                     && Some(socket.identity.request_owner) == request_owner => {},
-            None if device_key_id.is_none() => {},
+            None if device_key_id.is_none() && device_registration_id.is_none() => {},
             _ => return Err(ErrorCode::CapabilityDenied),
         }
         let publication = publish_inner(
@@ -597,7 +617,10 @@ impl ipc::Host for HostState {
             topic,
             payload,
             effective,
-            device_key_id.as_deref(),
+            PublishedDevice {
+                key_id: device_key_id.as_deref(),
+                registration_id: device_registration_id,
+            },
             request_owner,
             PublishPath::PublishAs(origin),
         );

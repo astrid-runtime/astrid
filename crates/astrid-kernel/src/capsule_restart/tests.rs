@@ -71,8 +71,8 @@ async fn abandoned_restart_candidate_is_cancelled_and_unloaded() {
     let (started, unload_started) = tokio::sync::oneshot::channel();
     let (release, unload_release) = tokio::sync::oneshot::channel();
     let (done, unloaded) = tokio::sync::oneshot::channel();
-    let work = RuntimeWork::default();
-    let request = work.admit().unwrap();
+    let work = std::sync::Arc::new(RuntimeWork::default());
+    let request = work.admit_owned().unwrap();
     let candidate = PendingRestart::new(
         PreparedRuntimeReplacement {
             capsule: Box::new(AbandonedCandidate {
@@ -88,7 +88,7 @@ async fn abandoned_restart_candidate_is_cancelled_and_unloaded() {
             principal_uid: None,
             system_runtime: true,
         },
-        request.split(),
+        request.clone(),
     );
 
     drop(candidate);
@@ -131,8 +131,8 @@ async fn cancelled_rejection_wait_still_finishes_candidate_unload() {
     let (started, unload_started) = tokio::sync::oneshot::channel();
     let (release, unload_release) = tokio::sync::oneshot::channel();
     let (done, unloaded) = tokio::sync::oneshot::channel();
-    let work = RuntimeWork::default();
-    let request = work.admit().unwrap();
+    let work = std::sync::Arc::new(RuntimeWork::default());
+    let request = work.admit_owned().unwrap();
     let mut pending = PendingRestart::new(
         PreparedRuntimeReplacement {
             capsule: Box::new(AbandonedCandidate {
@@ -148,7 +148,7 @@ async fn cancelled_rejection_wait_still_finishes_candidate_unload() {
             principal_uid: None,
             system_runtime: true,
         },
-        request.split(),
+        request.clone(),
     );
     let rejected = pending.take();
     pending.restore(rejected);

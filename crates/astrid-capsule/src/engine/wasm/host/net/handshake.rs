@@ -32,7 +32,7 @@
 use astrid_core::local_transport::{self, LocalStream};
 use astrid_core::principal::PrincipalId;
 use astrid_core::profile::device_sessions::{DeviceSession, DeviceSessions};
-use astrid_core::profile::{DeviceKey, DeviceKeyId};
+use astrid_core::profile::{DeviceKey, DeviceKeyId, DeviceRegistrationId};
 use astrid_core::session_token::{
     HandshakeRequest, HandshakeResponse, PRINCIPAL_AUTH_NONCE_LEN, PROTOCOL_VERSION, SessionToken,
     principal_auth_challenge_message,
@@ -64,7 +64,15 @@ pub(crate) async fn validate_handshake<S>(
     expected_token: &SessionToken,
     home: &astrid_core::dirs::AstridHome,
     sessions: &DeviceSessions,
-) -> Result<Option<(PrincipalId, String, DeviceSession)>, String>
+) -> Result<
+    Option<(
+        PrincipalId,
+        String,
+        Option<DeviceRegistrationId>,
+        DeviceSession,
+    )>,
+    String,
+>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -169,7 +177,15 @@ async fn run_principal_challenge<S>(
     claimed: &str,
     home: &astrid_core::dirs::AstridHome,
     sessions: &DeviceSessions,
-) -> Result<(PrincipalId, String, DeviceSession), String>
+) -> Result<
+    (
+        PrincipalId,
+        String,
+        Option<DeviceRegistrationId>,
+        DeviceSession,
+    ),
+    String,
+>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -209,13 +225,14 @@ where
     // Verify against a key registered on the claimed principal's profile.
     // On success this yields the matched device's `key_id` so the connection
     // can be scoped to that device at the cap-gate.
-    let key_id = match verify_principal_signature(&principal, &nonce_hex, &signature_hex, home) {
-        Ok(key_id) => key_id,
-        Err(reason) => {
-            send_auth_failed(stream).await;
-            return Err(reason);
-        },
-    };
+    let (key_id, registration) =
+        match verify_principal_signature(&principal, &nonce_hex, &signature_hex, home) {
+            Ok(verified) => verified,
+            Err(reason) => {
+                send_auth_failed(stream).await;
+                return Err(reason);
+            },
+        };
 
     let session = match admission.bind(DeviceKeyId::new(key_id.clone())?) {
         Ok(session) => session,
@@ -224,7 +241,7 @@ where
             return Err(error.to_string());
         },
     };
-    Ok((principal, key_id, session))
+    Ok((principal, key_id, registration, session))
 }
 
 /// Verify `signature_hex` over the challenge message for `principal` against
@@ -242,7 +259,7 @@ fn verify_principal_signature(
     nonce_hex: &str,
     signature_hex: &str,
     home: &astrid_core::dirs::AstridHome,
-) -> Result<String, String> {
+) -> Result<(String, Option<DeviceRegistrationId>), String> {
     let profile = astrid_core::PrincipalProfile::load(home, principal)
         .map_err(|e| format!("cannot load principal profile: {e}"))?;
 
@@ -268,7 +285,7 @@ fn verify_signature_against_keys(
     public_keys: &[DeviceKey],
     nonce_hex: &str,
     signature_hex: &str,
-) -> Result<String, String> {
+) -> Result<(String, Option<DeviceRegistrationId>), String> {
     let signature = astrid_crypto::Signature::from_hex(signature_hex)
         .map_err(|e| format!("malformed signature: {e}"))?;
 
@@ -285,7 +302,7 @@ fn verify_signature_against_keys(
             continue;
         };
         if public_key.verify(message_bytes, &signature).is_ok() {
-            return Ok(key.key_id.clone());
+            return Ok((key.key_id.clone(), key.registration_id));
         }
     }
 
