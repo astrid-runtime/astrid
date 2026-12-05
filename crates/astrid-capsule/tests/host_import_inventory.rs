@@ -78,12 +78,12 @@ fn changing_resource_ownership_changes_the_inventory() {
 #[test]
 fn guest_effect_contract_covers_the_resolved_interfaces_and_resource_drops() {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let contract = include_str!("../../../verification/hosted-security-contract.md");
-    let section = contract
+    let register = include_str!("../../../verification/hosted-guest-effect-register.md");
+    let section = register
         .split_once("## Guest host implementation inventory")
         .unwrap()
         .1
-        .split_once("\n## ")
+        .split_once("\n### ")
         .unwrap()
         .0;
     let mut documented = BTreeMap::new();
@@ -153,8 +153,8 @@ fn io_poll_effect_register_names_every_resolved_import_and_drop() {
 }
 
 fn effect_register_names_every_resolved_import_and_drop(section_name: &str, interface_name: &str) {
-    let contract = include_str!("../../../verification/hosted-security-contract.md");
-    let table = contract
+    let register = include_str!("../../../verification/hosted-guest-effect-register.md");
+    let table = register
         .split_once(section_name)
         .unwrap_or_else(|| panic!("missing {section_name}"))
         .1;
