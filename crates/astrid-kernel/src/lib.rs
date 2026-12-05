@@ -1932,7 +1932,8 @@ impl Kernel {
         source_dir: &Path,
         principal: &PrincipalId,
         expected_scope: astrid_capsule::registry::RuntimeScope,
-    ) -> Result<PreparedRuntimeReplacement, anyhow::Error> {
+        work: &runtime_work::WorkPermit,
+    ) -> Result<capsule_restart::PendingRestart, anyhow::Error> {
         self.verify_workspace_capsule_tree(source_dir)?;
         let manifest_path = source_dir.join("Capsule.toml");
         let manifest = astrid_capsule::discovery::load_manifest(&manifest_path)
@@ -2000,7 +2001,7 @@ impl Kernel {
                 .write()
                 .await
                 .reserve_runtime_id(id.clone(), artifact, actual_scope)?;
-        let mut capsule = self
+        let capsule = self
             .build_capsule_runtime(
                 manifest,
                 &runtime_dir,
@@ -2008,25 +2009,31 @@ impl Kernel {
                 runtime_id.clone(),
             )
             .await?;
+        // Own the activated candidate before the first cancellation point in
+        // readiness. A dropped restart synchronously retires and cancels it;
+        // the admitted continuation keeps shutdown waiting for its unload.
+        let mut pending = capsule_restart::PendingRestart::new(
+            PreparedRuntimeReplacement {
+                capsule,
+                runtime_id,
+                principal_uid,
+                system_runtime,
+            },
+            work.split(),
+        );
         if !manifest_path.exists() {
             anyhow::bail!(
                 "capsule source disappeared while preparing replacement: {}",
                 manifest_path.display()
             );
         }
-        if let Err(error) = activate_and_wait_ready(id, capsule.as_mut()).await {
-            capsule.request_cancel();
-            if let Err(cleanup) = capsule.unload().await {
-                tracing::warn!(capsule_id = %id, error = %cleanup, "Failed to unload rejected replacement candidate");
-            }
+        #[cfg(test)]
+        capsule_restart::preparation_test_hook::pause(id).await;
+        if let Err(error) = activate_and_wait_ready(id, pending.capsule.as_mut()).await {
+            capsule_restart::discard_prepared_runtime(id, &mut pending).await;
             return Err(error);
         }
-        Ok(PreparedRuntimeReplacement {
-            capsule,
-            runtime_id,
-            principal_uid,
-            system_runtime,
-        })
+        Ok(pending)
     }
 
     /// Auto-discover and load the default principal's boot-critical view.

@@ -11,13 +11,13 @@ use std::{
 /// Own a ready replacement until its registry publication consumes it. A
 /// cancelled restart must not detach activated run-loop workers by dropping
 /// their `JoinHandle`s without first requesting cancellation and unload.
-struct PendingRestart {
+pub(super) struct PendingRestart {
     prepared: Option<PreparedRuntimeReplacement>,
     cleanup_work: Option<WorkPermit>,
 }
 
 impl PendingRestart {
-    fn new(prepared: PreparedRuntimeReplacement, cleanup_work: WorkPermit) -> Self {
+    pub(super) fn new(prepared: PreparedRuntimeReplacement, cleanup_work: WorkPermit) -> Self {
         Self {
             prepared: Some(prepared),
             cleanup_work: Some(cleanup_work),
@@ -251,10 +251,14 @@ impl Kernel {
         current_runtime: &astrid_capsule::registry::RuntimeId,
         work: &WorkPermit,
     ) -> Result<PendingRestart, anyhow::Error> {
-        let prepared = self
-            .prepare_runtime_replacement(id, source_dir, principal, current_runtime.key().scope())
-            .await?;
-        Ok(PendingRestart::new(prepared, work.split()))
+        self.prepare_runtime_replacement(
+            id,
+            source_dir,
+            principal,
+            current_runtime.key().scope(),
+            work,
+        )
+        .await
     }
 
     async fn retire_old_generation(
@@ -364,7 +368,7 @@ impl Kernel {
     }
 }
 
-async fn discard_prepared_runtime(
+pub(super) async fn discard_prepared_runtime(
     id: &astrid_capsule_types::CapsuleId,
     prepared: &mut PendingRestart,
 ) {
@@ -374,6 +378,28 @@ async fn discard_prepared_runtime(
         tracing::warn!(capsule_id = %id, %cleanup, "Failed to unload rejected replacement candidate");
     }
     drop(prepared.take());
+}
+
+#[cfg(test)]
+pub(super) mod preparation_test_hook {
+    use std::sync::OnceLock;
+    use tokio::sync::{Notify, Semaphore};
+
+    pub(crate) struct Barrier {
+        pub(crate) entered: Notify,
+        pub(crate) release: Semaphore,
+    }
+
+    pub(crate) static BARRIER: OnceLock<Barrier> = OnceLock::new();
+
+    pub(crate) async fn pause(id: &astrid_capsule_types::CapsuleId) {
+        if id.as_str() == "restart-abandoned-before-activation"
+            && let Some(barrier) = BARRIER.get()
+        {
+            barrier.entered.notify_one();
+            barrier.release.acquire().await.unwrap().forget();
+        }
+    }
 }
 
 /// Whether [`Kernel::restart_capsule`] fully tore the old instance down.
