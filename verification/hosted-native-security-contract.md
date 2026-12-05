@@ -503,6 +503,11 @@ the admin projection. All other filesystem calls keep the exact issued owner,
 workspace branch or subtree target. The production admin projection uses the
 captured runtime home. The checked backend handoff retains the exact
 backing supplied with that lease and pairs it with the selected operation.
+The system projection's live and recovery paths share a checked namespace
+predicate. On the spelling supplied by the platform adapter it rejects
+noncanonical paths, excluded paths, and ancestors or descendants of the
+protected component names. Platform case folding, exclusion classification,
+and directory-handle operations remain adapter obligations.
 Owner conversion, filesystem construction, confinement,
 host filesystem operations and worker completion require further refinement.
 

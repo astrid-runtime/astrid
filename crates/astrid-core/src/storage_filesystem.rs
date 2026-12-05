@@ -201,7 +201,7 @@ fn canonical_challenge_path(path: &Path) -> Result<String, String> {
 mod operation;
 pub use operation::{
     CAPSULE_PUBLICATIONS_PREFIX, CAPSULES_PREFIX, StorageFilesystemEntryKindV1,
-    StorageFilesystemOperationV1, relative_path,
+    StorageFilesystemOperationV1, relative_path, starts_with_component,
 };
 
 /// Provider-independent filesystem metadata.

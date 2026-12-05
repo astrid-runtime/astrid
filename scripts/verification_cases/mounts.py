@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "a system projection edit accepts an ancestor of a protected runtime path",
+            Path("crates/astrid-storage/src/principal_state/runtime_tree/file_edit/path_policy.rs"),
+            lambda text: replace_once(
+                text,
+                "starts_with_component(path, name) || starts_with_component(name, path)",
+                "starts_with_component(path, name)",
+            ),
+        ),
+        (
             "a mount sync issues a receipt after the backend fails",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
             lambda text: replace_once(text, "        Err(error) => Err(error),", "        Err(_) => Ok(id),"),

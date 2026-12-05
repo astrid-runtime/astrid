@@ -8,6 +8,7 @@ use std::{io, path::Path};
 
 mod decision;
 mod directory_remove;
+mod path_policy;
 mod rename;
 mod rename_decision;
 mod rename_host;
@@ -92,29 +93,20 @@ fn marker_name(home: &AstridHome) -> StorageResult<ContentName> {
 /// Ancestors are protected because removing or moving one moves its entire tree.
 #[must_use]
 pub fn system_projection_path_allowed(path: &str) -> bool {
-    if path.is_empty()
-        || !astrid_core::storage_filesystem::relative_path::is_canonical(path.as_bytes())
-    {
-        return false;
-    }
     #[cfg(any(windows, target_os = "macos"))]
     let folded = path.to_ascii_lowercase();
     #[cfg(any(windows, target_os = "macos"))]
     let path = folded.as_str();
-    let protected = [
-        "astrid.volume",
-        "astrid.migrating",
-        "volume",
-        "run",
-        "var/principal-store",
-        "keys/runtime.key",
-        "keys/audit.key",
+    let protected: [&[u8]; 7] = [
+        b"astrid.volume",
+        b"astrid.migrating",
+        b"volume",
+        b"run",
+        b"var/principal-store",
+        b"keys/runtime.key",
+        b"keys/audit.key",
     ];
-    !super::is_excluded(path)
-        && !protected.iter().any(|protected| {
-            super::is_path_or_descendant(path, protected)
-                || super::is_path_or_descendant(protected, path)
-        })
+    path_policy::permits(path.as_bytes(), super::is_excluded(path), &protected)
 }
 
 fn target(home: &AstridHome, name: &str) -> StorageResult<ContentName> {
