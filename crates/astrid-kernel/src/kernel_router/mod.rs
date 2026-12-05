@@ -296,11 +296,12 @@ async fn handle_request(
     let install_owners = match captured_install_owners {
         Ok(owners) => owners,
         Err(error) => {
-            publish_response(
+            publish_response_for(
                 kernel,
                 response_topic,
                 caller.as_str(),
                 device_key_id.as_deref(),
+                recipient,
                 KernelResponse::Error(error),
             );
             return;
@@ -412,14 +413,21 @@ async fn handle_request(
         .await;
     }
 
+    // Armed only by the install-owner recipient regression. The handler has
+    // already captured owners and passed the admission awaits; the test can
+    // rebind the directory before `ensure_current` without racing those awaits.
+    #[cfg(test)]
+    install_owner_response_tests::wait_for_install_owner_recheck(kernel).await;
+
     if let Some(owners) = install_owners.as_ref()
         && let Err(error) = owners.ensure_current(&kernel.principal_directory)
     {
-        publish_response(
+        publish_response_for(
             kernel,
             response_topic,
             caller.as_str(),
             device_key_id.as_deref(),
+            recipient,
             KernelResponse::Error(error),
         );
         return;
@@ -1031,6 +1039,8 @@ mod get_status_audit_tests;
 mod install_audit_tests;
 #[cfg(test)]
 mod install_env_activation_tests;
+#[cfg(test)]
+mod install_owner_response_tests;
 #[cfg(test)]
 mod reload_rate_limit_tests;
 #[cfg(test)]
