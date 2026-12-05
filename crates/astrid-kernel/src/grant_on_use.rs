@@ -438,25 +438,31 @@ async fn complete_grant(kernel: &Arc<Kernel>, request_id: &str, entry: PendingGr
     let Some(_work) = kernel.runtime_work.admit() else {
         return;
     };
-    let applied = grant_capsule(
+    // The decision belongs to the durable identity the prompt named, under
+    // whichever alias it is bound to now. `grant_capsule` reads that alias in
+    // the locked section that performs the write, so an applied grant always
+    // reaches its decision and result. An unbound identity has no chain to
+    // record on and gets no result.
+    let (principal, applied) = match grant_capsule(
         kernel,
         &entry.principal,
         entry.principal_uid,
         &entry.capsule_id,
     )
-    .await;
-    // The decision belongs to the durable identity the prompt named, under
-    // whichever alias it is bound to now. An unbound identity has no chain
-    // to record on and gets no result.
-    let Some(principal) = live_principal(kernel, entry.principal_uid) else {
-        warn!(
-            security_event = true,
-            principal = %entry.principal,
-            capsule = %entry.capsule_id,
-            %request_id,
-            "grant-on-use: durable principal is unbound; decision not recorded and no result published"
-        );
-        return;
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(refusal) => {
+            warn!(
+                security_event = true,
+                principal = %entry.principal,
+                capsule = %entry.capsule_id,
+                %request_id,
+                reason = refusal.as_str(),
+                "grant-on-use: durable principal has no live binding; decision not recorded and no result published"
+            );
+            return;
+        },
     };
     let granted = applied.is_ok();
     // The decision is durable before the result is published, as for other
@@ -472,12 +478,12 @@ async fn complete_grant(kernel: &Arc<Kernel>, request_id: &str, entry: PendingGr
         scope: granted.then_some(HostApprovalScope::Always),
         via: match &applied {
             Ok(_) => "user",
-            Err(reason) => reason,
+            Err(refusal) => refusal.as_str(),
         },
     });
     let outcome = match &applied {
         Ok(_) => HostAuditOutcome::Allowed,
-        Err(reason) => HostAuditOutcome::Denied(reason),
+        Err(refusal) => HostAuditOutcome::Denied(refusal.as_str()),
     };
     kernel
         .audit_sink
@@ -513,29 +519,52 @@ async fn complete_grant(kernel: &Arc<Kernel>, request_id: &str, entry: PendingGr
     }
 }
 
+/// Why an approved grant-on-use request did not grant. Each refusal is
+/// logged as a security event where it is detected and named in the audit
+/// decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GrantRefusal {
+    NameInvalid,
+    BindingChanged,
+    BindingUnchecked,
+    ProfileDisabled,
+    ProfileUnwritable,
+}
+
+impl GrantRefusal {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::NameInvalid => "principal name is invalid",
+            Self::BindingChanged => "principal binding changed since the prompt",
+            Self::BindingUnchecked => "principal binding could not be checked",
+            Self::ProfileDisabled => "principal profile is disabled",
+            Self::ProfileUnwritable => "profile could not be updated",
+        }
+    }
+}
+
 /// Grant `capsule_id` to `principal`, reusing the #993 admin grant machinery
 /// (load → set-delta → validate → save → cache-invalidate) under the kernel's
 /// `admin_write_lock` so a concurrent `agent modify` cannot race the
 /// load-modify-save on the same profile. Fail-closed on every error.
 ///
-/// `Ok(changed)` when the capsule is granted, with `changed` false if it
-/// already was; `Err(reason)` names the refusal that is recorded with the
-/// decision. Every refusal is also logged as a security event at the site
-/// that detected it.
+/// `Ok((alias, Ok(changed)))` when the capsule is granted, with `changed`
+/// false if it already was. `Ok((alias, Err(refusal)))` when the durable
+/// principal is still bound to `alias` but nothing was granted, so the
+/// refusal is recorded on that alias's chain. `Err(refusal)` when the
+/// principal has no live alias to record on. Every refusal is also logged as
+/// a security event at the site that detected it.
 async fn grant_capsule(
     kernel: &Arc<Kernel>,
     principal: &str,
     uid: astrid_core::PrincipalUid,
     capsule_id: &str,
-) -> Result<bool, &'static str> {
-    const BINDING_CHANGED: &str = "principal binding changed since the prompt";
-    const BINDING_UNCHECKED: &str = "principal binding could not be checked";
-    const PROFILE_UNWRITABLE: &str = "profile could not be updated";
+) -> Result<(PrincipalId, Result<bool, GrantRefusal>), GrantRefusal> {
     /// What the directory lock allowed: a profile write, or a refusal
     /// because the UID no longer resolves to the prompted alias.
     enum Attempt {
-        Applied(Option<bool>),
-        Drifted,
+        Applied(PrincipalId, Result<bool, GrantRefusal>),
+        Drifted(PrincipalId),
     }
 
     let Ok(pid) = PrincipalId::new(principal) else {
@@ -545,34 +574,46 @@ async fn grant_capsule(
             capsule = %capsule_id,
             "grant-on-use: invalid principal string; no grant (fail-closed)"
         );
-        return Err("principal name is invalid");
+        return Err(GrantRefusal::NameInvalid);
     };
 
     // Serialize with `agent modify` (#993) so the load-modify-save is atomic.
-    // The binding check runs under the directory read lock, so a rename that
-    // takes the write lock cannot slip between the check and the profile
-    // write for the prompted alias.
+    // The binding check and the profile write run under the directory read
+    // lock, so a rename that takes the write lock cannot slip between them.
+    // The alias the write used is the alias the decision is recorded on.
     let _guard = kernel.admin_write_lock.lock().await;
     let attempt = kernel
         .principal_directory
         .with_live_uid_binding(uid, |current| {
             Ok(if current == &pid {
-                Attempt::Applied(apply_capsule_grant(kernel, current, capsule_id))
+                Attempt::Applied(
+                    current.clone(),
+                    apply_capsule_grant(kernel, current, capsule_id),
+                )
             } else {
-                Attempt::Drifted
+                Attempt::Drifted(current.clone())
             })
         });
     match attempt {
-        Ok(Some(Attempt::Applied(Some(changed)))) => Ok(changed),
-        Ok(Some(Attempt::Applied(None))) => Err(PROFILE_UNWRITABLE),
-        Ok(Some(Attempt::Drifted) | None) => {
+        Ok(Some(Attempt::Applied(alias, applied))) => Ok((alias, applied)),
+        Ok(Some(Attempt::Drifted(alias))) => {
+            warn!(
+                security_event = true,
+                principal = %pid,
+                live_principal = %alias,
+                capsule = %capsule_id,
+                "grant-on-use: principal is no longer bound to the prompted durable identity; no grant (fail-closed)"
+            );
+            Ok((alias, Err(GrantRefusal::BindingChanged)))
+        },
+        Ok(None) => {
             warn!(
                 security_event = true,
                 principal = %pid,
                 capsule = %capsule_id,
-                "grant-on-use: principal is no longer bound to the prompted durable identity; no grant (fail-closed)"
+                "grant-on-use: durable principal has no live binding; no grant (fail-closed)"
             );
-            Err(BINDING_CHANGED)
+            Err(GrantRefusal::BindingChanged)
         },
         Err(error) => {
             warn!(
@@ -582,12 +623,16 @@ async fn grant_capsule(
                 error = %error,
                 "grant-on-use: durable binding lookup failed; no grant (fail-closed)"
             );
-            Err(BINDING_UNCHECKED)
+            Err(GrantRefusal::BindingUnchecked)
         },
     }
 }
 
-fn apply_capsule_grant(kernel: &Arc<Kernel>, pid: &PrincipalId, capsule_id: &str) -> Option<bool> {
+fn apply_capsule_grant(
+    kernel: &Arc<Kernel>,
+    pid: &PrincipalId,
+    capsule_id: &str,
+) -> Result<bool, GrantRefusal> {
     use crate::kernel_router::admin::handlers::{apply_set_delta, principal_profile_path};
 
     let path = principal_profile_path(kernel, pid);
@@ -603,7 +648,7 @@ fn apply_capsule_grant(kernel: &Arc<Kernel>, pid: &PrincipalId, capsule_id: &str
                 capsule = %capsule_id,
                 "grant-on-use: principal profile is disabled; no grant (fail-closed)"
             );
-            return None;
+            return Err(GrantRefusal::ProfileDisabled);
         },
         Err(e) => {
             warn!(
@@ -613,7 +658,7 @@ fn apply_capsule_grant(kernel: &Arc<Kernel>, pid: &PrincipalId, capsule_id: &str
                 error = %e,
                 "grant-on-use: profile load failed; no grant and no profile created (fail-closed)"
             );
-            return None;
+            return Err(GrantRefusal::ProfileUnwritable);
         },
     };
 
@@ -631,13 +676,13 @@ fn apply_capsule_grant(kernel: &Arc<Kernel>, pid: &PrincipalId, capsule_id: &str
                 error = %e,
                 "grant-on-use: capsule grant rejected; no grant (fail-closed)"
             );
-            return None;
+            return Err(GrantRefusal::ProfileUnwritable);
         },
     };
     if !changed {
         // Already granted — idempotent. Invalidate to be safe; no save needed.
         kernel.profile_cache.invalidate(pid);
-        return Some(false);
+        return Ok(false);
     }
 
     // Validate before saving: re-run the profile invariants (#993). On reject,
@@ -650,7 +695,7 @@ fn apply_capsule_grant(kernel: &Arc<Kernel>, pid: &PrincipalId, capsule_id: &str
             error = %e,
             "grant-on-use: profile rejected by validation; no grant (fail-closed)"
         );
-        return None;
+        return Err(GrantRefusal::ProfileUnwritable);
     }
     if let Err(e) = profile.save_to_path(&path) {
         warn!(
@@ -660,7 +705,7 @@ fn apply_capsule_grant(kernel: &Arc<Kernel>, pid: &PrincipalId, capsule_id: &str
             error = %e,
             "grant-on-use: profile save failed; no grant (fail-closed)"
         );
-        return None;
+        return Err(GrantRefusal::ProfileUnwritable);
     }
     kernel.profile_cache.invalidate(pid);
 
@@ -670,7 +715,7 @@ fn apply_capsule_grant(kernel: &Arc<Kernel>, pid: &PrincipalId, capsule_id: &str
         capsule = %capsule_id,
         "grant-on-first-use: capsule granted via elicited consent"
     );
-    Some(true)
+    Ok(true)
 }
 
 #[cfg(test)]

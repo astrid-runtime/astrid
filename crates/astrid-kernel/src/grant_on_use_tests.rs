@@ -669,8 +669,11 @@ async fn queued_grant_refuses_alias_reassigned_before_profile_write() {
 
     assert_eq!(
         grant.await,
-        Err("principal binding changed since the prompt"),
-        "a reused name must be refused with the binding reason"
+        Ok((
+            PrincipalId::new("former-x").unwrap(),
+            Err(super::GrantRefusal::BindingChanged)
+        )),
+        "a reused name must be refused for the durable principal under its new name"
     );
     assert!(on_disk_capsules(&home, "x").is_empty());
     assert!(on_disk_capsules(&home, "former-x").is_empty());
@@ -873,12 +876,18 @@ async fn approve_after_the_durable_principal_is_retired_records_nothing() {
     );
 }
 
-/// A `GrantRequired` without a durable uid is never correlated, so a later
-/// approval for it grants nothing.
+/// A `GrantRequired` without a durable uid is never correlated, even while
+/// the name still has one in the directory, so a later approval grants
+/// nothing. The uid comes from the host stamp and is not looked up again.
 #[tokio::test]
 async fn grant_required_without_a_durable_uid_is_not_correlated() {
     let (_dir, home, kernel) = fixture().await;
+    let uid = astrid_core::PrincipalUid::from_bytes([13; 32]);
     seed_profile(&home, "x", &[]);
+    kernel
+        .principal_directory
+        .register(PrincipalId::new("x").unwrap(), uid)
+        .unwrap();
 
     let rid = "rid-no-uid";
     publish_grant_required_stamped(&kernel, rid, "x", "cap", "x", None);
