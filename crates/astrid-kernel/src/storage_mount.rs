@@ -511,6 +511,7 @@ pub(crate) async fn revoke_lease(
 /// Missing leases succeed. A recorded lease that is expired or already marked
 /// revoked is still removed and cleaned. A live lease owned by another
 /// principal remains fail-closed.
+#[cfg(test)]
 pub(crate) async fn revoke_lease_if_present(
     kernel: &Kernel,
     caller: &PrincipalId,
@@ -521,6 +522,30 @@ pub(crate) async fn revoke_lease_if_present(
         None => Ok(()),
         Some(state) => retire_lease(Some(kernel), &state).await.map(|_| ()),
     }
+}
+
+/// Seal the exact live projection leases before awaiting any retirement.
+#[cfg(any(unix, windows))]
+async fn retire_projection_mounts(
+    kernel: &Kernel,
+    mount_ids: impl IntoIterator<Item = StorageMountId>,
+) -> Result<(), String> {
+    let snapshot = {
+        let _issues = kernel.pending_mount_issues.lock();
+        mount_ids
+            .into_iter()
+            .filter_map(|id| {
+                kernel
+                    .storage_mounts
+                    .get(&id)
+                    .map(|row| Arc::clone(row.value()))
+            })
+            .collect()
+    };
+    let sealed = lease_authority::shutdown::seal_snapshot(snapshot, |lease| {
+        StorageMountLeaseState::seal_callbacks(lease);
+    });
+    retire_mount_snapshot(kernel, sealed).await
 }
 
 fn lookup_lease(

@@ -637,6 +637,13 @@ path cleanup and registry removal.
 | Acknowledge | `retire_lease` waits for a drain observation, and `remove_retired_lease` consumes it for the same allocation. The administrative reply takes the receipt's mount ID. | Show that the mutex, notification and conditional removal preserve the verified count and identity through concurrent retirement. |
 | Restart | `new_mount_authority` gives native boot fresh tables. A stale manifest cannot supply an entry, and the fresh listener uses the credential for its newly issued lease. | Relate production boot and the local transport to the model, including old process exit and the credential comparison assumption. |
 
+Process-projection rollback uses the same checked snapshot sealing step as
+shutdown. It captures the branch, owner and shared leases from the rollback
+record, seals every captured lease before awaiting a drain, and attempts
+retirement for each. A failed resource cleanup leaves its exact sealed lease
+available for retry while peer leases are drained. The scheduler, registry
+observations and filesystem operations remain native adapters.
+
 The replacement kernel and the restart test fixture use the same
 `new_mount_authority` constructor for empty lease and pending issue tables.
 The constructor accepts no persisted mount data. The restart test checks
