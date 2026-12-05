@@ -70,12 +70,12 @@ async fn restored_fences_cover_legacy_and_renamed_reservations_and_device_admiss
         allowances.add_allowance(grant(alias)).unwrap();
     }
     let devices = astrid_core::profile::device_sessions::DeviceSessions::default();
-    let (capabilities, allowances) = super::authority_recovery::restore_retirement_fences(
+    let (capabilities, allowances, devices) = super::authority_recovery::restore_retirement_fences(
         Ok(snapshot),
         &recovered,
         CapabilityStore::in_memory(),
         allowances,
-        &devices,
+        devices,
     )
     .unwrap();
 

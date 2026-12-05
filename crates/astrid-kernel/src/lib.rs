@@ -1101,13 +1101,14 @@ impl Kernel {
             .await
             .map_err(std::io::Error::other)?;
         let device_sessions = astrid_core::profile::device_sessions::DeviceSessions::default();
-        let (capabilities, allowance_store) = authority_recovery::restore_retirement_fences(
-            ownership,
-            &principal_directory,
-            capabilities,
-            astrid_approval::AllowanceStore::new(),
-            &device_sessions,
-        )?;
+        let (capabilities, allowance_store, device_sessions) =
+            authority_recovery::restore_retirement_fences(
+                ownership,
+                &principal_directory,
+                capabilities,
+                astrid_approval::AllowanceStore::new(),
+                device_sessions,
+            )?;
 
         #[cfg(not(target_family = "wasm"))]
         kernel_router::recover_install_environment(kv.as_ref(), principal_store.as_ref())

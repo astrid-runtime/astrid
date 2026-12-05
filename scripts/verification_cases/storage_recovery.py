@@ -219,10 +219,11 @@ def consumer_defects():
     publication = Path("crates/astrid-kernel/src/authority_recovery/publication.rs")
     for label, clause, weaker in [
         ("ownership read error", "Err(e) => out == Err(e)", "Err(e) => true"),
-        ("capability handle", "restore.ensures((graph,private),Ok((*capabilities,*allowances)))", "exists|c:C| #[trigger] restore.ensures((graph,private),Ok((c,*allowances)))"),
-        ("allowance handle", "restore.ensures((graph,private),Ok((*capabilities,*allowances)))", "exists|a:A| #[trigger] restore.ensures((graph,private),Ok((*capabilities,a)))"),
-        ("same ownership graph", "restore.ensures((graph,private),Ok((*capabilities,*allowances)))", "exists|g:G| #[trigger] restore.ensures((g,private),Ok((*capabilities,*allowances)))"),
-        ("same private stores", "restore.ensures((graph,private),Ok((*capabilities,*allowances)))", "exists|s:S| #[trigger] restore.ensures((graph,s),Ok((*capabilities,*allowances)))"),
+        ("capability handle", "restore.ensures((graph,private),Ok((*capabilities,*allowances,devices)))", "exists|c:C| #[trigger] restore.ensures((graph,private),Ok((c,*allowances,devices)))"),
+        ("allowance handle", "restore.ensures((graph,private),Ok((*capabilities,*allowances,devices)))", "exists|a:A| #[trigger] restore.ensures((graph,private),Ok((*capabilities,a,devices)))"),
+        ("device registry", "restore.ensures((graph,private),Ok((*capabilities,*allowances,devices)))", "exists|d:D| #[trigger] restore.ensures((graph,private),Ok((*capabilities,*allowances,d)))"),
+        ("same ownership graph", "restore.ensures((graph,private),Ok((*capabilities,*allowances,devices)))", "exists|g:G| #[trigger] restore.ensures((g,private),Ok((*capabilities,*allowances,devices)))"),
+        ("same private stores", "restore.ensures((graph,private),Ok((*capabilities,*allowances,devices)))", "exists|s:S| #[trigger] restore.ensures((graph,s),Ok((*capabilities,*allowances,devices)))"),
         ("retirement replay error", "Err(e) => restore.ensures((graph,private),Err(e))", "Err(e) => true"),
     ]:
         yield (

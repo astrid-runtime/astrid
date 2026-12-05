@@ -10,13 +10,13 @@ use astrid_storage::{OwnershipSnapshot, PrincipalDirectory, RetirementSink};
 
 mod publication;
 
-struct RecoveringStores<'a> {
+struct RecoveringStores {
     capabilities: CapabilityStore,
     allowances: AllowanceStore,
-    devices: &'a DeviceSessions,
+    devices: DeviceSessions,
 }
 
-impl RetirementSink<PrincipalId> for RecoveringStores<'_> {
+impl RetirementSink<PrincipalId> for RecoveringStores {
     type Error = std::io::Error;
 
     fn restore(&mut self, alias: PrincipalId) -> Result<(), Self::Error> {
@@ -48,8 +48,8 @@ pub(super) fn restore_retirement_fences(
     principals: &PrincipalDirectory,
     capabilities: CapabilityStore,
     allowances: AllowanceStore,
-    devices: &DeviceSessions,
-) -> std::io::Result<(Arc<CapabilityStore>, Arc<AllowanceStore>)> {
+    devices: DeviceSessions,
+) -> std::io::Result<(Arc<CapabilityStore>, Arc<AllowanceStore>, DeviceSessions)> {
     let stores = RecoveringStores {
         capabilities,
         allowances,
@@ -59,6 +59,6 @@ pub(super) fn restore_retirement_fences(
         principals
             .replay_retirements(&graph, &mut stores)
             .map_err(std::io::Error::other)?;
-        Ok((stores.capabilities, stores.allowances))
+        Ok((stores.capabilities, stores.allowances, stores.devices))
     })
 }

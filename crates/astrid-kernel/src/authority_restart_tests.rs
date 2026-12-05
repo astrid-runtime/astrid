@@ -131,8 +131,8 @@ async fn hosted_token_revocation_and_consumption_survive_storage_reopen() {
     };
     allowances.add_allowance(allowance.clone()).unwrap();
     let sessions = DeviceSessions::default();
-    let (reopened, allowances) = super::authority_recovery::restore_retirement_fences(
-        snapshot, &directory, reopened, allowances, &sessions,
+    let (reopened, allowances, sessions) = super::authority_recovery::restore_retirement_fences(
+        snapshot, &directory, reopened, allowances, sessions,
     )
     .unwrap();
     assert_eq!(allowances.count_for(&retiring_alias), 0);
@@ -220,14 +220,15 @@ async fn restored_fences_cover_legacy_and_renamed_reservations_in_both_stores() 
         allowances.add_allowance(grant(alias)).unwrap();
     }
     let sessions = DeviceSessions::default();
-    let (capabilities, allowances) = super::authority_recovery::restore_retirement_fences(
-        snapshot,
-        &recovered,
-        capabilities,
-        allowances,
-        &sessions,
-    )
-    .unwrap();
+    let (capabilities, allowances, sessions) =
+        super::authority_recovery::restore_retirement_fences(
+            snapshot,
+            &recovered,
+            capabilities,
+            allowances,
+            sessions,
+        )
+        .unwrap();
     for (alias, expected) in cases {
         assert_eq!(capabilities.is_principal_retiring(&alias).await, expected);
         let challenge = sessions.challenge(alias.clone());

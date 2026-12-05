@@ -21,20 +21,22 @@ pub(super) fn restore_alias<K,R,E,Capability,Allowance,Device>(
     device(alias)
 }
 
-pub(super) fn publish<G,S,C,A,E,F:FnOnce(G,S)->Result<(C,A),E>>(
+/// Keep all three recovered stores private until the same replay succeeds.
+pub(super) fn publish<G,S,C,A,D,E,F:FnOnce(G,S)->Result<(C,A,D),E>>(
     read:Result<G,E>,private:S,restore:F,
-) -> (out:Result<(Arc<C>,Arc<A>),E>)
+) -> (out:Result<(Arc<C>,Arc<A>,D),E>)
     requires read matches Ok(graph) ==> restore.requires((graph,private)),
     ensures match read {
         Err(e) => out == Err(e),
         Ok(graph) => match out {
-            Ok((capabilities,allowances)) => restore.ensures((graph,private),Ok((*capabilities,*allowances))),
+            Ok((capabilities,allowances,devices)) =>
+                restore.ensures((graph,private),Ok((*capabilities,*allowances,devices))),
             Err(e) => restore.ensures((graph,private),Err(e)),
         },
     },
 {
     let graph = read?;
-    let (capabilities,allowances) = restore(graph,private)?;
-    Ok((Arc::new(capabilities),Arc::new(allowances)))
+    let (capabilities,allowances,devices) = restore(graph,private)?;
+    Ok((Arc::new(capabilities),Arc::new(allowances),devices))
 }
 }

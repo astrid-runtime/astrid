@@ -443,10 +443,10 @@ fn publish_startup(read:Result<BTreeMap<u64,Reservation>,u64>,directory:&HashMap
         read matches Ok(rows) ==> btree_map_wf(&rows),
 {
     let restore = |rows:BTreeMap<u64,Reservation>,stores:StartupStores| ->
-        (out:Result<(HashSet<u64>,PublishedAllowances),u64>)
+        (out:Result<(HashSet<u64>,PublishedAllowances,u64),u64>)
         requires stores.valid(),stores.failed.is_none(),btree_map_wf(&rows),
         ensures match out {
-            Ok((cap,pair)) => restored_handles(cap,pair,rows@,directory@,stores),
+            Ok((cap,pair,devices)) => devices == 42 && restored_handles(cap,pair,rows@,directory@,stores),
             Err(e) => e == 7 && crate::recovery::reserved(rows@,directory@,e),
         },
     {
@@ -470,7 +470,7 @@ fn publish_startup(read:Result<BTreeMap<u64,Reservation>,u64>,directory:&HashMap
                 assert forall|a:u64| #[trigger] shared_authority(cap,pair,a) ==
                     if crate::recovery::reserved(rows@,directory@,a) {(true,true,None)} else {stores.authority(a)}
                     by {assert(shared_authority(cap,pair,a)==active.authority(a));}
-                Ok((cap,pair))
+                Ok((cap,pair,42))
             },
         }
     };
@@ -480,7 +480,8 @@ fn publish_startup(read:Result<BTreeMap<u64,Reservation>,u64>,directory:&HashMap
     proof { match original_read {
         Err(e)=>{assert(out==Err(e));},
         Ok(rows)=>match published {
-            Ok((cap,pair))=>{
+            Ok((cap,pair,devices))=>{
+                assert(devices==42);
                 assert(restored_handles(*cap,*pair,rows@,directory@,private));
                 assert forall|a:u64| #[trigger] shared_authority(*cap,*pair,a) ==
                     if crate::recovery::reserved(rows@,directory@,a) {(true,true,None)} else {private.authority(a)} by {};
