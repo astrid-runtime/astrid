@@ -302,6 +302,25 @@ still require production refinement, including cancellation and restart.
 | `kv-clear-prefix` | Deletes keys matching the supplied prefix and returns a count | `kv.rs` | Bind every deleted key and count to the admitted prefix and namespace across a partial failure. |
 | `kv-cas` | Compares expected bytes and conditionally writes new bytes at the selected key | `kv.rs` | Prove atomic comparison and actual commit in the selected namespace under concurrent writers. |
 
+### Guest IPC effect register
+
+These rows exhaust `astrid:ipc/host@1.0.0` in the resolved kernel world.
+Publication can enqueue work and receive installs a new invocation context;
+both are authority effects beyond returning bytes. The current subscription
+readiness import allocates an always-ready sentinel rather than wiring the
+receiver notification channel.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `subscription.poll` | Dequeues at most one routed event, filters audit disclosure and installs its invocation context | `ipc/subscription.rs` | Bind the selected receiver, event principal, installed context and returned envelope to one live subscription. |
+| `subscription.recv` | Waits for and dequeues at most one event, filters audit disclosure and installs its invocation context | `ipc/subscription.rs` | Bind cancellation, receiver, event owner and installed context through the asynchronous wait and retirement. |
+| `subscription.subscribe-readiness` | Allocates an always-ready pollable sentinel without reading the supplied subscription | `ipc/subscription.rs` | Prove the sentinel has no receiver or native effect and cannot disclose another subscription. |
+| `publish` | Attempts to enqueue the supplied topic and payload as the caller, then records an IPC audit outcome | `ipc.rs` | Bind producer, effective principal, topic, payload, selected queue and committed audit under cancellation and revocation. |
+| `publish-as` | Ignores the guest principal argument; derives principal and device from ingress and attempts publication through the selected socket | `ipc.rs` | Bind authenticated ingress, live socket UID, request owner, actual queue frame and audit to the admitted call. |
+| `subscribe` | Creates a routed receiver for a topic pattern and principal scope, inserts it into the resource table and increments the count | `ipc.rs` | Bind ACL decision, route scope, capsule generation, table entry and audit firehose policy across later reads and drop. |
+| `get-interceptor-bindings` | Discloses the Store's captured interceptor handle, action and topic metadata | `ipc.rs` | Bind the snapshot to this capsule generation and prevent stale or foreign metadata disclosure. |
+| `[drop]subscription` | Deletes the selected resource-table entry and decrements the subscription count after success | `ipc/subscription.rs` | Bind the exact receiver disposal and count to its owner; account for concurrent delivery and cancellation. |
+
 ### Guest command approvals
 
 A guest prompt subscribes to its UUID-specific reply topic before publication. Command approval and local-egress consent use the same checked comparison of the responder's stamped principal and authenticated request owner. Both classify the reply bytes using the exact three wire spellings for one-shot, session and persistent consent. Every other byte string yields denial.
