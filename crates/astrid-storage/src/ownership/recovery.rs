@@ -15,7 +15,7 @@ use vstd::{
 };
 
 verus! {
-/// Startup's paired capability and allowance stores.
+/// Startup's capability, allowance and signed-device admission fences.
 pub trait RetirementSink<A> {
     /// Failure returned to startup when a store cannot restore authority.
     type Error;
@@ -24,9 +24,9 @@ pub trait RetirementSink<A> {
     spec fn valid(&self) -> bool;
     spec fn history(&self) -> Seq<(A,Option<Self::Error>)>;
     spec fn failure(&self) -> Option<Self::Error>;
-    spec fn authority(&self, alias: A) -> (bool,bool,Option<Self::Bucket>);
+    spec fn authority(&self, alias: A) -> (bool,bool,bool,Option<Self::Bucket>);
 
-    /// Close both fences and remove the grant bucket belonging to this alias.
+    /// Close each admission fence and remove the grant bucket belonging to this alias.
     ///
     /// # Errors
     ///
@@ -36,7 +36,7 @@ pub trait RetirementSink<A> {
         ensures final(self).valid(), final(self).failure() == (match result { Ok(()) => None, Err(e) => Some(e) }),
             final(self).history() == old(self).history().push((alias,final(self).failure())),
             result.is_ok() ==> forall|key:A| #[trigger] final(self).authority(key)
-                == if key == alias { (true,true,None) } else { old(self).authority(key) };
+                == if key == alias { (true,true,true,None) } else { old(self).authority(key) };
 }
 
 pub(super) open spec fn names<K,A>(uid: K, retained: Option<A>, directory: Map<K,A>, probe: A) -> bool {
@@ -128,11 +128,11 @@ pub(super) fn replay<K: Copy + Ord + Hash,A: Eq + Clone,F,S: RetirementSink<A>>(
             reserved(reservations@,directory@,#[trigger] final(sink).history()[i].0),
         result.is_ok() ==> forall|key:A| #[trigger] final(sink).authority(key) ==
             if exists|uid:K| #[trigger] reservations@.contains_key(uid) && names(uid,reservations@[uid].alias,directory@,key)
-            { (true,true,None) } else { old(sink).authority(key) },
+            { (true,true,true,None) } else { old(sink).authority(key) },
 {
     let mut cursor = pending::scan(reservations);
     let ghost initial = cursor.remaining();
-    let ghost expected = |key:A| if remaining(initial,directory@,key) { (true,true,None) } else { old(sink).authority(key) };
+    let ghost expected = |key:A| if remaining(initial,directory@,key) { (true,true,true,None) } else { old(sink).authority(key) };
     assert forall|key:A| remaining(initial,directory@,key) == (exists|uid:K| #[trigger] reservations@.contains_key(uid) && names(uid,reservations@[uid].alias,directory@,key)) by {
         if remaining(initial,directory@,key) {
             let r = choose|r: (&K,&pending::Reservation<A,F>)| initial.contains(r) && names(*r.0,r.1.alias,directory@,key);
@@ -150,8 +150,8 @@ pub(super) fn replay<K: Copy + Ord + Hash,A: Eq + Clone,F,S: RetirementSink<A>>(
                 reservations@.get(*row.0) == Some(*row.1),
             sink.valid(), sink.failure().is_none(), cursor.decrease().is_some(), hash_map_inv(directory),
             obeys_key_model::<K>(), obeys_concrete_eq::<K>(), obeys_concrete_eq::<A>(), obeys_clone_eq::<A>(),
-            forall|key:A| #[trigger] expected(key) == if exists|uid:K| #[trigger] reservations@.contains_key(uid) && names(uid,reservations@[uid].alias,directory@,key) { (true,true,None) } else { old(sink).authority(key) },
-            forall|key:A| (if remaining(cursor.remaining(),directory@,key) { (true,true,None) } else { sink.authority(key) }) == #[trigger] expected(key),
+            forall|key:A| #[trigger] expected(key) == if exists|uid:K| #[trigger] reservations@.contains_key(uid) && names(uid,reservations@[uid].alias,directory@,key) { (true,true,true,None) } else { old(sink).authority(key) },
+            forall|key:A| (if remaining(cursor.remaining(),directory@,key) { (true,true,true,None) } else { sink.authority(key) }) == #[trigger] expected(key),
         decreases cursor.decrease().unwrap(),
     {
         let ghost prior = cursor.remaining();

@@ -12,6 +12,7 @@ struct Stores {
     history: Ghost<Seq<(u64,Option<()>)>>,
     capabilities: HashSet<u64>,
     allowances: HashSet<u64>,
+    devices: HashSet<u64>,
     grants: HashMap<u64,u64>,
 }
 
@@ -21,17 +22,18 @@ impl RetirementSink<u64> for Stores {
     type Bucket = u64;
 
     closed spec fn valid(&self) -> bool {
-        hash_set_inv(&self.capabilities) && hash_set_inv(&self.allowances) && hash_map_inv(&self.grants)
+        hash_set_inv(&self.capabilities) && hash_set_inv(&self.allowances) && hash_set_inv(&self.devices) && hash_map_inv(&self.grants)
     }
     closed spec fn history(&self) -> Seq<(u64,Option<()>)> { self.history@ }
     closed spec fn failure(&self) -> Option<()> { None }
-    closed spec fn authority(&self,key:u64) -> (bool,bool,Option<u64>) {
-        (self.capabilities@.contains(key),self.allowances@.contains(key),self.grants@.get(key))
+    closed spec fn authority(&self,key:u64) -> (bool,bool,bool,Option<u64>) {
+        (self.capabilities@.contains(key),self.allowances@.contains(key),self.devices@.contains(key),self.grants@.get(key))
     }
 
     fn restore(&mut self, key:u64) -> (result: Result<(),()>) {
         let receipt = crate::principal_fences::restore_capability(&mut self.capabilities,key);
         crate::principal_fences::restore_allowances(receipt,&mut self.allowances,&mut self.grants);
+        crate::principal_fences::fence(&mut self.devices,key);
         self.history = Ghost(self.history@.push((key,None)));
         Ok(())
     }
@@ -44,7 +46,7 @@ fn recover(reservations: &BTreeMap<u64,Reservation>, directory: &HashMap<u64,u64
         let named = exists|uid:u64| #[trigger] reservations@.contains_key(uid) &&
             (reservations@[uid].alias == Some(probe) || directory@.get(uid) == Some(probe));
         #[trigger] final(stores).authority(probe) ==
-            if named { (true,true,None) } else { old(stores).authority(probe) }
+            if named { (true,true,true,None) } else { old(stores).authority(probe) }
     },
 {
     crate::recovery::replay(reservations,directory,stores)
@@ -86,9 +88,9 @@ fn validate_then_restore(duplicate:bool,owned:bool,missing_fleet:bool,legacy:boo
             let _ = recover(&rows,&directory,stores);
             assert(exists|uid:u64| #[trigger] rows@.contains_key(uid) && (rows@[uid].alias==Some(7u64) || directory@.get(uid)==Some(7u64))) by {assert(rows@.contains_key(11));}
             assert(exists|uid:u64| #[trigger] rows@.contains_key(uid) && (rows@[uid].alias==Some(8u64) || directory@.get(uid)==Some(8u64))) by {assert(rows@.contains_key(12));}
-            assert(stores.authority(7) == (true,true,None) && stores.authority(8) == (true,true,None));
-            assert(stores.authority(if duplicate {1} else {2}) == (true,true,None));
-            if !legacy {assert(stores.authority(1) == (true,true,None));}
+            assert(stores.authority(7) == (true,true,true,None) && stores.authority(8) == (true,true,true,None));
+            assert(stores.authority(if duplicate {1} else {2}) == (true,true,true,None));
+            if !legacy {assert(stores.authority(1) == (true,true,true,None));}
         },
         Err(Error::Fleet(f)) => {
             let ghost k=choose|k:u64| #[trigger] rows@.contains_key(k) && rows@[k].fleet == Some(f);
@@ -128,7 +130,7 @@ fn admitted_graph<D:FnOnce(&[u8])->Result<Graph,u8>>(raw:Result<Option<&[u8]>,u8
     ensures match out {
         Ok(g) => g.consistent() && (raw==Ok(None) && g.empty() || (raw matches Ok(Some(b)) && decode.ensures((b,),Ok(g)))) &&
             forall|a:u64| #[trigger] final(stores).authority(a) == if crate::recovery::reserved(g.rows@,directory@,a) {
-                (true,true,None) } else {old(stores).authority(a)},
+                (true,true,true,None) } else {old(stores).authority(a)},
         Err(e) => *final(stores)==*old(stores) &&
             (raw==Err(e) || (raw matches Ok(Some(b)) && (decode.ensures((b,),Err(e)) ||
                 exists|g:Graph| #[trigger] decode.ensures((b,),Ok(g)) && !g.consistent() && e==3u8))),
@@ -181,8 +183,8 @@ fn reserve_then_recover(rows:&mut BTreeMap<u64,Reservation>,uid:u64,requested:u6
             assert(rows@[uid].fleet == if before.contains_key(uid) {before[uid].fleet} else {fleet});
             assert(rows@.remove(uid) =~= before.remove(uid));
             let _ = recover(rows,directory,stores);
-            assert(stores.authority(requested) == (true,true,None));
-            assert forall|live:u64| directory@.get(uid) == Some(live) implies #[trigger] stores.authority(live) == (true,true,None) by {};
+            assert(stores.authority(requested) == (true,true,true,None));
+            assert forall|live:u64| directory@.get(uid) == Some(live) implies #[trigger] stores.authority(live) == (true,true,true,None) by {};
         },
         Err(ReserveError::Conflict(retained)) => {
             assert(before.contains_key(uid) && before[uid].alias == Some(retained) && retained != requested);
@@ -305,8 +307,8 @@ fn recover_renamed(reservations: &BTreeMap<u64,Reservation>, directory: &HashMap
         !final(stores).grants@.contains_key(retained), !final(stores).grants@.contains_key(live),
 {
     let _ = recover(reservations,directory,stores);
-    assert(stores.authority(retained) == (true,true,None));
-    assert(stores.authority(live) == (true,true,None));
+    assert(stores.authority(retained) == (true,true,true,None));
+    assert(stores.authority(live) == (true,true,true,None));
 }
 }
 
@@ -338,7 +340,7 @@ impl RetirementSink<u64> for RefusingStore {
     }
     closed spec fn failure(&self) -> Option<u64> { self.refused }
     closed spec fn history(&self) -> Seq<(u64,Option<u64>)> { self.attempts@ }
-    closed spec fn authority(&self,_alias:u64) -> (bool,bool,Option<u64>) { (false,false,None) }
+    closed spec fn authority(&self,_alias:u64) -> (bool,bool,bool,Option<u64>) { (false,false,false,None) }
 
     fn restore(&mut self, alias:u64) -> (result:Result<(),u64>) {
         self.refused = Some(alias);
@@ -357,7 +359,7 @@ fn refuses_first_target(reservations: &BTreeMap<u64,Reservation>, directory: &Ha
         && crate::recovery::reserved(reservations@,directory@,error),
 {
     let result = crate::recovery::replay(reservations,directory,sink);
-    assert(sink.authority(alias) == (false,false,None));
+    assert(sink.authority(alias) == (false,false,false,None));
     assert(result.is_err());
     proof {
         if sink.attempts@.len() > 1 {
@@ -392,7 +394,7 @@ impl RetirementSink<u64> for StartupStores {
     }
     closed spec fn failure(&self) -> Option<u64> {self.failed}
     closed spec fn history(&self) -> Seq<(u64,Option<u64>)> {self.calls@}
-    closed spec fn authority(&self,k:u64) -> (bool,bool,Option<u64>) {self.inner.authority(k)}
+    closed spec fn authority(&self,k:u64) -> (bool,bool,bool,Option<u64>) {self.inner.authority(k)}
 
     fn restore(&mut self,k:u64) -> (r:Result<(),u64>) {
         let receipt = crate::principal_fences::restore_capability(&mut self.inner.capabilities,k);
@@ -404,6 +406,7 @@ impl RetirementSink<u64> for StartupStores {
             self.calls = Ghost(self.calls@.push((k,Some(e))));
             return Err(e);
         }
+        crate::principal_fences::fence(&mut self.inner.devices,k);
         self.calls = Ghost(self.calls@.push((k,None)));
         Ok(())
     }
@@ -428,14 +431,14 @@ fn restore_with_poison(closed:&mut HashSet<u64>,grants:&mut HashMap<u64,u64>,cap
 
 type PublishedAllowances = (HashSet<u64>,HashMap<u64,u64>);
 
-spec fn shared_authority(cap:HashSet<u64>,pair:PublishedAllowances,a:u64) -> (bool,bool,Option<u64>) {
-    (cap@.contains(a),pair.0@.contains(a),pair.1@.get(a))
+spec fn shared_authority(cap:HashSet<u64>,pair:PublishedAllowances,devices:HashSet<u64>,a:u64) -> (bool,bool,bool,Option<u64>) {
+    (cap@.contains(a),pair.0@.contains(a),devices@.contains(a),pair.1@.get(a))
 }
 
-spec fn restored_handles(cap:HashSet<u64>,pair:PublishedAllowances,rows:Map<u64,Reservation>,
+spec fn restored_handles(cap:HashSet<u64>,pair:PublishedAllowances,devices:HashSet<u64>,rows:Map<u64,Reservation>,
     directory:Map<u64,u64>,prior:StartupStores) -> bool {
-    forall|a:u64| #[trigger] shared_authority(cap,pair,a) ==
-        if crate::recovery::reserved(rows,directory,a) {(true,true,None)} else {prior.authority(a)}
+    forall|a:u64| #[trigger] shared_authority(cap,pair,devices,a) ==
+        if crate::recovery::reserved(rows,directory,a) {(true,true,true,None)} else {prior.authority(a)}
 }
 
 fn publish_startup(read:Result<BTreeMap<u64,Reservation>,u64>,directory:&HashMap<u64,u64>,private:StartupStores)
@@ -443,10 +446,10 @@ fn publish_startup(read:Result<BTreeMap<u64,Reservation>,u64>,directory:&HashMap
         read matches Ok(rows) ==> btree_map_wf(&rows),
 {
     let restore = |rows:BTreeMap<u64,Reservation>,stores:StartupStores| ->
-        (out:Result<(HashSet<u64>,PublishedAllowances,u64),u64>)
+        (out:Result<(HashSet<u64>,PublishedAllowances,HashSet<u64>),u64>)
         requires stores.valid(),stores.failed.is_none(),btree_map_wf(&rows),
         ensures match out {
-            Ok((cap,pair,devices)) => devices == 42 && restored_handles(cap,pair,rows@,directory@,stores),
+            Ok((cap,pair,devices)) => restored_handles(cap,pair,devices,rows@,directory@,stores),
             Err(e) => e == 7 && crate::recovery::reserved(rows@,directory@,e),
         },
     {
@@ -464,13 +467,14 @@ fn publish_startup(read:Result<BTreeMap<u64,Reservation>,u64>,directory:&HashMap
             },
             Ok(())=>{
                 assert forall|a:u64| #[trigger] active.authority(a) ==
-                    if crate::recovery::reserved(rows@,directory@,a) {(true,true,None)} else {stores.authority(a)} by {};
+                    if crate::recovery::reserved(rows@,directory@,a) {(true,true,true,None)} else {stores.authority(a)} by {};
                 let cap = active.inner.capabilities;
                 let pair = (active.inner.allowances,active.inner.grants);
-                assert forall|a:u64| #[trigger] shared_authority(cap,pair,a) ==
-                    if crate::recovery::reserved(rows@,directory@,a) {(true,true,None)} else {stores.authority(a)}
-                    by {assert(shared_authority(cap,pair,a)==active.authority(a));}
-                Ok((cap,pair,42))
+                let devices = active.inner.devices;
+                assert forall|a:u64| #[trigger] shared_authority(cap,pair,devices,a) ==
+                    if crate::recovery::reserved(rows@,directory@,a) {(true,true,true,None)} else {stores.authority(a)}
+                    by {assert(shared_authority(cap,pair,devices,a)==active.authority(a));}
+                Ok((cap,pair,devices))
             },
         }
     };
@@ -481,10 +485,9 @@ fn publish_startup(read:Result<BTreeMap<u64,Reservation>,u64>,directory:&HashMap
         Err(e)=>{assert(out==Err(e));},
         Ok(rows)=>match published {
             Ok((cap,pair,devices))=>{
-                assert(devices==42);
-                assert(restored_handles(*cap,*pair,rows@,directory@,private));
-                assert forall|a:u64| #[trigger] shared_authority(*cap,*pair,a) ==
-                    if crate::recovery::reserved(rows@,directory@,a) {(true,true,None)} else {private.authority(a)} by {};
+                assert(restored_handles(*cap,*pair,devices,rows@,directory@,private));
+                assert forall|a:u64| #[trigger] shared_authority(*cap,*pair,devices,a) ==
+                    if crate::recovery::reserved(rows@,directory@,a) {(true,true,true,None)} else {private.authority(a)} by {};
             },
             Err(e)=>{assert(e==7 && crate::recovery::reserved(rows@,directory@,e));},
         }
