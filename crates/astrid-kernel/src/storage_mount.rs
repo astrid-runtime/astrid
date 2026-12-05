@@ -171,12 +171,9 @@ impl StorageMountLeaseState {
     fn with_reply_poll<T>(&self, requires_live: bool, poll: impl FnOnce() -> T) -> Option<T> {
         self.callbacks
             .while_open(|| {
-                if requires_live {
+                lease_authority::callback::poll_reply(requires_live, poll, |poll| {
                     self.expiry.while_live(poll)
-                } else {
-                    // The fixed stale notice carries no backend result.
-                    Some(poll())
-                }
+                })
             })
             .flatten()
     }

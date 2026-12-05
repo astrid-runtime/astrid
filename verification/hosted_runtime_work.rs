@@ -221,6 +221,16 @@ fn refuse_after_mount_receipt(state: &mut State, mut attempts: usize)
     }
 }
 
+fn expire_mount_reply_before_poll<T, P, L>(
+    poll: P, expired: L,
+) -> (result: Option<T>)
+    where P: FnOnce() -> T, L: FnOnce(P) -> Option<T>,
+    requires expired.requires((poll,)), forall|out: Option<T>| expired.ensures((poll,), out) ==> out.is_none(),
+    ensures result.is_none(),
+{
+    crate::storage_callback::poll_reply(true, poll, expired)
+}
+
 // Volume queries have no serialization guard. The counted callback permit
 // still travels with the issued backing through the synchronous sink.
 fn mount_volume_retains_admission<P, B, R, F>(

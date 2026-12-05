@@ -5,6 +5,22 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Route a result-bearing reply through expiry. A fixed stale notice needs
+/// only the surrounding lease gate because it carries no backend result.
+pub(crate) fn poll_reply<T, P, L>(
+    requires_live: bool, poll: P, while_live: L,
+) -> (result: Option<T>)
+    where P: FnOnce() -> T, L: FnOnce(P) -> Option<T>,
+    requires
+        requires_live ==> while_live.requires((poll,)),
+        !requires_live ==> poll.requires(()),
+    ensures
+        requires_live ==> while_live.ensures((poll,), result),
+        !requires_live ==> (result matches Some(value) && poll.ensures((), value)),
+{
+    if requires_live { while_live(poll) } else { Some(poll()) }
+}
+
 pub(crate) struct ClockObservation {
     pub(crate) within_idle: bool,
     pub(crate) now: Option<u64>,
