@@ -12,8 +12,8 @@ use wasmtime::component::{Component, Linker};
 use crate::context::{CapsuleContext, WorkspaceCommitOp};
 use crate::engine::ExecutionEngine;
 use crate::engine::wasm::host_state::{
-    HostState, LifecyclePhase, PrincipalCancelTokens, PrincipalMount, PrincipalMountLocation,
-    WorkspaceMountResolver,
+    HostState, LifecyclePhase, PollCallerStamp, PrincipalCancelTokens, PrincipalMount,
+    PrincipalMountLocation, WorkspaceMountResolver,
 };
 use crate::engine::wasm::limits::CapsuleRuntimeLimitsExt;
 use crate::error::{CapsuleError, CapsuleResult};
@@ -2335,6 +2335,7 @@ impl ExecutionEngine for WasmEngine {
                 runtime_owner_uid: native_owner_uid,
                 capsule_uuid,
                 runtime_generation: st_runtime_generation,
+                poll_caller: PollCallerStamp::fresh(st_principal.clone(), st_runtime_generation),
                 caller_context: None,
                 interceptor_active: false,
                 invocation_kv: None,
@@ -3749,6 +3750,7 @@ async fn build_lifecycle_host_state(
         runtime_owner_uid: None,
         capsule_uuid: uuid::Uuid::new_v4(),
         runtime_generation: None,
+        poll_caller: PollCallerStamp::fresh(principal.clone(), None),
         caller_context: None,
         interceptor_active: false,
         invocation_kv: None,

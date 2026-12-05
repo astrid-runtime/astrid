@@ -39,7 +39,9 @@ use crate::engine::wasm::bindings::astrid::net::host::{
 };
 use crate::engine::wasm::host::http::is_safe_ip;
 use crate::engine::wasm::host::util;
-use crate::engine::wasm::host_state::{HostState, NetStream, SharedTcpListener, TcpStreamSlot};
+use crate::engine::wasm::host_state::{
+    HostState, NetStream, PollCallerStamp, PrincipalCancelTokens, SharedTcpListener, TcpStreamSlot,
+};
 
 pub(crate) mod client_lifecycle;
 pub(crate) use client_lifecycle::disconnect_remaining_clients;
@@ -47,6 +49,8 @@ pub(crate) mod handshake;
 mod ingress_frame;
 mod stream;
 mod tcp_listener;
+#[cfg(test)]
+mod tcp_listener_admission_tests;
 mod tcp_stream;
 mod udp_socket;
 mod unix_listener;
@@ -113,6 +117,8 @@ pub(super) struct TcpListenerSlot {
     pub(super) listener: Arc<tokio::net::TcpListener>,
     pub(super) pending: Arc<PendingTcpConnection>,
     pub(super) cancel_token: tokio_util::sync::CancellationToken,
+    /// Bind-time principal, generation, and this store's poll-caller stamp.
+    pub(super) binding: TcpListenerBinding,
     /// Concrete-port registry lease. Last drop evicts the entry (closing the
     /// OS socket) and releases the listener quota. `None` for an unshareable
     /// (port 0) bind, which charges and releases quota on this slot alone.
@@ -120,6 +126,19 @@ pub(super) struct TcpListenerSlot {
     /// Quota release for an unshareable bind. Concrete-port quota tracks the
     /// live socket via [`TcpListenerShare`], not the binder slot.
     pub(super) listener_count: Option<Arc<std::sync::atomic::AtomicUsize>>,
+}
+
+/// Authority captured when the listener was bound.
+///
+/// Direct host calls compare the live store. The readiness future cannot see
+/// the store, so it reads [`PollCallerStamp`] instead. A missing cancellation
+/// entry is not retirement; only a cancelled entry for the bound principal is.
+#[derive(Clone)]
+pub(super) struct TcpListenerBinding {
+    principal: astrid_core::principal::PrincipalId,
+    generation: Option<u64>,
+    cancel_tokens: PrincipalCancelTokens,
+    poll_caller: Arc<std::sync::Mutex<PollCallerStamp>>,
 }
 
 /// Lease on a `shared_listeners` registry entry for one guest slot.
@@ -692,6 +711,7 @@ impl net::Host for HostState {
                 local_stream_count: Arc::clone(&self.local_net_stream_count),
             }),
             cancel_token: self.effective_cancel_token(),
+            binding: TcpListenerBinding::capture(self),
             share,
             listener_count,
         };

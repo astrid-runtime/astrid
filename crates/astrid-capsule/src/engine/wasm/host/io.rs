@@ -33,6 +33,14 @@ use crate::engine::wasm::host_state::HostState;
 /// capsules but never raise it above this hard ceiling.
 const MAX_POLL_LIST: usize = 256;
 
+fn publish_poll_caller(state: &HostState) {
+    crate::engine::wasm::host_state::PollCallerStamp::publish(
+        &state.poll_caller,
+        state.effective_principal(),
+        state.runtime_generation,
+    );
+}
+
 /// Map a wasmtime error from the underlying wasmtime-wasi-io machinery
 /// into our typed `astrid:io/poll` error.
 fn map_inner_err(err: wasmtime::Error) -> ErrorCode {
@@ -41,6 +49,7 @@ fn map_inner_err(err: wasmtime::Error) -> ErrorCode {
 
 impl astrid_poll::Host for HostState {
     fn poll(&mut self, pollables: Vec<Resource<Pollable>>) -> Result<Vec<u32>, ErrorCode> {
+        publish_poll_caller(self);
         if pollables.is_empty() {
             return Err(ErrorCode::InvalidInput);
         }
@@ -96,12 +105,14 @@ impl astrid_poll::Host for HostState {
 
 impl astrid_poll::HostPollable for HostState {
     fn ready(&mut self, self_: Resource<Pollable>) -> bool {
+        publish_poll_caller(self);
         // Non-blocking check; high volume, not audit-recorded per call.
         // We forward to wasi-poll's ready (operates on the same DynPollable).
         wasi_poll::HostPollable::ready(&mut self.resource_table, self_).unwrap_or(false)
     }
 
     fn block(&mut self, self_: Resource<Pollable>) -> Result<(), ErrorCode> {
+        publish_poll_caller(self);
         let capsule_id = self.capsule_id.as_str().to_owned();
         let principal = self.effective_principal();
         let started = Instant::now();

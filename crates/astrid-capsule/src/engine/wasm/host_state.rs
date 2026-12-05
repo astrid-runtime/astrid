@@ -21,6 +21,10 @@ mod signed_socket;
 pub use signed_socket::SignedSocket;
 pub(crate) use signed_socket::SocketAuthority;
 
+#[path = "poll_caller.rs"]
+mod poll_caller;
+pub(crate) use poll_caller::PollCallerStamp;
+
 /// An active network stream owned by a capsule.
 ///
 /// Holds either an inbound host-local connection (accepted from the
@@ -311,6 +315,9 @@ pub struct HostState {
     /// Kernel-reserved runtime incarnation; absent test/compatibility state
     /// cannot publish a selected native broker reply.
     pub(crate) runtime_generation: Option<u64>,
+    /// Caller published by `astrid:io/poll` before a pollable future runs.
+    /// Each store owns a fresh stamp; pooled stores must not share one.
+    pub(crate) poll_caller: Arc<std::sync::Mutex<PollCallerStamp>>,
     /// Workspace root directory (file operations are confined here).
     ///
     /// For a non-git workspace this is the copy-on-write **merged** path (an
