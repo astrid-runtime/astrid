@@ -374,6 +374,18 @@ These rows exhaust `astrid:elicit/host@1.0.0`. Hosted elicitation uses the
 principal/UID rendezvous; a secret response stores its value host-side rather
 than returning it to the guest. The non-hosted path uses an IPC reply topic.
 
+The native prompt publication path now acquires the caller's current device
+session after obtaining host wait capacity and holds it through publication,
+then releases it before the human-response wait. The legacy reply path
+re-admits that caller before disclosure or a secret write; the private and
+hosted settlement paths already re-admit their caller and responder at their
+effect edges. A retired signed caller cannot publish a new prompt, and a
+caller retired during an outstanding prompt cannot receive its late reply in
+the legacy path. A separate `has-secret` guard holds device admission through
+the backing presence lookup. These are production fences exercised by focused
+regressions, not yet a machine-checked correspondence from the WIT call and
+selected native secret store to the actual publication, disclosure or write.
+
 | WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
 | --- | --- | --- | --- |
 | `elicit` | Publishes or routes a prompt, waits for a matching reply, and may store a secret under the selected key | `elicit.rs` | Bind prompt, responder principal/owner UID, exact key, reply and secret-store mutation through cancellation and retirement. |

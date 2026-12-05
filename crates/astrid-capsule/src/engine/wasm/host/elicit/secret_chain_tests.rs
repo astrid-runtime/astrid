@@ -1,11 +1,15 @@
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use crate::engine::wasm::bindings::astrid::elicit::host::Host as ElicitHost;
+use crate::engine::wasm::bindings::astrid::elicit::host::{
+    ElicitRequest, ElicitType, Host as ElicitHost,
+};
 use crate::engine::wasm::host_state::HostState;
 use crate::engine::wasm::test_fixtures::{
     mem_secret_store, minimal_host_state, register_stream_caller,
 };
+use astrid_events::ipc::{IpcMessage, IpcPayload, Topic};
+use astrid_events::{AstridEvent, EventMetadata};
 use astrid_storage::secret::{SecretStore, SecretStoreError};
 
 #[derive(Debug)]
@@ -284,6 +288,125 @@ async fn device_retirement_waits_for_admitted_secret_presence_lookup() {
         .expect("retire device");
     assert!(matches!(
         state.has_secret("known".to_owned()),
+        Err(crate::engine::wasm::bindings::astrid::elicit::host::ErrorCode::Cancelled)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retired_caller_device_cannot_publish_an_elicit_prompt() {
+    let rt = tokio::runtime::Handle::current();
+    let home = tempfile::tempdir().expect("device profile home");
+    let principal = astrid_core::PrincipalId::new("retired-elicit-caller").unwrap();
+    let (mut state, _) = make_host_state_with_secret(rt, "capsule:retired-elicit-caller");
+    state.principal = principal.clone();
+    let key = register_stream_caller(&mut state, home.path());
+    let mut prompts = state
+        .event_bus
+        .subscribe_topic(astrid_events::ipc::Topic::elicit_request().as_str());
+    let cancellation = state.effective_cancel_token();
+    let cache = state.profile_cache.as_ref().expect("live profile cache");
+    assert!(matches!(
+        cache.remove_paired_device(&principal, &key).unwrap(),
+        crate::profile_cache::DeviceRemoval::Removed(_)
+    ));
+    state
+        .device_sessions
+        .retire(&principal, &key)
+        .await
+        .expect("retire device");
+
+    let mut call = tokio::task::spawn_blocking(move || {
+        let mut state = state;
+        let result = state.elicit(ElicitRequest {
+            kind: ElicitType::Text,
+            key: "reply".to_owned(),
+            description: "Reply".to_owned(),
+            options: None,
+            default_value: None,
+        });
+        (state, result)
+    });
+    let result = match tokio::time::timeout(Duration::from_millis(100), &mut call).await {
+        Ok(result) => result.expect("elicit worker"),
+        Err(_) => {
+            cancellation.cancel();
+            call.await.expect("cancelled elicit worker")
+        },
+    };
+    assert!(matches!(
+        result.1,
+        Err(crate::engine::wasm::bindings::astrid::elicit::host::ErrorCode::Cancelled)
+    ));
+    assert!(
+        prompts.try_recv().is_none(),
+        "retired device published a prompt"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn elicit_releases_caller_admission_while_waiting_and_denies_late_reply() {
+    let rt = tokio::runtime::Handle::current();
+    let home = tempfile::tempdir().expect("device profile home");
+    let principal = astrid_core::PrincipalId::new("waiting-elicit-caller").unwrap();
+    let (mut state, secret_store) =
+        make_host_state_with_secret(rt, "capsule:waiting-elicit-caller");
+    state.principal = principal.clone();
+    let key = register_stream_caller(&mut state, home.path());
+    state.invocation_secret_store = Some(secret_store);
+    let bus = state.event_bus.clone();
+    let mut prompts = bus.subscribe_topic(Topic::elicit_request().as_str());
+    let cache = state.profile_cache.clone().expect("live profile cache");
+    let sessions = state.device_sessions.clone();
+
+    let call = tokio::task::spawn_blocking(move || {
+        let mut state = state;
+        state.elicit(ElicitRequest {
+            kind: ElicitType::Text,
+            key: "reply".to_owned(),
+            description: "Reply".to_owned(),
+            options: None,
+            default_value: None,
+        })
+    });
+    let prompt = tokio::time::timeout(Duration::from_secs(2), prompts.recv())
+        .await
+        .expect("live caller publishes promptly")
+        .expect("prompt bus remains open");
+    let AstridEvent::Ipc { message, .. } = &*prompt else {
+        panic!("expected IPC prompt");
+    };
+    let IpcPayload::ElicitRequest { request_id, .. } = &message.payload else {
+        panic!("expected elicit request");
+    };
+    assert!(matches!(
+        cache.remove_paired_device(&principal, &key).unwrap(),
+        crate::profile_cache::DeviceRemoval::Removed(_)
+    ));
+    tokio::time::timeout(Duration::from_secs(2), sessions.retire(&principal, &key))
+        .await
+        .expect("waiting prompt does not hold caller admission")
+        .expect("retire caller");
+
+    let reply = IpcMessage::new(
+        Topic::elicit_response(*request_id),
+        IpcPayload::ElicitResponse {
+            request_id: *request_id,
+            value: Some("late answer".to_owned()),
+            values: None,
+        },
+        uuid::Uuid::nil(),
+    )
+    .with_principal(principal.to_string());
+    bus.publish(AstridEvent::Ipc {
+        message: reply,
+        metadata: EventMetadata::default(),
+    });
+    let result = tokio::time::timeout(Duration::from_secs(2), call)
+        .await
+        .expect("late reply wakes guest")
+        .expect("elicit worker");
+    assert!(matches!(
+        result,
         Err(crate::engine::wasm::bindings::astrid::elicit::host::ErrorCode::Cancelled)
     ));
 }

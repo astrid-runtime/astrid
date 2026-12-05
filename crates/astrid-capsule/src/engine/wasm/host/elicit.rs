@@ -16,6 +16,15 @@ use uuid::Uuid;
 /// Maximum timeout for interactive elicitation (120 seconds).
 const MAX_ELICIT_TIMEOUT_MS: u64 = 120_000;
 
+/// Admit the original caller at the publication edge without retaining its
+/// device session across the potentially long wait for a human response.
+fn publish_for_caller<T>(state: &HostState, publish: impl FnOnce() -> T) -> Result<T, ErrorCode> {
+    let _device = state
+        .begin_device_operation()
+        .map_err(|()| ErrorCode::Cancelled)?;
+    Ok(publish())
+}
+
 #[path = "elicit/hosted_settlement.rs"]
 mod hosted_settlement;
 #[path = "elicit/private_secret.rs"]
@@ -292,36 +301,45 @@ impl elicit::Host for HostState {
             None
         };
         if let Some(uid) = hosted_owner {
+            let state_for_publish: &HostState = self;
             let response =
                 util::bounded_block_on_cancellable(&runtime, &budget, &cancellation, async move {
-                    let wait =
-                        bus.register_hosted_elicit(request_id, principal.clone(), uid, expected)?;
-                    bus.publish(prompt);
-                    let reply = tokio::time::timeout(timeout, wait.recv()).await.ok()??;
+                    let wait = bus
+                        .register_hosted_elicit(request_id, principal.clone(), uid, expected)
+                        .ok_or(ErrorCode::Timeout)?;
+                    publish_for_caller(state_for_publish, || bus.publish(prompt))?;
+                    let reply = tokio::time::timeout(timeout, wait.recv())
+                        .await
+                        .ok()
+                        .flatten()
+                        .ok_or(ErrorCode::Timeout)?;
                     response_matches(principal.as_str(), Some(uid), request_id, reply.event())
                         .then_some(reply)
+                        .ok_or(ErrorCode::Timeout)
                 })
-                .flatten()
-                .ok_or(ErrorCode::Timeout)?;
+                .ok_or(ErrorCode::Timeout)??;
             return hosted_settlement::finish(self, &request, uid, response, operation);
         }
 
         let _operation = operation;
+        let state_for_publish: &HostState = self;
         let event =
             util::bounded_block_on_cancellable(&runtime, &budget, &cancellation, async move {
                 let mut receiver = bus.subscribe_topic(Topic::elicit_response(request_id).as_str());
-                bus.publish(prompt);
-                await_matching_elicit_response(
-                    &mut receiver,
-                    principal.as_str(),
-                    &capsule,
-                    request_id,
-                    owner,
-                    timeout,
+                publish_for_caller(state_for_publish, || bus.publish(prompt))?;
+                Ok::<_, ErrorCode>(
+                    await_matching_elicit_response(
+                        &mut receiver,
+                        principal.as_str(),
+                        &capsule,
+                        request_id,
+                        owner,
+                        timeout,
+                    )
+                    .await,
                 )
-                .await
             })
-            .flatten();
+            .ok_or(ErrorCode::Timeout)??;
 
         // Extract the response, mapping the inner IPC reply into the typed
         // `ElicitResponse` variant required by the WIT contract. The principal
@@ -336,6 +354,12 @@ impl elicit::Host for HostState {
         {
             return Err(ErrorCode::Cancelled);
         }
+        let _device = if event.is_some() {
+            self.begin_device_operation()
+                .map_err(|()| ErrorCode::Cancelled)?
+        } else {
+            None
+        };
         let response = match event {
             Some(event) => {
                 let AstridEvent::Ipc { message, .. } = &*event else {

@@ -72,6 +72,7 @@ pub(super) fn collect(
     let secret_key = waiter.identity().key().clone();
     let bus = state.event_bus.clone();
     let cancellation = state.effective_cancel_token();
+    let state_for_publish: &HostState = state;
     let reply = super::util::bounded_block_on_cancellable(
         &state.runtime_handle,
         &state.blocking_semaphore,
@@ -79,7 +80,9 @@ pub(super) fn collect(
         async move {
             // Publish only after admission to the blocking-operation budget.
             // The owned waiter is dropped on timeout or capsule cancellation.
-            if !bus.publish_native_prompt(&event, waiter.prompt_lease()) {
+            if !super::publish_for_caller(state_for_publish, || {
+                bus.publish_native_prompt(&event, waiter.prompt_lease())
+            })? {
                 return Err(ErrorCode::InvalidInput);
             }
             tokio::time::timeout(
