@@ -516,6 +516,11 @@ For non-rename recovery the checked receipt decision stops before host repair
 or intent retirement if the observed catalog transition is unexpected. An
 unchanged edit only clears its intent. A repaired edit publishes the active
 receipt for that intent after the native repair completes.
+Rename recovery invokes the host move only after the checked catalog
+classifier observes the committed source and destination identities. The
+checked host handoff reports success only after the adapter succeeds for
+the supplied operands. Native identity observation and the move itself
+remain adapter obligations.
 Owner conversion, filesystem construction, confinement,
 host filesystem operations and worker completion require further refinement.
 

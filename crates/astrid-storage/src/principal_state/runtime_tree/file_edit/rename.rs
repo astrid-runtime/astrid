@@ -1,5 +1,5 @@
 //! Recover ordered system mount rename operands against the committed catalog.
-use super::rename_decision::{self, Phase};
+use super::rename_decision;
 use super::rename_host::{self, Endpoint};
 use super::{
     AstridHome, ContentName, RuntimePrincipalStore, StateOwner, StorageResult, tree_error,
@@ -140,14 +140,22 @@ impl Rename {
         let (from, to) = operands(home, &self.source, &self.target)?;
         let current_source = scope_digest(home, store, &from, self.directory)?;
         let current_target = scope_digest(home, store, &to, self.directory)?;
-        match rename_decision::classify(
+        let phase = rename_decision::classify(
             self.source_catalogue,
             self.target_catalogue,
             current_source,
             current_target,
-        ) {
-            Phase::Unchanged => Ok(false),
-            Phase::Committed => {
+        );
+        rename_decision::finish(
+            phase,
+            (from, to),
+            || {
+                tree_error(
+                    home.root(),
+                    "system mount rename catalog changed unexpectedly",
+                )
+            },
+            |(from, to)| {
                 rename_host::finish(
                     home.root(),
                     Path::new(from.as_str()),
@@ -156,14 +164,10 @@ impl Rename {
                     self.source_host,
                     self.target_host,
                 )
-                .map_err(|error| tree_error(home.root(), error))?;
-                Ok(true)
+                .map(|()| true)
+                .map_err(|error| tree_error(home.root(), error))
             },
-            Phase::Unexpected => Err(tree_error(
-                home.root(),
-                "system mount rename catalog changed unexpectedly",
-            )),
-        }
+        )
     }
 }
 

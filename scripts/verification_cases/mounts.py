@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "rename recovery acknowledges a host move without invoking it",
+            Path("crates/astrid-storage/src/principal_state/runtime_tree/file_edit/rename_decision.rs"),
+            lambda text: replace_once(
+                text,
+                "        Phase::Committed => apply(paths),",
+                "        Phase::Committed => Ok(true),",
+            ),
+        ),
+        (
             "system mount recovery clears the intent after an unexpected catalog change",
             Path("crates/astrid-storage/src/principal_state/runtime_tree/file_edit/decision.rs"),
             lambda text: replace_once(

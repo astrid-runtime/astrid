@@ -6,6 +6,25 @@ verus! {
 #[derive(PartialEq, Eq)]
 pub(super) enum Phase { Unchanged, Committed, Unexpected }
 
+/// Only the committed phase can invoke the native rename adapter.
+pub(super) fn finish<P, E, Move: FnOnce(P) -> Result<bool, E>, Unexpected: FnOnce() -> E>(
+    phase: Phase, paths: P, unexpected: Unexpected, apply: Move,
+) -> (result: Result<bool, E>)
+    requires phase == Phase::Committed ==> apply.requires((paths,)),
+        phase == Phase::Unexpected ==> unexpected.requires(()),
+    ensures match phase {
+        Phase::Unchanged => result == Ok(false),
+        Phase::Unexpected => result matches Err(error) && unexpected.ensures((), error),
+        Phase::Committed => apply.ensures((paths,), result),
+    },
+{
+    match phase {
+        Phase::Unchanged => Ok(false),
+        Phase::Unexpected => Err(unexpected()),
+        Phase::Committed => apply(paths),
+    }
+}
+
 fn equal(a:Option<[u8;32]>,b:Option<[u8;32]>) -> (same:bool)
     ensures same == (a == b),
 {
