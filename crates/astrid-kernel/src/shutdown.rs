@@ -45,7 +45,7 @@ impl Kernel {
     ///
     /// # Errors
     /// Returns a storage error when native storage is unavailable or exclusive
-    /// handoff fails. MCP cleanup and ancillary close errors stay with the
+    /// handoff fails. Mount and MCP cleanup and ancillary close errors stay with the
     /// returned token for reporting after final packing.
     /// Projection validation and publication are deferred to the finalizer.
     #[cfg(not(target_family = "wasm"))]
@@ -74,7 +74,7 @@ impl Kernel {
     ///
     /// # Errors
     /// Returns a storage error when native storage is unavailable or retention
-    /// validation fails. MCP cleanup errors stay with the returned custody for
+    /// validation fails. Mount and MCP cleanup errors stay with the returned custody for
     /// reporting after final packing.
     #[cfg(not(target_family = "wasm"))]
     pub async fn shutdown_retain_pending(
@@ -117,17 +117,20 @@ impl Kernel {
         tracing::info!(reason = ?reason, "Kernel shutting down");
         self.shutdown_tx.send_replace(true);
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-        let ((), mcp_shutdown) = tokio::join!(
+        let (mount_shutdown, mcp_shutdown) = tokio::join!(
             async {
                 let drained = self.runtime_work.close_and_drain().await;
-                crate::storage_mount::drain_shutdown_mounts(self, drained).await;
+                crate::storage_mount::drain_shutdown_mounts(self, drained).await
             },
             self.mcp.shutdown(),
         );
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-        let mcp_shutdown: Result<(), astrid_storage::StorageError> = {
+        let (mount_shutdown, mcp_shutdown): (
+            astrid_storage::StorageResult<()>,
+            astrid_storage::StorageResult<()>,
+        ) = {
             self.runtime_work.close().await;
-            Ok(())
+            (Ok(()), Ok(()))
         };
         tracing::info!("Kernel lifecycle work quiesced");
 
@@ -174,7 +177,12 @@ impl Kernel {
         // projection only after the host task runtime has stopped.
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         self.audit_sink.shutdown();
-        mcp_shutdown
+        match (mount_shutdown, mcp_shutdown) {
+            (Err(mount), Err(mcp)) => Err(astrid_storage::StorageError::Internal(format!(
+                "{mount}; additionally: {mcp}"
+            ))),
+            (mount, mcp) => mount.and(mcp),
+        }
     }
 
     #[cfg(unix)]

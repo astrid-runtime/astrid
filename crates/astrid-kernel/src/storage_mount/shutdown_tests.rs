@@ -217,3 +217,52 @@ async fn failed_mount_cleanup_retains_the_sealed_lease_for_retry() {
     assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
     assert!(!lease.resource_path.exists());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retained_shutdown_reports_mount_cleanup_error_and_drains_other_leases() {
+    use astrid_storage::principal_state::RuntimeLifecycleGuard;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let finalizer = RuntimeLifecycleGuard::acquire(&home).unwrap();
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let mount = |path: &'static str| {
+        issue_lease(
+            &kernel,
+            caller.clone(),
+            false,
+            StorageProviderViewV1::Principal(caller.clone()),
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadOnly,
+            "test-provider".to_owned(),
+            temporary.path().join(path),
+        )
+    };
+    let blocked = mount("blocked").await.unwrap();
+    let peer = mount("peer").await.unwrap();
+    let retained = blocked.resource_path.join("retained");
+    std::fs::write(&retained, b"keep").unwrap();
+    let pending = kernel.shutdown_retain_pending(None).await.unwrap();
+    assert!(
+        !kernel
+            .storage_mounts
+            .get(&blocked.mount_id)
+            .unwrap()
+            .is_live()
+    );
+    assert!(!kernel.storage_mounts.contains_key(&peer.mount_id));
+    assert!(!peer.resource_path.exists());
+
+    let receipt = pending.handoff_for_finalization().unwrap();
+    let error = finalizer.finish_retained(receipt).unwrap_err().to_string();
+    assert!(
+        error.contains(&format!("clean up storage mount {}", blocked.mount_id)),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&retained).unwrap(), b"keep");
+    std::fs::remove_file(retained).unwrap();
+    revoke_lease(&kernel, &caller, false, blocked.mount_id)
+        .await
+        .unwrap();
+}

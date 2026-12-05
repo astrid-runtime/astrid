@@ -549,7 +549,7 @@ fn owned_lease(
 pub(crate) async fn drain_shutdown_mounts(
     kernel: &Kernel,
     drained: crate::runtime_work::DrainedWork<'_>,
-) {
+) -> astrid_storage::StorageResult<()> {
     let kernel = drained.acknowledge(&kernel.runtime_work, kernel);
     let snapshot = {
         let _issues = kernel.pending_mount_issues.lock();
@@ -562,10 +562,17 @@ pub(crate) async fn drain_shutdown_mounts(
     let sealed = lease_authority::shutdown::seal_snapshot(snapshot, |lease| {
         StorageMountLeaseState::seal_callbacks(lease);
     });
+    let mut failures = Vec::new();
     for lease in sealed {
         if let Err(error) = retire_lease(Some(kernel), &lease).await {
             tracing::warn!(mount_id = %lease.issued.scope.id, %error, "Mount cleanup failed during shutdown");
+            failures.push(error);
         }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(astrid_storage::StorageError::Internal(failures.join("; ")))
     }
 }
 
