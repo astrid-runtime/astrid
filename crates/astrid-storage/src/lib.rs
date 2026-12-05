@@ -104,7 +104,7 @@ pub use ownership::{
     FleetRecord, OwnershipError, OwnershipSnapshot, OwnershipStore, PrincipalDeletionGuard,
     UnownedPrincipalDeferral, UnownedPrincipalReconciliation,
 };
-pub use principal_directory::PrincipalDirectory;
+pub use principal_directory::{PrincipalDirectory, RetirementReplayError};
 #[cfg(feature = "keychain")]
 pub use secret::build_keychain_secret_store;
 pub use secret::{
