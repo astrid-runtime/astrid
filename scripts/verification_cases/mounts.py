@@ -105,8 +105,17 @@ def defects():
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(
                 text,
-                "        let lease = &mut leases[i];\n        lease.close();",
-                "        let lease = &mut leases[i];",
+                "        lease.0.close();\n",
+                "",
+            ),
+        ),
+        (
+            "orderly shutdown leaves mount connections undrained",
+            Path("verification/hosted_runtime_work.rs"),
+            lambda text: replace_once(
+                text,
+                "        drain_sealed_mount(&mut lease.1, connections, ());\n",
+                "",
             ),
         ),
         (

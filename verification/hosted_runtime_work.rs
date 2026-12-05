@@ -44,11 +44,12 @@ fn close_before_finishing(state: &mut State) -> (drained: bool)
 }
 
 // Shutdown closes issuance, finishes outstanding issuances, then closes
-// the callback gates of the resulting leases. No lease can be admitted
+// both gates of each resulting lease before draining any of them.
+// No lease can be admitted
 // between the issuance drain and storage finalization.
 fn shutdown_mounts_before_storage(
     issuance: &mut State,
-    leases: &mut Vec<State>,
+    leases: &mut Vec<(State, State)>,
     issuance_count: usize,
 )
     requires old(issuance).parts().1 == issuance_count,
@@ -56,7 +57,8 @@ fn shutdown_mounts_before_storage(
         final(issuance).parts() == (true, 0usize),
         final(leases)@.len() == old(leases)@.len(),
         forall |i: int| 0 <= i < final(leases)@.len() ==>
-            #[trigger] final(leases)@[i].parts() == (true, 0usize),
+            (#[trigger] final(leases)@[i].0.parts()) == (true, 0usize)
+                && final(leases)@[i].1.parts() == (true, 0usize),
 {
     issuance.close();
     drain_sealed_mount(issuance, issuance_count, ());
@@ -68,11 +70,13 @@ fn shutdown_mounts_before_storage(
         invariant
             0 <= i <= leases@.len(),
             leases@.len() == old(leases)@.len(),
-            forall |j: int| 0 <= j < i ==> #[trigger] leases@[j].parts().0,
+            forall |j: int| 0 <= j < i ==>
+                (#[trigger] leases@[j].0.parts()).0 && leases@[j].1.parts().0,
         decreases leases@.len() - i,
     {
         let lease = &mut leases[i];
-        lease.close();
+        lease.0.close();
+        lease.1.close();
         i += 1;
     }
 
@@ -81,15 +85,19 @@ fn shutdown_mounts_before_storage(
         invariant
             0 <= i <= leases@.len(),
             leases@.len() == old(leases)@.len(),
-            forall |j: int| 0 <= j < leases@.len() ==> #[trigger] leases@[j].parts().0,
-            forall |j: int| 0 <= j < i ==> #[trigger] leases@[j].parts() == (true, 0usize),
+            forall |j: int| 0 <= j < leases@.len() ==>
+                (#[trigger] leases@[j].0.parts()).0 && leases@[j].1.parts().0,
+            forall |j: int| 0 <= j < i ==>
+                (#[trigger] leases@[j].0.parts()) == (true, 0usize)
+                    && leases@[j].1.parts() == (true, 0usize),
         decreases leases@.len() - i,
     {
-        assert(leases@[i as int].parts().0);
+        assert(leases@[i as int].0.parts().0);
         let lease = &mut leases[i];
-        assert(lease.parts().0);
-        let active = lease.active_count();
-        drain_sealed_mount(lease, active, ());
+        let callbacks = lease.0.active_count();
+        drain_sealed_mount(&mut lease.0, callbacks, ());
+        let connections = lease.1.active_count();
+        drain_sealed_mount(&mut lease.1, connections, ());
         i += 1;
     }
 }

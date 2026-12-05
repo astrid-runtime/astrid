@@ -497,9 +497,10 @@ failure. A missing path counts as already cleaned.
 The acknowledgement identifies the drained lease. Registry exclusion and
 filesystem cleanup remain native adapter obligations.
 The orderly shutdown proof consumer drains the issuance gate, then seals
-every gate in the resulting lease snapshot before waiting for any callback
-drain. It establishes that no new issuance can enter and that all supplied
-lease gates are sealed and empty. The hosted runtime holds a lifecycle work
+the callback and connection gates of every lease in the snapshot before
+draining any lease. It establishes that no new issuance can enter and
+that both gates on every supplied lease are sealed and empty. The hosted
+runtime holds a lifecycle work
 permit through mount publication and requires drain evidence from the same
 kernel gate before collecting the live lease snapshot. Its checked snapshot
 consumer passes every selected allocation to callback sealing and forwards
