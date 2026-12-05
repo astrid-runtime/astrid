@@ -3,6 +3,9 @@ use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 
 use super::*;
 
+#[path = "retirement_retry_tests.rs"]
+mod retirement_retry_tests;
+
 #[cfg(unix)]
 #[path = "cleanup_tests.rs"]
 mod cleanup_tests;
@@ -288,7 +291,7 @@ fn callback_endpoint_is_present(path: &Path) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn idle_tick_drains_an_in_flight_read_and_keeps_another_mount() {
+async fn retirement_drains_an_in_flight_read_and_keeps_another_mount() {
     let root = tempfile::tempdir().unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(root.path().join(".astrid"));
     let kernel = Arc::new(crate::test_kernel_with_home(home).await);
@@ -302,16 +305,27 @@ async fn idle_tick_drains_an_in_flight_read_and_keeps_another_mount() {
     let second_mount_id = second.mount_id;
     let second_callback = second.callback_path.clone();
     let read = tokio::spawn(async move {
-        callback(
-            &first,
-            &first.lease_token,
-            StorageFilesystemOperationV1::Read {
+        let mut stream = local_transport::connect(&first.callback_path)
+            .await
+            .unwrap();
+        let request = StorageFilesystemRequestV2 {
+            protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V2,
+            request_id: "retiring-read".to_owned(),
+            lease_token: first.lease_token,
+            operation: encode_operation_v2(StorageFilesystemOperationV1::Read {
                 path: "idle.txt".to_owned(),
                 offset: 0,
                 length: 1,
-            },
-        )
-        .await
+            }),
+        };
+        let bytes = serde_json::to_vec(&request).unwrap();
+        stream
+            .write_all(&u32::try_from(bytes.len()).unwrap().to_be_bytes())
+            .await
+            .unwrap();
+        stream.write_all(&bytes).await.unwrap();
+        let mut byte = [0];
+        stream.read(&mut byte).await
     });
     gate.entered.acquire().await.unwrap().forget();
     assert_eq!(state.in_flight_mutations.load(Ordering::Acquire), 0);
@@ -319,9 +333,8 @@ async fn idle_tick_drains_an_in_flight_read_and_keeps_another_mount() {
     state.expiry.elapse_idle_for_test();
     let detach_state = Arc::clone(&state);
     let detach_kernel = Arc::clone(&kernel);
-    let detach = tokio::spawn(async move {
-        expire_idle_lease(Some(detach_kernel.as_ref()), &detach_state).await
-    });
+    let detach =
+        tokio::spawn(async move { retire_lease(detach_kernel.as_ref(), &detach_state).await });
     while !state.revoked.load(Ordering::Acquire) {
         tokio::task::yield_now().await;
     }
@@ -335,11 +348,12 @@ async fn idle_tick_drains_an_in_flight_read_and_keeps_another_mount() {
     assert!(callback_endpoint_is_present(&first_callback));
     assert!(callback_endpoint_is_present(&second_callback));
     gate.release.add_permits(1);
-    assert!(matches!(
-        read.await.unwrap(),
-        StorageFilesystemOutcomeV1::Failure(error) if error.code == "stale-lease"
-    ));
-    assert!(detach.await.unwrap());
+    let result = read.await.unwrap();
+    assert!(
+        matches!(&result, Ok(0))
+            || result.is_err_and(|error| error.kind() == io::ErrorKind::ConnectionReset)
+    );
+    detach.await.unwrap().unwrap();
     assert!(!kernel.storage_mounts.contains_key(&first_mount_id));
     assert!(kernel.storage_mounts.contains_key(&second_mount_id));
     assert!(!callback_endpoint_is_present(&first_callback));
