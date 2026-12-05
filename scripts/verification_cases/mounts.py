@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "a system projection edit acknowledges before flushing its receipt",
+            Path("crates/astrid-storage/src/principal_state/runtime_tree/edit_receipt.rs"),
+            lambda text: replace_once(
+                text,
+                "Ok(()) => flush(),",
+                "Ok(()) => Ok(()),",
+            ),
+        ),
+        (
             "a system projection edit accepts an ancestor of a protected runtime path",
             Path("crates/astrid-storage/src/principal_state/runtime_tree/file_edit/path_policy.rs"),
             lambda text: replace_once(

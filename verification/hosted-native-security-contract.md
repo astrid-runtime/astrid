@@ -508,6 +508,10 @@ predicate. On the spelling supplied by the platform adapter it rejects
 noncanonical paths, excluded paths, and ancestors or descendants of the
 protected component names. Platform case folding, exclusion classification,
 and directory-handle operations remain adapter obligations.
+The production receipt publication checks the exact pending edit marker
+when replacing it with the active receipt. The checked sequencing returns
+success only after replacement and flush both succeed. Crash durability still
+depends on the exact-match catalog operation, flush semantics and replay.
 Owner conversion, filesystem construction, confinement,
 host filesystem operations and worker completion require further refinement.
 

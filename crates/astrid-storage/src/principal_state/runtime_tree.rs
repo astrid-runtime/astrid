@@ -19,6 +19,7 @@ use super::{
 use super::runtime_tree_active as active;
 mod active_receipt;
 pub(super) mod admission;
+mod edit_receipt;
 mod empty_logs;
 pub(super) mod file_edit;
 #[cfg(test)]
@@ -628,23 +629,27 @@ fn establish_active_receipt_and_finish_edit(
         })
         .collect::<Vec<_>>();
     let receipt = receipt_ingest(home, ReceiptPhase::Active, &entries, None)?;
-    if let Some((marker, file)) = intent {
+    let replaced = if let Some((marker, file)) = intent {
         let expectation =
             crate::content::ContentBatchExpectation::exact([(marker.clone(), Some(file))]);
-        store.replace_contiguous_files_with_expectation(
-            StateOwner::System,
-            [receipt],
-            &[marker],
-            None,
-            Some(&expectation).into(),
-        )?;
+        store
+            .replace_contiguous_files_with_expectation(
+                StateOwner::System,
+                [receipt],
+                &[marker],
+                None,
+                Some(&expectation).into(),
+            )
+            .map(|_| ())
     } else {
-        store.replace_contiguous_files_removing_exact(StateOwner::System, [receipt], &[], None)?;
-    }
-    store
-        .content()
-        .flush()
-        .map_err(|error| tree_error(home.root(), format!("flush active receipt: {error}")))
+        store.replace_contiguous_files_removing_exact(StateOwner::System, [receipt], &[], None)
+    };
+    edit_receipt::flush_after_replace(replaced, || {
+        store
+            .content()
+            .flush()
+            .map_err(|error| tree_error(home.root(), format!("flush active receipt: {error}")))
+    })
 }
 
 fn publish_active_projection(

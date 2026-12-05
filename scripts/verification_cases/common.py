@@ -107,6 +107,7 @@ INPUTS = [
     Path("crates/astrid-kernel/src/kernel_router/admin/audit_handlers/export_window.rs"),
     Path("crates/astrid-gateway/src/routes/audit/owner.rs"),
     Path("crates/astrid-storage/src/principal_state/runtime_tree/file_edit/decision.rs"),
+    Path("crates/astrid-storage/src/principal_state/runtime_tree/edit_receipt.rs"),
     Path("crates/astrid-storage/src/principal_state/runtime_tree/file_edit/path_policy.rs"),
     Path("crates/astrid-storage/src/principal_state/runtime_tree/file_edit/rename_decision.rs"),
     Path("crates/astrid-kernel/src/storage_mount/admin_projection/commit.rs"),
