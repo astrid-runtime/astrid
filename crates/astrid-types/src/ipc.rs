@@ -29,6 +29,23 @@ pub struct ResponseTicket {
     live: Weak<AtomicBool>,
 }
 
+/// Host-observed fields of a broker reply ticket at one admission point.
+/// The liveness bit can change after this snapshot, so egress observes it again.
+pub struct ResponseTicketIdentity<'a> {
+    /// Exact reply topic selected at request dispatch.
+    pub topic: &'a Topic,
+    /// Effective principal of the admitted request.
+    pub principal: &'a str,
+    /// Host-minted request owner.
+    pub owner: RequestOwnerId,
+    /// Source UUID of the selected producer.
+    pub source_id: Uuid,
+    /// Runtime incarnation selected for the request.
+    pub generation: u64,
+    /// One atomic liveness observation; callers must recheck at later admissions.
+    pub live: bool,
+}
+
 impl PartialEq for ResponseTicket {
     fn eq(&self, other: &Self) -> bool {
         self.topic == other.topic
@@ -43,6 +60,19 @@ impl PartialEq for ResponseTicket {
 impl Eq for ResponseTicket {}
 
 impl ResponseTicket {
+    /// Observe the immutable identity and current liveness for one admission.
+    #[must_use]
+    pub fn identity(&self) -> ResponseTicketIdentity<'_> {
+        ResponseTicketIdentity {
+            topic: &self.topic,
+            principal: &self.principal,
+            owner: self.owner,
+            source_id: self.source_id,
+            generation: self.generation,
+            live: self.is_live(),
+        }
+    }
+
     /// Constructed only by a host generation admission gate.
     #[must_use]
     pub fn from_host_generation(

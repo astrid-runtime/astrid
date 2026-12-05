@@ -231,8 +231,38 @@ mod tests {
             .response_ticket(topic.clone(), "alice".into(), owner, source, 7)
             .unwrap();
         assert!(ticket.authorizes(&topic, "alice", Some(owner), source, Some(7)));
+        assert!(crate::ipc::ticket_authorizes(
+            &ticket,
+            &topic,
+            "alice",
+            Some(owner),
+            source,
+            Some(7),
+        ));
+        assert!(crate::ipc::ticket_matches_frame(
+            &ticket,
+            &topic,
+            "alice",
+            Some(owner),
+            source,
+        ));
+        assert!(!crate::ipc::ticket_authorizes(
+            &ticket,
+            &topic,
+            "alice",
+            Some(owner),
+            source,
+            Some(8),
+        ));
         gate.retire();
         assert!(!ticket.is_live());
+        assert!(!crate::ipc::ticket_matches_frame(
+            &ticket,
+            &topic,
+            "alice",
+            Some(owner),
+            source,
+        ));
         gate.publish();
         assert!(
             !ticket.is_live(),

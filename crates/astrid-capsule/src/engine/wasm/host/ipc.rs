@@ -298,7 +298,8 @@ async fn publish_inner(
             .then(|| state.caller_context.as_ref()?.response_ticket.as_ref())
             .flatten()
             .filter(|ticket| {
-                ticket.authorizes(
+                astrid_events::ipc::ticket_authorizes(
+                    ticket,
                     &Topic::from_raw(&topic),
                     principal.as_str(),
                     request_owner,

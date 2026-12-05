@@ -72,7 +72,8 @@ fn response_producer_allows(event: &AstridEvent) -> bool {
     }
     message.response_ticket.as_ref().is_some_and(|ticket| {
         message.principal.as_deref().is_some_and(|principal| {
-            ticket.matches_frame(
+            astrid_events::ipc::ticket_matches_frame(
+                ticket,
                 &message.topic,
                 principal,
                 message.request_owner,

@@ -649,6 +649,8 @@ mod view_owner;
 
 #[path = "../crates/astrid-events/src/route/gate/state.rs"]
 mod route_gate;
+#[path = "../crates/astrid-events/src/ipc_ticket.rs"]
+mod ipc_ticket;
 mod hosted_route_retirement;
 
 #[path = "../crates/astrid-events/src/route/scope.rs"]
