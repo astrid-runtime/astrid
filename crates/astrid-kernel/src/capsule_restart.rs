@@ -3,7 +3,59 @@
 use super::{Kernel, PreparedRuntimeReplacement, capsule_audit};
 use astrid_capsule_types::error::CapsuleError;
 use astrid_core::PrincipalId;
-use std::sync::Arc;
+use std::{
+    ops::{Deref, DerefMut},
+    sync::Arc,
+};
+
+/// Own a ready replacement until its registry publication consumes it. A
+/// cancelled restart must not detach activated run-loop workers by dropping
+/// their `JoinHandle`s without first requesting cancellation and unload.
+struct PendingRestart(Option<PreparedRuntimeReplacement>);
+
+impl PendingRestart {
+    fn new(prepared: PreparedRuntimeReplacement) -> Self {
+        Self(Some(prepared))
+    }
+
+    fn take(&mut self) -> PreparedRuntimeReplacement {
+        self.0.take().expect("pending restart candidate exists")
+    }
+}
+
+impl Deref for PendingRestart {
+    type Target = PreparedRuntimeReplacement;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("pending restart candidate exists")
+    }
+}
+
+impl DerefMut for PendingRestart {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0.as_mut().expect("pending restart candidate exists")
+    }
+}
+
+impl Drop for PendingRestart {
+    fn drop(&mut self) {
+        let Some(mut prepared) = self.0.take() else {
+            return;
+        };
+        let id = prepared.capsule.id().clone();
+        prepared.capsule.retire();
+        prepared.capsule.request_cancel();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                if let Err(error) = prepared.capsule.unload().await {
+                    tracing::warn!(capsule_id = %id, %error, "Failed to unload abandoned restart candidate");
+                }
+            });
+        } else {
+            tracing::error!(capsule_id = %id, "No runtime available to unload abandoned restart candidate");
+        }
+    }
+}
 
 impl Kernel {
     /// Restart the exact runtime generation visible to `principal`. Principal
@@ -42,30 +94,24 @@ impl Kernel {
         principal: &PrincipalId,
         expected_runtime: Option<&astrid_capsule::registry::RuntimeId>,
     ) -> Result<RestartOutcome, anyhow::Error> {
-        let (source_dir, current_runtime) = {
-            let registry = self.capsules.read().await;
-            let capsule = registry
-                .get_for(principal, id)
-                .ok_or_else(|| anyhow::anyhow!("capsule '{id}' not found in registry"))?;
-            let runtime_id = registry
-                .runtime_id_for(principal, id)
-                .ok_or_else(|| anyhow::anyhow!("capsule '{id}' not found in registry"))?;
-            if expected_runtime.is_some_and(|expected| expected != &runtime_id) {
-                return Ok(RestartOutcome::Superseded);
-            }
-            let source_dir = capsule
-                .source_dir()
-                .map(std::path::Path::to_path_buf)
-                .ok_or_else(|| anyhow::anyhow!("capsule '{id}' has no source directory"))?;
-            (source_dir, runtime_id)
+        let Some((source_dir, current_runtime)) =
+            self.restart_source(id, principal, expected_runtime).await?
+        else {
+            return Ok(RestartOutcome::Superseded);
         };
 
         // Prepare and prove a route-gated replacement while the current
         // generation remains visible and healthy. A preparation or readiness
         // failure leaves the running view untouched.
-        let mut prepared = self
-            .prepare_runtime_replacement(id, &source_dir, principal, current_runtime.key().scope())
-            .await?;
+        let mut prepared = PendingRestart::new(
+            self.prepare_runtime_replacement(
+                id,
+                &source_dir,
+                principal,
+                current_runtime.key().scope(),
+            )
+            .await?,
+        );
 
         let identity = capsule_audit::CapsuleIdentity::of(prepared.capsule.as_ref());
         let load_guard = self.capsule_load_lock.lock().await;
@@ -87,10 +133,10 @@ impl Kernel {
             if registry.runtime_id_for(principal, id).as_ref() != Some(&current_runtime) {
                 drop(registry);
                 drop(load_guard);
-                prepared.capsule.request_cancel();
-                prepared.capsule.unload().await?;
+                discard_prepared_runtime(id, &mut prepared).await;
                 return Ok(RestartOutcome::Superseded);
             }
+            let prepared = prepared.take();
             let replaced = if prepared.system_runtime {
                 match registry.try_replace_system_runtime_reserved(
                     &current_runtime,
@@ -150,6 +196,30 @@ impl Kernel {
         Ok(outcome)
     }
 
+    async fn restart_source(
+        &self,
+        id: &astrid_capsule_types::CapsuleId,
+        principal: &PrincipalId,
+        expected_runtime: Option<&astrid_capsule::registry::RuntimeId>,
+    ) -> Result<Option<(std::path::PathBuf, astrid_capsule::registry::RuntimeId)>, anyhow::Error>
+    {
+        let registry = self.capsules.read().await;
+        let capsule = registry
+            .get_for(principal, id)
+            .ok_or_else(|| anyhow::anyhow!("capsule '{id}' not found in registry"))?;
+        let runtime_id = registry
+            .runtime_id_for(principal, id)
+            .ok_or_else(|| anyhow::anyhow!("capsule '{id}' not found in registry"))?;
+        if expected_runtime.is_some_and(|expected| expected != &runtime_id) {
+            return Ok(None);
+        }
+        let source_dir = capsule
+            .source_dir()
+            .map(std::path::Path::to_path_buf)
+            .ok_or_else(|| anyhow::anyhow!("capsule '{id}' has no source directory"))?;
+        Ok(Some((source_dir, runtime_id)))
+    }
+
     async fn quiesce_old_generation(
         &self,
         id: &astrid_capsule_types::CapsuleId,
@@ -194,13 +264,14 @@ impl Kernel {
 
 async fn discard_prepared_runtime(
     id: &astrid_capsule_types::CapsuleId,
-    prepared: &mut PreparedRuntimeReplacement,
+    prepared: &mut PendingRestart,
 ) {
     prepared.capsule.retire();
     prepared.capsule.request_cancel();
     if let Err(cleanup) = prepared.capsule.unload().await {
         tracing::warn!(capsule_id = %id, %cleanup, "Failed to unload rejected replacement candidate");
     }
+    drop(prepared.take());
 }
 
 /// Whether [`Kernel::restart_capsule`] fully tore the old instance down.
