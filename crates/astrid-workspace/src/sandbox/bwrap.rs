@@ -267,6 +267,7 @@ impl ProcessSandboxConfig {
         let mut pins = Vec::new();
         for path in std::iter::once(&self.writable_root).chain(&self.extra_write_paths) {
             let (resolved, file) = open_bind_source(path)?;
+            self.validate_lifecycle_grant(&resolved)?;
             if let Some(root) = &self.protected_runtime_home {
                 let home = astrid_core::dirs::AstridHome::from_path(root);
                 super::runtime_media::validate_mcp_grants(&home, [resolved.as_path()])?;
@@ -344,19 +345,7 @@ impl ProcessSandboxConfig {
             ]);
         }
 
-        // Drop all namespaces
-        args.push(OsString::from("--unshare-all"));
-
-        // Conditionally re-enable network
-        if self.allow_network {
-            args.push(OsString::from("--share-net"));
-        }
-
-        // Prevent orphan processes
-        args.push(OsString::from("--die-with-parent"));
-
-        // Separator before the inner command
-        args.push(OsString::from("--"));
+        super::bwrap_flags::finish(&mut args, self.allow_network, OsString::from);
 
         SandboxPrefix {
             program: OsString::from(packaged_bwrap_path().unwrap_or(PACKAGED_BWRAP_PATHS[0])),

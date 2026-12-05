@@ -1,9 +1,12 @@
 //! Bounded connection input admission and independently scheduled control.
 
+use astrid_core::profile::device_sessions::DeviceSession;
+use tokio::io::AsyncWrite;
+
 use super::{
-    AuthenticatedIdentity, EventBus, IpcMessage, IpcPayload, LocalWriteHalf, Topic,
-    ValidatedIngress, egress, private_elicit, process_validated_inbound, readiness, routing,
-    validate_ingress, write_ingress_refusal, write_message,
+    AuthenticatedIdentity, EventBus, IpcMessage, IpcPayload, Topic, ValidatedIngress, egress,
+    private_elicit, process_validated_inbound, readiness, routing, validate_ingress,
+    write_ingress_refusal, write_message,
 };
 
 type InputSlots<'a, 'b> = (
@@ -20,21 +23,23 @@ pub(super) struct PendingInput<'a> {
 }
 
 impl<'a> PendingInput<'a> {
+    #[cfg(all(test, unix))]
     pub(super) fn new(
         bus: &'a EventBus,
         identity: &'a AuthenticatedIdentity,
         receiver: &'a egress::Subscription,
         message: IpcMessage,
     ) -> Self {
-        Self::with_readiness(bus, identity, receiver, message, None)
+        Self::with_device_session(bus, identity, receiver, message, None, None)
     }
 
-    pub(super) fn with_readiness(
+    pub(super) fn with_device_session(
         bus: &'a EventBus,
         identity: &'a AuthenticatedIdentity,
         receiver: &'a egress::Subscription,
         message: IpcMessage,
         probe: Option<&'a astrid_core::kernel_api::CapsuleTopicProbe>,
+        device_session: Option<&'a DeviceSession>,
     ) -> Self {
         let chat_session = input_chat_session(&message);
         let starts_turn = chat_session.is_some() && !routing::is_cancel_turn(&message.payload);
@@ -50,6 +55,7 @@ impl<'a> PendingInput<'a> {
                     identity.principal.as_str(),
                     receiver,
                     validated,
+                    device_session,
                 )
                 .await
             }),
@@ -73,7 +79,7 @@ pub(super) async fn wait_pending(input: &mut Option<PendingInput<'_>>) -> Result
 }
 
 pub(super) async fn complete_pending(
-    writer: &mut LocalWriteHalf,
+    writer: &mut (impl AsyncWrite + Unpin),
     identity: &AuthenticatedIdentity,
     input: &mut Option<PendingInput<'_>>,
     result: Result<(), &'static str>,
@@ -87,7 +93,7 @@ pub(super) async fn complete_pending(
 }
 
 pub(super) async fn handle_connection_input<'a>(
-    writer: &mut LocalWriteHalf,
+    writer: &mut (impl AsyncWrite + Unpin),
     bus: &'a EventBus,
     identity: &'a AuthenticatedIdentity,
     receiver: &'a egress::Subscription,
@@ -113,7 +119,12 @@ pub(super) async fn handle_connection_input<'a>(
         settle_ready_input(writer, identity, pending).await?;
     }
     if message.topic.as_str() == private_elicit::REPLY_TOPIC {
-        let response = private_elicit::respond(identity, services.private_elicits, message);
+        let response = private_elicit::respond(
+            identity,
+            services.device_session,
+            services.private_elicits,
+            message,
+        );
         write_message(writer, &response).await
     } else if message.topic.as_str() == routing::CHAT_REQUEST_TOPIC
         && routing::is_cancel_turn(&message.payload)
@@ -130,7 +141,14 @@ pub(super) async fn handle_connection_input<'a>(
             .await;
         }
         if cancellation.is_none() {
-            *cancellation = Some(PendingInput::new(bus, identity, receiver, message));
+            *cancellation = Some(PendingInput::with_device_session(
+                bus,
+                identity,
+                receiver,
+                message,
+                None,
+                services.device_session,
+            ));
             return Ok(());
         }
         write_ingress_refusal(
@@ -146,7 +164,14 @@ pub(super) async fn handle_connection_input<'a>(
             .is_ok_and(|owner| owner.is_some())
         {
             if control.is_none() {
-                *control = Some(PendingInput::new(bus, identity, receiver, message));
+                *control = Some(PendingInput::with_device_session(
+                    bus,
+                    identity,
+                    receiver,
+                    message,
+                    None,
+                    services.device_session,
+                ));
                 return Ok(());
             }
             return write_ingress_refusal(
@@ -167,19 +192,20 @@ pub(super) async fn handle_connection_input<'a>(
         )
         .await
     } else {
-        *pending = Some(PendingInput::with_readiness(
+        *pending = Some(PendingInput::with_device_session(
             bus,
             identity,
             receiver,
             message,
             services.topic_probe,
+            services.device_session,
         ));
         Ok(())
     }
 }
 
 async fn settle_ready_input(
-    writer: &mut LocalWriteHalf,
+    writer: &mut (impl AsyncWrite + Unpin),
     identity: &AuthenticatedIdentity,
     input: &mut Option<PendingInput<'_>>,
 ) -> std::io::Result<()> {
@@ -199,7 +225,7 @@ async fn settle_ready_input(
 }
 
 async fn cancel_pending_input(
-    writer: &mut LocalWriteHalf,
+    writer: &mut (impl AsyncWrite + Unpin),
     identity: &AuthenticatedIdentity,
     receiver: &egress::Subscription,
     message: &IpcMessage,

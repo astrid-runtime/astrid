@@ -1,0 +1,449 @@
+//! Compose production admission, shutdown, release and the drain observation.
+use crate::runtime_work_state::State;
+use vstd::prelude::*;
+
+verus! {
+
+fn rename_parent_sync_requires_destination<E, Source: FnOnce() -> Result<(), E>>(
+    destination: Result<(), E>, sync_source: Source,
+) -> (result: Result<(), E>)
+    requires destination.is_ok() ==> sync_source.requires(()),
+    ensures
+        result.is_ok() ==> destination.is_ok() && sync_source.ensures((), result),
+        destination.is_err() ==> result == destination,
+{
+    crate::mount_edit_receipt::flush_after_replace(destination, sync_source)
+}
+
+fn unexpected_mount_recovery_keeps_intent<P, F>(
+    path: P, previous: [u8; 32], current: [u8; 32], file: F,
+) -> (receipt: Option<bool>)
+    requires previous != current,
+    ensures receipt.is_none(),
+{
+    use crate::mount_file_recovery::{Mode, select};
+    select(path, Mode::RemoveFile, Some(previous), Some((current, file))).requires_receipt()
+}
+
+fn close_before_finishing(state: &mut State) -> (drained: bool)
+    requires old(state).parts().1 > 0,
+    ensures
+        final(state).parts().0,
+        final(state).parts().1 as int == old(state).parts().1 as int - 1,
+        drained == (old(state).parts().1 == 1),
+{
+    state.close();
+    let awaiting = state.drained();
+    assert(!awaiting);
+    let late = state.admit();
+    assert(!late);
+    let last = state.release();
+    let drained = state.drained();
+    assert(last == Some(drained));
+    drained
+}
+
+// Shutdown closes issuance, finishes outstanding issuances, then closes
+// the callback gates of the resulting leases. No lease can be admitted
+// between the issuance drain and storage finalization.
+fn shutdown_mounts_before_storage(
+    issuance: &mut State,
+    leases: &mut Vec<State>,
+    issuance_count: usize,
+)
+    requires old(issuance).parts().1 == issuance_count,
+    ensures
+        final(issuance).parts() == (true, 0usize),
+        final(leases)@.len() == old(leases)@.len(),
+        forall |i: int| 0 <= i < final(leases)@.len() ==>
+            #[trigger] final(leases)@[i].parts() == (true, 0usize),
+{
+    issuance.close();
+    drain_sealed_mount(issuance, issuance_count, ());
+    let rejected = issuance.admit();
+    assert(!rejected);
+
+    let mut i = 0;
+    while i < leases.len()
+        invariant
+            0 <= i <= leases@.len(),
+            leases@.len() == old(leases)@.len(),
+            forall |j: int| 0 <= j < i ==> #[trigger] leases@[j].parts().0,
+        decreases leases@.len() - i,
+    {
+        let lease = &mut leases[i];
+        lease.close();
+        i += 1;
+    }
+
+    let mut i = 0;
+    while i < leases.len()
+        invariant
+            0 <= i <= leases@.len(),
+            leases@.len() == old(leases)@.len(),
+            forall |j: int| 0 <= j < leases@.len() ==> #[trigger] leases@[j].parts().0,
+            forall |j: int| 0 <= j < i ==> #[trigger] leases@[j].parts() == (true, 0usize),
+        decreases leases@.len() - i,
+    {
+        assert(leases@[i as int].parts().0);
+        let lease = &mut leases[i];
+        assert(lease.parts().0);
+        let active = lease.active_count();
+        drain_sealed_mount(lease, active, ());
+        i += 1;
+    }
+}
+
+// Once the production gate seals, an arbitrary number of existing
+// admissions can drain, and no intervening admission changes that count.
+fn drain_sealed_mount<T>(state: &mut State, mut remaining: usize, id: T) -> (receipt: T)
+    requires old(state).parts() == (true, remaining),
+    ensures final(state).parts() == (true, 0usize), receipt == id,
+{
+    while remaining > 0
+        invariant state.parts() == (true, remaining),
+        decreases remaining,
+    {
+        let awaiting = state.drained();
+        assert(!awaiting);
+        let late = state.admit();
+        assert(!late);
+        let released = state.release();
+        assert(released.is_some());
+        remaining -= 1;
+    }
+    let acknowledged = state.observe_drain();
+    assert(acknowledged.is_some());
+    let late = state.admit();
+    assert(!late);
+    match acknowledged {
+        Some(observation) => observation.acknowledge(id),
+        None => { assert(false); id },
+    }
+}
+
+// The replacement observed by the registry does not authorize path cleanup
+// for a different lease, even after the old lease has fully drained.
+fn finish_drained_mount<I, L, Remove, Cleanup>(
+    state: &mut State, remaining: usize, id: I, lease: &L, remove: Remove, cleanup: Cleanup,
+) -> (result: (I, bool))
+    where Remove: FnOnce(&I, &L) -> bool, Cleanup: FnOnce(&L),
+    requires
+        old(state).parts() == (true, remaining),
+        remove.requires((&id, lease)),
+        cleanup.requires((lease,)),
+    ensures
+        final(state).parts() == (true, 0usize),
+        result.0 == id,
+        remove.ensures((&id, lease), result.1),
+        result.1 ==> cleanup.ensures((lease,), ()),
+{
+    let (id, lease) = drain_sealed_mount(state, remaining, (id, lease));
+    let invoked = crate::mount_retirement::cleanup_after_removal(&id, lease, remove, cleanup);
+    (id, invoked)
+}
+
+// A mount callback has separate permits for its lifetime and its backend entry.
+// Closing before backend admission rejects the entry even with a retained lease.
+fn close_before_mount_effect(state: &mut State)
+    requires old(state).parts() == (false, 0usize),
+    ensures final(state).parts() == (true, 0usize),
+{
+    let callback = state.admit_if(|| -> (accepted: bool) ensures accepted { true });
+    assert(callback);
+    state.close();
+    let late = state.admit_if(|| true);
+    assert(!late);
+    let drained = state.drained();
+    assert(!drained);
+    let after_callback = state.release();
+    assert(after_callback == Some(true));
+    let drained = state.drained();
+    assert(drained);
+}
+
+fn expired_mount_admission_keeps_count(state: &mut State, live: bool) -> (admitted: bool)
+    requires old(state).parts().1 < usize::MAX,
+    ensures
+        admitted == (!old(state).parts().0 && live),
+        final(state).parts().0 == old(state).parts().0,
+        final(state).parts().1 as int == old(state).parts().1 as int
+            + if admitted { 1int } else { 0int },
+{
+    state.admit_if(|| -> (accepted: bool) ensures accepted == live { live })
+}
+
+// The blocking worker retains both counts even if the asynchronous waiter
+// is cancelled. The model checks that closing and dropping the first permit
+// do not authorize cleanup.
+fn close_during_mount_effect(state: &mut State)
+    requires old(state).parts() == (false, 0usize),
+    ensures final(state).parts() == (true, 0usize),
+{
+    let callback = state.admit();
+    assert(callback);
+    let effect = state.admit();
+    assert(effect);
+    state.close();
+    let late = state.admit();
+    assert(!late);
+    let drained = state.drained();
+    assert(!drained);
+    let after_effect = state.release_for_drain();
+    assert(after_effect == Some(false));
+    let drained = state.drained();
+    assert(!drained);
+    let after_callback = state.release_for_drain();
+    assert(after_callback == Some(true));
+    let drained = state.drained();
+    assert(drained);
+}
+
+// Administrative sync and filesystem callbacks move the counted permit
+// alongside the serialization guard and the exact effect.
+fn mount_worker_retains_admission<G, P, E, R, F>(
+    guard: G, permit: P, effect: E, sink: F,
+) -> (result: R)
+    where F: FnOnce(&(G, P), E) -> R,
+    requires sink.requires((&(guard, permit), effect)),
+    ensures sink.ensures((&(guard, permit), effect), result),
+{
+    crate::worker::Worker::new(guard, effect).retain(permit).run(sink)
+}
+
+// A queued worker that reaches the gate after sealing cannot invoke its sink.
+fn refuse_queued_mount_effect<G, P, E, R, F>(
+    state: &mut State, guard: G, callback: P, effect: E, sink: F,
+) -> (result: Option<R>)
+    where F: FnOnce(&(), &(G, P), E) -> R,
+    requires old(state).parts().0,
+    ensures result.is_none(), final(state).parts() == old(state).parts(),
+{
+    let entered = state.admit_if(|| -> (accepted: bool) ensures accepted { true });
+    assert(!entered);
+    let permit = if entered { Some(()) } else { None };
+    crate::worker::Worker::new(guard, effect).retain(callback)
+        .run_matching(permit, |_, _| true, sink)
+}
+
+// A permit is present, but the gate identity comparator refuses it.
+fn refuse_wrong_mount_gate<G, E, P, R, F, M>(
+    guard: G, effect: E, permit: P, compare: M, sink: F,
+) -> (result: Option<R>)
+    where F: FnOnce(&P, &G, E) -> R, M: FnOnce(&P, &E) -> bool,
+    requires
+        compare.requires((&permit, &effect)),
+        !compare.ensures((&permit, &effect), true),
+        sink.requires((&permit, &guard, effect)),
+    ensures result.is_none(),
+{
+    crate::worker::Worker::new(guard, effect).run_matching(Some(permit), compare, sink)
+}
+
+// The scheduler can let revoke seal after effect admission and before the
+// worker enters its sink. Neither admission count can disappear on sealing.
+fn finish_admitted_mount_effect<G, P, E, R, F>(
+    state: &mut State, peers: usize, guard: G, callback: P, effect: E, sink: F,
+) -> (result: R)
+    where F: FnOnce(&(), &(G, P), E) -> R,
+    requires
+        peers as int + 2 <= usize::MAX,
+        !old(state).parts().0,
+        old(state).parts().1 as int == peers as int + 1,
+        sink.requires((&(), &(guard, callback), effect)),
+    ensures
+        final(state).parts() == (true, peers),
+        sink.ensures((&(), &(guard, callback), effect), result),
+{
+    let entered = state.admit_if(|| -> (accepted: bool) ensures accepted { true });
+    assert(entered);
+    state.close();
+    let drain = state.observe_drain();
+    assert(drain.is_none());
+    let result = crate::worker::Worker::new(guard, effect)
+        .retain(callback)
+        .run_matching(Some(()), |_, _| -> (matches: bool) ensures matches { true }, sink);
+    let after_effect = state.release_for_drain();
+    assert(after_effect == Some(false));
+    let drain = state.observe_drain();
+    assert(drain.is_none());
+    let after_callback = state.release_for_drain();
+    assert(after_callback == Some(peers == 0));
+    let drain = state.observe_drain();
+    assert(drain.is_some() == (peers == 0));
+    result.unwrap()
+}
+
+// Compose the admitted worker, drain acknowledgement, and replacement
+// listener under the replacement credential mismatch assumption.
+fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Q, Remove, Cleanup, C: FnOnce() -> bool>(
+    state: &mut State, peers: usize, guard: G, callback: P, effect: E, sink: F,
+    revoked_id: I, revoked: &'a L, remove: Remove, cleanup: Cleanup, replacement: &'a L,
+    request_id: Q,
+    operation: crate::storage_filesystem::StorageFilesystemOperationV1,
+    replacement_live: bool,
+    compare_previous_credential: C,
+    old_listener_attempts: usize,
+) -> (result: (R, I, bool, (Q, crate::storage_callback::Admission<&'a L, crate::storage_filesystem::StorageFilesystemOperationV1>)))
+    where F: FnOnce(&(), &(G, P), E) -> R, Remove: FnOnce(&I, &L) -> bool, Cleanup: FnOnce(&L),
+    requires
+        peers as int + 2 <= usize::MAX,
+        !old(state).parts().0,
+        old(state).parts().1 as int == peers as int + 1,
+        sink.requires((&(), &(guard, callback), effect)),
+        remove.requires((&revoked_id, revoked)),
+        cleanup.requires((revoked,)),
+        replacement_live ==> compare_previous_credential.requires(()),
+        replacement_live ==> !compare_previous_credential.ensures((), true),
+    ensures
+        final(state).parts() == (true, 0usize),
+        sink.ensures((&(), &(guard, callback), effect), result.0),
+        result.1 == revoked_id,
+        remove.ensures((&revoked_id, revoked), result.2),
+        result.2 ==> cleanup.ensures((revoked,), ()),
+        result.3.0 == request_id,
+        !(result.3.1 is Accepted),
+{
+    let completed = finish_admitted_mount_effect(state, peers, guard, callback, effect, sink);
+    let (receipt, cleanup) = finish_drained_mount(state, peers, revoked_id, revoked, remove, cleanup);
+    refuse_after_mount_receipt(state, old_listener_attempts);
+    let admission = crate::lease_model::previous_credential_cannot_enter_fresh_listener(
+        request_id, replacement, operation, replacement_live, true, compare_previous_credential,
+    );
+    (completed, receipt, cleanup, admission)
+}
+
+// After acknowledgement, both new backend admission and continued reply
+// transport polling are fenced, for any number of subsequent attempts.
+fn refuse_after_mount_receipt(state: &mut State, mut attempts: usize)
+    requires old(state).parts() == (true, 0usize),
+    ensures final(state).parts() == (true, 0usize),
+{
+    while attempts != 0
+        invariant state.parts() == (true, 0usize),
+        decreases attempts,
+    {
+        let admitted = state.admit();
+        assert(!admitted);
+        let stale_notice = refuse_closed_mount_reply(state, false);
+        assert(stale_notice.is_none());
+        let result_reply = refuse_closed_mount_reply(state, true);
+        assert(result_reply.is_none());
+        attempts -= 1;
+    }
+}
+
+fn refuse_closed_mount_reply(state: &State, requires_live: bool) -> (result: Option<Option<()>>)
+    requires state.parts().0,
+    ensures result.is_none(),
+{
+    state.while_open(|| {
+        crate::storage_callback::poll_reply(requires_live, || (), |_| None)
+    })
+}
+
+fn expire_mount_reply_before_poll<T, P, L>(
+    poll: P, expired: L,
+) -> (result: Option<T>)
+    where P: FnOnce() -> T, L: FnOnce(P) -> Option<T>,
+    requires expired.requires((poll,)), forall|out: Option<T>| expired.ensures((poll,), out) ==> out.is_none(),
+    ensures result.is_none(),
+{
+    crate::storage_callback::poll_reply(true, poll, expired)
+}
+
+// A failure with the stale code but any other message still goes through
+// expiry. It cannot disclose the extra message after the deadline.
+fn expire_nonconstant_mount_failure<T, P, L>(
+    code: &str, message: &str, stale_message: &str, poll: P, expired: L,
+) -> (result: Option<T>)
+    where P: FnOnce() -> T, L: FnOnce(P) -> Option<T>,
+    requires
+        code@ != "stale-lease"@ || message@ != stale_message@,
+        expired.requires((poll,)),
+        forall|out: Option<T>| expired.ensures((poll,), out) ==> out.is_none(),
+    ensures result.is_none(),
+{
+    let requires_live = !crate::storage_callback::is_stale_notice(code, message, stale_message);
+    assert(requires_live);
+    crate::storage_callback::poll_reply(requires_live, poll, expired)
+}
+
+// Volume queries have no serialization guard. The counted callback permit
+// still travels with the issued backing through the synchronous sink.
+fn mount_volume_retains_admission<P, B, R, F>(
+    permit: P, backing: B, sink: F,
+) -> (result: R)
+    where F: FnOnce(&P, B) -> R,
+    requires sink.requires((&permit, backing)),
+    ensures sink.ensures((&permit, backing), result),
+{
+    crate::worker::Worker::new(permit, backing).run(sink)
+}
+
+// Model the ownership of one already-counted diagnostic after handoff.
+// Rust supplies the two Arc references in the native router and worker.
+struct DiagnosticOwners {
+    router: bool,
+    worker: bool,
+}
+
+impl DiagnosticOwners {
+    spec fn live(&self) -> bool {
+        self.router || self.worker
+    }
+
+    fn release_owner(&mut self, worker: bool, state: &mut State)
+        requires
+            if worker { old(self).worker } else { old(self).router },
+            old(state).parts().1 > 0,
+        ensures
+            final(self).router == (old(self).router && worker),
+            final(self).worker == (old(self).worker && !worker),
+            final(state).parts().0 == old(state).parts().0,
+            final(state).parts().1 as int == old(state).parts().1 as int
+                - if final(self).live() { 0int } else { 1int },
+    {
+        if worker { self.worker = false; } else { self.router = false; }
+        if !self.worker && !self.router {
+            let released = state.release();
+            assert(released.is_some());
+        }
+    }
+}
+
+fn close_during_shared_diagnostic(state: &mut State, worker_exits_first: bool)
+    requires old(state).parts() == (false, 0usize),
+    ensures final(state).parts() == (true, 0usize),
+{
+    let admitted = state.admit();
+    assert(admitted);
+    let mut owners = DiagnosticOwners { router: true, worker: true };
+    state.close();
+    let late = state.admit();
+    assert(!late);
+    owners.release_owner(worker_exits_first, state);
+    let awaiting = state.drained();
+    assert(!awaiting);
+    owners.release_owner(!worker_exits_first, state);
+    let drained = state.drained();
+    assert(drained);
+}
+
+// A successful prefix poll accepted by the transport does not authorize
+// another poll for the body after this lease's fence has closed.
+fn seal_between_reply_polls<T, U, P: FnOnce() -> T, B: FnOnce() -> U>(
+    state: &mut State, prefix: P, body: B,
+) -> (result: Option<T>)
+    requires !old(state).parts().0, prefix.requires(()),
+    ensures final(state).parts() == (true, old(state).parts().1),
+        result matches Some(value) && prefix.ensures((), value),
+{
+    let prefix_result = state.while_open(prefix);
+    state.close();
+    let body_result = state.while_open(body);
+    assert(body_result.is_none());
+    prefix_result
+}
+
+}

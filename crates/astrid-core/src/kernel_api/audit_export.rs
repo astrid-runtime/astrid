@@ -30,9 +30,9 @@ pub struct AuditExportRequest {
     /// `cursor` is present.
     #[serde(default)]
     pub from: u64,
-    /// Resume point returned as `next_cursor` by an earlier page. The
-    /// kernel checks that it names an entry of the requested chain; the
-    /// index it carries is taken as given (see [`AuditExportPage::from`]).
+    /// Opaque resume point returned as `next_cursor` by an earlier page.
+    /// It authenticates the position, retained entry, and chain as of its
+    /// most recent prune. Use `from` to start again after pruning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
     /// Maximum entries in the page. The kernel applies a default and a cap.
@@ -188,21 +188,18 @@ pub struct AuditExportPage {
     pub principal: Option<PrincipalId>,
     /// Retained-chain index of the first entry in this page.
     ///
-    /// When the page resumes from a cursor, this is the index the cursor
-    /// carries, and entry indices and `next_index` follow from it. The
-    /// kernel bounds it by the retained count but does not authenticate it,
-    /// and a prune after the cursor was issued leaves it too high by the
-    /// entries removed. A verifier takes positions from entry links and the
-    /// signed `audit.heads` count and omitted total, not from these indices.
+    /// On resume this is the cursor's authenticated index in the retained
+    /// chain. To verify the exported history, use the entry links and the
+    /// signed `audit.heads` count and omitted total.
     pub from: u64,
     /// Entries in chain order.
     pub entries: Vec<AuditExportEntry>,
     /// Retained-chain index of the entry after this page.
     pub next_index: u64,
-    /// Cursor that resumes after this page, including after later appends.
-    /// `None` only when nothing has been read from the chain yet.
+    /// Opaque cursor that resumes after this page, including after later
+    /// appends. Pruning invalidates it. `None` when there is no prior entry.
     pub next_cursor: Option<String>,
-    /// Whether no further entry existed when the page was read.
+    /// Whether this page reaches the sampled chain count.
     pub complete: bool,
     /// Retained count from the chain metadata, read just before the page.
     pub chain_count: u64,

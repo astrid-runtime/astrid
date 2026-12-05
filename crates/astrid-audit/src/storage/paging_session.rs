@@ -11,16 +11,18 @@ impl KvAuditStorage {
         session_id: &SessionId,
         id: &AuditEntryId,
     ) -> AuditResult<Option<AuditEntry>> {
-        let entry = self.get(id).await?;
-        if entry
-            .as_ref()
-            .is_some_and(|record| &record.session_id != session_id)
-        {
-            return Err(AuditError::StorageError(format!(
-                "audit entry {id} does not belong to indexed session {session_id}"
-            )));
-        }
-        Ok(entry)
+        self.get(id)
+            .await?
+            .map(|row| {
+                super::binding::Index::Session(session_id.0.as_u128())
+                    .bind(row, super::helpers::entry_coordinates)
+                    .map_err(|()| {
+                        AuditError::StorageError(format!(
+                            "audit entry {id} does not belong to indexed session {session_id}"
+                        ))
+                    })
+            })
+            .transpose()
     }
 
     pub(super) async fn load_session_entries_page(

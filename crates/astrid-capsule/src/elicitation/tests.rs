@@ -69,11 +69,13 @@ async fn mismatched_identity_or_empty_value_does_not_consume_request() {
 fn dropping_waiter_recovers_capacity() {
     let registry = registry();
     let first = registry.register(owner()).unwrap();
+    let lease = first.prompt_lease().clone();
     assert_eq!(
         registry.register(owner()).unwrap_err(),
         SecretElicitError::AtCapacity
     );
     drop(first);
+    assert!(lease.commit_guard().is_none());
     assert_eq!(registry.in_flight(), 0);
     assert!(registry.register(owner()).is_ok());
 }
@@ -269,4 +271,59 @@ async fn secret_empty_and_cross_principal_do_not_consume_existing_secret() {
         panic!("missing secret")
     };
     assert_eq!(value.expose_as_str(), "synthetic");
+}
+
+#[tokio::test]
+async fn hosted_slot_requires_the_captured_owner_and_registration() {
+    let owner = owner();
+    let key = DeviceKeyId::new("0123456789abcdef".to_owned()).unwrap();
+    let registry = Arc::new(PendingSecretElicits::for_hosted_bindings(
+        NonZeroUsize::new(1).unwrap(),
+        [(owner.principal().clone(), key.clone())].into(),
+    ));
+    let stamp = DeviceStamp {
+        fingerprint: Some(key.as_str()),
+        registration: Some(Uuid::new_v4()),
+    };
+    assert_eq!(
+        registry
+            .register_for_device(owner.clone(), ElicitAnswerKind::Secret, stamp)
+            .unwrap_err(),
+        SecretElicitError::IdentityMismatch
+    );
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let owner = owner.with_owner_uid(uid);
+    let waiter = registry
+        .register_for_device(owner.clone(), ElicitAnswerKind::Secret, stamp)
+        .unwrap();
+    let lease = waiter.prompt_lease().clone();
+    for (presented, device) in [
+        (None, stamp),
+        (Some(PrincipalUid::from_bytes([2; 32])), stamp),
+        (
+            Some(uid),
+            DeviceStamp {
+                registration: Some(Uuid::new_v4()),
+                ..stamp
+            },
+        ),
+    ] {
+        assert_eq!(
+            registry.reply_for_owner(
+                waiter.id(),
+                owner.principal(),
+                presented,
+                device,
+                None,
+                None
+            ),
+            Err(SecretElicitError::IdentityMismatch)
+        );
+    }
+    assert!(lease.commit_guard().is_some());
+    registry
+        .reply_for_owner(waiter.id(), owner.principal(), Some(uid), stamp, None, None)
+        .unwrap();
+    assert!(lease.commit_guard().is_none());
+    assert!(matches!(waiter.recv().await, SecretElicitReply::Cancelled));
 }

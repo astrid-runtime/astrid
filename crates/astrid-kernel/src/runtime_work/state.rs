@@ -1,0 +1,135 @@
+//! State transitions for the kernel lifecycle work fence.
+use vstd::prelude::*;
+
+verus! {
+
+pub(super) struct State {
+    closing: bool,
+    active: usize,
+}
+
+/// A successful observation of the sealed, empty gate.
+#[derive(Debug)]
+pub(super) struct DrainObservation {
+    _private: (),
+}
+
+impl DrainObservation {
+    /// Attach the identity selected by the caller to this observation.
+    pub(super) fn acknowledge<T>(self, identity: T) -> (acknowledged: T)
+        ensures acknowledged == identity,
+    {
+        identity
+    }
+}
+
+impl State {
+    pub(super) closed spec fn parts(&self) -> (bool, usize) {
+        (self.closing, self.active)
+    }
+
+    #[cfg(verus_keep_ghost)]
+    pub(super) fn active_count(&self) -> (count: usize)
+        ensures count == self.parts().1,
+    {
+        self.active
+    }
+
+    pub(super) const fn new() -> (state: Self)
+        ensures state.parts() == (false, 0usize),
+    {
+        Self { closing: false, active: 0 }
+    }
+
+    pub(super) fn admit(&mut self) -> (admitted: bool)
+        ensures
+            admitted == (!old(self).parts().0 && old(self).parts().1 < usize::MAX),
+            final(self).parts().0 == old(self).parts().0,
+            final(self).parts().1 as int == old(self).parts().1 as int
+                + if admitted { 1int } else { 0int },
+    {
+        if self.closing {
+            return false;
+        }
+        let Some(active) = self.active.checked_add(1) else {
+            return false;
+        };
+        self.active = active;
+        true
+    }
+
+    /// Check live authority inside the same critical section that counts work.
+    pub(super) fn admit_if<F: FnOnce() -> bool>(&mut self, live: F) -> (admitted: bool)
+        requires !old(self).parts().0 ==> live.requires(()),
+        ensures
+            old(self).parts().0 ==> !admitted,
+            !old(self).parts().0 && old(self).parts().1 < usize::MAX ==>
+                live.ensures((), admitted),
+            admitted ==> live.ensures((), true),
+            final(self).parts().0 == old(self).parts().0,
+            final(self).parts().1 as int == old(self).parts().1 as int
+                + if admitted { 1int } else { 0int },
+    {
+        !self.closing && live() && self.admit()
+    }
+
+    pub(super) fn close(&mut self)
+        ensures final(self).parts() == (true, old(self).parts().1),
+    {
+        self.closing = true;
+    }
+
+    pub(super) fn release(&mut self) -> (empty: Option<bool>)
+        ensures
+            final(self).parts().0 == old(self).parts().0,
+            empty.is_none() == (old(self).parts().1 == 0),
+            empty.is_none() ==> final(self).parts() == old(self).parts(),
+            empty matches Some(last) ==> {
+                &&& final(self).parts().1 as int == old(self).parts().1 as int - 1
+                &&& last == (final(self).parts().1 == 0)
+            },
+    {
+        let active = self.active.checked_sub(1)?;
+        self.active = active;
+        Some(active == 0)
+    }
+
+    /// Tell a waiting close operation that the sealed gate just drained.
+    pub(super) fn release_for_drain(&mut self) -> (notify: Option<bool>)
+        ensures
+            final(self).parts().0 == old(self).parts().0,
+            notify.is_none() == (old(self).parts().1 == 0),
+            notify.is_none() ==> final(self).parts() == old(self).parts(),
+            notify matches Some(wake) ==> {
+                &&& final(self).parts().1 as int == old(self).parts().1 as int - 1
+                &&& wake == (final(self).parts() == (true, 0usize))
+            },
+    {
+        let last = self.release()?;
+        Some(self.closing && last)
+    }
+
+    /// Order one synchronous transport poll against sealing this fence.
+    pub(super) fn while_open<T, F: FnOnce() -> T>(&self, poll: F) -> (result: Option<T>)
+        requires !self.parts().0 ==> poll.requires(()),
+        ensures
+            self.parts().0 ==> result.is_none(),
+            !self.parts().0 ==> (result matches Some(value) && poll.ensures((), value)),
+    {
+        if self.closing { None } else { Some(poll()) }
+    }
+
+    pub(super) fn observe_drain(&self) -> (evidence: Option<DrainObservation>)
+        ensures evidence.is_some() == (self.parts() == (true, 0usize)),
+    {
+        if self.drained() { Some(DrainObservation { _private: () }) } else { None }
+    }
+
+    pub(super) fn drained(&self) -> (drained: bool)
+        ensures drained == (self.parts().0 && self.parts().1 == 0),
+    {
+        self.closing && self.active == 0
+    }
+}
+
+}

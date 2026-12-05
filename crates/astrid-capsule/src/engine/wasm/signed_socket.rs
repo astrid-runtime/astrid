@@ -6,28 +6,49 @@ use super::{ConnectionIdentity, HostState};
 use crate::engine::wasm::host::net::client_lifecycle::SignedLifecycle;
 use astrid_core::local_transport::LocalStream;
 use astrid_core::profile::device_sessions::DeviceSession;
+use astrid_storage::PrincipalDirectory;
 use tokio::sync::{Mutex, oneshot};
+
+#[path = "signed_socket_io.rs"]
+mod io;
+use io::SignedSocketIo;
 
 #[derive(Debug)]
 struct LiveSocket {
     // Close the OS handle before releasing this operation's retirement receiver.
     stream: Mutex<LocalStream>,
+    directory: PrincipalDirectory,
     lifecycle: std::sync::OnceLock<SignedLifecycle>,
+    identity: Arc<ConnectionIdentity>,
     session: Arc<DeviceSession>,
+}
+
+impl LiveSocket {
+    fn with_authority<T>(
+        &self,
+        uid: astrid_core::PrincipalUid,
+        effect: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let _binding = self
+            .directory
+            .try_guard_binding(&self.identity.principal, uid)?;
+        self.session.with_live_poll(effect)
+    }
 }
 
 /// A received frame can outlive its transport without keeping the socket open.
 #[derive(Clone, Debug)]
 pub(crate) struct SocketAuthority {
     session: Weak<DeviceSession>,
+    pub(crate) registration: Option<uuid::Uuid>,
+    pub(crate) principal_uid: astrid_core::PrincipalUid,
     pub(crate) identity: Arc<ConnectionIdentity>,
     _owner: Arc<oneshot::Sender<()>>,
 }
 
 impl SocketAuthority {
-    pub(crate) async fn run<F: Future>(&self, operation: F) -> Option<F::Output> {
-        let session = self.session.upgrade()?;
-        session.while_live(operation).await
+    pub(crate) fn session(&self) -> Option<Arc<DeviceSession>> {
+        self.session.upgrade()
     }
 }
 
@@ -45,12 +66,17 @@ impl SignedSocket {
         stream: LocalStream,
         session: DeviceSession,
         identity: ConnectionIdentity,
+        principal_uid: astrid_core::PrincipalUid,
+        directory: PrincipalDirectory,
         runtime: &tokio::runtime::Handle,
     ) -> Self {
         let session = Arc::new(session);
+        let identity = Arc::new(identity);
         let live = Arc::new(LiveSocket {
             stream: Mutex::new(stream),
+            directory,
             lifecycle: std::sync::OnceLock::new(),
+            identity: Arc::clone(&identity),
             session: Arc::clone(&session),
         });
         let (socket_owner, socket_released) = oneshot::channel();
@@ -59,7 +85,9 @@ impl SignedSocket {
             socket: Arc::downgrade(&live),
             authority: SocketAuthority {
                 session: Arc::downgrade(&session),
-                identity: Arc::new(identity),
+                registration: session.registration().map(Into::into),
+                identity,
+                principal_uid,
                 _owner: Arc::new(frame_owner),
             },
             _owner: Arc::new(socket_owner),
@@ -91,21 +119,33 @@ impl SignedSocket {
         true
     }
 
-    pub(crate) fn live_identity(&self) -> Option<ConnectionIdentity> {
-        let live = self.socket.upgrade()?;
-        (!live.session.is_retired()).then(|| self.authority.identity.as_ref().clone())
+    pub(crate) fn read_identity<T>(
+        &self,
+        project: impl FnOnce(&ConnectionIdentity) -> T,
+    ) -> Option<T> {
+        super::super::request_identity::observe(self.socket.upgrade(), |socket| {
+            socket.with_authority(self.authority.principal_uid, || project(&socket.identity))
+        })
     }
 
     pub(crate) fn authority(&self) -> &SocketAuthority {
         &self.authority
     }
 
-    pub(crate) async fn io<R>(&self, effect: impl AsyncFnOnce(&mut LocalStream) -> R) -> Option<R> {
+    pub(crate) async fn io<R>(
+        &self,
+        effect: impl AsyncFnOnce(&mut SignedSocketIo<'_>) -> R,
+    ) -> Option<R> {
         let live = self.socket.upgrade()?;
         live.session
             .while_live(async {
                 let mut stream = live.stream.lock().await;
-                effect(&mut stream).await
+                effect(&mut SignedSocketIo {
+                    stream: &mut stream,
+                    socket: &live,
+                    authority: &self.authority,
+                })
+                .await
             })
             .await
     }

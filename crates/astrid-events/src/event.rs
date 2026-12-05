@@ -1,68 +1,18 @@
 //! Event types for the Astrid event bus.
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-/// Metadata attached to every event.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EventMetadata {
-    /// Unique event identifier.
-    pub event_id: Uuid,
-    /// When the event was created.
-    pub timestamp: DateTime<Utc>,
-    /// Correlation ID for tracing related events.
-    pub correlation_id: Option<Uuid>,
-    /// Session ID if applicable.
-    pub session_id: Option<Uuid>,
-    /// User ID if applicable.
-    pub user_id: Option<Uuid>,
-    /// Source component that generated the event.
-    pub source: String,
-}
+mod grant_reply;
+mod grant_reply_once;
+mod install_envelope;
 
-impl EventMetadata {
-    /// Create new event metadata.
-    #[must_use]
-    pub fn new(source: impl Into<String>) -> Self {
-        Self {
-            event_id: Uuid::new_v4(),
-            timestamp: Utc::now(),
-            correlation_id: None,
-            session_id: None,
-            user_id: None,
-            source: source.into(),
-        }
-    }
+pub use grant_reply::{GatewayGrantAuthority, GrantReplyAuthority};
 
-    /// Set correlation ID.
-    #[must_use]
-    pub fn with_correlation_id(mut self, id: Uuid) -> Self {
-        self.correlation_id = Some(id);
-        self
-    }
+mod metadata;
 
-    /// Set session ID.
-    #[must_use]
-    pub fn with_session_id(mut self, id: Uuid) -> Self {
-        self.session_id = Some(id);
-        self
-    }
-
-    /// Set user ID.
-    #[must_use]
-    pub fn with_user_id(mut self, id: Uuid) -> Self {
-        self.user_id = Some(id);
-        self
-    }
-}
-
-impl Default for EventMetadata {
-    fn default() -> Self {
-        Self::new("unknown")
-    }
-}
+pub use metadata::{EventMetadata, GatewayInstallAuthority};
 
 /// All events that can occur in the Astrid runtime.
 ///
@@ -891,6 +841,63 @@ impl AstridEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gateway_install_authority_requires_the_exact_host_envelope() {
+        use crate::ipc::{IpcMessage, IpcPayload, MessageOrigin, RequestOwnerId, Topic};
+
+        let mut message = IpcMessage::new(
+            Topic::kernel_request("install_capsule.fixture"),
+            IpcPayload::RawJson(serde_json::json!({
+                "method": "InstallCapsule", "source": "first.capsule"
+            })),
+            Uuid::new_v4(),
+        )
+        .with_principal("fixture".to_owned())
+        .with_origin(MessageOrigin::RemoteGateway)
+        .with_device_key_id("abcdef0123456789")
+        .with_request_owner(RequestOwnerId::generate());
+        message.transport_principal_uid = Some([7; 32]);
+        message.device_registration_id = Some(Uuid::new_v4());
+        let metadata = EventMetadata::new("gateway")
+            .with_gateway_install(&message, GatewayInstallAuthority::new(|| true));
+        assert!(
+            metadata
+                .gateway_install_authority(&message)
+                .unwrap()
+                .is_live()
+        );
+        let roundtrip: EventMetadata =
+            serde_json::from_value(serde_json::to_value(&metadata).unwrap()).unwrap();
+        assert!(roundtrip.gateway_install_authority(&message).is_none());
+
+        let mut legacy = message.clone();
+        legacy.device_registration_id = None;
+        let legacy_meta = EventMetadata::new("gateway")
+            .with_gateway_install(&legacy, GatewayInstallAuthority::new(|| true));
+        assert!(legacy_meta.gateway_install_authority(&legacy).is_none());
+
+        let edits: [fn(&mut IpcMessage); 9] = [
+            |msg: &mut IpcMessage| msg.topic = Topic::kernel_request("install_capsule.other"),
+            |msg| {
+                msg.payload = IpcPayload::RawJson(serde_json::json!({
+                    "method": "InstallCapsule", "source": "second.capsule"
+                }));
+            },
+            |msg| msg.origin = MessageOrigin::LocalSocket,
+            |msg| msg.source_id = Uuid::new_v4(),
+            |msg| msg.principal = Some("other".to_owned()),
+            |msg| msg.transport_principal_uid = Some([8; 32]),
+            |msg| msg.device_key_id = Some("0011223344556677".to_owned()),
+            |msg| msg.device_registration_id = Some(Uuid::new_v4()),
+            |msg| msg.request_owner = Some(RequestOwnerId::generate()),
+        ];
+        for edit in edits {
+            let mut altered = message.clone();
+            edit(&mut altered);
+            assert!(metadata.gateway_install_authority(&altered).is_none());
+        }
+    }
 
     #[test]
     fn test_event_metadata_creation() {

@@ -28,6 +28,9 @@ pub mod kernel_api;
 // separate Rust packages; this is not a supported external API.
 #[doc(hidden)]
 pub mod local_transport;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub mod native_executable;
 pub mod net;
 // Cross-crate filesystem plumbing. Public only because workspace crates are
 // separate Rust packages; this is not a supported external API.

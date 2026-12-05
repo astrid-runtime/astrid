@@ -15,9 +15,14 @@ use anyhow::Context;
 use anyhow::Result;
 use clap::Parser;
 
+#[cfg(unix)]
+mod native_containment;
 /// Explicitly bound native secret responder; not enabled by default.
 pub mod native_input;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod native_launch_gate;
 
+#[cfg(unix)]
 #[derive(Clone, Copy)]
 enum StoreShutdown {
     Close,
@@ -33,6 +38,10 @@ enum StoreShutdown {
 /// Returns boot, shutdown, or durable-finalization errors without claiming a
 /// successful retirement. Failed boots retain their recovery evidence.
 pub fn run_to_completion() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(result) = native_launch_gate::intercept() {
+        return result.context("Execute native MCP gate payload");
+    }
     // Help/version must not acquire ownership of a running installation.
     run_to_completion_with_args(Args::parse())
 }
@@ -45,14 +54,37 @@ fn run_to_completion_with_args(args: Args) -> Result<()> {
         );
         return Ok(());
     }
-    let home = astrid_core::dirs::AstridHome::resolve()?;
+    run_native_to_completion(args)
+}
+
+#[cfg(unix)]
+fn acquire_native_lifecycle() -> Result<(
+    astrid_core::dirs::AstridHome,
+    astrid_storage::principal_state::RuntimeLifecycleGuard,
+)> {
+    let home = astrid_core::dirs::AstridHome::resolve()
+        .context("Failed to resolve Astrid home")?
+        .bind_runtime_dir()?;
     let lifecycle = astrid_storage::principal_state::RuntimeLifecycleGuard::acquire(&home)?;
+    native_containment::reconcile(&lifecycle)
+        .context("Reconcile native containment before boot")?;
+    Ok((home, lifecycle))
+}
+
+#[cfg(unix)]
+fn run_native_to_completion(args: Args) -> Result<()> {
+    let (home, lifecycle) = acquire_native_lifecycle()?;
     let pending = {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?;
-        let pending =
-            runtime.block_on(run_with_args(args, StoreShutdown::RetainForFinalization))?;
+        let pending = runtime.block_on(run_with_args(
+            args,
+            home,
+            &lifecycle,
+            true,
+            StoreShutdown::RetainForFinalization,
+        ))?;
         // Runtime drop joins blocking work (including gateway KV commits) and
         // cancels remaining async tasks. Handoff must happen after this join.
         drop(runtime);
@@ -254,12 +286,30 @@ fn write_readiness_then_arm_ephemeral<T, E>(
 ///
 /// # Errors
 ///
-/// Returns an error if the kernel fails to boot, the native local uplink cannot
-/// claim its listener, or the readiness file cannot be written.
+/// Returns an error on unsupported hosts or if lifecycle ownership cannot be acquired, the kernel
+/// fails to boot, or the listener and readiness files cannot be published.
+/// The async entry owns the lifecycle lock until its service loop returns.
+/// Use [`run_to_completion`] when the caller also needs native finalization.
+#[cfg_attr(
+    not(unix),
+    expect(
+        clippy::unused_async,
+        reason = "preserve the public async API on unsupported hosts"
+    )
+)]
 pub async fn run() -> Result<()> {
-    run_with_args(Args::parse(), StoreShutdown::Close)
-        .await
-        .map(|_| ())
+    let args = Args::parse();
+    #[cfg(unix)]
+    {
+        let (home, lifecycle) = acquire_native_lifecycle()?;
+        run_with_args(args, home, &lifecycle, false, StoreShutdown::Close)
+            .await
+            .map(|_| ())
+    }
+    #[cfg(not(unix))]
+    {
+        run_native_to_completion(args)
+    }
 }
 
 #[cfg(unix)]
@@ -269,6 +319,9 @@ pub async fn run() -> Result<()> {
 )]
 async fn run_with_args(
     args: Args,
+    astrid_home: astrid_core::dirs::AstridHome,
+    lifecycle: &astrid_storage::principal_state::RuntimeLifecycleGuard,
+    executable_dispatch: bool,
     shutdown: StoreShutdown,
 ) -> Result<Option<astrid_storage::principal_state::PendingRuntimeFinalization>> {
     let workspace_layout = match std::env::var("ASTRID_WORKSPACE_STATE_DIR") {
@@ -279,9 +332,6 @@ async fn run_with_args(
             anyhow::bail!("ASTRID_WORKSPACE_STATE_DIR must be valid UTF-8")
         },
     };
-    let astrid_home =
-        astrid_core::dirs::AstridHome::resolve().context("Failed to resolve Astrid home")?;
-
     let workspace_root = args.workspace.clone().unwrap_or_else(|| {
         std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
     });
@@ -298,7 +348,8 @@ async fn run_with_args(
         uuid::Uuid::parse_str(&args.session)
             .map_err(|e| anyhow::anyhow!("Invalid UUID format: {e}"))?,
     );
-    let (kernel, unified_cfg) = astrid_kernel::Kernel::new_configured_with_workspace_layout(
+    let (kernel, unified_cfg) = astrid_kernel::Kernel::boot_configured_in_home(
+        astrid_home.clone(),
         session_id.clone(),
         workspace_root,
         std::collections::HashMap::new(),
@@ -329,6 +380,32 @@ async fn run_with_args(
     )
     .await
     .map_err(|e| anyhow::anyhow!("Failed to boot Kernel: {e}"))?;
+    #[cfg(target_os = "linux")]
+    {
+        // Only the executable entry dispatches the payload gate argument.
+        let gate = if executable_dispatch {
+            match std::fs::File::open("/proc/self/exe") {
+                Ok(gate) => Some(gate),
+                Err(error) => {
+                    tracing::warn!(%error, "Untrusted native MCP gate unavailable");
+                    None
+                },
+            }
+        } else {
+            None
+        };
+        kernel
+            .mcp
+            .server_manager()
+            .bind_linux_containment(
+                astrid_home.clone(),
+                lifecycle.native_containment_journal()?,
+                gate,
+            )
+            .context("Bind native MCP containment before capsule activation")?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (lifecycle, executable_dispatch);
     let native_listener = claim_daemon_listener(&kernel, args.ephemeral)?;
     let private_inputs = native_input::configure(&kernel, &unified_cfg)?;
     kernel
@@ -353,10 +430,31 @@ async fn run_with_args(
         event_bus: std::sync::Arc::clone(&kernel.event_bus),
         shutdown: kernel.shutdown_tx.subscribe(),
     };
-    let native_uplink_task = native_uplink.spawn_with_device_sessions(
+    let lookup_directory = kernel.principal_directory().clone();
+    let write_kernel = std::sync::Arc::clone(&kernel);
+    let audit_kernel = std::sync::Arc::clone(&kernel);
+    let authority = astrid_uplink::native::PrincipalAuthority::with_device_scope(
+        std::sync::Arc::new(move |principal| lookup_directory.bound_uid(principal, None).ok()),
+        std::sync::Arc::new(move |principal, uid, stamp, operation| {
+            write_kernel.with_native_socket_authority(principal, uid, stamp, operation);
+        }),
+    )
+    .with_audit_scope(std::sync::Arc::new(
+        move |principal, uid, stamp, capability, operation| {
+            audit_kernel.with_gateway_response_authority(
+                principal,
+                Some(uid),
+                stamp,
+                Some(capability),
+                operation,
+            );
+        },
+    ));
+    let native_uplink_task = native_uplink.spawn_with_principal_binding(
         kernel.capsule_ingress_readiness(),
         private_inputs,
         kernel.device_sessions(),
+        authority,
     );
 
     // Load the boot-critical default view. Non-default profile principals warm
@@ -404,7 +502,8 @@ async fn run_with_args(
     write_readiness_then_arm_ephemeral(
         args.ephemeral,
         || {
-            astrid_kernel::socket::write_readiness_file_for_workspace(
+            astrid_kernel::socket::write_readiness_file_in(
+                &astrid_home,
                 &kernel.workspace_root,
                 kernel.workspace_layout(),
             )
@@ -427,7 +526,7 @@ async fn run_with_args(
     // Optionally spawn the HTTP gateway (issue #756). The gateway
     // reads `etc/gateway-http.toml`; missing file or `enabled = false`
     // → no-op so single-tenant deployments keep their old shape.
-    let gateway_shutdown = match load_gateway_config().await {
+    let gateway_shutdown = match load_gateway_config(&astrid_home).await {
         Ok(Some(cfg)) if cfg.enabled => Some(spawn_gateway(cfg, &kernel)?),
         Ok(Some(_)) => {
             tracing::debug!("astrid-gateway config present but disabled — skipping");
@@ -514,33 +613,17 @@ async fn run_with_args(
     finalization.transpose().map_err(Into::into)
 }
 
-/// Report that native daemon startup is unavailable on this platform.
-///
-/// The Windows filesystem and local-transport substrates compile and test
-/// independently, but daemon composition still requires the Unix socket
-/// listener and readiness-file implementation.
-///
-/// # Errors
-///
-/// Always returns an explicit unsupported-platform error.
 #[cfg(not(unix))]
-#[expect(
-    clippy::unused_async,
-    reason = "the cross-platform daemon entry point remains async even when startup is unsupported"
-)]
-async fn run_with_args(
-    _args: Args,
-    _shutdown: StoreShutdown,
-) -> Result<Option<astrid_storage::principal_state::PendingRuntimeFinalization>> {
+fn run_native_to_completion(_args: Args) -> Result<()> {
     anyhow::bail!("native Astrid daemon startup is not yet supported on this platform")
 }
 
 /// Load `etc/gateway-http.toml`. Returns `Ok(None)` when the file
 /// doesn't exist (single-tenant default).
 #[cfg(unix)]
-async fn load_gateway_config() -> Result<Option<astrid_gateway::GatewayConfig>> {
-    let home = astrid_core::dirs::AstridHome::resolve()
-        .map_err(|e| anyhow::anyhow!("resolve AstridHome: {e}"))?;
+async fn load_gateway_config(
+    home: &astrid_core::dirs::AstridHome,
+) -> Result<Option<astrid_gateway::GatewayConfig>> {
     let path = home.etc_dir().join("gateway-http.toml");
     let text = match tokio::fs::read_to_string(&path).await {
         Ok(b) => b,
@@ -581,7 +664,7 @@ fn spawn_gateway(
     let topic_probe = kernel.capsule_topic_probe_with_warm();
     let workspace_root = kernel.workspace_root.clone();
     let workspace_layout = kernel.workspace_layout().clone();
-    let state = astrid_gateway::GatewayState::new(
+    let mut state = astrid_gateway::GatewayState::new(
         cfg,
         Some(storage_kv),
         Some(bus),
@@ -591,24 +674,54 @@ fn spawn_gateway(
         Some(topic_probe),
     )
     .context("build gateway state")?;
+    let registration_kernel = std::sync::Arc::clone(kernel);
+    let unshared = std::sync::Arc::get_mut(&mut state)
+        .context("gateway state shared before identity lookup was installed")?;
+    unshared.use_kernel_revocation_fences(
+        kernel.gateway_principal_fences(),
+        kernel.gateway_device_fences(),
+    );
+    unshared.principal_directory = Some(kernel.principal_directory().clone());
+    let response_kernel = std::sync::Arc::clone(kernel);
+    unshared.response_authority =
+        Some(std::sync::Arc::new(move |caller, capability, operation| {
+            response_kernel.with_gateway_response_authority(
+                &caller.principal,
+                caller.principal_uid,
+                caller.device_stamp(),
+                capability,
+                operation,
+            );
+        }));
+    unshared.active_registration = Some(std::sync::Arc::new(
+        move |principal, fingerprint, registration| {
+            registration_kernel.runtime_registration_is_active(principal, fingerprint, registration)
+        },
+    ));
     // Reuse the sticky kernel shutdown watch. A Notify published before the
     // gateway task parks can be lost; watch retains the shutdown value.
     let mut shutdown_rx = kernel.shutdown_tx.subscribe();
+    let revocation_kernel = std::sync::Arc::clone(kernel);
+    let admission: astrid_gateway::revocations::RevocationWorkAdmission =
+        std::sync::Arc::new(move || {
+            revocation_kernel
+                .admit_gateway_revocation()
+                .map(|permit| Box::new(permit) as Box<dyn Send>)
+        });
     let handle = tokio::spawn(async move {
         let shutdown = async move {
             let _ = shutdown_rx.wait_for(|requested| *requested).await;
         };
-        let capability_probe = move |principal: &astrid_core::PrincipalId,
-                                     device_key_id: Option<&str>,
-                                     capability: &str| {
-            capability_kernel.runtime_capability_allows(principal, device_key_id, capability)
-        };
-        if let Err(e) = astrid_gateway::run_with_workspace_and_capability_probe(
+        if let Err(e) = astrid_gateway::run_with_host_revocation_admission(
             state,
             shutdown,
             workspace_root,
             workspace_layout,
-            capability_probe,
+            move |principal, device, capability| {
+                capability_kernel
+                    .runtime_registration_capability_allows(principal, device, capability)
+            },
+            admission,
         )
         .await
         {

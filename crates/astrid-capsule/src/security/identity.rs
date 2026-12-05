@@ -1,0 +1,111 @@
+//! Manifest authority for guest identity storage operations.
+use vstd::prelude::*;
+
+verus! {
+
+/// Identity operations that can be gated by the security gate.
+///
+/// Typed enum prevents string-matching bugs. Each variant maps to a
+/// required capability level in the manifest's `identity` field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentityOperation {
+    /// Resolve a platform user to an AstridUserId (requires "resolve").
+    Resolve,
+    /// Create a platform link (requires "link").
+    Link,
+    /// Remove a platform link (requires "link").
+    Unlink,
+    /// List links for a user (requires "link").
+    ListLinks,
+    /// Create a new user (requires "admin").
+    CreateUser,
+}
+
+/// One guest identity-store request, including every target operand that the
+/// backend receives. The manifest capability remains operation-wide; it does
+/// not grant a narrower platform or user scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum IdentityEffect {
+    Resolve { platform: String, platform_user_id: String },
+    Link { platform: String, platform_user_id: String, user_id: [u8; 16], method: String },
+    Unlink { platform: String, platform_user_id: String },
+    CreateUser { display_name: Option<String> },
+    ListLinks { user_id: [u8; 16] },
+}
+
+impl IdentityEffect {
+    pub(crate) open spec fn operation_spec(&self) -> IdentityOperation {
+        match self {
+            Self::Resolve { .. } => IdentityOperation::Resolve,
+            Self::Link { .. } => IdentityOperation::Link,
+            Self::Unlink { .. } => IdentityOperation::Unlink,
+            Self::CreateUser { .. } => IdentityOperation::CreateUser,
+            Self::ListLinks { .. } => IdentityOperation::ListLinks,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn operation(&self) -> (operation: IdentityOperation)
+        ensures operation == self.operation_spec(),
+    {
+        match self {
+            Self::Resolve { .. } => IdentityOperation::Resolve,
+            Self::Link { .. } => IdentityOperation::Link,
+            Self::Unlink { .. } => IdentityOperation::Unlink,
+            Self::CreateUser { .. } => IdentityOperation::CreateUser,
+            Self::ListLinks { .. } => IdentityOperation::ListLinks,
+        }
+    }
+}
+
+impl IdentityOperation {
+    pub open spec fn required_name(self) -> Seq<char> {
+        match self {
+            Self::Resolve => "resolve"@,
+            Self::Link | Self::Unlink | Self::ListLinks => "link"@,
+            Self::CreateUser => "admin"@,
+        }
+    }
+
+    /// Minimum required grant in the public manifest vocabulary.
+    #[must_use]
+    pub fn required_capability(self) -> (required: &'static str)
+        ensures required@ == self.required_name(),
+    {
+        match self {
+            Self::Resolve => "resolve",
+            Self::Link | Self::Unlink | Self::ListLinks => "link",
+            Self::CreateUser => "admin",
+        }
+    }
+
+    pub(crate) open spec fn accepts(self, grant: Seq<char>) -> bool {
+        grant == "admin"@ || match self {
+            Self::Resolve => grant == "resolve"@ || grant == "link"@,
+            Self::Link | Self::Unlink | Self::ListLinks => grant == "link"@,
+            Self::CreateUser => false,
+        }
+    }
+
+    pub(crate) fn permitted_by(self, grants: &[String]) -> (permitted: bool)
+        ensures permitted == (exists|i: int| 0 <= i < grants.len() && self.accepts(grants[i]@)),
+    {
+        let required = self.required_capability();
+        let mut i = 0;
+        while i < grants.len()
+            invariant i <= grants.len(), required@ == self.required_name(),
+                forall|j: int| 0 <= j < i ==> !self.accepts(grants[j]@),
+            decreases grants.len() - i,
+        {
+            let grant = grants[i].as_str();
+            if grant == required || grant == "admin" || (required == "resolve" && grant == "link") {
+                assert(self.accepts(grants[i as int]@));
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+}
+
+}

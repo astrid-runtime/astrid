@@ -70,20 +70,32 @@ pub mod prelude;
 pub mod testing;
 
 pub(crate) mod capabilities;
+mod catalog_budget;
+mod catalog_fetch;
 mod client;
 mod config;
 mod error;
+mod launch_environment;
 mod process_transport;
 mod secure;
 mod server;
 mod server_process;
 mod types;
 
-pub use client::McpClient;
+pub use client::{McpClient, McpRegistration};
 pub use config::{RestartPolicy, ServerConfig, ServersConfig, Transport, validate_server_name};
 pub use error::{McpError, McpResult};
+#[cfg(target_os = "linux")]
+pub use process_transport::linux_scope::{LinuxContainmentScope, LinuxProcessView};
 pub use secure::{SecureMcpClient, ToolAuthorization};
-pub use server::ServerManager;
+#[cfg(target_os = "linux")]
+pub use server::NativeLaunchLifetime;
+#[cfg(target_os = "linux")]
+pub use server::{
+    LINUX_LAUNCH_GATE_ARGUMENT, LINUX_LAUNCH_READY, LINUX_LAUNCH_RELEASE,
+    LINUX_SEALED_LAUNCH_GATE_ARGUMENT,
+};
+pub use server::{ServerManager, StartedStdio, StdioStart};
 pub use types::{ToolContent, ToolDefinition, ToolResult};
 
 // Re-export canonical elicitation types from astrid-core for convenience.

@@ -414,7 +414,7 @@ mod tests {
             .storage_mounts
             .get(&lease.mount_id)
             .expect("lease remains after foreign reject");
-        state.mark_revoked_for_test();
+        state.expire_for_test();
         drop(state);
 
         revoke_lease_if_present(&kernel, &caller, false, lease.mount_id)

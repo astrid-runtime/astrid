@@ -145,7 +145,7 @@ where
         state,
         workspace_root,
         astrid_core::dirs::WorkspaceLayout::default(),
-        events::CapabilityProbe::new(capability_probe),
+        events::CapabilityProbe::legacy(capability_probe),
     )
 }
 
@@ -162,6 +162,28 @@ pub fn build_with_workspace_and_capability_probe<F>(
 ) -> Router
 where
     F: Fn(&astrid_core::PrincipalId, Option<&str>, &str) -> bool + Send + Sync + 'static,
+{
+    build_with_workspace_and_probe(
+        state,
+        workspace_root,
+        workspace_layout,
+        events::CapabilityProbe::legacy(capability_probe),
+    )
+}
+
+/// Build an embedded router whose audit evaluator receives the signed device stamp.
+/// The fingerprint-only builders restrict device bearers to their own-principal view.
+pub fn build_with_workspace_and_registration_probe<F>(
+    state: Arc<GatewayState>,
+    workspace_root: std::path::PathBuf,
+    workspace_layout: astrid_core::dirs::WorkspaceLayout,
+    capability_probe: F,
+) -> Router
+where
+    F: Fn(&astrid_core::PrincipalId, astrid_events::ipc::DeviceStamp<'_>, &str) -> bool
+        + Send
+        + Sync
+        + 'static,
 {
     build_with_workspace_and_probe(
         state,
@@ -595,16 +617,80 @@ mod tests {
             metrics_handle: crate::metrics::install_recorder().expect("recorder"),
             revoked_at: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
             revoked_key_ids: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
-            revoked_owner_devices: Arc::new(std::sync::RwLock::new(
-                std::collections::HashMap::new(),
-            )),
             audit_log: None,
             session_id: None,
+            kernel_principal_fences: false,
+            kernel_device_fences: false,
+            active_registration: None,
+            response_authority: None,
+            principal_directory: None,
             gateway_route_uuid: uuid::Uuid::new_v4(),
             readiness_probe: None,
             topic_probe: None,
             registry_timeout: None,
         })
+    }
+
+    #[tokio::test]
+    async fn hosted_elicit_endpoint_delivers_only_to_the_authenticated_waiter() {
+        use astrid_core::{PrincipalId, PrincipalUid};
+        use astrid_events::ipc::{OnboardingFieldType, Topic};
+        use axum::extract::State;
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+
+        let principal = PrincipalId::new("agent-test").unwrap();
+        let uid = PrincipalUid::from_bytes([4; 32]);
+        let directory = astrid_storage::PrincipalDirectory::default();
+        directory.register(principal.clone(), uid).unwrap();
+        let bus = Arc::new(astrid_events::EventBus::new_hosted());
+        let mut state = test_state();
+        let configuration = Arc::get_mut(&mut state).unwrap();
+        configuration.event_bus = Some(bus.clone());
+        configuration.principal_directory = Some(directory);
+
+        let request_id = uuid::Uuid::new_v4();
+        let mut observer = bus.subscribe_topic(Topic::elicit_response(request_id).as_str());
+        let wait = bus
+            .register_hosted_elicit(
+                request_id,
+                principal.clone(),
+                uid,
+                OnboardingFieldType::Secret,
+            )
+            .unwrap();
+        let bearer =
+            crate::auth::mint_principal_bearer(&state.signing.signer, &principal, Some(uid), 60);
+        let caller = crate::auth::verify_bearer(&state, &bearer).unwrap();
+        let response_request = |caller| {
+            Request::builder()
+                .extension(caller)
+                .body(Body::from(
+                    serde_json::json!({"request_id": request_id, "value": "fixture"}).to_string(),
+                ))
+                .unwrap()
+        };
+
+        let mut expired = caller.clone();
+        expired.expires_at_epoch = 0;
+        assert!(matches!(
+            super::agent::post_elicit_response(State(state.clone()), response_request(expired))
+                .await,
+            Err(GatewayError::Unauthorized),
+        ));
+        let response = super::agent::post_elicit_response(
+            State(state.clone()),
+            response_request(caller.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.into_response().status(), StatusCode::ACCEPTED);
+        assert!(wait.recv().await.is_some());
+        assert!(observer.try_recv().is_none());
+        assert!(matches!(
+            super::agent::post_elicit_response(State(state), response_request(caller)).await,
+            Err(GatewayError::NotFound),
+        ));
     }
 
     #[tokio::test]

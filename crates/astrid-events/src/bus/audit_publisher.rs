@@ -4,6 +4,8 @@ use std::sync::Arc;
 use super::EventBus;
 use crate::{AstridEvent, ipc::Topic};
 
+mod policy;
+
 /// The authority to publish audit events on the bus that issued it.
 #[derive(Debug)]
 pub struct AuditPublisher(Arc<()>);
@@ -13,7 +15,10 @@ impl AuditPublisher {
     /// reject this authority.
     #[must_use]
     pub fn publish(&self, bus: &EventBus, event: AstridEvent) -> usize {
-        bus.publish_authorized(event, None, None, Vec::new(), Some(self))
+        bus.publish_reserved_guarded((event, None), None, None, Vec::new(), Some(self), || {
+            Some(())
+        })
+        .unwrap_or(0)
     }
 }
 
@@ -21,10 +26,29 @@ impl EventBus {
     /// Create a bus that reserves its live audit topic for its native owner.
     #[must_use]
     pub fn new_with_audit_publisher() -> (Self, AuditPublisher) {
+        Self::new().bind_audit_publisher()
+    }
+
+    /// Create a kernel bus with both private reply and audit publication.
+    #[must_use]
+    pub fn new_kernel_with_audit() -> (Self, super::KernelReplyPublisher, AuditPublisher) {
+        let (bus, reply) = Self::new_kernel();
+        let (bus, audit) = bus.bind_audit_publisher();
+        (bus, reply, audit)
+    }
+
+    /// Create a hosted kernel bus with both private reply and audit publication.
+    #[must_use]
+    pub fn new_hosted_kernel_with_audit() -> (Self, super::KernelReplyPublisher, AuditPublisher) {
+        let (bus, reply) = Self::new_hosted_kernel();
+        let (bus, audit) = bus.bind_audit_publisher();
+        (bus, reply, audit)
+    }
+
+    fn bind_audit_publisher(mut self) -> (Self, AuditPublisher) {
         let authority = Arc::new(());
-        let mut bus = Self::new();
-        bus.audit_publisher = Some(Arc::clone(&authority));
-        (bus, AuditPublisher(authority))
+        self.audit_publisher = Some(Arc::clone(&authority));
+        (self, AuditPublisher(authority))
     }
 
     pub(super) fn admits_audit(
@@ -34,11 +58,17 @@ impl EventBus {
     ) -> bool {
         let is_audit = matches!(event, AstridEvent::Ipc { message, .. }
             if message.topic.as_str() == Topic::AUDIT_ENTRY);
-        match (is_audit, self.audit_publisher.as_ref(), publisher) {
-            (true, Some(expected), Some(publisher)) => Arc::ptr_eq(expected, &publisher.0),
-            (true, Some(_), None) | (_, _, Some(_)) => false,
-            (_, _, None) => true,
-        }
+        let matched = super::kernel_reply::select(
+            self.audit_publisher.as_ref(),
+            publisher.map(|presented| &presented.0),
+            Arc::ptr_eq,
+        )
+        .is_some();
+        policy::admitted(
+            is_audit,
+            self.audit_publisher.is_some(),
+            publisher.map(|_| matched),
+        )
     }
 }
 
@@ -71,6 +101,17 @@ mod tests {
         let published = received
             .try_recv()
             .expect("one authorized audit publication");
+        assert_eq!(bus.publish((*published).clone()), 0);
+        assert!(received.try_recv().is_none());
+    }
+
+    #[test]
+    fn kernel_audit_publisher_preserves_reply_provenance() {
+        let (bus, _replies, audit) = EventBus::new_kernel_with_audit();
+        let mut received = bus.subscribe();
+        assert!(audit.publish(&bus, event(Topic::audit_entry())) > 0);
+        let published = received.try_recv().expect("kernel audit event");
+        assert!(bus.is_kernel_reply(&published));
         assert_eq!(bus.publish((*published).clone()), 0);
         assert!(received.try_recv().is_none());
     }

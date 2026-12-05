@@ -1,6 +1,17 @@
 //! Bearer-token signing, verification, and the principal-extraction
 //! middleware.
 //!
+//! Hosted device bearers include both the registration and the immutable
+//! principal UID in an eight-segment v5 transcript. Existing credentials
+//! without an owner UID retain their original format across refresh.
+//!
+//! Device registrations use a seven-segment bearer (v4). The first five segments
+//! match v3, followed by the persisted registration UUID and signature. The v4
+//! signature covers a protocol tag and the six dot-separated wire segments.
+//! The preceding main format placed registration before request owner and
+//! signed the decoded claims. Its signature selects that interpretation.
+//! Refresh preserves the authenticated generation, including its absence on a legacy key.
+//!
 //! ## Wire format (v3)
 //!
 //! ```text
@@ -9,10 +20,6 @@
 //!
 //! The signature covers
 //! `principal_id:issued_at_epoch:expires_at_epoch:key_id-or-~:request_owner_uuid`.
-//! A seven-segment bearer inserts the canonical hyphenated registration UUID
-//! between the key id and the request owner, and signs
-//! `principal:iat:exp:key_id:registration:request_owner`. Legacy four-, five-,
-//! and six-segment bearers stay valid and carry no registration.
 //! The random request owner makes independently minted bearers distinct even
 //! when they are issued for the same principal during the same second.
 //!
@@ -45,10 +52,22 @@
 //! the value is bound — handlers never read it out of the request
 //! body.
 
+mod frame_poll;
+mod issuance;
+mod lifetime;
+mod response_body;
+pub(crate) use issuance::mint_live_bound_device_bearer;
+pub(crate) use response_body::{ScopedFrame, ScopedFrames};
+pub(crate) mod revocation_ack;
+
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use astrid_core::PrincipalId;
+use astrid_core::identity::PrincipalUid;
+use astrid_core::profile::{DeviceKeyId, DeviceRegistrationId};
+use astrid_core::session_token::{device_owner_transcript, registration_transcript};
 use astrid_events::ipc::{IpcMessage, MessageOrigin, RequestOwnerId};
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -57,9 +76,6 @@ use axum::middleware::Next;
 use axum::response::Response;
 use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier};
-
-mod issuance;
-pub(crate) use issuance::{mint_bearer_registered, mint_live_device_bearer};
 
 use crate::error::GatewayError;
 use crate::state::GatewayState;
@@ -70,6 +86,8 @@ use crate::state::GatewayState;
 pub struct CallerContext {
     /// The verified principal id from the bearer token.
     pub principal: PrincipalId,
+    /// Immutable principal identity carried by a principal-bound bearer.
+    pub principal_uid: Option<PrincipalUid>,
     /// Wall-clock epoch the bearer was minted (`iat`). Used by
     /// revocation: if the principal was deleted at time `T`, every
     /// bearer with `iat <= T` is rejected.
@@ -77,17 +95,14 @@ pub struct CallerContext {
     /// Wall-clock epoch the bearer expires.
     pub expires_at_epoch: u64,
     /// The registered device `key_id` this bearer was minted for, when the
-    /// token is device-scoped. `None` for a legacy full-authority bearer.
-    /// Stamped onto every gateway→kernel
+    /// token is device-scoped (5-segment form). `None` for a legacy
+    /// full-authority (4-segment) bearer. Stamped onto every gateway→kernel
     /// admin request so the cap-gate can apply the device's scope as an
     /// attenuation floor. Cryptographically bound: it is part of the signed
     /// message, so a tampered or stripped `key_id` fails verification.
     pub device_key_id: Option<String>,
-    /// Registration bound into a seven-segment bearer. Legacy bearers have none.
-    ///
-    /// Captured at mint and verified as part of the signature. Admission does
-    /// not look a missing value up from the profile.
-    pub device_registration_id: Option<uuid::Uuid>,
+    /// Registration signed into the bearer when it was paired.
+    pub registration_id: Option<DeviceRegistrationId>,
     /// Opaque owner of this authenticated bearer session.
     ///
     /// Derived from the verified bearer rather than supplied by an HTTP body,
@@ -97,13 +112,42 @@ pub struct CallerContext {
     pub request_owner: RequestOwnerId,
 }
 
+/// Policy that must still hold when a protected response is handed off.
+#[derive(Clone)]
+pub(crate) struct OutputCapability {
+    name: &'static str,
+    standalone: Arc<dyn Fn(&CallerContext) -> bool + Send + Sync>,
+}
+
+impl OutputCapability {
+    pub(crate) fn new(
+        name: &'static str,
+        standalone: impl Fn(&CallerContext) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            name,
+            standalone: Arc::new(standalone),
+        }
+    }
+}
+
 impl CallerContext {
+    /// Return the fingerprint and registration authenticated by this bearer.
+    #[must_use]
+    pub fn device_stamp(&self) -> astrid_events::ipc::DeviceStamp<'_> {
+        astrid_events::ipc::DeviceStamp {
+            fingerprint: self.device_key_id.as_deref(),
+            registration: self.registration_id.map(Into::into),
+        }
+    }
+
     /// Bind a gateway-originated publication to this authenticated bearer.
     /// Downstream capability checks use the device and transport origin, and
     /// interactive replies use the request owner to reach the issuing client.
     pub(crate) fn stamp_ipc(&self, mut message: IpcMessage) -> IpcMessage {
+        message.transport_principal_uid = self.principal_uid.map(|uid| *uid.as_bytes());
         message.device_key_id.clone_from(&self.device_key_id);
-        message.device_registration_id = self.device_registration_id;
+        message.device_registration_id = self.registration_id.map(Into::into);
         message
             .with_principal(self.principal.to_string())
             .with_request_owner(self.request_owner)
@@ -127,19 +171,35 @@ fn request_owner_for_bearer(raw: &str) -> RequestOwnerId {
 /// Mint a fresh session bearer for `principal`.
 #[must_use]
 pub fn mint_bearer(signer: &SigningKey, principal: &PrincipalId, lifetime_secs: u64) -> String {
+    mint_principal_bearer(signer, principal, None, lifetime_secs)
+}
+
+pub(crate) fn mint_principal_bearer(
+    signer: &SigningKey,
+    principal: &PrincipalId,
+    uid: Option<PrincipalUid>,
+    lifetime_secs: u64,
+) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let expires = now.saturating_add(lifetime_secs);
     let request_owner = RequestOwnerId::generate();
-    let msg = format!("{principal}:{now}:{expires}:~:{request_owner}");
-    let sig: Signature = signer.sign(msg.as_bytes());
-
     let p_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(principal.as_str());
     let i_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(now.to_string());
     let e_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(expires.to_string());
-    let s_hex = hex::encode(sig.to_bytes());
-    format!("{p_b64}.{i_b64}.{e_b64}.~.{request_owner}.{s_hex}")
+    let mut unsigned = format!("{p_b64}.{i_b64}.{e_b64}.~.{request_owner}");
+    let transcript = if let Some(uid) = uid {
+        let uid = uid.to_string();
+        let transcript = registration_transcript(&unsigned, &uid);
+        unsigned.push('.');
+        unsigned.push_str(&uid);
+        transcript
+    } else {
+        format!("{principal}:{now}:{expires}:~:{request_owner}")
+    };
+    let sig: Signature = signer.sign(transcript.as_bytes());
+    format!("{unsigned}.{}", hex::encode(sig.to_bytes()))
 }
 
 /// Mint a device-scoped session bearer for `principal` bound to the registered
@@ -157,73 +217,116 @@ pub fn mint_bearer_scoped(
     key_id: &str,
     lifetime_secs: u64,
 ) -> String {
+    mint_device_bearer(signer, principal, key_id, None, lifetime_secs)
+}
+
+/// Mint a bearer for the registration selected by pairing or by a verified refresh.
+#[must_use]
+pub fn mint_device_bearer(
+    signer: &SigningKey,
+    principal: &PrincipalId,
+    key_id: &str,
+    registration: Option<DeviceRegistrationId>,
+    lifetime_secs: u64,
+) -> String {
+    mint_bound_device_bearer(signer, principal, key_id, registration, None, lifetime_secs)
+}
+
+pub(crate) fn mint_bound_device_bearer(
+    signer: &SigningKey,
+    principal: &PrincipalId,
+    key_id: &str,
+    registration: Option<DeviceRegistrationId>,
+    uid: Option<PrincipalUid>,
+    lifetime_secs: u64,
+) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let expires = now.saturating_add(lifetime_secs);
     let request_owner = RequestOwnerId::generate();
-    let msg = format!("{principal}:{now}:{expires}:{key_id}:{request_owner}");
-    let sig: Signature = signer.sign(msg.as_bytes());
-
     let p_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(principal.as_str());
     let i_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(now.to_string());
     let e_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(expires.to_string());
     let k_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key_id);
-    let s_hex = hex::encode(sig.to_bytes());
-    format!("{p_b64}.{i_b64}.{e_b64}.{k_b64}.{request_owner}.{s_hex}")
+    let mut unsigned = format!("{p_b64}.{i_b64}.{e_b64}.{k_b64}.{request_owner}");
+    let transcript = if let Some(uid) = uid {
+        unsigned.push('.');
+        unsigned.push_str(&registration.map_or_else(|| "~".to_owned(), |id| id.to_string()));
+        let uid = uid.to_string();
+        let transcript = device_owner_transcript(&unsigned, &uid);
+        unsigned.push('.');
+        unsigned.push_str(&uid);
+        transcript
+    } else if let Some(id) = registration {
+        let registration = id.to_string();
+        let transcript = registration_transcript(&unsigned, &registration);
+        unsigned.push('.');
+        unsigned.push_str(&registration);
+        transcript
+    } else {
+        format!("{principal}:{now}:{expires}:{key_id}:{request_owner}")
+    };
+    let sig = signer.sign(transcript.as_bytes());
+    format!("{unsigned}.{}", hex::encode(sig.to_bytes()))
 }
 
-/// Reject a device bearer covered by a legacy global fence or this
-/// principal's own fence.
-///
-/// The legacy lock is released before the owner map is read. Holding both
-/// would couple unrelated writers on the authentication path.
-fn device_revocation_rejects(
-    state: &GatewayState,
-    principal: &PrincipalId,
-    key_id: &str,
-    issued_at_epoch: u64,
-) -> bool {
-    let legacy_epoch = state
-        .revoked_key_ids
-        .read()
-        .expect("revoked-key-id map poisoned — fail-stop on the auth path")
-        .get(key_id)
-        .copied();
-    if legacy_epoch.is_some_and(|revoked_at| issued_at_epoch <= revoked_at) {
-        return true;
+fn decode_device(
+    key: Option<&str>,
+    has_owner: bool,
+    registration: Option<&str>,
+    uid_bound: bool,
+) -> Result<(Option<String>, Option<DeviceRegistrationId>), GatewayError> {
+    let key_id = match key {
+        None => None,
+        Some("~") if has_owner => None,
+        Some(encoded) => {
+            let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(encoded)
+                .map_err(|_| GatewayError::Unauthorized)?;
+            Some(String::from_utf8(bytes).map_err(|_| GatewayError::Unauthorized)?)
+        },
+    };
+    if uid_bound || registration.is_some() {
+        DeviceKeyId::new(key_id.as_deref().ok_or(GatewayError::Unauthorized)?)
+            .map_err(|_| GatewayError::Unauthorized)?;
     }
-    let owner_epoch = state
-        .revoked_owner_devices
-        .read()
-        .expect("revoked-owner-device map poisoned — fail-stop on the auth path")
-        .get(principal)
-        .and_then(|devices| devices.get(key_id).copied());
-    owner_epoch.is_some_and(|revoked_at| issued_at_epoch <= revoked_at)
+    let generation = if let Some(raw) = registration {
+        let id: DeviceRegistrationId = raw.parse().map_err(|_| GatewayError::Unauthorized)?;
+        if id.to_string() != raw {
+            return Err(GatewayError::Unauthorized);
+        }
+        Some(id)
+    } else {
+        None
+    };
+    Ok((key_id, generation))
 }
 
-/// Parse and verify a bearer token. Returns the [`CallerContext`] on
-/// success, or `Err` with a generic shape so callers can't tell
-/// which check failed (avoids leaking validity oracle).
-///
-/// # Panics
-/// Panics if the revocation map's `RwLock` is poisoned. A poisoned
-/// lock means another thread crashed while holding the write lock —
-/// continuing to authenticate against an undefined revocation
-/// snapshot would be worse than crashing the request handler, so we
-/// fail-stop on the auth path.
+fn decode_bearer_uid(
+    raw: Option<&str>,
+    canonical: bool,
+) -> Result<Option<PrincipalUid>, GatewayError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let uid: PrincipalUid = raw.parse().map_err(|_| GatewayError::Unauthorized)?;
+    if canonical && uid.to_string() != raw {
+        return Err(GatewayError::Unauthorized);
+    }
+    Ok(Some(uid))
+}
+
+/// Verify a signed bearer and resolve its original caller.
 pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, GatewayError> {
-    // `splitn(8, '.')` caps allocation at eight slices. Eight is one past the
-    // largest valid arity (7), so extra dots stay in the final slice and the
-    // arity check rejects them.
-    let parts: Vec<&str> = raw.splitn(8, '.').collect();
-    // Legacy arities stay valid. Six segments carry the key and request owner.
-    // Seven also carry the canonical registration UUID.
-    let (key_id_seg, registration_seg, owner_seg, sig_seg) = match parts.len() {
-        4 => (None, None, None, 3),
-        5 => (Some(3usize), None, None, 4),
-        6 => (Some(3usize), None, Some(4usize), 5),
-        7 => (Some(3usize), Some(4usize), Some(5usize), 6),
+    // One slice beyond the largest wire format bounds allocation and rejects extra fields.
+    let parts: Vec<&str> = raw.splitn(9, '.').collect();
+    let (key_id_seg, owner_seg, registration_seg, uid_seg, sig_seg) = match parts.len() {
+        4 => (None, None, None, None, 3),
+        5 => (Some(3), None, None, None, 4),
+        6 => (Some(3), Some(4), None, None, 5),
+        7 => (Some(3), Some(4), Some(5), None, 6),
+        8 if parts[3] != "~" => (Some(3), Some(4), Some(5), Some(6), 7),
         _ => return Err(GatewayError::Unauthorized),
     };
 
@@ -236,32 +339,24 @@ pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, G
     let e_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(parts[2])
         .map_err(|_| GatewayError::Unauthorized)?;
-    // The device key_id segment (5-segment form only). Decoded BEFORE the
-    // signature so the signed message can be reconstructed exactly.
-    let device_key_id = match key_id_seg {
-        Some(idx) if owner_seg.is_some() && parts[idx] == "~" => None,
-        Some(idx) => {
-            let k_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                .decode(parts[idx])
-                .map_err(|_| GatewayError::Unauthorized)?;
-            let k = std::str::from_utf8(&k_bytes)
-                .map_err(|_| GatewayError::Unauthorized)?
-                .to_string();
-            Some(k)
-        },
-        None => None,
-    };
-    let device_registration_id = match registration_seg {
-        Some(idx) => {
-            let text = parts[idx];
-            let id = uuid::Uuid::parse_str(text).map_err(|_| GatewayError::Unauthorized)?;
-            if id.as_hyphenated().to_string() != text || device_key_id.is_none() {
-                return Err(GatewayError::Unauthorized);
-            }
-            Some(id)
-        },
-        None => None,
-    };
+    // The signed no-device marker selects a principal UID in the extended form.
+    // With a device key the same field carries the pairing generation.
+    let no_device = key_id_seg.is_some_and(|idx| parts[idx] == "~");
+    let principal_uid = decode_bearer_uid(
+        uid_seg
+            .or(registration_seg.filter(|_| no_device))
+            .map(|idx| parts[idx]),
+        uid_seg.is_some(),
+    )?;
+    let registration = registration_seg
+        .filter(|idx| !(no_device || uid_seg.is_some() && parts[*idx] == "~"))
+        .map(|idx| parts[idx]);
+    let (device_key_id, registration_id) = decode_device(
+        key_id_seg.map(|idx| parts[idx]),
+        owner_seg.is_some(),
+        registration,
+        uid_seg.is_some(),
+    )?;
     let request_owner = owner_seg
         .map(|idx| parts[idx].parse::<RequestOwnerId>())
         .transpose()
@@ -285,12 +380,10 @@ pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, G
     // Reconstruct the signed message for the bearer's generation. Current
     // tokens bind both the optional key id and request-owner nonce. Legacy
     // tokens retain their historical message shape.
-    let msg = if let Some(registration) = device_registration_id {
-        let owner = request_owner.as_ref().ok_or(GatewayError::Unauthorized)?;
-        let key_id = device_key_id.as_deref().ok_or(GatewayError::Unauthorized)?;
-        format!(
-            "{principal_str}:{issued_at_epoch}:{expires_at_epoch}:{key_id}:{registration}:{owner}"
-        )
+    let msg = if let Some(idx) = uid_seg {
+        device_owner_transcript(&parts[..idx].join("."), parts[idx])
+    } else if let Some(idx) = registration_seg {
+        registration_transcript(&parts[..idx].join("."), parts[idx])
     } else {
         match (&request_owner, &device_key_id) {
             (Some(owner), key_id) => format!(
@@ -306,19 +399,36 @@ pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, G
     let mut sig_arr = [0u8; ed25519_dalek::SIGNATURE_LENGTH];
     sig_arr.copy_from_slice(&s_bytes);
     let sig = Signature::from_bytes(&sig_arr);
-    state
-        .signing
-        .verifier
-        .verify(msg.as_bytes(), &sig)
-        .map_err(|_| GatewayError::Unauthorized)?;
+    let verifier = &state.signing.verifier;
+    let (request_owner, registration_id) = if verifier.verify(msg.as_bytes(), &sig).is_ok() {
+        (request_owner, registration_id)
+    } else if let (7, Some(key)) = (parts.len(), &device_key_id) {
+        let previous_registration: DeviceRegistrationId =
+            parts[4].parse().map_err(|_| GatewayError::Unauthorized)?;
+        let previous_owner: RequestOwnerId =
+            parts[5].parse().map_err(|_| GatewayError::Unauthorized)?;
+        if previous_owner.to_string() != parts[5] || previous_registration.to_string() != parts[4] {
+            return Err(GatewayError::Unauthorized);
+        }
+        let previous = format!(
+            "{principal_str}:{issued_at_epoch}:{expires_at_epoch}:{key}:{previous_registration}:{previous_owner}"
+        );
+        verifier
+            .verify(previous.as_bytes(), &sig)
+            .map_err(|_| GatewayError::Unauthorized)?;
+        (Some(previous_owner), Some(previous_registration))
+    } else {
+        return Err(GatewayError::Unauthorized);
+    };
 
     let principal = PrincipalId::new(principal_str).map_err(|_| GatewayError::Unauthorized)?;
     let caller = CallerContext {
         principal,
+        principal_uid,
         issued_at_epoch,
         expires_at_epoch,
         device_key_id,
-        device_registration_id,
+        registration_id,
         request_owner: request_owner.unwrap_or_else(|| request_owner_for_bearer(raw)),
     };
     caller.check_lifetime(state)?;
@@ -326,39 +436,158 @@ pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, G
 }
 
 impl CallerContext {
-    fn check_lifetime(&self, state: &GatewayState) -> Result<(), GatewayError> {
+    pub(crate) fn check_lifetime(&self, state: &GatewayState) -> Result<(), GatewayError> {
+        if !lifetime::principal_is_live(&self.principal, self.principal_uid, |alias, uid| {
+            state
+                .principal_directory
+                .as_ref()
+                .is_some_and(|directory| directory.bound_uid(alias, Some(uid)).is_ok())
+        }) {
+            return Err(GatewayError::Unauthorized);
+        }
+        let principals = state
+            .revoked_at
+            .read()
+            .map_err(|_| GatewayError::Unauthorized)?;
+        let devices = state
+            .revoked_key_ids
+            .read()
+            .map_err(|_| GatewayError::Unauthorized)?;
+        let current = self.fences_allow(&principals, &devices)?;
+        drop((devices, principals));
+        (current && self.registration_is_live(state))
+            .then_some(())
+            .ok_or(GatewayError::Unauthorized)
+    }
+
+    pub(crate) fn require_install_identity(&self) -> Result<(), GatewayError> {
+        (self.principal_uid.is_some()
+            && self.device_key_id.is_some() == self.registration_id.is_some())
+        .then_some(())
+        .ok_or(GatewayError::Unauthorized)
+    }
+
+    pub(crate) fn install_authority(
+        &self,
+        state: &Arc<GatewayState>,
+        staged_archive: Option<Arc<tempfile::TempDir>>,
+    ) -> astrid_events::GatewayInstallAuthority {
+        let caller = self.clone();
+        let state = Arc::downgrade(state);
+        astrid_events::GatewayInstallAuthority::new(move || {
+            // The deferred request owns the staging directory even if the
+            // HTTP waiter has disconnected after publishing the install.
+            let _archive = &staged_archive;
+            state.upgrade().is_some_and(|state| {
+                // The kernel checks the same UID and exact registration under
+                // its live directory and profile guards. Do not re-enter them.
+                caller.release_with_fences(&state, || ()).is_ok()
+            })
+        })
+    }
+
+    /// Build the approval envelope and defer its effect under the same bearer.
+    pub(crate) fn stamp_grant_reply(
+        &self,
+        state: &Arc<GatewayState>,
+        message: IpcMessage,
+    ) -> (IpcMessage, astrid_events::GatewayGrantAuthority) {
+        let caller = self.clone();
+        let message = caller.stamp_ipc(message);
+        let state = Arc::downgrade(state);
+        let authority = astrid_events::GatewayGrantAuthority::new(&message, move |release| {
+            if let Some(state) = state.upgrade() {
+                // The grant result is set only by the callback. A refused
+                // bearer never calls it and therefore authorizes no write.
+                let _ = caller.release_with_fences(&state, release);
+            }
+        });
+        (message, authority)
+    }
+
+    fn fences_allow(
+        &self,
+        principals: &HashMap<PrincipalId, u64>,
+        devices: &HashMap<String, u64>,
+    ) -> Result<bool, GatewayError> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| GatewayError::Unauthorized)?
             .as_secs();
-        if self.expires_at_epoch <= now {
+        // A token minted at the fence epoch predates a possible recreation or re-pair.
+        let bearer = lifetime::Lifetime {
+            principal: &self.principal,
+            device: self.device_key_id.as_deref(),
+            issued: self.issued_at_epoch,
+            expires: self.expires_at_epoch,
+        };
+        Ok(bearer.live_in_maps(now, principals, devices, PrincipalId::as_str))
+    }
+
+    fn registration_is_live(&self, state: &GatewayState) -> bool {
+        state.active_registration.as_ref().is_none_or(|active| {
+            lifetime::registration_is_live(
+                &self.principal,
+                self.device_key_id.as_deref(),
+                self.registration_id,
+                |principal, fingerprint, registration| active(principal, fingerprint, registration),
+            )
+        })
+    }
+
+    // Select the outgoing item under the actual directory and fence guards.
+    // The body producer and profile probe run before this section. Neither
+    // the caller nor the HTTP executor keeps a guard across suspension.
+    pub(crate) fn release_response<T>(
+        &self,
+        state: &GatewayState,
+        capability: Option<&OutputCapability>,
+        release: impl FnOnce() -> T,
+    ) -> Result<T, GatewayError> {
+        if let Some(authority) = state.response_authority.as_ref() {
+            let mut release = Some(release);
+            let mut result = Err(GatewayError::Unauthorized);
+            authority(self, capability.map(|required| required.name), &mut || {
+                if let Some(release) = lifetime::take_handoff(&mut release) {
+                    result = self.release_with_fences(state, release);
+                }
+            });
+            return result;
+        }
+        if capability.is_some_and(|required| !(required.standalone)(self))
+            || !self.registration_is_live(state)
+        {
             return Err(GatewayError::Unauthorized);
         }
-        // Revocation: a bearer minted before its principal was deleted is
-        // a dead session. The kernel's `AgentDelete` admin op publishes a
-        // success audit event; the gateway subscribes and stores
-        // `revoked_at[principal] = ts_epoch`. A bearer with
-        // `iat <= revoked_at` cannot be the one minted *after* a possible
-        // recreate, so reject it.
-        if let Some(&revoked_at) = state
+        let _binding = match self.principal_uid {
+            Some(uid) => Some(
+                state
+                    .principal_directory
+                    .as_ref()
+                    .and_then(|directory| directory.try_guard_binding(&self.principal, uid))
+                    .ok_or(GatewayError::Unauthorized)?,
+            ),
+            None => None,
+        };
+        self.release_with_fences(state, release)
+    }
+
+    fn release_with_fences<T>(
+        &self,
+        state: &GatewayState,
+        release: impl FnOnce() -> T,
+    ) -> Result<T, GatewayError> {
+        let principals = state
             .revoked_at
-            .read()
-            .expect("revocation map poisoned — fail-stop on the auth path")
-            .get(&self.principal)
-            && self.issued_at_epoch <= revoked_at
-        {
-            return Err(GatewayError::Unauthorized);
-        }
-
-        // Check both the owner-specific fence and the legacy global fence
-        // at initial authentication and on every stream lifetime check.
-        if let Some(key_id) = self.device_key_id.as_deref()
-            && device_revocation_rejects(state, &self.principal, key_id, self.issued_at_epoch)
-        {
-            return Err(GatewayError::Unauthorized);
-        }
-
-        Ok(())
+            .try_read()
+            .map_err(|_| GatewayError::Unauthorized)?;
+        let devices = state
+            .revoked_key_ids
+            .try_read()
+            .map_err(|_| GatewayError::Unauthorized)?;
+        let result = lifetime::release(self.fences_allow(&principals, &devices)?, release);
+        drop((devices, principals));
+        result.ok_or(GatewayError::Unauthorized)
     }
 }
 
@@ -383,18 +612,63 @@ pub async fn require_session(
         .get::<crate::revocations::StreamWake>()
         .cloned();
     req.extensions_mut().insert(caller.clone());
-    let response = next.run(req).await;
+    let admission = revocation_ack::Admission::attach(&mut req);
+    let mut response = next.run(req).await;
+    if let Some(acknowledgement) = admission.take_acknowledgement(&mut response) {
+        return Ok(acknowledgement);
+    }
+    protect_response(&state, &caller, response, Some(&admission), wake)
+}
+
+/// Return a newly issued bearer only through its authenticated delivery scope.
+pub(crate) fn protect_issued_bearer(
+    state: &Arc<GatewayState>,
+    bearer: &str,
+    response: Response,
+) -> Result<Response, GatewayError> {
+    let caller = verify_bearer(state, bearer)?;
+    protect_response(state, &caller, response, None, None)
+}
+
+fn protect_response(
+    state: &Arc<GatewayState>,
+    caller: &CallerContext,
+    mut response: Response,
+    admission: Option<&revocation_ack::Admission>,
+    wake: Option<crate::revocations::StreamWake>,
+) -> Result<Response, GatewayError> {
     let is_event_stream = response
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())
         .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
-    if !is_event_stream {
-        return Ok(response);
+    let scoped = response
+        .extensions_mut()
+        .remove::<ScopedFrames>()
+        .map(|source| source.take(admission).ok_or(GatewayError::Unauthorized))
+        .transpose()?;
+    let capability = response.extensions().get::<OutputCapability>().cloned();
+    if scoped.is_some() && capability.is_some() {
+        return Err(GatewayError::Unauthorized);
     }
-    let wake = wake.map(|signal| signal.subscribe());
-    Ok(response.map(move |body| guard_event_stream(body, caller, state, wake)))
+    let protected = caller.release_response(state, capability.as_ref(), || {
+        response.map(|body| {
+            response_body::bind(
+                body,
+                Arc::clone(state),
+                caller.clone(),
+                capability.clone(),
+                scoped,
+                is_event_stream,
+            )
+        })
+    })?;
+    if !is_event_stream {
+        return Ok(protected);
+    }
+    let receiver = wake.map(|signal| signal.subscribe());
+    Ok(protected.map(|body| guard_event_stream(body, caller.clone(), Arc::clone(state), receiver)))
 }
 
 fn guard_event_stream(
@@ -448,480 +722,6 @@ pub const fn unauthorized_status() -> StatusCode {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::state::SigningMaterial;
-
-    fn mint_legacy_bearer(
-        signer: &SigningKey,
-        principal: &PrincipalId,
-        key_id: Option<&str>,
-    ) -> String {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let expires = now.saturating_add(3600);
-        let msg = key_id.map_or_else(
-            || format!("{principal}:{now}:{expires}"),
-            |key_id| format!("{principal}:{now}:{expires}:{key_id}"),
-        );
-        let sig: Signature = signer.sign(msg.as_bytes());
-        let p = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(principal.as_str());
-        let i = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(now.to_string());
-        let e = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(expires.to_string());
-        let sig = hex::encode(sig.to_bytes());
-        match key_id {
-            Some(key_id) => {
-                let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key_id);
-                format!("{p}.{i}.{e}.{key}.{sig}")
-            },
-            None => format!("{p}.{i}.{e}.{sig}"),
-        }
-    }
-
-    pub(super) fn test_state() -> Arc<GatewayState> {
-        let cfg = crate::config::GatewayConfig::default();
-        Arc::new(GatewayState {
-            config: cfg,
-            storage_kv: None,
-            signing: SigningMaterial::fresh(),
-            distribution: Arc::new(crate::routes::distribution::DistributionInfo::single_tenant()),
-            onboarding: Arc::new(crate::routes::distribution::OnboardingFields::default()),
-            redeem_limiter: tokio::sync::Mutex::default(),
-            metrics_handle: crate::metrics::install_recorder().expect("recorder"),
-            event_bus: None,
-            revoked_at: std::sync::Arc::new(std::sync::RwLock::new(
-                std::collections::HashMap::new(),
-            )),
-            revoked_key_ids: std::sync::Arc::new(std::sync::RwLock::new(
-                std::collections::HashMap::new(),
-            )),
-            revoked_owner_devices: std::sync::Arc::new(std::sync::RwLock::new(
-                std::collections::HashMap::new(),
-            )),
-            audit_log: None,
-            session_id: None,
-            gateway_route_uuid: uuid::Uuid::new_v4(),
-            readiness_probe: None,
-            topic_probe: None,
-            registry_timeout: None,
-        })
-    }
-
-    #[tokio::test]
-    async fn idle_event_stream_closes_when_its_device_is_revoked() {
-        use futures::StreamExt;
-
-        let state = test_state();
-        let principal = PrincipalId::new("alice").expect("valid principal");
-        let bearer = mint_legacy_bearer(&state.signing.signer, &principal, Some("device-pending"));
-        let caller = verify_bearer(&state, &bearer).expect("valid bearer");
-        let issued = caller.issued_at_epoch;
-        let wake = crate::revocations::StreamWake::new();
-        let body = Body::from_stream(futures::stream::pending::<
-            Result<axum::body::Bytes, std::convert::Infallible>,
-        >());
-        let mut guarded =
-            guard_event_stream(body, caller, Arc::clone(&state), Some(wake.subscribe()))
-                .into_data_stream();
-        let mut next = std::pin::pin!(guarded.next());
-        assert!(futures::poll!(next.as_mut()).is_pending());
-
-        state
-            .revoked_key_ids
-            .write()
-            .expect("revocation map")
-            .insert("other-device".to_owned(), issued);
-        wake.published();
-        assert!(futures::poll!(next.as_mut()).is_pending());
-
-        state
-            .revoked_key_ids
-            .write()
-            .expect("revocation map")
-            .insert("device-pending".to_owned(), issued);
-        wake.published();
-        let end = tokio::time::timeout(std::time::Duration::from_secs(1), next)
-            .await
-            .expect("revocation must wake the blocked body");
-        assert!(end.is_none());
-    }
-
-    #[tokio::test]
-    async fn idle_event_stream_closes_when_its_owner_device_is_revoked() {
-        use futures::StreamExt;
-
-        let state = test_state();
-        let principal = PrincipalId::new("alice").expect("valid principal");
-        let bearer = mint_legacy_bearer(&state.signing.signer, &principal, Some("device-pending"));
-        let caller = verify_bearer(&state, &bearer).expect("valid bearer");
-        let issued = caller.issued_at_epoch;
-        let owner = caller.principal.clone();
-        let wake = crate::revocations::StreamWake::new();
-        let body = Body::from_stream(futures::stream::pending::<
-            Result<axum::body::Bytes, std::convert::Infallible>,
-        >());
-        let mut guarded =
-            guard_event_stream(body, caller, Arc::clone(&state), Some(wake.subscribe()))
-                .into_data_stream();
-        let mut next = std::pin::pin!(guarded.next());
-        assert!(futures::poll!(next.as_mut()).is_pending());
-
-        state
-            .revoked_owner_devices
-            .write()
-            .expect("revocation map")
-            .entry(owner.clone())
-            .or_default()
-            .insert("other-device".to_owned(), issued);
-        wake.published();
-        assert!(futures::poll!(next.as_mut()).is_pending());
-
-        state
-            .revoked_owner_devices
-            .write()
-            .expect("revocation map")
-            .entry(owner)
-            .or_default()
-            .insert("device-pending".to_owned(), issued);
-        wake.published();
-        let end = tokio::time::timeout(std::time::Duration::from_secs(1), next)
-            .await
-            .expect("revocation must wake the blocked body");
-        assert!(end.is_none());
-    }
-
-    #[tokio::test]
-    async fn event_stream_delivers_a_ready_frame_after_an_unrelated_revocation() {
-        use futures::StreamExt;
-
-        let state = test_state();
-        let principal = PrincipalId::new("alice").expect("valid principal");
-        let bearer = mint_legacy_bearer(&state.signing.signer, &principal, None);
-        let caller = verify_bearer(&state, &bearer).expect("valid bearer");
-        let wake = crate::revocations::StreamWake::new();
-        let mut stream = guard_event_stream(
-            Body::from("data: retained\n\n"),
-            caller,
-            Arc::clone(&state),
-            Some(wake.subscribe()),
-        )
-        .into_data_stream();
-
-        state
-            .revoked_at
-            .write()
-            .expect("revocation map")
-            .insert(PrincipalId::new("bob").expect("valid principal"), u64::MAX);
-        wake.published();
-        let frame = stream.next().await.expect("retained frame").expect("body");
-        assert_eq!(frame, "data: retained\n\n");
-        assert!(stream.next().await.is_none());
-    }
-
-    #[test]
-    fn fresh_bearer_round_trips() {
-        let state = test_state();
-        let principal = PrincipalId::new("alice").unwrap();
-        let raw = mint_bearer(&state.signing.signer, &principal, 3600);
-        let caller = verify_bearer(&state, &raw).expect("verify");
-        assert_eq!(caller.principal, principal);
-    }
-
-    #[test]
-    fn request_owner_is_stable_per_bearer_and_distinct_across_sessions() {
-        let state = test_state();
-        let alice = PrincipalId::new("alice").unwrap();
-        let alice_raw = mint_bearer(&state.signing.signer, &alice, 3600);
-        let other_alice_raw = mint_bearer(&state.signing.signer, &alice, 3600);
-
-        let first = verify_bearer(&state, &alice_raw).expect("first verify");
-        let repeated = verify_bearer(&state, &alice_raw).expect("repeated verify");
-        let other = verify_bearer(&state, &other_alice_raw).expect("other verify");
-
-        assert_ne!(alice_raw, other_alice_raw);
-        assert_eq!(first.request_owner, repeated.request_owner);
-        assert_ne!(first.request_owner, other.request_owner);
-    }
-
-    #[test]
-    fn unscoped_bearer_carries_no_device_key_id() {
-        let state = test_state();
-        let principal = PrincipalId::new("alice").unwrap();
-        let raw = mint_bearer(&state.signing.signer, &principal, 3600);
-        assert_eq!(raw.split('.').count(), 6);
-        let caller = verify_bearer(&state, &raw).expect("verify");
-        assert_eq!(caller.device_key_id, None);
-    }
-
-    #[test]
-    fn stamp_ipc_leaves_unscoped_device_key_unset() {
-        let state = test_state();
-        let principal = PrincipalId::new("alice").unwrap();
-        let raw = mint_bearer(&state.signing.signer, &principal, 3600);
-        let caller = verify_bearer(&state, &raw).expect("unscoped bearer verifies");
-        assert_eq!(caller.device_key_id, None);
-
-        // `with_device_key_id` can only set Some. The preset proves stamp_ipc
-        // copies None rather than leaving a previous device key in place.
-        let preset = IpcMessage::new(
-            astrid_events::ipc::Topic::from_raw("astrid.v1.elicit.response.test"),
-            astrid_events::ipc::IpcPayload::RawJson(serde_json::json!({})),
-            uuid::Uuid::nil(),
-        )
-        .with_device_key_id("should-not-survive");
-
-        let stamped = caller.stamp_ipc(preset);
-        assert_eq!(stamped.device_key_id, None);
-        assert_eq!(stamped.principal.as_deref(), Some("alice"));
-        assert_eq!(stamped.request_owner, Some(caller.request_owner));
-        assert_eq!(stamped.origin, MessageOrigin::RemoteGateway);
-    }
-
-    #[test]
-    fn scoped_bearer_round_trips_and_carries_key_id() {
-        // A current device-scoped bearer verifies and surfaces the bound
-        // key_id, so the cap-gate can apply that device's scope.
-        let state = test_state();
-        let principal = PrincipalId::new("alice").unwrap();
-        let raw = mint_bearer_scoped(&state.signing.signer, &principal, "dev-abc123", 3600);
-        let caller = verify_bearer(&state, &raw).expect("verify");
-        assert_eq!(caller.principal, principal);
-        assert_eq!(
-            caller.device_key_id.as_deref(),
-            Some("dev-abc123"),
-            "a scoped bearer must surface its device key_id"
-        );
-    }
-
-    #[test]
-    fn legacy_bearers_remain_valid_after_session_owner_upgrade() {
-        let state = test_state();
-        let principal = PrincipalId::new("alice").unwrap();
-        let unscoped = mint_legacy_bearer(&state.signing.signer, &principal, None);
-        let scoped = mint_legacy_bearer(&state.signing.signer, &principal, Some("dev-legacy"));
-
-        let unscoped_caller = verify_bearer(&state, &unscoped).expect("legacy unscoped verify");
-        let scoped_caller = verify_bearer(&state, &scoped).expect("legacy scoped verify");
-
-        assert_eq!(unscoped_caller.device_key_id, None);
-        assert_eq!(scoped_caller.device_key_id.as_deref(), Some("dev-legacy"));
-        assert_eq!(
-            unscoped_caller.request_owner,
-            request_owner_for_bearer(&unscoped)
-        );
-        assert_eq!(
-            scoped_caller.request_owner,
-            request_owner_for_bearer(&scoped)
-        );
-    }
-
-    #[test]
-    fn legacy_bearer_with_non_canonical_numeric_claim_rejected() {
-        let state = test_state();
-        let principal = PrincipalId::new("alice").unwrap();
-        let raw = mint_legacy_bearer(&state.signing.signer, &principal, None);
-        let parts: Vec<&str> = raw.split('.').collect();
-        let issued = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(parts[1])
-            .expect("issued claim decodes");
-        let issued = std::str::from_utf8(&issued).expect("issued claim utf8");
-        let tampered_issued =
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!("0{issued}"));
-        let tampered = format!("{}.{tampered_issued}.{}.{}", parts[0], parts[2], parts[3]);
-
-        assert!(
-            verify_bearer(&state, &tampered).is_err(),
-            "legacy numeric claims must use their canonical signed encoding"
-        );
-    }
-
-    #[test]
-    fn scoped_bearer_tampered_key_id_rejected() {
-        // The key_id is part of the signed message, so swapping it for a
-        // different (e.g. full-scope) device's id invalidates the signature —
-        // a scoped device cannot escalate by re-labelling its bearer.
-        let state = test_state();
-        let principal = PrincipalId::new("alice").unwrap();
-        let raw = mint_bearer_scoped(&state.signing.signer, &principal, "dev-scoped", 3600);
-        let parts: Vec<&str> = raw.split('.').collect();
-        assert_eq!(parts.len(), 6, "scoped bearer must be 6 segments");
-        // Replace the encoded key_id with a different device id but keep the
-        // original signature.
-        let forged_key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("dev-full-admin");
-        let tampered = format!(
-            "{}.{}.{}.{forged_key}.{}.{}",
-            parts[0], parts[1], parts[2], parts[4], parts[5]
-        );
-        assert!(
-            verify_bearer(&state, &tampered).is_err(),
-            "a tampered key_id must fail signature verification"
-        );
-    }
-
-    #[test]
-    fn scoped_bearer_stripped_to_unscoped_rejected() {
-        // Emptying the key_id segment to forge a full-authority bearer must
-        // fail because the key id is part of the signed message.
-        let state = test_state();
-        let principal = PrincipalId::new("alice").unwrap();
-        let raw = mint_bearer_scoped(&state.signing.signer, &principal, "dev-scoped", 3600);
-        let parts: Vec<&str> = raw.split('.').collect();
-        let stripped = format!(
-            "{}.{}.{}.~.{}.{}",
-            parts[0], parts[1], parts[2], parts[4], parts[5]
-        );
-        assert!(
-            verify_bearer(&state, &stripped).is_err(),
-            "stripping the key_id to forge a legacy bearer must fail"
-        );
-    }
-
-    #[test]
-    fn tampered_signature_rejected() {
-        let state = test_state();
-        let principal = PrincipalId::new("alice").unwrap();
-        let mut raw = mint_bearer(&state.signing.signer, &principal, 3600);
-        // Flip the last hex char — invalidates the signature.
-        let last = raw.pop().unwrap();
-        raw.push(if last == 'a' { 'b' } else { 'a' });
-        assert!(verify_bearer(&state, &raw).is_err());
-    }
-
-    #[test]
-    fn expired_bearer_rejected() {
-        let state = test_state();
-        let principal = PrincipalId::new("alice").unwrap();
-        // mint with 0s lifetime: epoch-equal "now" → reject as expired.
-        let raw = mint_bearer(&state.signing.signer, &principal, 0);
-        assert!(verify_bearer(&state, &raw).is_err());
-    }
-
-    #[test]
-    fn principal_substituted_in_payload_rejected() {
-        let state = test_state();
-        let principal = PrincipalId::new("alice").unwrap();
-        let raw = mint_bearer(&state.signing.signer, &principal, 3600);
-        // Replace the encoded principal with `eve` but keep the sig:
-        // the verifier rebuilds the signed message from the parts, so
-        // any swap invalidates the check. Keep all four segments so
-        // the rejection comes from the signature check, not the
-        // segment-count guard.
-        let parts: Vec<&str> = raw.split('.').collect();
-        let eve = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("eve");
-        let tampered = std::iter::once(eve.as_str())
-            .chain(parts[1..].iter().copied())
-            .collect::<Vec<_>>()
-            .join(".");
-        assert!(verify_bearer(&state, &tampered).is_err());
-    }
-
-    #[test]
-    fn malformed_token_rejected() {
-        let state = test_state();
-        assert!(verify_bearer(&state, "garbage").is_err());
-        assert!(verify_bearer(&state, "a.b.c").is_err());
-    }
-
-    #[test]
-    fn dot_flood_does_not_allocate_unboundedly() {
-        // 10k dots → 10k+1 slices under split, but splitn(7) caps the
-        // alloc at 7 slices. We only assert behaviour (rejection +
-        // bounded work); the real DoS proof is in the splitn contract.
-        let state = test_state();
-        let dot_bomb = ".".repeat(10_000);
-        assert!(verify_bearer(&state, &dot_bomb).is_err());
-    }
-
-    #[test]
-    fn bearer_carries_iat_claim() {
-        let state = test_state();
-        let principal = PrincipalId::new("alice").unwrap();
-        let before = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let raw = mint_bearer(&state.signing.signer, &principal, 3600);
-        let caller = verify_bearer(&state, &raw).expect("verify");
-        assert!(
-            caller.issued_at_epoch >= before,
-            "iat must reflect mint time (got {} < {before})",
-            caller.issued_at_epoch
-        );
-        assert!(
-            caller.expires_at_epoch > caller.issued_at_epoch,
-            "exp must be strictly after iat"
-        );
-    }
-
-    #[test]
-    fn revoked_principal_rejects_pre_revoke_bearer() {
-        let state = test_state();
-        let principal = PrincipalId::new("alice").unwrap();
-        let raw = mint_bearer(&state.signing.signer, &principal, 3600);
-        let caller_pre = verify_bearer(&state, &raw).expect("pre-revoke verify passes");
-
-        // Simulate an AgentDelete event landing at `iat + 1` (i.e.
-        // strictly after the bearer was minted but before it would
-        // naturally expire).
-        state
-            .revoked_at
-            .write()
-            .expect("write")
-            .insert(principal.clone(), caller_pre.issued_at_epoch + 1);
-
-        assert!(
-            verify_bearer(&state, &raw).is_err(),
-            "bearer with iat <= revoked_at must be rejected"
-        );
-    }
-
-    #[test]
-    fn revoked_principal_does_not_affect_other_principals() {
-        let state = test_state();
-        let alice = PrincipalId::new("alice").unwrap();
-        let bob = PrincipalId::new("bob").unwrap();
-        let alice_bearer = mint_bearer(&state.signing.signer, &alice, 3600);
-        let bob_bearer = mint_bearer(&state.signing.signer, &bob, 3600);
-
-        // Revoke alice well into the future — every alice bearer dies.
-        let far_future = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs())
-            + 10_000;
-        state
-            .revoked_at
-            .write()
-            .expect("write")
-            .insert(alice, far_future);
-
-        assert!(verify_bearer(&state, &alice_bearer).is_err());
-        assert!(
-            verify_bearer(&state, &bob_bearer).is_ok(),
-            "revoking alice must not affect bob"
-        );
-    }
-
-    #[test]
-    fn bearer_minted_after_revocation_passes() {
-        // Models the principal-recreate case: admin deletes alice
-        // (revoked_at = T), then re-creates alice and issues a new
-        // bearer. The new bearer's iat > T, so it must verify.
-        let state = test_state();
-        let alice = PrincipalId::new("alice").unwrap();
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        // Set revoked_at *before* minting so the new bearer's iat
-        // strictly follows.
-        state
-            .revoked_at
-            .write()
-            .expect("write")
-            .insert(alice.clone(), now.saturating_sub(60));
-
-        let raw = mint_bearer(&state.signing.signer, &alice, 3600);
-        let caller = verify_bearer(&state, &raw)
-            .expect("bearer minted after the recorded revocation epoch must still verify");
-        assert_eq!(caller.principal, alice);
-    }
-}
+pub(crate) use tests::test_state;
+#[cfg(test)]
+mod tests;

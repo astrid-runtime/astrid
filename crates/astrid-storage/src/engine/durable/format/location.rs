@@ -54,7 +54,6 @@ impl DurableFrameRange {
 
     /// Committed prefix `[0, end)`.
     #[must_use]
-    #[cfg(test)]
     pub(in crate::engine::durable) const fn prefix(end: DurablePrefixEnd) -> Self {
         Self {
             start: DurablePrefixEnd::exclusive(0),

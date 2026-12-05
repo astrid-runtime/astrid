@@ -1,12 +1,11 @@
 //! Exact canonical-journal evidence for overlapping WAL replay.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::storage_model::{ModelError, RootState};
 
 use super::super::format::{DurableFrameRange, DurablePrefixEnd, read_frame_in_range};
-use super::types::WalRootTransition;
-use crate::engine::durable::roots::encode_root_record;
+use super::root_history::{BoundJournal, ReplayError};
 use crate::engine::durable::{
     DurableError, File, IdentityScheme, ROOT_FILE, ROOT_MAGIC, RecoveryLimits, io_error,
 };
@@ -14,23 +13,22 @@ use crate::engine::durable::{
 /// Only frames present when recovery began can corroborate a superseded WAL root.
 /// The fold writes roots in WAL order. Advance monotonically so all lookups
 /// together read at most one journal prefix and keep only one frame in memory.
-pub(super) struct FoldedRoots {
-    caught_up: BTreeSet<Vec<u8>>,
-    journal: DurableFrameRange,
-    next: DurablePrefixEnd,
+pub(super) struct FoldedRoots<P> {
+    caught_up: BTreeSet<P>,
+    captured_end: DurablePrefixEnd,
+    next: u64,
 }
 
-impl FoldedRoots {
+impl<P: Ord + Clone> FoldedRoots<P> {
     pub(super) fn capture(roots: &File) -> Result<Self, DurableError> {
         let length = roots
             .metadata()
             .map_err(|e| io_error("measure folded root journal", e))?
             .len();
-        let next = DurablePrefixEnd::exclusive(0);
         Ok(Self {
             caught_up: BTreeSet::new(),
-            journal: DurableFrameRange::try_new(next, DurablePrefixEnd::exclusive(length))?,
-            next,
+            captured_end: DurablePrefixEnd::exclusive(length),
+            next: 0,
         })
     }
 
@@ -39,58 +37,72 @@ impl FoldedRoots {
     pub(super) fn is_superseded(
         &mut self,
         roots: &mut File,
-        transition: &WalRootTransition,
-        actual: Option<RootState>,
+        bound: &BoundJournal<'_, P>,
+        history: &BTreeMap<P, (RootState, u64)>,
         scheme: IdentityScheme,
         limits: RecoveryLimits,
     ) -> Result<bool, DurableError> {
-        let replacement = transition.replacement();
-        if actual == transition.expected() || actual == Some(replacement) {
-            if !self.caught_up.contains(transition.principal()) {
-                self.caught_up.insert(transition.principal().to_vec());
-            }
-            return Ok(false);
-        }
-        if actual.is_some_and(|root| root.generation > replacement.generation)
-            && !self.caught_up.contains(transition.principal())
-            && self.contains_next(roots, transition, scheme, limits)?
-        {
-            return Ok(true);
-        }
-        Err(ModelError::RootConflict {
-            expected: transition.expected(),
-            actual,
-        }
-        .into())
+        let mut reader = RootFrames { roots, limits };
+        bound
+            .historical(
+                history,
+                &mut self.caught_up,
+                &mut reader,
+                &mut self.next,
+                self.captured_end.get(),
+                scheme.into(),
+            )
+            .map_err(|error| match error {
+                ReplayError::Encoding => DurableError::EncodingOverflow,
+                ReplayError::Media(error) => error,
+                ReplayError::Conflict(actual) => ModelError::RootConflict {
+                    expected: bound.expected(),
+                    actual,
+                }
+                .into(),
+            })
     }
 
+    #[cfg(test)]
     fn contains_next(
         &mut self,
         roots: &mut File,
-        transition: &WalRootTransition,
-        scheme: IdentityScheme,
+        encoded: &[u8],
         limits: RecoveryLimits,
     ) -> Result<bool, DurableError> {
-        let encoded = encode_root_record(
-            scheme,
-            transition.principal(),
-            transition.expected(),
-            transition.replacement(),
-        )?;
-        while let Some((location, payload)) = read_frame_in_range(
-            roots,
+        let end = self.captured_end.get();
+        let mut reader = RootFrames { roots, limits };
+        super::folded_scan::find(&mut reader, &mut self.next, end, encoded)
+    }
+}
+
+struct RootFrames<'a> {
+    roots: &'a mut File,
+    limits: RecoveryLimits,
+}
+
+impl super::folded_scan::Reader for RootFrames<'_> {
+    type Error = DurableError;
+
+    fn read(&mut self, at: u64, end: u64) -> Result<Option<(u64, Vec<u8>)>, DurableError> {
+        let range = DurableFrameRange::prefix(DurablePrefixEnd::exclusive(end));
+        let frame = read_frame_in_range(
+            self.roots,
             ROOT_FILE,
             ROOT_MAGIC,
-            limits,
-            self.journal,
-            self.next,
-        )? {
-            self.next = location.end()?;
-            if payload == encoded {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+            self.limits,
+            range,
+            DurablePrefixEnd::exclusive(at),
+        )
+        .map(|record| record.map(|(_, bytes)| bytes));
+        super::folded_scan::advance(at, end, frame).map_err(|error| match error {
+            super::folded_scan::ReadError::Media(e) => e,
+            super::folded_scan::ReadError::Extent => DurableError::Corrupt {
+                file: ROOT_FILE,
+                offset: at,
+                detail: "folded root frame does not fit the captured journal",
+            },
+        })
     }
 }
 
@@ -98,6 +110,7 @@ impl FoldedRoots {
 mod tests {
     use super::*;
     use crate::engine::durable::format::append_frames;
+    use crate::engine::durable::roots::encode_root_record;
     use crate::engine::durable::tests::{TEST_IDENTITY_SCHEME, limits, transaction};
     use crate::storage_model::{RootGeneration, RootState};
 
@@ -110,19 +123,38 @@ mod tests {
         let r0 = state(0, b"zero");
         let r1 = state(1, b"one");
         let r2 = state(2, b"two");
-        let older = WalRootTransition::new(b"alice".to_vec(), Some(r0), r1);
-        let newer = WalRootTransition::new(b"alice".to_vec(), Some(r1), r2);
+        let bind = |prior, next| {
+            BoundJournal::bind(
+                b"alice",
+                Some(prior),
+                next,
+                0,
+                |_| Some("alice"),
+                |name| name.as_bytes().to_vec(),
+            )
+            .unwrap()
+        };
+        let older = bind(r0, r1);
+        let newer = bind(r1, r2);
         let mut file = File::native(tempfile::tempfile().unwrap());
         let rows = [(None, r0), (Some(r0), r1)].map(|(prior, next)| {
             encode_root_record(TEST_IDENTITY_SCHEME, b"alice", prior, next).unwrap()
         });
         append_frames(&mut file, ROOT_MAGIC, &rows).unwrap();
-        let mut folded = FoldedRoots::capture(&file).unwrap();
+        let ahead = BTreeMap::from([("alice", (r2, 0))]);
+        let mut historical = FoldedRoots::capture(&file).unwrap();
+        assert!(
+            historical
+                .is_superseded(&mut file, &older, &ahead, TEST_IDENTITY_SCHEME, limits())
+                .unwrap()
+        );
+        assert!(historical.caught_up.is_empty());
+        let mut folded = FoldedRoots::<&str>::capture(&file).unwrap();
         let mut check = |transition, current| {
             folded.is_superseded(
                 &mut file,
                 transition,
-                Some(current),
+                &BTreeMap::from([("alice", (current, 0))]),
                 TEST_IDENTITY_SCHEME,
                 limits(),
             )
@@ -163,31 +195,19 @@ mod tests {
             (b"alice", Some(alternate), next),
             (b"alice", Some(prior), state(1, b"other second")),
         ] {
-            let mut folded = FoldedRoots::capture(&file).unwrap();
-            let wal = WalRootTransition::new(owner.to_vec(), expected, replacement);
-            assert!(
-                !folded
-                    .contains_next(&mut file, &wal, TEST_IDENTITY_SCHEME, limits())
-                    .unwrap()
-            );
+            let mut folded = FoldedRoots::<&str>::capture(&file).unwrap();
+            let wal = encode(owner, expected, replacement);
+            assert!(!folded.contains_next(&mut file, &wal, limits()).unwrap());
         }
-        let wal = WalRootTransition::new(b"alice".to_vec(), Some(prior), next);
-        let mut folded = FoldedRoots::capture(&file).unwrap();
-        assert!(
-            folded
-                .contains_next(&mut file, &wal, TEST_IDENTITY_SCHEME, limits())
-                .unwrap()
-        );
+        let wal = encode(b"alice", Some(prior), next);
+        let mut folded = FoldedRoots::<&str>::capture(&file).unwrap();
+        assert!(folded.contains_next(&mut file, &wal, limits()).unwrap());
         append_frames(
             &mut file,
             ROOT_MAGIC,
             &[encode(b"alice", Some(prior), next)],
         )
         .unwrap();
-        assert!(
-            !folded
-                .contains_next(&mut file, &wal, TEST_IDENTITY_SCHEME, limits())
-                .unwrap()
-        );
+        assert!(!folded.contains_next(&mut file, &wal, limits()).unwrap());
     }
 }

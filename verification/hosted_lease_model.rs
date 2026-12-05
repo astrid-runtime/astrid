@@ -1,0 +1,267 @@
+//! Trace of a single kernel-issued native mount identity. A fresh issue starts a new trace.
+use vstd::prelude::*;
+
+use crate::mount_reservation::{RequesterKey, RequesterRetirement, Reservation};
+use crate::storage_callback::{self, Admission, ClockObservation, Effect, Issued, OperationClass};
+use crate::storage_filesystem::StorageFilesystemOperationV1;
+
+verus! {
+
+fn refuse_unbound_mount_management<L>(lease: L, issued: Option<[u8; 32]>)
+    -> (selected: Option<L>)
+    ensures selected.is_none(),
+{
+    crate::storage_lease_requester::select_management_lease(
+        lease, issued, false,
+        || -> (uid: Option<[u8; 32]>) ensures uid.is_none() { None },
+    )
+}
+
+fn route_principal_mount_without_system_projection<P, F, W, B>(
+    principal: P, backing: B, operation: StorageFilesystemOperationV1,
+) -> (result: (B, crate::mount_destination::Backend<P,F,W>))
+    ensures
+        result.0 == backing,
+        !(result.1 is SystemProjection),
+        result.1 matches crate::mount_destination::Backend::Filesystem(target, request) ==>
+            target == crate::mount_destination::Target::OwnerRoot(crate::storage_subtree::Owner::Principal(principal))
+                && request == operation,
+{
+    crate::mount_destination::Target::OwnerRoot(crate::storage_subtree::Owner::Principal(principal))
+        .backend_on(backing, operation)
+}
+
+fn read_grant_cannot_manage_another_mount<L>(
+    lease: L, issued: [u8; 32], caller: [u8; 32],
+) -> (selected: Option<L>)
+    requires issued@ != caller@,
+    ensures selected.is_none(),
+{
+    let grants = crate::mount_management_authority::MountGrants {
+        full: false, read: true, write: false,
+    };
+    crate::storage_lease_requester::select_management_lease(
+        lease, Some(issued), grants.allows_cross_owner(true),
+        || -> (uid: Option<[u8; 32]>) ensures uid == Some(caller) { Some(caller) },
+    )
+}
+
+fn preserve_replacement_mount_on_disable<L, Seal: FnOnce(&L)>(
+    alias: &str, original: [u8; 32], replacement: [u8; 32], lease: L, seal: Seal,
+) -> (result: (bool, Option<L>))
+    requires original@ != replacement@, seal.requires((&lease,)),
+    ensures !result.0, result.1.is_none(),
+{
+    let captured = Some(original);
+    let observed = Some(replacement);
+    let scope = RequesterRetirement::for_disable(captured, observed);
+    let retired = RequesterKey::Registered(replacement).seal_matching(
+        alias, captured, scope, lease, seal,
+    );
+    (scope.stable_through_drain(observed, observed), retired)
+}
+
+enum Phase { Preparing, Published, Closed }
+enum Event { Publish, Retire { affected: bool }, Revoke, Restart, Callback }
+
+spec fn step(phase: Phase, event: Event) -> Phase {
+    match event {
+        Event::Publish if phase == Phase::Preparing => Phase::Published,
+        Event::Retire { affected: true } | Event::Revoke | Event::Restart => Phase::Closed,
+        _ => phase,
+    }
+}
+
+spec fn after(events: Seq<Event>, count: int) -> Phase
+    recommends 0 <= count <= events.len(),
+    decreases count,
+{
+    if count <= 0 { Phase::Preparing }
+    else { step(after(events, count - 1), events[count - 1]) }
+}
+
+/// Closing an identity is irreversible even if late publications and callbacks follow.
+proof fn closure_persists(events: Seq<Event>, closed_at: int, count: int)
+    requires
+        0 <= closed_at < count <= events.len(),
+        step(after(events, closed_at), events[closed_at]) == Phase::Closed,
+    ensures after(events, count) == Phase::Closed,
+    decreases count - closed_at,
+{
+    if count > closed_at + 1 { closure_persists(events, closed_at, count - 1); }
+}
+
+/// Revoke, matching requester retirement and restart all close this identity.
+proof fn no_admission_after_close(events: Seq<Event>, i: int, count: int)
+    requires 0 <= i < count <= events.len(),
+        events[i] == Event::Revoke || events[i] == Event::Restart ||
+            events[i] == (Event::Retire { affected: true }),
+    ensures after(events, count) == Phase::Closed,
+{
+    closure_persists(events, i, count);
+}
+
+proof fn publication_opens_a_fresh_identity()
+    ensures step(Phase::Preparing, Event::Publish) == Phase::Published,
+{}
+
+/// A rebound alias provides neither a profile write nor retirement of its
+/// replacement leases. The original UID still selects its own leases.
+fn disable_after_registered_alias_rebind(
+    alias: &str,
+    original: [u8; 32],
+    replacement: [u8; 32],
+) -> (effects: (Result<Option<()>, ()>, bool, bool, bool))
+    requires original@ != replacement@,
+    ensures effects == (Ok(None), true, false, false),
+{
+    let captured = Some(original);
+    let observed = Some(replacement);
+    let scope = RequesterRetirement::for_disable(captured, observed);
+    (
+        crate::profile_state_binding::apply(
+            &alias, &false, Some(original.as_slice()), Some(replacement.as_slice()),
+            || -> (result: Result<(), ()>) ensures result == Ok(()), { Ok(()) },
+            |_, _| (),
+        ),
+        RequesterKey::Registered(original).retires(alias, captured, scope),
+        RequesterKey::Registered(replacement).retires(alias, captured, scope),
+        RequesterKey::Management(alias).retires(alias, captured, scope),
+    )
+}
+
+// Interpret the issue map entry, listener publication and per-lease revoked bit.
+// Their synchronization and the transport's process lifetime are adapter obligations.
+struct RuntimeLease<T,B> {
+    issued: Issued<T,B>,
+    issue: Reservation<()>,
+    published: bool,
+    revoked: bool,
+}
+
+impl<T,B> RuntimeLease<T,B> {
+    spec fn phase(self) -> Phase {
+        if self.revoked { Phase::Closed }
+        else if self.published { Phase::Published }
+        else if self.issue is Preparing { Phase::Preparing }
+        else { Phase::Closed }
+    }
+
+    fn publish(&mut self) -> (ok: bool)
+        requires old(self).issue is Preparing ==> !old(self).published && !old(self).revoked,
+        ensures
+            ok == (old(self).phase() == Phase::Preparing),
+            final(self).phase() == step(old(self).phase(), Event::Publish),
+    {
+        let ok = self.issue.publish_and_install(true, (), |()| {});
+        if ok { self.published = true; }
+        ok
+    }
+
+    fn refuse_mismatched_publication(&mut self)
+        ensures *final(self) == *old(self),
+    {
+        let published = self.issue.publish_and_install(false, (), |()| {});
+        assert(!published);
+    }
+
+    fn retire(&mut self, affected: bool)
+        ensures final(self).phase() == step(old(self).phase(), Event::Retire { affected }),
+    {
+        self.issue.retire(affected);
+        if affected { self.revoked = true; }
+    }
+
+    fn callback<L>(&self, lease: L, clock: &ClockObservation, authenticated: bool,
+        writable: bool, operation: StorageFilesystemOperationV1)
+        -> (result: Admission<L, StorageFilesystemOperationV1>)
+        ensures
+            (result is Accepted) == (self.phase() == Phase::Published && clock.valid() &&
+                authenticated && (storage_callback::access_class(operation) != OperationClass::Write || writable)),
+            result matches Admission::Accepted(value) ==>
+                value.binding() == (lease, operation, storage_callback::access_class(operation)),
+    {
+        let active = self.published && !self.revoked && clock.permits();
+        storage_callback::admit(lease, active, authenticated, writable, operation)
+    }
+
+    /// Compose lease phase, credential and access checks with final dispatch.
+    fn effect<'a,L>(&'a self, lease_id: L, clock: &ClockObservation,
+        authenticated: bool, writable: bool, operation: StorageFilesystemOperationV1)
+        -> (result: Option<Effect<L,&'a T,&'a B>>)
+        ensures
+            result.is_some() == (self.phase() == Phase::Published && clock.valid() &&
+                authenticated && (storage_callback::access_class(operation) != OperationClass::Write || writable)),
+            result matches Some(Effect::Volume(lease, scope, backing)) ==>
+                operation is VolumeInfo && lease == lease_id && *scope == self.issued.scope && *backing == self.issued.backing,
+            result matches Some(Effect::Filesystem(lease, target, backing, op, class)) ==>
+                !(operation is VolumeInfo) && lease == lease_id && *target == self.issued.scope &&
+                *backing == self.issued.backing && op == operation && class == storage_callback::access_class(operation),
+    {
+        match self.callback(self.issued.bind(lease_id), clock, authenticated, writable, operation) {
+            Admission::Accepted(ticket) => Some(ticket.into_effect()),
+            _ => None,
+        }
+    }
+
+    /// A serialized filesystem sink is called with the fence and scope that
+    /// survived both initial admission and the post-wait liveness observation.
+    fn serialized_effect<G,R,F>(&self, guard: Option<G>, clock: &ClockObservation,
+        authenticated: bool, writable: bool, live_after_wait: bool,
+        operation: StorageFilesystemOperationV1, sink: F) -> (result: Option<R>)
+        where F: FnOnce(&Option<G>, (&T, StorageFilesystemOperationV1, OperationClass)) -> R,
+        requires
+            storage_callback::access_class(operation) != OperationClass::Read,
+            sink.requires((&guard, (&self.issued.scope, operation, storage_callback::access_class(operation)))),
+        ensures
+            result.is_some() == (self.phase() == Phase::Published && clock.valid() &&
+                authenticated && (storage_callback::access_class(operation) != OperationClass::Write || writable) &&
+                guard.is_some() && live_after_wait),
+            result matches Some(receipt) ==> sink.ensures((&guard,
+                (&self.issued.scope, operation, storage_callback::access_class(operation))), receipt),
+    {
+        if let Some(Effect::Filesystem(_, scope, _, op, _)) =
+                self.effect((), clock, authenticated, writable, operation) {
+            if let Some(worker) = storage_callback::prepare_worker(guard, live_after_wait, scope, op) {
+                return Some(worker.run(sink));
+            }
+        }
+        None
+    }
+
+    /// Once the runtime phase refines this trace prefix, even an authenticated
+    /// caller with write permission can obtain no effect after closure.
+    fn effect_after_closure<'a,L>(&'a self, lease: L, clock: &ClockObservation,
+        operation: StorageFilesystemOperationV1, Ghost(events): Ghost<Seq<Event>>,
+        Ghost(closed): Ghost<int>, Ghost(count): Ghost<int>)
+        -> (result: Option<Effect<L,&'a T,&'a B>>)
+        requires 0 <= closed < count <= events.len(),
+            events[closed] == Event::Revoke || events[closed] == Event::Restart ||
+                events[closed] == (Event::Retire { affected: true }),
+            self.phase() == after(events, count),
+        ensures result.is_none(),
+    {
+        proof { no_admission_after_close(events, closed, count); }
+        self.effect(lease, clock, true, true, operation)
+    }
+}
+
+// The replacement listener uses its own issued credential. This theorem
+// assumes the cryptographic comparison rejects the previous credential.
+pub(super) fn previous_credential_cannot_enter_fresh_listener<I, L, C: FnOnce() -> bool>(
+    request_id: I,
+    lease: L,
+    operation: StorageFilesystemOperationV1,
+    live: bool,
+    writable: bool,
+    compare: C,
+) -> (result: (I, Admission<L, StorageFilesystemOperationV1>))
+    requires live ==> compare.requires(()),
+        live ==> !compare.ensures((), true),
+    ensures result.0 == request_id, !(result.1 is Accepted),
+{
+    let authenticated = storage_callback::authenticates_live_lease(live, compare);
+    storage_callback::admit_request(request_id, lease, live, authenticated, writable, operation)
+}
+
+}

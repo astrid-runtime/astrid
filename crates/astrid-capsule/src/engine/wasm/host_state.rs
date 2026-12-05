@@ -219,8 +219,6 @@ pub struct ConnectionIdentity {
     /// The `key_id` of the device key that verified the challenge, if the
     /// principal authenticated via the keypair challenge.
     pub device_key_id: Option<String>,
-    /// Registration captured with `device_key_id`, when that key has one.
-    pub registration_id: Option<uuid::Uuid>,
     /// Opaque owner minted for this authenticated connection. Interactive
     /// responses must carry this exact host-stamped value.
     pub request_owner: astrid_events::ipc::RequestOwnerId,
@@ -283,7 +281,8 @@ pub struct HostState {
     /// Explicit kernel-service scope. When false, every long-lived IPC route
     /// is restricted to `principal`; default-principal is still a principal.
     pub system_runtime: bool,
-    /// Immutable owner of a kernel-reserved principal runtime.
+    /// Immutable owner of a principal-stamped runtime. Shared system and
+    /// unstamped lifecycle stores acquire their bindings at invocation setup.
     pub(crate) runtime_owner_uid: Option<astrid_core::PrincipalUid>,
     /// The plugin this state belongs to.
     pub capsule_id: CapsuleId,
@@ -452,6 +451,7 @@ pub struct HostState {
     pub event_bus: astrid_events::EventBus,
     /// Private secret replies; unset until an authenticated responder is bound.
     pub secret_elicits: Option<Arc<crate::elicitation::PendingSecretElicits>>,
+    pub(super) private_reply: super::private_reply::ReplyFrame,
     /// Shared generation-publication fence for every routed subscription this
     /// Store creates. Prepared runtimes keep it staged until registry publish.
     pub route_admission_gate: astrid_events::RouteAdmissionGate,
@@ -560,6 +560,7 @@ pub struct HostState {
     /// flip this via its `Capsule.toml` — it chooses neither its load
     /// principal nor that principal's operator-owned capabilities.
     pub audit_firehose: bool,
+    pub(crate) audit_groups: Option<crate::context::LiveGroupPolicy>,
     /// Sender for inbound messages from uplink plugins.
     ///
     /// Set during plugin loading when the manifest declares
@@ -708,42 +709,15 @@ pub struct HostState {
     /// without iterating the whole resource table.
     pub process_count_by_principal:
         std::collections::HashMap<astrid_core::principal::PrincipalId, usize>,
-    /// Verified principal bound to each accepted host-local connection,
-    /// keyed by the stream resource rep (`u32`). Populated by the
-    /// `net.unix-listener.accept` path after a successful per-connection
-    /// principal challenge-response (issue #45/#852) and torn down when the
-    /// stream resource drops.
-    ///
-    /// Resource reps are local to a single Store. Each binding carries the
-    /// verified principal and the key of the device that
-    /// authenticated it ([`ConnectionIdentity`]) so the cap-gate can apply the
-    /// device's scope as an attenuation floor on the principal's authority.
-    /// Signed local streams are not auxiliary map entries: they carry their
-    /// identity and retirement lease in the stream resource, and framed reads
-    /// use that identity directly.
+    /// Store-local auxiliary bindings for resources without an intrinsic peer identity.
+    /// Signed local streams carry their identity and retirement lease together
+    /// in the stream resource. Its framed reads use that identity directly.
     pub connection_principals: dashmap::DashMap<u32, ConnectionIdentity>,
     /// One publishable operation captured from the authenticated frame.
     pub(crate) ingress_publication: Option<IngressPublication>,
-    /// The verified principal of the source connection whose inbound frame is
-    /// currently in flight — the ENFORCEMENT side of
-    /// [`connection_principals`](Self::connection_principals) (issue #45/#852).
-    ///
-    /// Set by the framed [`net::tcp-stream.read`](super::host::net) host fn when
-    /// a read returns a data frame on a connection that carries a kernel-bound
-    /// principal; cleared to `None` on a closed/pending read. A data read from
-    /// a signed stream captures its peer identity for forwarding through
-    /// `publish-as`. When the uplink (capsule-cli) forwards that frame, the
-    /// host stamps THIS principal in place of the capsule-supplied name, so a
-    /// socket client can no longer name a principal it has not proven (the
-    /// self-stamp fix). It holds from one framed read until the next, so a
-    /// forwarded message AND its one-shot `client.v1.connect` both attribute
-    /// to the same verified principal.
-    ///
-    /// `None` for an unbound connection (a legacy peer-cred-trusted local
-    /// operator), in which case `publish-as` falls back to the supplied name.
-    /// Per-instance state: the single pooled run-loop instance of the uplink
-    /// both reads the frame and forwards it, so the binding lives exactly as
-    /// long as the in-flight frame.
+    /// Verified principal of the current ingress frame. A data read from a
+    /// signed stream captures its peer identity for forwarding through
+    /// `publish-as`. An unbound forward uses the reserved anonymous principal.
     pub ingress_principal: Option<astrid_core::principal::PrincipalId>,
     /// The device `key_id` of the source connection whose inbound frame is
     /// currently in flight — the per-device companion to
@@ -759,11 +733,6 @@ pub struct HostState {
     /// effective capabilities. `None` for an unbound connection or a binding
     /// that carried no specific device.
     pub ingress_device_key_id: Option<String>,
-    /// Registration captured with [`ingress_device_key_id`](Self::ingress_device_key_id).
-    ///
-    /// Set and cleared with that fingerprint. `publish-as` copies it and does
-    /// not look it up again.
-    pub ingress_device_registration_id: Option<uuid::Uuid>,
     /// Host-minted request owner for the source connection whose inbound frame
     /// is currently in flight. Set and cleared with the other ingress identity
     /// fields; `publish-as` propagates it without accepting a guest override.
@@ -789,27 +758,9 @@ pub struct HostState {
     pub ingress_origin: Option<astrid_events::ipc::MessageOrigin>,
     /// Authority of the signed resource from which this frame was read.
     pub(crate) ingress_socket: Option<SocketAuthority>,
-    /// Host-verified principal each INBOUND uplink connection was accepted
-    /// under, keyed by stream resource rep (`u32`). The lifecycle registry the
-    /// kernel connection counter rides on: `net.unix-listener.{accept,
-    /// poll-accept}` inserts on accept and emits `client.v1.connect`; the
-    /// stream-resource drop removes and emits `client.v1.disconnect`. Both
-    /// emissions stamp the principal stored here, so the pair always balances
-    /// on the identical identity (the connection-tracker leak fix).
-    ///
-    /// Populated for EVERY unsigned inbound connection — the handshake-verified
-    /// principal, or the reserved `anonymous` for a legacy/unauthenticated peer
-    /// — so connect/disconnect balance even when unauthenticated. OUTBOUND TCP
-    /// (`connect-tcp`) is never inserted, so a capsule-dialed socket never
-    /// moves the client counter. Signed connections pair their connect and
-    /// disconnect events through a guard held by the live transport until
-    /// close or retirement, rather than through this map. The emitted principal
-    /// is ALWAYS the host-verified one (never a guest-supplied name),
-    /// preserving the anti-forge boundary (issues #45/#852).
-    ///
-    /// Distinct from [`connection_principals`](Self::connection_principals),
-    /// which stores only authenticated principals (absence ⇒ `publish-as`
-    /// anonymous fallback). The owning Store pairs accept with teardown.
+    /// Lifecycle bookkeeping for unsigned inbound sockets, keyed by resource
+    /// handle. Signed connections pair their connect and disconnect events
+    /// through a guard held by the live transport until close or retirement.
     pub client_connections: dashmap::DashMap<u32, astrid_core::principal::PrincipalId>,
     /// Bound loopback TCP listeners shared across a run-loop capsule's worker
     /// Stores, keyed by `(host, port)`. When `bind_workers > 1`, each of the N
@@ -873,19 +824,25 @@ impl HostState {
     /// - The per-capsule uplink limit ([`MAX_UPLINKS_PER_CAPSULE`]) has been reached.
     /// - A uplink with the same name and platform already exists.
     pub fn register_uplink(&mut self, descriptor: UplinkDescriptor) -> Result<(), &'static str> {
-        if self.registered_uplinks.len() >= MAX_UPLINKS_PER_CAPSULE {
-            return Err("uplink registration limit reached");
-        }
-        // Reject duplicate name+platform combinations
-        let duplicate = self
-            .registered_uplinks
-            .iter()
-            .any(|c| c.name == descriptor.name && c.platform == descriptor.platform);
-        if duplicate {
-            return Err("duplicate uplink name and platform");
-        }
-        self.registered_uplinks.push(descriptor);
-        Ok(())
+        super::guest_uplink::register(
+            &mut self.registered_uplinks,
+            descriptor,
+            MAX_UPLINKS_PER_CAPSULE,
+            |existing, new| {
+                super::guest_uplink::same_endpoint(
+                    &existing.name,
+                    &existing.platform,
+                    &new.name,
+                    &new.platform,
+                )
+            },
+        )
+        .map_err(|error| match error {
+            super::guest_uplink::RegistrationError::Full => "uplink registration limit reached",
+            super::guest_uplink::RegistrationError::Duplicate => {
+                "duplicate uplink name and platform"
+            },
+        })
     }
 
     /// Return the registered uplinks.
@@ -979,3 +936,7 @@ mod tests;
 #[cfg(test)]
 #[path = "host_state_cancel_tests.rs"]
 mod cancel_tests;
+
+#[cfg(test)]
+#[path = "host_kv_restart_tests.rs"]
+mod kv_restart_tests;

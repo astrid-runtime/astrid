@@ -1,0 +1,94 @@
+//! Transfer a concrete effect and its serialization guard into synchronous execution.
+use vstd::prelude::*;
+
+verus! {
+
+/// Only a successful backend completion produces a receipt for this mount.
+pub(crate) fn sync_receipt<I, E>(id: I, completion: Result<(), E>) -> (receipt: Result<I, E>)
+    ensures receipt == match completion { Ok(()) => Ok(id), Err(error) => Err(error) },
+{
+    match completion {
+        Ok(()) => Ok(id),
+        Err(error) => Err(error),
+    }
+}
+
+/// The blocking worker owns the guard. The sink can borrow it during execution.
+pub(crate) struct Worker<G, E> {
+    guard: G,
+    effect: E,
+}
+
+impl<G, E> Worker<G, E> {
+    pub(crate) closed spec fn binding(self) -> (G, E) { (self.guard, self.effect) }
+
+    pub(crate) fn new(guard: G, effect: E) -> (worker: Self)
+        ensures worker.binding() == (guard, effect),
+    {
+        Self { guard, effect }
+    }
+
+    /// Move the admission permit into the same worker as the effect.
+    pub(crate) fn retain<P>(self, permit: P) -> (worker: Worker<(G, P), E>)
+        ensures worker.binding() == ((self.binding().0, permit), self.binding().1),
+    {
+        Worker::new((self.guard, permit), self.effect)
+    }
+
+    #[cfg(verus_keep_ghost)]
+    pub(crate) fn run<R, F>(self, sink: F) -> (result: R)
+        where F: FnOnce(&G, E) -> R,
+        requires sink.requires((&self.binding().0, self.binding().1)),
+        ensures sink.ensures((&self.binding().0, self.binding().1), result),
+    {
+        sink(&self.guard, self.effect)
+    }
+
+    /// Run the sink only while holding fresh admission for the effect.
+    pub(crate) fn run_matching<P, R, F, M>(
+        self, admission: Option<P>, matches: M, sink: F,
+    ) -> (result: Option<R>)
+        where F: FnOnce(&P, &G, E) -> R, M: FnOnce(&P, &E) -> bool,
+        requires
+            admission matches Some(permit) ==> matches.requires((&permit, &self.binding().1)),
+            admission matches Some(permit) ==>
+                sink.requires((&permit, &self.binding().0, self.binding().1)),
+        ensures
+            admission.is_none() ==> result.is_none(),
+            match admission {
+                Some(permit) => matches.ensures((&permit, &self.binding().1), result.is_some()),
+                None => true,
+            },
+            match (result, admission) {
+                (Some(value), Some(permit)) =>
+                    sink.ensures((&permit, &self.binding().0, self.binding().1), value),
+                _ => true,
+            },
+    {
+        let admission = match admission {
+            Some(permit) if matches(&permit, &self.effect) => Some(permit),
+            _ => None,
+        };
+        self.run_admitted(admission, sink)
+    }
+
+    fn run_admitted<P, R, F>(self, admission: Option<P>, sink: F) -> (result: Option<R>)
+        where F: FnOnce(&P, &G, E) -> R,
+        requires admission matches Some(permit) ==>
+            sink.requires((&permit, &self.binding().0, self.binding().1)),
+        ensures
+            result.is_some() == admission.is_some(),
+            match (result, admission) {
+                (Some(value), Some(permit)) =>
+                    sink.ensures((&permit, &self.binding().0, self.binding().1), value),
+                _ => true,
+            },
+    {
+        match admission {
+            Some(permit) => Some(sink(&permit, &self.guard, self.effect)),
+            None => None,
+        }
+    }
+}
+
+}

@@ -8,6 +8,7 @@ use crate::engine::wasm::bindings::astrid::elicit::host::{
 };
 use crate::engine::wasm::host::util;
 use crate::engine::wasm::host_state::HostState;
+use astrid_core::PrincipalUid;
 use astrid_events::AstridEvent;
 use astrid_events::ipc::{IpcMessage, IpcPayload, OnboardingField, OnboardingFieldType, Topic};
 use uuid::Uuid;
@@ -15,8 +16,22 @@ use uuid::Uuid;
 /// Maximum timeout for interactive elicitation (120 seconds).
 const MAX_ELICIT_TIMEOUT_MS: u64 = 120_000;
 
+/// Admit the original caller at the publication edge without retaining its
+/// device session across the potentially long wait for a human response.
+fn publish_for_caller<T>(state: &HostState, publish: impl FnOnce() -> T) -> Result<T, ErrorCode> {
+    crate::engine::wasm::guest_effect_admission::with_guard(
+        || state.begin_device_operation(),
+        |_device| publish(),
+    )
+    .map_err(|()| ErrorCode::Cancelled)
+}
+
+#[path = "elicit/hosted_settlement.rs"]
+mod hosted_settlement;
 #[path = "elicit/private_secret.rs"]
 mod private_secret;
+#[path = "elicit/reply_address.rs"]
+mod reply_address;
 
 /// Map the typed [`ElicitRequest`] into the `OnboardingField` schema
 /// used by the IPC layer and TUI.
@@ -70,8 +85,8 @@ fn elicit_request_event(
     capsule_id: String,
     field: OnboardingField,
     principal: String,
-    device_key_id: Option<String>,
-    device_registration_id: Option<Uuid>,
+    device: astrid_events::ipc::DeviceStamp<'_>,
+    owner_uid: Option<astrid_core::PrincipalUid>,
 ) -> AstridEvent {
     let mut message = IpcMessage::new(
         topic,
@@ -83,12 +98,9 @@ fn elicit_request_event(
         Uuid::nil(), // Kernel-originated
     )
     .with_principal(principal);
-    if let Some(device_key_id) = device_key_id {
-        message = message.with_device_key_id(device_key_id);
-    }
-    if let Some(id) = device_registration_id {
-        message = message.with_device_registration_id(id);
-    }
+    message.device_key_id = device.fingerprint.map(str::to_owned);
+    message.device_registration_id = device.registration;
+    message.transport_principal_uid = owner_uid.map(|uid| *uid.as_bytes());
     AstridEvent::Ipc {
         message,
         metadata: astrid_events::EventMetadata::default(),
@@ -120,8 +132,84 @@ fn event_principal(event: &AstridEvent) -> Option<&str> {
 /// Used inside the wait loop of [`elicit::Host::elicit`]; extracted as a pure
 /// function so the responder-principal enforcement is unit-testable without a
 /// live bus and blocking runtime.
+#[cfg(test)]
 fn response_principal_matches(expected: &str, event: &AstridEvent) -> bool {
     event_principal(event) == Some(expected)
+}
+
+/// Capture the owner from the active invocation or the admitted runtime.
+fn captured_owner(state: &HostState) -> Result<Option<PrincipalUid>, ErrorCode> {
+    let owner = match state.caller_context.as_ref() {
+        Some(caller) if caller.principal.is_some() => {
+            if let Some(stamped) = caller.transport_principal_uid
+                && state.invocation_storage_uid != Some(PrincipalUid::from_bytes(stamped))
+            {
+                return Err(ErrorCode::Cancelled);
+            }
+            state.invocation_storage_uid
+        },
+        _ => state.runtime_owner_uid,
+    };
+    match owner {
+        Some(uid)
+            if state
+                .principal_directory
+                .try_guard_binding(&state.effective_principal(), uid)
+                .is_some() =>
+        {
+            Ok(Some(uid))
+        },
+        None if state.principal_store.is_none() => Ok(None),
+        _ => Err(ErrorCode::Cancelled),
+    }
+}
+
+fn response_matches(
+    expected_principal: &str,
+    expected_owner: Option<PrincipalUid>,
+    request_id: Uuid,
+    event: &AstridEvent,
+) -> bool {
+    use astrid_events::ipc::{GATEWAY_ELICIT_REPLY_SOURCE, MessageOrigin, NATIVE_UPLINK_SOURCE};
+    use reply_address::Producer;
+
+    let AstridEvent::Ipc { message, metadata } = event else {
+        return false;
+    };
+    let IpcPayload::ElicitResponse {
+        request_id: response_id,
+        ..
+    } = &message.payload
+    else {
+        return false;
+    };
+    let producer = if message.source_id.is_nil() {
+        match (message.origin, metadata.source.as_str()) {
+            (MessageOrigin::RemoteGateway, GATEWAY_ELICIT_REPLY_SOURCE) => Producer::Gateway,
+            (MessageOrigin::LocalSocket, NATIVE_UPLINK_SOURCE)
+                if message.device_key_id.is_some() =>
+            {
+                Producer::Native
+            },
+            _ => Producer::Other,
+        }
+    } else {
+        Producer::Other
+    };
+    reply_address::matches(
+        request_id.as_u128(),
+        expected_principal.as_bytes(),
+        expected_owner
+            .as_ref()
+            .map(|owner| owner.as_bytes().as_slice()),
+        response_id.as_u128(),
+        message.principal.as_deref().map(str::as_bytes),
+        message
+            .transport_principal_uid
+            .as_ref()
+            .map(<[u8; 32]>::as_slice),
+        producer,
+    )
 }
 
 /// Wait for an elicit reply on `receiver` that is attributed to
@@ -142,6 +230,7 @@ async fn await_matching_elicit_response(
     expected_principal: &str,
     capsule_id: &str,
     request_id: Uuid,
+    expected_owner: Option<PrincipalUid>,
     timeout: std::time::Duration,
 ) -> Option<std::sync::Arc<AstridEvent>> {
     let deadline = tokio::time::Instant::now() + timeout;
@@ -154,14 +243,10 @@ async fn await_matching_elicit_response(
             // Inner timeout (deadline hit) or closed channel.
             return None;
         };
-        if response_principal_matches(expected_principal, &event) {
+        if response_matches(expected_principal, expected_owner, request_id, &event) {
             return Some(event);
         }
-        // A response landed on our reply topic carrying a different
-        // principal than the one this elicit is being collected for.
-        // Reject it (audit) and keep waiting on the remaining budget
-        // rather than letting an unauthorized caller unblock or
-        // cancel another principal's elicit.
+        // A reply on the subscribed topic still needs its own request and authority match.
         let got = event_principal(&event);
         tracing::warn!(
             target: "astrid.audit.elicit",
@@ -170,7 +255,7 @@ async fn await_matching_elicit_response(
             request_id = %request_id,
             expected_principal = %expected_principal,
             got_principal = got.unwrap_or("<none>"),
-            "elicit: rejected cross-principal response; continuing to wait",
+            "elicit: rejected mismatched response; continuing to wait",
         );
     }
 }
@@ -182,97 +267,100 @@ impl elicit::Host for HostState {
     /// and publishes an `ElicitResponse` on the response topic.
     ///
     fn elicit(&mut self, request: ElicitRequest) -> Result<ElicitResponse, ErrorCode> {
-        let _operation = self
+        let operation = self
             .begin_host_operation()
             .map_err(|()| ErrorCode::Cancelled)?;
         let field = map_to_onboarding_field(&request)?;
         if let Some(registry) = self.secret_elicits.clone()
             && registry.routes_principal(&self.effective_principal())
         {
-            return private_secret::collect(self, &request, field, registry);
+            return private_secret::collect(self, &request, field, registry, operation);
         }
+        let owner = captured_owner(self)?;
         let request_id = Uuid::new_v4();
-        let response_topic = Topic::elicit_response(request_id);
-
-        // The principal this elicit is being collected on behalf of. The
-        // matching reply must be attributed to the SAME principal — a request_id
-        // is forwarded verbatim to every SSE/uplink client, so without this
-        // check any authenticated caller who learns an in-flight request_id
-        // could answer or cancel another principal's elicit. The kernel
-        // enforces (kernel-is-dumb); the answering uplink only stamps the
-        // verified principal it already proved.
-        let originating_principal = self.effective_principal().to_string();
-
-        // Subscribe to the response topic BEFORE publishing the request
-        // to prevent a race where the response arrives before we're listening.
-        let mut receiver = self.event_bus.subscribe_topic(response_topic.as_str());
-
-        let runtime_handle = self.runtime_handle.clone();
-        let event_bus = self.event_bus.clone();
-        let capsule_id = self.capsule_id.to_string();
-        let cancel_token = self.effective_cancel_token();
-        let blocking_semaphore = self.blocking_semaphore.clone();
-
-        // Publish the elicit request to the event bus, stamped with the
-        // originating principal so request and reply principals are symmetric
-        // (and the request is attributable in the audit trail).
-        event_bus.publish(elicit_request_event(
+        let principal = self.effective_principal();
+        let runtime = self.runtime_handle.clone();
+        let bus = self.event_bus.clone();
+        let capsule = self.capsule_id.to_string();
+        let cancellation = self.effective_cancel_token();
+        let budget = self.blocking_semaphore.clone();
+        let hosted = self.principal_store.is_some() || bus.has_hosted_elicitation();
+        let expected = field.field_type.clone();
+        let prompt = elicit_request_event(
             Topic::elicit_request(),
             request_id,
-            capsule_id.clone(),
+            capsule.clone(),
             field,
-            originating_principal.clone(),
-            None,
-            None,
-        ));
-
-        tracing::debug!(
-            capsule = %capsule_id,
-            key = %request.key,
-            ?request.kind,
-            %request_id,
-            principal = %originating_principal,
-            "Published elicit request, waiting for response"
+            principal.to_string(),
+            astrid_events::ipc::DeviceStamp::default(),
+            owner,
         );
+        let timeout = std::time::Duration::from_millis(MAX_ELICIT_TIMEOUT_MS);
+        let hosted_owner = if hosted {
+            Some(owner.ok_or(ErrorCode::Cancelled)?)
+        } else {
+            None
+        };
+        if let Some(uid) = hosted_owner {
+            let state_for_publish: &HostState = self;
+            let response =
+                util::bounded_block_on_cancellable(&runtime, &budget, &cancellation, async move {
+                    let wait = bus
+                        .register_hosted_elicit(request_id, principal.clone(), uid, expected)
+                        .ok_or(ErrorCode::Timeout)?;
+                    publish_for_caller(state_for_publish, || bus.publish(prompt))?;
+                    let reply = tokio::time::timeout(timeout, wait.recv())
+                        .await
+                        .ok()
+                        .flatten()
+                        .ok_or(ErrorCode::Timeout)?;
+                    response_matches(principal.as_str(), Some(uid), request_id, reply.event())
+                        .then_some(reply)
+                        .ok_or(ErrorCode::Timeout)
+                })
+                .ok_or(ErrorCode::Timeout)??;
+            return hosted_settlement::finish(self, &request, uid, response, operation);
+        }
 
-        // Block the WASM thread until a MATCHING response arrives, the overall
-        // timeout expires, or the capsule is unloaded (cancellation). Routed
-        // through the host semaphore to bound concurrent blocking operations
-        // across all capsules — a single permit covers the whole wait.
-        //
-        // Note: the helper uses a biased select that strictly prioritises
-        // cancellation over completion. If a response arrives in the same poll
-        // tick as cancellation, the response is discarded. This is acceptable
-        // during teardown and prevents delayed shutdown under high throughput.
-        //
-        // Inside the permit we run a deadline loop (the extracted
-        // `await_matching_elicit_response`): a spurious or cross-principal
-        // response must NOT unblock the legitimate waiter, nor reset its budget.
-        // It keeps an overall deadline of `MAX_ELICIT_TIMEOUT_MS` from the start
-        // and only counts down — each `recv` gets the *remaining* time, so a
-        // flood of mismatched replies cannot extend the wait and DoS the real
-        // answer.
-        let expected_principal = originating_principal.clone();
-        let event = util::bounded_block_on_cancellable(
-            &runtime_handle,
-            &blocking_semaphore,
-            &cancel_token,
-            async move {
-                await_matching_elicit_response(
-                    &mut receiver,
-                    &expected_principal,
-                    &capsule_id,
-                    request_id,
-                    std::time::Duration::from_millis(MAX_ELICIT_TIMEOUT_MS),
+        let _operation = operation;
+        let state_for_publish: &HostState = self;
+        let event =
+            util::bounded_block_on_cancellable(&runtime, &budget, &cancellation, async move {
+                let mut receiver = bus.subscribe_topic(Topic::elicit_response(request_id).as_str());
+                publish_for_caller(state_for_publish, || bus.publish(prompt))?;
+                Ok::<_, ErrorCode>(
+                    await_matching_elicit_response(
+                        &mut receiver,
+                        principal.as_str(),
+                        &capsule,
+                        request_id,
+                        owner,
+                        timeout,
+                    )
+                    .await,
                 )
-                .await
-            },
-        )
-        .flatten();
+            })
+            .ok_or(ErrorCode::Timeout)??;
 
         // Extract the response, mapping the inner IPC reply into the typed
         // `ElicitResponse` variant required by the WIT contract. The principal
         // match was already enforced in the wait loop above.
+        if event.is_some()
+            && let Some(uid) = owner
+            && (!self.invocation_authority_active()
+                || self
+                    .principal_directory
+                    .try_guard_binding(&self.effective_principal(), uid)
+                    .is_none())
+        {
+            return Err(ErrorCode::Cancelled);
+        }
+        let _device = if event.is_some() {
+            self.begin_device_operation()
+                .map_err(|()| ErrorCode::Cancelled)?
+        } else {
+            None
+        };
         let response = match event {
             Some(event) => {
                 let AstridEvent::Ipc { message, .. } = &*event else {
@@ -340,6 +428,9 @@ impl elicit::Host for HostState {
     fn has_secret(&mut self, key: String) -> Result<bool, ErrorCode> {
         let _operation = self
             .begin_host_operation()
+            .map_err(|()| ErrorCode::Cancelled)?;
+        let _device = self
+            .begin_device_operation()
             .map_err(|()| ErrorCode::Cancelled)?;
         self.effective_secret_store()
             .exists(&key)
@@ -510,7 +601,7 @@ mod tests {
             "test".to_owned(),
             field,
             "agent-alice".to_owned(),
-            None,
+            astrid_events::ipc::DeviceStamp::default(),
             None,
         );
 
@@ -569,9 +660,15 @@ mod tests {
 
         let budget = std::time::Duration::from_millis(150);
         let start = std::time::Instant::now();
-        let got =
-            await_matching_elicit_response(&mut rx, "agent-alice", "test", request_id, budget)
-                .await;
+        let got = await_matching_elicit_response(
+            &mut rx,
+            "agent-alice",
+            "test",
+            request_id,
+            None,
+            budget,
+        )
+        .await;
         let elapsed = start.elapsed();
 
         assert!(got.is_none(), "no reply → must time out to None");
@@ -616,9 +713,15 @@ mod tests {
 
         let budget = std::time::Duration::from_millis(150);
         let start = std::time::Instant::now();
-        let got =
-            await_matching_elicit_response(&mut rx, "agent-alice", "test", request_id, budget)
-                .await;
+        let got = await_matching_elicit_response(
+            &mut rx,
+            "agent-alice",
+            "test",
+            request_id,
+            None,
+            budget,
+        )
+        .await;
         let elapsed = start.elapsed();
 
         publisher.abort();
@@ -628,6 +731,73 @@ mod tests {
             elapsed < budget * 5,
             "a mismatch flood must not extend the deadline; took {elapsed:?} for {budget:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn hosted_wait_rejects_the_wrong_reply_and_selects_the_exact_producer() {
+        use astrid_events::ipc::{
+            GATEWAY_ELICIT_REPLY_SOURCE, MessageOrigin, NATIVE_UPLINK_SOURCE,
+        };
+        use std::time::Duration;
+
+        let bus = astrid_events::EventBus::with_capacity(16);
+        let request = Uuid::from_u128(1);
+        let wrong_request = Uuid::from_u128(2);
+        let principal = "agent-alice";
+        let owner = PrincipalUid::from_bytes([1; 32]);
+        let wrong_owner = PrincipalUid::from_bytes([2; 32]);
+        let topic = Topic::elicit_response(request);
+
+        for (origin, producer) in [
+            (MessageOrigin::RemoteGateway, GATEWAY_ELICIT_REPLY_SOURCE),
+            (MessageOrigin::LocalSocket, NATIVE_UPLINK_SOURCE),
+        ] {
+            let mut rx = bus.subscribe_topic(topic.as_str());
+            let publish = |request_id, uid: PrincipalUid, source, component, value: &str| {
+                let mut reply =
+                    elicit_response_event(request_id, Some(principal), Some(value.into()));
+                let AstridEvent::Ipc { message, metadata } = &mut reply else {
+                    panic!("fixture must be IPC");
+                };
+                message.topic = topic.clone();
+                message.transport_principal_uid = Some(*uid.as_bytes());
+                message.origin = origin;
+                message.source_id = component;
+                message.device_key_id = Some("device".into());
+                *metadata = astrid_events::EventMetadata::new(source);
+                bus.publish(reply);
+            };
+
+            publish(wrong_request, owner, producer, Uuid::nil(), "wrong request");
+            publish(request, wrong_owner, producer, Uuid::nil(), "old owner");
+            publish(
+                request,
+                owner,
+                "ordinary guest",
+                Uuid::nil(),
+                "wrong producer",
+            );
+            publish(request, owner, producer, wrong_request, "non-host sender");
+            publish(request, owner, producer, Uuid::nil(), "accepted");
+
+            let answer = await_matching_elicit_response(
+                &mut rx,
+                principal,
+                "fixture",
+                request,
+                Some(owner),
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap();
+            let AstridEvent::Ipc { message, .. } = answer.as_ref() else {
+                panic!("expected IPC reply");
+            };
+            assert!(matches!(
+                &message.payload,
+                IpcPayload::ElicitResponse { value: Some(value), .. } if value == "accepted"
+            ));
+        }
     }
 
     /// Test 1c — DRAIN-PAST-MISMATCHES: a few wrong-principal replies followed
@@ -644,10 +814,16 @@ mod tests {
         publish_reply(&bus, request_id, Some("agent-alice"), "legit");
 
         let budget = std::time::Duration::from_millis(500);
-        let got =
-            await_matching_elicit_response(&mut rx, "agent-alice", "test", request_id, budget)
-                .await
-                .expect("matching reply must be returned after draining mismatches");
+        let got = await_matching_elicit_response(
+            &mut rx,
+            "agent-alice",
+            "test",
+            request_id,
+            None,
+            budget,
+        )
+        .await
+        .expect("matching reply must be returned after draining mismatches");
 
         // The returned event is the matching one carrying "legit".
         let AstridEvent::Ipc { message, .. } = &*got else {
@@ -675,6 +851,7 @@ mod tests {
             "agent-alice",
             "test",
             alice_id,
+            None,
             std::time::Duration::from_secs(1),
         );
         let bob = await_matching_elicit_response(
@@ -682,6 +859,7 @@ mod tests {
             "agent-bob",
             "test",
             bob_id,
+            None,
             std::time::Duration::from_secs(1),
         );
 

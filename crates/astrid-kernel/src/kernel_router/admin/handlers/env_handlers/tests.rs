@@ -3,6 +3,34 @@ use crate::kernel_router::admin;
 use astrid_core::dirs::AstridHome;
 use astrid_core::kernel_api::AdminRequestKind;
 
+fn env_scope(
+    kernel: &Arc<Kernel>,
+    principal: &PrincipalId,
+    capsule: &str,
+    kind: EnvValueKind,
+    scope: EnvStorageScope,
+) -> Result<astrid_storage::ScopedKvStore, String> {
+    super::env_scope(
+        kernel,
+        target_owner(kernel, None, principal)?,
+        capsule,
+        kind,
+        scope,
+    )
+}
+
+async fn env_set(kernel: &Arc<Kernel>, request: EnvSetRequest) -> AdminResponseBody {
+    super::env_set(kernel, None, request).await
+}
+
+async fn env_list(
+    kernel: &Arc<Kernel>,
+    principal: PrincipalId,
+    filter: Option<String>,
+) -> AdminResponseBody {
+    super::env_list(kernel, None, principal, filter).await
+}
+
 #[tokio::test]
 async fn env_list_retains_legacy_default_keys_without_a_default_capsule() {
     let (_dir, kernel) = fixture().await;
@@ -45,6 +73,7 @@ async fn failed_refresh_retries_without_overwriting_the_committed_default() {
     let (_dir, kernel) = fixture().await;
     let first = env_set_with_refresh(
         &kernel,
+        None,
         request(
             "retry",
             "original",
@@ -52,7 +81,7 @@ async fn failed_refresh_retries_without_overwriting_the_committed_default() {
             EnvStorageScope::Agent,
             true,
         ),
-        async |kernel, _, _| {
+        async |kernel, _, _, _| {
             assert!(kernel.admin_write_lock.try_lock().is_ok());
             assert!(kernel.env_install_fence.try_read().is_ok());
             Err("injected activation failure".into())
@@ -66,6 +95,7 @@ async fn failed_refresh_retries_without_overwriting_the_committed_default() {
     let called = std::sync::atomic::AtomicBool::new(false);
     let retry = env_set_with_refresh(
         &kernel,
+        None,
         request(
             "retry",
             "replacement",
@@ -73,7 +103,7 @@ async fn failed_refresh_retries_without_overwriting_the_committed_default() {
             EnvStorageScope::Agent,
             true,
         ),
-        async |kernel, principal, capsule| {
+        async |kernel, principal, capsule, _| {
             assert!(kernel.admin_write_lock.try_lock().is_ok());
             assert!(kernel.env_install_fence.try_read().is_ok());
             let store = env_scope(
@@ -106,6 +136,7 @@ async fn older_refresh_cannot_clear_a_newer_failed_write() {
     let (_dir, kernel) = fixture().await;
     let first = env_set_with_refresh(
         &kernel,
+        None,
         request(
             "generation",
             "default",
@@ -113,9 +144,10 @@ async fn older_refresh_cannot_clear_a_newer_failed_write() {
             EnvStorageScope::Agent,
             true,
         ),
-        async |kernel, _, _| {
+        async |kernel, _, _, _| {
             let later = env_set_with_refresh(
                 kernel,
+                None,
                 request(
                     "generation",
                     "operator",
@@ -123,7 +155,7 @@ async fn older_refresh_cannot_clear_a_newer_failed_write() {
                     EnvStorageScope::Agent,
                     false,
                 ),
-                async |_, _, _| Err("newer refresh failed".into()),
+                async |_, _, _, _| Err("newer refresh failed".into()),
             )
             .await;
             assert!(matches!(later, AdminResponseBody::Error(_)));
@@ -135,6 +167,7 @@ async fn older_refresh_cannot_clear_a_newer_failed_write() {
     assert_eq!(kernel.env_refresh_pending.len(), 1);
     let retry = env_set_with_refresh(
         &kernel,
+        None,
         request(
             "generation",
             "unused",
@@ -142,7 +175,7 @@ async fn older_refresh_cannot_clear_a_newer_failed_write() {
             EnvStorageScope::Agent,
             true,
         ),
-        async |kernel, principal, capsule| {
+        async |kernel, principal, capsule, _| {
             let store = env_scope(
                 kernel,
                 principal,
@@ -237,7 +270,7 @@ async fn empty_secrets_are_rejected_by_both_write_modes() {
         assert!(
             !has_effective_value(
                 &kernel,
-                &PrincipalId::default(),
+                target_owner(&kernel, None, &PrincipalId::default()).unwrap(),
                 "provider",
                 "token",
                 EnvValueKind::Secret
@@ -434,4 +467,188 @@ fn default_write_uses_write_authority_and_redacts_audit_value() {
         .to_string();
     assert!(!audit.contains("sensitive-test-value"));
     assert!(audit.contains("redacted"));
+}
+
+#[tokio::test]
+async fn parked_environment_write_keeps_the_admitted_target_owner() {
+    let (_dir, kernel) = fixture().await;
+    let principal = PrincipalId::new("env-owner").unwrap();
+    let first = PrincipalUid::from_bytes([31; 32]);
+    let next = PrincipalUid::from_bytes([32; 32]);
+    kernel
+        .principal_directory
+        .register(principal.clone(), first)
+        .unwrap();
+    let mut authority = crate::kernel_router::authorize_request(
+        &kernel,
+        &PrincipalId::default(),
+        None,
+        "env:write",
+    )
+    .unwrap();
+    authority.effect_target = Some((principal.clone(), first));
+    let mut change = request(
+        "OWNED_KEY",
+        "private",
+        EnvValueKind::Text,
+        EnvStorageScope::Agent,
+        false,
+    );
+    change.principal = principal.clone();
+    let lock = kernel.admin_write_lock.lock().await;
+    let mut write = std::pin::pin!(super::env_set(&kernel, Some(&authority), change));
+    tokio::select! {
+        biased;
+        _ = &mut write => panic!("environment write completed before getting the lock"),
+        () = std::future::ready(()) => {}
+    }
+    kernel
+        .principal_directory
+        .rename(
+            first,
+            &principal,
+            PrincipalId::new("previous-owner").unwrap(),
+        )
+        .unwrap();
+    kernel
+        .principal_directory
+        .register(principal.clone(), next)
+        .unwrap();
+    drop(lock);
+    assert!(
+        matches!(write.await, AdminResponseBody::Error(error) if error.contains("changed owners"))
+    );
+    assert!(matches!(
+        super::env_list(
+            &kernel,
+            Some(&authority),
+            principal,
+            Some("provider".into())
+        )
+        .await,
+        AdminResponseBody::Error(_)
+    ));
+    for uid in [first, next] {
+        let scope = super::env_scope(
+            &kernel,
+            uid,
+            "provider",
+            EnvValueKind::Text,
+            EnvStorageScope::Agent,
+        )
+        .unwrap();
+        assert!(
+            astrid_storage::env::get_env(&scope, "OWNED_KEY")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn runtime_published_during_refresh_keeps_ticket_when_reload_fails() {
+    use astrid_capsule::capsule::{Capsule, CapsuleState};
+    use astrid_capsule::context::CapsuleContext;
+    use astrid_capsule::error::CapsuleResult;
+    use astrid_capsule::manifest::CapsuleManifest;
+    use astrid_capsule::registry::WasmHash;
+
+    struct CapsuleWithoutSource {
+        id: CapsuleId,
+        manifest: CapsuleManifest,
+    }
+
+    #[async_trait::async_trait]
+    impl Capsule for CapsuleWithoutSource {
+        fn id(&self) -> &CapsuleId {
+            &self.id
+        }
+        fn manifest(&self) -> &CapsuleManifest {
+            &self.manifest
+        }
+        fn state(&self) -> CapsuleState {
+            CapsuleState::Ready
+        }
+        async fn load(&mut self, _: &CapsuleContext) -> CapsuleResult<()> {
+            Ok(())
+        }
+        async fn unload(&mut self) -> CapsuleResult<()> {
+            Ok(())
+        }
+    }
+
+    let (_dir, kernel) = fixture().await;
+    let principal = PrincipalId::default();
+    let id = CapsuleId::new("provider").unwrap();
+    let view = kernel.lock_capsule_view(&principal, &id).await;
+    let mut write = std::pin::pin!(env_set(
+        &kernel,
+        request(
+            "VALUE",
+            "new",
+            EnvValueKind::Text,
+            EnvStorageScope::Agent,
+            false
+        ),
+    ));
+    let wait_for_ticket = async {
+        while kernel.env_refresh_pending.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = &mut write => panic!("refresh completed while the capsule view was locked"),
+        observed = tokio::time::timeout(std::time::Duration::from_secs(5), wait_for_ticket) => {
+            observed.expect("environment write must publish a refresh ticket");
+        }
+    }
+    assert_eq!(kernel.env_refresh_pending.len(), 1);
+    kernel
+        .capsules
+        .write()
+        .await
+        .register_principal_runtime(
+            Box::new(CapsuleWithoutSource {
+                id: id.clone(),
+                manifest: CapsuleManifest::default(),
+            }),
+            WasmHash::from_raw("env-refresh-test"),
+            &principal,
+            kernel.principal_directory.uid_for(&principal).unwrap(),
+        )
+        .unwrap();
+    drop(view);
+
+    let result = write.await;
+    assert!(
+        matches!(result, AdminResponseBody::Error(error) if error.contains("has no source directory"))
+    );
+    assert_eq!(kernel.env_refresh_pending.len(), 1);
+}
+
+#[tokio::test]
+async fn absent_capsule_settles_refresh_but_explicit_reload_reports_missing() {
+    let (_dir, kernel) = fixture().await;
+    let principal = PrincipalId::default();
+    let id = CapsuleId::new("provider").unwrap();
+    let result = env_set(
+        &kernel,
+        request(
+            "VALUE",
+            "new",
+            EnvValueKind::Text,
+            EnvStorageScope::Agent,
+            false,
+        ),
+    )
+    .await;
+    assert!(matches!(result, AdminResponseBody::Success(_)));
+    assert!(kernel.env_refresh_pending.is_empty());
+    let error = kernel
+        .reload_one_capsule(&id, &principal)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("was not found"), "{error}");
 }

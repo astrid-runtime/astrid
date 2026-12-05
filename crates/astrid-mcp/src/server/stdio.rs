@@ -1,189 +1,316 @@
-//! Decide whether a native stdio server may launch.
-//!
-//! Operator servers and capsule-declared MCP host engines share this gate.
-//! A host engine always prepares `trusted = false`. Its manifest has no trust
-//! bit and cannot opt out. Non-Linux untrusted launches fail closed before a
-//! process is created, including when `ASTRID_SANDBOX_POLICY=off`. That
-//! opt-out is inert here: `sandbox-exec` confines one process and a later
-//! boot cannot use it to quiesce an orphan.
-//!
-//! Linux untrusted launches use the sandbox builder only after admission.
-//! Required policy wraps them in bubblewrap or refuses if bubblewrap is
-//! unavailable. `off` is an authorization failure before a process is
-//! created. The builder's direct `Off` arm is not this admission.
-//!
-//! `trusted = true` is an operator exclusion on every host. The process is
-//! not sandboxed, inherits the daemon environment except
-//! `ASTRID_SOCKET_PATH`, `ASTRID_SESSION_TOKEN`, and `ASTRID_HOME`, and is
-//! not a custody claim. WASM guest process spawns are a separate path.
+//! The synchronous process creation boundary and the asynchronous handshake.
 
-use crate::config::ServerConfig;
-#[cfg(not(target_os = "linux"))]
-use crate::error::McpError;
-use crate::error::McpResult;
+use std::sync::{Arc, Weak};
 
-/// How [`super::ServerManager::connect_stdio_server`] may create the process.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum NativeStdioLaunch {
-    /// Explicit operator exclusion: direct, unsandboxed, inherits the daemon
-    /// environment except the runtime socket, session token, and `ASTRID_HOME`.
-    /// No custody claim.
-    Direct,
-    /// Linux untrusted launch. Required policy wraps with bubblewrap or
-    /// refuses. `off` is refused before the builder, so this variant does
-    /// not mean the process is confined or that `off` may spawn. This is
-    /// not a restart journal.
-    ///
-    /// Only Linux constructs this variant. It remains part of the type so
-    /// every host matches the same launch decision.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    UntrustedLinux,
+use rmcp::{ClientCacheConfig, ClientServiceExt};
+use tracing::info;
+
+#[cfg(target_os = "linux")]
+use super::NativeLaunchLifetime;
+#[cfg(target_os = "linux")]
+use super::command::GatedStdio;
+#[cfg(target_os = "linux")]
+use super::parked_launch::{DeferredRelease, ParkedLaunch, ReleaseAuthority};
+use super::{McpService, Registration, ServerManager};
+use crate::capabilities::{AstridClientHandler, CapabilitiesHandler};
+use crate::error::{McpError, McpResult};
+use crate::process_transport::{OwnedProcessTransport, ProcessTermination};
+use crate::server_process::{mcp_client_lifecycle, today_date_string, wrap_process_tree};
+use crate::types::{ServerInfo, ToolDefinition};
+
+/// One attempt to prepare and start the native process for the selected server.
+#[must_use]
+pub struct StdioStart<'a> {
+    manager: &'a ServerManager,
+    registration: &'a Arc<Registration>,
 }
 
-/// Admit one native stdio launch from the server's trust flag.
-///
-/// `trusted: true` selects [`NativeStdioLaunch::Direct`] on every host. That
-/// is an explicit operator exclusion: the process is not sandboxed, and a
-/// restart is not claimed to be able to quiesce it.
-///
-/// Untrusted Linux launches go through the sandbox builder after admission.
-/// Required policy wraps them in bubblewrap or refuses if bubblewrap is
-/// unavailable. `off` is an authorization failure before spawn and is not
-/// a confinement claim or a direct launch.
-/// Every other host refuses untrusted launches. `off` does not admit them.
-/// Capsule-declared host engines are untrusted and use this same decision.
-/// WASM guest process spawns are a separate path.
-///
-/// # Errors
-///
-/// Returns [`McpError::AuthorizationFailed`] when an untrusted server would
-/// launch on a non-Linux host.
-#[cfg_attr(target_os = "linux", allow(clippy::unnecessary_wraps))]
-pub(super) fn native_stdio_launch(config: &ServerConfig) -> McpResult<NativeStdioLaunch> {
-    if config.trusted {
-        return Ok(NativeStdioLaunch::Direct);
+/// The process transport from a completed native start, before negotiation.
+#[must_use]
+pub struct StartedStdio(NativeStart);
+
+enum NativeStart {
+    Ready(OwnedProcessTransport),
+    #[cfg(target_os = "linux")]
+    Parked(ParkedLaunch),
+}
+
+impl StartedStdio {
+    #[cfg(target_os = "linux")]
+    pub(super) async fn finish(
+        self,
+        manager: &ServerManager,
+        registration: &Arc<Registration>,
+    ) -> McpResult<OwnedProcessTransport> {
+        match self.0 {
+            NativeStart::Ready(transport) => Ok(transport),
+            NativeStart::Parked(launch) => launch.finish(manager, registration).await,
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn into_transport(self) -> OwnedProcessTransport {
+        let NativeStart::Ready(transport) = self.0;
+        transport
+    }
+}
+
+pub(crate) fn start_stdio(start: StdioStart<'_>) -> McpResult<StartedStdio> {
+    #[cfg(target_os = "linux")]
+    if start.registration.package().is_some() {
+        return Err(McpError::AuthorizationFailed {
+            reason: "native MCP package startup requires its capsule owner".to_owned(),
+        });
     }
     cfg_select! {
-        target_os = "linux" => Ok(NativeStdioLaunch::UntrustedLinux),
-        _ => Err(McpError::AuthorizationFailed {
-            reason: "untrusted native MCP has no durable process custody on non-Linux hosts"
-                .to_owned(),
-        }),
+        target_os = "linux" => start.park_system(NativeLaunchLifetime::default()),
+        _ => start.run(),
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{NativeStdioLaunch, native_stdio_launch};
-    use crate::config::ServerConfig;
-    #[cfg(not(target_os = "linux"))]
-    use crate::error::McpError;
-
-    #[test]
-    fn admission_follows_host_custody() {
-        let untrusted = native_stdio_launch(&ServerConfig::stdio("untrusted", "tool"));
-        let trusted = native_stdio_launch(&ServerConfig::stdio("trusted", "tool").trusted());
-
-        cfg_select! {
-            target_os = "linux" => {
-                assert_eq!(untrusted.expect("linux admits untrusted"), NativeStdioLaunch::UntrustedLinux);
-                assert_eq!(trusted.expect("trusted exclusion"), NativeStdioLaunch::Direct);
-            }
-            _ => {
-                match untrusted {
-                    Err(McpError::AuthorizationFailed { reason }) => {
-                        assert!(reason.contains("no durable process custody"));
-                    }
-                    other => panic!("untrusted non-Linux launch must fail closed, got {other:?}"),
-                }
-                assert_eq!(trusted.expect("trusted exclusion"), NativeStdioLaunch::Direct);
-            }
+impl<'a> StdioStart<'a> {
+    pub(super) fn new(manager: &'a ServerManager, registration: &'a Arc<Registration>) -> Self {
+        Self {
+            manager,
+            registration,
         }
     }
 
-    #[cfg(all(unix, not(target_os = "linux")))]
-    #[tokio::test]
-    async fn untrusted_connect_does_not_spawn() {
-        use std::os::unix::fs::PermissionsExt;
-        use std::sync::Arc;
-        use std::time::Duration;
-
-        use astrid_workspace::SandboxPolicy;
-
-        use crate::capabilities::CapabilitiesHandler;
-        use crate::config::ServersConfig;
-        use crate::server::ServerManager;
-
-        let root = tempfile::tempdir().expect("tempdir");
-        let script = root.path().join("spawn.sh");
-        std::fs::write(&script, "#!/bin/sh\ntouch \"$1\"\n").expect("script");
-        let mut permissions = std::fs::metadata(&script).expect("metadata").permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&script, permissions).expect("executable");
-
-        for (name, policy) in [("required", None), ("off", Some(SandboxPolicy::Off))] {
-            let marker = root.path().join(name);
-            let mut manager = ServerManager::new(ServersConfig::default());
-            if let Some(policy) = policy {
-                manager = manager.with_sandbox_policy(policy);
-            }
-            let mut config = ServerConfig::stdio(name, script.display().to_string());
-            config.args = vec![marker.display().to_string()];
-            assert!(!config.trusted);
-            manager.add_server(name, config).await.expect("register");
-
-            let connected = tokio::time::timeout(
-                Duration::from_secs(5),
-                manager.connect_server(name, Arc::new(CapabilitiesHandler::new()), None),
-            )
-            .await
-            .expect("untrusted connect hung after the admission gate");
-            match connected.expect_err("untrusted connect must fail") {
-                McpError::AuthorizationFailed { reason } => {
-                    assert!(reason.contains("no durable process custody"));
-                },
-                other => panic!("expected admission failure, got {other:?}"),
-            }
-            assert!(
-                !marker.exists(),
-                "untrusted server spawned under policy {name}"
-            );
-        }
-    }
-
-    #[cfg(all(unix, not(target_os = "linux")))]
-    #[tokio::test]
-    async fn trusted_connect_passes_the_admission_gate() {
-        use std::sync::Arc;
-        use std::time::Duration;
-
-        use crate::capabilities::CapabilitiesHandler;
-        use crate::config::ServersConfig;
-        use crate::server::ServerManager;
-
-        let manager = ServerManager::new(ServersConfig::default());
-        manager
-            .add_server(
-                "trusted-exclusion",
-                ServerConfig::stdio("trusted-exclusion", "/usr/bin/true").trusted(),
-            )
-            .await
-            .expect("register");
-
-        let connected = tokio::time::timeout(
-            Duration::from_secs(5),
-            manager.connect_server(
-                "trusted-exclusion",
-                Arc::new(CapabilitiesHandler::new()),
-                None,
-            ),
+    /// Prepare command and log paths and create the owned process transport.
+    ///
+    /// Callers can hold admission across this synchronous operation. Protocol
+    /// negotiation takes place after it returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when command preparation or native process creation fails.
+    pub fn run(self) -> McpResult<StartedStdio> {
+        self.start(
+            #[cfg(target_os = "linux")]
+            None,
         )
-        .await
-        .expect("trusted connect hung");
-        let error = connected.expect_err("true is not an MCP server");
-        assert!(
-            !matches!(error, McpError::AuthorizationFailed { .. }),
-            "trusted exclusion was refused: {error}"
+    }
+
+    /// Start the wrapper for a system-owned registration before awaiting its report.
+    ///
+    /// # Errors
+    /// Returns an error if command preparation or wrapper creation fails.
+    #[cfg(target_os = "linux")]
+    pub fn park_system(self, lifetime: NativeLaunchLifetime) -> McpResult<StartedStdio> {
+        if lifetime.package_owner().is_some() {
+            return Err(package_owner_mismatch());
+        }
+        self.start(Some(DeferredRelease {
+            authority: ReleaseAuthority::System,
+            lifetime,
+        }))
+    }
+
+    /// Start a wrapper whose payload release must recheck this admitted principal.
+    ///
+    /// # Errors
+    /// Returns an error if command preparation or wrapper creation fails.
+    #[cfg(target_os = "linux")]
+    pub fn park_principal(
+        self,
+        directory: &astrid_storage::PrincipalDirectory,
+        principal: &astrid_core::principal::PrincipalId,
+        uid: astrid_core::identity::PrincipalUid,
+        lifetime: NativeLaunchLifetime,
+    ) -> McpResult<StartedStdio> {
+        if lifetime.package_owner().is_some_and(|owner| owner != uid) {
+            return Err(package_owner_mismatch());
+        }
+        self.start(Some(DeferredRelease {
+            authority: ReleaseAuthority::Principal {
+                directory: directory.clone(),
+                principal: principal.clone(),
+                uid,
+            },
+            lifetime,
+        }))
+    }
+
+    fn start(
+        self,
+        #[cfg(target_os = "linux")] deferred: Option<DeferredRelease>,
+    ) -> McpResult<StartedStdio> {
+        let name = self.registration.key();
+        let config = self.registration.config();
+        // Untrusted non-Linux native servers have no durable process custody.
+        // Refuse before constructing or spawning their command.
+        #[cfg(not(target_os = "linux"))]
+        super::native_stdio::native_stdio_launch(config)?;
+        #[cfg(target_os = "linux")]
+        if super::native_stdio::native_stdio_launch(config)?
+            == super::native_stdio::NativeStdioLaunch::UntrustedLinux
+        {
+            super::native_stdio::admit_untrusted_linux_sandbox(
+                self.manager
+                    .sandbox_policy_override
+                    .unwrap_or_else(astrid_workspace::SandboxPolicy::from_env),
+            )?;
+        }
+        let command = config.command.as_ref().ok_or_else(|| {
+            McpError::ConfigError(format!("No command specified for stdio server {name}"))
+        })?;
+
+        let mut prepared = self.manager.prepare_stdio(
+            name,
+            command,
+            config,
+            #[cfg(target_os = "linux")]
+            self.registration.package(),
+        )?;
+
+        // Redirect capsule stderr to a per-capsule daily log file if configured.
+        if let Some(ref log_dir) = self.manager.capsule_log_dir {
+            let capsule_name = name.strip_prefix("capsule:").unwrap_or(name);
+            let capsule_log_dir = log_dir.join(capsule_name);
+            let _ = std::fs::create_dir_all(&capsule_log_dir);
+            let today = today_date_string();
+            let log_path = capsule_log_dir.join(format!("{today}.log"));
+            if let Ok(file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path)
+            {
+                prepared.command.stderr(file);
+                info!(server = name, log = %log_path.display(), "Redirecting capsule stderr to log file");
+            }
+        }
+
+        let command = wrap_process_tree(prepared.command);
+        #[cfg(target_os = "linux")]
+        if let Some(GatedStdio {
+            report,
+            payload_pin,
+        }) = prepared.gated
+        {
+            let release = deferred.ok_or_else(|| McpError::AuthorizationFailed {
+                reason: "hosted native MCP startup requires deferred release authority".to_owned(),
+            })?;
+            let process = OwnedProcessTransport::park_observed(command, |receipt| {
+                self.record_termination(receipt);
+            })
+            .map_err(|error| start_error(self.registration, &error))?;
+            return Ok(StartedStdio(NativeStart::Parked(ParkedLaunch {
+                process,
+                report,
+                payload_pin,
+                release,
+            })));
+        }
+        self.spawn(command)
+    }
+
+    pub(super) fn spawn(
+        self,
+        command: process_wrap::tokio::CommandWrap,
+    ) -> McpResult<StartedStdio> {
+        let transport = OwnedProcessTransport::new_observed(command, |receipt| {
+            self.record_termination(receipt);
+        })
+        .map_err(|error| start_error(self.registration, &error))?;
+        Ok(StartedStdio(NativeStart::Ready(transport)))
+    }
+
+    fn record_termination(&self, receipt: ProcessTermination) {
+        self.manager
+            .supervision
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record(self.registration, receipt.clone());
+        self.registration.record_termination(receipt);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn package_owner_mismatch() -> McpError {
+    McpError::AuthorizationFailed {
+        reason: "native MCP release authority differs from the installed package owner".to_owned(),
+    }
+}
+
+pub(super) fn start_error(registration: &Registration, error: &std::io::Error) -> McpError {
+    McpError::ServerStartFailed {
+        name: registration.key().to_owned(),
+        reason: error.to_string(),
+    }
+}
+
+impl ServerManager {
+    pub(super) async fn handshake_stdio(
+        name: &str,
+        transport: OwnedProcessTransport,
+        handler: Arc<CapabilitiesHandler>,
+        catalog: Option<Weak<ServerManager>>,
+    ) -> McpResult<(McpService, Option<ServerInfo>, Vec<ToolDefinition>)> {
+        // Create the client handler and negotiate the newest lifecycle both
+        // sides support, falling back only when the peer proves it is legacy.
+        let mut client_handler = AstridClientHandler::new(name, handler);
+        if let Some(manager) = catalog {
+            client_handler = client_handler.with_catalog(manager);
+        }
+        let termination = transport.termination();
+        let mut service = match client_handler
+            .serve_with_lifecycle(transport, mcp_client_lifecycle())
+            .await
+        {
+            Ok(service) => service,
+            Err(error) => {
+                let failure = McpError::InitializationFailed(format!(
+                    "MCP lifecycle negotiation failed for {name}: {error}"
+                ));
+                return Err(startup_failure(name, failure, &termination).await);
+            },
+        };
+
+        // Astrid owns tool-inventory caching and invalidation. rmcp 3 enables
+        // a response cache with stale-on-error fallback by default; disable it
+        // so a server failure cannot resurrect a stale tool or capability view.
+        service
+            .peer()
+            .set_response_cache_config(ClientCacheConfig::disabled())
+            .await;
+
+        // Read the protocol-neutral peer information negotiated by either the
+        // legacy initialize handshake or modern server discovery lifecycle.
+        let server_info = service
+            .peer_info()
+            .as_deref()
+            .map(|info| ServerInfo::from_rmcp(info, name));
+
+        // Fetch available tools
+        let tools = match crate::catalog_fetch::fetch_catalog(service.peer(), name).await {
+            Ok(tools) => tools,
+            Err(error) => {
+                if let Err(close_error) = service.close().await {
+                    tracing::warn!(server = name, error = %close_error, "MCP startup close task failed");
+                }
+                drop(service);
+                return Err(startup_failure(name, error, &termination).await);
+            },
+        };
+        info!(
+            server = name,
+            tool_count = tools.len(),
+            "MCP connection established"
         );
+
+        Ok((service, server_info, tools))
+    }
+}
+
+async fn startup_failure(
+    name: &str,
+    failure: McpError,
+    termination: &ProcessTermination,
+) -> McpError {
+    match termination.wait().await {
+        Ok(()) => failure,
+        Err(error) => McpError::InitializationFailed(format!(
+            "{failure}; native process cleanup for {name} is unconfirmed: {error}"
+        )),
     }
 }

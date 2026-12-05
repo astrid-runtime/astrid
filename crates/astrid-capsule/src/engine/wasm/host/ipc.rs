@@ -21,6 +21,7 @@
 //! against the calling capsule's cancellation token so capsule unload
 //! always wins over a stuck wait.
 
+use astrid_events::ipc::DeviceStamp;
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
@@ -122,17 +123,11 @@ fn pattern_covers_audit(pattern: &str) -> bool {
 pub(super) struct SubscriptionEntry {
     pub(super) receiver: Arc<Mutex<RoutedEventReceiver>>,
     pub(super) topic_pattern: String,
+    audit_reader: Option<audit_release::Reader>,
 }
 
-/// Convert an `AstridEvent::Ipc` arc into the internal message clone the
-/// WIT translation layer expects. Returns `None` for non-IPC events;
-/// the routed demux already filters non-IPC, so this is just defensive.
-fn extract_message(event: &Arc<AstridEvent>) -> Option<InternalIpcMessage> {
-    match &**event {
-        AstridEvent::Ipc { message, .. } => Some(message.clone()),
-        _ => None,
-    }
-}
+#[path = "ipc/audit_release.rs"]
+mod audit_release;
 
 /// Map an internal message's principal string into the typed
 /// `PrincipalAttribution` variant emitted to the guest.
@@ -223,6 +218,16 @@ fn check_subscribe_acl(state: &HostState, topic_pattern: &str) -> Result<(), Err
     Ok(())
 }
 
+struct PublishAuthority<'a> {
+    principal: astrid_core::PrincipalId,
+    device: DeviceStamp<'a>,
+    request_owner: Option<astrid_events::ipc::RequestOwnerId>,
+    origin: astrid_events::ipc::MessageOrigin,
+    transport_uid: Option<astrid_core::PrincipalUid>,
+    socket_session: Option<&'a astrid_core::profile::device_sessions::DeviceSession>,
+    reply_ticket_eligible: bool,
+}
+
 /// Shared publish path used by [`ipc::Host::publish`] and
 /// [`ipc::Host::publish_as`].
 ///
@@ -242,32 +247,35 @@ fn check_subscribe_acl(state: &HostState, topic_pattern: &str) -> Result<(), Err
 /// to `LocalSocket`. The freshly built `InternalIpcMessage` would otherwise
 /// reset origin to its `System` default, dropping the provenance the egress
 /// gate depends on.
-#[derive(Clone, Copy)]
-enum PublishPath {
-    Caller(astrid_events::ipc::MessageOrigin),
-    PublishAs(astrid_events::ipc::MessageOrigin),
-}
-
-/// Host-captured device identity for one publication. The registration is the
-/// generation that arrived with the fingerprint, not a fresh profile lookup.
-#[derive(Clone, Copy)]
-struct PublishedDevice<'a> {
-    key_id: Option<&'a str>,
-    registration_id: Option<uuid::Uuid>,
-}
-
 async fn publish_inner(
     state: &mut HostState,
     topic: String,
     payload: String,
-    principal_str: String,
-    device: PublishedDevice<'_>,
-    request_owner: Option<astrid_events::ipc::RequestOwnerId>,
-    path: PublishPath,
+    authority: PublishAuthority<'_>,
 ) -> Result<(), ErrorCode> {
-    let origin = match path {
-        PublishPath::Caller(origin) | PublishPath::PublishAs(origin) => origin,
+    let PublishAuthority {
+        principal,
+        device,
+        request_owner,
+        origin,
+        transport_uid,
+        socket_session,
+        reply_ticket_eligible,
+    } = authority;
+
+    let transport_binding = transport_uid.map(|uid| (principal.clone(), uid));
+    let require_live_transport = |state: &HostState| {
+        if let Some((principal, uid)) = &transport_binding
+            && state
+                .principal_directory
+                .bound_uid(principal, Some(*uid))
+                .is_err()
+        {
+            return Err(ErrorCode::CapabilityDenied);
+        }
+        Ok(())
     };
+    require_live_transport(state)?;
     // View retirement is an authority fence, not merely a liveness hint. A
     // guest invocation that raced unregister retains a cancelled per-principal
     // token and may no longer publish effects onto the bus.
@@ -286,13 +294,14 @@ async fn publish_inner(
     // is content-derived and can recur after a same-artifact reload; the
     // ticket also binds the current runtime generation and request owner.
     let response_ticket = if topic.starts_with(Topic::KERNEL_RESPONSE_PREFIX) {
-        let ticket = matches!(path, PublishPath::Caller(_))
+        let ticket = reply_ticket_eligible
             .then(|| state.caller_context.as_ref()?.response_ticket.as_ref())
             .flatten()
             .filter(|ticket| {
-                ticket.authorizes(
+                astrid_events::ipc::ticket_authorizes(
+                    ticket,
                     &Topic::from_raw(&topic),
-                    &principal_str,
+                    principal.as_str(),
                     request_owner,
                     state.capsule_uuid,
                     state.runtime_generation,
@@ -308,8 +317,6 @@ async fn publish_inner(
     }
 
     let payload_len = payload.len();
-    let principal = astrid_core::principal::PrincipalId::new(&principal_str)
-        .unwrap_or_else(|_| state.effective_principal());
     let throughput_cap = usize::try_from(state.effective_profile().quotas.max_ipc_throughput_bytes)
         .unwrap_or(usize::MAX);
     state
@@ -368,7 +375,7 @@ async fn publish_inner(
     // Bindgen boundary IN: the guest supplies the topic as `string`; wrap it
     // explicitly (validation already ran above on the raw `&str`).
     let mut message = InternalIpcMessage::new(Topic::from_raw(topic), ipc_payload, state.capsule_uuid)
-            .with_principal(principal_str)
+            .with_principal(principal.into_inner())
             // Carry the host-stamped transport origin of the originating request.
             // A fresh `InternalIpcMessage` defaults to `System`; stamping it here
             // preserves `RemoteGateway` / `LocalSocket` provenance across a
@@ -378,11 +385,9 @@ async fn publish_inner(
             .with_origin(origin);
     // Stamp the host-derived authenticating-device fingerprint so the kernel
     // cap-gate can apply the device's scope as an attenuation floor.
-    if let Some(id) = device.key_id {
+    if let Some(id) = device.fingerprint {
         message = message.with_device_key_id(id);
-    }
-    if let Some(id) = device.registration_id {
-        message = message.with_device_registration_id(id);
+        message.device_registration_id = device.registration;
     }
     if let Some(owner) = request_owner {
         message = message.with_request_owner(owner);
@@ -390,11 +395,13 @@ async fn publish_inner(
     message.response_ticket = response_ticket.clone();
 
     message.delivery_id = delivery_id;
+    message.transport_principal_uid = transport_uid.map(|uid| *uid.as_bytes());
 
-    let event = AstridEvent::Ipc {
-        metadata: EventMetadata::new("wasm_guest").with_session_id(state.capsule_uuid),
-        message,
-    };
+    let mut metadata = EventMetadata::new("wasm_guest").with_session_id(state.capsule_uuid);
+    if let Some(session) = socket_session {
+        metadata = metadata.with_native_grant_reply(&message, session);
+    }
+    let event = AstridEvent::Ipc { metadata, message };
     let bus = state.event_bus.clone();
     let cancel_token = state.effective_cancel_token();
     let publication = util::bounded_await_cancellable(
@@ -409,6 +416,12 @@ async fn publish_inner(
         astrid_events::DeliveryAdmissionError::InvalidEvent => ErrorCode::InvalidInput,
         astrid_events::DeliveryAdmissionError::Closed => ErrorCode::CapabilityDenied,
     })?;
+    // Admit after the capacity wait. Retirement serializes with admission
+    // and waits for the guard through publication. Dropping an unadmitted
+    // publication releases its reserved capacity.
+    let _operation = state
+        .begin_host_operation()
+        .map_err(|()| ErrorCode::CapabilityDenied)?;
     // Retirement while waiting must not let the old invocation commit an
     // effect after its view has been revoked. Dropping releases all permits.
     if !state.invocation_authority_active()
@@ -419,139 +432,118 @@ async fn publish_inner(
     {
         return Err(ErrorCode::CapabilityDenied);
     }
-    publication
-        .publish()
-        .map_err(|_| ErrorCode::CapabilityDenied)?;
+    let published = match transport_binding {
+        Some((principal, uid)) => publication.publish_guarded(|| {
+            let binding = state
+                .principal_directory
+                .try_guard_binding(&principal, uid)?;
+            // The async session wait cancels a suspended forward. Hold the
+            // retirement signal here as well to serialize the final enqueue.
+            let device = match socket_session {
+                Some(session) => Some(session.hold_live()?),
+                None => None,
+            };
+            Some((binding, device))
+        }),
+        None => publication.publish(),
+    };
+    published.map_err(|_| ErrorCode::CapabilityDenied)?;
     if let Some(result) = tool_result {
         state.tool_result = Some(result);
     }
     Ok(())
 }
 
-fn deny_publish_as(
-    state: &HostState,
-    topic: &str,
-    bytes: u64,
-    error: ErrorCode,
-) -> Result<(String, String), ErrorCode> {
-    let result = Err(error);
-    audit_ipc(state, "astrid:ipc/host.publish-as", topic, bytes, &result);
-    result
+async fn publish_for_caller(
+    state: &mut HostState,
+    topic: String,
+    payload: String,
+) -> Result<(), ErrorCode> {
+    let caller = state.caller_context.as_ref();
+    let caller_principal = caller.and_then(|message| message.principal.as_deref());
+    let principal = match caller_principal {
+        Some(stamp) => {
+            astrid_core::PrincipalId::new(stamp).map_err(|_| ErrorCode::CapabilityDenied)?
+        },
+        None => state.principal.clone(),
+    };
+    // Inherit the originating request's transport origin from the in-flight
+    // caller context (host-populated by the dispatcher), so a fan-out
+    // capsule re-publishing on behalf of a `RemoteGateway` / `LocalSocket`
+    // request preserves that provenance downstream. A run-loop publish with
+    // no caller context (load-time, self-triggered) is `System`. A guest
+    // can never name this origin — it only ever inherits its caller's.
+    let origin = caller
+        .map(|message| message.origin)
+        .unwrap_or(astrid_events::ipc::MessageOrigin::System);
+    let transport_uid = super::ipc_transport_uid::carried_uid(
+        caller.and_then(|message| message.transport_principal_uid),
+        caller_principal.is_some(),
+        matches!(
+            origin,
+            astrid_events::ipc::MessageOrigin::LocalSocket
+                | astrid_events::ipc::MessageOrigin::RemoteGateway
+        ),
+    )
+    .map_err(|()| ErrorCode::CapabilityDenied)?
+    .map(astrid_core::PrincipalUid::from_bytes);
+    let fingerprint = caller.and_then(|message| message.device_key_id.clone());
+    let authority = PublishAuthority {
+        principal,
+        device: DeviceStamp {
+            fingerprint: fingerprint.as_deref(),
+            registration: caller.and_then(|message| message.device_registration_id),
+        },
+        request_owner: caller.and_then(|message| message.request_owner),
+        origin,
+        transport_uid,
+        socket_session: None,
+        reply_ticket_eligible: true,
+    };
+    publish_inner(state, topic, payload, authority).await
 }
 
-fn authorize_publish_as(
+// Select and consume the exact received operation before any await.
+fn select_publish_as(
     state: &mut HostState,
     topic: String,
     payload: String,
 ) -> Result<(String, String), ErrorCode> {
-    let attempted_topic = topic.clone();
-    let attempted_bytes = payload.len() as u64;
     if !state.has_uplink_capability {
-        return deny_publish_as(
-            state,
-            &attempted_topic,
-            attempted_bytes,
-            ErrorCode::CapabilityDenied,
-        );
+        return Err(ErrorCode::CapabilityDenied);
     }
-    if state.ingress_principal.is_none() {
-        return Ok((topic, payload));
-    }
-    // A single authenticated frame authorizes one matching forward. Take
-    // its operation before the first await, including on rejected attempts.
-    let Some(frame) = state.ingress_publication.take() else {
-        return deny_publish_as(
-            state,
-            &attempted_topic,
-            attempted_bytes,
-            ErrorCode::CapabilityDenied,
-        );
+    let publication = if state.ingress_principal.is_some() {
+        // A single authenticated frame authorizes one matching forward. Take
+        // its operation before the first await, including on rejected attempts.
+        let frame = super::net::take_publication(&mut state.ingress_publication)
+            .ok_or(ErrorCode::CapabilityDenied)?;
+        if topic.len() > 256 || payload.len() > MAX_PAYLOAD_BYTES {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let mut value = serde_json::from_str(&payload).map_err(|_| ErrorCode::InvalidInput)?;
+        let body =
+            crate::engine::wasm::host_state::IngressPublication::canonical_payload(&mut value)
+                .ok_or(ErrorCode::InvalidInput)?;
+        if !super::net::matches_publication(
+            frame.topic.as_bytes(),
+            frame.payload.as_bytes(),
+            topic.as_bytes(),
+            body.as_bytes(),
+        ) {
+            return Err(ErrorCode::CapabilityDenied);
+        }
+        (frame.topic, frame.payload)
+    } else {
+        (topic, payload)
     };
-    if topic.len() > 256 || payload.len() > MAX_PAYLOAD_BYTES {
-        return deny_publish_as(
-            state,
-            &attempted_topic,
-            attempted_bytes,
-            ErrorCode::InvalidInput,
-        );
-    }
-    let Ok(mut value) = serde_json::from_str(&payload) else {
-        return deny_publish_as(
-            state,
-            &attempted_topic,
-            attempted_bytes,
-            ErrorCode::InvalidInput,
-        );
-    };
-    let Some(body) =
-        crate::engine::wasm::host_state::IngressPublication::canonical_payload(&mut value)
-    else {
-        return deny_publish_as(
-            state,
-            &attempted_topic,
-            attempted_bytes,
-            ErrorCode::InvalidInput,
-        );
-    };
-    if frame.topic != topic || frame.payload != body {
-        return deny_publish_as(
-            state,
-            &attempted_topic,
-            attempted_bytes,
-            ErrorCode::CapabilityDenied,
-        );
-    }
-    Ok((frame.topic, frame.payload))
+    Ok(publication)
 }
 
 impl ipc::Host for HostState {
     async fn publish(&mut self, topic: String, payload: String) -> Result<(), ErrorCode> {
-        let principal_str = self
-            .caller_context
-            .as_ref()
-            .and_then(|c| c.principal.clone())
-            .unwrap_or_else(|| self.principal.to_string());
         let bytes = payload.len() as u64;
         let topic_for_audit = topic.clone();
-        // Inherit the originating request's transport origin from the in-flight
-        // caller context (host-populated by the dispatcher), so a fan-out
-        // capsule re-publishing on behalf of a `RemoteGateway` / `LocalSocket`
-        // request preserves that provenance downstream. A run-loop publish with
-        // no caller context (load-time, self-triggered) is `System`. A guest
-        // can never name this origin — it only ever inherits its caller's.
-        let origin = self
-            .caller_context
-            .as_ref()
-            .map(|m| m.origin)
-            .unwrap_or(astrid_events::ipc::MessageOrigin::System);
-        // Preserve the authenticating device's attenuation through capsule
-        // fan-out. The value is host-stamped on ingress and cannot be supplied
-        // by the guest. Self-triggered publishes have no caller context.
-        let device_key_id = self
-            .caller_context
-            .as_ref()
-            .and_then(|message| message.device_key_id.clone());
-        let device_registration_id = self
-            .caller_context
-            .as_ref()
-            .and_then(|message| message.device_registration_id);
-        let request_owner = self
-            .caller_context
-            .as_ref()
-            .and_then(|message| message.request_owner);
-        let result = publish_inner(
-            self,
-            topic,
-            payload,
-            principal_str,
-            PublishedDevice {
-                key_id: device_key_id.as_deref(),
-                registration_id: device_registration_id,
-            },
-            request_owner,
-            PublishPath::Caller(origin),
-        )
-        .await;
+        let result = publish_for_caller(self, topic, payload).await;
         audit_ipc(
             self,
             "astrid:ipc/host.publish",
@@ -568,7 +560,22 @@ impl ipc::Host for HostState {
         payload: String,
         _principal: String,
     ) -> Result<(), ErrorCode> {
-        let (topic, payload) = authorize_publish_as(self, topic, payload)?;
+        let attempted_topic = topic.clone();
+        let attempted_bytes = payload.len() as u64;
+        let (topic, payload) = match select_publish_as(self, topic, payload) {
+            Ok(publication) => publication,
+            Err(error) => {
+                let result = Err(error);
+                audit_ipc(
+                    self,
+                    "astrid:ipc/host.publish-as",
+                    &attempted_topic,
+                    attempted_bytes,
+                    &result,
+                );
+                return result;
+            },
+        };
         // The principal is DERIVED from the source connection, never named by
         // the capsule (issue #45/#852). A connection the kernel verified at the
         // handshake — recorded by the framed `tcp-stream.read` that pulled this
@@ -578,8 +585,8 @@ impl ipc::Host for HostState {
         // principal, and an unproven claim earns no privilege (it fails closed
         // on every capability check). The capsule-supplied name is ignored.
         let effective = match self.ingress_principal.as_ref() {
-            Some(verified) => verified.as_str().to_owned(),
-            None => astrid_core::principal::PrincipalId::anonymous().into_inner(),
+            Some(verified) => verified.clone(),
+            None => astrid_core::principal::PrincipalId::anonymous(),
         };
         // The authenticating device is host-derived from the same in-flight
         // connection (recorded by the framed read that pulled this frame),
@@ -588,7 +595,6 @@ impl ipc::Host for HostState {
         // `None` for an unbound (unauthenticated) connection — the anonymous
         // stamp already fails closed on every capability check.
         let device_key_id = self.ingress_device_key_id.clone();
-        let device_registration_id = self.ingress_device_registration_id;
         let request_owner = self.ingress_request_owner;
         // The transport origin is host-derived from the SAME in-flight
         // connection (recorded by the framed read that pulled this frame),
@@ -603,34 +609,55 @@ impl ipc::Host for HostState {
         let bytes = payload.len() as u64;
         let topic_for_audit = topic.clone();
         let authority = self.ingress_socket.clone();
-        match &authority {
-            Some(socket)
-                if socket.identity.principal.as_str() == effective.as_str()
-                    && socket.identity.device_key_id == device_key_id
-                    && socket.identity.registration_id == device_registration_id
-                    && Some(socket.identity.request_owner) == request_owner => {},
-            None if device_key_id.is_none() && device_registration_id.is_none() => {},
-            _ => return Err(ErrorCode::CapabilityDenied),
-        }
-        let publication = publish_inner(
-            self,
-            topic,
-            payload,
-            effective,
-            PublishedDevice {
-                key_id: device_key_id.as_deref(),
-                registration_id: device_registration_id,
-            },
-            request_owner,
-            PublishPath::PublishAs(origin),
+        let guard = super::net::publication_guard(
+            authority.as_ref().map(|socket| {
+                (
+                    socket,
+                    socket.identity.principal.as_str(),
+                    socket.identity.device_key_id.as_deref(),
+                    socket.identity.request_owner.as_u128(),
+                )
+            }),
+            effective.as_str(),
+            device_key_id.as_deref(),
+            request_owner.map(astrid_events::ipc::RequestOwnerId::as_u128),
         );
-        let result = match authority {
-            Some(authority) => authority
-                .run(publication)
-                .await
-                .unwrap_or(Err(ErrorCode::CapabilityDenied)),
-            None => publication.await,
-        };
+        let result = async {
+            let signed = match guard {
+                super::net::PublicationGuard::Denied => return Err(ErrorCode::CapabilityDenied),
+                super::net::PublicationGuard::Signed(socket) => {
+                    let session = socket.session().ok_or(ErrorCode::CapabilityDenied)?;
+                    Some((socket, session))
+                },
+                super::net::PublicationGuard::Unbound => None,
+            };
+            let session = signed.as_ref().map(|(_, session)| session.as_ref());
+            let publication = publish_inner(
+                self,
+                topic,
+                payload,
+                PublishAuthority {
+                    principal: effective,
+                    device: DeviceStamp {
+                        fingerprint: device_key_id.as_deref(),
+                        registration: signed.as_ref().and_then(|(socket, _)| socket.registration),
+                    },
+                    request_owner,
+                    origin,
+                    transport_uid: signed.as_ref().map(|(socket, _)| socket.principal_uid),
+                    socket_session: session,
+                    reply_ticket_eligible: false,
+                },
+            );
+            match session {
+                Some(session) => session
+                    .while_live(publication)
+                    .await
+                    .unwrap_or(Err(ErrorCode::CapabilityDenied)),
+                None => publication.await,
+            }
+        }
+        .await;
         audit_ipc(
             self,
             "astrid:ipc/host.publish-as",
@@ -705,9 +732,12 @@ impl ipc::Host for HostState {
         // synthetic probe event, so evaluate it once and reuse for both the
         // scope decision and the audit log line.
         let covers_audit = pattern_covers_audit(&topic_pattern);
-        let firehose = covers_audit && self.audit_firehose;
+        let hosted = self.event_bus.has_hosted_elicitation();
+        let firehose = covers_audit && self.audit_firehose && (!hosted || !self.interceptor_active);
+        let audit_reader = hosted.then(|| audit_release::Reader::capture(self, firehose));
         let invocation_principal = self.interceptor_active.then(|| self.effective_principal());
-        let unscoped = firehose || (invocation_principal.is_none() && self.system_runtime);
+        let unscoped =
+            (!hosted && firehose) || (invocation_principal.is_none() && self.system_runtime);
         if covers_audit {
             tracing::info!(
                 target: "astrid.audit.ipc",
@@ -730,47 +760,29 @@ impl ipc::Host for HostState {
         // effective principal. Persistent principal runtimes admit their owner
         // plus kernel/system events; persistent SystemResident and explicitly
         // granted audit firehose routes remain unscoped.
-        let receiver = if firehose {
-            self.event_bus.subscribe_topic_routed_scoped_gated(
-                self.capsule_uuid,
-                topic_pattern.clone(),
-                self.capsule_id.as_str().to_string(),
-                "capsule_guest",
-                None,
-                self.route_admission_gate.clone(),
-            )
+        let scope = if unscoped {
+            astrid_events::GuestRouteScope::All
         } else if let Some(principal) = invocation_principal.as_ref() {
-            self.event_bus.subscribe_topic_routed_for_principal_gated(
-                self.capsule_uuid,
-                topic_pattern.clone(),
-                self.capsule_id.as_str().to_string(),
-                "capsule_guest",
-                principal,
-                self.route_admission_gate.clone(),
-            )
-        } else if self.system_runtime {
-            self.event_bus.subscribe_topic_routed_scoped_gated(
-                self.capsule_uuid,
-                topic_pattern.clone(),
-                self.capsule_id.as_str().to_string(),
-                "capsule_guest",
-                None,
-                self.route_admission_gate.clone(),
-            )
+            astrid_events::GuestRouteScope::Invocation(principal)
         } else {
-            self.event_bus
-                .subscribe_topic_routed_principal_or_system_gated(
-                    self.capsule_uuid,
-                    topic_pattern.clone(),
-                    self.capsule_id.as_str().to_string(),
-                    "capsule_guest",
-                    self.principal.to_string(),
-                    self.route_admission_gate.clone(),
-                )
+            astrid_events::GuestRouteScope::Runtime(&self.principal)
         };
+        let audit = audit_reader.as_ref().map_or_else(
+            || astrid_events::GuestAuditScope::own(None),
+            |reader| reader.enqueue_scope(self),
+        );
+        let receiver = self.event_bus.subscribe_guest_topic(
+            self.capsule_uuid,
+            topic_pattern.clone(),
+            self.capsule_id.as_str().to_owned(),
+            scope,
+            self.route_admission_gate.clone(),
+            audit,
+        );
         let entry = SubscriptionEntry {
             receiver: Arc::new(Mutex::new(receiver)),
             topic_pattern: topic_pattern.clone(),
+            audit_reader,
         };
         let res = self
             .resource_table
@@ -807,174 +819,7 @@ impl ipc::Host for HostState {
     }
 }
 
-impl HostSubscription for HostState {
-    fn poll(&mut self, self_: Resource<Subscription>) -> Result<IpcEnvelope, ErrorCode> {
-        let rep = self_.rep();
-        let entry = self
-            .resource_table
-            .get_mut::<SubscriptionEntry>(&Resource::new_borrow(rep))
-            .map_err(|_| ErrorCode::Closed)?;
-        let topic_for_audit = entry.topic_pattern.clone();
-        let receiver_arc = Arc::clone(&entry.receiver);
-
-        // Pop at most one routed event per host envelope. The host installs
-        // one invocation context for the envelope below; returning multiple
-        // messages would let a later message from another principal execute
-        // under the first message's KV/env/secret/publish context.
-        let messages: Vec<InternalIpcMessage> = {
-            let mut receiver = receiver_arc
-                .try_lock()
-                .expect("Subscription receiver Arc accessed across threads");
-            receiver
-                .try_recv_one()
-                .iter()
-                .filter_map(extract_message)
-                .filter(|message| {
-                    astrid_events::ipc::delivery_failure::visible_to(message, self.capsule_uuid)
-                })
-                .collect()
-        };
-        let lagged = {
-            let mut receiver = receiver_arc
-                .try_lock()
-                .expect("Subscription receiver Arc accessed across threads");
-            receiver.drain_lagged()
-        };
-
-        // Empty drains keep the prior caller context. A run-loop
-        // capsule (prompt-builder, registry) frequently dispatches its
-        // own follow-up publishes between recvs — e.g. fetching session
-        // messages after a hook fan-out timed out. Clearing here would
-        // force those follow-up publishes to fall back to the
-        // capsule's load-time principal.
-        if let Some(first) = messages.first() {
-            self.install_recv_invocation_context(first);
-        }
-
-        let count = messages.len() as u64;
-        let result: Result<IpcEnvelope, ErrorCode> = Ok(envelope_from(messages, lagged));
-        audit_ipc(
-            self,
-            "astrid:ipc/host.subscription.poll",
-            &topic_for_audit,
-            count,
-            &result,
-        );
-        result
-    }
-
-    async fn recv(
-        &mut self,
-        self_: Resource<Subscription>,
-        timeout_ms: u64,
-    ) -> Result<IpcEnvelope, ErrorCode> {
-        // Run-loop CPU-bound cooperative-yield signal: a guest that calls
-        // `ipc::recv` is a legitimate event loop, not a no-recv spinner. The
-        // bound run-loop's epoch-deadline callback reads + clears this each
-        // window to avoid trapping a healthy loop (see `epoch_decision`). Set
-        // unconditionally on entry — even a non-blocking `recv(0)` counts as a
-        // cooperative yield, because the call drives the guest through the host
-        // boundary and back into the executor. Inert for pooled/lifecycle
-        // Stores (their epoch callback never reads it).
-        //
-        // SCOPE: only `ipc::recv` sets this. A bounded run-loop that blocks on
-        // some OTHER host import instead (e.g. a net-accept uplink) would not
-        // mark progress and could be epoch-trapped — out of scope today because
-        // the one uplink (cli) holds the granted net_bind capability and is
-        // therefore exempt from the bound entirely. Revisit if a non-exempt
-        // uplink ever needs bounding.
-        self.recv_yielded = true;
-        let timeout_ms = timeout_ms.min(MAX_RECV_TIMEOUT_MS);
-        let rep = self_.rep();
-
-        let (receiver_arc, topic_for_audit) = {
-            let entry = self
-                .resource_table
-                .get_mut::<SubscriptionEntry>(&Resource::new_borrow(rep))
-                .map_err(|_| ErrorCode::Closed)?;
-            (Arc::clone(&entry.receiver), entry.topic_pattern.clone())
-        };
-
-        // Wait for at most one event up to `timeout_ms`. This is an `async`
-        // host fn (see the bindgen async selector), so we `.await` the
-        // wait directly via `bounded_await_cancellable` — the tokio worker
-        // is freed while the receiver is idle rather than pinned via
-        // `block_in_place` (issue #816). Deliberately do not drain an
-        // additional batch here: the envelope has a single installed
-        // invocation context, so it must carry a single principal's message.
-        //
-        // Recv is the shared event pump, so re-arm the wait context first: a
-        // departed principal's cancelled per-principal token (persisted on
-        // the run-loop Store's invocation context between messages) has
-        // already delivered its wake and must not keep short-circuiting this
-        // wait, or every OTHER principal's messages would starve unread. See
-        // `clear_stale_invocation_cancel_token` for the full rationale.
-        self.clear_stale_invocation_cancel_token();
-        let cancel_token = self.effective_cancel_token();
-        let io_semaphore = self.io_semaphore.clone();
-        let receiver_for_wait = Arc::clone(&receiver_arc);
-        let first = util::bounded_await_cancellable(&io_semaphore, &cancel_token, async move {
-            let mut receiver = receiver_for_wait.lock().await;
-            receiver
-                .recv(Some(std::time::Duration::from_millis(timeout_ms)))
-                .await
-        })
-        .await
-        .flatten();
-
-        let mut messages: Vec<InternalIpcMessage> = Vec::new();
-        if let Some(event) = first
-            && let Some(msg) = extract_message(&event)
-            && astrid_events::ipc::delivery_failure::visible_to(&msg, self.capsule_uuid)
-        {
-            messages.push(msg);
-        }
-
-        let lagged = {
-            let mut receiver = receiver_arc
-                .try_lock()
-                .expect("Subscription receiver Arc accessed across threads");
-            receiver.drain_lagged()
-        };
-
-        if let Some(first) = messages.first() {
-            self.install_recv_invocation_context(first);
-        }
-
-        let count = messages.len() as u64;
-        let result: Result<IpcEnvelope, ErrorCode> = Ok(envelope_from(messages, lagged));
-        audit_ipc(
-            self,
-            "astrid:ipc/host.subscription.recv",
-            &topic_for_audit,
-            count,
-            &result,
-        );
-        result
-    }
-
-    fn subscribe_readiness(
-        &mut self,
-        _self_: Resource<Subscription>,
-    ) -> wasmtime::Result<Resource<DynPollable>> {
-        // Real pollable wiring (sourced from the receiver's notify
-        // channel) lands with the dedicated pollable commit. Until
-        // then, hand out an always-ready sentinel so guests get a
-        // clean poll-then-recv loop rather than a host panic.
-        super::stubs::always_ready_pollable(&mut self.resource_table)
-    }
-
-    fn drop(&mut self, rep: Resource<Subscription>) -> wasmtime::Result<()> {
-        if self
-            .resource_table
-            .delete::<SubscriptionEntry>(Resource::new_own(rep.rep()))
-            .is_ok()
-        {
-            self.subscription_count = self.subscription_count.saturating_sub(1);
-        }
-        Ok(())
-    }
-}
+mod subscription;
 
 #[cfg(test)]
 #[path = "ipc_tests.rs"]
@@ -983,6 +828,10 @@ mod audit_scope_tests;
 #[cfg(test)]
 #[path = "ipc/delivery_tests.rs"]
 mod delivery_tests;
+
+#[cfg(test)]
+#[path = "ipc/hosted_audit_tests.rs"]
+mod hosted_audit_tests;
 
 #[cfg(test)]
 #[path = "ipc/reserved_reply_tests.rs"]

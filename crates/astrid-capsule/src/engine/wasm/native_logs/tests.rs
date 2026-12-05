@@ -1,11 +1,14 @@
 //! Real first-write routing, sealed opt-in, failure and identity fencing.
 
+mod mirror;
+
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use super::*;
 use crate::engine::wasm::bindings::astrid::sys::host::{Host as SysHost, LogLevel};
 use crate::engine::wasm::test_fixtures::{minimal_host_state, open_log};
+use astrid_core::PrincipalId;
 use astrid_storage::identity::IdentityStore as _;
 
 fn bind(
@@ -231,13 +234,13 @@ async fn existing_history_keeps_eager_today_and_nonempty_previous_logs() {
     );
     state.deferred_logs.owner = binding.bound;
     state.capsule_log = binding.file;
-    assert!(resolve(&mut state, None).file.is_some());
+    assert!(resolve(&mut state, None).file().is_some());
     tracker.retire(&state.principal);
-    assert!(resolve(&mut state, None).file.is_none());
+    assert!(resolve(&mut state, None).file().is_none());
     tracker.resume(&state.principal);
-    assert!(resolve(&mut state, None).file.is_some());
+    assert!(resolve(&mut state, None).file().is_some());
     state.capsule_log = None;
-    assert!(resolve(&mut state, None).file.is_none());
+    assert!(resolve(&mut state, None).file().is_none());
 }
 
 #[tokio::test]
@@ -303,12 +306,11 @@ async fn already_admitted_matching_guard_can_finish_first_open_after_retirement(
     let resolved = owner
         .resolve(Some(&guard))
         .expect("admitted operation must not re-enter admission");
-    assert!(resolved.file.is_some());
+    assert!(resolved.file().is_some());
+    assert!(matches!(&resolved,
+        ResolvedLog::Managed(_, admission::Operation::Borrowed { _borrowed: held }) if std::ptr::eq(*held, &guard)));
     assert!(root.home.root().join(&owner.deferred().target).exists());
-    assert_eq!(
-        tracker.state.lock().unwrap().active.get(&state.principal),
-        Some(&1)
-    );
+    assert_eq!(tracker.active(&state.principal), 1);
     drop(resolved);
     drop(guard);
     tracker.wait_for_quiescence(&state.principal).await;
@@ -322,24 +324,14 @@ async fn retired_pending_owner_cannot_borrow_a_different_callers_guard() {
     caller(&mut state, &alice);
     let guard = state.begin_host_operation().unwrap().unwrap();
     tracker.retire(&state.principal);
-    assert!(resolve(&mut state, Some(&guard)).file.is_none());
+    assert!(resolve(&mut state, Some(&guard)).file().is_none());
     assert!(!root.home.root().join(&owner.deferred().target).exists());
     tracker.resume(&state.principal);
     let resolved = resolve(&mut state, Some(&guard));
-    assert!(resolved.file.is_some());
-    assert_eq!(
-        tracker.state.lock().unwrap().active.get(&state.principal),
-        Some(&1)
-    );
+    assert!(resolved.file().is_some());
+    assert_eq!(tracker.active(&state.principal), 1);
     drop(resolved);
-    assert!(
-        !tracker
-            .state
-            .lock()
-            .unwrap()
-            .active
-            .contains_key(&state.principal)
-    );
+    assert_eq!(tracker.active(&state.principal), 0);
 }
 
 #[tokio::test]
@@ -557,8 +549,6 @@ async fn realized_file_poison_preserves_existing_tracing_fallback_behavior() {
     assert!(file.is_poisoned());
     state.log(LogLevel::Error, "fallback after poison".into());
     assert_eq!(contents(&root, &owner).lines().count(), 1);
-    // ERROR duplication and failed-write/poison routing retain the unchanged
-    // sys::log body and its existing should_emit_to_daemon_log regressions.
 }
 
 #[tokio::test]
@@ -631,31 +621,17 @@ async fn admitted_first_sys_log_open_and_write_drain_before_quiescence() {
             .await;
     });
     observed_rx.await.unwrap();
-    let active = tracker
-        .state
-        .lock()
-        .unwrap()
-        .active
-        .get(&principal)
-        .copied();
+    let active = tracker.active(&principal);
     release_tx.send(()).unwrap();
     writer.join().unwrap();
     resume_tx.send(()).unwrap();
     waiter.await.unwrap();
     assert_eq!(
-        active,
-        Some(1),
+        active, 1,
         "the existing operation must cover first open and write"
     );
     assert!(contents(&root, &owner).contains("admitted first write drains"));
-    assert!(
-        !tracker
-            .state
-            .lock()
-            .unwrap()
-            .active
-            .contains_key(&principal)
-    );
+    assert_eq!(tracker.active(&principal), 0);
 }
 
 #[tokio::test]
@@ -706,10 +682,8 @@ async fn live_uid_rename_keeps_pinned_destination_and_admits_the_current_alias()
     tracker.resume(&current_alias);
     state.log(LogLevel::Info, "renamed UID still logs".into());
     let admitted = pending.resolve(None).unwrap();
-    assert_eq!(
-        admitted._owner_operation.as_ref().unwrap().principal,
-        current_alias
-    );
+    assert!(matches!(&admitted,
+        ResolvedLog::Managed(_, admission::Operation::Owned { _owned: guard }) if guard.belongs_to(&tracker, &current_alias)));
     drop(admitted);
     assert_eq!(pending.deferred().target, target);
     assert!(contents(&root, &pending).contains("renamed UID still logs"));
@@ -763,6 +737,33 @@ async fn captured_runtime_uid_is_not_relooked_up_when_alias_is_reused_before_bin
 }
 
 #[tokio::test]
+async fn warm_file_classification_uses_the_selected_arc_and_fences_only_its_binding() {
+    let (_parent, _root, mut state, tracker) = fixture();
+    state.log(LogLevel::Info, "populate the managed slot".into());
+    let managed = state.capsule_log.as_ref().unwrap();
+    let binding = state.deferred_logs.owner.as_ref();
+    {
+        let destination = resolve_file(managed, binding, None);
+        assert!(
+            matches!(destination, ResolvedLog::Managed(ref file, _) if Arc::ptr_eq(file, managed))
+        );
+        assert_eq!(tracker.active(&state.principal), 1);
+    }
+    assert_eq!(tracker.active(&state.principal), 0);
+    tracker.retire(&state.principal);
+    assert!(matches!(
+        resolve_file(managed, binding, None),
+        ResolvedLog::Absent
+    ));
+
+    // An embedder may explicitly supply another Arc even for the same OS file.
+    let injected = Arc::new(Mutex::new(managed.lock().unwrap().try_clone().unwrap()));
+    assert!(matches!(resolve_file(&injected, binding, None),
+        ResolvedLog::Explicit(ref file) if Arc::ptr_eq(file, &injected)));
+    assert_eq!(tracker.active(&state.principal), 0);
+}
+
+#[tokio::test]
 async fn warm_log_admits_the_current_uid_alias_after_rename() {
     let (_parent, root, mut state, tracker) = fixture();
     let pending = Arc::clone(state.deferred_logs.owner.as_ref().unwrap());
@@ -801,7 +802,7 @@ async fn warm_log_cannot_borrow_a_reused_alias_guard() {
         .unwrap();
     let peer_operation = tracker.begin(&previous).unwrap();
     tracker.retire(&current);
-    assert!(resolve(&mut state, Some(&peer_operation)).file.is_none());
+    assert!(resolve(&mut state, Some(&peer_operation)).file().is_none());
 }
 
 #[test]

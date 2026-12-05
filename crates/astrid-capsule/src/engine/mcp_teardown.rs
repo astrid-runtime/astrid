@@ -1,38 +1,109 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
+#[path = "mcp_cleanup.rs"]
+mod cleanup;
 use async_trait::async_trait;
+use cleanup::{Activation, Phase};
+use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
-use tracing::warn;
 
-use astrid_mcp::SecureMcpClient;
+use astrid_mcp::{McpRegistration, SecureMcpClient};
 
 #[async_trait]
-trait DisconnectOps: Send + Sync {
-    async fn disconnect(&self, server_id: &str) -> Result<(), String>;
-    async fn is_running(&self, server_id: &str) -> bool;
+trait RetirementTarget: Send + Sync {
+    fn begin(&self);
+    async fn retire(&self) -> Result<(), String>;
+}
+
+struct ManagedRegistration {
+    client: SecureMcpClient,
+    handle: McpRegistration,
 }
 
 #[async_trait]
-impl DisconnectOps for SecureMcpClient {
-    async fn disconnect(&self, server_id: &str) -> Result<(), String> {
-        SecureMcpClient::disconnect(self, server_id)
-            .await
-            .map_err(|error| error.to_string())
+impl RetirementTarget for ManagedRegistration {
+    fn begin(&self) {
+        self.handle.begin_retirement();
     }
 
-    async fn is_running(&self, server_id: &str) -> bool {
-        self.inner().is_server_running(server_id).await
+    async fn retire(&self) -> Result<(), String> {
+        self.client
+            .disconnect_registration(&self.handle)
+            .await
+            .map_err(|error| error.to_string())
     }
 }
 
 struct TeardownState {
-    ops: Arc<dyn DisconnectOps>,
-    server_id: Mutex<Option<String>>,
-    started: AtomicBool,
-    done: AtomicBool,
+    lifecycle: Mutex<Lifecycle>,
+    activation_released: Notify,
     completed: Notify,
+    #[cfg(test)]
+    waiting_for_activation: Notify,
+}
+
+struct Lifecycle {
+    phase: Phase,
+    activation_held: bool,
+    active: Option<McpRegistration>,
+    registrations: Vec<Box<dyn RetirementTarget>>,
+    completion: Option<Result<(), String>>,
+}
+
+/// Releases the pending activation independently of success or cancellation.
+#[must_use]
+pub(super) struct ActivationGuard {
+    state: Arc<TeardownState>,
+    hold: Option<Activation>,
+    pending: Option<McpRegistration>,
+}
+
+impl ActivationGuard {
+    pub(super) fn record_registration(&mut self, client: SecureMcpClient, handle: McpRegistration) {
+        self.record(Box::new(ManagedRegistration {
+            client,
+            handle: handle.clone(),
+        }));
+        self.pending = Some(handle);
+    }
+
+    pub(super) fn publish_registration(&mut self) {
+        let Some(hold) = self.hold.as_ref() else {
+            return;
+        };
+        let mut lifecycle = self
+            .state
+            .lifecycle
+            .lock()
+            .expect("MCP teardown lock poisoned");
+        let Lifecycle { phase, active, .. } = &mut *lifecycle;
+        cleanup::publish_hook_registration(phase, hold, active, &mut self.pending);
+    }
+
+    fn record(&self, target: Box<dyn RetirementTarget>) {
+        let mut lifecycle = self
+            .state
+            .lifecycle
+            .lock()
+            .expect("MCP teardown lock poisoned");
+        if !matches!(lifecycle.phase, Phase::Open(_)) {
+            target.begin();
+        }
+        lifecycle.registrations.push(target);
+    }
+}
+
+impl Drop for ActivationGuard {
+    fn drop(&mut self) {
+        if let Some(hold) = self.hold.take() {
+            let mut lifecycle = self
+                .state
+                .lifecycle
+                .lock()
+                .expect("MCP teardown lock poisoned");
+            cleanup::release_activation(&mut lifecycle.activation_held, hold);
+            drop(lifecycle);
+            self.state.activation_released.notify_waiters();
+        }
+    }
 }
 
 /// Durable, shared ownership of one MCP server's teardown.
@@ -45,162 +116,219 @@ pub(super) struct McpTeardown {
 }
 
 impl McpTeardown {
-    pub(super) fn new(client: SecureMcpClient) -> Self {
-        Self::with_ops(Arc::new(client))
-    }
-
-    fn with_ops(ops: Arc<dyn DisconnectOps>) -> Self {
+    pub(super) fn new() -> Self {
         Self {
             state: Arc::new(TeardownState {
-                ops,
-                server_id: Mutex::new(None),
-                started: AtomicBool::new(false),
-                done: AtomicBool::new(false),
+                lifecycle: Mutex::new(Lifecycle {
+                    phase: Phase::Open(None),
+                    activation_held: false,
+                    active: None,
+                    registrations: Vec::new(),
+                    completion: None,
+                }),
+                activation_released: Notify::new(),
                 completed: Notify::new(),
+                #[cfg(test)]
+                waiting_for_activation: Notify::new(),
             }),
         }
     }
 
-    pub(super) fn register(&self, server_id: String) -> bool {
-        let mut owned_id = self
+    pub(super) fn register(&self, server_id: String) -> Option<ActivationGuard> {
+        let mut state = self
             .state
-            .server_id
+            .lifecycle
             .lock()
-            .expect("MCP server id lock poisoned");
-        if self.state.started.load(Ordering::Acquire) {
-            return false;
-        }
-        *owned_id = Some(server_id);
-        true
+            .expect("MCP teardown lock poisoned");
+        let Lifecycle {
+            phase,
+            activation_held,
+            active,
+            ..
+        } = &mut *state;
+        let hold = cleanup::hold_activation(phase, activation_held, server_id)?;
+        *active = None;
+        Some(ActivationGuard {
+            state: Arc::clone(&self.state),
+            hold: Some(hold),
+            pending: None,
+        })
+    }
+
+    pub(super) fn hook_registration(&self) -> Option<McpRegistration> {
+        let state = self
+            .state
+            .lifecycle
+            .lock()
+            .expect("MCP teardown lock poisoned");
+        cleanup::hook_registration(&state.phase, state.activation_held, &state.active).cloned()
     }
 
     pub(super) fn server_id(&self) -> Option<String> {
         self.state
-            .server_id
+            .lifecycle
             .lock()
-            .expect("MCP server id lock poisoned")
-            .clone()
+            .expect("MCP teardown lock poisoned")
+            .phase
+            .target()
+    }
+
+    pub(super) fn retirement_started(&self) -> bool {
+        !matches!(
+            self.state
+                .lifecycle
+                .lock()
+                .expect("MCP teardown lock poisoned")
+                .phase,
+            Phase::Open(_)
+        )
     }
 
     pub(super) fn start(&self) {
-        if self
-            .state
-            .started
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return;
-        }
-
-        let state = Arc::clone(&self.state);
-        astrid_runtime::spawn(async move {
-            let Some(server_id) = state
-                .server_id
+        let work = {
+            let mut state = self
+                .state
+                .lifecycle
                 .lock()
-                .expect("MCP server id lock poisoned")
-                .clone()
-            else {
-                finish(&state, None);
+                .expect("MCP teardown lock poisoned");
+            let Some(work) = state.phase.begin() else {
                 return;
             };
-
-            let mut retry_delay = Duration::from_millis(25);
-            loop {
-                match state.ops.disconnect(&server_id).await {
-                    Ok(()) => break,
-                    Err(_error) if !state.ops.is_running(&server_id).await => break,
-                    Err(error) => {
-                        warn!(
-                            server = %server_id,
-                            %error,
-                            "MCP teardown failed while server is still present; retrying"
-                        );
-                        tokio::time::sleep(retry_delay).await;
-                        retry_delay = retry_delay
-                            .checked_mul(2)
-                            .unwrap_or(Duration::from_secs(1))
-                            .min(Duration::from_secs(1));
-                    },
-                }
+            state.active = None;
+            for target in &state.registrations {
+                target.begin();
             }
-            finish(&state, Some(&server_id));
+            work
+        };
+        let state = Arc::clone(&self.state);
+        astrid_runtime::spawn(async move {
+            loop {
+                let released = state.activation_released.notified();
+                if !state
+                    .lifecycle
+                    .lock()
+                    .expect("MCP teardown lock poisoned")
+                    .activation_held
+                {
+                    break;
+                }
+                #[cfg(test)]
+                state.waiting_for_activation.notify_one();
+                released.await;
+            }
+            let registrations = std::mem::take(
+                &mut state
+                    .lifecycle
+                    .lock()
+                    .expect("MCP teardown lock poisoned")
+                    .registrations,
+            );
+            let mut result = Ok(());
+            for target in registrations {
+                result = result.and(target.retire().await);
+            }
+            let completed = {
+                let mut lifecycle = state.lifecycle.lock().expect("MCP teardown lock poisoned");
+                let held = lifecycle.activation_held;
+                let completion =
+                    cleanup::report_retirement(&mut lifecycle.phase, held, work, result);
+                let completed = completion.is_some();
+                lifecycle.completion = completion;
+                completed
+            };
+            if completed {
+                state.completed.notify_waiters();
+            }
         });
     }
 
-    pub(super) async fn wait(&self) {
+    pub(super) async fn wait(&self) -> Result<(), String> {
         self.start();
         loop {
             let completed = self.state.completed.notified();
-            if self.state.done.load(Ordering::Acquire) {
-                return;
+            let result = self
+                .state
+                .lifecycle
+                .lock()
+                .expect("MCP teardown lock poisoned")
+                .completion
+                .clone();
+            if let Some(result) = result {
+                return result;
             }
             completed.await;
         }
     }
 }
 
-fn finish(state: &TeardownState, server_id: Option<&str>) {
-    let mut owned_id = state.server_id.lock().expect("MCP server id lock poisoned");
-    if server_id.is_none() || owned_id.as_deref() == server_id {
-        *owned_id = None;
-    }
-    drop(owned_id);
-    state.done.store(true, Ordering::Release);
-    state.completed.notify_waiters();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
 
-    struct FailingOnceDisconnect {
-        attempts: AtomicUsize,
-        first_attempt: Notify,
-        release_first: Notify,
-        running: AtomicBool,
+    struct PendingRetirement {
+        entered: Arc<Notify>,
+        release: Arc<Notify>,
     }
 
     #[async_trait]
-    impl DisconnectOps for FailingOnceDisconnect {
-        async fn disconnect(&self, _server_id: &str) -> Result<(), String> {
-            if self.attempts.fetch_add(1, Ordering::AcqRel) == 0 {
-                self.first_attempt.notify_one();
-                self.release_first.notified().await;
-                Err("injected transient failure".to_string())
-            } else {
-                self.running.store(false, Ordering::Release);
-                Ok(())
-            }
-        }
+    impl RetirementTarget for PendingRetirement {
+        fn begin(&self) {}
 
-        async fn is_running(&self, _server_id: &str) -> bool {
-            self.running.load(Ordering::Acquire)
+        async fn retire(&self) -> Result<(), String> {
+            self.entered.notify_one();
+            self.release.notified().await;
+            Err("native cleanup unconfirmed".to_owned())
         }
     }
 
     #[tokio::test]
-    async fn cancellation_retries_to_absence_and_remains_awaitable_after_owner_drop() {
-        let ops = Arc::new(FailingOnceDisconnect {
-            attempts: AtomicUsize::new(0),
-            first_attempt: Notify::new(),
-            release_first: Notify::new(),
-            running: AtomicBool::new(true),
-        });
-        let teardown = McpTeardown::with_ops(ops.clone());
-        assert!(teardown.register("capsule:test".to_string()));
-        let waiter = teardown.clone();
+    async fn retirement_before_registration_completes_without_disconnect() {
+        let teardown = McpTeardown::new();
+        let (first, second) = tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::join!(teardown.wait(), teardown.wait())
+        })
+        .await
+        .unwrap();
+        assert_eq!(first, Ok(()));
+        assert_eq!(second, Ok(()));
+        assert!(teardown.register("late-server".to_owned()).is_none());
+    }
+
+    #[tokio::test]
+    async fn retirement_waits_for_activation_and_reports_the_owned_cleanup_result() {
+        let teardown = McpTeardown::new();
+        let activation = teardown.register("capsule:test".to_owned()).unwrap();
+        assert!(teardown.register("other-server".to_owned()).is_none());
         teardown.start();
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            teardown.state.waiting_for_activation.notified(),
+        )
+        .await
+        .unwrap();
+        assert!(teardown.retirement_started());
+        assert_eq!(teardown.server_id().as_deref(), Some("capsule:test"));
 
-        ops.first_attempt.notified().await;
-        drop(teardown);
-        ops.release_first.notify_one();
-
-        tokio::time::timeout(Duration::from_secs(1), waiter.wait())
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        activation.record(Box::new(PendingRetirement {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        }));
+        drop(activation);
+        tokio::time::timeout(Duration::from_secs(1), entered.notified())
             .await
-            .expect("durable cleanup should complete");
-        assert_eq!(ops.attempts.load(Ordering::Acquire), 2);
-        assert!(!ops.running.load(Ordering::Acquire));
-        assert_eq!(waiter.server_id(), None);
+            .unwrap();
+        let waiter = teardown.clone();
+        drop(teardown);
+        release.notify_one();
+
+        let result = tokio::time::timeout(Duration::from_secs(1), waiter.wait())
+            .await
+            .unwrap();
+        assert_eq!(result, Err("native cleanup unconfirmed".to_owned()));
+        assert_eq!(waiter.wait().await, result);
+        assert!(waiter.register("late-server".to_owned()).is_none());
     }
 }

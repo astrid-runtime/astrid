@@ -56,6 +56,7 @@ use astrid_core::{AuthMethod, DeviceKey, DeviceScope, PrincipalId, PrincipalProf
 use astrid_events::AstridEvent;
 use astrid_events::ipc::{IpcPayload, Topic};
 use astrid_gateway::{GatewayConfig, GatewayState, routes};
+use astrid_storage::{IdentityStore, KvIdentityStore, ScopedKvStore};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
@@ -197,6 +198,36 @@ async fn assert_scoped_admin_audit_history(
     assert!(!historical_methods.contains(&"BobHiddenFromScopedAdminHistory"));
 }
 
+async fn assert_registration_scopes_history(
+    client: &reqwest::Client,
+    address: std::net::SocketAddr,
+    bob: &PrincipalId,
+    current: &str,
+    different_generation: &str,
+) {
+    for (bearer, visible) in [(current, true), (different_generation, false)] {
+        let page: serde_json::Value = client
+            .get(format!("http://{address}/api/sys/audit"))
+            .query(&[("principal", bob.as_str())])
+            .bearer_auth(bearer)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let entries = page["entries"].as_array().unwrap();
+        assert_eq!(
+            entries
+                .iter()
+                .any(|entry| entry["method"] == "BobHiddenFromScopedAdminHistory"),
+            visible
+        );
+    }
+}
+
 async fn assert_scoped_admin_audit_stream(
     client: &reqwest::Client,
     address: std::net::SocketAddr,
@@ -226,14 +257,13 @@ async fn assert_scoped_admin_audit_stream(
         "BobHiddenFromScopedAdminStream",
     )
     .await;
-    request_audit_marker(state, principal, "CallerOwnScopedAdminStream").await;
-    wait_for_sse_marker(
+    request_audit_marker(state, principal, "UnboundCallerHiddenFromScopedStream").await;
+    assert_sse_marker_absent(
         &mut scoped_response,
         &mut scoped_observed,
-        "CallerOwnScopedAdminStream",
+        "UnboundCallerHiddenFromScopedStream",
     )
     .await;
-    assert!(!scoped_observed.contains("BobHiddenFromScopedAdminStream"));
 }
 
 async fn assert_live_audit_revocation(
@@ -271,13 +301,13 @@ async fn assert_live_audit_revocation(
         })
         .await
         .expect("revoke device");
-    assert!(matches!(
-        revoke,
-        AdminResponseBody::PairDeviceRevoked { .. }
-    ));
+    assert!(
+        matches!(revoke, AdminResponseBody::PairDeviceRevoked { .. }),
+        "device revocation returned {revoke:?}"
+    );
 
-    // The kernel reply and the gateway's audit watcher run independently.
-    // Synchronize on HTTP refusal before testing the already-open connection.
+    // The gateway shares the native retirement fence. Check HTTP refusal
+    // before inspecting the already-open connection.
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let auth = client
@@ -307,8 +337,20 @@ async fn assert_live_audit_revocation(
     assert!(!observed.contains("CallerOwnAfterRevocation"));
 }
 
-fn seed_audit_test_identity() -> (PrincipalId, String, String) {
+async fn seed_audit_test_identity(
+    kernel: &astrid_kernel::Kernel,
+) -> (PrincipalId, DeviceKey, DeviceKey) {
     let principal = PrincipalId::new("audit-e2e-principal").unwrap();
+    let identity_kv =
+        ScopedKvStore::new(Arc::clone(&kernel.kv), "system:identity").expect("scope identity KV");
+    let identities = KvIdentityStore::with_principal_directory(
+        identity_kv,
+        kernel.principal_directory().clone(),
+    );
+    identities
+        .create_principal(principal.clone(), [0xa; 32])
+        .await
+        .expect("register durable SSE principal identity");
     let audit_device = DeviceKey::new(
         "a".repeat(64),
         DeviceScope::Scoped {
@@ -318,7 +360,6 @@ fn seed_audit_test_identity() -> (PrincipalId, String, String) {
         Some("gateway-e2e".into()),
         0,
     );
-    let audit_device_key_id = audit_device.key_id.clone();
     let self_list_device = DeviceKey::new(
         "b".repeat(64),
         DeviceScope::Scoped {
@@ -328,12 +369,11 @@ fn seed_audit_test_identity() -> (PrincipalId, String, String) {
         Some("gateway-e2e-self-list".into()),
         0,
     );
-    let self_list_device_key_id = self_list_device.key_id.clone();
     let profile = PrincipalProfile {
         groups: vec!["admin".into()],
         auth: astrid_core::AuthConfig {
             methods: vec![AuthMethod::Keypair],
-            public_keys: vec![audit_device, self_list_device],
+            public_keys: vec![audit_device.clone(), self_list_device.clone()],
         },
         ..PrincipalProfile::default()
     };
@@ -341,7 +381,7 @@ fn seed_audit_test_identity() -> (PrincipalId, String, String) {
     profile
         .save_to_path(&PrincipalProfile::path_for(&home, &principal))
         .expect("save SSE principal profile");
-    (principal, audit_device_key_id, self_list_device_key_id)
+    (principal, audit_device, self_list_device)
 }
 
 async fn check_live_audit_device_attenuation(
@@ -350,32 +390,38 @@ async fn check_live_audit_device_attenuation(
     listener: tokio::net::TcpListener,
 ) {
     let address = listener.local_addr().expect("gateway listener address");
-    let (principal, audit_device_key_id, self_list_device_key_id) = seed_audit_test_identity();
+    let (principal, audit_device, self_list_device) = seed_audit_test_identity(kernel).await;
 
-    let audit_bearer = astrid_gateway::auth::mint_bearer_scoped(
+    let audit_bearer = astrid_gateway::auth::mint_device_bearer(
         &state.signing.signer,
         &principal,
-        &audit_device_key_id,
+        &audit_device.key_id,
+        audit_device.registration_id,
         300,
     );
-    let self_list_bearer = astrid_gateway::auth::mint_bearer_scoped(
+    let self_list_bearer = astrid_gateway::auth::mint_device_bearer(
         &state.signing.signer,
         &principal,
-        &self_list_device_key_id,
+        &self_list_device.key_id,
+        self_list_device.registration_id,
         300,
     );
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let server_state = Arc::clone(state);
     let policy_kernel = Arc::clone(kernel);
     let mut server = tokio::spawn(async move {
-        astrid_gateway::run_with_capability_probe_on_listener(
+        astrid_gateway::run_with_registration_probe_on_listener(
             server_state,
             listener,
             async move {
                 let _ = shutdown_rx.await;
             },
             move |principal, device_key_id, capability| {
-                policy_kernel.runtime_capability_allows(principal, device_key_id, capability)
+                policy_kernel.runtime_registration_capability_allows(
+                    principal,
+                    device_key_id,
+                    capability,
+                )
             },
         )
         .await
@@ -392,6 +438,21 @@ async fn check_live_audit_device_attenuation(
         &self_list_bearer,
     )
     .await;
+    let different_generation = astrid_gateway::auth::mint_device_bearer(
+        &state.signing.signer,
+        &principal,
+        &audit_device.key_id,
+        self_list_device.registration_id,
+        300,
+    );
+    assert_registration_scopes_history(
+        &client,
+        address,
+        &bob,
+        &audit_bearer,
+        &different_generation,
+    )
+    .await;
     assert_scoped_admin_audit_stream(&client, address, state, &principal, &bob, &self_list_bearer)
         .await;
     assert_live_audit_revocation(
@@ -399,7 +460,7 @@ async fn check_live_audit_device_attenuation(
         address,
         state,
         &principal,
-        audit_device_key_id,
+        audit_device.key_id,
         &audit_bearer,
     )
     .await;
@@ -455,7 +516,7 @@ async fn check_audit_bus_roundtrip(event_bus: &astrid_events::EventBus, state: &
         .expect("audit event timed out within 2s")
         .expect("event sender dropped before publish");
     let AstridEvent::Ipc { message, .. } = &*event else {
-        panic!("expected an IPC event");
+        panic!("expected an IPC audit event");
     };
     let IpcPayload::RawJson(payload) = &message.payload else {
         panic!("expected a JSON audit payload");
@@ -514,6 +575,72 @@ async fn check_agent_fail_fast(router: Router, bearer: &str) {
         !body.contains("event:ready") && !body.contains("event: ready"),
         "must NOT emit a ready event on the fail-fast path; body: {body}"
     );
+}
+
+async fn check_kernel_authority_at_http_delivery(
+    kernel: &Arc<astrid_kernel::Kernel>,
+    home: &astrid_core::dirs::AstridHome,
+) {
+    let principal = PrincipalId::new("response-test-owner").unwrap();
+    let device = DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0);
+    let token_key = device.key_id.clone();
+    let registration = device.registration_id;
+    let mut profile = PrincipalProfile::default();
+    profile.auth.methods.push(AuthMethod::Keypair);
+    profile.add_device(device);
+    profile.save(home, &principal).unwrap();
+    let uid = astrid_core::PrincipalUid::from_bytes([0x91; 32]);
+    kernel
+        .principal_directory()
+        .register(principal.clone(), uid)
+        .unwrap();
+
+    let mut state = GatewayState::new(GatewayConfig::default(), None, None, None, None, None, None)
+        .expect("isolated gateway state for response delivery");
+    let kernel_for_response = Arc::clone(kernel);
+    let unshared = Arc::get_mut(&mut state).unwrap();
+    unshared.principal_directory = Some(kernel.principal_directory().clone());
+    unshared.response_authority = Some(Arc::new(move |caller, capability, release| {
+        kernel_for_response.with_gateway_response_authority(
+            &caller.principal,
+            caller.principal_uid,
+            caller.device_stamp(),
+            capability,
+            release,
+        );
+    }));
+    let bearer = astrid_gateway::auth::mint_device_bearer(
+        &state.signing.signer,
+        &principal,
+        &token_key,
+        registration,
+        600,
+    );
+    let request = || {
+        Request::get("/api/auth/me")
+            .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let router = routes::build(state);
+
+    let live = router.clone().oneshot(request()).await.unwrap();
+    assert_eq!(live.status(), StatusCode::OK);
+    assert!(!to_bytes(live.into_body(), 4096).await.unwrap().is_empty());
+
+    let admitted = router.clone().oneshot(request()).await.unwrap();
+    assert_eq!(admitted.status(), StatusCode::OK);
+    kernel
+        .capabilities
+        .begin_principal_retirement(principal.clone())
+        .await;
+    assert!(to_bytes(admitted.into_body(), 4096).await.is_err());
+    let denied = router.oneshot(request()).await.unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    kernel
+        .capabilities
+        .finish_principal_retirement(&principal)
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -576,7 +703,7 @@ async fn kernel_and_gateway_boot_against_shared_home() {
         listen: gateway_address.to_string(),
         ..GatewayConfig::default()
     };
-    let state = GatewayState::new(
+    let mut state = GatewayState::new(
         gateway_config,
         None,
         Some(Arc::clone(&kernel.event_bus)),
@@ -586,6 +713,12 @@ async fn kernel_and_gateway_boot_against_shared_home() {
         Some(kernel.capsule_topic_probe()),
     )
     .expect("gateway state");
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .use_kernel_revocation_fences(
+            kernel.gateway_principal_fences(),
+            kernel.gateway_device_fences(),
+        );
     let key_path = home.root().join("keys").join("gateway.ed25519");
     assert!(
         key_path.exists(),
@@ -598,7 +731,7 @@ async fn kernel_and_gateway_boot_against_shared_home() {
 
     // ── Audit event bus round-trip ──────────────────────────────
     //
-    // Receive a real kernel audit event on the topic used by the SSE handler.
+    // Observe a real kernel audit entry on the topic consumed by SSE.
     check_audit_bus_roundtrip(&kernel.event_bus, &state).await;
 
     // ── Bearer / verify round-trip + agent fail-fast ──
@@ -607,6 +740,7 @@ async fn kernel_and_gateway_boot_against_shared_home() {
     // agent-loop fail-fast path closes immediately when no capsule
     // is loaded.
     check_bearer_roundtrip(router, &state).await;
+    check_kernel_authority_at_http_delivery(&kernel, &home).await;
 
     check_live_audit_device_attenuation(&kernel, &state, gateway_listener).await;
 

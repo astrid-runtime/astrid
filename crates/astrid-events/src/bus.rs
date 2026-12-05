@@ -9,9 +9,20 @@ use tracing::{debug, trace, warn};
 use astrid_core::PrincipalId;
 
 mod audit_publisher;
-mod dispatch;
 pub use audit_publisher::AuditPublisher;
+mod dispatch;
+mod guest_route;
+pub use guest_route::{GuestAuditScope, GuestRouteScope};
+mod hosted_elicit;
+pub use hosted_elicit::{
+    HostedElicitAuthority, HostedElicitRejection, HostedElicitReply, HostedElicitWait,
+};
+mod kernel_reply;
+pub use kernel_reply::KernelReplyPublisher;
+mod native_grant_result;
 mod native_prompt;
+pub use native_prompt::{NativePromptLease, NativePromptLifetime};
+mod publication;
 
 #[cfg(test)]
 use crate::route::MAX_SUBSCRIPTION_BUDGET_BYTES;
@@ -85,13 +96,16 @@ const SUBSCRIBER_UNTAGGED: &str = "untagged";
 pub struct EventBus {
     /// Sender for broadcasting events.
     sender: broadcast::Sender<Arc<AstridEvent>>,
+    kernel_reply_stamp: Option<Arc<()>>,
     /// Best-effort lane, excluding publications delivered through reservation.
     unreserved_sender: broadcast::Sender<Arc<AstridEvent>>,
     delivery_admitter: crate::admission::AdmitterSlot,
     ordered_delivery: crate::ordered_delivery::OrderedSlot,
     /// Registry for synchronous subscribers.
     registry: Arc<SubscriberRegistry>,
-    native_prompts: Arc<SubscriberRegistry>,
+    native_prompts: Arc<native_prompt::NativePromptObservers>,
+    native_grant_results: Arc<native_grant_result::NativeGrantResultObservers>,
+    hosted_elicits: Option<Arc<hosted_elicit::Waiters>>,
     audit_publisher: Option<Arc<()>>,
     /// Channel capacity.
     capacity: usize,
@@ -127,11 +141,14 @@ impl EventBus {
         let (unreserved_sender, _) = broadcast::channel(capacity);
         Self {
             sender,
+            kernel_reply_stamp: None,
             unreserved_sender,
             delivery_admitter: Arc::new(parking_lot::RwLock::new(None)),
             ordered_delivery: Arc::new(parking_lot::Mutex::new(None)),
             registry: Arc::new(SubscriberRegistry::new()),
-            native_prompts: Arc::new(SubscriberRegistry::new()),
+            native_prompts: Arc::default(),
+            native_grant_results: Arc::default(),
+            hosted_elicits: None,
             audit_publisher: None,
             capacity,
             ipc_seq: Arc::new(AtomicU64::new(1)),
@@ -167,6 +184,28 @@ impl EventBus {
         self.publish_reserved(event, None, None, Vec::new())
     }
 
+    /// Publish while a nonblocking admission guard covers the bus enqueue.
+    ///
+    /// The callback runs under publication ordering and must neither block nor
+    /// re-enter the bus. The guard is released before synchronous observers
+    /// and routed fanout. A refused admission publishes nothing.
+    #[must_use]
+    pub fn publish_guarded<G>(
+        &self,
+        event: AstridEvent,
+        acquire: impl FnOnce() -> Option<G>,
+    ) -> Option<usize> {
+        self.publish_reserved_guarded((event, None), None, None, Vec::new(), None, acquire)
+    }
+
+    fn requires_private_transport(&self, event: &AstridEvent) -> bool {
+        native_prompt::is_private_prompt(event)
+            || matches!(event, AstridEvent::Ipc { message, .. } if crate::grant_result::is_reserved(message))
+            || (self.has_hosted_elicitation()
+                && matches!(event, AstridEvent::Ipc { message, .. }
+                    if matches!(message.payload, crate::ipc::IpcPayload::ElicitResponse { .. })))
+    }
+
     /// Reserve bounded correctness-critical delivery, without publishing yet.
     /// No bus lock is held during the wait. Ordinary synchronous publication
     /// remains available to lifecycle and management paths.
@@ -178,7 +217,7 @@ impl EventBus {
         &self,
         event: AstridEvent,
     ) -> Result<crate::ReservedPublication<'_>, crate::DeliveryAdmissionError> {
-        if native_prompt::is_private_prompt(&event) || !self.admits_audit(&event, None) {
+        if self.requires_private_transport(&event) || !self.admits_audit(&event, None) {
             return Err(crate::DeliveryAdmissionError::Closed);
         }
         let admitter = match self.delivery_admitter.read().as_ref() {
@@ -267,36 +306,41 @@ impl EventBus {
         EventReceiver::new(self.unreserved_sender.subscribe(), None, subscriber)
     }
 
-    pub(crate) fn commit_reserved(
+    pub(crate) fn commit_reserved<G>(
         &self,
         publication: crate::ReservedPublication<'_>,
+        acquire: impl FnOnce() -> Option<G>,
     ) -> Result<usize, crate::DeliveryAdmissionError> {
         let _guard = self.publish_order.lock();
         // A reservation taken while the bus was unconfigured must not turn
         // into an unreserved publication through a newly installed dispatcher.
-        if publication.delivery.is_none() && self.delivery_admitter.read().is_some() {
-            return Err(crate::DeliveryAdmissionError::Closed);
-        }
-        if publication.handoff.is_none() && self.ordered_delivery.lock().is_some() {
-            return Err(crate::DeliveryAdmissionError::Closed);
-        }
-        if publication
-            .handoff
-            .as_ref()
-            .is_some_and(|handoff| handoff.sender.is_closed())
-        {
-            return Err(crate::DeliveryAdmissionError::Closed);
-        }
-        let guards = publication
-            .delivery
+        let delivery_required =
+            publication.delivery.is_none() && self.delivery_admitter.read().is_some();
+        let inbox_required =
+            publication.handoff.is_none() && self.ordered_delivery.lock().is_some();
+        let observed_handoff = publication.handoff.map(|handoff| {
+            let closed = handoff.sender.is_closed();
+            (handoff, closed)
+        });
+        let (delivery, handoff) = crate::admission::commit::recheck(
+            publication.delivery,
+            observed_handoff,
+            delivery_required,
+            inbox_required,
+        )
+        .ok_or(crate::DeliveryAdmissionError::Closed)?;
+        let guards = delivery
             .as_ref()
             .map_or_else(|| Ok(Vec::new()), |delivery| delivery.commit_guards())?;
-        Ok(self.publish_reserved(
-            publication.event,
-            publication.delivery,
-            publication.handoff,
+        self.publish_reserved_guarded(
+            (publication.event, None),
+            delivery,
+            handoff,
             guards,
-        ))
+            None,
+            acquire,
+        )
+        .ok_or(crate::DeliveryAdmissionError::Closed)
     }
 
     pub(crate) fn publish_reserved(
@@ -306,19 +350,31 @@ impl EventBus {
         handoff: Option<crate::ordered_delivery::ReservedHandoff>,
         guards: Vec<crate::RouteCommitGuard>,
     ) -> usize {
-        self.publish_authorized(event, delivery, handoff, guards, None)
+        self.publish_reserved_guarded((event, None), delivery, handoff, guards, None, || Some(()))
+            .unwrap_or(0)
     }
 
-    fn publish_authorized(
+    fn publish_reserved_guarded<G>(
         &self,
-        mut event: AstridEvent,
+        (mut event, publisher): (AstridEvent, Option<&KernelReplyPublisher>),
         delivery: Option<Box<dyn crate::ReservedEventDelivery>>,
         handoff: Option<crate::ordered_delivery::ReservedHandoff>,
         guards: Vec<crate::RouteCommitGuard>,
         audit: Option<&AuditPublisher>,
-    ) -> usize {
-        if native_prompt::is_private_prompt(&event) || !self.admits_audit(&event, audit) {
-            return 0;
+        acquire: impl FnOnce() -> Option<G>,
+    ) -> Option<usize> {
+        if !self.admits_audit(&event, audit) {
+            return None;
+        }
+        // The bus-bound audit handle also authenticates the kernel reply
+        // stamp. Ordinary callers cannot acquire either handle.
+        let audit_reply = audit
+            .and_then(|_| self.kernel_reply_stamp.clone())
+            .map(KernelReplyPublisher);
+        if !self.prepare_kernel_reply(&mut event, publisher.or(audit_reply.as_ref()))
+            || self.requires_private_transport(&event)
+        {
+            return None;
         }
         // A lifecycle observer may control process lifetime. Keep sequence
         // assignment, transport publication, and synchronous observation in
@@ -327,6 +383,7 @@ impl EventBus {
         // ability for synchronous subscribers to publish follow-up events.
         let publish_guard = self.publish_order.lock();
 
+        let (mut event, admission) = publication::admit(event, acquire())?;
         // Stamp IPC messages with a monotonic sequence number for ordered delivery.
         if let AstridEvent::Ipc {
             ref mut message, ..
@@ -373,6 +430,11 @@ impl EventBus {
         // publish recursively; those callbacks must not deadlock this commit.
         drop(guards);
 
+        // Enqueue the broadcast before releasing the authority guard, then
+        // allow tracing, metrics, and subscribers to call their own hooks.
+        let broadcast = self.sender.send(Arc::clone(&event));
+        drop(admission);
+
         // Publish throughput by bounded event kind. `rate()` shows bus
         // load; paired with the per-subscriber lag counter it localises a
         // feedback storm. `event_type()` is a closed `&'static str` set,
@@ -382,8 +444,7 @@ impl EventBus {
 
         trace!(event_type = %event.event_type(), "Publishing event");
 
-        // Broadcast to async subscribers first so they don't wait for synchronous subscribers
-        let count = if let Ok(c) = self.sender.send(Arc::clone(&event)) {
+        let count = if let Ok(c) = broadcast {
             debug!(
                 event_type = %event.event_type(),
                 receiver_count = c,
@@ -408,7 +469,7 @@ impl EventBus {
         // per-(capsule, topic, principal) delivery via the demux here.
         self.dispatch_to_routes(&event);
 
-        count.saturating_add(unreserved_count)
+        Some(count.saturating_add(unreserved_count))
     }
 
     /// Subscribe to events.
@@ -756,11 +817,14 @@ impl Clone for EventBus {
         // every publisher holding any clone of the bus.
         Self {
             sender: self.sender.clone(),
+            kernel_reply_stamp: self.kernel_reply_stamp.clone(),
             unreserved_sender: self.unreserved_sender.clone(),
             delivery_admitter: Arc::clone(&self.delivery_admitter),
             ordered_delivery: Arc::clone(&self.ordered_delivery),
             registry: Arc::clone(&self.registry),
             native_prompts: Arc::clone(&self.native_prompts),
+            native_grant_results: Arc::clone(&self.native_grant_results),
+            hosted_elicits: self.hosted_elicits.clone(),
             audit_publisher: self.audit_publisher.clone(),
             capacity: self.capacity,
             ipc_seq: Arc::clone(&self.ipc_seq),

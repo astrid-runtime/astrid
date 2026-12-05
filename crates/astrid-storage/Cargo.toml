@@ -42,6 +42,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
+vstd = { workspace = true }
 
 [dev-dependencies]
 astrid-core = { workspace = true, features = ["test-support"] }
@@ -74,6 +75,7 @@ harness = false
 getrandom = { version = "0.4", features = ["wasm_js"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+cap-primitives = "4.0.3"
 cap-std = "4.0.3"
 same-file = "1.0.6"
 caseless = { workspace = true }

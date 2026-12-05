@@ -12,10 +12,7 @@ use std::sync::{Arc, OnceLock};
 
 pub use crate::PrincipalDirectory;
 use crate::capsule_registry::CapsuleRegistry;
-use crate::content::{
-    ContentBatchWriteOutcome, ContentWriteOutcome, PrincipalContentStore, ProjectionNamePolicy,
-    plan_projection_names,
-};
+use crate::content::{ContentBatchWriteOutcome, ContentWriteOutcome, PrincipalContentStore};
 use crate::engine::{
     DurableEngine, IdentityScheme, ObjectCacheStats, PersistentObjectIdentity, PrincipalCodec,
 };
@@ -35,7 +32,6 @@ use crate::storage_model::{
 use astrid_core::FleetUid;
 use astrid_core::dirs::AstridHome;
 use astrid_core::identity::PrincipalUid;
-use astrid_core::kernel_api::{ProjectionNameDiagnostic, ProjectionNamePolicyPreset};
 use astrid_core::principal::PrincipalId;
 
 mod bootstrap;
@@ -51,7 +47,11 @@ mod format_amendment_tests;
 mod format_identity_tests;
 #[cfg(test)]
 mod format_migration_tests;
+mod guest_authority;
 mod lifecycle;
+mod owner_codec;
+#[cfg(unix)]
+pub use lifecycle::{NativeContainmentJournal, NativeContainmentRecord};
 pub use lifecycle::{PendingRuntimeFinalization, RuntimeFinalization, RuntimeLifecycleGuard};
 #[cfg(test)]
 mod hosted_volume_tests;
@@ -68,6 +68,10 @@ mod native_io;
 #[cfg(test)]
 mod native_kv_scale_probe_tests;
 mod owner_migration;
+mod projection_diagnostic;
+mod projection_work;
+
+pub use projection_diagnostic::{ProjectionCatalogNames, ProjectionCatalogRead};
 #[cfg(test)]
 mod projection_name_tests;
 #[cfg(all(test, feature = "legacy-surrealkv"))]
@@ -77,6 +81,9 @@ mod runtime_root_admission;
 #[cfg(test)]
 mod runtime_tests;
 mod runtime_tree;
+pub use runtime_tree::file_edit::{
+    RuntimeProjectionEdit, SystemProjectionMutation, system_projection_path_allowed,
+};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use runtime_tree::operation_counts::{
@@ -257,35 +264,21 @@ pub struct StateOwnerCodecV2;
 impl PrincipalCodec<StateOwner> for StateOwnerCodecV2 {
     fn encode(&self, owner: &StateOwner) -> Vec<u8> {
         match owner {
-            StateOwner::System => vec![0],
-            StateOwner::Principal(principal) => {
-                let mut bytes = Vec::with_capacity(33);
-                bytes.push(1);
-                bytes.extend_from_slice(principal.as_bytes());
-                bytes
-            },
-            StateOwner::Fleet(fleet) => {
-                let mut bytes = Vec::with_capacity(33);
-                bytes.push(2);
-                bytes.extend_from_slice(fleet.as_bytes());
-                bytes
-            },
+            StateOwner::System => owner_codec::Owner::System,
+            StateOwner::Principal(uid) => owner_codec::Owner::Principal(*uid.as_bytes()),
+            StateOwner::Fleet(uid) => owner_codec::Owner::Fleet(*uid.as_bytes()),
         }
+        .encode()
     }
 
     fn decode(&self, bytes: &[u8]) -> Option<StateOwner> {
-        match bytes.split_first()? {
-            (0, []) => Some(StateOwner::System),
-            (1, principal) if principal.len() == 32 => {
-                let uid = PrincipalUid::from_bytes(<[u8; 32]>::try_from(principal).ok()?);
-                Some(StateOwner::Principal(uid))
+        Some(match owner_codec::decode(bytes)? {
+            owner_codec::Owner::System => StateOwner::System,
+            owner_codec::Owner::Principal(uid) => {
+                StateOwner::Principal(PrincipalUid::from_bytes(uid))
             },
-            (2, fleet) if fleet.len() == 32 => {
-                let uid = FleetUid::from_bytes(<[u8; 32]>::try_from(fleet).ok()?);
-                Some(StateOwner::Fleet(uid))
-            },
-            _ => None,
-        }
+            owner_codec::Owner::Fleet(uid) => StateOwner::Fleet(FleetUid::from_bytes(uid)),
+        })
     }
 }
 
@@ -307,25 +300,31 @@ impl KvPrincipalResolver<StateOwner> for StateOwnerResolver {
     fn resolve(&self, namespace: &str) -> StorageResult<StateOwner> {
         if let Some((principal, control)) = namespace.split_once(":control:") {
             if principal == "system"
-                && matches!(control, "audit" | "audit-lane" | "invites" | "pair-tokens")
+                && matches!(
+                    control,
+                    "audit" | "audit-lane" | "invites" | "pair-tokens" | "install-env-journal"
+                )
             {
                 return Ok(StateOwner::System);
             }
             // Fixed principal control projections have no capsule suffix. They
             // remain distinct from env/secret views so ordinary capsule code
             // cannot address distro provenance or install-resume receipts.
-            if matches!(control, "distro" | "capsule-install-resume") {
+            if matches!(
+                control,
+                "distro" | "capsule-install-resume" | "install-env-journal"
+            ) {
                 let uid_text = principal.strip_prefix("principal-uid:").ok_or_else(|| {
                     StorageError::InvalidKey(
-                        "principal distro namespace must use immutable principal-uid".to_owned(),
+                        "principal control namespace must use immutable principal-uid".to_owned(),
                     )
                 })?;
                 let uid = uid_text.parse::<PrincipalUid>().map_err(|error| {
-                    StorageError::InvalidKey(format!("invalid principal distro UID: {error}"))
+                    StorageError::InvalidKey(format!("invalid principal control UID: {error}"))
                 })?;
                 if !self.principals.contains_uid(uid) {
                     return Err(StorageError::InvalidKey(
-                        "principal distro UID is not an admitted durable identity".to_owned(),
+                        "principal control UID is not an admitted durable identity".to_owned(),
                     ));
                 }
                 return Ok(StateOwner::Principal(uid));
@@ -475,6 +474,7 @@ pub struct RuntimePrincipalStore {
     volume_binding: std::sync::Weak<crate::volume::HostedFileVolume>,
     engine: Arc<RuntimeEngine>,
     directory_cutover_receipt: Arc<str>,
+    projection_edit: Arc<parking_lot::Mutex<()>>,
     runtime_kv: Arc<RuntimeStore>,
     kv: Arc<dyn KvStore>,
     content: Arc<NativePrincipalContentStore>,
@@ -597,6 +597,44 @@ impl RuntimePrincipalStore {
         Arc::clone(&self.kv)
     }
 
+    /// Open the existing guest namespace with its admitted owner pinned.
+    /// Reads and writes retain the original durable key encoding. The tree
+    /// adapter resolves each operation directly to this UID or rejects it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the alias no longer belongs to the admitted UID
+    /// or the capsule name cannot form an ordinary guest namespace.
+    pub fn principal_capsule_kv(
+        &self,
+        alias: &PrincipalId,
+        uid: PrincipalUid,
+        capsule: &str,
+    ) -> StorageResult<ScopedKvStore> {
+        if capsule.is_empty() || capsule.contains(':') {
+            return Err(StorageError::InvalidKey(
+                "invalid guest capsule namespace".into(),
+            ));
+        }
+        let namespace = format!("{alias}:capsule:{capsule}");
+        let expected_namespace = namespace.clone();
+        let principals = self.principals.clone();
+        let alias = alias.clone();
+        let resolve = move |requested: &str| {
+            let observed = principals.uid_for(&alias)?;
+            guest_authority::select(
+                expected_namespace.as_bytes(),
+                requested.as_bytes(),
+                *uid.as_bytes(),
+                *observed.as_bytes(),
+            )
+            .map(|owner| StateOwner::Principal(PrincipalUid::from_bytes(owner)))
+            .ok_or_else(|| StorageError::InvalidKey("guest KV owner or namespace changed".into()))
+        };
+        resolve(&namespace)?;
+        ScopedKvStore::new(Arc::new(self.runtime_kv.with_resolver(resolve)), namespace)
+    }
+
     /// Return a host-only system-control projection over the authoritative
     /// principal store.
     ///
@@ -697,6 +735,20 @@ impl RuntimePrincipalStore {
         runtime_tree::publish_running_projection(home, self)
     }
 
+    /// Begin a serialized system mount projection edit. File replacement must
+    /// name the volume entry before making any logical or native changes.
+    ///
+    /// # Errors
+    /// Returns an error if pending recovery, volume binding, or durable
+    /// preparation fails.
+    pub fn begin_runtime_projection_edit<'a>(
+        &'a self,
+        home: &'a AstridHome,
+        mutation: Option<SystemProjectionMutation<'_>>,
+    ) -> StorageResult<RuntimeProjectionEdit<'a>> {
+        RuntimeProjectionEdit::begin(self, home, mutation)
+    }
+
     /// Re-establish the private ACTIVE projection inventory after boot writes.
     ///
     /// Boot components can author durable host files (for example migration
@@ -711,6 +763,8 @@ impl RuntimePrincipalStore {
     /// Returns a storage error when the current projection cannot be
     /// inventoried or its ACTIVE receipt cannot be published transactionally.
     pub fn establish_runtime_projection_receipt(&self, home: &AstridHome) -> StorageResult<()> {
+        let _edit = self.projection_edit.lock();
+        runtime_tree::file_edit::recover(home, self)?;
         runtime_tree::establish_active_receipt(home, self)
     }
 
@@ -843,44 +897,6 @@ impl RuntimePrincipalStore {
                 &format!("{alias}:capsule:{capsule}"),
             )
             .await
-    }
-
-    /// Inspect one owner's exact catalog names under a target-volume policy.
-    ///
-    /// This is a read-only diagnostic. It never mutates the principal root or
-    /// disposable projection metadata and it never reports another owner
-    /// unless the caller already supplied that typed owner.
-    ///
-    /// # Errors
-    ///
-    /// Returns a storage error when the authoritative catalog cannot be read
-    /// or the selected policy cannot produce a collision-free plan.
-    pub async fn projection_name_diagnostic(
-        &self,
-        owner: StateOwner,
-        preset: ProjectionNamePolicyPreset,
-    ) -> StorageResult<ProjectionNameDiagnostic> {
-        let content = Arc::clone(&self.content);
-        tokio::task::spawn_blocking(move || {
-            let entries = content.list(&owner).map_err(|error| {
-                StorageError::Internal(format!(
-                    "read principal content names for projection diagnosis: {error}"
-                ))
-            })?;
-            let names = entries
-                .into_iter()
-                .map(|entry| entry.name().clone())
-                .collect::<Vec<_>>();
-            plan_projection_names(ProjectionNamePolicy::from(preset), &names)
-                .map(ProjectionNameDiagnostic::from)
-                .map_err(|error| {
-                    StorageError::Internal(format!("plan target-volume projection names: {error}"))
-                })
-        })
-        .await
-        .map_err(|error| {
-            StorageError::Internal(format!("projection-name diagnostic worker failed: {error}"))
-        })?
     }
 
     /// Publish one sealed native write through the authoritative content store.

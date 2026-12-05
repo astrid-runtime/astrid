@@ -1,0 +1,120 @@
+name: Formal verification
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}-attempt-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
+
+jobs:
+  defects:
+    name: Verify hosted authority mutations (shard ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+          11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+          21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+          31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+        ]
+    runs-on: ubuntu-latest
+    # A full verifier pass took 113–186 seconds on hosted runners. Forty shards
+    # distribute the full mutation set across four-hour jobs.
+    timeout-minutes: 240
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@05e31511f85b41b11d1cf0ef85d0992719546e2c # v2.21.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned verifier
+        working-directory: ${{ runner.temp }}
+        run: |
+          version=0.2026.11.22.1ce6a59
+          archive="verus-${version}-x86-linux.zip"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/verus-lang/verus/releases/download/release/${version}/${archive}" \
+            --output "$archive"
+          echo "c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db  $archive" | sha256sum --check
+          unzip -q "$archive"
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          echo "$PWD/verus-x86-linux" >> "$GITHUB_PATH"
+
+      - name: Check contracts against production source
+        run: verus --edition=2024 --crate-type=lib --no-cheating verification/hosted_authority.rs
+
+      - name: Test the edit helpers of the defect script
+        run: python3 -m unittest scripts/test_verification_defect_checks.py
+
+      - name: Check that deliberate defects fail the verifier
+        env:
+          SHARD_INDEX: ${{ strategy.job-index }}
+          SHARD_COUNT: ${{ strategy.job-total }}
+        run: python3 -u scripts/verification_defect_checks.py --shard-index "$SHARD_INDEX" --shard-count "$SHARD_COUNT"
+
+  linux-native-containment:
+    name: Exercise Linux native containment and restart
+    # Ubuntu 26.04 provides the packaged descriptor-based Bubblewrap.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@05e31511f85b41b11d1cf0ef85d0992719546e2c # v2.21.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install distribution Bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+          /usr/bin/bwrap --version
+
+      - name: Check launch publication and daemon restart
+        run: |
+          cargo test --locked -p astrid-daemon --test admitted_boot \
+            reported_native_mcp_ -- --ignored --nocapture
+          cargo test --locked -p astrid-daemon --test admitted_boot \
+            shipped_native_launch_gate_reports_the_replaced_package_identity
+          cargo test --locked -p astrid-daemon --test admitted_boot \
+            shipped_sealed_gate_refuses_matching_bytes_on_an_ordinary_path
+
+      - name: Check acknowledgement waits for the recorded reaper
+        run: |
+          cargo test --locked -p astrid-mcp --lib \
+            cleanup_receipt_waits_for_bound_reaper_after_wrapper_exit
+          cargo test --locked -p astrid-mcp --lib \
+            cancellation_after_durable_publication_withholds_the_release_byte
+          cargo test --locked -p astrid-mcp --lib \
+            reinstalled_package_withholds_release_from_the_previous_installation
+
+  fuel-ledger:
+    name: Verify hosted authority transitions
+    needs: [defects, linux-native-containment]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require verifier shards and live native containment to pass
+        env:
+          SHARDS_RESULT: ${{ needs.defects.result }}
+          LINUX_NATIVE_RESULT: ${{ needs.linux-native-containment.result }}
+        run: test "$SHARDS_RESULT" = success && test "$LINUX_NATIVE_RESULT" = success

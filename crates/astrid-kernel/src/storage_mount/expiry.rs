@@ -1,4 +1,5 @@
 //! Enforce idle time across wall-clock changes and retain the wire expiry.
+use super::lease_authority::callback::ClockObservation;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -38,9 +39,12 @@ impl Deadline {
     }
 
     fn live(&mut self, now: Clock) -> bool {
-        if self.monotonic.is_some_and(|end| now.monotonic <= end)
-            && now.epoch_secs().is_some_and(|sec| sec <= self.epoch_secs)
-        {
+        let observation = ClockObservation {
+            within_idle: self.monotonic.is_some_and(|end| now.monotonic <= end),
+            now: now.epoch_secs(),
+            expires: self.epoch_secs,
+        };
+        if observation.permits() {
             return true;
         }
         self.monotonic = None;
@@ -75,6 +79,11 @@ impl LeaseExpiry {
 
     pub(super) fn live(&self) -> bool {
         self.lock().live(Clock::now())
+    }
+
+    pub(super) fn while_live<T>(&self, poll: impl FnOnce() -> T) -> Option<T> {
+        let mut deadline = self.lock();
+        deadline.live(Clock::now()).then(poll)
     }
 
     pub(super) fn renew(&self) {

@@ -1,19 +1,21 @@
 //! Storage callback framing. The lease authority lives in the parent module.
 
+use std::future::{Future, poll_fn};
 use std::io;
+use std::task::Poll;
 
 use astrid_core::local_transport::LocalStream;
 use astrid_core::storage_filesystem::{
     STORAGE_FILESYSTEM_MAX_IO_BYTES, STORAGE_FILESYSTEM_PROTOCOL_V1,
-    STORAGE_FILESYSTEM_PROTOCOL_V2, StorageFilesystemOperationV1, StorageFilesystemOperationV2,
-    StorageFilesystemOutcomeV1, StorageFilesystemOutcomeV2, StorageFilesystemRequestV1,
-    StorageFilesystemRequestV2, StorageFilesystemResponseV1, StorageFilesystemResponseV2,
-    StorageFilesystemSuccessV1, StorageFilesystemSuccessV2,
+    STORAGE_FILESYSTEM_PROTOCOL_V2, StorageFilesystemFailureV1, StorageFilesystemOperationV1,
+    StorageFilesystemOperationV2, StorageFilesystemOutcomeV1, StorageFilesystemOutcomeV2,
+    StorageFilesystemRequestV1, StorageFilesystemRequestV2, StorageFilesystemResponseV1,
+    StorageFilesystemResponseV2, StorageFilesystemSuccessV1, StorageFilesystemSuccessV2,
 };
 use base64::Engine as _;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
-use super::MAX_CALLBACK_FRAME_BYTES;
+use super::{MAX_CALLBACK_FRAME_BYTES, STALE_LEASE, StorageMountLeaseState};
 
 pub(super) struct CallbackRequest {
     pub(super) request: StorageFilesystemRequestV1,
@@ -137,15 +139,22 @@ fn decode_operation_v2(
 }
 
 #[cfg(any(unix, windows))]
-pub(super) async fn write_response(
-    stream: &mut LocalStream,
+pub(super) async fn write_response<W: AsyncWrite + Unpin>(
+    stream: &mut W,
+    lease: &StorageMountLeaseState,
     response: CallbackResponse,
 ) -> Result<(), io::Error> {
-    let bytes = match response {
-        CallbackResponse::V1(response) => serde_json::to_vec(&response),
-        CallbackResponse::V2(response) => serde_json::to_vec(&response),
-    }
-    .map_err(io::Error::other)?;
+    let (requires_live, encoded) = match response {
+        CallbackResponse::V1(response) => (
+            !matches!(&response.outcome, StorageFilesystemOutcomeV1::Failure(error) if is_stale_notice(error)),
+            serde_json::to_vec(&response),
+        ),
+        CallbackResponse::V2(response) => (
+            !matches!(&response.outcome, StorageFilesystemOutcomeV2::Failure(error) if is_stale_notice(error)),
+            serde_json::to_vec(&response),
+        ),
+    };
+    let bytes = encoded.map_err(io::Error::other)?;
     if bytes.len() > MAX_CALLBACK_FRAME_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -158,9 +167,40 @@ pub(super) async fn write_response(
             "mount callback response is too large",
         )
     })?;
-    stream.write_all(&length.to_be_bytes()).await?;
-    stream.write_all(&bytes).await?;
-    stream.flush().await
+    let prefix = length.to_be_bytes();
+    for mut remaining in [prefix.as_slice(), bytes.as_slice()] {
+        while !remaining.is_empty() {
+            let written = poll_reply(lease, requires_live, stream.write(remaining)).await?;
+            if written == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            remaining = &remaining[written..];
+        }
+    }
+    poll_reply(lease, requires_live, stream.flush()).await
+}
+
+fn is_stale_notice(error: &StorageFilesystemFailureV1) -> bool {
+    super::lease_authority::callback::is_stale_notice(&error.code, &error.message, STALE_LEASE)
+}
+
+async fn poll_reply<T>(
+    lease: &StorageMountLeaseState,
+    requires_live: bool,
+    io: impl Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    let mut io = std::pin::pin!(io);
+    poll_fn(|cx| {
+        lease
+            .with_reply_poll(requires_live, || io.as_mut().poll(cx))
+            .unwrap_or_else(|| {
+                Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "mount reply outlived its lease",
+                )))
+            })
+    })
+    .await
 }
 
 pub(super) fn response_v2(response: StorageFilesystemResponseV1) -> StorageFilesystemResponseV2 {

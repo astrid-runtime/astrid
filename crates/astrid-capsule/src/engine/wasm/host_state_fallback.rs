@@ -1,7 +1,10 @@
 //! Neutral fail-closed KV and secret-store fallbacks for `HostState`.
-//! Split out of `host_state.rs` to stay under the 1000-line CI cap; included via `#[path]`.
 
-use super::*;
+use std::sync::Arc;
+
+use astrid_storage::{ScopedKvStore, SecretStore};
+
+use super::HostState;
 
 impl HostState {
     /// Namespace of the neutral, fail-closed KV fallback.

@@ -14,12 +14,16 @@ fn live_state() -> (Arc<GatewayState>, Arc<EventBus>) {
 }
 
 fn publish_own_entry(bus: &EventBus) {
+    publish_entry(bus, "alice");
+}
+
+fn publish_entry(bus: &EventBus, actor: &str) {
     let message = IpcMessage::new(
         Topic::from_raw("astrid.v1.audit.entry"),
-        IpcPayload::RawJson(serde_json::json!({"principal": "alice"})),
+        IpcPayload::RawJson(serde_json::json!({"principal": actor})),
         uuid::Uuid::nil(),
     )
-    .with_principal("alice".to_owned());
+    .with_principal(actor.to_owned());
     bus.publish(AstridEvent::Ipc {
         metadata: EventMetadata::new("audit"),
         message,
@@ -86,13 +90,10 @@ async fn owner_device_revocation_closes_only_that_owners_stream() {
     let issued = verify_bearer(&state, &alice_token).unwrap().issued_at_epoch;
     let mut alice_stream = open(Arc::clone(&state), &alice_token, "/api/agent/stream").await;
     let mut bob_stream = open(Arc::clone(&state), &bob_token, "/api/agent/stream").await;
-    state
-        .revoked_owner_devices
-        .write()
-        .unwrap()
-        .entry(alice)
-        .or_default()
-        .insert(key.to_owned(), issued);
+    state.revoked_key_ids.write().unwrap().insert(
+        astrid_storage::gateway_fences::device_address(alice.as_str(), key),
+        issued,
+    );
     assert!(alice_stream.next().await.is_none());
     let frame = bob_stream
         .next()
@@ -128,5 +129,91 @@ async fn signed_expiry_stops_an_open_feed() {
             .await
             .unwrap()
             .is_none()
+    );
+}
+
+#[tokio::test]
+async fn revocation_during_a_ready_body_poll_suppresses_that_frame() {
+    let (state, _) = live_state();
+    let principal = PrincipalId::new("alice").unwrap();
+    let token = mint_bearer(&state.signing.signer, &principal, 3600);
+    let issued = verify_bearer(&state, &token).unwrap().issued_at_epoch;
+    let poll_state = Arc::clone(&state);
+    let owner = principal.clone();
+    let route = axum::routing::get(move || async move {
+        let body = futures::stream::once(async move {
+            poll_state.revoked_at.write().unwrap().insert(owner, issued);
+            Ok::<_, std::convert::Infallible>("data: protected\n\n")
+        });
+        (
+            [(header::CONTENT_TYPE, "text/event-stream")],
+            Body::from_stream(body),
+        )
+    });
+    let app =
+        axum::Router::new()
+            .route("/", route)
+            .route_layer(axum::middleware::from_fn_with_state(
+                Arc::clone(&state),
+                astrid_gateway::auth::require_session,
+            ));
+    let request = Request::get("/")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body().into_data_stream();
+    assert!(stream.next().await.is_none());
+    assert_eq!(
+        state.revoked_at.read().unwrap().get(&principal),
+        Some(&issued)
+    );
+}
+
+#[tokio::test]
+async fn firehose_loss_between_selection_and_handoff_skips_only_the_foreign_event() {
+    use std::sync::atomic::AtomicUsize;
+
+    let (state, bus) = live_state();
+    let caller = PrincipalId::new("alice").unwrap();
+    let token = mint_bearer(&state.signing.signer, &caller, 3600);
+    let observations = Arc::new(AtomicUsize::new(0));
+    let probe = Arc::clone(&observations);
+    let router = routes::build_with_capability_probe(state, move |_, _, capability| {
+        capability == "audit:read_all" && probe.fetch_add(1, Ordering::SeqCst) < 2
+    });
+    let response = router
+        .oneshot(
+            Request::get("/api/events")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body().into_data_stream();
+    let ready = body.next().await.unwrap().unwrap();
+    assert!(ready.starts_with(b"event: ready\n"));
+
+    publish_entry(&bus, "bob");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), body.next())
+            .await
+            .is_err()
+    );
+    assert_eq!(observations.load(Ordering::SeqCst), 3);
+    publish_own_entry(&bus);
+    let own = tokio::time::timeout(Duration::from_secs(2), body.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(own.starts_with(b"event: audit\n"));
+    assert!(
+        std::str::from_utf8(&own)
+            .unwrap()
+            .contains(r#""principal":"alice""#)
     );
 }

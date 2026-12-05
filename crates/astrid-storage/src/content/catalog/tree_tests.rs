@@ -205,6 +205,34 @@ fn lookup_and_mutation_are_bounded_by_the_key_bits() {
 }
 
 #[test]
+fn prefix_listing_preserves_v1_rename_digest_order() {
+    let (root, objects) = apply_order(&[
+        "source/é",
+        "destination/aa",
+        "source/aa",
+        "unrelated",
+        "destination/é",
+        "destination/a",
+        "source/a",
+        "source-tail",
+    ]);
+    for prefix in ["source/", "destination/"] {
+        let entries = list_prefix(Some(root), &ContentName::new(prefix).unwrap(), &mut |id| {
+            objects
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| invalid(id, "test object is missing"))
+        })
+        .unwrap();
+        let suffixes: Vec<_> = entries
+            .iter()
+            .map(|entry| entry.name().as_str().strip_prefix(prefix).unwrap())
+            .collect();
+        assert_eq!(suffixes, ["a", "aa", "é"]);
+    }
+}
+
+#[test]
 fn prefix_exists_does_not_load_every_prefixed_leaf() {
     let identity = TestIdentity;
     let mut entries = BTreeMap::new();

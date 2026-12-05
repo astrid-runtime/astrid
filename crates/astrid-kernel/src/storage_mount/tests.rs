@@ -1,12 +1,27 @@
 #[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 
+use astrid_core::storage_filesystem::{
+    StorageFilesystemOperationV2, StorageFilesystemOutcomeV2, StorageFilesystemRequestV1,
+    StorageFilesystemRequestV2, StorageFilesystemResponseV2, StorageFilesystemSuccessV2,
+};
+use base64::Engine as _;
+
 use super::*;
 
 #[cfg(unix)]
 #[path = "cleanup_tests.rs"]
 mod cleanup_tests;
 
+#[cfg(unix)]
+#[path = "restart_tests.rs"]
+mod restart_tests;
+
+#[path = "shutdown_tests.rs"]
+mod shutdown_tests;
+
+#[path = "branch_target_tests.rs"]
+mod branch_target_tests;
 #[path = "runtime_tree_tests.rs"]
 mod runtime_tree_tests;
 
@@ -32,11 +47,10 @@ async fn callback(
     stream.read_exact(&mut response_length).await.unwrap();
     let mut response = vec![0_u8; u32::from_be_bytes(response_length) as usize];
     stream.read_exact(&mut response).await.unwrap();
-    decode_outcome_v2(
-        serde_json::from_slice::<StorageFilesystemResponseV2>(&response)
-            .unwrap()
-            .outcome,
-    )
+    let response: StorageFilesystemResponseV2 = serde_json::from_slice(&response).unwrap();
+    assert_eq!(response.protocol_version, request.protocol_version);
+    assert_eq!(response.request_id, request.request_id);
+    decode_outcome_v2(response.outcome)
 }
 
 async fn callback_v1(
@@ -46,10 +60,18 @@ async fn callback_v1(
     let mut stream = astrid_core::local_transport::connect(&lease.callback_path)
         .await
         .unwrap();
+    request_v1(&mut stream, &lease.lease_token, operation).await
+}
+
+async fn request_v1(
+    stream: &mut LocalStream,
+    token: &str,
+    operation: StorageFilesystemOperationV1,
+) -> StorageFilesystemOutcomeV1 {
     let request = StorageFilesystemRequestV1 {
         protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
         request_id: "v1-compatibility-request".to_owned(),
-        lease_token: lease.lease_token.clone(),
+        lease_token: token.to_owned(),
         operation,
     };
     let bytes = serde_json::to_vec(&request).unwrap();
@@ -64,6 +86,7 @@ async fn callback_v1(
     stream.read_exact(&mut response).await.unwrap();
     let response: StorageFilesystemResponseV1 = serde_json::from_slice(&response).unwrap();
     assert_eq!(response.protocol_version, STORAGE_FILESYSTEM_PROTOCOL_V1);
+    assert_eq!(response.request_id, request.request_id);
     response.outcome
 }
 
@@ -264,133 +287,6 @@ async fn elapsed_idle_deadline_denies_callback_status_and_sync_despite_renewal()
         .unwrap();
 }
 
-async fn issue_read_only(
-    kernel: &Arc<Kernel>,
-    caller: &PrincipalId,
-    mountpoint: &Path,
-) -> StorageMountLeaseV1 {
-    issue_lease(
-        kernel,
-        caller.clone(),
-        false,
-        StorageProviderViewV1::Principal(caller.clone()),
-        StorageFilesystemTargetV1::OwnerRoot,
-        StorageProviderAccessV1::ReadOnly,
-        "test-provider".into(),
-        mountpoint.to_path_buf(),
-    )
-    .await
-    .unwrap()
-}
-
-fn callback_endpoint_is_present(path: &Path) -> bool {
-    astrid_core::local_transport::endpoint_is_present(path).expect("callback endpoint state")
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn idle_tick_drains_an_in_flight_read_and_keeps_another_mount() {
-    let root = tempfile::tempdir().unwrap();
-    let home = astrid_core::dirs::AstridHome::from_path(root.path().join(".astrid"));
-    let kernel = Arc::new(crate::test_kernel_with_home(home).await);
-    let caller = PrincipalId::default();
-    let first = issue_read_only(&kernel, &caller, &root.path().join("mount-a")).await;
-    let second = issue_read_only(&kernel, &caller, &root.path().join("mount-b")).await;
-    let state = Arc::clone(kernel.storage_mounts.get(&first.mount_id).unwrap().value());
-    let gate = hold_worker(&state);
-    let first_mount_id = first.mount_id;
-    let first_callback = first.callback_path.clone();
-    let second_mount_id = second.mount_id;
-    let second_callback = second.callback_path.clone();
-    let read = tokio::spawn(async move {
-        callback(
-            &first,
-            &first.lease_token,
-            StorageFilesystemOperationV1::Read {
-                path: "idle.txt".to_owned(),
-                offset: 0,
-                length: 1,
-            },
-        )
-        .await
-    });
-    gate.entered.acquire().await.unwrap().forget();
-    assert_eq!(state.in_flight_mutations.load(Ordering::Acquire), 0);
-    assert_eq!(state.in_flight_callbacks.load(Ordering::Acquire), 1);
-    state.expiry.elapse_idle_for_test();
-    let detach_state = Arc::clone(&state);
-    let detach_kernel = Arc::clone(&kernel);
-    let detach = tokio::spawn(async move {
-        expire_idle_lease(Some(detach_kernel.as_ref()), &detach_state).await
-    });
-    while !state.revoked.load(Ordering::Acquire) {
-        tokio::task::yield_now().await;
-    }
-    assert!(
-        !detach.is_finished(),
-        "idle tick detached while a read was in flight"
-    );
-    assert!(kernel.storage_mount_mutations.try_lock().is_ok());
-    assert!(kernel.storage_mounts.contains_key(&first_mount_id));
-    assert!(kernel.storage_mounts.contains_key(&second_mount_id));
-    assert!(callback_endpoint_is_present(&first_callback));
-    assert!(callback_endpoint_is_present(&second_callback));
-    gate.release.add_permits(1);
-    assert!(matches!(
-        read.await.unwrap(),
-        StorageFilesystemOutcomeV1::Failure(error) if error.code == "stale-lease"
-    ));
-    assert!(detach.await.unwrap());
-    assert!(!kernel.storage_mounts.contains_key(&first_mount_id));
-    assert!(kernel.storage_mounts.contains_key(&second_mount_id));
-    assert!(!callback_endpoint_is_present(&first_callback));
-    assert!(callback_endpoint_is_present(&second_callback));
-    assert!(matches!(
-        callback(
-            &second,
-            &second.lease_token,
-            StorageFilesystemOperationV1::Sync,
-        )
-        .await,
-        StorageFilesystemOutcomeV1::Success(_)
-    ));
-    revoke_lease_if_present(&kernel, &caller, false, second_mount_id)
-        .await
-        .unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn callback_drain_wakes_when_the_last_callback_drops_before_the_wait_poll() {
-    let root = tempfile::tempdir().unwrap();
-    let home = astrid_core::dirs::AstridHome::from_path(root.path().join(".astrid"));
-    let kernel = Arc::new(crate::test_kernel_with_home(home).await);
-    let caller = PrincipalId::default();
-    let lease = issue_read_only(&kernel, &caller, &root.path().join("mount")).await;
-    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
-    let accepted = AcceptedCallback::try_begin(&state).expect("lease admits a callback");
-    let gate = Arc::new(CallbackWaitGate {
-        entered: tokio::sync::Semaphore::new(0),
-        release: tokio::sync::Semaphore::new(0),
-    });
-    *state.callback_wait_gate.lock().expect("callback wait gate") = Some(Arc::clone(&gate));
-    let waiting_state = Arc::clone(&state);
-    let waiting = tokio::spawn(async move { wait_for_callbacks(&waiting_state).await });
-    tokio::time::timeout(std::time::Duration::from_secs(10), gate.entered.acquire())
-        .await
-        .expect("waiter must pause after sampling a live callback")
-        .expect("callback wait gate closed")
-        .forget();
-    drop(accepted);
-    assert_eq!(state.in_flight_callbacks.load(Ordering::Acquire), 0);
-    gate.release.add_permits(1);
-    tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
-        .await
-        .expect("callback drain lost the idle wakeup")
-        .expect("callback waiter task");
-    revoke_lease_if_present(&kernel, &caller, false, lease.mount_id)
-        .await
-        .unwrap();
-}
-
 #[tokio::test]
 async fn oversized_set_length_and_random_write_preflight_before_full_read() {
     let temporary = tempfile::tempdir().unwrap();
@@ -578,10 +474,7 @@ async fn principal_home_subtree_cannot_reach_capsule_catalog() {
     )
     .unwrap();
 
-    let scoped = PrefixedFilesystem {
-        inner: root,
-        prefix: "home".to_owned(),
-    };
+    let scoped = PrefixedFilesystem::principal_home(root);
     let listing = execute_blocking(
         &scoped,
         StorageFilesystemOperationV1::ReadDirectory {
@@ -605,6 +498,112 @@ async fn principal_home_subtree_cannot_reach_capsule_catalog() {
         ),
         Err(FilesystemError::NotFound(_))
     ));
+}
+
+#[tokio::test]
+async fn principal_owner_mount_preserves_capsule_publications() {
+    use StorageFilesystemOperationV1::{Create, Read, Remove, Rename, SetLength, Write};
+    use astrid_storage::{CapsuleInstallExpectation, CapsulePackage};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let uid = kernel.principal_directory.uid_for(&caller).unwrap();
+    let owner = StateOwner::Principal(uid);
+    let registry = kernel.principal_store.as_ref().unwrap().capsules();
+    registry
+        .install(
+            &owner,
+            "fixture",
+            &CapsulePackage::new(vec![1], vec![2], vec![3]),
+            CapsuleInstallExpectation::Absent,
+        )
+        .unwrap();
+    let before = registry.get_snapshot(&owner, "fixture").unwrap();
+
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadWrite,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let request = |operation| callback(&lease, &lease.lease_token, operation);
+    let rename = |from: &str, to: &str, replace| Rename {
+        from: from.into(),
+        to: to.into(),
+        replace,
+    };
+    let archive = "capsules/fixture/package.capsule";
+    let marker = "capsule-publications/fixture";
+    let ordinary = "capsule-publications-copy";
+    assert_eq!(
+        request(create(ordinary)).await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+    );
+    assert_eq!(
+        request(Read {
+            path: archive.into(),
+            offset: 0,
+            length: 1
+        })
+        .await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(vec![1]))
+    );
+    for operation in [
+        Create {
+            path: "capsules/other".into(),
+            kind: StorageFilesystemEntryKindV1::Directory,
+        },
+        Remove {
+            path: archive.into(),
+        },
+        Write {
+            path: marker.into(),
+            offset: 0,
+            data: vec![0],
+        },
+        SetLength {
+            path: marker.into(),
+            length: 0,
+        },
+        rename("capsules", "archive", false),
+        rename(ordinary, marker, true),
+    ] {
+        assert!(matches!(
+            request(operation).await,
+            StorageFilesystemOutcomeV1::Failure(StorageFilesystemFailureV1 { code, .. })
+                if code == "read-only"
+        ));
+    }
+    for operation in [
+        Write {
+            path: "/capsules/fixture/package.capsule".into(),
+            offset: 0,
+            data: vec![0],
+        },
+        Remove {
+            path: "folder/../capsules/fixture/package.capsule".into(),
+        },
+        rename(ordinary, "./capsule-publications/fixture", true),
+        rename("capsules//fixture/package.capsule", ordinary, true),
+    ] {
+        assert!(matches!(
+            request(operation).await,
+            StorageFilesystemOutcomeV1::Failure(StorageFilesystemFailureV1 { code, .. })
+                if code == "invalid-path"
+        ));
+    }
+    assert_eq!(registry.get_snapshot(&owner, "fixture").unwrap(), before);
+    revoke_lease(&kernel, &caller, false, lease.mount_id)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -1523,6 +1522,330 @@ async fn revoke_drains_a_worker_after_its_waiter_is_cancelled() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admin_revocation_acknowledges_only_after_an_admitted_write_finishes() {
+    check_admin_revoke_drains_admitted_write(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admin_revocation_drains_an_admitted_write_with_a_cancelled_waiter() {
+    check_admin_revoke_drains_admitted_write(true).await;
+}
+
+async fn check_admin_revoke_drains_admitted_write(cancel_waiter: bool) {
+    use crate::kernel_router::admin::{dispatch_as_operator, seed_operator};
+    use astrid_events::kernel_api::{AdminRequestKind, AdminResponseBody};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    seed_operator(&kernel).await;
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadWrite,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    let gate = Arc::new(WorkerTestGate {
+        entered: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    *state.effect_test_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let write = tokio::spawn({
+        let state = Arc::clone(&state);
+        let token = lease.lease_token.clone();
+        async move { dispatch_v1_operation(&state, &token, create("admitted.txt")).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), gate.entered.acquire())
+        .await
+        .expect("write must reach effect admission")
+        .unwrap()
+        .forget();
+
+    let mut revoke = std::pin::pin!(dispatch_as_operator(
+        &kernel,
+        &caller,
+        AdminRequestKind::StorageMountRevoke {
+            mount_id: lease.mount_id,
+        },
+    ));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        std::future::poll_fn(|cx| {
+            assert!(revoke.as_mut().poll(cx).is_pending());
+            if state.is_live() {
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(())
+            }
+        }),
+    )
+    .await
+    .expect("revoke must seal while the write remains admitted");
+    let write = if cancel_waiter {
+        write.abort();
+        assert!(write.await.unwrap_err().is_cancelled());
+        assert_eq!(state.in_flight_mutations.load(Ordering::Acquire), 1);
+        std::future::poll_fn(|cx| {
+            assert!(revoke.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        None
+    } else {
+        Some(write)
+    };
+    assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
+    assert!(matches!(
+        dispatch_v1_operation(&state, &lease.lease_token, create("late.txt")).await,
+        StorageFilesystemOutcomeV1::Failure(error) if error.code == "stale-lease"
+    ));
+    gate.release.add_permits(1);
+    if let Some(write) = write {
+        assert!(matches!(
+            write.await.unwrap(),
+            StorageFilesystemOutcomeV1::Success(_)
+        ));
+    }
+    let receipt = revoke.await;
+    assert!(matches!(
+        receipt,
+        AdminResponseBody::Success(value) if value["mount_id"] == serde_json::json!(lease.mount_id)
+    ));
+    assert_eq!(state.in_flight_mutations.load(Ordering::Acquire), 0);
+    assert!(state.dirty.load(Ordering::Acquire));
+    assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_revocation_still_drains_an_admitted_read() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    let gate = Arc::new(WorkerTestGate {
+        entered: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    *state.effect_test_gate.lock().unwrap() = Some(Arc::clone(&gate));
+
+    let read = tokio::spawn({
+        let state = Arc::clone(&state);
+        let token = lease.lease_token.clone();
+        async move {
+            dispatch_v1_operation(
+                &state,
+                &token,
+                StorageFilesystemOperationV1::ReadDirectory {
+                    path: String::new(),
+                },
+            )
+            .await
+        }
+    });
+    gate.entered.acquire().await.unwrap().forget();
+
+    {
+        let mut revoke = std::pin::pin!(revoke_lease(&kernel, &caller, false, lease.mount_id));
+        std::future::poll_fn(|cx| {
+            assert!(revoke.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+    }
+    assert!(kernel.storage_mount_mutations.try_lock().is_ok());
+    assert!(astrid_core::local_transport::endpoint_is_present(&lease.callback_path).unwrap());
+    assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
+    assert!(matches!(
+        dispatch_v1_operation(&state, &lease.lease_token, StorageFilesystemOperationV1::VolumeInfo)
+            .await,
+        StorageFilesystemOutcomeV1::Failure(error) if error.code == "stale-lease"
+    ));
+
+    gate.release.add_permits(1);
+    assert!(matches!(
+        read.await.unwrap(),
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Entries(_))
+    ));
+    // The listener still owns cleanup after the revoke future was dropped.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while kernel.storage_mounts.contains_key(&lease.mount_id)
+            || astrid_core::local_transport::endpoint_is_present(&lease.callback_path).unwrap()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("listener must finish revocation after the accepted read drains");
+}
+
+#[tokio::test]
+async fn mount_reply_withholds_the_body_after_expiry_or_revocation() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    for (expire, v2, capacity) in [
+        (true, false, 2),
+        (true, true, 4),
+        (false, false, 4),
+        (false, true, 2),
+    ] {
+        let lease = issue_lease(
+            &kernel,
+            caller.clone(),
+            false,
+            StorageProviderViewV1::Principal(caller.clone()),
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadOnly,
+            "test-provider".to_owned(),
+            temporary.path().join("mount"),
+        )
+        .await
+        .unwrap();
+        let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+        let outcome = dispatch_v1_operation(
+            &state,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::ReadDirectory {
+                path: String::new(),
+            },
+        )
+        .await;
+        assert!(matches!(outcome, StorageFilesystemOutcomeV1::Success(_)));
+        let response = StorageFilesystemResponseV1 {
+            protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
+            request_id: "buffered-mount-reply".to_owned(),
+            outcome,
+        };
+        let response = if v2 {
+            CallbackResponse::V2(response_v2(response))
+        } else {
+            CallbackResponse::V1(response)
+        };
+        // Backpressure parks the writer after accepting part or all of the length.
+        let (mut writer, mut reader) = tokio::io::duplex(capacity);
+        {
+            let mut write = std::pin::pin!(write_response(&mut writer, &state, response));
+            std::future::poll_fn(|cx| {
+                assert!(write.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            let mut written = vec![0; capacity];
+            reader.read_exact(&mut written).await.unwrap();
+            if expire {
+                state.expiry.elapse_idle_for_test();
+            } else {
+                revoke_lease(&kernel, &caller, false, lease.mount_id)
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(
+                write.await.unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+        drop(writer);
+        let mut body = Vec::new();
+        reader.read_to_end(&mut body).await.unwrap();
+        assert!(body.is_empty());
+        revoke_lease_if_present(&kernel, &caller, false, lease.mount_id)
+            .await
+            .unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn revoking_a_mount_wakes_an_idle_connection() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let mut connection = local_transport::connect(&lease.callback_path)
+        .await
+        .unwrap();
+    assert!(matches!(
+        request_v1(
+            &mut connection,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Sync
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+    ));
+    revoke_lease(&kernel, &caller, false, lease.mount_id)
+        .await
+        .unwrap();
+    let mut byte = [0];
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        connection.read(&mut byte),
+    )
+    .await
+    .expect("revocation must wake the parked transport");
+    assert_eq!(read.unwrap(), 0);
+}
+
+async fn dispatch_v1_operation(
+    state: &Arc<StorageMountLeaseState>,
+    token: &str,
+    operation: StorageFilesystemOperationV1,
+) -> StorageFilesystemOutcomeV1 {
+    let request = StorageFilesystemRequestV1 {
+        protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
+        request_id: "worker-drain".into(),
+        lease_token: token.into(),
+        operation,
+    };
+    match dispatch_request(
+        state,
+        CallbackRequest {
+            request,
+            response_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
+        },
+    )
+    .await
+    {
+        CallbackResponse::V1(response) => response.outcome,
+        CallbackResponse::V2(_) => panic!("expected v1 response"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn revoke_drains_administrative_sync_after_its_waiter_is_cancelled() {
     check_worker_drain(WorkerCase::CancelledAdminSync).await;
 }
@@ -1534,13 +1857,40 @@ enum WorkerCase {
     CancelledAdminSync,
 }
 
-fn hold_worker(state: &StorageMountLeaseState) -> Arc<MutationTestGate> {
-    let gate = Arc::new(MutationTestGate {
+fn hold_worker(state: &StorageMountLeaseState) -> Arc<WorkerTestGate> {
+    let gate = Arc::new(WorkerTestGate {
         entered: tokio::sync::Semaphore::new(0),
         release: tokio::sync::Semaphore::new(0),
     });
     *state.mutation_test_gate.lock().unwrap() = Some(Arc::clone(&gate));
     gate
+}
+
+fn start_worker(
+    case: WorkerCase,
+    kernel: Arc<Kernel>,
+    state: Arc<StorageMountLeaseState>,
+    caller: PrincipalId,
+    token: String,
+) -> tokio::task::JoinHandle<StorageFilesystemOutcomeV1> {
+    tokio::spawn(async move {
+        if matches!(case, WorkerCase::CancelledAdminSync) {
+            sync_lease(&kernel, &caller, true, state.issued.scope.id)
+                .await
+                .unwrap();
+            return StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done);
+        }
+        dispatch_v1_operation(
+            &state,
+            &token,
+            StorageFilesystemOperationV1::Write {
+                path: "in-flight.bin".to_owned(),
+                offset: 0,
+                data: vec![0x36_u8; 64],
+            },
+        )
+        .await
+    })
 }
 
 async fn check_worker_drain(case: WorkerCase) {
@@ -1566,33 +1916,22 @@ async fn check_worker_drain(case: WorkerCase) {
         StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
     );
     if !sync {
-        sync_lease(&kernel, &caller, true, lease.mount_id)
-            .await
-            .unwrap();
+        assert_eq!(
+            sync_lease(&kernel, &caller, true, lease.mount_id)
+                .await
+                .unwrap(),
+            lease.mount_id,
+        );
     }
     let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
     let gate = hold_worker(&state);
-    let mutation_kernel = Arc::clone(&kernel);
-    let mutation_state = Arc::clone(&state);
-    let worker_caller = caller.clone();
-    let mutation = tokio::spawn(async move {
-        if sync {
-            sync_lease(&mutation_kernel, &worker_caller, true, lease.mount_id)
-                .await
-                .unwrap();
-            return StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done);
-        }
-        execute_operation(
-            &mutation_kernel,
-            &mutation_state,
-            StorageFilesystemOperationV1::Write {
-                path: "in-flight.bin".to_owned(),
-                offset: 0,
-                data: vec![0x36_u8; 64],
-            },
-        )
-        .await
-    });
+    let mutation = start_worker(
+        case,
+        Arc::clone(&kernel),
+        Arc::clone(&state),
+        caller.clone(),
+        lease.lease_token.clone(),
+    );
     gate.entered.acquire().await.unwrap().forget();
     assert_eq!(
         state.in_flight_mutations.load(Ordering::Acquire),
@@ -1612,7 +1951,7 @@ async fn check_worker_drain(case: WorkerCase) {
     let revocation = tokio::spawn(async move {
         revoke_lease(&revocation_kernel, &revocation_caller, true, lease.mount_id).await
     });
-    while !state.revoked.load(Ordering::Acquire) {
+    while state.is_live() {
         tokio::task::yield_now().await;
     }
     assert!(!revocation.is_finished());
@@ -1626,280 +1965,23 @@ async fn check_worker_drain(case: WorkerCase) {
     if let Some(waiter) = waiter {
         assert!(matches!(
             waiter.await.unwrap(),
-            StorageFilesystemOutcomeV1::Failure(error) if error.code == "stale-lease"
+            StorageFilesystemOutcomeV1::Failure(StorageFilesystemFailureV1 { code, .. })
+                if code == "stale-lease"
         ));
     }
-    revocation.await.unwrap().unwrap();
+    assert_eq!(
+        revocation.await.unwrap().unwrap().mount_id(),
+        lease.mount_id
+    );
     assert_eq!(state.in_flight_mutations.load(Ordering::Acquire), 0);
-    // Revocation won before the filesystem effect, so the worker must not
-    // publish that effect or clear an administrative sync's dirty bit.
     assert_eq!(state.dirty.load(Ordering::Acquire), sync);
     assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
-    assert!(!callback_endpoint_is_present(&lease.callback_path));
-    let fenced = execute_operation(&kernel, &state, create("after-revoke.txt")).await;
+    assert!(!lease.callback_path.exists());
+    let fenced =
+        dispatch_v1_operation(&state, &lease.lease_token, create("after-revoke.txt")).await;
     assert!(matches!(
         fenced,
         StorageFilesystemOutcomeV1::Failure(StorageFilesystemFailureV1 { code, .. })
             if code == "stale-lease"
     ));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[allow(clippy::too_many_lines)]
-async fn internal_workspace_branch_lease_fixes_branch_target() {
-    let temporary = tempfile::tempdir().unwrap();
-    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
-    let kernel = crate::test_kernel_with_home(home.clone()).await;
-    let caller = PrincipalId::default();
-    let (user, identity) = crate::bootstrap_cli_root_user(&kernel.identity_store, &home)
-        .await
-        .unwrap();
-    crate::bootstrap_cli_root_ownership(
-        kernel.ownership_store().as_ref(),
-        &kernel.principal_directory,
-        user,
-        identity,
-    )
-    .await
-    .unwrap();
-    let uid = kernel.principal_directory.uid_for(&caller).unwrap();
-    let replaced = astrid_core::PrincipalUid::from_bytes([0xEE; 32]);
-    {
-        use astrid_capsule::context::ProcessStorageMountBroker as _;
-        let broker = KernelProcessStorageMountBroker::new(Arc::downgrade(&kernel));
-        assert!(broker.mount_for(&caller, replaced).await.is_err());
-        assert!(kernel.storage_mounts.is_empty());
-    }
-    let denied = issue_bound_lease(
-        &kernel,
-        caller.clone(),
-        LeaseAuthority::Process(replaced),
-        StorageProviderViewV1::Principal(caller.clone()),
-        astrid_core::storage_filesystem::StorageFilesystemTargetV1::OwnerSubtree {
-            prefix: "home".into(),
-        },
-        StorageProviderAccessV1::ReadWrite,
-        "owner-test".to_owned(),
-        temporary.path().join("owner-mount"),
-    )
-    .await
-    .expect_err("process lease must match the admitted UID");
-    assert_eq!(denied, "process projection owner changed");
-    assert!(kernel.storage_mounts.is_empty());
-    let owner = astrid_storage::StateOwner::Principal(uid);
-    let store = kernel.principal_store.clone().unwrap();
-    let branches = astrid_storage::WorkspaceBranchStore::new(store.content());
-    let workspace = astrid_core::WorkspaceUid::random();
-    branches
-        .begin_for_uid_at(
-            &owner,
-            uid,
-            workspace,
-            astrid_storage::ContentName::new("workspace/default").unwrap(),
-        )
-        .unwrap();
-
-    let foreign_workspace = astrid_core::WorkspaceUid::random();
-    branches
-        .begin_for_uid_at(
-            &owner,
-            astrid_core::PrincipalUid::from_bytes([0x99; 32]),
-            foreign_workspace,
-            astrid_storage::ContentName::new("workspace/default").unwrap(),
-        )
-        .unwrap();
-    let foreign_error = issue_lease(
-        &kernel,
-        caller.clone(),
-        false,
-        StorageProviderViewV1::Principal(caller.clone()),
-        astrid_core::storage_filesystem::StorageFilesystemTargetV1::WorkspaceBranch {
-            workspace: foreign_workspace,
-        },
-        StorageProviderAccessV1::ReadWrite,
-        "foreign-branch-test".to_owned(),
-        temporary.path().join("foreign-branch-mount"),
-    )
-    .await
-    .expect_err("caller-scoped branch lease must reject another UID's branch");
-    assert!(foreign_error.contains("not bound to the authenticated principal"));
-
-    let lease = issue_lease(
-        &kernel,
-        caller.clone(),
-        false,
-        StorageProviderViewV1::Principal(caller.clone()),
-        astrid_core::storage_filesystem::StorageFilesystemTargetV1::WorkspaceBranch { workspace },
-        StorageProviderAccessV1::ReadWrite,
-        "internal-branch-test".to_owned(),
-        temporary.path().join("branch-mount"),
-    )
-    .await
-    .unwrap();
-    let target = kernel
-        .storage_mounts
-        .get(&lease.mount_id)
-        .expect("internal branch lease is registered")
-        .target
-        .clone();
-    assert!(matches!(
-        target,
-        astrid_core::storage_filesystem::StorageFilesystemTargetV1::WorkspaceBranch {
-            workspace: actual
-        } if actual == workspace
-    ));
-    assert_eq!(
-        callback(&lease, &lease.lease_token, create("branch.txt")).await,
-        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
-    );
-    assert_eq!(
-        callback(
-            &lease,
-            &lease.lease_token,
-            StorageFilesystemOperationV1::Write {
-                path: "branch.txt".to_owned(),
-                offset: 0,
-                data: b"promoted branch bytes".to_vec(),
-            },
-        )
-        .await,
-        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(21))
-    );
-    assert_eq!(
-        callback(
-            &lease,
-            &lease.lease_token,
-            StorageFilesystemOperationV1::Sync,
-        )
-        .await,
-        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
-    );
-    assert!(
-        branches
-            .read(
-                &owner,
-                workspace,
-                &astrid_storage::content::ContentName::new("branch.txt".to_owned()).unwrap(),
-            )
-            .unwrap()
-            .is_some()
-    );
-    revoke_lease(&kernel, &caller, false, lease.mount_id)
-        .await
-        .unwrap();
-    branches.promote(&owner, workspace).unwrap();
-    assert_eq!(
-        store
-            .content()
-            .read(
-                &owner,
-                &astrid_storage::content::ContentName::new(
-                    "workspace/default/branch.txt".to_owned()
-                )
-                .unwrap(),
-            )
-            .unwrap(),
-        Some(b"promoted branch bytes".to_vec())
-    );
-
-    let rollback_workspace = astrid_core::WorkspaceUid::random();
-    branches
-        .begin_for_uid_at(
-            &owner,
-            uid,
-            rollback_workspace,
-            astrid_storage::ContentName::new("workspace/default").unwrap(),
-        )
-        .unwrap();
-    let rollback_lease = issue_lease(
-        &kernel,
-        caller.clone(),
-        false,
-        StorageProviderViewV1::Principal(caller.clone()),
-        astrid_core::storage_filesystem::StorageFilesystemTargetV1::WorkspaceBranch {
-            workspace: rollback_workspace,
-        },
-        StorageProviderAccessV1::ReadWrite,
-        "rollback-branch-test".to_owned(),
-        temporary.path().join("rollback-branch-mount"),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        callback(
-            &rollback_lease,
-            &rollback_lease.lease_token,
-            create("rolled-back.txt"),
-        )
-        .await,
-        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
-    );
-    revoke_lease(&kernel, &caller, false, rollback_lease.mount_id)
-        .await
-        .unwrap();
-    branches.rollback(&owner, rollback_workspace).unwrap();
-    assert_eq!(
-        store
-            .content()
-            .read(
-                &owner,
-                &astrid_storage::content::ContentName::new(
-                    "workspace/default/rolled-back.txt".to_owned()
-                )
-                .unwrap(),
-            )
-            .unwrap(),
-        None
-    );
-}
-
-#[tokio::test]
-async fn lease_management_follows_the_requester_uid_through_alias_reassignment() {
-    let temporary = tempfile::tempdir().unwrap();
-    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
-    let kernel = crate::test_kernel_with_home(home).await;
-    let alias = PrincipalId::default();
-    let uid = kernel.principal_directory.uid_for(&alias).unwrap();
-    let lease = issue_lease(
-        &kernel,
-        alias.clone(),
-        false,
-        StorageProviderViewV1::Principal(alias.clone()),
-        StorageFilesystemTargetV1::OwnerRoot,
-        StorageProviderAccessV1::ReadWrite,
-        "requester-test".to_owned(),
-        temporary.path().join("mount"),
-    )
-    .await
-    .unwrap();
-    let renamed = PrincipalId::new("renamed-requester").unwrap();
-    kernel
-        .principal_directory
-        .rename(uid, &alias, renamed.clone())
-        .unwrap();
-    kernel
-        .principal_directory
-        .register(
-            alias.clone(),
-            astrid_core::PrincipalUid::from_bytes([0x42; 32]),
-        )
-        .unwrap();
-
-    assert!(lease_status(&kernel, &alias, false, lease.mount_id).is_err());
-    assert!(
-        sync_lease(&kernel, &alias, false, lease.mount_id)
-            .await
-            .is_err()
-    );
-    assert!(
-        revoke_lease(&kernel, &alias, false, lease.mount_id)
-            .await
-            .is_err()
-    );
-    assert!(lease_status(&kernel, &renamed, false, lease.mount_id).is_ok());
-    assert!(lease_status(&kernel, &alias, true, lease.mount_id).is_ok());
-    revoke_lease(&kernel, &renamed, false, lease.mount_id)
-        .await
-        .unwrap();
-    assert!(kernel.storage_mounts.is_empty());
 }

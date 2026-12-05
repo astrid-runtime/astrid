@@ -76,16 +76,28 @@ use compiled::CompiledWasmArtifact;
 pub use compiled::{COMPILED_ENGINE_ABI, CompiledWasmCache};
 #[cfg(test)]
 mod fuel_scheduling_tests;
+mod guest_effect_admission;
+mod guest_kv;
+mod guest_uplink;
 pub mod host;
 pub mod host_state;
 #[cfg(test)]
 mod interruption_tests;
 mod invocation_failure;
 mod invocation_owner;
+mod mount_selection;
 mod native_logs;
+mod principal_tracker;
+mod private_reply;
+mod recv_authority;
+mod request_identity;
 pub use native_logs::NativeLogRoot;
 #[cfg(test)]
 use native_logs::eager::open_capsule_log_at;
+pub(crate) use principal_tracker::PrincipalInvocationGuard;
+pub(super) use principal_tracker::PrincipalInvocationTracker;
+#[cfg(test)]
+pub(crate) use principal_tracker::QuiescenceObservationHook;
 #[cfg(test)]
 #[path = "lifecycle_audit_tests.rs"]
 mod lifecycle_audit_tests;
@@ -94,6 +106,10 @@ mod lifecycle_cpu_tests;
 pub mod limits;
 mod pool;
 mod readiness;
+#[cfg(not(target_family = "wasm"))]
+mod storage_file;
+#[cfg(not(target_family = "wasm"))]
+mod storage_handles;
 mod storage_vfs;
 #[cfg(test)]
 mod test_fixtures;
@@ -221,6 +237,8 @@ pub struct WasmEngine {
     /// bound listener. Empty for non-run-loop capsules. `unload` aborts every
     /// handle after the shared `cancel_token` fires.
     run_handles: Vec<tokio::task::JoinHandle<()>>,
+    /// Cooperative process cancel listener and persistent-process reaper.
+    process_service_handles: Vec<tokio::task::JoinHandle<()>>,
     /// Activation edge for a prepared run loop. Kernel-created runtimes wait
     /// here until their exact generation is published in the registry. ONE
     /// sender; every worker holds its own `subscribe()` receiver, so a single
@@ -373,134 +391,6 @@ pub struct WasmEngine {
         Option<Arc<crate::engine::wasm::host::process::PersistentProcessRegistry>>,
 }
 
-#[derive(Default)]
-pub(super) struct PrincipalInvocationTracker {
-    state: std::sync::Mutex<PrincipalInvocationState>,
-    changed: tokio::sync::Notify,
-}
-
-#[derive(Default)]
-struct PrincipalInvocationState {
-    retired: std::collections::HashSet<astrid_core::PrincipalId>,
-    active: std::collections::HashMap<astrid_core::PrincipalId, usize>,
-}
-
-pub(crate) struct PrincipalInvocationGuard {
-    tracker: Arc<PrincipalInvocationTracker>,
-    principal: astrid_core::PrincipalId,
-}
-
-#[cfg(test)]
-pub(crate) struct QuiescenceObservationHook {
-    pub(crate) observed: tokio::sync::oneshot::Sender<()>,
-    pub(crate) resume: tokio::sync::oneshot::Receiver<()>,
-}
-
-impl PrincipalInvocationTracker {
-    pub(super) fn begin(
-        self: &Arc<Self>,
-        principal: &astrid_core::PrincipalId,
-    ) -> Option<PrincipalInvocationGuard> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.retired.contains(principal) {
-            return None;
-        }
-        *state.active.entry(principal.clone()).or_default() += 1;
-        Some(PrincipalInvocationGuard {
-            tracker: Arc::clone(self),
-            principal: principal.clone(),
-        })
-    }
-
-    fn retire(&self, principal: &astrid_core::PrincipalId) {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retired
-            .insert(principal.clone());
-    }
-
-    fn resume(&self, principal: &astrid_core::PrincipalId) {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retired
-            .remove(principal);
-    }
-
-    async fn wait_for_quiescence(&self, principal: &astrid_core::PrincipalId) {
-        self.wait_for_quiescence_inner(
-            principal,
-            #[cfg(test)]
-            None,
-        )
-        .await;
-    }
-
-    async fn wait_for_quiescence_inner(
-        &self,
-        principal: &astrid_core::PrincipalId,
-        #[cfg(test)] mut observation_hook: Option<QuiescenceObservationHook>,
-    ) {
-        loop {
-            let notified = self.changed.notified();
-            tokio::pin!(notified);
-            // notify_waiters does not retain a permit for a future that has
-            // not registered yet. Register before sampling active, otherwise
-            // the final guard can drop between the sample and first poll and
-            // leave retirement asleep after the principal is already drained.
-            notified.as_mut().enable();
-            let active = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .active
-                .get(principal)
-                .copied()
-                .unwrap_or(0);
-            #[cfg(test)]
-            if let Some(hook) = observation_hook.take() {
-                let _ = hook.observed.send(());
-                let _ = hook.resume.await;
-            }
-            if active == 0 {
-                return;
-            }
-            notified.await;
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn wait_for_quiescence_with_observation_hook(
-        &self,
-        principal: &astrid_core::PrincipalId,
-        hook: QuiescenceObservationHook,
-    ) {
-        self.wait_for_quiescence_inner(principal, Some(hook)).await;
-    }
-}
-
-impl Drop for PrincipalInvocationGuard {
-    fn drop(&mut self) {
-        let mut state = self
-            .tracker
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(active) = state.active.get_mut(&self.principal) {
-            *active = active.saturating_sub(1);
-            if *active == 0 {
-                state.active.remove(&self.principal);
-            }
-        }
-        drop(state);
-        self.tracker.changed.notify_waiters();
-    }
-}
-
 impl WasmEngine {
     fn sweep_processes_for(&self, principal: &astrid_core::PrincipalId) {
         if let Some(processes) = &self.persistent_processes {
@@ -557,7 +447,7 @@ impl WasmEngine {
     /// overlayfs paths alike.
     async fn commit_workspace(
         &self,
-        op: CowOp,
+        op: WorkspaceCommitOp,
         caller: &astrid_core::PrincipalId,
     ) -> CapsuleResult<bool> {
         #[cfg(not(target_family = "wasm"))]
@@ -593,12 +483,8 @@ impl WasmEngine {
                 .binding_for(&caller)
                 .await
                 .map_err(CapsuleError::ExecutionFailed)?;
-            let operation = match op {
-                CowOp::Promote => WorkspaceCommitOp::Promote,
-                CowOp::Rollback => WorkspaceCommitOp::Rollback,
-            };
             return branches
-                .finish(&caller, binding, operation)
+                .finish(&caller, binding, op)
                 .await
                 .map(|()| true)
                 .map_err(CapsuleError::ExecutionFailed);
@@ -652,14 +538,6 @@ impl WasmEngine {
     }
 }
 
-/// Which copy-on-write commit operation to run against a
-/// [`WorkspaceCow`](astrid_vfs::WorkspaceCow) backend.
-#[derive(Clone, Copy)]
-enum CowOp {
-    Promote,
-    Rollback,
-}
-
 /// Reject a hosted portal when the platform could not provide real
 /// copy-on-write isolation. `NoCow` intentionally points at the pristine
 /// directory and is therefore a compatibility result for callers that only
@@ -681,11 +559,11 @@ fn require_isolated_workspace_cow(backend: &dyn astrid_vfs::WorkspaceCow) -> Cap
 /// any guest access is available.
 async fn run_workspace_cow_op(
     backend: Arc<dyn astrid_vfs::WorkspaceCow>,
-    op: CowOp,
+    op: WorkspaceCommitOp,
 ) -> CapsuleResult<bool> {
     let result = tokio::task::spawn_blocking(move || match op {
-        CowOp::Promote => backend.promote(),
-        CowOp::Rollback => backend.rollback(),
+        WorkspaceCommitOp::Promote => backend.promote(),
+        WorkspaceCommitOp::Rollback => backend.rollback(),
     })
     .await
     .map_err(|e| CapsuleError::ExecutionFailed(format!("workspace CoW task panicked: {e}")))?;
@@ -1200,6 +1078,9 @@ fn configure_run_store(store: &mut Store<HostState>, run_budget: &RunLoopBudget)
 
 /// One watchdog policy for both personal and user-accounted run loops.
 fn run_epoch_action(state: &mut HostState, window: Option<u64>) -> EpochAction {
+    if state.private_reply.is_retired() {
+        return EpochAction::Interrupt;
+    }
     if let Some(window) = window {
         let (action, recv_yielded, no_yield_windows) = epoch_decision(
             state.recv_yielded,
@@ -1251,8 +1132,25 @@ pub(crate) fn build_principal_vfs_bundle(
     principal: &astrid_core::PrincipalId,
     uid: astrid_core::PrincipalUid,
 ) -> PrincipalVfsBundle {
+    let home = build_principal_home(store, principal, uid);
+    // `/tmp` remains an explicitly ephemeral native scratch mount.  It is
+    // intentionally independent from the durable `home://` namespace.
+    let path = store.principal_tmp_dir(uid);
+    let tmp = if astrid_core::platform_fs::ensure_private_directory(&path).is_ok() {
+        mount_dir_sync(&path)
+    } else {
+        None
+    };
+    PrincipalVfsBundle { home, tmp }
+}
+
+fn build_principal_home(
+    store: &astrid_storage::RuntimePrincipalStore,
+    principal: &astrid_core::PrincipalId,
+    uid: astrid_core::PrincipalUid,
+) -> Option<PrincipalMount> {
     let handle = astrid_capabilities::DirHandle::new();
-    let home = match storage_vfs::AstridStorageVfs::home(
+    match storage_vfs::AstridStorageVfs::home(
         store,
         astrid_storage::StateOwner::Principal(uid),
         principal,
@@ -1271,17 +1169,7 @@ pub(crate) fn build_principal_vfs_bundle(
             );
             None
         },
-    };
-
-    // `/tmp` remains an explicitly ephemeral native scratch mount.  It is
-    // intentionally independent from the durable `home://` namespace.
-    let path = store.principal_tmp_dir(uid);
-    let tmp = if astrid_core::platform_fs::ensure_private_directory(&path).is_ok() {
-        mount_dir_sync(&path)
-    } else {
-        None
-    };
-    PrincipalVfsBundle { home, tmp }
+    }
 }
 
 fn mount_dir_sync(root: &std::path::Path) -> Option<PrincipalMount> {
@@ -1400,8 +1288,44 @@ fn install_principal_overlays_sync(
         return false;
     };
 
-    let ns = format!("{}:capsule:{}", p, state.capsule_id);
-    let kv = match astrid_storage::ScopedKvStore::new(state.kv_backend.clone(), &ns) {
+    // Secrets use a separate host-only control namespace. Never build the
+    // SecretStore over the guest's ordinary `{principal}:capsule:*` view:
+    // that would let a capsule enumerate or forge its own control keys.
+    let principal_uid = match state
+        .principal_directory
+        .bound_uid(p, state.runtime_owner_uid)
+    {
+        Ok(uid) => uid,
+        Err(error) => {
+            if state.runtime_owner_uid.is_some() {
+                state.invocation_profile_authorized = false;
+            }
+            tracing::warn!(
+                principal = %p,
+                error = %error,
+                "principal has no immutable UID for secret control scope; failing closed"
+            );
+            state.invocation_kv = None;
+            state.invocation_secret_store = None;
+            state.invocation_capsule_log = None;
+            state.deferred_logs.clear_invocation();
+            return false;
+        },
+    };
+    // A caller may inject independent KV and VFS backends. Only bind
+    // the native tree when KV already refers to that tree.
+    let durable = state
+        .principal_store
+        .as_ref()
+        .filter(|store| Arc::ptr_eq(&state.kv_backend, &store.kv()));
+    let scoped = match durable {
+        Some(store) => store.principal_capsule_kv(p, principal_uid, state.capsule_id.as_str()),
+        None => astrid_storage::ScopedKvStore::new(
+            state.kv_backend.clone(),
+            format!("{p}:capsule:{}", state.capsule_id),
+        ),
+    };
+    let kv = match scoped {
         Ok(kv) => kv,
         Err(e) => {
             // FAIL CLOSED: a construction failure for principal `p` must NEVER
@@ -1420,34 +1344,6 @@ fn install_principal_overlays_sync(
         },
     };
 
-    // Secrets use a separate host-only control namespace. Never build the
-    // SecretStore over the guest's ordinary `{principal}:capsule:*` view:
-    // that would let a capsule enumerate or forge its own control keys.
-    let principal_uid = match state.principal_directory.uid_for(p).and_then(|uid| {
-        if state.runtime_owner_uid.is_some_and(|owner| owner != uid) {
-            return Err(astrid_storage::StorageError::InvalidKey(
-                "invocation alias no longer belongs to the runtime owner".into(),
-            ));
-        }
-        Ok(uid)
-    }) {
-        Ok(uid) => uid,
-        Err(error) => {
-            if state.runtime_owner_uid.is_some() {
-                state.invocation_profile_authorized = false;
-            }
-            tracing::warn!(
-                principal = %p,
-                error = %error,
-                "principal has no immutable UID for secret control scope; failing closed"
-            );
-            state.invocation_kv = None;
-            state.invocation_secret_store = None;
-            state.invocation_capsule_log = None;
-            state.deferred_logs.clear_invocation();
-            return false;
-        },
-    };
     let secret_scope = match astrid_storage::ScopedKvStore::new(
         state.kv_backend.clone(),
         astrid_storage::env::principal_secret_namespace(principal_uid, state.capsule_id.as_str()),
@@ -2252,7 +2148,19 @@ impl ExecutionEngine for WasmEngine {
             };
             let owner_capsule_log = owner_log.file;
             let owner_log_binding = owner_log.bound;
-            let owner_kv = Some(kv.clone());
+            let runtime_owner_uid = self.runtime_id.as_ref().and_then(|id| match id.key().scope() {
+                crate::registry::RuntimeScope::Principal(uid) => Some(uid),
+                crate::registry::RuntimeScope::SystemResident => None,
+            });
+            let durable_kv = ctx.principal_store.as_ref()
+                .filter(|store| Arc::ptr_eq(&kv_backend, &store.kv()));
+            let owner_kv = match (durable_kv, runtime_owner_uid) {
+                (Some(store), Some(uid)) => Some(
+                    store.principal_capsule_kv(&ctx.principal, uid, capsule_id_val.as_str())
+                        .map_err(|error| CapsuleError::ExecutionFailed(format!("bind owner KV: {error}")))?
+                ),
+                _ => Some(kv.clone()),
+            };
 
             // Per-instance `HostState` factory. Shared services clone (Arc or
             // cheap value clones); per-Store fields (`wasi_ctx`,
@@ -2334,6 +2242,7 @@ impl ExecutionEngine for WasmEngine {
             let capsule_net_stream_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let st_route_admission_gate = self.route_admission_gate.clone();
             let hosted_workspace_root = workspace_root.clone();
+            let audit_groups = crate::context::live_group_policy_for(&ctx.group_config);
             let make_state: Arc<dyn Fn() -> HostState + Send + Sync> = Arc::new(move || HostState {
                 wasi_ctx: build_wasi_ctx(),
                 resource_table: wasmtime::component::ResourceTable::new(),
@@ -2350,7 +2259,7 @@ impl ExecutionEngine for WasmEngine {
                 ),
                 principal: st_principal.clone(),
                 system_runtime: st_system_runtime,
-                runtime_owner_uid: native_owner_uid,
+                runtime_owner_uid,
                 capsule_uuid,
                 runtime_generation: st_runtime_generation,
                 caller_context: None,
@@ -2436,6 +2345,7 @@ impl ExecutionEngine for WasmEngine {
                 local_egress: local_egress.clone(),
                 http_limits,
                 audit_firehose,
+                audit_groups: audit_groups.clone(),
                 inbound_tx: tx.clone(),
                 registered_uplinks: Vec::new(),
                 lifecycle_phase: None,
@@ -2446,6 +2356,7 @@ impl ExecutionEngine for WasmEngine {
                 ready_tx: None,
                 blocking_semaphore: blocking_semaphore.clone(),
                 secret_elicits: st_secret_elicits.clone(),
+                private_reply: Default::default(),
                 io_semaphore: io_semaphore.clone(),
                 cancel_token: cancel_token_for_state.clone(),
                 principal_cancel_tokens: principal_cancel_tokens_for_state.clone(),
@@ -2476,7 +2387,6 @@ impl ExecutionEngine for WasmEngine {
                 ingress_publication: None,
                 ingress_principal: None,
                 ingress_device_key_id: None,
-        ingress_device_registration_id: None,
                 ingress_request_owner: None,
                 ingress_origin: None,
                 ingress_socket: None,
@@ -2808,7 +2718,7 @@ impl ExecutionEngine for WasmEngine {
             let ct = cancel_token.clone();
             let capsule_name = self.manifest.package.name.clone();
             let runtime_principal = ctx.principal.to_string();
-            tokio::task::spawn(async move {
+            self.process_service_handles.push(tokio::task::spawn(async move {
                 let mut receiver = if system_runtime {
                     bus.subscribe_topic_routed(
                         uuid::Uuid::new_v4(),
@@ -2848,7 +2758,7 @@ impl ExecutionEngine for WasmEngine {
                         }
                     }
                 }
-            });
+            }));
 
             // Persistent-process reaper: sweep idle / over-lifetime /
             // exit-retention-elapsed entries on a timer, and reap the whole
@@ -2856,22 +2766,23 @@ impl ExecutionEngine for WasmEngine {
             // the cancel listener — only those capsules have a live registry.
             let registry = persistent_registry_for_reaper;
             let ct = cancel_token.clone();
-            tokio::task::spawn(async move {
-                let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
-                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                loop {
-                    tokio::select! {
-                        biased;
-                        () = ct.cancelled() => {
-                            registry.shutdown();
-                            break;
-                        }
-                        _ = tick.tick() => {
-                            registry.reap_sweep();
+            self.process_service_handles
+                .push(tokio::task::spawn(async move {
+                    let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+                    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            () = ct.cancelled() => {
+                                registry.shutdown();
+                                break;
+                            }
+                            _ = tick.tick() => {
+                                registry.reap_sweep();
+                            }
                         }
                     }
-                }
-            });
+                }));
         }
 
         if has_run {
@@ -2934,7 +2845,7 @@ impl ExecutionEngine for WasmEngine {
                                 "WASM background loop stopped (cancellation requested)"
                             );
                         }
-                        result = typed.call_async(&mut *s, ()) => {
+                        result = s.call_component(&typed, ()) => {
                             if let Err(e) = result {
                                 tracing::error!(
                                     capsule = %capsule_name,
@@ -2945,6 +2856,10 @@ impl ExecutionEngine for WasmEngine {
                             }
                         }
                     }
+                    // This worker owns the only Store handle. A stopped or
+                    // failed run ends the worker and disposes of its guest.
+                    drop(s);
+                    drop(run_store);
                 }));
             }
             // Held so the kernel can release every worker at once when this
@@ -3011,11 +2926,23 @@ impl ExecutionEngine for WasmEngine {
         if let Some(token) = self.cancel_token.take() {
             token.cancel();
         }
-        for handle in self.run_handles.drain(..) {
+        for handle in &self.run_handles {
             handle.abort();
-            // Join so unload does not return while worker Stores still hold
-            // the shared listener (N=1 must actually close the OS socket).
+        }
+        while let Some(handle) = self.run_handles.last_mut() {
+            // Keep the handle in the engine until its Store is gone, even
+            // when an earlier unload attempt is cancelled while joining.
             let _ = handle.await;
+            self.run_handles.pop();
+        }
+        while let Some(handle) = self.process_service_handles.last_mut() {
+            let _ = handle.await;
+            self.process_service_handles.pop();
+        }
+        if let Some(processes) = self.persistent_processes.take() {
+            // A run worker can finish process registration as the reaper
+            // observes cancellation. Sweep again after all producers joined.
+            processes.shutdown();
         }
         // Drop the pool — releases every pooled Store's WASM memory. (Run-loop
         // capsules have `pool == None`; their worker Stores are owned by the
@@ -3045,11 +2972,13 @@ impl ExecutionEngine for WasmEngine {
     }
 
     async fn promote_workspace(&self, caller: &astrid_core::PrincipalId) -> CapsuleResult<bool> {
-        self.commit_workspace(CowOp::Promote, caller).await
+        self.commit_workspace(WorkspaceCommitOp::Promote, caller)
+            .await
     }
 
     async fn rollback_workspace(&self, caller: &astrid_core::PrincipalId) -> CapsuleResult<bool> {
-        self.commit_workspace(CowOp::Rollback, caller).await
+        self.commit_workspace(WorkspaceCommitOp::Rollback, caller)
+            .await
     }
 
     fn request_cancel(&self) {
@@ -3107,9 +3036,17 @@ impl ExecutionEngine for WasmEngine {
         // Invoking principal, derived once: used both for the quota profile
         // below and the per-invocation diagnostic span at the end. Lock-free
         // — `owner_principal` is the immutable load-time `state.principal`.
-        let invoking_principal = caller
+        let Ok(caller_principal) = caller
             .and_then(|msg| msg.principal.as_deref())
-            .and_then(|p| astrid_core::PrincipalId::new(p).ok())
+            .map(astrid_core::PrincipalId::new)
+            .transpose()
+        else {
+            return Ok(crate::capsule::InterceptResult::Deny {
+                reason: "invalid caller principal stamp".to_owned(),
+            });
+        };
+        let invoking_principal = caller_principal
+            .clone()
             .or_else(|| self.owner_principal.clone())
             .unwrap_or_default();
         if !self.system_runtime
@@ -3312,20 +3249,15 @@ impl ExecutionEngine for WasmEngine {
         // the overlay, that layer will add the field + accessor and
         // consume the resolved `Arc<OverlayVfs>` here.
         if let Some(registry) = self.overlay_registry.as_ref() {
-            let invoking = caller
-                .and_then(|msg| msg.principal.as_deref())
-                .and_then(|p| astrid_core::PrincipalId::new(p).ok())
-                .or_else(|| self.owner_principal.clone())
-                .unwrap_or_default();
-            let resolved = registry.resolve(&invoking).await;
+            let resolved = registry.resolve(&invoking_principal).await;
             if let Err(e) = resolved {
                 tracing::error!(
-                    principal = %invoking,
+                    principal = %invoking_principal,
                     error = %e,
                     "overlay registry resolve failed; denying invocation (issue #668)"
                 );
                 return Err(CapsuleError::WasmError(format!(
-                    "principal '{invoking}' overlay resolve failed: {e}"
+                    "principal '{invoking_principal}' overlay resolve failed: {e}"
                 )));
             }
         }
@@ -3452,15 +3384,14 @@ impl ExecutionEngine for WasmEngine {
                 // Refine the invocation context. Principal runtimes reject peer
                 // callers before checkout; SystemResident runtimes may install
                 // an explicitly authenticated caller overlay.
-                let invocation_principal: Option<astrid_core::PrincipalId> = caller
-                    .and_then(|msg| msg.principal.as_deref())
-                    .and_then(|p| astrid_core::PrincipalId::new(p).ok());
-
-                install_principal_overlays(state, invocation_principal.as_ref()).await;
-                let env_uid = if invocation_principal.is_some() {
+                install_principal_overlays(state, caller_principal.as_ref()).await;
+                let env_uid = if caller_principal.is_some() {
                     state.invocation_storage_uid
                 } else {
-                    state.principal_directory.uid_for(&invoking_principal).ok()
+                    state
+                        .principal_directory
+                        .bound_uid(&invoking_principal, state.runtime_owner_uid)
+                        .ok()
                 };
                 if !invocation_owner::accepts(state.runtime_owner_uid, env_uid) {
                     return Ok(crate::capsule::InterceptResult::Deny {
@@ -3516,8 +3447,8 @@ impl ExecutionEngine for WasmEngine {
                             "principal capsule view retired during invocation".to_string()
                         ))
                     },
-                    called = func.call_async(
-                        &mut *s,
+                    called = s.call_component(
+                        &func,
                         (action.to_string(), payload.to_vec())
                     ) => called.map(|(cr,)| cr).map_err(|e| {
                         interruption_reason = Some(invocation_failure::reason(&e));
@@ -3647,6 +3578,7 @@ pub struct LifecycleConfig {
 #[derive(Clone)]
 pub struct LifecyclePrincipalContext {
     principal: astrid_core::PrincipalId,
+    admitted_uid: Option<astrid_core::PrincipalUid>,
     secret_env: std::collections::HashSet<String>,
     file_secret_root: Option<PathBuf>,
     principal_directory: astrid_storage::PrincipalDirectory,
@@ -3661,6 +3593,7 @@ impl LifecyclePrincipalContext {
     pub fn new(principal: astrid_core::PrincipalId) -> Self {
         Self {
             principal,
+            admitted_uid: None,
             secret_env: std::collections::HashSet::new(),
             file_secret_root: None,
             principal_directory: astrid_storage::PrincipalDirectory::default(),
@@ -3703,8 +3636,22 @@ impl LifecyclePrincipalContext {
         principal_store: astrid_storage::RuntimePrincipalStore,
         principal_directory: astrid_storage::PrincipalDirectory,
     ) -> Self {
+        self.admitted_uid = principal_directory.uid_for(&self.principal).ok();
         self.principal_store = Some(principal_store);
         self.principal_directory = principal_directory;
+        self
+    }
+
+    /// Use the same owner already admitted for the lifecycle environment and secrets.
+    #[must_use]
+    pub fn with_admitted_principal_storage(
+        mut self,
+        store: astrid_storage::RuntimePrincipalStore,
+        uid: astrid_core::PrincipalUid,
+    ) -> Self {
+        self.principal_directory = store.principal_directory();
+        self.principal_store = Some(store);
+        self.admitted_uid = Some(uid);
         self
     }
 }
@@ -3717,6 +3664,7 @@ async fn build_lifecycle_host_state(
 ) -> CapsuleResult<HostState> {
     let LifecyclePrincipalContext {
         principal,
+        admitted_uid,
         secret_env,
         file_secret_root,
         principal_directory,
@@ -3737,10 +3685,37 @@ async fn build_lifecycle_host_state(
     // Lifecycle home access is the same UID-bound logical projection as the
     // steady-state load/recv paths. A legacy native `home_root` is retained
     // in the public config for source compatibility but is never mounted.
-    let home_mount = principal_store
-        .as_ref()
-        .zip(principal_directory.uid_for(&principal).ok())
-        .and_then(|(store, uid)| build_principal_vfs_bundle(store, &principal, uid).home);
+    let kv_backend = cfg.kv.backend();
+    let mut kv = cfg.kv.clone();
+    let mut home_mount = None;
+    if let Some(store) = &principal_store {
+        let uid = admitted_uid.ok_or_else(|| {
+            CapsuleError::ExecutionFailed("lifecycle principal has no admitted UID".into())
+        })?;
+        if store
+            .principal_directory()
+            .bound_uid(&principal, Some(uid))
+            .is_err()
+        {
+            return Err(CapsuleError::ExecutionFailed(
+                "lifecycle principal owner changed".into(),
+            ));
+        }
+        if Arc::ptr_eq(&kv_backend, &store.kv()) {
+            let bound = store
+                .principal_capsule_kv(&principal, uid, cfg.capsule_id.as_str())
+                .map_err(|error| {
+                    CapsuleError::ExecutionFailed(format!("bind lifecycle KV: {error}"))
+                })?;
+            if bound.namespace() != kv.namespace() {
+                return Err(CapsuleError::ExecutionFailed(
+                    "lifecycle KV namespace mismatch".into(),
+                ));
+            }
+            kv = bound;
+        }
+        home_mount = build_principal_home(store, &principal, uid);
+    }
 
     Ok(HostState {
         wasi_ctx: build_wasi_ctx(),
@@ -3756,7 +3731,7 @@ async fn build_lifecycle_host_state(
         resource_table: wasmtime::component::ResourceTable::new(),
         principal: principal.clone(),
         system_runtime: false,
-        runtime_owner_uid: None,
+        runtime_owner_uid: admitted_uid,
         capsule_uuid: uuid::Uuid::new_v4(),
         runtime_generation: None,
         caller_context: None,
@@ -3791,15 +3766,10 @@ async fn build_lifecycle_host_state(
         // Lifecycle hooks don't run the per-principal recv loop; no cache needed.
         profile_cache: None,
         invocation_env_overlay: None,
-        // Lifecycle hooks (install/upgrade) run a ONE-SHOT, single-principal,
-        // NON-shared instance: `cfg.kv` / `cfg.secret_store` are already scoped to
-        // the specific principal the operator is installing for, no other
-        // principal ever touches this throwaway instance, and no per-invocation
-        // overlays are installed. So the load-time `kv` legitimately IS this
-        // principal's real store (not the shared-runtime neutral placeholder).
-        // `kv_backend` mirrors it for API completeness; overlays are never built.
-        kv_backend: cfg.kv.backend(),
-        kv: cfg.kv.clone(),
+        // Host-only control scopes retain the injected backend. Guest operations
+        // use the admitted UID view when backed by the durable principal store.
+        kv_backend,
+        kv,
         event_bus: cfg.event_bus.clone(),
         route_admission_gate: astrid_events::RouteAdmissionGate::default(),
         ipc_limiter: Arc::new(astrid_events::ipc::IpcRateLimiter::new()),
@@ -3830,6 +3800,7 @@ async fn build_lifecycle_host_state(
         http_limits: cfg.http_limits,
         // Lifecycle hooks never subscribe to the audit feed; fail-secure.
         audit_firehose: false,
+        audit_groups: None,
         inbound_tx: None,
         registered_uplinks: Vec::new(),
         cli_socket_listener: None,
@@ -3840,6 +3811,7 @@ async fn build_lifecycle_host_state(
         ready_tx: None,
         blocking_semaphore: HostState::default_blocking_semaphore(),
         secret_elicits: None,
+        private_reply: Default::default(),
         io_semaphore: HostState::default_io_semaphore(),
         cancel_token: tokio_util::sync::CancellationToken::new(),
         // Lifecycle hooks run a ONE-SHOT, single-principal instance: no
@@ -3881,7 +3853,6 @@ async fn build_lifecycle_host_state(
         ingress_publication: None,
         ingress_principal: None,
         ingress_device_key_id: None,
-        ingress_device_registration_id: None,
         ingress_request_owner: None,
         ingress_origin: None,
         ingress_socket: None,
@@ -4194,7 +4165,8 @@ mod lifecycle_context_tests {
         let mut bob_state = build_lifecycle_host_state(
             &cfg,
             LifecyclePhase::Install,
-            LifecyclePrincipalContext::new(bob).with_principal_storage(principal_store, principals),
+            LifecyclePrincipalContext::new(bob)
+                .with_principal_storage(principal_store.clone(), principals.clone()),
             ledger.clone(),
         )
         .await
@@ -4212,6 +4184,53 @@ mod lifecycle_context_tests {
             reopened.get_config("API_KEY".into()).unwrap().as_deref(),
             Some("alice-secret")
         );
+
+        // A separately injected KV stays isolated even when durable home is available.
+        reopened.kv.set("preview", vec![1]).await.unwrap();
+        let durable = principal_store
+            .principal_capsule_kv(&principal, principal_uid, "test")
+            .unwrap();
+        assert_eq!(durable.get("preview").await.unwrap(), None);
+
+        let mut durable_cfg = cfg;
+        durable_cfg.kv = astrid_storage::ScopedKvStore::new(
+            principal_store.kv(),
+            format!("{principal}:capsule:test"),
+        )
+        .unwrap();
+        let admitted = || {
+            LifecyclePrincipalContext::new(principal.clone())
+                .with_admitted_principal_storage(principal_store.clone(), principal_uid)
+        };
+        let running = build_lifecycle_host_state(
+            &durable_cfg,
+            LifecyclePhase::Upgrade,
+            admitted(),
+            ledger.clone(),
+        )
+        .await
+        .unwrap();
+        running.kv.set("before", vec![1]).await.unwrap();
+        let replacement = astrid_core::PrincipalUid::from_bytes([0x93; 32]);
+        principals
+            .rename(
+                principal_uid,
+                &principal,
+                astrid_core::PrincipalId::new("agent-renamed").unwrap(),
+            )
+            .unwrap();
+        principals.register(principal.clone(), replacement).unwrap();
+        assert!(running.kv.set("after", vec![2]).await.is_err());
+        assert!(
+            build_lifecycle_host_state(&durable_cfg, LifecyclePhase::Upgrade, admitted(), ledger)
+                .await
+                .is_err()
+        );
+        let new_view = principal_store
+            .principal_capsule_kv(&principal, replacement, "test")
+            .unwrap();
+        assert_eq!(new_view.get("before").await.unwrap(), None);
+        assert_eq!(new_view.get("after").await.unwrap(), None);
     }
 }
 

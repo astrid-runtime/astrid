@@ -2,7 +2,7 @@ use super::*;
 use rmcp::{ClientServiceExt as _, ServiceExt as _};
 
 use crate::process_transport::OwnedProcessTransport;
-use crate::server_process::{build_unsandboxed_command, mcp_client_lifecycle, wrap_process_tree};
+use crate::server_process::{mcp_client_lifecycle, wrap_process_tree};
 use rmcp::model::ProtocolVersion;
 
 #[derive(Clone, Default)]
@@ -31,6 +31,19 @@ impl rmcp::ServerHandler for ModernMrtrServer {
         _context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if request.name == "ping" {
+            return Ok(rmcp::model::CallToolResult::success(vec![
+                rmcp::model::ContentBlock::text("pong"),
+            ])
+            .into());
+        }
+        if request.name == "astrid_hook_intercept" {
+            let arguments = serde_json::Value::from(request.arguments);
+            return Ok(rmcp::model::CallToolResult::success(vec![
+                rmcp::model::ContentBlock::text(arguments.to_string()),
+            ])
+            .into());
+        }
         if request.input_responses.is_none() {
             let params = rmcp::model::ElicitRequestParams::FormElicitationParams {
                 meta: None,
@@ -171,8 +184,13 @@ async fn client_lifecycle_falls_back_to_legacy_initialize() {
     );
 }
 
-#[tokio::test]
-async fn modern_tool_call_drives_mrtr_through_astrid_elicitation() {
+async fn test_peer(
+    name: &str,
+) -> (
+    McpService,
+    Arc<std::sync::atomic::AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
     let server = ModernMrtrServer::default();
     let calls = Arc::clone(&server.calls);
     let (server_transport, client_transport) = tokio::io::duplex(8192);
@@ -186,10 +204,79 @@ async fn modern_tool_call_drives_mrtr_through_astrid_elicitation() {
 
     let mut capabilities = CapabilitiesHandler::new();
     capabilities.elicitation = Some(Box::new(TestElicitationHandler));
-    let client = AstridClientHandler::new("test-server", Arc::new(capabilities))
+    let client = AstridClientHandler::new(name, Arc::new(capabilities))
         .serve_with_lifecycle(client_transport, mcp_client_lifecycle())
         .await
         .expect("Astrid client should negotiate modern MCP");
+    (client, calls, server_task)
+}
+
+async fn register_test_peer(
+    manager: &ServerManager,
+    name: &str,
+) -> (
+    Arc<std::sync::atomic::AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (client, calls, server_task) = test_peer(name).await;
+    // Complete discovery with the same tools/list exchange used at registration.
+    client.list_all_tools().await.unwrap();
+    let mut entry = RunningServer::new(ServerConfig::stdio(name, "fixture"));
+    entry.service = Some(client);
+    manager.running.write().await.insert(name.to_owned(), entry);
+    (calls, server_task)
+}
+
+#[tokio::test]
+async fn tool_call_reaches_only_the_selected_generation_peer() {
+    let manager = ServerManager::new(ServersConfig::default());
+    let (old_calls, old_task) = register_test_peer(&manager, "generation-1").await;
+    let (calls, task) = register_test_peer(&manager, "generation-2").await;
+    let client = crate::McpClient::new(manager);
+    let result = client
+        .call_tool("generation-2", "ping", serde_json::Value::Null)
+        .await
+        .expect("selected peer should answer");
+    assert_eq!(result.text_content(), "pong");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(old_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    let payload = serde_json::json!({"items": [null, 7], "hook": "nested"});
+    let manager = client.server_manager();
+    let registration =
+        client.registration_handle(manager.registration("generation-2").await.unwrap());
+    let hook = registration
+        .call_hook("inspect", payload.clone())
+        .await
+        .unwrap();
+    let observed: serde_json::Value = serde_json::from_str(&hook.text_content()).unwrap();
+    assert_eq!(
+        observed,
+        serde_json::json!({"hook": "inspect", "payload": payload})
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(old_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    manager.stop("generation-2").await.unwrap();
+    let (replacement_calls, replacement_task) = register_test_peer(manager, "generation-2").await;
+    assert!(registration.call_hook("inspect", payload).await.is_err());
+    assert_eq!(
+        replacement_calls.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+
+    client.server_manager().stop_all().await.unwrap();
+    for server in [old_task, task, replacement_task] {
+        tokio::time::timeout(std::time::Duration::from_secs(1), server)
+            .await
+            .expect("server should stop after its client disconnects")
+            .expect("server task should not panic");
+    }
+}
+
+#[tokio::test]
+async fn modern_tool_call_drives_mrtr_through_astrid_elicitation() {
+    let (client, calls, server_task) = test_peer("test-server").await;
     let result = client
         .call_tool(rmcp::model::CallToolRequestParams::new("greet"))
         .await
@@ -219,6 +306,79 @@ async fn live_catalog_connection(name: &str) -> (McpService, tokio::task::JoinHa
         .unwrap();
     assert!(service.list_all_tools().await.unwrap().is_empty());
     (service, server_task)
+}
+
+#[derive(Clone)]
+struct CatalogNoticeServer;
+
+impl rmcp::ServerHandler for CatalogNoticeServer {
+    fn get_info(&self) -> rmcp::model::ServerConfig {
+        rmcp::model::ServerConfig::new(
+            rmcp::model::ServerCapabilities::builder()
+                .enable_tools()
+                .enable_tool_list_changed()
+                .build(),
+        )
+        .with_protocol_version(ProtocolVersion::V_2026_07_28)
+    }
+}
+
+#[tokio::test]
+async fn live_notification_refreshes_the_installed_catalog_directly() {
+    let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+    let name = "catalog";
+    let (server_transport, client_transport) = tokio::io::duplex(8192);
+    let (peer_tx, peer_rx) = tokio::sync::oneshot::channel();
+    let server_task = tokio::spawn(async move {
+        let service = CatalogNoticeServer.serve(server_transport).await.unwrap();
+        assert!(peer_tx.send(service.peer().clone()).is_ok());
+        let _ = service.waiting().await;
+    });
+    let deadline = std::time::Duration::from_secs(2);
+    let client = tokio::time::timeout(
+        deadline,
+        AstridClientHandler::new(name, Arc::new(CapabilitiesHandler::new()))
+            .with_catalog(Arc::downgrade(&manager))
+            .serve_with_lifecycle(client_transport, mcp_client_lifecycle()),
+    )
+    .await
+    .expect("client should negotiate")
+    .unwrap();
+    assert!(
+        tokio::time::timeout(deadline, client.list_all_tools())
+            .await
+            .expect("initial discovery should complete")
+            .unwrap()
+            .is_empty()
+    );
+    let mut row = RunningServer::new(ServerConfig::stdio(name, "fixture"));
+    row.tools.push(ToolDefinition::new("before", name));
+    row.service = Some(client);
+    manager.running.write().await.insert(name.to_owned(), row);
+
+    let peer = tokio::time::timeout(deadline, peer_rx)
+        .await
+        .expect("server should negotiate")
+        .unwrap();
+    tokio::time::timeout(deadline, peer.notify_tool_list_changed())
+        .await
+        .expect("notice should send")
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while !manager.all_tools().await.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(deadline, manager.stop(name))
+        .await
+        .expect("client should close")
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), server_task)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 #[tokio::test]
@@ -288,6 +448,22 @@ async fn only_installed_connection_can_refresh_the_visible_tool_list() {
     assert_eq!(visible.len(), 1);
     assert_eq!(visible[0].name, "current");
 
+    let registration = manager.registration(name).await.unwrap();
+    registration.cancel_negotiation();
+    assert!(manager.is_running(name).await);
+    assert!(
+        !manager
+            .apply_tool_notice(
+                name,
+                &second_identity,
+                vec![ToolDefinition::new("late", name)]
+            )
+            .await
+    );
+    assert!(client.get_tool(name, "current").await.unwrap().is_none());
+    assert!(client.list_tools().await.unwrap().is_empty());
+    assert_eq!(manager.running.read().await[name].tools[0].name, "current");
+
     manager.stop_owned(name, previous).await.unwrap();
     manager.stop(name).await.unwrap();
     assert!(client.list_tools().await.unwrap().is_empty());
@@ -299,10 +475,12 @@ async fn only_installed_connection_can_refresh_the_visible_tool_list() {
     }
 }
 
+/// Environment variable that selects the reluctant MCP subprocess fixture.
 #[cfg(unix)]
-const RELUCTANT_FIXTURE_ENV: &str = "ASTRID_MCP_RELUCTANT_FIXTURE";
+pub(super) const RELUCTANT_FIXTURE_ENV: &str = "ASTRID_MCP_RELUCTANT_FIXTURE";
+/// Environment variable whose value is the descendant pid file path.
 #[cfg(unix)]
-const RELUCTANT_DESCENDANT_PID_ENV: &str = "ASTRID_MCP_DESCENDANT_PID_FILE";
+pub(super) const RELUCTANT_DESCENDANT_PID_ENV: &str = "ASTRID_MCP_DESCENDANT_PID_FILE";
 
 #[cfg(unix)]
 struct ReluctantMcpServer;
@@ -339,8 +517,9 @@ async fn reluctant_mcp_server_fixture() {
     std::future::pending::<()>().await;
 }
 
+/// Asserts that `pid` has exited, or remains only as a non-executable zombie.
 #[cfg(unix)]
-fn assert_process_terminated(pid: nix::unistd::Pid) {
+pub(super) fn assert_process_terminated(pid: nix::unistd::Pid) {
     use nix::errno::Errno;
     use nix::sys::signal::kill;
 
@@ -379,6 +558,39 @@ fn assert_process_terminated(pid: nix::unistd::Pid) {
     );
 }
 
+#[tokio::test]
+async fn refused_stdio_start_creates_no_log_directory_or_live_registration() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let logs = temp.path().join("logs");
+    let manager = ServerManager::new(ServersConfig::default()).with_capsule_log_dir(logs.clone());
+    let registration = manager
+        .register(
+            "refused",
+            ServerConfig::stdio("refused", "unused").trusted(),
+        )
+        .await
+        .unwrap();
+    let result = manager
+        .connect_server_with_stdio_start(
+            &registration,
+            Arc::new(CapabilitiesHandler::new()),
+            None,
+            |_| {
+                assert!(
+                    manager.running.try_write().is_err(),
+                    "startup must retain the registry read guard"
+                );
+                Err(McpError::AuthorizationFailed {
+                    reason: "owner changed".to_owned(),
+                })
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(McpError::AuthorizationFailed { .. })));
+    assert!(!logs.exists());
+    assert!(!manager.is_running("refused").await);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn failed_negotiation_waits_for_the_spawned_process() {
@@ -394,10 +606,10 @@ async fn failed_negotiation_waits_for_the_spawned_process() {
     .map(str::to_owned)
     .into();
     config.args.push(pid.to_string_lossy().into_owned());
-    manager.add_server("failed-start", config).await.unwrap();
+    let registration = manager.register("failed-start", config).await.unwrap();
     let failure = tokio::time::timeout(
         std::time::Duration::from_secs(8),
-        manager.connect_server("failed-start", Arc::new(CapabilitiesHandler::new()), None),
+        manager.connect_server(&registration, Arc::new(CapabilitiesHandler::new()), None),
     )
     .await
     .unwrap()
@@ -488,7 +700,11 @@ async fn stop_awaits_rmcp_process_tree_termination() {
         .await
         .expect("register fixture server");
     manager
-        .connect_server("reluctant", Arc::new(CapabilitiesHandler::new()), None)
+        .connect_server(
+            &manager.registration("reluctant").await.unwrap(),
+            Arc::new(CapabilitiesHandler::new()),
+            None,
+        )
         .await
         .expect("connect real fixture MCP server");
 
@@ -811,59 +1027,45 @@ fn test_build_unsandboxed_command() {
 
 #[test]
 fn test_build_sandboxed_command_adds_sandbox_prefix() {
-    // Probe-gated: on Linux this needs a working bwrap to exercise the
-    // wrapper. CI runners often have bwrap installed but the kernel
-    // sysctl blocks user namespaces — sandbox_prefix() returns Err under
-    // the default Required policy. Skipping there preserves the test's
-    // intent (verify the wrapper is invoked when sandboxing is possible)
-    // without making CI dependent on host-kernel configuration.
+    let workspace = tempfile::tempdir().unwrap();
+    let manager = ServerManager::new(ServersConfig::default())
+        .with_workspace_root(workspace.path().to_owned())
+        .with_sandbox_policy(astrid_workspace::SandboxPolicy::Required);
+    let config = ServerConfig::stdio("test", "echo").with_args(["two words", "--literal", ""]);
+    let result = manager.prepare_stdio_command("test", "echo", &config);
+
     #[cfg(target_os = "linux")]
-    if !linux_sandbox_actually_available() {
-        eprintln!("skipping: bwrap probe failed — sandbox not exercised on this host");
+    if astrid_workspace::ProcessSandboxConfig::new(workspace.path())
+        .with_policy(astrid_workspace::SandboxPolicy::Required)
+        .sandbox_prefix()
+        .is_err()
+    {
+        assert!(result.is_err());
         return;
     }
-
-    let configs = ServersConfig::default();
-    let manager = ServerManager::new(configs)
-        .with_workspace_root(std::env::temp_dir().join("astrid-test-workspace"));
-
-    let config = ServerConfig::stdio("test", "echo").with_args(["hello"]);
-
-    let cmd = manager
-        .build_sandboxed_command("test", "echo", &config)
-        .expect("should build sandboxed command");
-
-    let program = cmd.as_std().get_program().to_string_lossy().to_string();
-
-    #[cfg(target_os = "linux")]
-    assert_eq!(
-        Some(program.as_str()),
-        astrid_workspace::sandbox::packaged_bwrap_path(),
-        "expected packaged bwrap wrapper, got: {program}"
-    );
-    #[cfg(target_os = "macos")]
-    assert_eq!(program, "sandbox-exec");
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    assert!(
-        std::path::Path::new(&program).is_absolute(),
-        "unsupported platform should still use resolved absolute path, got: {program}"
-    );
-}
-
-/// Linux-only: does the host kernel actually grant unprivileged user
-/// namespaces to `bwrap`? Mirrors `astrid_workspace::bwrap_available`
-/// but inlined here so the test doesn't depend on internal symbols.
-#[cfg(target_os = "linux")]
-fn linux_sandbox_actually_available() -> bool {
-    std::process::Command::new(
-        astrid_workspace::sandbox::packaged_bwrap_path().unwrap_or("/usr/bin/bwrap"),
-    )
-    .args(["--unshare-user", "--ro-bind", "/", "/", "--", "/bin/true"])
-    .stdin(std::process::Stdio::null())
-    .stdout(std::process::Stdio::null())
-    .stderr(std::process::Stdio::null())
-    .status()
-    .is_ok_and(|s| s.success())
+    assert!(result.is_err());
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::ffi::OsStr;
+        let cmd = result.expect("required sandbox must supply the platform wrapper");
+        let program = cmd.as_std().get_program();
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            program.to_str(),
+            astrid_workspace::sandbox::packaged_bwrap_path()
+        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(program, OsStr::new("sandbox-exec"));
+        let resolved = which::which("echo").unwrap();
+        let args: Vec<_> = cmd.as_std().get_args().collect();
+        assert!(args.ends_with(&[
+            resolved.as_os_str(),
+            OsStr::new("two words"),
+            OsStr::new("--literal"),
+            OsStr::new("")
+        ]));
+    }
 }
 
 #[test]
@@ -880,7 +1082,7 @@ fn test_build_sandboxed_command_resolves_absolute_binary_path() {
     let config = ServerConfig::stdio("test", "echo");
 
     let cmd = manager
-        .build_sandboxed_command("test", "echo", &config)
+        .prepare_stdio_command("test", "echo", &config)
         .expect("should build sandboxed command");
 
     // The resolved binary should appear as an absolute path — either in
@@ -914,10 +1116,22 @@ fn test_sandbox_policy_off_is_direct_opt_out() {
     let config = ServerConfig::stdio("test", "echo");
 
     let cmd = manager
-        .build_sandboxed_command("test", "echo", &config)
+        .build_sandboxed_command(
+            "test",
+            "echo",
+            &config,
+            false,
+            #[cfg(target_os = "linux")]
+            None,
+        )
         .expect("off builds a direct command");
 
-    let program = cmd.as_std().get_program().to_string_lossy().to_string();
+    let program = cmd
+        .command
+        .as_std()
+        .get_program()
+        .to_string_lossy()
+        .to_string();
     let expected = which::which("echo").expect("echo should be in PATH");
     assert_eq!(
         std::path::Path::new(&program),
@@ -934,7 +1148,7 @@ fn test_build_sandboxed_command_rejects_unresolvable_binary() {
 
     let config = ServerConfig::stdio("test", "nonexistent-binary-xyz-12345");
 
-    let result = manager.build_sandboxed_command("test", "nonexistent-binary-xyz-12345", &config);
+    let result = manager.prepare_stdio_command("test", "nonexistent-binary-xyz-12345", &config);
     assert!(result.is_err(), "unresolvable binary should fail");
     let err = result.unwrap_err().to_string();
     assert!(
@@ -946,9 +1160,9 @@ fn test_build_sandboxed_command_rejects_unresolvable_binary() {
 #[test]
 fn test_trusted_server_bypasses_sandbox() {
     let config = ServerConfig::stdio("test", "echo").trusted();
-
-    let cmd = build_unsandboxed_command("test", "echo", &config);
-
+    let cmd = ServerManager::new(ServersConfig::default())
+        .prepare_stdio_command("test", "echo", &config)
+        .unwrap();
     let program = cmd.as_std().get_program().to_string_lossy().to_string();
     assert_eq!(
         program, "echo",
@@ -998,7 +1212,7 @@ fn test_sandboxed_command_clears_env() {
     let config = ServerConfig::stdio("test", "echo").with_env("SAFE_VAR", "value");
 
     let cmd = manager
-        .build_sandboxed_command("test", "echo", &config)
+        .prepare_stdio_command("test", "echo", &config)
         .expect("should build command");
 
     let envs: Vec<_> = cmd
@@ -1051,7 +1265,7 @@ fn test_sandboxed_command_blocks_dangerous_env() {
         .with_env("SAFE_VAR", "ok");
 
     let cmd = manager
-        .build_sandboxed_command("test", "echo", &config)
+        .prepare_stdio_command("test", "echo", &config)
         .expect("should build command");
 
     let envs: Vec<_> = cmd
@@ -1091,7 +1305,7 @@ fn test_writable_root_priority_cwd_first() {
     config.cwd = Some(cwd_dir.clone());
 
     let cmd = manager
-        .build_sandboxed_command("test", "echo", &config)
+        .prepare_stdio_command("test", "echo", &config)
         .expect("should build command");
 
     let current_dir = cmd.as_std().get_current_dir();
@@ -1116,7 +1330,7 @@ fn test_writable_root_priority_workspace_second() {
     // No cwd set, should fall back to workspace_root for sandbox config.
 
     let cmd = manager
-        .build_sandboxed_command("test", "echo", &config)
+        .prepare_stdio_command("test", "echo", &config)
         .expect("should build command");
 
     // Under Off the sandbox prefix is suppressed, so the assertion is
@@ -1153,7 +1367,7 @@ fn test_relative_allowed_paths_rejected() {
     let config = ServerConfig::stdio("test", "echo")
         .with_read_path(std::path::PathBuf::from("relative/path"));
 
-    let result = manager.build_sandboxed_command("test", "echo", &config);
+    let result = manager.prepare_stdio_command("test", "echo", &config);
     assert!(
         matches!(result, Err(McpError::ConfigError(_))),
         "relative allowed_read_paths should be rejected"
@@ -1162,7 +1376,7 @@ fn test_relative_allowed_paths_rejected() {
     let config = ServerConfig::stdio("test", "echo")
         .with_write_path(std::path::PathBuf::from("another/relative"));
 
-    let result = manager.build_sandboxed_command("test", "echo", &config);
+    let result = manager.prepare_stdio_command("test", "echo", &config);
     assert!(
         matches!(result, Err(McpError::ConfigError(_))),
         "relative allowed_write_paths should be rejected"
@@ -1178,7 +1392,7 @@ fn test_double_quote_in_paths_rejected() {
     let config = ServerConfig::stdio("test", "echo")
         .with_read_path(std::path::PathBuf::from("/data/tricky\"path"));
 
-    let result = manager.build_sandboxed_command("test", "echo", &config);
+    let result = manager.prepare_stdio_command("test", "echo", &config);
     assert!(
         matches!(result, Err(McpError::ConfigError(_))),
         "paths with double-quotes should be rejected to prevent SBPL injection"
@@ -1187,7 +1401,7 @@ fn test_double_quote_in_paths_rejected() {
     let config = ServerConfig::stdio("test", "echo")
         .with_write_path(std::path::PathBuf::from("/output/also\"bad"));
 
-    let result = manager.build_sandboxed_command("test", "echo", &config);
+    let result = manager.prepare_stdio_command("test", "echo", &config);
     assert!(
         matches!(result, Err(McpError::ConfigError(_))),
         "write paths with double-quotes should also be rejected"
@@ -1249,7 +1463,7 @@ fn test_build_sandboxed_command_rejects_non_utf8_workspace_root() {
     let manager = ServerManager::new(configs).with_workspace_root(bad_path);
 
     let config = ServerConfig::stdio("test", "echo");
-    let result = manager.build_sandboxed_command("test", "echo", &config);
+    let result = manager.prepare_stdio_command("test", "echo", &config);
     assert!(
         matches!(result, Err(McpError::ConfigError(_))),
         "non-UTF-8 workspace root should be rejected through build_sandboxed_command, got: {result:?}"

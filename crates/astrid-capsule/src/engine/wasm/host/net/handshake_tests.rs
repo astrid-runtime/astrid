@@ -43,27 +43,24 @@ fn challenge_signature_verifies_against_registered_key() {
     let message = principal_auth_challenge_message(principal.as_str(), &nonce_hex);
     let signature = keypair.sign(message.as_bytes()).to_hex();
 
+    // An earlier valid registration need not be the signer. The returned
+    // fingerprint must identify the public key that actually verified.
+    let other = astrid_crypto::KeyPair::generate();
+    let other_registered = full_device(&other);
     // A registered key over the exact challenge message verifies, returning
     // THAT device's key_id so the connection can be scoped to it.
     assert_eq!(
         verify_signature_against_keys(
             &principal,
-            std::slice::from_ref(&registered),
+            &[other_registered.clone(), registered.clone()],
             &nonce_hex,
             &signature
-        )
-        .map(|(id, registration)| {
-            assert_eq!(registration, registered.registration_id);
-            id
-        })
-        .as_deref(),
-        Ok(registered.key_id.as_str()),
+        ),
+        Ok((registered.key_id.clone(), registered.registration_id)),
         "valid signature must verify and return the matched device key_id"
     );
 
     // A DIFFERENT key fails.
-    let other = astrid_crypto::KeyPair::generate();
-    let other_registered = full_device(&other);
     assert!(
         verify_signature_against_keys(&principal, &[other_registered], &nonce_hex, &signature)
             .is_err(),
@@ -170,8 +167,16 @@ async fn handshake_unsigned_returns_no_principal() {
     let home = AstridHome::from_path(dir.path());
 
     let tok_hex = tok.to_hex();
+    let directory = PrincipalDirectory::default();
     let server_task = tokio::spawn(async move {
-        validate_handshake(&mut server, &tok, &home, &DeviceSessions::default()).await
+        validate_handshake(
+            &mut server,
+            &tok,
+            &home,
+            &DeviceSessions::default(),
+            &directory,
+        )
+        .await
     });
 
     // Legacy single-frame client: no claimed_principal, no signature.
@@ -229,11 +234,15 @@ async fn sign_challenge<S: AsyncRead + AsyncWrite + Unpin>(
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn socket_accept_and_poll_authenticate_against_the_configured_home() {
-    use crate::engine::wasm::bindings::astrid::net::host::{Host, HostUnixListener};
+    use crate::engine::wasm::bindings::astrid::ipc::host::Host as IpcHost;
+    use crate::engine::wasm::bindings::astrid::net::host::{
+        Host, HostTcpStream, HostUnixListener, NetReadStatus,
+    };
     use crate::engine::wasm::test_fixtures::minimal_host_state;
     use crate::profile_cache::PrincipalProfileCache;
     use astrid_core::local_transport;
     use std::sync::Arc;
+    use wasmtime::component::Resource;
 
     let principal = PrincipalId::new("socket-home-test").unwrap();
     let keypair = astrid_crypto::KeyPair::generate();
@@ -243,8 +252,16 @@ async fn socket_accept_and_poll_authenticate_against_the_configured_home() {
     let token = Arc::new(token());
     let mut state = minimal_host_state(tokio::runtime::Handle::current());
     state.profile_cache = Some(Arc::new(PrincipalProfileCache::with_home(home)));
+    let uid = PrincipalUid::from_bytes([7; 32]);
+    state
+        .principal_directory
+        .register(principal.clone(), uid)
+        .unwrap();
     state.session_token = Some(token.clone());
     state.cli_socket_listener = Some(Arc::new(tokio::sync::Mutex::new(listener)));
+    state.has_uplink_capability = true;
+    state.system_runtime = true;
+    state.ipc_publish_patterns = vec!["client.v1.*".into()];
 
     for poll in [false, true] {
         let slot = state.bind_unix().unwrap();
@@ -256,12 +273,9 @@ async fn socket_accept_and_poll_authenticate_against_the_configured_home() {
             } else {
                 state.accept(slot).unwrap()
             };
-            let identity = crate::engine::wasm::bindings::astrid::request_context::host::Host::connection_principal(
-                &mut state,
-                stream,
-            )
-            .unwrap();
-            (state, identity)
+            let rep = stream.rep();
+            let identity = crate::engine::wasm::bindings::astrid::request_context::host::Host::connection_principal(&mut state, stream).unwrap();
+            (state, identity, rep)
         });
         let guard = cancel.drop_guard();
         tokio::time::timeout(
@@ -271,9 +285,41 @@ async fn socket_accept_and_poll_authenticate_against_the_configured_home() {
         .await
         .unwrap();
         let identity;
-        (state, identity) = server.await.unwrap();
+        let rep;
+        (state, identity, rep) = server.await.unwrap();
         let _ = guard.disarm();
         assert_eq!(identity.as_deref(), Some(principal.as_str()));
+        let topic = "client.v1.sample";
+        let mut events = state.event_bus.subscribe_topic(topic);
+        let frame = br#"{"topic":"client.v1.sample","payload":{}}"#;
+        client
+            .write_u32(u32::try_from(frame.len()).unwrap())
+            .await
+            .unwrap();
+        client.write_all(frame).await.unwrap();
+        assert!(matches!(
+            HostTcpStream::read(&mut state, Resource::new_borrow(rep)).unwrap(),
+            NetReadStatus::Data(data) if data == frame
+        ));
+        IpcHost::publish_as(&mut state, topic.into(), "{}".into(), "ignored".into())
+            .await
+            .unwrap();
+        let event = events.try_recv().unwrap();
+        let astrid_events::AstridEvent::Ipc { message, .. } = event.as_ref() else {
+            panic!("expected forwarded IPC message");
+        };
+        assert_eq!(message.transport_principal_uid, Some(*uid.as_bytes()));
+        let key = DeviceKeyId::new(full_device(&keypair).key_id).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            state
+                .device_sessions
+                .retire(&principal, &key)
+                .await
+                .unwrap();
+            assert_eq!(client.read(&mut [0u8; 1]).await.unwrap(), 0);
+        })
+        .await
+        .expect("retirement must close the accepted resource on both listener paths");
     }
 }
 
@@ -282,28 +328,92 @@ async fn handshake_signed_returns_verified_principal() {
     let principal = PrincipalId::new("alice").expect("valid principal");
     let keypair = astrid_crypto::KeyPair::generate();
     let (_dir, home) = home_with_registered_key(&principal, &keypair);
+    let saved = astrid_core::PrincipalProfile::load(&home, &principal).unwrap();
+    let expected = &saved.auth.public_keys[0];
+    assert!(expected.registration_id.is_some());
 
     let (mut server, mut client) = tokio::io::duplex(16 * 1024);
     let tok = token();
     let tok_hex = tok.to_hex();
+    let directory = PrincipalDirectory::default();
+    let uid = PrincipalUid::from_bytes([11; 32]);
+    directory.register(principal.clone(), uid).unwrap();
     let server_task = tokio::spawn(async move {
-        validate_handshake(&mut server, &tok, &home, &DeviceSessions::default()).await
+        validate_handshake(
+            &mut server,
+            &tok,
+            &home,
+            &DeviceSessions::default(),
+            &directory,
+        )
+        .await
     });
 
     sign_challenge(&mut client, tok_hex, &principal, &keypair).await;
 
     let verified = server_task.await.unwrap().expect("handshake ok");
-    let expected_key_id = full_device(&keypair).key_id;
     assert_eq!(
-        verified.map(|(p, key, registration, _session)| {
-            assert!(
-                registration.is_some(),
-                "saved device registration must be returned"
-            );
-            (p, key)
-        }),
-        Some((principal, expected_key_id)),
+        verified.map(|signed| (
+            signed.principal,
+            signed.uid,
+            signed.key_id,
+            signed.session.registration()
+        )),
+        Some((
+            principal,
+            uid,
+            expected.key_id.clone(),
+            expected.registration_id
+        )),
         "a valid signed handshake yields the verified principal and matched device key_id"
+    );
+}
+
+#[tokio::test]
+async fn signed_challenge_rejects_alias_replaced_before_signature() {
+    let principal = PrincipalId::new("replaced").unwrap();
+    let keypair = astrid_crypto::KeyPair::generate();
+    let (_dir, home) = home_with_registered_key(&principal, &keypair);
+    let directory = PrincipalDirectory::default();
+    let uid = PrincipalUid::from_bytes([12; 32]);
+    directory.register(principal.clone(), uid).unwrap();
+    let server_directory = directory.clone();
+    let (mut server, mut client) = tokio::io::duplex(16 * 1024);
+    let tok = token();
+    let mut request = HandshakeRequest {
+        token: tok.to_hex(),
+        protocol_version: PROTOCOL_VERSION,
+        client_version: "test".into(),
+        claimed_principal: Some(principal.to_string()),
+        signature: None,
+    };
+    let server_task = tokio::spawn(async move {
+        validate_handshake(
+            &mut server,
+            &tok,
+            &home,
+            &DeviceSessions::default(),
+            &server_directory,
+        )
+        .await
+    });
+    let response: HandshakeResponse = client_send_recv(&mut client, &request).await;
+    let nonce = response.challenge.unwrap();
+    directory
+        .rename(uid, &principal, PrincipalId::new("former-owner").unwrap())
+        .unwrap();
+    directory
+        .register(principal.clone(), PrincipalUid::from_bytes([13; 32]))
+        .unwrap();
+
+    let message = principal_auth_challenge_message(principal.as_str(), &nonce);
+    request.signature = Some(keypair.sign(message.as_bytes()).to_hex());
+    let response: HandshakeResponse = client_send_recv(&mut client, &request).await;
+
+    assert!(!response.is_ok());
+    assert_eq!(
+        server_task.await.unwrap().unwrap_err(),
+        "principal identity changed during handshake"
     );
 }
 
@@ -316,8 +426,18 @@ async fn handshake_bad_signature_fails_closed() {
     let (mut server, mut client) = tokio::io::duplex(16 * 1024);
     let tok = token();
     let tok_hex = tok.to_hex();
+    let directory = PrincipalDirectory::default();
+    let uid = PrincipalUid::from_bytes([11; 32]);
+    directory.register(principal.clone(), uid).unwrap();
     let server_task = tokio::spawn(async move {
-        validate_handshake(&mut server, &tok, &home, &DeviceSessions::default()).await
+        validate_handshake(
+            &mut server,
+            &tok,
+            &home,
+            &DeviceSessions::default(),
+            &directory,
+        )
+        .await
     });
 
     let first = HandshakeRequest {

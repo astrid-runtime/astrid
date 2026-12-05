@@ -2,7 +2,7 @@
 //!
 //! The writer takes slots from the front of the lanes (global queue order,
 //! so every chain's FIFO order is kept) and appends them with one
-//! `append_batch_with_principal` call. That call signs the entries in slice
+//! `append_batch_with_attribution` call. That call signs the entries in slice
 //! order against each chain's durable head and commits the batch atomically
 //! under the audit log's durable append lock, so the chain position and the
 //! signature are assigned where they become durable. A failed batch is
@@ -360,9 +360,11 @@ impl Writer<'_> {
                 .iter()
                 .map(|slot| slot.request(&self.config.session))
                 .collect();
-            let results = self
-                .runtime
-                .block_on(self.config.audit_log.append_batch_with_principal(requests));
+            let results = self.runtime.block_on(
+                self.config
+                    .audit_log
+                    .append_batch_with_attribution(requests),
+            );
             let error = if results.len() == slots.len() {
                 results
                     .into_iter()

@@ -15,8 +15,10 @@ use std::sync::Arc;
 mod anchor_marks;
 mod append;
 mod append_batch;
+mod binding;
 pub(crate) mod blind_move;
 mod census;
+mod debug;
 #[cfg(test)]
 mod frozen;
 mod global;
@@ -34,6 +36,7 @@ mod paging_session;
 mod prune_chain;
 mod prune_finish;
 mod receipt_history;
+mod replay;
 mod retention_hold;
 mod sealed_segments;
 mod system;
@@ -888,12 +891,14 @@ impl AuditStorage for KvAuditStorage {
             Some(bytes) => {
                 let entry: AuditEntry = serde_json::from_slice(&bytes)
                     .map_err(|e| AuditError::SerializationError(e.to_string()))?;
-                if &entry.id != id {
-                    return Err(AuditError::StorageError(format!(
-                        "stored audit entry does not match lookup ID {id}"
-                    )));
-                }
-                Ok(Some(entry))
+                binding::Index::Entry(id.0.as_u128())
+                    .bind(entry, helpers::entry_coordinates)
+                    .map(Some)
+                    .map_err(|()| {
+                        AuditError::StorageError(format!(
+                            "stored audit entry does not match lookup ID {id}"
+                        ))
+                    })
             },
             None => Ok(None),
         }
@@ -986,12 +991,6 @@ impl AuditStorage for KvAuditStorage {
             .close()
             .await
             .map_err(|e| AuditError::StorageError(e.to_string()))
-    }
-}
-
-impl std::fmt::Debug for KvAuditStorage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("KvAuditStorage").finish_non_exhaustive()
     }
 }
 

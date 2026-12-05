@@ -1,15 +1,15 @@
 //! Order lease publication against disable and deletion without holding a lock
 //! while a provider callback path is being prepared.
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use astrid_core::storage_provider::StorageMountId;
 use astrid_core::{PrincipalId, PrincipalUid};
 
-use super::{Kernel, StorageMountLeaseState, cleanup_resource};
+use super::lease_authority::reservation::{RequesterKey, RequesterRetirement, Reservation};
+use super::{Kernel, StorageMountLeaseState, retire_lease};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum Requester {
     Registered(PrincipalUid),
     // Global management authority can have a profile without a storage UID.
@@ -28,30 +28,25 @@ impl Requester {
         }
     }
 
-    /// Delete, and a disable whose captured binding is still current, match
-    /// the UID and any management lease for the alias. A mismatched disable
-    /// passes `generation_only` so a registered capture does not also revoke
-    /// a no-UID replacement that now uses the alias.
-    fn covers(
+    fn retiring(
         &self,
         alias: &PrincipalId,
         uid: Option<PrincipalUid>,
-        generation_only: bool,
+        scope: RequesterRetirement,
     ) -> bool {
+        self.key()
+            .retires(alias.as_str(), uid.map(|id| *id.as_bytes()), scope)
+    }
+
+    fn key(&self) -> RequesterKey<'_> {
         match self {
-            Self::Registered(id) => Some(*id) == uid,
-            Self::Management(name) => name == alias && !(generation_only && uid.is_some()),
+            Self::Registered(id) => RequesterKey::Registered(*id.as_bytes()),
+            Self::Management(name) => RequesterKey::Management(name.as_str()),
         }
     }
 }
 
-impl StorageMountLeaseState {
-    pub(super) fn is_owned_by(&self, caller: Option<astrid_core::PrincipalUid>) -> bool {
-        self.requester.uid().is_some() && self.requester.uid() == caller
-    }
-}
-
-type Reservations = HashMap<StorageMountId, Option<Requester>>;
+type Reservations = HashMap<StorageMountId, Reservation<Requester>>;
 
 #[derive(Default)]
 pub(crate) struct PendingMountIssues(
@@ -111,7 +106,7 @@ impl PendingMountIssues {
 }
 
 impl PendingMountIssues {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Reservations> {
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, Reservations> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -150,7 +145,7 @@ impl<'a> Issue<'a> {
         if pending.contains_key(&id) || kernel.storage_mounts.contains_key(&id) {
             return Err("storage mount identity already allocated".to_owned());
         }
-        pending.insert(id, Some(requester));
+        pending.insert(id, Reservation::Preparing(requester));
         Ok(Self { issues, id })
     }
 
@@ -158,7 +153,7 @@ impl<'a> Issue<'a> {
         self,
         kernel: &Kernel,
         state: &Arc<StorageMountLeaseState>,
-        start_listener: impl FnOnce(),
+        start_listener: impl FnOnce(Arc<StorageMountLeaseState>),
     ) -> bool {
         #[cfg(test)]
         {
@@ -173,22 +168,33 @@ impl<'a> Issue<'a> {
                     .expect("test must release prepared listener");
             }
         }
-        self.publish(|| {
-            kernel
-                .storage_mounts
-                .insert(state.mount_id, Arc::clone(state));
-            start_listener();
-        })
+        let scope = &state.issued.scope;
+        let matches_mount =
+            self.id == scope.id && std::ptr::eq(self.issues, &kernel.pending_mount_issues);
+        self.publish(
+            |requester| matches_mount && requester == &scope.requester,
+            state,
+            |published| {
+                kernel
+                    .storage_mounts
+                    .insert(published.issued.scope.id, Arc::clone(published));
+                start_listener(Arc::clone(published));
+            },
+        )
     }
 
-    fn publish(self, install: impl FnOnce()) -> bool {
-        let pending = self.issues.lock();
-        if !matches!(pending.get(&self.id), Some(Some(_))) {
+    fn publish<L>(
+        self,
+        matches_scope: impl FnOnce(&Requester) -> bool,
+        lease: L,
+        install: impl FnOnce(L),
+    ) -> bool {
+        let mut pending = self.issues.lock();
+        let Some(reservation) = pending.get_mut(&self.id) else {
             return false;
-        }
-        install();
-        drop(pending);
-        true
+        };
+        let matches_scope = reservation.requester().is_some_and(matches_scope);
+        reservation.publish_and_install(matches_scope, lease, install)
     }
 }
 
@@ -212,34 +218,29 @@ pub(crate) async fn retire_disabled_alias(
     captured: Option<PrincipalUid>,
 ) -> Result<(), String> {
     let observed = kernel.principal_directory.uid_for(alias).ok();
-    let (_uid, mut rebound) = disable_drain(captured, observed);
-    // The pre-drain sample decides selection. A stable alias uses the same
-    // match as delete. A mismatch closes only the captured generation and
-    // leaves a replacement's management lease in place.
-    let generation_only = captured != observed;
-    retire_matching(kernel, alias, captured, generation_only).await;
+    let scope = disable_scope(captured, observed);
+    retire_matching(kernel, alias, captured, scope).await;
     // The directory can change while published mounts are being removed.
     // A success after that change would hide a generation this drain did not select.
-    if kernel.principal_directory.uid_for(alias).ok() != observed {
-        rebound = true;
-    }
-    if rebound {
-        Err("storage mount requester changed while disabling".to_owned())
-    } else {
+    let after = kernel.principal_directory.uid_for(alias).ok();
+    if scope.stable_through_drain(
+        observed.map(|uid| *uid.as_bytes()),
+        after.map(|uid| *uid.as_bytes()),
+    ) {
         Ok(())
+    } else {
+        Err("storage mount requester changed while disabling".to_owned())
     }
 }
 
-fn disable_drain(
+fn disable_scope(
     captured: Option<PrincipalUid>,
     observed: Option<PrincipalUid>,
-) -> (Option<PrincipalUid>, bool) {
-    match (captured, observed) {
-        (Some(original), Some(current)) if original == current => (Some(original), false),
-        (Some(original), _) => (Some(original), true),
-        (None, None) => (None, false),
-        (None, Some(_)) => (None, true),
-    }
+) -> RequesterRetirement {
+    RequesterRetirement::for_disable(
+        captured.map(|uid| *uid.as_bytes()),
+        observed.map(|uid| *uid.as_bytes()),
+    )
 }
 
 pub(crate) async fn retire_requester(
@@ -247,43 +248,39 @@ pub(crate) async fn retire_requester(
     alias: &PrincipalId,
     uid: Option<PrincipalUid>,
 ) {
-    retire_matching(kernel, alias, uid, false).await;
+    retire_matching(kernel, alias, uid, RequesterRetirement::AliasAndCaptured).await;
 }
 
 async fn retire_matching(
     kernel: &Kernel,
     alias: &PrincipalId,
     uid: Option<PrincipalUid>,
-    generation_only: bool,
+    scope: RequesterRetirement,
 ) {
     let retired = {
         let mut pending = kernel.pending_mount_issues.lock();
         for reservation in pending.values_mut() {
-            if reservation
-                .as_ref()
-                .is_some_and(|requester| requester.covers(alias, uid, generation_only))
-            {
-                // Keep this mount ID reserved until its preparation unwinds.
-                *reservation = None;
-            }
+            let affected = reservation
+                .requester()
+                .is_some_and(|requester| requester.retiring(alias, uid, scope));
+            reservation.retire(affected);
         }
         let mut retired = Vec::new();
         for lease in kernel.storage_mounts.iter() {
-            if lease.requester.covers(alias, uid, generation_only) {
-                lease.revoked.store(true, Ordering::Release);
-                let _ = lease.shutdown_tx.send(true);
-                retired.push(Arc::clone(lease.value()));
+            if let Some(sealed) = lease.issued.scope.requester.key().seal_matching(
+                alias.as_str(),
+                uid.map(|id| *id.as_bytes()),
+                scope,
+                lease.value(),
+                |state| state.seal_callbacks(),
+            ) {
+                retired.push(Arc::clone(sealed));
             }
         }
         retired
     };
-    if retired.is_empty() {
-        return;
-    }
-    let _drain = kernel.storage_mount_mutations.lock().await;
     for state in retired {
-        kernel.storage_mounts.remove(&state.mount_id);
-        cleanup_resource(&state.resource_path, &state.callback_path);
+        retire_lease(Some(kernel), &state).await;
     }
 }
 
@@ -309,29 +306,12 @@ mod tests {
         .unwrap();
         retire_requester(&kernel, &renamed, Some(uid)).await;
         assert!(Issue::begin(&kernel, id, Requester::Registered(uid)).is_err());
-        assert!(!prepared.publish(|| panic!("retired issue published")));
-        assert!(other.publish(|| {}));
+        assert!(!prepared.publish(|_| true, (), |()| panic!("retired issue published")));
+        assert!(other.publish(|_| true, (), |()| {}));
         assert!(kernel.pending_mount_issues.lock().is_empty());
         let abandoned = Issue::begin(&kernel, id, Requester::Registered(uid)).unwrap();
         drop(abandoned);
         assert!(kernel.pending_mount_issues.lock().is_empty());
-    }
-
-    #[test]
-    fn disable_drain_keeps_the_captured_uid_when_the_alias_changes() {
-        let original = PrincipalUid::from_bytes([0x11; 32]);
-        let replacement = PrincipalUid::from_bytes([0x22; 32]);
-        assert_eq!(
-            disable_drain(Some(original), Some(original)),
-            (Some(original), false)
-        );
-        assert_eq!(
-            disable_drain(Some(original), Some(replacement)),
-            (Some(original), true)
-        );
-        assert_eq!(disable_drain(Some(original), None), (Some(original), true));
-        assert_eq!(disable_drain(None, None), (None, false));
-        assert_eq!(disable_drain(None, Some(replacement)), (None, true));
     }
 
     #[tokio::test]
@@ -352,10 +332,13 @@ mod tests {
             .expect_err("missing binding is a different generation");
         assert!(error.contains("storage mount requester changed while disabling"));
         let pending = kernel.pending_mount_issues.lock();
-        assert!(matches!(pending.get(&registered_id), Some(None)));
+        assert!(matches!(
+            pending.get(&registered_id),
+            Some(Reservation::Closed)
+        ));
         assert!(matches!(
             pending.get(&management_id),
-            Some(Some(Requester::Management(_)))
+            Some(Reservation::Preparing(Requester::Management(_)))
         ));
         drop(pending);
         drop(registered);
@@ -389,11 +372,17 @@ mod tests {
             .await
             .expect("stable binding disables");
         let pending = kernel.pending_mount_issues.lock();
-        assert!(matches!(pending.get(&registered_id), Some(None)));
-        assert!(matches!(pending.get(&management_id), Some(None)));
+        assert!(matches!(
+            pending.get(&registered_id),
+            Some(Reservation::Closed)
+        ));
+        assert!(matches!(
+            pending.get(&management_id),
+            Some(Reservation::Closed)
+        ));
         assert!(matches!(
             pending.get(&other_id),
-            Some(Some(Requester::Management(_)))
+            Some(Reservation::Preparing(Requester::Management(_)))
         ));
         drop(pending);
         drop(registered);

@@ -1,0 +1,529 @@
+# Hosted guest effect register
+
+## Guest host implementation inventory
+
+The function and implicit destructor counts below come from the resolved kernel world. Each adapter path is relative to `crates/astrid-capsule/src/engine/wasm/host`. The table identifies where to start tracing each family. A trace must also account for callbacks, shared backends and errors that publish state before returning.
+
+| Interface | Functions | Drops | Adapter | Effect obligation |
+| --- | ---: | ---: | --- | --- |
+| `astrid:approval/host@1.0.0` | 1 | 0 | `approval.rs` | Bind the action, target, requester and responder through approval, allowance lookup and persistence. |
+| `astrid:elicit/host@1.0.0` | 2 | 0 | `elicit.rs` | Bind requested input or secret presence to the principal and responder. Account for release of the reply. |
+| `astrid:fs/host@1.0.0` | 23 | 1 | `fs/mod.rs` | Trace implemented path operations through the selected mount or filesystem. The guest file-handle constructor and positional methods return errors. Its destructor returns success without performing I/O. |
+| `astrid:guest/lifecycle@1.0.0` | 0 | 0 | `mod.rs` | This imported interface declares types only. Guest lifecycle invocation uses the configured linker. |
+| `astrid:http/host@1.0.0` | 8 | 1 | `http/mod.rs` | Bind the V1 request, redirects, credentials and response stream to their admitted destinations. |
+| `astrid:http/host@1.1.0` | 15 | 2 | `http/mod.rs` | Also account for request options, streamed uploads, trailers and ownership of the upload and response resources. |
+| `astrid:identity/host@1.0.0` | 5 | 0 | `identity.rs` | Bind resolve, link, unlink, user creation and link disclosure to their exact store arguments after capacity and policy waits. |
+| `astrid:io/error@1.0.0` | 1 | 1 | `io.rs` | Account for error description disclosure and release of the selected error resource. |
+| `astrid:io/poll@1.0.0` | 3 | 1 | `io.rs` | Preserve resource identity, cancellation and accounting through readiness observation and blocking. |
+| `astrid:io/streams@1.0.0` | 15 | 2 | `io.rs` | Bind reads, writes, flushes and splices to the actual resource table entries, including both ends of a splice. |
+| `astrid:ipc/host@1.0.0` | 7 | 1 | `ipc.rs` | Preserve producer, recipient, topic and subscription authority through publication, receive and destruction. |
+| `astrid:kv/host@1.0.0` | 7 | 0 | `kv.rs` | Bind each lookup, scan, write, prefix clear and compare-and-swap to the admitted principal and namespace. |
+| `astrid:net/host@1.0.0` | 47 | 4 | `net/mod.rs` | Account for socket creation, accept, peer identity, connected I/O, socket options and close on each transport. |
+| `astrid:process/host@1.0.0` | 27 | 1 | `process/compat.rs` | Trace legacy request translation, launch and child-handle operations into the shared process implementation. |
+| `astrid:process/host@1.1.0` | 27 | 1 | `process/mod.rs` | Bind executable, environment, roots, descriptors and process generation across launch, signals, wait and cleanup. |
+| `astrid:request-context/host@1.0.0` | 2 | 0 | `request_context.rs` | Bind returned caller and owner observations to the borrowed connection and its current registration. |
+| `astrid:sys/host@1.0.0` | 10 | 0 | `sys.rs` | Account for config and capability disclosure, log writes, readiness, sleep, clock and randomness. |
+| `astrid:uplink/host@1.0.0` | 2 | 0 | `uplink.rs` | Bind registration and queued inbound delivery to the capsule, selected uplink and platform identity. |
+
+### Filesystem effect register
+
+The following rows exhaust `astrid:fs/host@1.0.0` in the resolved kernel world.
+They describe source-observed adapter behavior, not verified refinement. A
+`refuses` row returns an error before the adapter calls the VFS; its absence of
+native effects still needs a machine-checked production argument. The live
+operations use `resolve_guest_path`, `admit_vfs` and `with_vfs_operation` in
+`fs/mod.rs`; the selected mount, path, native callback and final bytes remain
+refinement obligations. The live adapters also admit or publish audit events;
+their audit sink effects and error paths need the same correspondence. The
+implicit destructor releases a guest resource but does not perform native file
+I/O in its adapter.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `file-handle.read-at` | Refuses; no positional read | `fs/file_handle.rs` | Prove no native read or disclosure. |
+| `file-handle.write-at` | Refuses; no positional write | `fs/file_handle.rs` | Prove no native write. |
+| `file-handle.sync-data` | Refuses; no file sync | `fs/file_handle.rs` | Prove no native sync. |
+| `file-handle.sync-all` | Refuses; no file sync | `fs/file_handle.rs` | Prove no native sync. |
+| `file-handle.stat` | Refuses; no metadata read | `fs/file_handle.rs` | Prove no native stat or disclosure. |
+| `file-handle.set-len` | Refuses; no truncate | `fs/file_handle.rs` | Prove no native truncate. |
+| `fs-open` | Refuses; no file handle allocated | `fs/mod.rs` | Prove no native open or resource insertion. |
+| `fs-exists` | Probes existence at the resolved VFS path | `fs/mod.rs` | Bind returned boolean to the admitted path and mount. |
+| `fs-mkdir` | Probes parent then creates at the resolved VFS path | `fs/mod.rs` | Bind parent check and final create to the admitted target under races. |
+| `fs-mkdir-all` | Creates directories at the resolved VFS path | `fs/mod.rs` | Bind every created component to the admitted target. |
+| `fs-readdir` | Discloses names at the resolved VFS directory | `fs/mod.rs` | Bind returned names to that directory and caller generation. |
+| `fs-stat` | Discloses metadata at the resolved VFS path | `fs/mod.rs` | Bind returned metadata to that path and caller generation. |
+| `fs-stat-symlink` | Refuses; no symlink metadata read | `fs/mod.rs` | Prove no native lstat or disclosure. |
+| `fs-unlink` | Deletes at the resolved VFS path | `fs/mod.rs` | Bind the actual deleted object to the admitted target under races. |
+| `read-file` | Stats, opens, reads and closes the resolved VFS file | `fs/mod.rs` | Bind returned bytes and size limit to the selected object under races. |
+| `write-file` | Opens, writes and closes the resolved VFS file | `fs/mod.rs` | Bind bytes, audit hash and final object to the admitted target. |
+| `fs-append` | Refuses; no append | `fs/mod.rs` | Prove no native write. |
+| `fs-copy` | Refuses; no copy | `fs/mod.rs` | Prove no native read or write. |
+| `fs-rename` | Refuses; no rename | `fs/mod.rs` | Prove no native rename. |
+| `fs-remove-dir-all` | Refuses; no recursive deletion | `fs/mod.rs` | Prove no native deletion. |
+| `fs-canonicalize` | Refuses; no canonical path disclosure | `fs/mod.rs` | Prove no native path lookup or disclosure. |
+| `fs-read-link` | Refuses; no link-target disclosure | `fs/mod.rs` | Prove no native readlink or disclosure. |
+| `fs-hard-link` | Refuses; no hard link | `fs/mod.rs` | Prove no native link creation. |
+| `[drop]file-handle` | Releases the guest resource; no native file I/O in adapter | `fs/file_handle.rs` | Bind resource-table disposal; prove no native file effect. |
+
+### IO poll effect register
+
+These rows exhaust `astrid:io/poll@1.0.0` in the resolved kernel world. The
+pollable's resource-table index is the immediate target, but the underlying
+readiness future may observe or mutate an IPC, network, HTTP or process object.
+In particular, TCP-listener readiness can accept a connection, reserve a stream
+slot, store that connection and emit an audit event before the `poll` import
+returns. Main-based
+PR #2607 fixes a reproduced cancellation stall in `poll` and `block`; until it
+lands and is integrated, the hosted proof branch still has the old synchronous
+wait. Even after that fix, the resource's creation-time principal and generation,
+the exact underlying object, and the correspondence of Wasmtime's table lookups
+to the checked authority model remain open. The WIT also promises a possible
+per-principal cap below 256; the current adapter only applies the hard cap.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `poll` | Polls the supplied representations and reveals ready indices; a TCP-listener future may accept and reserve a connection | `io.rs` | Bind every representation to its creating principal, generation and underlying object; prove callback effects, returned indices and cancellation under retirement. |
+| `pollable.ready` | Checks one resource-table entry; an immediately ready TCP listener may accept and reserve a connection | `io.rs` | Bind the callback target and caller before its effect; reject retired authority before disclosure. |
+| `pollable.block` | Waits on one entry; a TCP-listener future may accept and reserve a connection | `io.rs` | Bind its creating principal and generation; prove callback effects, cancellation and no late readiness after retirement. |
+| `[drop]pollable` | Deletes the pollable and possibly its owned parent resource | `io.rs` | Bind child/parent disposal to the exact table entry and account for any native cleanup effect. |
+
+### IO stream effect register
+
+These rows exhaust `astrid:io/streams@1.0.0`. Immediate methods use a typed
+table lookup and the current principal-directory binding; blocking methods
+also acquire I/O capacity and retain an invocation and device admission while
+polling the WASI future. The dynamic stream's creation-time owner and native
+backend are not encoded in its table entry. A successful admission for the
+current caller therefore does not yet prove that the selected stream belongs
+to that caller or that bytes reach only the stated native endpoint. Returned
+byte counts, closed/error conversion, partial writes and disposal need the same
+production correspondence.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `input-stream.read` | Reads and discloses up to the requested length from a dynamic input stream | `io.rs` | Bind selected stream, native source, actual bytes and caller generation. |
+| `input-stream.blocking-read` | Waits for input, then reads and discloses bytes | `io.rs` | Bind source and bytes through each wait, cancellation and final disclosure. |
+| `input-stream.skip` | Consumes bytes without returning their contents | `io.rs` | Bind consumed count and actual native source to admission. |
+| `input-stream.blocking-skip` | Waits, then consumes input bytes | `io.rs` | Bind the source and consumed count across waits and retirement. |
+| `input-stream.subscribe` | Creates a child readiness pollable for the input stream | `io.rs` | Bind the child to its parent, creator and future callback effects. |
+| `output-stream.check-write` | Discloses the current write permit for a dynamic output stream | `io.rs` | Bind the permit to the selected destination and current owner. |
+| `output-stream.write` | Writes guest bytes to the selected output stream | `io.rs` | Bind the original payload, permit and actual native destination. |
+| `output-stream.blocking-write-and-flush` | Segments guest bytes, writes and flushes the output stream | `io.rs` | Bind every segment and flush through cancellation and partial completion. |
+| `output-stream.flush` | Requests a flush on the selected output stream | `io.rs` | Bind the dirty output and actual flush target to admission. |
+| `output-stream.blocking-flush` | Waits for flush completion | `io.rs` | Bind completed bytes and destination across wait and retirement. |
+| `output-stream.subscribe` | Creates a child readiness pollable for the output stream | `io.rs` | Bind the child to its parent, creator and future callback effects. |
+| `output-stream.write-zeroes` | Writes the requested number of zero bytes | `io.rs` | Bind actual count, permit and native destination. |
+| `output-stream.blocking-write-zeroes-and-flush` | Segments zero-fill writes and flushes | `io.rs` | Bind each count and flush across cancellation and partial completion. |
+| `output-stream.splice` | Reads from one stream and writes to another in one host call | `io.rs` | Bind both resource identities, read bytes, permit and output target. |
+| `output-stream.blocking-splice` | Waits for both ends and transfers bytes | `io.rs` | Bind both identities and each transferred chunk across waits and retirement. |
+| `[drop]input-stream` | Disposes the input stream and any native resource it owns | `io.rs` | Prove the selected table entry and child-edge refusal match backend disposal. |
+| `[drop]output-stream` | Disposes the output stream and may flush or close its backend | `io.rs` | Prove exact destination cleanup, child-edge refusal and cancellation behavior. |
+
+### IO error effect register
+
+The error resource carries backend failure details. Its debug string is a
+disclosure even when the original stream operation returned an error.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `error.to-debug-string` | Discloses the selected backend error's debug representation | `io.rs` | Bind the error resource and its origin to the current caller before disclosure. |
+| `[drop]error` | Deletes the selected error resource | `io.rs` | Bind table disposal to the exact entry; prove no unrelated resource is removed. |
+
+### Network effect register
+
+These rows exhaust `astrid:net/host@1.0.0` in the resolved kernel world.
+The live TCP and Unix adapters use resource-table representations that may
+survive a pooled invocation. A table lookup alone does not bind a resource to
+the current principal and generation. DNS resolution and TCP connection also
+have native targets selected after the manifest gate. The rows describe the
+current adapter, including UDP refusal and the stream sentinels; they do not
+assert production refinement or safety under resource reuse. TCP listener
+readiness can accept and reserve a connection through the IO poll imports.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `unix-listener.accept` | Attempts admission from the control socket and publishes a stream | `net/unix_listener.rs` | Bind accepted peer, handshake and stream to the invoking principal and generation. |
+| `unix-listener.poll-accept` | Waits for a control-socket peer and may publish a stream | `net/unix_listener.rs` | Bind peer and publication across wait, cancellation and retirement. |
+| `unix-listener.subscribe-readiness` | Publishes an always-ready pollable | `net/unix_listener.rs` | Prove sentinel allocation has no native accept; bind resource disposal. |
+| `tcp-listener.accept` | Accepts or claims a reserved TCP connection and publishes a stream | `net/tcp_listener.rs` | Bind listener, actual peer, quota and published stream to admission. |
+| `tcp-listener.poll-accept` | Waits, accepts or claims a reserved TCP connection | `net/tcp_listener.rs` | Bind listener and peer through wait, cancellation and publication. |
+| `tcp-listener.local-addr` | Discloses the selected listener's local address | `net/tcp_listener.rs` | Bind address and listener to the current caller. |
+| `tcp-listener.subscribe-readiness` | Publishes a pollable whose callback may accept and reserve a connection | `net/tcp_listener.rs` | Bind callback owner, listener, peer, quota and audit effect before IO polling. |
+| `tcp-stream.read` | Reads a framed message; may stamp ingress identity | `net/tcp_stream.rs` | Bind source socket, returned frame and identity stamp to current authority. |
+| `tcp-stream.write` | Writes a framed message to the selected socket | `net/tcp_stream.rs` | Bind payload and actual peer across timeout and cancellation. |
+| `tcp-stream.read-bytes` | Reads and discloses bytes from the selected socket | `net/tcp_stream.rs` | Bind returned bytes and source to current authority. |
+| `tcp-stream.write-bytes` | Writes guest bytes to the selected socket | `net/tcp_stream.rs` | Bind payload, actual count and destination under partial writes. |
+| `tcp-stream.peek` | Discloses available TCP bytes without consuming them | `net/tcp_stream.rs` | Bind disclosed bytes and native TCP socket to admission. |
+| `tcp-stream.shutdown` | Shuts down directions of the selected TCP socket | `net/tcp_stream.rs` | Bind shutdown direction and actual socket to admission. |
+| `tcp-stream.peer-addr` | Discloses the selected TCP peer address | `net/tcp_stream.rs` | Bind address and socket to current caller. |
+| `tcp-stream.local-addr` | Discloses the selected TCP local address | `net/tcp_stream.rs` | Bind address and socket to current caller. |
+| `tcp-stream.set-nodelay` | Changes TCP_NODELAY on the selected socket | `net/tcp_stream.rs` | Bind option value and actual socket to admission. |
+| `tcp-stream.nodelay` | Discloses TCP_NODELAY on the selected socket | `net/tcp_stream.rs` | Bind observed value and socket to current caller. |
+| `tcp-stream.set-read-timeout` | Changes the selected stream slot's read deadline | `net/tcp_stream.rs` | Bind mutable slot and later reads to the same owner. |
+| `tcp-stream.read-timeout` | Discloses the selected stream slot's read deadline | `net/tcp_stream.rs` | Bind returned value and slot to current caller. |
+| `tcp-stream.set-write-timeout` | Changes the selected stream slot's write deadline | `net/tcp_stream.rs` | Bind mutable slot and later writes to the same owner. |
+| `tcp-stream.write-timeout` | Discloses the selected stream slot's write deadline | `net/tcp_stream.rs` | Bind returned value and slot to current caller. |
+| `tcp-stream.set-hop-limit` | Changes the selected TCP socket's hop limit | `net/tcp_stream.rs` | Bind value and actual socket to admission. |
+| `tcp-stream.hop-limit` | Discloses the selected TCP socket's hop limit | `net/tcp_stream.rs` | Bind value and socket to current caller. |
+| `tcp-stream.set-keepalive` | Changes keepalive on the selected TCP socket | `net/tcp_stream.rs` | Bind value and actual socket to admission. |
+| `tcp-stream.keepalive` | Discloses keepalive state of the selected TCP socket | `net/tcp_stream.rs` | Bind returned state and socket to current caller. |
+| `tcp-stream.set-linger` | Changes linger on the selected TCP socket | `net/tcp_stream.rs` | Bind value and actual socket to admission. |
+| `tcp-stream.linger` | Discloses linger on the selected TCP socket | `net/tcp_stream.rs` | Bind returned value and socket to current caller. |
+| `tcp-stream.set-reuseaddr` | Changes address reuse on the selected TCP socket | `net/tcp_stream.rs` | Bind value and actual socket to admission. |
+| `tcp-stream.reuseaddr` | Discloses address reuse on the selected TCP socket | `net/tcp_stream.rs` | Bind returned value and socket to current caller. |
+| `tcp-stream.subscribe-readable` | Publishes an always-ready pollable | `net/tcp_stream.rs` | Prove sentinel allocation has no native read; bind child disposal. |
+| `tcp-stream.read-stream` | Publishes a closed input-stream sentinel | `net/tcp_stream.rs` | Prove sentinel cannot read the underlying socket; bind child disposal. |
+| `tcp-stream.write-stream` | Publishes a closed output-stream sentinel | `net/tcp_stream.rs` | Prove sentinel cannot write to the underlying socket; bind child disposal. |
+| `udp-socket.send-to` | Refuses; no UDP send | `net/udp_socket.rs` | Prove no native send. |
+| `udp-socket.recv-from` | Refuses; no UDP receive | `net/udp_socket.rs` | Prove no native receive or disclosure. |
+| `udp-socket.connect` | Refuses; no UDP connect | `net/udp_socket.rs` | Prove no native connect. |
+| `udp-socket.disconnect` | Refuses; no UDP disconnect | `net/udp_socket.rs` | Prove no native disconnect. |
+| `udp-socket.send` | Refuses; no UDP send | `net/udp_socket.rs` | Prove no native send. |
+| `udp-socket.recv` | Refuses; no UDP receive | `net/udp_socket.rs` | Prove no native receive or disclosure. |
+| `udp-socket.peer-addr` | Refuses; no UDP peer disclosure | `net/udp_socket.rs` | Prove no native peer lookup. |
+| `udp-socket.set-read-timeout` | Refuses; no UDP option change | `net/udp_socket.rs` | Prove no native option change. |
+| `udp-socket.local-addr` | Refuses; no UDP address disclosure | `net/udp_socket.rs` | Prove no native address lookup. |
+| `udp-socket.subscribe-readable` | Publishes an always-ready pollable | `net/udp_socket.rs` | Prove sentinel allocation has no UDP effect; bind disposal. |
+| `bind-unix` | Publishes a descriptor for the pre-provisioned control socket | `net/mod.rs` | Bind gate, selected socket identity, audit and table insertion to caller. |
+| `bind-tcp` | Binds a loopback TCP listener and publishes its handle | `net/mod.rs` | Bind checked host and port to actual bound address, listener and quota. |
+| `connect-tcp` | Resolves host, connects to a selected TCP address and publishes a stream | `net/mod.rs` | Bind every resolved address, final peer, timeout, quota and stream to admission. |
+| `udp-bind` | Refuses; no UDP bind | `net/mod.rs` | Prove no native bind or socket insertion. |
+| `lookup-host` | Resolves a hostname and discloses filtered addresses | `net/mod.rs` | Bind requested name, resolved answers and disclosed addresses to the same policy. |
+| `[drop]unix-listener` | Removes the control-socket descriptor | `net/unix_listener.rs` | Bind disposal to the exact owned table entry. |
+| `[drop]tcp-listener` | Removes and closes the selected TCP listener | `net/tcp_listener.rs` | Bind native closure, pending reservations and quota to the exact entry. |
+| `[drop]tcp-stream` | Removes the selected stream and releases its quota or identity | `net/tcp_stream.rs` | Bind closure and accounting to the exact owned stream. |
+| `[drop]udp-socket` | Removes a UDP socket slot, if one exists | `net/udp_socket.rs` | Bind disposal to the exact owned entry; account for current absence of a constructor. |
+
+The `sys.get-config` adapter retains the principal operation and the caller's
+exact device session through the synchronous SecretStore read. A paused read
+regression checks that device retirement waits for that read, then denies a
+late read after the profile removes the registration. The native SecretStore,
+session registry, source key selection and returned secret still need a
+machine-checked production refinement. Other `sys` effects remain separate
+inventory obligations.
+
+The ten `sys` imports in `host/sys.rs` have distinct effects. This source trace
+records the current admission boundary; it is not a proof that their native
+adapters refine the policy. `begin_host_operation` retains the invocation's
+principal operation, and `begin_device_operation` retains its caller device.
+
+| Import | Observable effect or target | Current production boundary | Open obligation |
+| --- | --- | --- | --- |
+| `get-config` | Discloses the requested secret, operator overlay or manifest value | Principal and device operations before lookup | Bind the selected key, source scope and returned bytes through the store and device lifetime. |
+| `get-caller` | Discloses the copied caller principal, source ID and timestamp | Principal and caller-device operations held through the copied snapshot | Bind the copied fields to the authenticated dispatch and admitted registration in a machine-checked production refinement. |
+| `log` | Writes the selected native log file or tracing subscriber | Principal and device operations before file resolution and write dispatch | Bind selected file, generation and exact record through deferred open, partial writes and retirement. |
+| `signal-ready` | Publishes capsule readiness on the retained watch sender | Principal and caller-device operations held through send | Bind the sender to the active runtime generation and prove the sent value reaches only that generation's readiness receiver. |
+| `clock-ms` | Discloses wall-clock time | Public ambient observation from trusted `SystemTime`; no live operation guard | Bind the returned value to the OS clock observation and account for repeated-call resource use. |
+| `clock-monotonic-ns` | Discloses elapsed time from a process anchor | Public ambient observation from trusted `Instant`; no live operation guard | Bind the returned value to the process anchor and OS observation and account for repeated-call resource use. |
+| `sleep-ns` | Uses a blocking slot and timer for at most 60 seconds | Principal and caller-device admission; bounded slot and timer are cancelled by invocation or device retirement, even while queued | Prove the slot, timer and cancellation observations correspond to the admitted generation and signed registration. |
+| `random-bytes` | Draws up to 4,096 bytes from the OS CSPRNG | Public ambient primitive; source-included selector proves the per-call allocation bound before the fallible trusted `SysRng` read | Bind the selected length to the native fill and returned bytes; account for repeated-call resource use and the OS CSPRNG trust boundary. |
+| `check-capsule-capability` | Discloses one named capability of a selected installed capsule | Principal and caller-device operations held across UUID parse, registry read and principal-scoped instance lookup | The source-included scoped lookup checks alias precedence and unique legacy selection. Prove that the selected instance, requested capability, returned decision and caller registration match the admitted native operation, including the async registry wait. |
+| `enumerate-capabilities` | Discloses the held-capability snapshot captured at load | Principal and caller-device operations held through the clone of `capability_names` | Prove the snapshot belongs to the admitted generation and specify its behavior after grant withdrawal. |
+
+The public ambient clock and random imports have no live device guard.
+`get-caller` and both capability-introspection imports now retain the
+caller-device operation through disclosure. `sleep-ns` retains it while waiting
+for a host slot and timer, and cancels promptly when the signed device retires.
+A regression holds every host slot, retires the signed device and confirms the
+pending sleep cancels without acquiring a slot or reporting progress. Another
+denies the copied caller context after signed-device retirement. A third blocks a
+`check-capsule-capability` registry read, confirms device retirement waits for
+that admitted lookup, then confirms late lookups are denied. These native
+guards and regressions do not yet prove the correspondence between the admitted
+registration, selected target and returned decision in the machine-checked model.
+
+The five identity imports acquire the caller's device session as well as the
+principal invocation guard before entering the blocking policy and store path.
+A storage-blocked user creation keeps device retirement pending; after
+retirement, the old registration cannot create another user. Each import now
+constructs one owned `IdentityEffect`. Its checked `operation` selector supplies
+the manifest check, and the same value supplies the operands to exactly one
+storage call. The production store receives those caller-supplied targets under
+the manifest's operation-wide grant; this does not create target-specific
+policy. The exact operand transfer is source-inspected and covered by a
+real-store regression, but principal UID, runtime generation, store publication,
+partial user-creation writes, restart and guest reply still lack one
+machine-checked production refinement.
+
+Both request-context imports resolve the borrowed representation as a typed stream. The shared resolver preserves a typed lookup error. For Unix and TCP streams it consults the same Store's registration at that representation. For a signed stream it holds the acquired socket, the exact captured alias and UID binding, and the live device signal while constructing the returned string. These are the same scope checks used around signed transport polls. A missing, rebound or retired signed socket yields no identity even when the Store has a conflicting registration. The checked selector composes both projections, both sources and the directory and device predicates. Native regressions drive both imports after alias replacement and after retirement and re-pairing. The string marshalling and return into Wasmtime, native lock correspondence, and the use of a previously copied identity remain refinement obligations.
+
+For the registry snapshot used by device retirement, the receipt theorem composes production channel selection with final closure certification. Given faithful channel identities and closure observations, a receipt for the requested principal and key exists exactly when every matching serving slot has closed. An open receiver for another device does not prevent certification. A Unix regression stops an admitted identity read inside its projection and lets the serving task release its socket. With only the projection retaining the socket, the test observes refusal of a new read and a pending retirement. Releasing the projection permits the receipt for that principal and key. The theorem assumes the native watch and reference-count semantics exercised by this test. Delivery of the completed string to guest memory remains outside the ordering claim.
+
+All three hosted process launch methods use the same checked constructor in `process/command.rs`. Its output trace starts with the requested program spelling, complete argument slice and prepared directory. It clears the environment, then applies each prepared key and value in order, followed by each host injection in order. The Unix regression runs a fixed environment-printing binary to inspect the resulting child environment, including duplicate keys. The native adapter relies on Rust’s `Command` methods for each operation. Linux and macOS then construct a second command for their sandbox helper. Copying argv, explicit environment changes and cwd into that command, and passing the separate clear-environment flag through both wrappers, are native adapter obligations. Resolution of the actual executable in that sandbox, sandbox policy, descriptor inheritance and child lifetime remain open.
+
+Fourteen HTTP, network, IPC and process adapter call sites currently allocate placeholder resources. Their successful allocation returns an always-ready pollable, a closed input stream or a closed output stream. These methods do not attach the returned resource to the underlying transport or process. The constructors propagate allocation errors through trappable host imports. A failed pollable subscription releases its partially allocated parent. Resource identity, accounting and guest-visible trap refinement remain proof obligations. The file-handle destructor above is distinct from the internal storage-backed file publication described below.
+
+The immediate and blocking I/O splice adapters admit one request containing the output representation, input representation, byte limit and mode. Native admission checks current invocation and device authority, resolves the expected principal UID, and checks both types in the calling Store's table. The checked start function accepts only the admitted mode and supplies the retained admission, both representations, byte limit and table to the transfer callback. The directory helper now checks both the forward alias-to-UID and reverse UID-to-alias bindings before passing the original operand tuple to native WASI. Refusal returns the original input for cleanup. The composed splice theorem checks the fresh directory observations against the alias and UID retained at admission and carries the selected table, destination, source and count through the successful lookup. Immediate splice runs under the directory read lock. Blocking splice rechecks the binding after acquiring I/O capacity and holds the invocation and device admission through the transfer. Each synchronous backend poll runs under a fresh directory binding and liveness check. A pending poll releases the directory lock. The checked byte limit equals the smaller of the request and the first output permit. The handoff requires a nonempty observed chunk within that limit and passes the original payload to the writer. A source read may remain pending over many polls. When it returns bytes, the native adapter measures that buffer, calls the writer synchronously before yielding, and can subsequently wait for flush completion. The verifier checks the measured-buffer handoff and byte count under the measurement and writer contracts. Native byte measurement, WASI permit validity, actual write and flush outcomes remain trusted. A backend write error may follow a successful source read. Device retirement and invocation cancellation can stop that wait. A native regression supplies distinct in-memory streams through the generated host traits to check the selected bytes and destinations in both modes, including refusal for a mismatched invocation UID. A separate queued-transfer test renames the principal before permit release and checks refusal, intact source bytes and an empty destination. In the current hosted world the HTTP and TCP stream constructors expose closed sentinels. The regression pipes exercise the adapter only. The verifier does not model Wasmtime's handle resolution, byte movement, blocking waits or the creation-time principal of an arbitrary stream. Blocking splice rechecks the opening UID, current directory binding and liveness before returning its transferred byte count, using the same checked completion as the single-stream methods. An admitted asynchronous transfer may have consumed input or written part of its output before cancellation. Atomic transfer, native stream provenance and OS delivery remain open.
+
+Six immediate stream operations (read, skip, check-write, write, write-zeroes and flush) retain the principal and device admission and execute under the current directory read lock. The checked dispatch consumes the typed handle, operands and operation returned by that binding. It refuses a sampled cancellation or retired device. Its composed theorem preserves the callback result for the selected table and operands, including the original write payload. The native adapter selects the WASI method, samples liveness and supplies the actual table. Wasmtime handle resolution, the stream implementation, the provenance of the stream at allocation and cancellation after the liveness sample remain outside this theorem.
+
+The native adapter composes the verified directory and dispatch routines. The proof consumer checks their contracts together. Lock acquisition, token sampling and WASI effects remain trusted.
+
+The five blocking single-stream operations (read, skip, write-and-flush, flush and write-zeroes-and-flush) use the same dispatch after acquiring I/O capacity and check the owner under the directory lock on every synchronous poll of their WASI futures. The lock is released between polls. Their completion rechecks the directory, cancellation and device retirement before returning the observed result. The completion theorem composes selection of an expected or freshly observed UID, both directory observations and release of that exact result. Native guard capture, reading the token and device signal, WASI method selection, and execution of the future remain outside the theorem. The checks cannot undo bytes already consumed or written. Input and output subscriptions use the immediate dispatch to publish a child of the selected borrowed stream. Independent ownership of derived pollables across invocations remains open.
+
+The input-stream, output-stream, pollable and I/O error destructors use the owned handle delivered by component lowering. Under an exclusive table borrow they inspect the resource type and whether it has children, then pass that same table and handle to the destructor. The removal callback requires an owned, childless entry with a successful typed lookup. Verus checks each invocation against that precondition. The selector proves the three refusals and the exact handoff on success. Cleanup can run after caller cancellation. The native stream destructors await WASI cancellation; a pollable created with an owned private parent delegates parent removal to WASI. Native regressions check direct refusal of a borrowed handle, that a subscribed stream survives child disposal, that an owned private parent drains with its pollable, and that unrelated resources survive each step. Component ownership lowering, identity across table resets, child edges in Wasmtime, and the effects of native cancellation are trusted at this boundary.
+
+### System effect register
+
+These rows exhaust `astrid:sys/host@1.0.0` in the resolved kernel world.
+Clocks and entropy are host nondeterminism available to the guest; they do not
+address a principal-owned object. The other calls disclose host state or
+publish a host effect. This is an inventory of source behavior, not a proof of
+native correspondence.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `get-config` | Discloses a configured or principal-overlay value, including a declared secret; records a revealed secret for HTTP audit redaction | `sys.rs` | Bind the key, invoking principal, secret scope, returned value and redaction record across retirement. |
+| `get-caller` | Discloses the captured caller principal, source and timestamp | `sys.rs` | Bind the caller context to this invocation and device generation. |
+| `log` | Publishes a guest log to configured native outputs | `sys.rs` | Bind log level, payload, capsule identity and selected output to the admitted invocation and live device. |
+| `signal-ready` | Sends a readiness signal through the configured channel | `sys.rs` | Bind the signal to this capsule generation and reject publication after retirement. |
+| `clock-ms` | Discloses wall-clock time from the host clock | `sys.rs` | State the trusted clock assumption and bound the returned conversion; no principal-owned target. |
+| `clock-monotonic-ns` | Discloses elapsed host time since a process anchor | `sys.rs` | State the trusted monotonic-clock assumption and conversion bound; no principal-owned target. |
+| `sleep-ns` | Waits on the host runtime and marks guest yield progress after a positive completed sleep | `sys.rs` | Bind wait completion and progress marking to cancellation, device retirement and the invoking generation. |
+| `random-bytes` | Returns bounded bytes from the OS CSPRNG | `sys.rs` | Bind the returned length and bytes to the successful entropy call; state the trusted CSPRNG assumption. |
+| `check-capsule-capability` | Looks up a source instance in the effective principal's registry and discloses a capability decision | `sys.rs` | Bind source UUID, capability name, registry snapshot and returned decision through the blocking lookup and retirement. |
+| `enumerate-capabilities` | Discloses the held capability names captured at load | `sys.rs` | Bind the captured snapshot to the invocation's capsule generation and reject disclosure after retirement. |
+
+### Guest KV effect register
+
+These rows exhaust `astrid:kv/host@1.0.0` in the resolved kernel world.
+Every call passes through `with_kv_operation`, which selects the invocation's
+`ScopedKvStore`, holds a host operation guard, and acquires a device guard
+inside the blocking callback. The storage operation and its backing namespace
+still require production refinement, including cancellation and restart.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `kv-get` | Reads and discloses the selected key's value | `kv.rs` | Bind the returned bytes, key and selected principal/capsule namespace through the backend read. |
+| `kv-set` | Writes the supplied bytes at the selected key | `kv.rs` | Bind the actual durable key, value and namespace to admission, including commit after cancellation. |
+| `kv-delete` | Deletes the selected key | `kv.rs` | Bind the removed key and namespace to admission and account for a missing key. |
+| `kv-list-keys` | Discloses matching key names, refusing a result over 1,024 keys | `kv.rs` | Bind each disclosed name to the admitted prefix and namespace at the backend snapshot. |
+| `kv-list-keys-page` | Reads matching keys, sorts and slices them using the supplied cursor and bounded limit | `kv.rs` | Bind page contents and next cursor to one backend result and the admitted namespace. |
+| `kv-clear-prefix` | Deletes keys matching the supplied prefix and returns a count | `kv.rs` | Bind every deleted key and count to the admitted prefix and namespace across a partial failure. |
+| `kv-cas` | Compares expected bytes and conditionally writes new bytes at the selected key | `kv.rs` | Prove atomic comparison and actual commit in the selected namespace under concurrent writers. |
+
+### Guest IPC effect register
+
+These rows exhaust `astrid:ipc/host@1.0.0` in the resolved kernel world.
+Publication can enqueue work and receive installs a new invocation context;
+both are authority effects beyond returning bytes. The current subscription
+readiness import allocates an always-ready sentinel rather than wiring the
+receiver notification channel.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `subscription.poll` | Dequeues at most one routed event, filters audit disclosure and installs its invocation context | `ipc/subscription.rs` | Bind the selected receiver, event principal, installed context and returned envelope to one live subscription. |
+| `subscription.recv` | Waits for and dequeues at most one event, filters audit disclosure and installs its invocation context | `ipc/subscription.rs` | Bind cancellation, receiver, event owner and installed context through the asynchronous wait and retirement. |
+| `subscription.subscribe-readiness` | Allocates an always-ready pollable sentinel without reading the supplied subscription | `ipc/subscription.rs` | Prove the sentinel has no receiver or native effect and cannot disclose another subscription. |
+| `publish` | Attempts to enqueue the supplied topic and payload as the caller, then records an IPC audit outcome | `ipc.rs` | Bind producer, effective principal, topic, payload, selected queue and committed audit under cancellation and revocation. |
+| `publish-as` | Ignores the guest principal argument; derives principal and device from ingress and attempts publication through the selected socket | `ipc.rs` | Bind authenticated ingress, live socket UID, request owner, actual queue frame and audit to the admitted call. |
+| `subscribe` | Creates a routed receiver for a topic pattern and principal scope, inserts it into the resource table and increments the count | `ipc.rs` | Bind ACL decision, route scope, capsule generation, table entry and audit firehose policy across later reads and drop. |
+| `get-interceptor-bindings` | Discloses the Store's captured interceptor handle, action and topic metadata | `ipc.rs` | Bind the snapshot to this capsule generation and prevent stale or foreign metadata disclosure. |
+| `[drop]subscription` | Deletes the selected resource-table entry and decrements the subscription count after success | `ipc/subscription.rs` | Bind the exact receiver disposal and count to its owner; account for concurrent delivery and cancellation. |
+
+### Guest identity effect register
+
+These rows exhaust `astrid:identity/host@1.0.0`. Each method holds invocation
+and device guards while a single owned `IdentityEffect` selects both the
+security operation and backend operands. The selector does not itself prove
+the storage backend's actual target, persistence or cancellation behavior.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `identity-resolve` | Reads the platform/user link and discloses the linked Astrid user | `identity.rs` | Bind request operands, checked operation, actual lookup and returned user. |
+| `identity-link` | Writes a platform/user link to the parsed Astrid user UUID | `identity.rs` | Bind both identities, method and durable store write to the checked effect. |
+| `identity-unlink` | Removes the platform/user link or reports it missing | `identity.rs` | Bind the removed link and result to the checked target under races. |
+| `identity-create-user` | Creates a user with optional display name and returns its UUID | `identity.rs` | Bind the created identity and durable commit to this admitted invocation. |
+| `identity-list-links` | Lists and discloses links for the parsed Astrid user UUID | `identity.rs` | Bind each returned link to the requested user and backend snapshot. |
+
+### Request-context effect register
+
+Both rows exhaust `astrid:request-context/host@1.0.0`. They borrow the supplied
+TCP-stream representation and project host-bound identity; a signed stream
+uses its live socket binding while Unix/TCP streams use Store registration.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `connection-owner` | Discloses the selected stream's host-bound request owner, if present | `request_context.rs` | Bind representation, live socket or registration, owner and returned string through retirement. |
+| `connection-principal` | Discloses the selected stream's host-bound principal, if present | `request_context.rs` | Bind representation, live socket or registration, principal and returned string through retirement. |
+
+### Guest uplink effect register
+
+These rows exhaust `astrid:uplink/host@1.0.0`. Registration creates a
+receive-only descriptor. Send selects an existing descriptor and attempts a
+nonblocking enqueue of an inbound message; a full channel returns `false`.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `uplink-register` | Registers a receive-only uplink descriptor for this capsule and returns its ID | `uplink.rs` | Bind capability, checked name/platform, capsule source, descriptor and registered ID under retirement. |
+| `uplink-send` | Enqueues an inbound message through the selected registered uplink, returning whether it was queued | `uplink.rs` | Bind descriptor ID, platform user, content and actual channel enqueue to the admitted call and lifetime. |
+
+### Guest approval effect register
+
+This row exhausts `astrid:approval/host@1.0.0`. The call can reuse an
+allowance or publish a prompt, wait for a response, and establish a new
+session or persisted allowance. Those are distinct effects of one import.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `request-approval` | Reads existing allowances, publishes an approval request, waits for an owner-matched response, and may persist or create an allowance with audit records | `approval.rs` | Bind sanitized action, exact resource, principal, request owner, responder, grant destination and persisted effect through wait, re-admission, cancellation and restart. |
+
+### Guest elicitation effect register
+
+These rows exhaust `astrid:elicit/host@1.0.0`. Hosted elicitation uses the
+principal/UID rendezvous; a secret response stores its value host-side rather
+than returning it to the guest. The non-hosted path uses an IPC reply topic.
+
+The native prompt publication path now acquires the caller's current device
+session after obtaining host wait capacity and holds it through publication,
+then releases it before the human-response wait. The legacy reply path
+re-admits that caller before disclosure or a secret write; the private and
+hosted settlement paths already re-admit their caller and responder at their
+effect edges. A retired signed caller cannot publish a new prompt, and a
+caller retired during an outstanding prompt cannot receive its late reply in
+the legacy path. A separate `has-secret` guard holds device admission through
+the backing presence lookup. These are production fences exercised by focused
+regressions, not yet a machine-checked correspondence from the WIT call and
+selected native secret store to the actual publication, disclosure or write.
+The source-included admission wrapper is checked by Verus: if admission fails,
+the callback does not run; on success, it receives the exact retained guard.
+The production prompt paths use that wrapper. The native session binding,
+event-bus publication and eventual guest result remain refinement boundaries.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `elicit` | Publishes or routes a prompt, waits for a matching reply, and may store a secret under the selected key | `elicit.rs` | Bind prompt, responder principal/owner UID, exact key, reply and secret-store mutation through cancellation and retirement. |
+| `has-secret` | Discloses whether the selected key exists in the effective secret store | `elicit.rs` | Bind the key and secret-store scope to the invoking principal and device generation before disclosure. |
+
+### HTTP 1.0 effect register
+
+These rows exhaust `astrid:http/host@1.0.0`. The 1.0 adapter translates
+requests and handles to the shared 1.1 backend. The live response stream can
+hold transport and audit state across guest calls.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `http-request` | Sends a buffered HTTP request and returns status, headers and body | `http/mod.rs` | Bind URL, resolved peer, redirects, credentials, body, response and audit to admission. |
+| `http-stream-start` | Starts a request and inserts a live response-stream handle | `http/mod.rs` | Bind request and actual transport to the allocated handle and opening generation. |
+| `http-stream.status` | Discloses status from the selected live stream | `http/mod.rs` | Bind representation, opening authority and returned status. |
+| `http-stream.headers` | Discloses headers from the selected live stream | `http/mod.rs` | Bind representation, opening authority and returned headers. |
+| `http-stream.read-chunk` | Reads and discloses bytes from the selected response stream | `http/mod.rs` | Bind each native read, returned chunk and audit update across cancellation and retirement. |
+| `http-stream.close` | Closes the selected response stream and completes its exchange | `http/mod.rs` | Bind exact resource disposal, transport cleanup and audit completion. |
+| `http-stream.subscribe-readable` | Allocates an always-ready pollable sentinel | `http/mod.rs` | Prove no response or native read occurs through the sentinel. |
+| `http-stream.body-stream` | Allocates a closed input-stream sentinel | `http/mod.rs` | Prove no response bytes are disclosed through the sentinel. |
+| `[drop]http-stream` | Drops the selected stream and completes its exchange | `http/mod.rs` | Bind exact handle disposal, pending read cancellation and audit completion. |
+
+### HTTP 1.1 effect register
+
+These rows exhaust `astrid:http/host@1.1.0`. Optional request settings
+change redirect and response handling. Upload-start currently refuses before
+creating an upload resource; the upload methods are trait implementations for
+a handle the guest cannot obtain through this interface.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `http-request` | Sends a buffered request with default options and returns the response | `http/mod.rs` | Bind URL, peer, redirects, credentials, response and audit to admission. |
+| `http-request-opts` | Sends a buffered request with resolved caller options | `http/mod.rs` | Bind option resolution and each actual hop, response and audit to admission. |
+| `http-stream-start` | Starts a default-options request and allocates a response handle | `http/mod.rs` | Bind transport, opening identity and allocated handle. |
+| `http-stream-start-opts` | Starts a caller-options request and allocates a response handle | `http/mod.rs` | Bind options, transport, opening identity and allocated handle. |
+| `http-upload-start` | Refuses before creating an upload handle | `http/mod.rs` | Prove no request, output sink or native upload starts. |
+| `http-stream.status` | Discloses the selected stream's response status | `http/mod.rs` | Bind representation, opening authority and status. |
+| `http-stream.headers` | Discloses the selected stream's response headers | `http/mod.rs` | Bind representation, opening authority and headers. |
+| `http-stream.read-chunk` | Reads and discloses a response chunk | `http/mod.rs` | Bind native read, returned bytes and audit across cancellation and retirement. |
+| `http-stream.close` | Closes the selected stream and completes its exchange | `http/mod.rs` | Bind exact cleanup and audit completion. |
+| `http-stream.subscribe-readable` | Allocates an always-ready pollable sentinel | `http/mod.rs` | Prove the sentinel does not read or disclose the response. |
+| `http-stream.body-stream` | Allocates a closed input-stream sentinel | `http/mod.rs` | Prove the sentinel does not read or disclose the response. |
+| `http-stream.trailers` | Returns no trailers | `http/mod.rs` | Prove no backend trailer disclosure. |
+| `http-upload.body-sink` | Allocates a closed output-stream sentinel for an unreachable upload handle | `http/mod.rs` | Prove unreachable resource construction from guest imports and no upload write. |
+| `http-upload.subscribe-writable` | Allocates an always-ready sentinel for an unreachable upload handle | `http/mod.rs` | Prove unreachable resource construction and no upload effect. |
+| `http-upload.finish` | Refuses an unreachable upload handle | `http/mod.rs` | Prove no native request or response handle is created. |
+| `[drop]http-stream` | Drops the selected response stream and completes its exchange | `http/mod.rs` | Bind exact cleanup, pending read cancellation and audit completion. |
+| `[drop]http-upload` | Returns success without native upload cleanup | `http/mod.rs` | Prove no upload handle was issued through the guest ABI. |
+
+### Process effect register
+
+The following WIT names exhaust both `astrid:process/host@1.0.0` and
+`astrid:process/host@1.1.0`; each version resolves 27 functions and one
+implicit destructor. The 1.0 adapter in `process/compat.rs` translates to the
+1.1 implementation in `process/mod.rs`, including its resource handle. The
+table names the shared effect, but each compatibility conversion and returned
+resource tag remains an independent production-refinement obligation.
+Every process launch variant calls `prepare_sandboxed_command`, whose
+`SandboxCommand::wrap_with_process_paths` returns an error before native spawn
+on platforms other than Linux and macOS. The process imports remain linked on
+those platforms, but this source boundary excludes child creation there under
+the current implementation. The Unix-only retirement signal paths therefore
+cover the currently reachable native child launch platforms; a future Windows
+sandbox implementation would reopen this obligation. Proving the production
+call-path exclusion and registry/resource-table emptiness remains open.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `process-handle.read-logs` | Drains stdout/stderr buffers and may reap a completed child and close its storage mount | `process/handle.rs` | Bind handle, creator, returned bytes, reap and mount closure to admission. |
+| `process-handle.write-stdin` | Refuses; no child stdin write | `process/handle.rs` | Prove no native write or unrelated process effect. |
+| `process-handle.close-stdin` | Refuses; no child stdin close | `process/handle.rs` | Prove no native close. |
+| `process-handle.signal` | On Unix, signals the selected child PID; other platforms refuse | `process/handle.rs` | Bind current child identity, signal and OS target under PID reuse and retirement. |
+| `process-handle.kill` | Kills and reaps the selected child, drains logs and closes its mount | `process/handle.rs` | Bind exact child, creator, signal outcome, logs and cleanup. |
+| `process-handle.wait` | Waits for the selected child; successful completion reaps it and closes its mount | `process/handle.rs` | Bind child, timeout, cancellation, exit status and cleanup. |
+| `process-handle.wait-with-output` | Refuses; no wait or output drain | `process/handle.rs` | Prove no native wait or disclosure. |
+| `process-handle.os-pid` | Discloses the selected live child's OS PID | `process/handle.rs` | Bind PID to the checked child and creator; account for PID reuse. |
+| `process-handle.subscribe-exit` | Allocates an always-ready pollable sentinel | `process/handle.rs` | Prove no child observation or native effect through the sentinel. |
+| `process-handle.subscribe-logs` | Allocates an always-ready pollable sentinel | `process/handle.rs` | Prove no log disclosure through the sentinel. |
+| `spawn` | Launches a bounded child, supplies argv/environment/roots and returns its output | `process/mod.rs` | Bind executable, full arguments, environment, physical roots, child and output through launch and cancellation. |
+| `spawn-background` | Launches a child and allocates an owned process handle | `process/mod.rs` | Bind launch target, creator, quota, live child and allocated handle. |
+| `spawn-persistent` | Launches a child retained in the persistent process registry | `process/mod.rs` | Bind launch and registry identity, principal, generation, file injections and cleanup across restart. |
+| `attach` | Refuses handle materialization even for an admitted ID | `process/host_ops_methods.rs` | Prove no resource allocation or process effect. |
+| `list-processes` | Discloses matching persistent process metadata | `process/host_ops_methods.rs` | Bind filter, caller, capsule and every returned registry entry. |
+| `status` | Discloses one persistent process's status | `process/host_ops_methods.rs` | Bind ID, caller, capsule and returned status. |
+| `status-many` | Discloses statuses for the supplied persistent process IDs | `process/host_ops_methods.rs` | Bind each ID and result to the same caller/capsule snapshot. |
+| `read-logs` | Discloses buffered logs for an ID-keyed persistent process | `process/host_ops_methods.rs` | Bind ID, caller, capsule, cursor state and returned bytes. |
+| `read-since` | Discloses a bounded log chunk from a selected stream and cursor | `process/host_ops_methods.rs` | Bind ID, stream, cursor, returned bytes and next cursor. |
+| `write-stdin` | Writes supplied bytes to an ID-keyed persistent child | `process/host_ops_methods.rs` | Bind actual child stdin, bytes and write count to admission across cancellation. |
+| `close-stdin` | Closes stdin for an ID-keyed persistent child | `process/host_ops_methods.rs` | Bind actual child and close result to admission. |
+| `signal` | Signals an ID-keyed persistent child | `process/host_ops_methods.rs` | Bind signal and actual child/PID under reuse and retirement. |
+| `wait` | Waits on an ID-keyed persistent child | `process/host_ops_methods.rs` | Bind timeout, cancellation, exit and reap to the selected registry entry. |
+| `stop` | Requests stop for an ID-keyed persistent child with optional grace | `process/host_ops_methods.rs` | Bind target, grace, signal escalation, exit and cleanup. |
+| `release-process` | Releases an ID-keyed persistent registry entry | `process/host_ops_methods.rs` | Bind registry removal and child lifecycle to the exact owner and ID. |
+| `watch` | Refuses; no lifecycle event subscription is armed | `process/host_ops_methods.rs` | Prove no route or native effect is installed. |
+| `unwatch` | Returns success without changing a route while watch is deferred | `process/host_ops_methods.rs` | Prove no hidden route or event effect. |
+| `[drop]process-handle` | Removes the selected handle, unregisters its PID, kills/reaps a live child and closes its mount | `process/handle.rs` | Bind exact owner, table entry, PID tracker, child cleanup and mount under cancellation and reuse. |
+
+### Guest command approvals
+
+A guest prompt subscribes to its UUID-specific reply topic before publication. Command approval and local-egress consent use the same checked comparison of the responder's stamped principal and authenticated request owner. Both classify the reply bytes using the exact three wire spellings for one-shot, session and persistent consent. Every other byte string yields denial.
+
+The host acquires the caller's principal and device admissions before consulting saved grants, consuming a session allowance or publishing the prompt. It releases these hostcall admissions before waiting for a human. On receipt it reacquires the principal and binds the caller and responder device stamps separately. A missing device stamp on a trusted unstamped path has no registration to acquire. A generation without a fingerprint, an unknown key, or a replaced generation fails admission. The checked reply selector requires both admission results and borrows their guards during persistence. The host retains the guards through a session grant and return. A native host regression completes retirement while a prompt waits, independently replaces the caller or responder generation, and checks the saved profile. This demonstrates rejection at profile selection. A separate regression keeps the matching profile record unchanged and retires the challenge during the production lookup. The subsequent registry bind returns Retired and the approval selector refuses admission. The production profile lookup uses a checked selector. It returns the unique matching fingerprint only if the profile is enabled, keypair authentication is active and the recorded generation equals the captured generation. A downstream theorem for arbitrary registration tables proves both acceptance and rejection, including legacy generation equality and ambiguous fingerprints. A second theorem composes two independently observed signed-envelope lookups with responder identity, wire decision, destination and the writer history. A stale caller or responder produces zero profile-write attempts. When both pass and persistence is selected, the trace records the exact attempted write and its outcome. The registry proof appends a fresh challenge after an arbitrary consistent prefix with distinct channel identity for that challenge. It executes the production retirement and binding transitions and proves that a retirement during lookup fences the bind exactly when its owner and fingerprint match. The signed approval trace uses that result independently on each side and also requires successful principal admission. The model assumes that channel identity and profile field projections are faithful, that the mutex orders the snapshots, and that the cache returns the current profile for the principal. The registry lock, signal delivery and cache invalidation remain integration obligations.
+
+Device removal publishes the profile before it signals and drains the registry. For a durable command grant the writer acquires the same cache write lock as paired-device removal, loads the enabled profile from disk and rechecks the caller and responder against that snapshot before acknowledging an existing grant or saving a new one. A signed stamp requires its issuing principal, unique active fingerprint and captured generation. An unstamped party carries neither fingerprint nor generation. The checked transaction selects its update callback only if both checks succeed, and passes it that same profile. A theorem uses the production registration lookup for both signed parties. A native regression admits both devices, removes either one using the cache transaction while the guards are held, and checks the result and the profile on disk; a control keeps both devices live. This covers ordering against paired-device removal through this cache. For a session reply carrying device evidence, the host takes the read side of that same lock, checks both stamps against the current enabled profile and retains the lock through the in-memory allowance insertion. It reports a stale device before recording a granted audit decision. The wire-to-route consumer requires even a responder generation with no fingerprint to take the checked path. Two unstamped parties retain the existing principal-only route. The native regression also queries the in-memory store for reuse after each removal. Cross-process writers, other profile writers using a different lock, the allowance store’s insertion outcome and crash durability have separate obligations.
+
+The local-egress reply selector takes a principal, capsule, host and port together. Denial and one-shot approval leave grant history unchanged. Session approval calls the in-memory writer once. Persistent approval calls the profile writer once when a profile cache is configured and propagates its failure; the existing cache-free configuration calls the in-memory writer instead. The theorem checks the selected store and all four target fields against an arbitrary previous history. A native regression invalidates the admitted profile immediately before publication and checks refusal, an empty session store and the on-disk entries using a fresh cache. Its positive control checks the selected principal, capsule and port. The in-memory adapter currently logs insertion errors and returns to the caller. These proofs count attempts. The buffered and streaming HTTP backends carry the same parsed URL through scheme checks, per-hop policy, egress consent and request construction. Verus proves that the generic hop passes the admitted method and target to its construction callback and propagates refusal. In native Rust that callback calls reqwest with the supplied method and URL. The shared guest client now disables ambient proxies and reqwest retries, keeping the selected direct hop and requiring a new admission for redirects. A loopback regression reaches the origin socket with a proxy configured. The native socket, DNS resolver and policy checks preceding admission are outside this theorem. A loopback regression compares the prompted endpoint to the receiving socket and the Host header, and inspects the POST path and query on both backends. The egress host releases its prompt guards after publishing, retains the matched reply event and acquires principal, caller-device and responder-device guards before interpreting the decision. The verified selector requires a borrowed reply authority. Native code checks the pinned profile and both device stamps against disk under the profile-cache lock for one-shot approval, session insertion and durable persistence when a profile cache is configured. Both HTTP backends carry the acquired guards into the request send. While waiting for the semaphore or response headers, the native adapter observes invocation cancellation and retirement of either device. The buffered path carries those same guards through the body read. A successful read may finish integrity checking and audit publication while retirement waits for its guards to drain. Verus checks the buffered publication selector: either cancellation discards the accumulated bytes, transport failure preserves its error, and successful completion releases the exact accumulated bytes. Native code supplies the nested device, invocation and transport outcomes and hashes the bytes received before a failure for audit. A loopback test retires each device before headers, while queued for body I/O, and during an incomplete response body. For streaming responses a native task holds the response and the opening guards while the handle is idle. It wakes on either opening-device retirement, opening invocation or principal cancellation, or resource disposal. A read retains these guards and its reader admission through the pending I/O. Metadata and returned chunks check the opening alias/UID binding under the directory read lock. The verified disclosure selector returns no value on any denied input. Success returns a value satisfying the callback postcondition for the exact supplied resource. Verus checks the production comparison of the reader alias with the opening alias and compares all 32 bytes of a supplied owner UID. The native metadata callbacks read status and headers from the response object supplied by the selector. A chunk callback captures the bytes returned by the pending native transport read. Binding those bytes to the read in the formal semantics remains open. Opening a stream requires a directory binding for the effective principal and agreement with any supplied invocation or runtime-owner UID. A host with an empty directory refuses streaming before sending a request. Directory, task and transport scheduling and the correspondence from these native observations to the formal decisions remain refinement obligations. Transport activity after cancellation remains outside the disclosure proof. The loopback regression denies a read through a renamed alias with the original UID and a valid reader device. Retiring a distinct reader device stops its pending read while the opening device can still obtain status. The regression also replaces the alias binding and checks that the old resource denies access, restores the opening UID and receives an initial chunk, then retires each opening device or the principal while the resource is idle or reading. The operator can complete retirement before the guest closes its handle or the peer sends EOF. In both HTTP interface versions, subscribe-readable allocates an always-ready pollable and body-stream allocates a closed input stream. HTTP 1.1 trailers returns no trailers and its upload constructor returns an error before allocating an upload handle. These adapters still contribute resource-table effects where they allocate a sentinel. Relating a URL to an arbitrary remote peer across DNS, proxy selection, TLS and OS socket execution also remains open.
+
+For each guest HTTP hop, `hop::admit` calls the local-egress decision on the exact method and URL, then pairs its result with that pair. The request builder is constructed from the pair before the audit precommit wait. A withdrawn grant or replaced profile does not cancel this already admitted operation under the contract's in-flight rule. Each redirect enters a new hop and repeats admission. The checked hop constructor binds the supplied operands, but composing them through the reqwest builder, DNS selection and the actual socket still requires production refinement.
+
+The two HTTP interfaces share one stream slot lifecycle. The component table reserves the representation until the owned destructor. Borrowed close releases the response and its quota slot while leaving the representation reserved. A verified transition over the live Rust hash map admits a new response only under the configured limit and at an unused key. It returns the allocated representation and stores the supplied response at that key. Release returns exactly the removed value. The destructor theorem passes the representation to a Boolean callback and removes its map entry exactly when that callback reports success. The native callback checks the Wasmtime marker type and deletes the slot. Correctness of that callback and preservation of a reserved slot until owned drop are assumptions at the Wasmtime boundary. The close/reopen consumer assumes distinct representations and checks that repeated close preserves the replacement. It also checks refused publication and destructor refusal. A native loopback test closes an HTTP 1.0 resource twice, drops it, and reads a separate HTTP 1.1 response. These results depend on Wasmtime preserving Store-local owned and borrowed handle identity and on the native marker callbacks. Reclamation authority across invocations, pool reset and native transport teardown remain open.
+
+After a native response read finishes, timeout, transport error, data and EOF pass through the stream identity and liveness check. The checked result selector returns the supplied timeout without a completion record, passes the transport error to its failure callback, and passes the received data or EOF to its success callback. A chunk returns the bytes produced by the digest callback. EOF returns an empty vector with the completion selected under the directory lock. The read carries its source response and its native outcome together through the directory and reader checks. The release helper tests the original source against the selected response and returns the captured outcome only on a match. Native code uses `Arc::ptr_eq` on the response holding the reqwest transport. A regression attempts to exchange observations from two distinct responses with identical bodies. A composed EOF theorem checks forward and reverse directory observations, reader alias and expected UID, opening and reader liveness, source identity and the selected receipt. The comparison of native pointer identity to the model identifier and the native observations supplied to those checks remain trusted. Admission is decided under the directory lock. Retirement can occur before the subsequent audit write completes. A loopback regression holds a chunked response open, renames its principal while the read holds the I/O permit, then supplies EOF. The host returns `Closed` and emits one failed, incomplete completion. Separate coverage checks the native invocation UID mismatch against status, headers and reads. The proof trusts the native mapping of reqwest and timer outcomes, the sink's durability and native mutex handling. A poisoned audit mutex or previously consumed exchange yields no receipt. Dropping the pending commit future can lose the selected completion before it is written. The legacy semaphore-cancellation path separately records failure and returns an empty list.
+
+
+For interceptor pools the production return decision checks the checkout health flag, the configured resource-reset policy, the live HTTP response map and a native Wasmtime table occupancy observation. An interrupted checkout selects retirement. Free checkout selects warm reuse only when the map is empty and the table reports empty. A healthy persistent-process checkout retains resources on return. The verified cleanup handoff passes the leased value and the selected reset flag to the cleanup callback. The production resource-reset helper installs the exact table returned by its factory and empties the actual HTTP response map on reset. It clears the same Store’s connection bindings on that reset. The preservation path retains the table and both maps. The composed theorem follows an arbitrary prior registration through return and an unsigned request-context lookup before any new registration. A discarded Store supplies no subsequent lookup. On warm reuse, the next typed stream at the same numeric slot sees no former binding after reset. A preserved Store returns the requested owner or principal field from its prior binding if one exists. The model represents each field by an opaque value and takes the unsigned stream classification as input. This assumes the native registry clear empties the DashMap and the next checkout supplies the observed typed lookup. A Unix regression drives real checkouts through preservation and free reuse. It leaves a binding in an otherwise empty Store and checks both guest identity projections on a different socket occupying the same numeric slot after reset. Only a warm decision can return its result in the variant enqueued by the native pool. A native regression also checks that a nonempty HTTP map prevents free reuse even when the table is empty. The proof depends on the native code marking guest entry and completion correctly, Wasmtime reporting occupancy, the factory supplying an empty Wasmtime table, the native cleanup callback threading the reset flag into the helper, and the pool enqueuing only warm results. Native destructors, shared quota atomics, cancellation during teardown, and reuse of guest memory across calls remain outside this theorem.
+
+
+Before publishing a command prompt, the host captures its persistence destination or the error that makes that destination unusable. A persistent reply with a usable destination incurs exactly one profile-write attempt for the prompt's principal, sanitized action and captured destination. It returns persistent approval only on success. The selector preserves the host error returned by the writer. The native writer maps profile persistence failures to StoreUnavailable. The writer's history is unchanged for a nonpersistent reply, a mismatched responder or an unusable destination. An unusable destination affects only persistent approval. The persistence selector sends a hosted grant to the profile writer with the selected pristine workspace path and sends an Astrid-workspace grant to the path-free writer for that principal. A theorem composes the responder check, wire classification and both persistence destinations. The consumer records actual calls in a vector and distinguishes the two workspace kinds, a different path, a different command family or principal, and a storage error. The proof counts a call to the selected primitive writer. In production a usable captured destination requires a profile cache. The adapter holds an immutable host-state reference and calls the selected cache method once on that path. Concrete cache writes, atomic publication and crash recovery require separate refinement.
+
+The native adapter supplies the event fields, workspace selection and actual profile writer. The theorem assumes the request topic and sampled stamps are authentic. The admitted action is a command family. Concrete allowance matching and consumption, session-grant insertion, correspondence between principal tracker state and reply admission, Tokio channel identity and closure, and durable profile publication remain separate obligations.
+
+### Guest uplink registration and enqueue
+
+Each pooled Wasmtime store owns a descriptor vector and takes its uplink capability bit from the manifest. Stores in one pool share the optional channel sender created at load when the manifest declares uplinks. Registration normalizes the platform, checks the configured gate, constructs a descriptor for the capsule and appends it through the verified registry routine. The routine preserves the vector on rejection and appends exactly the supplied descriptor on success. Its comparison uses both name and platform. At capacity it refuses even a fresh pair.
+
+Send supplies the verified selector with the store's registry, the parsed uplink ID, a pair of principal and caller-device operation guards, and the guest's two message fields. The selector calls the enqueue closure on the first descriptor with that ID. The closure passes the selected descriptor's ID and platform to the message builder, which normalizes the platform, and reports the result of the channel's nonblocking send. The composition in `verification/hosted_uplink_model.rs` checks refusal for a retired or saturated tracker, absence of a matching descriptor, and the exact fields and active count observed at the modeled sink.
+
+Native registration now acquires the stamped caller-device session after the
+possibly blocking policy check and holds it through descriptor insertion.
+Native send acquires that session after parsing the requested ID and holds it
+through the selected channel enqueue. A device-retirement regression denies
+both effects while leaving the previously registered descriptor intact. The
+checked selector models the principal operation; composing its call and sink
+with this exact device-generation session is still an open refinement.
+
+The registry belongs to the capsule instance. Returning a pooled store clears invocation state but retains its registered descriptors. A later caller on that store with the uplink capability and matching ID can send using a retained descriptor. The verified selector takes a generic guard and sink. Its tracked-call theorem uses a single principal's transition state and a tuple-valued sink. The concrete guard destructor, message builder and channel operation are exercised by runtime tests and still require implementation refinement. The tracked-call theorem assumes a tracker. The pooled constructor installs one. Constructors with optional or absent trackers require separate reachability analysis. The proof still needs to establish the authority of each store configuration, the binding between a runtime guard and its principal generation, and channel creation and lifetime. The tracked tree exposes the receiver to embedders through `take_inbound_rx`. Successful enqueue alone establishes no claim about processing by a downstream recipient.

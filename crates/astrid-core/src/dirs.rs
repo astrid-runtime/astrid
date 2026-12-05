@@ -61,8 +61,10 @@ pub use projection_retirement::RetirementEntryKind;
 #[cfg(all(feature = "test-support", unix))]
 pub use projection_retirement::interrupt_retirement_before_unlink_once;
 pub use projection_retirement::retire_projection_root;
+mod profile_name;
 #[path = "dirs_run_dir.rs"]
 mod run_dir;
+use run_dir::RunDirectory;
 mod stopped_key;
 pub use stopped_key::StoppedProjectionRecovery;
 #[path = "dirs_workspace.rs"]
@@ -257,6 +259,7 @@ fn reject_parent_traversal(path: &Path, var_name: &str) -> io::Result<()> {
 #[derive(Debug, Clone)]
 pub struct AstridHome {
     root: PathBuf,
+    run_dir: RunDirectory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,6 +289,7 @@ impl AstridHome {
         {
             Ok(Self {
                 root: crate::platform_fs::default_astrid_home_root()?,
+                run_dir: RunDirectory::Ambient,
             })
         }
 
@@ -325,13 +329,19 @@ impl AstridHome {
             home_path.join(".astrid")
         };
 
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            run_dir: RunDirectory::Ambient,
+        })
     }
 
     /// Create from an explicit path (useful for testing).
     #[must_use]
     pub fn from_path(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            run_dir: RunDirectory::Ambient,
+        }
     }
 
     /// Stable control lock outside the disposable runtime projection.
@@ -644,7 +654,8 @@ impl AstridHome {
     /// principal's home directory.
     #[must_use]
     pub fn profile_path(&self, id: &PrincipalId) -> PathBuf {
-        self.profiles_dir().join(format!("{id}.toml"))
+        self.profiles_dir()
+            .join(profile_name::filename(id.as_str()))
     }
 
     /// Persistent state directory (`var/`).
@@ -678,28 +689,6 @@ impl AstridHome {
     #[must_use]
     pub fn cow_dir(&self) -> PathBuf {
         self.root.join("cow")
-    }
-
-    /// Ephemeral runtime directory (`run/`).
-    #[must_use]
-    pub fn run_dir(&self) -> PathBuf {
-        run_dir::configured_path(self).unwrap_or_else(|_| self.root.join("run"))
-    }
-
-    /// Reject an `ASTRID_RUN_DIR` override that can overlap durable authority.
-    ///
-    /// Admission calls this before creating the durable root or any running
-    /// projection. Path-only callers get a disposable fallback below the root
-    /// rather than a sentinel file, but they must never drive lifecycle work
-    /// without first passing [`Self::ensure`].
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the override is empty, relative, traverses a
-    /// parent, is redirected, or is physically equal to, inside, or a parent
-    /// of the durable root.
-    pub fn validate_run_dir(&self) -> io::Result<()> {
-        run_dir::validate(self)
     }
 
     /// Canonical runtime socket filename; fixed by the host-local filesystem contract.

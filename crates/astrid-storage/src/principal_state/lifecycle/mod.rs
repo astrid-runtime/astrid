@@ -1,6 +1,10 @@
 //! One finalization path, shared by graceful daemon exit and CLI recovery.
 
 mod handoff;
+#[cfg(unix)]
+mod native_containment;
+#[cfg(unix)]
+pub use native_containment::{NativeContainmentJournal, NativeContainmentRecord};
 pub(in crate::principal_state) mod staging;
 
 use std::fs::File;
@@ -33,7 +37,15 @@ fn report_finalization_phase(started: Option<Instant>, phase: &'static str, succ
 /// the lock file. Callers must drain and drop their task runtime before finish.
 pub struct RuntimeLifecycleGuard {
     home: AstridHome,
-    _lock: File,
+    #[cfg_attr(
+        not(unix),
+        expect(dead_code, reason = "retain the OS lifecycle lock until finalization")
+    )]
+    lock: File,
+    #[cfg(unix)]
+    control_directory: cap_std::fs::Dir,
+    #[cfg(unix)]
+    native_journal_serial: Arc<std::sync::Mutex<()>>,
 }
 
 impl RuntimeLifecycleGuard {
@@ -75,8 +87,25 @@ impl RuntimeLifecycleGuard {
         })?;
         Ok(Self {
             home: home.clone(),
-            _lock: lock,
+            lock,
+            #[cfg(unix)]
+            control_directory: directory,
+            #[cfg(unix)]
+            native_journal_serial: Arc::default(),
         })
+    }
+
+    /// Open the containment journal anchored to this exact lifecycle lock.
+    ///
+    /// # Errors
+    /// Returns an error if the control directory or lifecycle descriptor cannot be duplicated.
+    #[cfg(unix)]
+    pub fn native_containment_journal(&self) -> io::Result<NativeContainmentJournal> {
+        Ok(NativeContainmentJournal::new(
+            self.control_directory.try_clone()?,
+            Arc::clone(&self.native_journal_serial),
+            self.lock.try_clone()?,
+        ))
     }
 
     /// Pack final host writes and leave exactly the durable volume.

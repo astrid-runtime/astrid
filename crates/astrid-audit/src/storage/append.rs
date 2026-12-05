@@ -177,24 +177,41 @@ impl KvAuditStorage {
         next: &[u8],
     ) -> AuditResult<()> {
         if self
-            .store
-            .compare_and_swap(namespace, key, expected, next.to_vec())
-            .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))?
+            .install_projection(namespace, key, expected, next)
+            .await?
         {
-            return Ok(());
-        }
-        let current = self
-            .store
-            .get(namespace, key)
-            .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))?;
-        if current.as_deref() == Some(next) {
             return Ok(());
         }
         Err(AuditError::StorageError(
             "durable audit append intent conflicts with canonical state".to_owned(),
         ))
+    }
+
+    async fn install_projection(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: Option<&[u8]>,
+        next: &[u8],
+    ) -> AuditResult<bool> {
+        let projection = super::replay::Projection {
+            namespace,
+            key,
+            expected,
+            next,
+        };
+        let swapped = projection
+            .install(|ns, key, old, new| self.store.compare_and_swap(ns, key, old, new.to_vec()))
+            .await
+            .map_err(|error| AuditError::StorageError(error.to_string()))?;
+        let Some(read) = projection.read_after_conflict(swapped, |ns, key| self.store.get(ns, key))
+        else {
+            return Ok(true);
+        };
+        let current = read
+            .await
+            .map_err(|error| AuditError::StorageError(error.to_string()))?;
+        Ok(projection.confirms(current.as_deref()))
     }
 
     async fn install_append_intent(
@@ -407,28 +424,18 @@ impl KvAuditStorage {
             .await
             .map_err(|error| AuditError::StorageError(error.to_string()))?;
 
-        let sequence_swapped = self
-            .store
-            .compare_and_swap(
+        if self
+            .install_projection(
                 NS_SESSION_SEQUENCE,
                 intent.session_sequence_key.as_str(),
                 intent
                     .expected_session_sequence
                     .as_ref()
                     .map(SessionSequenceBytes::as_bytes),
-                intent.next_session_sequence.as_bytes().to_vec(),
+                intent.next_session_sequence.as_bytes(),
             )
-            .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))?;
-        if sequence_swapped {
-            return self.write_session_index(intent).await;
-        }
-        let current = self
-            .store
-            .get(NS_SESSION_SEQUENCE, intent.session_sequence_key.as_str())
-            .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))?;
-        if current.as_deref() == Some(intent.next_session_sequence.as_bytes()) {
+            .await?
+        {
             return self.write_session_index(intent).await;
         }
         Err(AuditError::StorageError(

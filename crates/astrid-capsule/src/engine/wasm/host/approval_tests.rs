@@ -183,8 +183,8 @@ async fn hosted_approval_does_not_authorize_native_workspace() {
 }
 
 #[tokio::test]
-async fn once_and_session_are_not_saved_as_always() {
-    for decision in ["approve", "approve_session"] {
+async fn only_persistent_approval_can_change_the_saved_profile() {
+    for decision in ["approve", "approve_session", "deny", "unknown", ""] {
         let home = tempfile::tempdir().unwrap();
         answer_action_request(persistent_test_state(home.path()), decision)
             .await
@@ -598,7 +598,7 @@ fn approve_once_does_not_create_allowance() {
     ));
 }
 
-fn approval_response_event(
+pub(super) fn approval_response_event(
     request_id: &str,
     principal: Option<&str>,
     request_owner: Option<astrid_events::ipc::RequestOwnerId>,
@@ -883,7 +883,7 @@ pub(super) fn install_request_owner(state: &mut HostState) -> astrid_events::ipc
     owner
 }
 
-async fn await_approval_request(
+pub(super) async fn await_approval_request(
     rx: astrid_events::EventReceiver,
 ) -> (String, Option<String>, astrid_events::ipc::RequestOwnerId) {
     let (request_id, principal, owner, _) = await_approval_prompt(rx).await;

@@ -43,6 +43,27 @@ pub use anchor::{AuditAnchorMarkResult, AuditAnchorWatermark, AuditChainAnchorSt
 mod append_batch;
 #[path = "log/archive.rs"]
 mod archive;
+mod principal_uid;
+
+/// Durable UID attribution for an audit append.
+pub type PrincipalAttribution = principal_uid::UidAttribution<astrid_core::PrincipalUid>;
+
+/// A principal-stamped entry carried by the asynchronous audit writer.
+#[derive(Clone)]
+pub struct PrincipalAuditEntry {
+    /// Kernel session whose audit chain contains the entry.
+    pub session: SessionId,
+    /// Alias carried by the entry and used to locate the physical chain.
+    pub principal: astrid_core::PrincipalId,
+    /// The UID to preserve, or an instruction to resolve the alias once.
+    pub attribution: PrincipalAttribution,
+    /// The exact audited action.
+    pub action: AuditAction,
+    /// Authorization attached to the action.
+    pub authorization: AuthorizationProof,
+    /// The observed outcome.
+    pub outcome: AuditOutcome,
+}
 pub use archive::{AuditArchiveWriter, AuditArchiver};
 #[path = "log/heads_export.rs"]
 mod heads_export;
@@ -75,6 +96,8 @@ pub use v2::{EntryV2Config, PrincipalUidResolver};
 mod builder;
 #[path = "log_debug.rs"]
 mod log_debug;
+#[path = "log/query_lifecycle.rs"]
+mod query_lifecycle;
 #[cfg(test)]
 pub(crate) use builder::AuditBuilder;
 
@@ -474,9 +497,51 @@ impl AuditLog {
         authorization: AuthorizationProof,
         outcome: AuditOutcome,
     ) -> AuditResult<AuditEntryId> {
+        self.append_principal(session_id, principal, None, action, authorization, outcome)
+            .await
+    }
+
+    /// Append using the principal UID captured at the operation's admission.
+    ///
+    /// Format v2 signs the supplied UID even if the alias now resolves to a
+    /// different UID. Format v1 retains its existing alias-only encoding.
+    ///
+    /// # Errors
+    /// Returns an error if the entry or chain head cannot be stored.
+    pub async fn append_with_captured_principal(
+        &self,
+        session_id: SessionId,
+        principal: astrid_core::PrincipalId,
+        uid: astrid_core::PrincipalUid,
+        action: AuditAction,
+        authorization: AuthorizationProof,
+        outcome: AuditOutcome,
+    ) -> AuditResult<AuditEntryId> {
+        self.append_principal(
+            session_id,
+            principal,
+            Some(uid),
+            action,
+            authorization,
+            outcome,
+        )
+        .await
+    }
+
+    async fn append_principal(
+        &self,
+        session_id: SessionId,
+        principal: astrid_core::PrincipalId,
+        captured: Option<astrid_core::PrincipalUid>,
+        action: AuditAction,
+        authorization: AuthorizationProof,
+        outcome: AuditOutcome,
+    ) -> AuditResult<AuditEntryId> {
+        let principal_uid =
+            principal_uid::select(captured, || self.capture_principal_uid(Some(&principal)));
         self.append_inner(EntryRequest {
             session_id,
-            principal_uid: self.capture_principal_uid(Some(&principal)),
+            principal_uid,
             principal: Some(principal),
             actor: None,
             action,
@@ -533,7 +598,26 @@ impl AuditLog {
             AuditOutcome,
         )>,
     ) -> Vec<AuditResult<AuditEntryId>> {
-        self.append_batch_with_principal_impl(entries).await
+        self.append_batch_with_principal_impl(entries.into_iter().map(
+            |(session, principal, action, authorization, outcome)| PrincipalAuditEntry {
+                session,
+                principal,
+                attribution: PrincipalAttribution::Resolve,
+                action,
+                authorization,
+                outcome,
+            },
+        ))
+        .await
+    }
+
+    /// Append a batch while preserving any attribution pinned by its producer.
+    pub async fn append_batch_with_attribution(
+        &self,
+        entries: Vec<PrincipalAuditEntry>,
+    ) -> Vec<AuditResult<AuditEntryId>> {
+        self.append_batch_with_principal_impl(entries.into_iter())
+            .await
     }
 
     /// Seal the current durable segment for one session/principal chain.
@@ -861,64 +945,6 @@ impl AuditLog {
         }
 
         Ok(results)
-    }
-
-    /// Count total entries.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the storage backend fails.
-    pub async fn count(&self) -> AuditResult<usize> {
-        self.storage.count().await
-    }
-
-    /// Count entries for a session.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the storage backend fails.
-    pub async fn count_session(&self, session_id: &SessionId) -> AuditResult<usize> {
-        self.storage.count_session(session_id).await
-    }
-
-    /// List all sessions.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the storage backend fails.
-    pub async fn list_sessions(&self) -> AuditResult<Vec<SessionId>> {
-        self.storage.list_sessions().await
-    }
-
-    /// Flush pending writes.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the storage backend fails to flush.
-    pub async fn flush(&self) -> AuditResult<()> {
-        self.storage.flush().await
-    }
-
-    /// Flush and close the audit log, releasing the underlying storage lock.
-    ///
-    /// The kernel calls this on graceful shutdown so the persistent surrealkv
-    /// `LOCK` is released on exit rather than only on process death — otherwise
-    /// a wedged/terminating daemon holds the audit lock until `SIGKILL`, and a
-    /// restart races the still-held lock. Callable through the kernel's shared
-    /// `Arc<AuditLog>`: the storage backend closes through its own
-    /// `Arc<dyn KvStore>`, so no exclusive ownership (`&mut self`) is required.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the storage backend fails to close.
-    pub async fn close(&self) -> AuditResult<()> {
-        self.storage.close().await
-    }
-
-    /// Get the runtime public key.
-    #[must_use]
-    pub fn runtime_public_key(&self) -> astrid_crypto::PublicKey {
-        self.runtime_key.export_public_key()
     }
 }
 #[cfg(test)]

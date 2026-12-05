@@ -45,9 +45,8 @@ impl Kernel {
     ///
     /// # Errors
     /// Returns a storage error when native storage is unavailable or exclusive
-    /// handoff fails. Ancillary close errors stay with the returned token and
-    /// are reported after final packing. Producer-drain failures retain their
-    /// existing log and audit-health reporting.
+    /// handoff fails. MCP cleanup and ancillary close errors stay with the
+    /// returned token for reporting after final packing.
     /// Projection validation and publication are deferred to the finalizer.
     #[cfg(not(target_family = "wasm"))]
     pub async fn shutdown_for_finalization(
@@ -75,8 +74,8 @@ impl Kernel {
     ///
     /// # Errors
     /// Returns a storage error when native storage is unavailable or retention
-    /// validation fails. Producer-drain failures retain their existing log and
-    /// audit-health reporting.
+    /// validation fails. MCP cleanup errors stay with the returned custody for
+    /// reporting after final packing.
     #[cfg(not(target_family = "wasm"))]
     pub async fn shutdown_retain_pending(
         &self,
@@ -100,18 +99,36 @@ impl Kernel {
         reason: Option<String>,
         mode: StoreShutdown,
     ) -> astrid_storage::StorageResult<ShutdownCustody> {
-        self.drain_shutdown_producers(reason).await;
-        let custody = self.finish_shutdown_storage(mode).await;
+        let producers = self.drain_shutdown_producers(reason).await;
+        let mut custody = self.finish_shutdown_storage(mode).await;
+        if let Err(error) = producers {
+            record_close_error(&mut custody, error);
+        }
         #[cfg(unix)]
         self.remove_shutdown_endpoints();
         tracing::info!("Kernel shutdown complete");
         custody
     }
 
-    async fn drain_shutdown_producers(&self, reason: Option<String>) {
+    async fn drain_shutdown_producers(
+        &self,
+        reason: Option<String>,
+    ) -> astrid_storage::StorageResult<()> {
         tracing::info!(reason = ?reason, "Kernel shutting down");
         self.shutdown_tx.send_replace(true);
-        self.runtime_work.close().await;
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        let ((), mcp_shutdown) = tokio::join!(
+            async {
+                let drained = self.runtime_work.close_and_drain().await;
+                crate::storage_mount::drain_shutdown_mounts(self, drained).await;
+            },
+            self.mcp.shutdown(),
+        );
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        let mcp_shutdown: Result<(), astrid_storage::StorageError> = {
+            self.runtime_work.close().await;
+            Ok(())
+        };
         tracing::info!("Kernel lifecycle work quiesced");
 
         // 1. Notify all subscribers so capsules can react.
@@ -134,9 +151,8 @@ impl Kernel {
 
         // Drain the registry so the dispatcher cannot hand out new Arc clones,
         // then unload each capsule CONCURRENTLY. MCP engine unload is critical —
-        // it calls `mcp_client.disconnect()` to gracefully terminate child
-        // processes; without explicit unload they orphan. `drain()` returns one
-        // Arc per DISTINCT runtime (views are cleared first), so no two unload
+        // it awaits the capsule's exact manager registration and process receipt.
+        // `drain()` returns one Arc per distinct runtime (views are cleared first), so no two unload
         // tasks contend on the same runtime's `Arc::get_mut`. Concurrency bounds
         // retry delay to one shared budget instead of N sequential budgets.
         // The process watchdog remains the hard bound for stuck unload work.
@@ -147,12 +163,18 @@ impl Kernel {
         // `request_cancel`s to unblock them, then retries `Arc::get_mut` with
         // brief yields.
         self.drain_shutdown_capsules().await;
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        let mcp_shutdown = mcp_shutdown.map_err(|error| {
+            tracing::error!(%error, "MCP shutdown could not confirm cleanup");
+            astrid_storage::StorageError::Internal(format!("MCP shutdown: {error}"))
+        });
 
         // No admitted load/admin work or capsule producer may write after
         // closing its audit projection. Retained mode publishes the final host
         // projection only after the host task runtime has stopped.
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         self.audit_sink.shutdown();
+        mcp_shutdown
     }
 
     #[cfg(unix)]

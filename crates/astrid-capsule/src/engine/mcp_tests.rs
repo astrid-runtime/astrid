@@ -18,11 +18,33 @@ mod tests {
             crate::capsule::CapsuleId::from_static("multi-mcp"),
             7,
         );
-        let first = crate::engine::mcp::runtime_server_id("multi-mcp", "first", &runtime);
-        let second = crate::engine::mcp::runtime_server_id("multi-mcp", "second", &runtime);
+        let first = crate::engine::mcp::runtime_server_id("first", &runtime);
+        let second = crate::engine::mcp::runtime_server_id("second", &runtime);
         assert_ne!(first, second);
         assert!(first.ends_with("generation-7"));
         assert!(second.ends_with("generation-7"));
+    }
+
+    #[test]
+    fn mcp_registration_preserves_scope_and_decimal_generation() {
+        use crate::registry::{RuntimeId, RuntimeScope};
+        let uid = astrid_core::PrincipalUid::from_bytes([0xab; 32]);
+        for generation in [0, 9, 10, 99, 100, u64::MAX - 1] {
+            for (scope, label) in [
+                (RuntimeScope::SystemResident, "system".to_owned()),
+                (RuntimeScope::Principal(uid), format!("principal-{uid}")),
+            ] {
+                let runtime = RuntimeId::for_test_scope(
+                    crate::capsule::CapsuleId::from_static("multi-mcp"),
+                    generation,
+                    scope,
+                );
+                assert_eq!(
+                    crate::engine::mcp::runtime_server_id("local:tools", &runtime),
+                    format!("capsule:multi-mcp:server-local:tools:{label}:generation-{generation}")
+                );
+            }
+        }
     }
 
     fn dummy_manifest(command: &str, allowed_commands: Vec<&str>) -> CapsuleManifest {
@@ -97,76 +119,37 @@ mod tests {
             std::sync::Arc::new(astrid_events::EventBus::new()),
             None,
         );
-        let grant_destination: [fn(&mut CapabilitiesDef); 3] = [
-            |capabilities| capabilities.net.push("example.org".into()),
-            |capabilities| capabilities.net_bind.push("127.0.0.1:9".into()),
-            |capabilities| {
-                capabilities.net_connect.push("example.org:443".into());
-            },
-        ];
-        for grant in grant_destination {
-            let mut manifest = dummy_manifest("test-command", vec!["test-command"]);
-            manifest.capabilities.uplink = true;
-            grant(&mut manifest.capabilities);
-            let server = manifest.mcp_servers[0].clone();
-            let mut engine = McpHostEngine::new(
-                manifest,
-                server,
-                root.path().into(),
-                test_secure_mcp_client(),
-            );
-            assert!(
-                engine
-                    .load(&context)
-                    .await
-                    .unwrap_err()
-                    .to_string()
-                    .contains("cannot enforce destination-scoped network access"),
-                "destination grant must be refused"
-            );
-            assert_eq!(engine.prepared_allow_network(), None);
-            assert!(
-                engine
-                    .activate()
-                    .await
-                    .unwrap_err()
-                    .to_string()
-                    .contains("not been prepared")
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn supported_native_stdio_prepares_with_networking_disabled() {
-        let root = tempdir().unwrap();
-        let kv = astrid_storage::ScopedKvStore::new(
-            std::sync::Arc::new(astrid_storage::MemoryKvStore::new()),
-            "test",
-        )
-        .unwrap();
-        let context = CapsuleContext::new(
-            astrid_core::PrincipalId::default(),
-            root.path().into(),
-            None,
-            kv,
-            std::sync::Arc::new(astrid_events::EventBus::new()),
-            None,
-        );
-        // for_test(..., 1) reserves PrincipalUid bytes [1; 32]. Environment
-        // resolution refuses prepare unless that UID still names this principal.
         context
             .principal_directory
             .register(
                 context.principal.clone(),
                 astrid_core::PrincipalUid::from_bytes([1; 32]),
             )
-            .expect("generation-1 test runtime reserves this principal");
-        for uplink in [false, true] {
+            .unwrap();
+        let cases = [
+            // Uplink, domain, bind address, outbound peer.
+            (false, false, false, false),
+            (true, false, false, false),
+            (true, true, false, false),
+            (true, false, true, false),
+            (true, false, false, true),
+            (true, true, true, true),
+        ];
+        for (uplink, domain, listener, tcp) in cases {
             let mut manifest = dummy_manifest("test-command", vec!["test-command"]);
             manifest.capabilities.uplink = uplink;
-            assert!(manifest.capabilities.net.is_empty());
-            assert!(manifest.capabilities.net_bind.is_empty());
-            assert!(manifest.capabilities.net_connect.is_empty());
+            if listener {
+                manifest.capabilities.net_bind.push("127.0.0.1:9".into());
+            }
+            if tcp {
+                manifest
+                    .capabilities
+                    .net_connect
+                    .push("example.org:443".into());
+            }
+            if domain {
+                manifest.capabilities.net.push("example.org".into());
+            }
             let server = manifest.mcp_servers[0].clone();
             let mut engine = McpHostEngine::new(
                 manifest,
@@ -178,11 +161,31 @@ mod tests {
                 crate::capsule::CapsuleId::from_static("test-capsule"),
                 1,
             )));
-            engine
-                .load(&context)
-                .await
-                .expect("supported native stdio manifest should prepare");
-            assert_eq!(engine.prepared_allow_network(), Some(false));
+            if !domain && !listener && !tcp {
+                engine.load(&context).await.unwrap();
+                let config = engine.prepared_config().unwrap();
+                assert_eq!(config.transport, astrid_mcp::Transport::Stdio);
+                assert_eq!(config.command.as_deref(), Some("test-command"));
+                assert!(!config.trusted && !config.allow_network);
+                continue;
+            }
+            assert!(
+                engine
+                    .load(&context)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("cannot enforce destination-scoped network access")
+            );
+            assert!(engine.prepared_config().is_none());
+            assert!(
+                engine
+                    .activate()
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("not been prepared")
+            );
         }
     }
 
@@ -346,11 +349,9 @@ mod tests {
             .expect_err("prepare must reject an unbound principal runtime");
         assert!(error.to_string().contains("changed owners"), "{error}");
         assert!(mcp_probe.inner().list_servers().await.is_empty());
+        let owner = astrid_core::PrincipalUid::from_bytes([1; 32]);
         ctx.principal_directory
-            .register(
-                ctx.principal.clone(),
-                astrid_core::PrincipalUid::from_bytes([1; 32]),
-            )
+            .register(ctx.principal.clone(), owner)
             .unwrap();
         engine.load(&ctx).await.expect("preparation should succeed");
         let prepared = engine
@@ -366,7 +367,29 @@ mod tests {
             mcp_probe.inner().list_servers().await.is_empty(),
             "load must not start the stdio child before generation activation"
         );
+
+        let moved = astrid_core::PrincipalId::new("moved-mcp-owner").unwrap();
+        ctx.principal_directory
+            .rename(owner, &ctx.principal, moved.clone())
+            .unwrap();
+        let denial = engine
+            .activate()
+            .await
+            .expect_err("stale owner must not start MCP");
+        assert!(
+            denial.to_string().contains("changed before native start"),
+            "{denial}"
+        );
+        assert!(mcp_probe.inner().list_servers().await.is_empty());
+        ctx.principal_directory
+            .rename(owner, &moved, ctx.principal.clone())
+            .unwrap();
+        engine
+            .load(&ctx)
+            .await
+            .expect("reprepare with current owner");
         let marker = capsule_dir.join("spawned-marker");
+
         let result =
             tokio::time::timeout(std::time::Duration::from_secs(5), engine.activate()).await;
         let _ = engine.unload().await;

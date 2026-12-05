@@ -2,10 +2,15 @@
 
 use astrid_core::PrincipalUid;
 
+mod admission;
+
 /// Unstamped runtimes use invocation-scoped authority. A stamped runtime
 /// requires an actual observation of its immutable owner.
 pub(super) fn accepts(expected: Option<PrincipalUid>, observed: Option<PrincipalUid>) -> bool {
-    expected.is_none_or(|owner| observed == Some(owner))
+    admission::accepts(
+        expected.map(|uid| *uid.as_bytes()),
+        observed.map(|uid| *uid.as_bytes()),
+    )
 }
 
 #[cfg(test)]

@@ -508,6 +508,7 @@ pub(super) fn take_writer_opens(root: &std::path::Path) -> usize {
 
 pub(super) mod names;
 pub(super) mod read;
+pub(super) use read::AuthenticatedContentReader;
 #[cfg(test)]
 mod read_tests;
 mod rollback;

@@ -1,12 +1,18 @@
 /// Admin management API dispatcher (issue #672, Layer 6).
 pub mod admin;
 mod caller;
+mod caller_uid;
 mod connection_tracker;
 mod device_scope;
 /// `KernelRequest::InstallCapsule` handler — delegates to the
 /// `astrid-capsule-install` library so the daemon and the CLI reach
 /// disk through the same code path.
 mod install;
+pub(crate) use install::env_edit::route_release_allowed;
+pub(crate) use install::env_journal::{
+    Journal as InstallEnvironmentJournal, recover as recover_install_environment,
+};
+mod audit_emit;
 mod install_batch;
 mod install_batch_archive;
 mod install_generation;
@@ -14,6 +20,7 @@ mod install_generation;
 mod install_generation_cas_tests;
 mod installed_identity;
 mod inventory;
+mod principal_scope;
 mod projection_names;
 mod rate_limit;
 mod reload;
@@ -23,39 +30,44 @@ mod response;
 mod resume_receipt;
 mod visibility;
 
+use audit_emit::record_admin_audit;
 pub(crate) use rate_limit::ManagementRateLimiter;
 #[cfg(test)]
 pub(crate) use rate_limit::rate_limit_for_request;
-use reload::schedule_reload_capsules;
 pub use request_policy::{
     AuthorityScope, kernel_request_method, required_capability, resolve_scope,
 };
-use request_policy::{omit_success_admin_audit, request_target_principal};
+use request_policy::{omit_success_admin_audit, request_principal};
 #[cfg(test)]
 pub(crate) use response::publish_response;
-pub(crate) use response::{KeepalivePinger, workspace_commit_response};
-use response::{ResponseRecipient, publish_response_for};
+pub(crate) use response::{
+    KeepalivePinger, ResponseRecipient, publish_response_for, workspace_commit_response,
+};
 
 use std::sync::Arc;
 
 use KernelRequest::{GetCapsuleInstallResumeReceipt as G, PutCapsuleInstallResumeReceipt as P};
-use astrid_audit::{AuditAction, AuditOutcome, AuthorizationProof};
+use astrid_audit::{AuditOutcome, AuthorizationProof};
 use astrid_capabilities::{CapabilityCheck, PermissionError};
 use astrid_core::groups::GroupConfig;
 use astrid_core::principal::PrincipalId;
 use astrid_core::profile::{DeviceScope, PrincipalProfile};
-use astrid_events::ipc::{IpcMessage, IpcPayload, Topic};
+use astrid_events::ipc::{IpcPayload, Topic};
 use astrid_events::kernel_api::{KernelRequest, KernelResponse};
 use tracing::{debug, info, warn};
 
 #[cfg(test)]
 use caller::{CallerResolutionError, resolve_connection_principal};
-use caller::{MANAGEMENT_CALLER_REQUIRED, resolve_caller};
+use caller::{
+    InstallTransport, MANAGEMENT_CALLER_REQUIRED, ManagementCaller, resolve_management_caller,
+};
+use caller::{ManagementAdmissionError, admit_management_request};
 use connection_tracker::register_connection_tracker;
 #[cfg(test)]
 use connection_tracker::{ConnectionSignal, connection_signal};
 use device_scope::{resolve_device, resolve_device_scope};
 use inventory::visible_inventory_manifests;
+use reload::schedule_reload_capsules;
 use resume_receipt::{get as rg, put as rp};
 use visibility::CapsuleVisibility;
 
@@ -102,7 +114,7 @@ pub(crate) fn spawn_kernel_router(kernel: Arc<crate::Kernel>) -> astrid_runtime:
         let mut install_batches = install_batch::InstallBatchRegistry::default();
 
         while let Some(event) = receiver.recv().await {
-            let astrid_events::AstridEvent::Ipc { message, .. } = &*event else {
+            let astrid_events::AstridEvent::Ipc { message, metadata } = &*event else {
                 continue;
             };
 
@@ -117,7 +129,7 @@ pub(crate) fn spawn_kernel_router(kernel: Arc<crate::Kernel>) -> astrid_runtime:
 
             match serde_json::from_value::<KernelRequest>(val.clone()) {
                 Ok(req) => {
-                    let caller = match resolve_caller(message) {
+                    let mut caller = match resolve_management_caller(message) {
                         Ok(caller) => caller,
                         Err(error) => {
                             warn!(
@@ -130,25 +142,30 @@ pub(crate) fn spawn_kernel_router(kernel: Arc<crate::Kernel>) -> astrid_runtime:
                                 &kernel,
                                 response_topic_for(&message.topic),
                                 message.principal.as_deref().unwrap_or("anonymous"),
-                                message.device_key_id.as_deref(),
+                                message.device_stamp(),
                                 ResponseRecipient::from_message(message),
                                 KernelResponse::Error(MANAGEMENT_CALLER_REQUIRED.to_string()),
                             );
                             continue;
                         },
                     };
-                    let device_key_id = resolve_device_key_id(message);
+                    match &mut caller.install_transport {
+                        InstallTransport::SignedNative(session) => {
+                            *session = metadata.native_install_session(message);
+                        },
+                        InstallTransport::Gateway(bearer) => {
+                            *bearer = metadata.gateway_install_authority(message);
+                        },
+                        InstallTransport::Other => {},
+                    }
                     handle_request(
                         &kernel,
                         &mut rate_limiter,
                         &mut install_batches,
-                        ManagementRequest {
-                            topic: message.topic.clone(),
-                            caller,
-                            device_key_id,
-                            recipient: ResponseRecipient::from_message(message),
-                            req,
-                        },
+                        message.topic.clone(),
+                        caller,
+                        message.device_stamp(),
+                        req,
                     )
                     .await;
                 },
@@ -183,35 +200,31 @@ fn response_topic_for(request_topic: &str) -> Topic {
         .map_or_else(|| Topic::from_raw(request_topic), Topic::kernel_response)
 }
 
-struct ManagementRequest {
-    topic: Topic,
-    caller: PrincipalId,
-    device_key_id: Option<String>,
-    recipient: ResponseRecipient,
-    req: KernelRequest,
-}
-
 #[expect(clippy::too_many_lines)]
 async fn handle_request(
     kernel: &Arc<crate::Kernel>,
     rate_limiter: &mut ManagementRateLimiter,
     install_batches: &mut install_batch::InstallBatchRegistry,
-    request: ManagementRequest,
+    topic: Topic,
+    caller: ManagementCaller,
+    device: astrid_events::ipc::DeviceStamp<'_>,
+    req: KernelRequest,
 ) {
-    let ManagementRequest {
-        topic,
-        caller,
-        device_key_id,
-        recipient,
-        req,
-    } = request;
+    let recipient = ResponseRecipient::from_caller(&caller);
+    let ManagementCaller {
+        principal: caller,
+        expected_uid,
+        install_transport,
+        ..
+    } = caller;
+    let device_key_id = device.fingerprint;
     let response_topic = response_topic_for(&topic);
     let Some(_work) = kernel.runtime_work.admit() else {
         publish_response_for(
             kernel,
             response_topic,
             caller.as_str(),
-            device_key_id.as_deref(),
+            device,
             recipient,
             KernelResponse::Error("runtime is shutting down".to_owned()),
         );
@@ -231,13 +244,20 @@ async fn handle_request(
     // reject with an audited `Denied` entry on failure. No match arm
     // below is reached without `authorize_request` returning Ok.
     let method = kernel_request_method(&req);
-    let scope = resolve_scope(&req, &caller);
-    let requested_target = request_target_principal(&req, &caller);
+    let (scope, explicit) = request_principal(&req, &caller);
+    let explicit = explicit.cloned();
+    let requested_target = explicit
+        .as_ref()
+        .filter(|_| scope == AuthorityScope::Global);
     let required_cap = required_capability(&req, scope);
-    let captured_install_owners =
-        install_batch::InstallOwners::for_request(&kernel.principal_directory, &caller, None, &req);
+    let captured_install_owners = install_batch::InstallOwners::for_request(
+        &kernel.principal_directory,
+        &caller,
+        expected_uid,
+        &req,
+    );
     let install_authorization =
-        admit_management_request(kernel, &caller, device_key_id.as_deref(), required_cap).await;
+        admit_management_request(kernel, &caller, expected_uid, device, required_cap).await;
     // Install secrets are staged in the host-wide Shared namespace, not the
     // target principal's namespace. Install permission must never substitute
     // for the same global env authority required by an explicit Shared write.
@@ -269,10 +289,11 @@ async fn handle_request(
                 kernel,
                 AdminAuditEntry {
                     caller: &caller,
+                    caller_uid: expected_uid,
                     method,
                     required_cap,
-                    device_key_id: device_key_id.as_deref(),
-                    target_principal: requested_target.clone(),
+                    device_key_id,
+                    target_principal: requested_target.cloned(),
                     params: None,
                     authorization: AuthorizationProof::Denied {
                         reason: e.to_string(),
@@ -285,7 +306,7 @@ async fn handle_request(
                 kernel,
                 response_topic,
                 caller.as_str(),
-                device_key_id.as_deref(),
+                device,
                 recipient,
                 KernelResponse::Error(e.to_string()),
             );
@@ -300,13 +321,27 @@ async fn handle_request(
                 kernel,
                 response_topic,
                 caller.as_str(),
-                device_key_id.as_deref(),
+                device,
                 recipient,
                 KernelResponse::Error(error),
             );
             return;
         },
     };
+    if matches!(&req, KernelRequest::InstallCapsule { .. })
+        && let Some(reason) = install_transport.ingress_denial()
+    {
+        publish_response_for(
+            kernel,
+            response_topic,
+            caller.as_str(),
+            device,
+            recipient,
+            KernelResponse::Error(reason.to_owned()),
+        );
+        return;
+    }
+
     let authorization_proof = AuthorizationProof::System {
         reason: format!("policy allow: {caller} holds {required_cap}"),
     };
@@ -330,10 +365,11 @@ async fn handle_request(
                         kernel,
                         AdminAuditEntry {
                             caller: &caller,
+                            caller_uid: authorization.expected_uid,
                             method,
                             required_cap,
-                            device_key_id: device_key_id.as_deref(),
-                            target_principal: requested_target.clone(),
+                            device_key_id,
+                            target_principal: requested_target.cloned(),
                             params: None,
                             authorization: authorization_proof.clone(),
                             outcome: AuditOutcome::failure(reason.clone()),
@@ -344,7 +380,7 @@ async fn handle_request(
                         kernel,
                         response_topic,
                         caller.as_str(),
-                        device_key_id.as_deref(),
+                        device,
                         recipient,
                         KernelResponse::Error(reason),
                     );
@@ -373,10 +409,11 @@ async fn handle_request(
             kernel,
             AdminAuditEntry {
                 caller: &caller,
+                caller_uid: authorization.expected_uid,
                 method,
                 required_cap,
-                device_key_id: device_key_id.as_deref(),
-                target_principal: requested_target.clone(),
+                device_key_id,
+                target_principal: requested_target.cloned(),
                 params: None,
                 authorization: authorization_proof,
                 outcome: AuditOutcome::failure(reason.clone()),
@@ -387,7 +424,7 @@ async fn handle_request(
             kernel,
             response_topic,
             caller.as_str(),
-            device_key_id.as_deref(),
+            device,
             recipient,
             KernelResponse::Error(reason),
         );
@@ -401,10 +438,11 @@ async fn handle_request(
             kernel,
             AdminAuditEntry {
                 caller: &caller,
+                caller_uid: authorization.expected_uid,
                 method,
                 required_cap,
-                device_key_id: device_key_id.as_deref(),
-                target_principal: requested_target,
+                device_key_id,
+                target_principal: requested_target.cloned(),
                 params: None,
                 authorization: authorization_proof,
                 outcome: AuditOutcome::success(),
@@ -426,7 +464,7 @@ async fn handle_request(
             kernel,
             response_topic,
             caller.as_str(),
-            device_key_id.as_deref(),
+            device,
             recipient,
             KernelResponse::Error(error),
         );
@@ -442,13 +480,7 @@ async fn handle_request(
     // across every request — no per-endpoint config. Dropped before each
     // terminal publish below so the terminal frame is never preceded by a late
     // redundant ping.
-    let pinger = KeepalivePinger::spawn(
-        kernel,
-        response_topic.clone(),
-        &caller,
-        device_key_id.as_deref(),
-        recipient,
-    );
+    let pinger = KeepalivePinger::spawn(kernel, response_topic.clone(), &caller, device, recipient);
     let res = match req {
         KernelRequest::BeginCapsuleInstallBatch { members, .. } => {
             match install_batch::InstallOwners::current(
@@ -467,7 +499,7 @@ async fn handle_request(
         KernelRequest::InstallCapsule {
             source,
             workspace,
-            target_principal,
+            target_principal: _,
             provenance,
             authority,
             env,
@@ -477,25 +509,32 @@ async fn handle_request(
             info!(
                 source = %source,
                 workspace,
-                target = ?target_principal,
+                target = ?explicit,
                 "Kernel received install request"
             );
             if let Some(install_batch::InstallBatchReservation::Completed(member)) =
                 batch_reservation.as_ref()
             {
-                match install_batch::InstallOwners::current(
+                let observed = match install_batch::InstallOwners::current(
                     install_owners.as_ref(),
                     &kernel.principal_directory,
-                )
-                .and_then(|owners| {
-                    let observed = install_batch::verified_installed_member(
-                        kernel,
-                        owners.target_uid(),
-                        member,
-                    )?;
-                    owners.ensure_current(&kernel.principal_directory)?;
-                    Ok(observed)
-                }) {
+                ) {
+                    Ok(owners) => {
+                        let admission = install::policy::capture(
+                            kernel,
+                            owners,
+                            &authorization,
+                            device,
+                            install_transport,
+                        );
+                        install::verify_completed_batch_install(
+                            kernel, owners, &source, member, admission,
+                        )
+                        .await
+                    },
+                    Err(error) => Err(error),
+                };
+                match observed {
                     Ok(Some(installed)) => KernelResponse::Success(installed.response_json()),
                     Ok(None) => KernelResponse::Error(format!(
                         "completed capsule install batch member '{}' no longer matches its durable package",
@@ -503,12 +542,20 @@ async fn handle_request(
                     )),
                     Err(error) => KernelResponse::Error(error),
                 }
-            } else {
+            } else if let Some(owners) = install_owners.as_ref() {
                 let response = install::handle_install_capsule(
                     kernel,
                     install::InstallCapsuleRequest {
                         caller: &caller,
-                        requested_target: target_principal.as_ref(),
+                        requested_target: explicit.as_ref(),
+                        captured_target_uid: owners.target_uid(),
+                        admission: Some(install::policy::capture(
+                            kernel,
+                            owners,
+                            &authorization,
+                            device,
+                            install_transport,
+                        )),
                         source: &source,
                         workspace,
                         provenance: provenance.as_ref(),
@@ -533,6 +580,8 @@ async fn handle_request(
                 } else {
                     response
                 }
+            } else {
+                KernelResponse::Error("missing admitted install owners".to_owned())
             }
         },
         KernelRequest::FinishCapsuleInstallBatch { batch_id, .. } => {
@@ -555,8 +604,8 @@ async fn handle_request(
         KernelRequest::GetInstalledCapsuleIdentity { id } => {
             installed_identity::handle(kernel, &caller, &id)
         },
-        G { id } => rg(kernel, &caller, &id).await,
-        P { receipt } => rp(kernel, &caller, receipt).await,
+        G { id } => rg(kernel, &caller, authorization.expected_uid, &id).await,
+        P { receipt } => rp(kernel, &caller, authorization.expected_uid, receipt).await,
         KernelRequest::ApproveCapability {
             request_id,
             signature: _,
@@ -684,7 +733,7 @@ async fn handle_request(
                 kernel,
                 response_topic.clone(),
                 caller.as_str(),
-                device_key_id.as_deref(),
+                device,
                 recipient,
                 KernelResponse::Success(serde_json::json!({"status": "shutting_down"})),
             );
@@ -722,11 +771,9 @@ async fn handle_request(
             };
             KernelResponse::Status(status)
         },
-        KernelRequest::GetCapsuleMetadata => {
-            capsule_metadata::response(kernel, &authorization, None).await
-        },
-        KernelRequest::GetCapsuleMetadataForPrincipal { target_principal } => {
-            capsule_metadata::response(kernel, &authorization, Some(&target_principal)).await
+        KernelRequest::GetCapsuleMetadata
+        | KernelRequest::GetCapsuleMetadataForPrincipal { .. } => {
+            capsule_metadata::response(kernel, &authorization, explicit.as_ref()).await
         },
         KernelRequest::GetAgentReadiness => {
             let visibility = CapsuleVisibility::new(&authorization);
@@ -743,33 +790,34 @@ async fn handle_request(
         kernel,
         response_topic,
         caller.as_str(),
-        device_key_id.as_deref(),
+        device,
         recipient,
         res,
     );
 }
 
-/// Resolve the authenticating device `key_id` from an incoming [`IpcMessage`].
-///
-/// Host-derived metadata stamped by the socket per-connection registry or the
-/// gateway-signed bearer (never a client-controlled field). `Some(key_id)`
-/// means the request authenticated with a specific registered device, whose
-/// scope the cap-gate applies as an attenuation floor; `None` means an
-/// unattenuated full-principal request (every legacy / unpaired connection).
-fn resolve_device_key_id(message: &IpcMessage) -> Option<String> {
-    message.device_key_id.clone()
+#[derive(Debug)]
+enum DeviceRevocation {
+    Registered(astrid_core::profile::DeviceRevocationTarget),
+    Unpublished(crate::pair_token::PendingPairCancellation),
 }
 
 /// Authorization inputs pinned at the request's policy decision point.
 #[derive(Debug)]
 struct AuthorizedRequest {
     principal: PrincipalId,
+    expected_uid: Option<astrid_core::identity::PrincipalUid>,
+    effect_target: Option<(PrincipalId, astrid_core::PrincipalUid)>,
+    device_revocation: Option<DeviceRevocation>,
+    profile_state_target: Option<admin::profile_state::ProfileStateTarget>,
+    profile_modify_target:
+        Option<Box<admin::profile_state::ProfileStateTarget<admin::profile_state::ProfileChanges>>>,
     profile: Arc<PrincipalProfile>,
     groups: Arc<GroupConfig>,
     device_scope: Option<DeviceScope>,
     device_key_id: Option<astrid_core::profile::DeviceKeyId>,
+    device_registration: Option<astrid_core::profile::DeviceRegistrationId>,
     authenticated_public_key: Option<[u8; 32]>,
-    profile_state_target: Option<admin::profile_state::ProfileStateTarget>,
 }
 
 impl AuthorizedRequest {
@@ -793,42 +841,6 @@ impl AuthorizedRequest {
     }
 }
 
-#[derive(Debug)]
-enum ManagementAdmissionError {
-    Policy(PermissionError),
-    Retiring(PrincipalId),
-}
-
-impl std::fmt::Display for ManagementAdmissionError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Policy(error) => error.fmt(formatter),
-            Self::Retiring(principal) => {
-                write!(
-                    formatter,
-                    "permission denied for principal {principal}: agent is retiring"
-                )
-            },
-        }
-    }
-}
-
-/// Deny new management requests while the caller has an active retirement fence.
-/// A successful decision is bound to the caller and checked policy snapshot.
-async fn admit_management_request(
-    kernel: &crate::Kernel,
-    caller: &PrincipalId,
-    device_key_id: Option<&str>,
-    required_cap: &str,
-) -> Result<AuthorizedRequest, ManagementAdmissionError> {
-    let authorization = authorize_request(kernel, caller, device_key_id, required_cap)
-        .map_err(ManagementAdmissionError::Policy)?;
-    if kernel.capabilities.is_principal_retiring(caller).await {
-        return Err(ManagementAdmissionError::Retiring(caller.clone()));
-    }
-    Ok(authorization)
-}
-
 /// Evaluate the capability check for `caller` against the kernel's resolved
 /// group config and the caller's profile.
 ///
@@ -841,6 +853,19 @@ fn authorize_request(
     caller: &PrincipalId,
     device_key_id: Option<&str>,
     required_cap: &str,
+) -> Result<AuthorizedRequest, PermissionError> {
+    authorize_with(kernel, caller, required_cap, |profile| {
+        resolve_device(profile, caller, device_key_id, required_cap)
+    })
+}
+
+fn authorize_with(
+    kernel: &crate::Kernel,
+    caller: &PrincipalId,
+    required_cap: &str,
+    device_for: impl FnOnce(
+        &PrincipalProfile,
+    ) -> Result<Option<&astrid_core::profile::DeviceKey>, PermissionError>,
 ) -> Result<AuthorizedRequest, PermissionError> {
     let (profile, groups) = match kernel
         .profile_cache
@@ -878,7 +903,7 @@ fn authorize_request(
         });
     }
 
-    let device = resolve_device(profile.as_ref(), caller, device_key_id, required_cap)?;
+    let device = device_for(&profile)?;
     let device_scope = device.map(|device| device.scope.clone());
     let authenticated_device_id = device
         .map(|device| astrid_core::profile::DeviceKeyId::new(device.key_id.clone()))
@@ -903,14 +928,20 @@ fn authorize_request(
         check = check.with_device_scope(scope);
     }
     check.require(required_cap)?;
+    let device_registration = device.and_then(|record| record.registration_id);
     Ok(AuthorizedRequest {
         principal: caller.clone(),
+        expected_uid: None,
+        effect_target: None,
+        device_revocation: None,
+        profile_state_target: None,
+        profile_modify_target: None,
         profile,
         groups,
         device_scope,
         device_key_id: authenticated_device_id,
+        device_registration,
         authenticated_public_key,
-        profile_state_target: None,
     })
 }
 
@@ -919,6 +950,8 @@ fn authorize_request(
 pub(crate) struct AdminAuditEntry<'a> {
     /// Caller principal making the request.
     pub caller: &'a PrincipalId,
+    /// Immutable owner supplied by the trusted admission path, if bound.
+    pub caller_uid: Option<astrid_core::PrincipalUid>,
     /// Wire-name identifier for the request variant.
     pub method: &'a str,
     /// Capability string evaluated for this request.
@@ -959,80 +992,6 @@ pub(crate) struct AdminAuditEntry<'a> {
 /// test pins the two together so neither can drift.
 pub const AUDIT_TOPIC: &str = "astrid.v1.audit.entry";
 
-/// Append an `AdminRequest` audit entry for the given outcome.
-/// Persists to the on-disk log AND publishes a live event on
-/// [`AUDIT_TOPIC`]. Failures to persist are logged but do not abort
-/// the request — the audit log degrades to "continue + alert" by
-/// design. A bus-publish failure is similarly best-effort.
-async fn record_admin_audit(kernel: &crate::Kernel, entry: AdminAuditEntry<'_>) {
-    let AdminAuditEntry {
-        caller,
-        method,
-        required_cap,
-        device_key_id,
-        target_principal,
-        params,
-        authorization,
-        outcome,
-    } = entry;
-    let action = AuditAction::AdminRequest {
-        method: method.to_string(),
-        required_capability: required_cap.to_string(),
-        target_principal: target_principal.clone(),
-        params: params.clone(),
-        device_key_id: device_key_id.map(str::to_owned),
-    };
-    if let Err(e) = kernel
-        .audit_log
-        .append_with_principal(
-            kernel.session_id.clone(),
-            caller.clone(),
-            action,
-            authorization.clone(),
-            outcome.clone(),
-        )
-        .await
-    {
-        warn!(
-            security_event = true,
-            principal = %caller,
-            method = method,
-            error = %e,
-            "Failed to persist admin-request audit entry — continuing"
-        );
-    }
-
-    // Live broadcast. Subscribers filter at the consumer end (the
-    // `principal` field is what the gateway's SSE handler uses).
-    // The payload is intentionally a flat JSON shape so SSE
-    // consumers don't have to reify the kernel-side enum types.
-    let event = serde_json::json!({
-        "ts_epoch": astrid_runtime::clock::now_epoch_secs(),
-        "method": method,
-        "required_capability": required_cap,
-        "principal": caller.to_string(),
-        "device_key_id": device_key_id,
-        "target_principal": target_principal.as_ref().map(ToString::to_string),
-        "params": params,
-        "outcome": match &outcome {
-            AuditOutcome::Success { .. } => "success",
-            AuditOutcome::Failure { .. } => "failure",
-        },
-    });
-    let msg = IpcMessage::new(
-        Topic::audit_entry(),
-        IpcPayload::RawJson(event),
-        uuid::Uuid::nil(),
-    )
-    .with_principal(caller.to_string());
-    let _ = kernel.audit_publisher.publish(
-        &kernel.event_bus,
-        astrid_events::AstridEvent::Ipc {
-            metadata: astrid_events::EventMetadata::new("kernel_router::audit"),
-            message: msg,
-        },
-    );
-}
 #[cfg(test)]
 mod get_status_audit_tests;
 #[cfg(test)]

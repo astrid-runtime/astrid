@@ -15,6 +15,7 @@ use astrid_core::kernel_api::{AdminRequestKind, AdminResponseBody, AgentSummary}
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{Request, StatusCode};
+use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -218,6 +219,10 @@ pub async fn delete_principal(
 ) -> GatewayResult<StatusCode> {
     let principal = PrincipalId::new(&id)
         .map_err(|e| GatewayError::BadRequest(format!("invalid principal id: {e}")))?;
+    let wake = req
+        .extensions()
+        .get::<crate::revocations::StreamWake>()
+        .cloned();
     let caller = caller_from(&req)?;
     let client = state.admin_client_for(caller)?;
     let resp = client
@@ -225,7 +230,12 @@ pub async fn delete_principal(
         .await
         .map_err(daemon_internal)?;
     match resp {
-        AdminResponseBody::Success(_) => Ok(StatusCode::NO_CONTENT),
+        AdminResponseBody::Success(_) => {
+            if let Some(wake) = &wake {
+                wake.published();
+            }
+            Ok(StatusCode::NO_CONTENT)
+        },
         AdminResponseBody::Error(msg) if msg.contains("does not exist") => {
             Err(GatewayError::NotFound)
         },
@@ -523,34 +533,42 @@ pub async fn delete_principal_device(
     State(state): State<Arc<GatewayState>>,
     Path((id, key_id)): Path<(String, String)>,
     req: Request<axum::body::Body>,
-) -> GatewayResult<StatusCode> {
+) -> GatewayResult<Response> {
     let principal = PrincipalId::new(&id)
         .map_err(|e| GatewayError::BadRequest(format!("invalid principal id: {e}")))?;
-    // The admin request consumes the owner. The fence uses that same principal,
-    // not the caller's session nonce.
-    let owner = principal.clone();
+    // Keep the route owner through reply correlation and the scoped fence handoff.
     let wake = req
         .extensions()
         .get::<crate::revocations::StreamWake>()
         .cloned();
     let caller = caller_from(&req)?;
     let client = state.admin_client_for(caller)?;
-    let resp = client
-        .request(AdminRequestKind::PairDeviceRevoke { principal, key_id })
+    let reply = client
+        .revoke_device(principal.clone(), key_id.clone())
         .await
         .map_err(daemon_internal)?;
-    match resp {
-        AdminResponseBody::PairDeviceRevoked { key_id } => {
-            let epoch = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |duration| duration.as_secs());
-            let result = acknowledge_owner_device_revocation(&state, &owner, &key_id, epoch).await;
-            // A persistence error still installs the process-local fence.
+    match reply.response.body {
+        AdminResponseBody::PairDeviceRevoked {
+            key_id: retired_key,
+            retired_calling_device,
+        } => {
+            let result = crate::auth::revocation_ack::finish_retirement(
+                &state,
+                req,
+                (&principal, &key_id),
+                retired_key,
+                retired_calling_device,
+                reply.self_retirement.as_ref(),
+            )
+            .await;
             if let Some(wake) = &wake {
                 wake.published();
             }
             result
         },
+        AdminResponseBody::PairDeviceActivationCancelled {
+            key_id: cancelled_key,
+        } if cancelled_key == key_id => Ok(StatusCode::NO_CONTENT.into_response()),
         // The kernel returns a bad-input error for an unknown key_id or a
         // missing principal — both surface to the client as 404.
         AdminResponseBody::Error(msg)
@@ -566,9 +584,8 @@ pub async fn delete_principal_device(
 /// Complete a legacy global acknowledgement for one device key.
 ///
 /// This preserves the pre-owner signature. It fences `device/{key_id}` for
-/// every principal. HTTP device deletion knows the route principal and calls
-/// [`acknowledge_owner_device_revocation`] instead, so a normal delete does
-/// not write a global row.
+/// every principal. HTTP device deletion carries the route owner through
+/// the checked retirement response and uses the scoped publisher.
 pub async fn acknowledge_device_revocation(
     state: &GatewayState,
     key_id: &str,
@@ -589,34 +606,28 @@ pub async fn acknowledge_device_revocation(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Complete the post-kernel acknowledgement for a successful
-/// [`AdminResponseBody::PairDeviceRevoked`] response.
-///
-/// The kernel has already removed the public key when this helper runs. The
-/// gateway only emits HTTP 204 after the same monotonic owner fence is
-/// durably published and installed in its live map. Keeping this narrow step
-/// separate also lets persistence-failure tests exercise the HTTP boundary
-/// without fabricating a kernel admin client. This path never writes the
-/// legacy global row.
+/// Publish a scoped fence for a caller-supplied cutoff and return 204 after
+/// successful publication. This compatibility helper uses an already selected
+/// epoch and writes only the owner-scoped row. The DELETE handler validates
+/// the correlated kernel receipt and selects
+/// the cutoff and clock status before using the shared scoped publisher.
 pub async fn acknowledge_owner_device_revocation(
     state: &GatewayState,
     owner: &PrincipalId,
     key_id: &str,
     epoch: u64,
 ) -> GatewayResult<StatusCode> {
-    crate::revocations::apply_owner_device_revocation(
-        &state.revoked_owner_devices,
+    let key = astrid_core::profile::DeviceKeyId::new(key_id)
+        .map_err(|error| GatewayError::Internal(anyhow::anyhow!(error)))?;
+    crate::auth::revocation_ack::publish_standalone_device_fence(
+        &state.revoked_key_ids,
         state.storage_kv.as_deref(),
         owner,
-        key_id,
+        &key,
         epoch,
+        true,
     )
-    .await
-    .map_err(|error| {
-        GatewayError::Internal(anyhow::anyhow!(
-            "persist device revocation fence for {owner}/{key_id}: {error}"
-        ))
-    })?;
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

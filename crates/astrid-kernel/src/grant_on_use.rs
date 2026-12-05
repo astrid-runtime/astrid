@@ -16,11 +16,10 @@
 //!   value into the per-request awaiter; the response message conveys only a
 //!   `decision` for an already-fixed `request_id → target` correlation. The
 //!   response payload's fields are never read for the target.
-//! - **Authenticity rides on the publish-ACL.** Only the uplink and broker may
-//!   publish `astrid.v1.approval.response.*`; a tool capsule cannot forge an
-//!   approve. The handler consumes the response without a separate provenance
-//!   check, exactly as `host/approval.rs` does — it reacts only to a correctly
-//!   topic'd [`IpcPayload::ApprovalResponse`].
+//! - **External replies carry the original transport authority.** The handler
+//!   checks the stamped subject, owner and registration against the offer and
+//!   requires a host-only receipt for the exact approval envelope. The writer
+//!   retains the receipt's live scope through the synchronous profile write.
 //! - **Fail-closed everywhere.** Every error path on the grant (invalid
 //!   principal, missing profile, load/validate/save error, timeout, deny,
 //!   unknown decision) is a `warn!(security_event = true)` no-op — never a
@@ -37,16 +36,19 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use astrid_capsule::{
-    HostApprovalDecision, HostApprovalScope, HostAuditEvent, HostAuditOutcome, HostAuditSink,
-};
+use astrid_capsule::{HostApprovalDecision, HostApprovalScope, HostAuditEvent, HostAuditOutcome};
 use astrid_core::principal::PrincipalId;
 use astrid_core::profile::PrincipalProfile;
-use astrid_events::ipc::{IpcMessage, IpcPayload, Topic};
-use astrid_events::{AstridEvent, EventMetadata};
+use astrid_events::ipc::{
+    DeviceStamp, IpcMessage, IpcPayload, MessageOrigin, OwnedDeviceStamp, Topic,
+};
+use astrid_events::{AstridEvent, EventMetadata, GrantReplyAuthority, grant_response_authority};
 use tracing::{info, warn};
 
 use crate::Kernel;
+
+#[path = "grant_profile_write.rs"]
+mod grant_profile_write;
 
 /// Maximum time the per-request awaiter waits for a consent response before it
 /// drops fail-closed, in milliseconds. Mirrors `host/approval.rs`'s
@@ -123,6 +125,9 @@ pub(crate) fn spawn_grant_on_use_handler(kernel: Arc<Kernel>) -> astrid_runtime:
 
 struct PendingGrant {
     principal: String,
+    principal_uid: astrid_core::PrincipalUid,
+    origin: MessageOrigin,
+    device: OwnedDeviceStamp,
     request_owner: astrid_events::ipc::RequestOwnerId,
     capsule_id: String,
     deadline: astrid_runtime::time::Instant,
@@ -139,7 +144,7 @@ fn process_event(
     let Some(_work) = kernel.runtime_work.admit() else {
         return;
     };
-    let AstridEvent::Ipc { message, .. } = event else {
+    let AstridEvent::Ipc { message, metadata } = event else {
         return;
     };
 
@@ -155,7 +160,7 @@ fn process_event(
             message,
             request_id,
             request_owner,
-            principal,
+            (principal, metadata.grant_principal_uid()),
             capsule_id,
         ),
         IpcPayload::ApprovalResponse {
@@ -163,7 +168,7 @@ fn process_event(
             decision,
             ..
         } if message.topic == Topic::approval_response(request_id) => {
-            handle_grant_response(kernel, pending, message, request_id, decision);
+            handle_grant_response(kernel, pending, message, metadata, request_id, decision);
         },
         _ => {},
     }
@@ -171,17 +176,6 @@ fn process_event(
 
 /// Record a grant-on-use decision on the audit log. The dispatcher committed
 /// the prompt under the same `request_id` before publishing it.
-fn audit_grant(
-    kernel: &Kernel,
-    principal: &str,
-    event: HostAuditEvent<'_>,
-    outcome: HostAuditOutcome<'_>,
-) {
-    if let Ok(principal) = PrincipalId::new(principal) {
-        kernel.audit_sink.record(&principal, event, outcome);
-    }
-}
-
 fn audit_grant_decision(
     kernel: &Kernel,
     entry: &PendingGrant,
@@ -190,15 +184,22 @@ fn audit_grant_decision(
     via: &str,
     outcome: HostAuditOutcome<'_>,
 ) {
-    let decision = HostAuditEvent::ApprovalDecided(HostApprovalDecision {
+    let decision = HostApprovalDecision {
         request_id: Some(request_id),
         request: None,
         action: GRANT_ACTION,
         resource: &entry.capsule_id,
         scope,
         via,
-    });
-    audit_grant(kernel, &entry.principal, decision, outcome);
+    };
+    if let Ok(principal) = PrincipalId::new(&entry.principal) {
+        kernel.audit_sink.record_captured_approval(
+            &principal,
+            entry.principal_uid,
+            decision,
+            outcome,
+        );
+    }
 }
 
 fn record_grant_request(
@@ -207,9 +208,15 @@ fn record_grant_request(
     message: &IpcMessage,
     request_id: &str,
     request_owner: &str,
-    principal: &str,
+    subject: (&str, Option<astrid_core::PrincipalUid>),
     capsule_id: &str,
 ) {
+    let (principal, Some(principal_uid)) = subject else {
+        return;
+    };
+    if message.principal.as_deref() != Some(principal) {
+        return;
+    }
     if message.source_id != uuid::Uuid::nil() {
         warn!(
             security_event = true,
@@ -268,6 +275,9 @@ fn record_grant_request(
         request_id.to_owned(),
         PendingGrant {
             principal: principal.to_owned(),
+            principal_uid,
+            origin: message.origin,
+            device: message.device_stamp().into(),
             request_owner: stamped_owner,
             capsule_id: capsule_id.to_owned(),
             deadline,
@@ -280,6 +290,7 @@ fn handle_grant_response(
     kernel: &Arc<Kernel>,
     pending: &mut HashMap<String, PendingGrant>,
     message: &IpcMessage,
+    metadata: &EventMetadata,
     request_id: &str,
     decision: &str,
 ) {
@@ -329,6 +340,25 @@ fn handle_grant_response(
         return;
     }
 
+    if !reply_matches_offer(entry, message) {
+        warn!(
+            security_event = true,
+            %request_id,
+            principal = %entry.principal,
+            "grant-on-use: response transport authority differs from the original offer"
+        );
+        return;
+    }
+
+    let responder = if entry.origin == MessageOrigin::System {
+        None
+    } else {
+        let Some(authority) = metadata.grant_reply_authority(message) else {
+            return;
+        };
+        Some(authority)
+    };
+
     let entry = pending
         .remove(request_id)
         .expect("pending grant disappeared after immutable lookup");
@@ -354,8 +384,27 @@ fn handle_grant_response(
     let kernel = Arc::clone(kernel);
     let request_id = request_id.to_owned();
     astrid_runtime::spawn(async move {
-        complete_grant(&kernel, &request_id, entry).await;
+        complete_grant(&kernel, &request_id, entry, responder.as_ref()).await;
     });
+}
+
+fn reply_matches_offer(entry: &PendingGrant, message: &IpcMessage) -> bool {
+    let offered = entry.device.as_stamp();
+    let response = message.device_stamp();
+    grant_response_authority::matches(
+        entry.origin == message.origin,
+        entry.origin != MessageOrigin::System,
+        entry.principal_uid.as_bytes(),
+        message.transport_principal_uid.as_ref(),
+        (
+            offered.fingerprint,
+            offered.registration.map(|id| id.as_u128()),
+        ),
+        (
+            response.fingerprint,
+            response.registration.map(|id| id.as_u128()),
+        ),
+    )
 }
 
 fn expire_pending(kernel: &Kernel, pending: &mut HashMap<String, PendingGrant>) {
@@ -386,15 +435,27 @@ fn expire_pending(kernel: &Kernel, pending: &mut HashMap<String, PendingGrant>) 
     });
 }
 
-async fn complete_grant(kernel: &Arc<Kernel>, request_id: &str, entry: PendingGrant) {
+async fn complete_grant(
+    kernel: &Arc<Kernel>,
+    request_id: &str,
+    entry: PendingGrant,
+    responder: Option<&GrantReplyAuthority>,
+) {
     let Some(_work) = kernel.runtime_work.admit() else {
         return;
     };
-    let applied = grant_capsule(kernel, &entry.principal, &entry.capsule_id).await;
+    let applied = grant_capsule(
+        kernel,
+        &entry.principal,
+        entry.principal_uid,
+        &entry.capsule_id,
+        entry.device.as_stamp(),
+        responder,
+    )
+    .await;
     let granted = applied.is_some();
-    // The decision is durable before the result is published, as for other
-    // answered prompts: a shutdown right after the result cannot lose it, and
-    // the chain shows the approval before the grant it caused.
+    // Await the decision append before publishing the result. The audit sink
+    // reports append failures separately from the outcome of the profile write.
     let principal = PrincipalId::new(&entry.principal).ok();
     if let Some(principal) = &principal {
         let decision = HostAuditEvent::ApprovalDecided(HostApprovalDecision {
@@ -410,7 +471,10 @@ async fn complete_grant(kernel: &Arc<Kernel>, request_id: &str, entry: PendingGr
         } else {
             HostAuditOutcome::Failed("grant could not be applied")
         };
-        kernel.audit_sink.commit(principal, decision, outcome).await;
+        kernel
+            .audit_sink
+            .commit_direct(principal, Some(entry.principal_uid), decision, outcome)
+            .await;
     }
     let audit_capsule = entry.capsule_id.clone();
     let payload = IpcPayload::GrantResult {
@@ -420,13 +484,22 @@ async fn complete_grant(kernel: &Arc<Kernel>, request_id: &str, entry: PendingGr
         capsule_id: entry.capsule_id,
         granted,
     };
-    let message = IpcMessage::new(Topic::grant_result(request_id), payload, uuid::Uuid::nil())
+    let mut message = IpcMessage::new(Topic::grant_result(request_id), payload, uuid::Uuid::nil())
         .with_principal(entry.principal)
-        .with_request_owner(entry.request_owner);
-    let _ = kernel.event_bus.publish(AstridEvent::Ipc {
-        message,
-        metadata: EventMetadata::new("grant-on-use"),
-    });
+        .with_request_owner(entry.request_owner)
+        .with_origin(entry.origin);
+    let device = entry.device.as_stamp();
+    message.device_key_id = device.fingerprint.map(str::to_owned);
+    message.device_registration_id = device.registration;
+    if entry.origin != MessageOrigin::System {
+        message.transport_principal_uid = Some(*entry.principal_uid.as_bytes());
+    }
+    let _ = kernel
+        .event_bus
+        .publish_native_grant_result(&AstridEvent::Ipc {
+            message,
+            metadata: EventMetadata::new("grant-on-use"),
+        });
     // The applied grant is appended after the result is published, keeping
     // that durable append off the caller's path.
     if applied == Some(true)
@@ -439,6 +512,7 @@ async fn complete_grant(kernel: &Arc<Kernel>, request_id: &str, entry: PendingGr
             (vec![audit_capsule], Vec::new()),
             "grant_on_use",
             "grant-on-use approval",
+            Some(entry.principal_uid),
         )
         .await;
     }
@@ -451,11 +525,14 @@ async fn complete_grant(kernel: &Arc<Kernel>, request_id: &str, entry: PendingGr
 ///
 /// `None` when no grant was made; `Some(changed)` when the capsule is granted,
 /// with `changed` false if it already was.
-async fn grant_capsule(kernel: &Arc<Kernel>, principal: &str, capsule_id: &str) -> Option<bool> {
-    use crate::kernel_router::admin::handlers::{
-        apply_set_delta, principal_profile_path, require_principal_exists,
-    };
-
+async fn grant_capsule(
+    kernel: &Arc<Kernel>,
+    principal: &str,
+    uid: astrid_core::PrincipalUid,
+    capsule_id: &str,
+    device: DeviceStamp<'_>,
+    responder: Option<&GrantReplyAuthority>,
+) -> Option<bool> {
     let Ok(pid) = PrincipalId::new(principal) else {
         warn!(
             security_event = true,
@@ -468,89 +545,126 @@ async fn grant_capsule(kernel: &Arc<Kernel>, principal: &str, capsule_id: &str) 
 
     // Serialize with `agent modify` (#993) so the load-modify-save is atomic.
     let _guard = kernel.admin_write_lock.lock().await;
+    let _retirement = kernel.capabilities.try_hold_unfenced_principal(&pid)?;
+    kernel
+        .principal_directory
+        .with_live_uid_binding(uid, |current| {
+            if current != &pid {
+                return Ok(None);
+            }
+            let apply = || apply_capsule_grant(kernel, current, capsule_id, device);
+            let authorized_apply = || match responder {
+                Some(authority) => authority.with_live(apply).flatten(),
+                None => apply(),
+            };
+            let applied = if device.fingerprint.is_some() {
+                let mut applied = None;
+                kernel
+                    .native_device_fences
+                    .with_unfenced(uid, device, &mut || {
+                        applied = authorized_apply();
+                    });
+                applied
+            } else if device.registration.is_none() {
+                authorized_apply()
+            } else {
+                None
+            };
+            // Invalidate after releasing the transport and device guards.
+            if let Some(changed) = applied {
+                kernel.profile_cache.invalidate(current);
+                if changed {
+                    info!(
+                        security_event = true,
+                        principal = %current,
+                        capsule = %capsule_id,
+                        "grant-on-first-use: capsule granted via elicited consent"
+                    );
+                }
+            }
+            Ok(applied)
+        })
+        .ok()
+        .flatten()
+        .flatten()
+}
 
-    let path = principal_profile_path(kernel, &pid);
-    // A grant for a principal with no profile on disk is a fail-closed no-op,
-    // NOT a create — never materialize a phantom principal with a grant.
-    if let Err(msg) = require_principal_exists(&pid, &path) {
-        warn!(
-            security_event = true,
-            principal = %pid,
-            capsule = %capsule_id,
-            error = %msg,
-            "grant-on-use: principal has no profile; no grant (fail-closed)"
-        );
-        return None;
-    }
+fn apply_capsule_grant(
+    kernel: &Arc<Kernel>,
+    pid: &PrincipalId,
+    capsule_id: &str,
+    device: DeviceStamp<'_>,
+) -> Option<bool> {
+    use crate::kernel_router::admin::handlers::{apply_set_delta, principal_profile_path};
 
-    let mut profile = match PrincipalProfile::load_from_path(&path) {
-        Ok(p) => p,
-        Err(e) => {
-            warn!(
-                security_event = true,
-                principal = %pid,
-                capsule = %capsule_id,
-                error = %e,
-                "grant-on-use: profile load failed; no grant (fail-closed)"
-            );
-            return None;
+    let path = principal_profile_path(kernel, pid);
+    grant_profile_write::apply(
+        &path,
+        capsule_id,
+        |path| match PrincipalProfile::load_required_from_path(path) {
+            Ok(profile) if profile.enabled => {
+                if let Some(fingerprint) = device.fingerprint {
+                    let key = astrid_core::profile::DeviceKeyId::new(fingerprint).ok()?;
+                    profile.active_registration(&key, device.registration)?;
+                }
+                Some(profile)
+            },
+            Ok(_) => None,
+            Err(e) => {
+                warn!(
+                    security_event = true,
+                    principal = %pid,
+                    capsule = %capsule_id,
+                    error = %e,
+                    "grant-on-use: profile load failed; no grant (fail-closed)"
+                );
+                None
+            },
         },
-    };
-
-    let changed = match apply_set_delta::<astrid_core::CapsuleGrant>(
-        &mut profile.capsules,
-        &[capsule_id.to_string()],
-        &[],
-    ) {
-        Ok(changed) => changed,
-        Err(e) => {
-            warn!(
-                security_event = true,
-                principal = %pid,
-                capsule = %capsule_id,
-                error = %e,
-                "grant-on-use: capsule grant rejected; no grant (fail-closed)"
-            );
-            return None;
+        |mut profile, capsule| {
+            let changed = match apply_set_delta::<astrid_core::CapsuleGrant>(
+                &mut profile.capsules,
+                &[capsule.to_string()],
+                &[],
+            ) {
+                Ok(changed) => changed,
+                Err(e) => {
+                    warn!(
+                        security_event = true,
+                        principal = %pid,
+                        capsule,
+                        error = %e,
+                        "grant-on-use: capsule grant rejected; no grant (fail-closed)"
+                    );
+                    return None;
+                },
+            };
+            if changed && let Err(e) = profile.validate() {
+                warn!(
+                    security_event = true,
+                    principal = %pid,
+                    capsule,
+                    error = %e,
+                    "grant-on-use: profile rejected by validation; no grant (fail-closed)"
+                );
+                return None;
+            }
+            Some((profile, changed))
         },
-    };
-    if !changed {
-        // Already granted — idempotent. Invalidate to be safe; no save needed.
-        kernel.profile_cache.invalidate(&pid);
-        return Some(false);
-    }
-
-    // Validate before saving: re-run the profile invariants (#993). On reject,
-    // do NOT save — a malformed grant must never reach disk.
-    if let Err(e) = profile.validate() {
-        warn!(
-            security_event = true,
-            principal = %pid,
-            capsule = %capsule_id,
-            error = %e,
-            "grant-on-use: profile rejected by validation; no grant (fail-closed)"
-        );
-        return None;
-    }
-    if let Err(e) = profile.save_to_path(&path) {
-        warn!(
-            security_event = true,
-            principal = %pid,
-            capsule = %capsule_id,
-            error = %e,
-            "grant-on-use: profile save failed; no grant (fail-closed)"
-        );
-        return None;
-    }
-    kernel.profile_cache.invalidate(&pid);
-
-    info!(
-        security_event = true,
-        principal = %pid,
-        capsule = %capsule_id,
-        "grant-on-first-use: capsule granted via elicited consent"
-    );
-    Some(true)
+        |path, profile| match profile.save_to_path(path) {
+            Ok(()) => Some(()),
+            Err(e) => {
+                warn!(
+                    security_event = true,
+                    principal = %pid,
+                    capsule = %capsule_id,
+                    error = %e,
+                    "grant-on-use: profile save failed; no grant (fail-closed)"
+                );
+                None
+            },
+        },
+    )
 }
 
 #[cfg(test)]

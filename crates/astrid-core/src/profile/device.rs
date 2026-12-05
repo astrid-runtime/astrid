@@ -85,8 +85,7 @@ impl DeviceScope {
 pub struct DeviceRegistrationId(uuid::Uuid);
 
 impl DeviceRegistrationId {
-    /// The persisted UUID. The field stays private so callers cannot mint an
-    /// identity that did not come from pairing.
+    /// Return the UUID persisted when the device was paired.
     #[must_use]
     pub const fn as_uuid(self) -> uuid::Uuid {
         self.0
@@ -96,6 +95,19 @@ impl DeviceRegistrationId {
 impl From<DeviceRegistrationId> for uuid::Uuid {
     fn from(id: DeviceRegistrationId) -> Self {
         id.0
+    }
+}
+
+impl std::fmt::Display for DeviceRegistrationId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::str::FromStr for DeviceRegistrationId {
+    type Err = uuid::Error;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        uuid::Uuid::parse_str(value).map(Self)
     }
 }
 
@@ -144,6 +156,101 @@ const ED25519_PUBKEY_HEX_LEN: usize = 64;
 /// bearer handle from the raw ed25519 public key it was derived from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DeviceKeyId<S = String>(S);
+
+/// The exact stored device registration selected when authorizing revocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceRevocationTarget {
+    key: DeviceKeyId,
+    registration: Option<DeviceRegistrationId>,
+}
+
+impl DeviceRevocationTarget {
+    /// Fingerprint of the selected device.
+    #[must_use]
+    pub fn key(&self) -> &DeviceKeyId {
+        &self.key
+    }
+
+    /// Persisted registration ID, absent only for a legacy record.
+    #[must_use]
+    pub fn registration(&self) -> Option<DeviceRegistrationId> {
+        self.registration
+    }
+    fn from_removed(device: DeviceKey) -> Self {
+        Self {
+            key: DeviceKeyId(device.key_id),
+            registration: device.registration_id,
+        }
+    }
+}
+
+impl super::AuthConfig {
+    /// Capture the unique record by fingerprint, including legacy registrations.
+    #[must_use]
+    pub fn revocation_target(&self, key: DeviceKeyId) -> Option<DeviceRevocationTarget> {
+        let record = super::device_registration::resolve_unique(
+            &self.public_keys,
+            key.as_str(),
+            |device| device.key_id.as_str(),
+        )?;
+        Some(DeviceRevocationTarget {
+            registration: record.registration_id,
+            key,
+        })
+    }
+
+    /// Remove only the registration selected by a prior authorization.
+    #[must_use]
+    pub fn remove_captured_device(
+        &mut self,
+        target: &DeviceRevocationTarget,
+    ) -> Option<DeviceRevocationTarget> {
+        let removed = super::device_registration::remove_at_generation(
+            &mut self.public_keys,
+            target.key.as_str(),
+            target.registration.map(|id| uuid::Uuid::from(id).as_u128()),
+            |device| device.key_id.as_str(),
+            |device| {
+                device
+                    .registration_id
+                    .map(|id| uuid::Uuid::from(id).as_u128())
+            },
+        )?;
+        self.finish_device_removal();
+        Some(DeviceRevocationTarget::from_removed(removed))
+    }
+
+    /// Remove the unique registration matching a validated fingerprint.
+    /// Missing or ambiguous fingerprints leave the configuration unchanged.
+    /// Removing the last key also disables the keypair method.
+    #[must_use]
+    pub fn remove_device<S: AsRef<str>>(&mut self, key: &DeviceKeyId<S>) -> Option<DeviceKeyId> {
+        self.remove_device_registration(key)
+            .map(|device| device.key)
+    }
+
+    /// Remove and return the exact registration currently matching the fingerprint.
+    #[must_use]
+    pub fn remove_device_registration<S: AsRef<str>>(
+        &mut self,
+        key: &DeviceKeyId<S>,
+    ) -> Option<DeviceRevocationTarget> {
+        let removed = super::device_registration::remove_unique(
+            &mut self.public_keys,
+            key.as_str(),
+            |device| device.key_id.as_str(),
+        )?;
+        self.finish_device_removal();
+        Some(DeviceRevocationTarget::from_removed(removed))
+    }
+
+    fn finish_device_removal(&mut self) {
+        if self.public_keys.is_empty() {
+            self.methods
+                .retain(|method| *method != super::AuthMethod::Keypair);
+        }
+    }
+}
 
 impl<S: AsRef<str>> DeviceKeyId<S> {
     /// Create a validated device key handle.
@@ -453,6 +560,39 @@ fn validate_device_key_id(id: &str) -> Result<(), String> {
 }
 
 impl DeviceKey {
+    /// Identify the registered device that signed this principal's exact challenge.
+    /// The caller supplies the candidates admitted by the active profile and
+    /// the signature verifier for their canonical public keys.
+    ///
+    /// # Errors
+    /// Fails if no admitted device verifies the signature.
+    pub fn identify_signer<'a, S>(
+        keys: &'a [Self],
+        principal: &crate::PrincipalId,
+        nonce_hex: &str,
+        signature: &S,
+        verify: impl Fn(&S, &str, &[u8]) -> bool,
+    ) -> Result<&'a Self, String> {
+        let message =
+            crate::session_token::principal_auth_challenge_message(principal.as_str(), nonce_hex);
+        let device = super::device_challenge::signed_device(
+            keys,
+            signature,
+            message.as_bytes(),
+            |record| record.typed_pubkey().ok().map(|key| key.0),
+            verify,
+        );
+        match device {
+            Some(record) => Ok(record),
+            None if keys.is_empty() => Err(format!(
+                "principal {principal} has no registered ed25519 key"
+            )),
+            None => Err(format!(
+                "signature did not verify against any registered key for {principal}"
+            )),
+        }
+    }
+
     /// Build a [`DeviceKey`] from a canonical lowercase-hex pubkey and a
     /// scope, deriving the stable key fingerprint and minting a new registration ID.
     ///
@@ -647,6 +787,19 @@ mod tests {
             DeviceScope::Full => panic!("use-only must be Scoped, got DeviceScope::Full"),
         }
         assert_eq!(DeviceScope::preset("nonexistent"), None);
+    }
+
+    #[test]
+    fn ambiguous_device_removal_preserves_records_and_authentication_methods() {
+        let device = DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0);
+        let id = DeviceKeyId::new(device.key_id.clone()).unwrap();
+        let mut config = crate::profile::AuthConfig {
+            methods: vec![crate::profile::AuthMethod::Keypair],
+            public_keys: vec![device.clone(), device.clone()],
+        };
+        assert!(config.remove_device(&id).is_none());
+        assert_eq!(config.public_keys, [device.clone(), device]);
+        assert_eq!(config.methods, [crate::profile::AuthMethod::Keypair]);
     }
 
     #[test]

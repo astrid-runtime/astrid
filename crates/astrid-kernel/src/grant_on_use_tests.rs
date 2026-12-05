@@ -69,11 +69,21 @@ fn publish_grant_required(kernel: &Kernel, request_id: &str, principal: &str, ca
         principal: principal.to_string(),
         capsule_id: capsule_id.to_string(),
     };
+    let alias = PrincipalId::new(principal).unwrap();
+    let uid = kernel
+        .principal_directory
+        .uid_for(&alias)
+        .unwrap_or_else(|_| {
+            let uid = astrid_core::PrincipalUid::from_bytes([principal.as_bytes()[0]; 32]);
+            kernel.principal_directory.register(alias, uid).unwrap();
+            uid
+        });
     let message = IpcMessage::new(Topic::approval_request(), payload, uuid::Uuid::nil())
+        .with_principal(principal)
         .with_request_owner(request_owner);
     kernel.event_bus.publish(AstridEvent::Ipc {
         message,
-        metadata: EventMetadata::new("test-dispatcher"),
+        metadata: EventMetadata::new("test-dispatcher").with_grant_principal_uid(uid),
     });
 }
 
@@ -187,6 +197,22 @@ fn approve_set_matches_host_approval() {
     assert!(!is_approved("APPROVE"));
 }
 
+fn observe_grant_result(
+    bus: &astrid_events::EventBus,
+    request: &str,
+) -> tokio::sync::mpsc::UnboundedReceiver<AstridEvent> {
+    let (send, recv) = tokio::sync::mpsc::unbounded_channel();
+    let topic = Topic::grant_result(request);
+    bus.observe_native_grant_results(move |event| {
+        if let AstridEvent::Ipc { message, .. } = event
+            && message.topic == topic
+        {
+            let _ = send.send(event.clone());
+        }
+    });
+    recv
+}
+
 /// Test #2: APPROVE grants the capsule end-to-end. After the response the
 /// principal's persisted grant set contains the capsule, the cache was
 /// invalidated, and `is_capsule_allowed` reflects the new grant.
@@ -196,9 +222,7 @@ async fn approve_grants_capsule_end_to_end() {
     seed_profile(&home, "x", &[]);
 
     let rid = "rid-approve-1";
-    let mut completion = kernel
-        .event_bus
-        .subscribe_topic_as(Topic::grant_result(rid).as_str(), "grant_result_test");
+    let mut completion = observe_grant_result(&kernel.event_bus, rid);
     publish_grant_required(&kernel, rid, "x", "cap");
     settle().await;
     publish_response(&kernel, rid, "approve");
@@ -212,7 +236,7 @@ async fn approve_grants_capsule_end_to_end() {
         .await
         .expect("grant result timeout")
         .expect("grant result event");
-    let AstridEvent::Ipc { message, .. } = &*completion else {
+    let AstridEvent::Ipc { message, .. } = &completion else {
         panic!("grant result must be IPC");
     };
     assert_eq!(message.source_id, uuid::Uuid::nil());
@@ -441,6 +465,11 @@ async fn non_approval_payload_on_response_topic_does_not_grant() {
 async fn grant_required_from_non_kernel_source_does_not_grant() {
     let (_dir, home, kernel) = fixture().await;
     seed_profile(&home, "x", &[]);
+    let uid = astrid_core::PrincipalUid::from_bytes([4; 32]);
+    kernel
+        .principal_directory
+        .register(PrincipalId::new("x").unwrap(), uid)
+        .unwrap();
 
     let rid = "rid-forged-source";
     // A capsule-style (non-nil) source_id — what the host would stamp on a
@@ -455,10 +484,12 @@ async fn grant_required_from_non_kernel_source_does_not_grant() {
         Topic::approval_request(),
         payload,
         uuid::Uuid::from_u128(0x1234_5678),
-    );
+    )
+    .with_principal("x")
+    .with_request_owner(test_request_owner());
     kernel.event_bus.publish(AstridEvent::Ipc {
         message,
-        metadata: EventMetadata::new("test-malicious-capsule"),
+        metadata: EventMetadata::new("test-malicious-capsule").with_grant_principal_uid(uid),
     });
     settle().await;
     // Even a valid approve on the attacker-known response topic must not grant,
@@ -587,6 +618,173 @@ async fn approve_is_audited_as_request_decision_and_grant() {
     );
 }
 
+#[tokio::test]
+async fn terminal_grant_audit_keeps_the_original_uid_across_alias_reassignment() {
+    use astrid_audit::{AuditAction, EntryV2Config, KeyRole};
+    use astrid_core::PrincipalUid;
+
+    let (_dir, home, kernel) = fixture().await;
+    let alias = PrincipalId::new("x").unwrap();
+    let original = PrincipalUid::from_bytes([1; 32]);
+    let replacement = PrincipalUid::from_bytes([2; 32]);
+    seed_profile(&home, alias.as_str(), &[]);
+    kernel
+        .principal_directory
+        .register(alias.clone(), original)
+        .unwrap();
+    kernel
+        .audit_log
+        .enable_entry_v2(EntryV2Config {
+            audit_key: Arc::new(astrid_crypto::KeyPair::generate()),
+            genesis_roles: vec![(KeyRole::AuditV1, Arc::clone(&kernel.runtime_key))],
+            principals: Some(Arc::new(kernel.principal_directory.clone())),
+        })
+        .await
+        .unwrap();
+
+    let request = "grant-audit-original-owner";
+    let directory = kernel.principal_directory.clone();
+    let reassigned = alias.clone();
+    kernel.event_bus.observe_native_grant_results(move |event| {
+        let AstridEvent::Ipc { message, .. } = event else {
+            return;
+        };
+        if message.topic.grant_result_request_id() == Some(request) {
+            directory
+                .rename(original, &reassigned, PrincipalId::new("former-x").unwrap())
+                .unwrap();
+            directory.register(reassigned.clone(), replacement).unwrap();
+        }
+    });
+
+    let pending = |capsule: &str| super::PendingGrant {
+        principal: alias.to_string(),
+        principal_uid: original,
+        origin: astrid_events::ipc::MessageOrigin::System,
+        device: astrid_events::ipc::DeviceStamp::default().into(),
+        request_owner: test_request_owner(),
+        capsule_id: capsule.into(),
+        deadline: astrid_runtime::time::Instant::now(),
+        _permit: Arc::new(tokio::sync::Semaphore::new(1))
+            .try_acquire_owned()
+            .unwrap(),
+    };
+    super::complete_grant(&kernel, request, pending("cap"), None).await;
+    assert_eq!(
+        kernel.principal_directory.uid_for(&alias).unwrap(),
+        replacement
+    );
+    super::complete_grant(&kernel, "reassigned-grant", pending("other"), None).await;
+    assert_eq!(on_disk_capsules(&home, alias.as_str()), ["cap"]);
+
+    let entries = kernel
+        .audit_log
+        .get_principal_entries(&kernel.session_id, Some(&alias))
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 3);
+    assert!(matches!(
+        &entries[1].action,
+        AuditAction::CapabilityChanged { granted, .. } if granted == &["cap".to_owned()]
+    ));
+    assert!(matches!(
+        &entries[2].action,
+        AuditAction::ApprovalGranted { request_id: Some(id), .. } if id == "reassigned-grant"
+    ));
+    for (index, entry) in entries.iter().enumerate() {
+        let seal = entry.v2.as_ref().unwrap();
+        assert_eq!(seal.principal_uid, Some(original));
+        assert_eq!(seal.seq, u64::try_from(index).unwrap() + 1);
+    }
+    assert!(
+        kernel
+            .audit_log
+            .verify_chain(&kernel.session_id)
+            .await
+            .unwrap()
+            .valid
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn buffered_grant_denial_and_timeout_sign_the_offer_uid() {
+    use astrid_audit::{AuditAction, EntryV2Config, KeyRole};
+    use astrid_core::PrincipalUid;
+
+    let (_dir, _home, kernel) = fixture().await;
+    let alias = PrincipalId::new("x").unwrap();
+    let original = PrincipalUid::from_bytes([7; 32]);
+    let current = PrincipalUid::from_bytes([8; 32]);
+    kernel
+        .principal_directory
+        .register(alias.clone(), current)
+        .unwrap();
+    kernel
+        .audit_log
+        .enable_entry_v2(EntryV2Config {
+            audit_key: Arc::new(astrid_crypto::KeyPair::generate()),
+            genesis_roles: vec![(KeyRole::AuditV1, Arc::clone(&kernel.runtime_key))],
+            principals: Some(Arc::new(kernel.principal_directory.clone())),
+        })
+        .await
+        .unwrap();
+
+    let permit = Arc::new(tokio::sync::Semaphore::new(2));
+    let pending = |deadline| super::PendingGrant {
+        principal: alias.to_string(),
+        principal_uid: original,
+        origin: astrid_events::ipc::MessageOrigin::System,
+        device: astrid_events::ipc::DeviceStamp::default().into(),
+        request_owner: test_request_owner(),
+        capsule_id: "cap".into(),
+        deadline,
+        _permit: Arc::clone(&permit).try_acquire_owned().unwrap(),
+    };
+    let now = astrid_runtime::time::Instant::now();
+    let mut grants = std::collections::HashMap::from([
+        ("denied".to_owned(), pending(now + Duration::from_secs(10))),
+        ("expired".to_owned(), pending(now)),
+    ]);
+    let response = IpcMessage::new(
+        Topic::approval_response("denied"),
+        IpcPayload::ApprovalResponse {
+            request_id: "denied".into(),
+            decision: "deny".into(),
+            reason: None,
+        },
+        uuid::Uuid::nil(),
+    )
+    .with_principal(alias.as_str())
+    .with_request_owner(test_request_owner());
+    super::handle_grant_response(
+        &kernel,
+        &mut grants,
+        &response,
+        &EventMetadata::new("test"),
+        "denied",
+        "deny",
+    );
+    super::expire_pending(&kernel, &mut grants);
+    assert!(grants.is_empty());
+
+    let entries = drained_entries(&kernel, alias.as_str(), 2, |_| true).await;
+    assert_eq!(entries.len(), 2);
+    for (entry, expected) in entries.iter().zip(["denied", "expired"]) {
+        assert!(
+            matches!(&entry.action, AuditAction::ApprovalDenied { request_id: Some(id), .. } if id == expected)
+        );
+        assert_eq!(entry.v2.as_ref().unwrap().principal_uid, Some(original));
+    }
+    assert!(
+        kernel
+            .audit_log
+            .verify_chain(&kernel.session_id)
+            .await
+            .unwrap()
+            .valid
+    );
+}
+
 /// A denied grant-on-use prompt records the denial and no grant.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deny_is_audited_without_a_grant() {
@@ -611,5 +809,291 @@ async fn deny_is_audited_without_a_grant() {
         !entries
             .iter()
             .any(|e| matches!(e.action, AuditAction::CapabilityChanged { .. }))
+    );
+}
+
+#[tokio::test]
+async fn queued_grant_refuses_alias_reassigned_before_profile_write() {
+    let (_dir, home, kernel) = fixture().await;
+    let alias = PrincipalId::new("x").unwrap();
+    let former_alias = PrincipalId::new("former-x").unwrap();
+    let original = astrid_core::PrincipalUid::from_bytes([1; 32]);
+    let replacement = astrid_core::PrincipalUid::from_bytes([2; 32]);
+    seed_profile(&home, "x", &[]);
+    seed_profile(&home, "former-x", &[]);
+    kernel
+        .principal_directory
+        .register(alias.clone(), original)
+        .unwrap();
+
+    let writer = kernel.admin_write_lock.lock().await;
+    let mut grant = std::pin::pin!(super::grant_capsule(
+        &kernel,
+        alias.as_str(),
+        original,
+        "cap",
+        astrid_events::ipc::DeviceStamp::default(),
+        None,
+    ));
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(grant.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+    kernel
+        .principal_directory
+        .rename(original, &alias, former_alias)
+        .unwrap();
+    kernel
+        .principal_directory
+        .register(alias.clone(), replacement)
+        .unwrap();
+    drop(writer);
+
+    assert_eq!(grant.await, None);
+    assert!(on_disk_capsules(&home, "x").is_empty());
+    assert!(on_disk_capsules(&home, "former-x").is_empty());
+}
+
+#[tokio::test]
+async fn queued_device_grant_refuses_retirement_with_the_registration_still_on_disk() {
+    use astrid_core::profile::{AuthMethod, DeviceKey, DeviceKeyId, DeviceScope};
+    use astrid_events::ipc::DeviceStamp;
+
+    let (_dir, home, kernel) = fixture().await;
+    let principal = PrincipalId::default();
+    let uid = kernel.principal_directory.uid_for(&principal).unwrap();
+    let device = DeviceKey::new("ab".repeat(32), DeviceScope::Full, None, 0);
+    let key = DeviceKeyId::new(device.key_id.clone()).unwrap();
+    let registration = device.registration_id;
+    let mut profile = PrincipalProfile::load_required(&home, &principal).unwrap();
+    if !profile.auth.methods.contains(&AuthMethod::Keypair) {
+        profile.auth.methods.push(AuthMethod::Keypair);
+    }
+    profile.auth.public_keys.push(device);
+    profile.save(&home, &principal).unwrap();
+    let stamp = DeviceStamp {
+        fingerprint: Some(key.as_str()),
+        registration: registration.map(Into::into),
+    };
+    let writer = kernel.admin_write_lock.lock().await;
+    let mut grant = std::pin::pin!(super::grant_capsule(
+        &kernel,
+        principal.as_str(),
+        uid,
+        "new-capsule",
+        stamp,
+        None,
+    ));
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(grant.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+    kernel
+        .native_device_fences
+        .publish(uid, &key, stamp.registration)
+        .unwrap()
+        .persist(kernel.kv.as_ref())
+        .await
+        .unwrap();
+    drop(writer);
+
+    assert_eq!(grant.await, None);
+    let recovered = PrincipalProfile::load_required(&home, &principal).unwrap();
+    assert!(
+        recovered
+            .active_registration(&key, stamp.registration)
+            .is_some()
+    );
+    assert!(
+        !recovered
+            .capsules
+            .iter()
+            .any(|capsule| capsule == "new-capsule")
+    );
+}
+
+#[tokio::test]
+async fn different_device_generation_cannot_consume_a_hosted_grant_offer() {
+    use astrid_events::ipc::MessageOrigin;
+
+    let (_dir, _home, kernel) = fixture().await;
+    let principal = PrincipalId::default();
+    let uid = kernel.principal_directory.uid_for(&principal).unwrap();
+    let request_id = "bound-device-offer";
+    let owner = test_request_owner();
+    let registration = uuid::Uuid::new_v4();
+    let mut offer = IpcMessage::new(
+        Topic::approval_request(),
+        IpcPayload::GrantRequired {
+            request_id: request_id.into(),
+            request_owner: owner.to_string(),
+            principal: principal.to_string(),
+            capsule_id: "new-capsule".into(),
+        },
+        uuid::Uuid::nil(),
+    )
+    .with_principal(principal.as_str())
+    .with_request_owner(owner)
+    .with_origin(MessageOrigin::LocalSocket);
+    offer.device_key_id = Some("abcdef0123456789".into());
+    offer.device_registration_id = Some(registration);
+    let mut pending = std::collections::HashMap::new();
+    let inflight = Arc::new(tokio::sync::Semaphore::new(1));
+    super::process_event(
+        &kernel,
+        &inflight,
+        &mut pending,
+        &AstridEvent::Ipc {
+            metadata: EventMetadata::new("test-dispatcher").with_grant_principal_uid(uid),
+            message: offer,
+        },
+    );
+
+    let mut response = IpcMessage::new(
+        Topic::approval_response(request_id),
+        IpcPayload::ApprovalResponse {
+            request_id: request_id.into(),
+            decision: "deny".into(),
+            reason: None,
+        },
+        uuid::Uuid::nil(),
+    )
+    .with_principal(principal.as_str())
+    .with_request_owner(owner)
+    .with_origin(MessageOrigin::LocalSocket);
+    response.device_key_id = Some("abcdef0123456789".into());
+    response.device_registration_id = Some(registration);
+    response.transport_principal_uid = Some(*uid.as_bytes());
+    let session = kernel
+        .device_sessions
+        .challenge(principal)
+        .unwrap()
+        .bind(
+            astrid_core::profile::DeviceKeyId::new("abcdef0123456789".to_owned()).unwrap(),
+            Some(registration.to_string().parse().unwrap()),
+        )
+        .unwrap();
+    let metadata = EventMetadata::new("test-local").with_native_grant_reply(&response, &session);
+
+    let mut wrong_generation = response.clone();
+    wrong_generation.device_registration_id = Some(uuid::Uuid::new_v4());
+    super::handle_grant_response(
+        &kernel,
+        &mut pending,
+        &wrong_generation,
+        &metadata,
+        request_id,
+        "deny",
+    );
+    assert!(pending.contains_key(request_id));
+
+    let mut changed_decision = response.clone();
+    changed_decision.payload = IpcPayload::ApprovalResponse {
+        request_id: request_id.into(),
+        decision: "approve".into(),
+        reason: None,
+    };
+    super::handle_grant_response(
+        &kernel,
+        &mut pending,
+        &changed_decision,
+        &metadata,
+        request_id,
+        "approve",
+    );
+    assert!(pending.contains_key(request_id));
+
+    super::handle_grant_response(
+        &kernel,
+        &mut pending,
+        &response,
+        &metadata,
+        request_id,
+        "deny",
+    );
+    assert!(!pending.contains_key(request_id));
+}
+
+#[tokio::test]
+async fn queued_device_grant_refuses_closed_original_session() {
+    use astrid_core::profile::{AuthMethod, DeviceKey, DeviceKeyId, DeviceScope};
+    use astrid_events::ipc::DeviceStamp;
+
+    let (_dir, home, kernel) = fixture().await;
+    let principal = PrincipalId::default();
+    let uid = kernel.principal_directory.uid_for(&principal).unwrap();
+    let device = DeviceKey::new("ab".repeat(32), DeviceScope::Full, None, 0);
+    let key = DeviceKeyId::new(device.key_id.clone()).unwrap();
+    let registration = device.registration_id;
+    let mut profile = PrincipalProfile::load_required(&home, &principal).unwrap();
+    if !profile.auth.methods.contains(&AuthMethod::Keypair) {
+        profile.auth.methods.push(AuthMethod::Keypair);
+    }
+    profile.auth.public_keys.push(device);
+    profile.save(&home, &principal).unwrap();
+    let stamp = DeviceStamp {
+        fingerprint: Some(key.as_str()),
+        registration: registration.map(Into::into),
+    };
+    let session = kernel
+        .device_sessions
+        .challenge(principal.clone())
+        .unwrap()
+        .bind(key.clone(), registration)
+        .unwrap();
+    let responder = astrid_events::GrantReplyAuthority::Native(session.defer_effect());
+    let request_id = "original-session-result";
+    let mut completion = observe_grant_result(&kernel.event_bus, request_id);
+    let owner = test_request_owner();
+    let pending = super::PendingGrant {
+        principal: principal.to_string(),
+        principal_uid: uid,
+        origin: astrid_events::ipc::MessageOrigin::LocalSocket,
+        device: stamp.into(),
+        request_owner: owner,
+        capsule_id: "new-capsule".into(),
+        deadline: astrid_runtime::time::Instant::now(),
+        _permit: Arc::new(tokio::sync::Semaphore::new(1))
+            .try_acquire_owned()
+            .unwrap(),
+    };
+    let writer = kernel.admin_write_lock.lock().await;
+    let mut grant = std::pin::pin!(super::complete_grant(
+        &kernel,
+        request_id,
+        pending,
+        Some(&responder),
+    ));
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(grant.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+    drop(session);
+    let _replacement = kernel
+        .device_sessions
+        .challenge(principal.clone())
+        .unwrap()
+        .bind(key.clone(), registration)
+        .unwrap();
+    drop(writer);
+    grant.await;
+    let result = completion.try_recv().expect("published terminal result");
+    let AstridEvent::Ipc { message, .. } = &result else {
+        panic!("grant result must be IPC");
+    };
+    assert_eq!(message.transport_principal_uid, Some(*uid.as_bytes()));
+    assert_eq!(message.device_stamp(), stamp);
+    assert_eq!(message.request_owner, Some(owner));
+    assert!(matches!(
+        &message.payload,
+        IpcPayload::GrantResult { request_id: actual, granted: false, .. } if actual == request_id
+    ));
+    assert!(
+        !on_disk_capsules(&home, principal.as_str())
+            .iter()
+            .any(|capsule| capsule == "new-capsule")
     );
 }
