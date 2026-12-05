@@ -3,6 +3,9 @@ use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 
 use super::*;
 
+#[path = "shutdown_tests.rs"]
+mod shutdown_tests;
+
 #[cfg(unix)]
 #[path = "cleanup_tests.rs"]
 mod cleanup_tests;
@@ -285,77 +288,6 @@ async fn issue_read_only(
 
 fn callback_endpoint_is_present(path: &Path) -> bool {
     astrid_core::local_transport::endpoint_is_present(path).expect("callback endpoint state")
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn shutdown_drains_native_mount_workers_before_finishing() {
-    let root = tempfile::tempdir().unwrap();
-    let home = astrid_core::dirs::AstridHome::from_path(root.path().join(".astrid"));
-    let kernel = Arc::new(crate::test_kernel_with_home(home).await);
-    let caller = PrincipalId::default();
-    let first = issue_read_only(&kernel, &caller, &root.path().join("mount-a")).await;
-    let second = issue_read_only(&kernel, &caller, &root.path().join("mount-b")).await;
-    let first_state = Arc::clone(kernel.storage_mounts.get(&first.mount_id).unwrap().value());
-    let second_state = Arc::clone(kernel.storage_mounts.get(&second.mount_id).unwrap().value());
-    let gate = hold_worker(&first_state);
-    let first_path = first.callback_path.clone();
-    let read = tokio::spawn(async move {
-        callback(
-            &first,
-            &first.lease_token,
-            StorageFilesystemOperationV1::Read {
-                path: "shutdown.txt".to_owned(),
-                offset: 0,
-                length: 1,
-            },
-        )
-        .await
-    });
-    let deadline = std::time::Duration::from_secs(5);
-    tokio::time::timeout(deadline, gate.entered.acquire())
-        .await
-        .expect("mount worker entered")
-        .unwrap()
-        .forget();
-
-    let closing = Arc::clone(&kernel);
-    let mut shutdown = tokio::spawn(async move { closing.shutdown(None).await });
-    let mut second_closed = second_state.shutdown_tx.subscribe();
-    let sealed = tokio::time::timeout(deadline, second_closed.wait_for(|closed| *closed)).await;
-    let pending_while_held =
-        tokio::time::timeout(std::time::Duration::from_millis(100), &mut shutdown)
-            .await
-            .is_err();
-    gate.release.add_permits(1);
-    assert!(
-        sealed.is_ok_and(|result| result.is_ok()),
-        "all leases must be sealed before draining any worker"
-    );
-    assert!(
-        pending_while_held,
-        "shutdown finished before the worker drained"
-    );
-    tokio::time::timeout(deadline, shutdown)
-        .await
-        .unwrap()
-        .unwrap();
-    tokio::time::timeout(deadline, read).await.unwrap().unwrap();
-
-    assert!(kernel.storage_mounts.is_empty());
-    assert!(!callback_endpoint_is_present(&first_path));
-    assert!(!callback_endpoint_is_present(&second.callback_path));
-    let rejected = issue_lease(
-        &kernel,
-        caller.clone(),
-        false,
-        StorageProviderViewV1::Principal(caller),
-        StorageFilesystemTargetV1::OwnerRoot,
-        StorageProviderAccessV1::ReadOnly,
-        "test-provider".into(),
-        root.path().join("late"),
-    )
-    .await;
-    assert!(matches!(rejected, Err(reason) if reason.contains("shutting down")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

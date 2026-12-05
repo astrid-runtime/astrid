@@ -655,7 +655,7 @@ async fn serve_listener(
     loop {
         tokio::select! {
             biased;
-            _ = async {
+            () = async {
                 // Both a shutdown signal and sender closure stop acceptance.
                 // Keep the non-Send watch guard inside this future.
                 drop(shutdown_rx.wait_for(|closed| *closed).await);
