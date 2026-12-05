@@ -115,6 +115,8 @@ pub(crate) struct AstridMcpServer {
     /// Host project root used by broker requests that resolve `cwd://` paths.
     /// This is supplied by `mcp attach` and is never used as the daemon root.
     workspace: PathBuf,
+    /// Host-configured broker package; forwarded on each native request.
+    broker: Option<String>,
     /// Set when a prior round trip ended in a connection-loss condition (a
     /// failed send, or a reply read that hit EOF / reset). The NEXT round trip
     /// re-handshakes (`reconnect()`) before sending, so a request never goes
@@ -143,9 +145,19 @@ impl AstridMcpServer {
             principal,
             daemon_root,
             workspace,
+            broker: None,
             needs_reconnect: AtomicBool::new(false),
             mrtr: MrtrBridge::new()?,
         })
+    }
+
+    pub(crate) fn with_broker(mut self, broker: Option<&str>) -> Self {
+        self.broker = broker.map(str::to_owned);
+        self
+    }
+
+    pub(crate) fn broker_selector(&self) -> Option<&str> {
+        self.broker.as_deref()
     }
 
     /// Reconnect the held uplink without ever retaining a client authenticated
@@ -185,7 +197,10 @@ impl AstridMcpServer {
         body: Value,
     ) -> Result<Value, McpError> {
         let reply_topic = astrid_types::Topic::kernel_response(req_id);
-        let body = self.with_workspace(body);
+        let mut body = self.with_workspace(body);
+        if let Some(broker) = &self.broker {
+            body["broker"] = Value::String(broker.clone());
+        }
 
         let msg = astrid_types::ipc::IpcMessage::new(
             astrid_types::Topic::from_raw(request_topic),
@@ -467,6 +482,7 @@ impl ServerHandler for AstridMcpServer {
             context,
             self.principal.to_string(),
             self.daemon_root.clone(),
+            self.broker.clone(),
         )
         .await;
         Ok(())

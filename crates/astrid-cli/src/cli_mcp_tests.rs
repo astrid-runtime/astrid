@@ -24,6 +24,7 @@ fn mcp_http_accepts_explicit_endpoint_credentials_and_workspace() {
                 listen,
                 token_file,
                 workspace,
+                broker,
             },
     }) = parsed.command
     else {
@@ -32,6 +33,55 @@ fn mcp_http_accepts_explicit_endpoint_credentials_and_workspace() {
     assert_eq!(listen, Some("127.0.0.1:9000".parse().unwrap()));
     assert_eq!(token_file.unwrap(), std::path::PathBuf::from("/tmp/token"));
     assert_eq!(workspace.unwrap(), std::path::PathBuf::from("/tmp/project"));
+    assert_eq!(broker, None);
+}
+
+#[test]
+fn mcp_http_accepts_explicit_broker_and_gateway_keeps_its_own() {
+    let http = Cli::try_parse_from([
+        "astrid",
+        "mcp",
+        "http",
+        "--broker",
+        "sage-mcp",
+        "--token-file",
+        "/tmp/token",
+    ])
+    .expect("http broker argv must parse");
+    match http.command {
+        Some(Commands::Mcp {
+            command:
+                McpCommands::Http {
+                    broker,
+                    listen,
+                    token_file,
+                    workspace,
+                },
+        }) => {
+            assert_eq!(broker.as_deref(), Some("sage-mcp"));
+            assert_eq!(listen, None);
+            assert_eq!(token_file.unwrap(), std::path::PathBuf::from("/tmp/token"));
+            assert_eq!(workspace, None);
+        },
+        _ => panic!("expected mcp http"),
+    }
+
+    let gateway = Cli::try_parse_from(["astrid", "mcp", "gateway", "--broker", "codex-mcp"])
+        .expect("gateway broker argv must parse");
+    match gateway.command {
+        Some(Commands::Mcp {
+            command: McpCommands::Gateway { broker },
+        }) => assert_eq!(broker.as_deref(), Some("codex-mcp")),
+        _ => panic!("expected mcp gateway"),
+    }
+
+    let omitted = Cli::try_parse_from(["astrid", "mcp", "gateway"]).expect("gateway argv");
+    match omitted.command {
+        Some(Commands::Mcp {
+            command: McpCommands::Gateway { broker },
+        }) => assert_eq!(broker, None),
+        _ => panic!("expected mcp gateway"),
+    }
 }
 
 #[test]
@@ -42,6 +92,8 @@ fn mcp_serve_accepts_aos_host_plugin_flags() {
         "codex-code",
         "mcp",
         "serve",
+        "--broker",
+        "astrid-capsule-codex-mcp",
         "--workspace",
         "/tmp/project",
         "--request-timeout",
@@ -52,10 +104,12 @@ fn mcp_serve_accepts_aos_host_plugin_flags() {
         Some(Commands::Mcp {
             command:
                 McpCommands::Serve {
+                    broker,
                     workspace,
                     request_timeout,
                 },
         }) => {
+            assert_eq!(broker.as_deref(), Some("astrid-capsule-codex-mcp"));
             assert_eq!(
                 workspace.as_deref(),
                 Some(std::path::Path::new("/tmp/project"))

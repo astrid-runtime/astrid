@@ -19,6 +19,10 @@ pub(crate) enum McpCommands {
     /// stream (EOF) or the process is killed. Stdout carries the MCP
     /// JSON-RPC protocol only — all diagnostics go to stderr.
     Serve {
+        /// Package name of the MCP broker capsule to receive this connection's requests.
+        /// Omit when exactly one broker is installed for the principal.
+        #[arg(long, value_name = "CAPSULE")]
+        broker: Option<String>,
         /// Project directory AOS host plugins pass as `$PWD`.
         #[arg(long, value_name = "PATH")]
         workspace: Option<PathBuf>,
@@ -36,10 +40,19 @@ pub(crate) enum McpCommands {
         workspace: Option<PathBuf>,
     },
     /// Run the persistent per-user MCP gateway.
-    Gateway,
+    Gateway {
+        /// Package name of the MCP broker capsule to receive this gateway's requests.
+        /// Omit when exactly one broker is installed for the principal.
+        #[arg(long, value_name = "CAPSULE")]
+        broker: Option<String>,
+    },
     /// Serve authenticated Streamable HTTP at /mcp (loopback only).
     /// The listener is explicitly operator-managed; stop it with Ctrl-C.
     Http {
+        /// Package name of the MCP broker capsule to receive this endpoint's requests.
+        /// Omit when exactly one broker is installed for the principal.
+        #[arg(long, value_name = "CAPSULE")]
+        broker: Option<String>,
         /// Override `gateway.mcp_http.listen` (127.0.0.1:8081 by default).
         #[arg(long)]
         listen: Option<std::net::SocketAddr>,

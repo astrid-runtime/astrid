@@ -36,6 +36,8 @@ use subtle::ConstantTimeEq;
 use tracing::warn;
 
 mod durable_reservation;
+mod enrollment_gate;
+pub(crate) use enrollment_gate::PendingEnrollment;
 mod storage_migration;
 use storage_migration::{read_legacy_source, retire_legacy_file};
 

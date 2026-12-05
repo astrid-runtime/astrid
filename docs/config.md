@@ -370,6 +370,7 @@ restart_policy = "never"
 # binary_hash = "blake3:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 # cwd = "/path/to/working/dir"     # Optional: working directory for the process
 # description = "Filesystem access" # Optional: human-readable description
+# `trusted = false` is refused on non-Linux, including when policy is `off`. Linux required wraps; Linux `off` refuses before spawn.
 
 [servers.filesystem.env]
 NODE_ENV = "production"
@@ -385,6 +386,6 @@ NODE_ENV = "production"
 | `cwd` | string | (Optional) Working directory for the server process. |
 | `binary_hash` | string | (Optional) Exact `blake3:<64 lowercase hex>` content hash for a local command. Other forms are rejected; network transports with no local `command` have no binary to verify. |
 | `description` | string | (Optional) Human-readable description of this server. |
-| `trusted` | bool | Whether this server is trusted (affects capability defaults). |
+| `trusted` | bool | Operator exclusion for a configured server. `false` (default) is refused on non-Linux, including when `ASTRID_SANDBOX_POLICY=off` (that opt-out is inert outside Linux). On Linux, required policy wraps the process in bubblewrap, or refuses if bubblewrap is unavailable. `off` does not start an untrusted Linux server: startup returns an authorization error before a process is created. `true` starts the process directly on every host, inherits the daemon environment except `ASTRID_SOCKET_PATH`, `ASTRID_SESSION_TOKEN`, and `ASTRID_HOME`, and has no custody claim. Capsule-declared MCP host engines do not read this field: they are always untrusted and fail activation on non-Linux. WASM guest process spawns are a separate path. |
 | `auto_start` | bool | Start automatically with the daemon. |
 | `restart_policy` | string | `"never"`, `"always"`, or `{ on_failure = { max_retries = N } }`. |

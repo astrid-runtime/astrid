@@ -34,6 +34,16 @@ pub(super) async fn register_new_principal(
         )));
     }
 
+    if kernel.principal_directory.uid_for(&principal).is_err()
+        && let Some(store) = kernel.principal_store.as_ref()
+        && let Err(error) =
+            crate::invite::PendingEnrollment::clear_orphan(store.kv().as_ref(), &principal).await
+    {
+        return Err(err_internal(format!(
+            "clear abandoned invite enrollment: {error}"
+        )));
+    }
+
     // Build the profile: a `clone_from` replica (validated + admin-guarded) or
     // a fresh profile from the supplied groups/grants. Runs under the lock so
     // the clone source is pinned across the read.

@@ -89,7 +89,24 @@ pub(super) async fn authorize_admin_request(
     context: &AdminAuthorizationContext<'_>,
     kind: &AdminRequestKind,
 ) -> Result<AuthorizedRequest, String> {
-    let authorization = match admit_management_request(
+    let profile_state_target = match kind {
+        AdminRequestKind::AgentEnable { principal } => {
+            Some(super::profile_state::ProfileStateTarget::capture(
+                &kernel.principal_directory,
+                principal,
+                true,
+            ))
+        },
+        AdminRequestKind::AgentDisable { principal } => {
+            Some(super::profile_state::ProfileStateTarget::capture(
+                &kernel.principal_directory,
+                principal,
+                false,
+            ))
+        },
+        _ => None,
+    };
+    let mut authorization = match admit_management_request(
         kernel,
         context.caller,
         context.device_key_id,
@@ -104,6 +121,8 @@ pub(super) async fn authorize_admin_request(
             return Err(error);
         },
     };
+
+    authorization.profile_state_target = profile_state_target;
 
     // Anchoring polls read the audit log itself. Denials above stay audited,
     // and the caller records the request if its handler fails.

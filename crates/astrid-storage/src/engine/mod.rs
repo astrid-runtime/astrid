@@ -182,6 +182,14 @@ pub struct CommitOutcome {
 }
 
 impl CommitOutcome {
+    #[cfg(test)]
+    pub(crate) const fn for_test(root: RootState) -> Self {
+        Self {
+            root,
+            objects_inserted: 0,
+        }
+    }
+
     /// Return the newly visible principal root.
     #[must_use]
     pub const fn root(self) -> RootState {

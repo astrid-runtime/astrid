@@ -163,7 +163,13 @@ async fn load_refuses_a_component_reserved_for_a_different_storage_owner() {
         .register(owner, astrid_core::PrincipalUid::from_bytes([2; 32]))
         .unwrap();
     let result = engine.load(&ctx).await;
-    assert!(
-        matches!(result, Err(CapsuleError::UnsupportedEntryPoint(reason)) if reason == "principal runtime owner changed before mount setup")
+    // resolve_env runs before mount setup, so this static UID mismatch never
+    // reaches the later owner check. Registering both UIDs on `default` is refused.
+    let Err(CapsuleError::ExecutionFailed(reason)) = result else {
+        panic!("environment resolution must reject the mismatched owner, got {result:?}");
+    };
+    assert_eq!(
+        reason,
+        "cannot resolve capsule 'owner-test' environment: principal 'default' changed owners or is unavailable"
     );
 }

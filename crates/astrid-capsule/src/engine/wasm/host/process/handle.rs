@@ -27,9 +27,9 @@ use crate::engine::wasm::host_state::HostState;
 
 impl HostProcessHandle for HostState {
     fn read_logs(&mut self, self_: Resource<ProcessHandle>) -> Result<ReadLogsResult, ErrorCode> {
-        self.ensure_process_handle_authority()?;
+        let _authority = self.begin_process_operation()?;
         let principal = self.effective_principal();
-        let (running, exit_code, stdout, stderr, process_mount) = {
+        let (running, exit_code, stdout, stderr, process_mount, retired_pid) = {
             let proc = self
                 .resource_table
                 .get_mut::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
@@ -40,6 +40,7 @@ impl HostProcessHandle for HostState {
 
             // `tokio::process::Child::try_wait` is non-blocking and returns the
             // exit status if the child has exited.
+            let pid = proc.child.as_ref().and_then(tokio::process::Child::id);
             let (running, exit_code, process_mount) = if let Some(child) = proc.child.as_mut() {
                 match child.try_wait() {
                     Ok(Some(status)) => {
@@ -61,8 +62,12 @@ impl HostProcessHandle for HostState {
                 drain_buffer(&proc.stdout_buf),
                 drain_buffer(&proc.stderr_buf),
                 process_mount,
+                (!running).then_some(pid).flatten(),
             )
         };
+        if let Some(pid) = retired_pid {
+            self.process_tracker.unregister(pid);
+        }
         if let Some(mount) = process_mount {
             crate::engine::wasm::host::util::bounded_block_on(
                 &self.runtime_handle,
@@ -107,7 +112,7 @@ impl HostProcessHandle for HostState {
         self_: Resource<ProcessHandle>,
         sig: ProcessSignal,
     ) -> Result<(), ErrorCode> {
-        self.ensure_process_handle_authority()?;
+        let _authority = self.begin_process_operation()?;
         let principal = self.effective_principal();
         #[cfg(unix)]
         {
@@ -151,9 +156,9 @@ impl HostProcessHandle for HostState {
     }
 
     fn kill(&mut self, self_: Resource<ProcessHandle>) -> Result<KillResult, ErrorCode> {
-        self.ensure_process_handle_authority()?;
+        let _authority = self.begin_process_operation()?;
         let principal = self.effective_principal();
-        let (killed, exit_code, process_mount, stdout, stderr) = {
+        let (killed, exit_code, process_mount, stdout, stderr, retired_pid) = {
             let proc = self
                 .resource_table
                 .get_mut::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
@@ -161,12 +166,13 @@ impl HostProcessHandle for HostState {
             if proc.creator != principal {
                 return Err(ErrorCode::CapabilityDenied);
             }
-            let (killed, exit_code, process_mount) = match proc.child.take() {
+            let (killed, exit_code, process_mount, retired_pid) = match proc.child.take() {
                 Some(mut child) => {
+                    let pid = child.id();
                     let code = kill_and_reap(&mut child);
-                    (true, code, proc.process_storage_mount.take())
+                    (true, code, proc.process_storage_mount.take(), pid)
                 },
-                None => (false, None, proc.process_storage_mount.take()),
+                None => (false, None, proc.process_storage_mount.take(), None),
             };
             (
                 killed,
@@ -174,8 +180,12 @@ impl HostProcessHandle for HostState {
                 process_mount,
                 drain_buffer(&proc.stdout_buf),
                 drain_buffer(&proc.stderr_buf),
+                retired_pid,
             )
         };
+        if let Some(pid) = retired_pid {
+            self.process_tracker.unregister(pid);
+        }
         if let Some(mount) = process_mount {
             crate::engine::wasm::host::util::bounded_block_on(
                 &self.runtime_handle,
@@ -199,7 +209,7 @@ impl HostProcessHandle for HostState {
         self_: Resource<ProcessHandle>,
         timeout_ms: Option<u64>,
     ) -> Result<ExitInfo, ErrorCode> {
-        self.ensure_process_handle_authority()?;
+        let _authority = self.begin_process_operation()?;
         let principal = self.effective_principal();
         let rt = self.runtime_handle.clone();
         let sem = self.blocking_semaphore.clone();
@@ -211,7 +221,7 @@ impl HostProcessHandle for HostState {
         // and `kill` / `read-logs` / Drop continue to work; the
         // previous std::Child + spawn_blocking pattern stranded the
         // handle inside the blocking task (Gemini #752 finding).
-        let (result, process_mount) = {
+        let (result, process_mount, retired_pid) = {
             let proc = self
                 .resource_table
                 .get_mut::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
@@ -223,6 +233,7 @@ impl HostProcessHandle for HostState {
                 Some(c) => c,
                 None => return Err(ErrorCode::Closed),
             };
+            let pid = child.id();
 
             let result = crate::engine::wasm::host::util::bounded_block_on_cancellable(
                 &rt,
@@ -258,8 +269,11 @@ impl HostProcessHandle for HostState {
             } else {
                 None
             };
-            (result, process_mount)
+            (result, process_mount, if succeeded { pid } else { None })
         };
+        if let Some(pid) = retired_pid {
+            self.process_tracker.unregister(pid);
+        }
         if let Some(mount) = process_mount {
             crate::engine::wasm::host::util::bounded_block_on(
                 &self.runtime_handle,
@@ -289,7 +303,7 @@ impl HostProcessHandle for HostState {
     }
 
     fn os_pid(&mut self, self_: Resource<ProcessHandle>) -> Result<u32, ErrorCode> {
-        self.ensure_process_handle_authority()?;
+        let _authority = self.begin_process_operation()?;
         let principal = self.effective_principal();
         let proc = self
             .resource_table
@@ -325,9 +339,18 @@ impl HostProcessHandle for HostState {
     }
 
     fn drop(&mut self, rep: Resource<ProcessHandle>) -> wasmtime::Result<()> {
-        self.ensure_process_handle_authority()
-            .map_err(|_| wasmtime::Error::msg("process handle authority retired"))?;
-        let principal = self.effective_principal();
+        // A destructor only removes its creator's already-owned resource.
+        // Keep cleanup available after retirement so the child is reaped and
+        // an active PID is removed from the cancellation tracker.
+        let principal = match self
+            .caller_context
+            .as_ref()
+            .and_then(|m| m.principal.as_deref())
+        {
+            Some(raw) => astrid_core::PrincipalId::new(raw)
+                .map_err(|_| wasmtime::Error::msg("invalid process handle caller"))?,
+            None => self.principal.clone(),
+        };
         let resource = Resource::new_borrow(rep.rep());
         let managed = self
             .resource_table
@@ -372,20 +395,168 @@ impl HostProcessHandle for HostState {
     }
 }
 
-impl HostState {
-    fn ensure_process_handle_authority(&self) -> Result<(), ErrorCode> {
-        self.invocation_authority_active()
-            .then_some(())
-            .ok_or(ErrorCode::CapabilityDenied)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
     use super::*;
+
+    #[tokio::test]
+    async fn retired_principal_cannot_observe_a_process_handle() {
+        let mut state = crate::engine::wasm::test_fixtures::minimal_host_state(
+            tokio::runtime::Handle::current(),
+        );
+        let principal = state.effective_principal();
+        let tracker = Arc::new(crate::engine::wasm::PrincipalInvocationTracker::default());
+        state.principal_invocations = Some(Arc::clone(&tracker));
+        let resource = state
+            .resource_table
+            .push(ManagedProcess {
+                child: None,
+                stdout_buf: Arc::new(Mutex::new(VecDeque::new())),
+                stderr_buf: Arc::new(Mutex::new(VecDeque::new())),
+                command: "fixture".into(),
+                creator: principal.clone(),
+                injection_guard: None,
+                process_storage_mount: None,
+            })
+            .expect("process resource");
+
+        tracker.retire(&principal);
+        assert!(matches!(
+            HostProcessHandle::os_pid(
+                &mut state,
+                Resource::<ProcessHandle>::new_borrow(resource.rep()),
+            ),
+            Err(ErrorCode::CapabilityDenied)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retired_creator_can_drop_and_reap_their_process() {
+        let mut state = crate::engine::wasm::test_fixtures::minimal_host_state(
+            tokio::runtime::Handle::current(),
+        );
+        let principal = state.effective_principal();
+        let tracker = Arc::new(crate::engine::wasm::PrincipalInvocationTracker::default());
+        state.principal_invocations = Some(Arc::clone(&tracker));
+        let mut command = tokio::process::Command::new("sleep");
+        command.arg("30").kill_on_drop(true);
+        let child = command.spawn().expect("test child");
+        let pid = child.id().expect("test child pid");
+        let resource = state
+            .resource_table
+            .push(ManagedProcess {
+                child: Some(child),
+                stdout_buf: Arc::new(Mutex::new(VecDeque::new())),
+                stderr_buf: Arc::new(Mutex::new(VecDeque::new())),
+                command: "sleep 30".into(),
+                creator: principal.clone(),
+                injection_guard: None,
+                process_storage_mount: None,
+            })
+            .expect("process resource");
+        state
+            .process_tracker
+            .register_for_principal(pid, principal.clone(), None);
+        tracker.retire(&principal);
+
+        HostProcessHandle::drop(
+            &mut state,
+            Resource::<ProcessHandle>::new_own(resource.rep()),
+        )
+        .expect("creator may clean up after retirement");
+        assert!(state.process_tracker.active_pids_snapshot().is_empty());
+        assert!(
+            state
+                .resource_table
+                .get::<ManagedProcess>(&Resource::new_borrow(resource.rep()))
+                .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn killing_a_handle_removes_its_pid_before_later_drop() {
+        let mut state = crate::engine::wasm::test_fixtures::minimal_host_state(
+            tokio::runtime::Handle::current(),
+        );
+        let principal = state.effective_principal();
+        let mut command = tokio::process::Command::new("sleep");
+        command.arg("30").kill_on_drop(true);
+        let child = command.spawn().expect("test child");
+        let pid = child.id().expect("test child pid");
+        let resource = state
+            .resource_table
+            .push(ManagedProcess {
+                child: Some(child),
+                stdout_buf: Arc::new(Mutex::new(VecDeque::new())),
+                stderr_buf: Arc::new(Mutex::new(VecDeque::new())),
+                command: "sleep 30".into(),
+                creator: principal.clone(),
+                injection_guard: None,
+                process_storage_mount: None,
+            })
+            .expect("process resource");
+        state
+            .process_tracker
+            .register_for_principal(pid, principal, None);
+
+        HostProcessHandle::kill(
+            &mut state,
+            Resource::<ProcessHandle>::new_borrow(resource.rep()),
+        )
+        .expect("kill admitted");
+        assert!(state.process_tracker.active_pids_snapshot().is_empty());
+        HostProcessHandle::drop(
+            &mut state,
+            Resource::<ProcessHandle>::new_own(resource.rep()),
+        )
+        .expect("later destructor succeeds");
+    }
+
+    #[tokio::test]
+    async fn malformed_caller_cannot_drop_the_capsule_owners_handle() {
+        let mut state = crate::engine::wasm::test_fixtures::minimal_host_state(
+            tokio::runtime::Handle::current(),
+        );
+        let resource = state
+            .resource_table
+            .push(ManagedProcess {
+                child: None,
+                stdout_buf: Arc::new(Mutex::new(VecDeque::new())),
+                stderr_buf: Arc::new(Mutex::new(VecDeque::new())),
+                command: "fixture".into(),
+                creator: state.principal.clone(),
+                injection_guard: None,
+                process_storage_mount: None,
+            })
+            .expect("process resource");
+        state.caller_context = Some(
+            astrid_events::ipc::IpcMessage::new(
+                astrid_events::ipc::Topic::from_raw("test"),
+                astrid_events::ipc::IpcPayload::Connect,
+                uuid::Uuid::nil(),
+            )
+            .with_principal("invalid@caller"),
+        );
+
+        assert!(
+            HostProcessHandle::drop(
+                &mut state,
+                Resource::<ProcessHandle>::new_own(resource.rep()),
+            )
+            .is_err()
+        );
+        assert!(
+            state
+                .resource_table
+                .get::<ManagedProcess>(&Resource::new_borrow(resource.rep()))
+                .is_ok()
+        );
+    }
 
     #[tokio::test]
     async fn process_handle_rejects_a_different_principal() {

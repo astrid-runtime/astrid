@@ -61,18 +61,22 @@ impl DurableInviteStore {
     /// # Errors
     /// Returns validation or potentially ambiguous storage errors; only a
     /// definite false permits rollback of the new identity.
-    pub async fn consume_with_ownership(
+    pub(crate) async fn consume_with_ownership(
         &self,
         expected: &Invite,
         ownership: &astrid_storage::OwnershipStore,
         principal: astrid_core::PrincipalUid,
+        pending: &super::PendingEnrollment,
     ) -> Result<bool, astrid_storage::OwnershipError> {
         let Some(delegation) = expected.ownership.as_ref() else {
             return Ok(false);
         };
-        let Some((conditions, mutations)) = Self::consumption_batch(expected)? else {
+        let Some((mut conditions, mut mutations)) = Self::consumption_batch(expected)? else {
             return Ok(false);
         };
+        let (condition, mutation) = pending.finish();
+        conditions.push(condition);
+        mutations.push(mutation);
         ownership
             .commit_enrolled_principal(principal, delegation, conditions, mutations)
             .await

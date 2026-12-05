@@ -948,3 +948,17 @@ fn gateway_cleanup_failure_does_not_mask_accept_failure() {
     assert!(message.contains("additional gateway cleanup failure"));
     assert!(message.contains("gateway.listener_cleanup"));
 }
+
+#[test]
+fn gateway_broker_selectors_stay_on_their_own_state() {
+    let principal = astrid_core::PrincipalId::new("codex-code").expect("principal");
+    let selected = GatewayState::new(
+        PathBuf::from("/runtime-home"),
+        principal.clone(),
+        "token-a".into(),
+    )
+    .with_broker(Some("sage-mcp"));
+    let omitted = GatewayState::new(PathBuf::from("/other-home"), principal, "token-b".into());
+    assert_eq!(selected.broker_selector(), Some("sage-mcp"));
+    assert_eq!(omitted.broker_selector(), None);
+}

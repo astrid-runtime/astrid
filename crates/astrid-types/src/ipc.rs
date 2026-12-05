@@ -3,12 +3,104 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::{
+    Weak,
+    atomic::{AtomicBool, Ordering},
+};
 use uuid::Uuid;
 
 use crate::topic::Topic;
 
 pub mod delivery_failure;
 pub mod request_failure;
+
+/// Host-only authority for a request's broker reply from one runtime incarnation.
+///
+/// The ticket is never serialized onto IPC or guest wire formats. The host
+/// attaches it to the selected invocation, and the native egress checks its
+/// generation liveness again before delivering a queued reply.
+#[derive(Clone, Debug)]
+pub struct ResponseTicket {
+    topic: Topic,
+    principal: String,
+    owner: RequestOwnerId,
+    source_id: Uuid,
+    generation: u64,
+    live: Weak<AtomicBool>,
+}
+
+impl PartialEq for ResponseTicket {
+    fn eq(&self, other: &Self) -> bool {
+        self.topic == other.topic
+            && self.principal == other.principal
+            && self.owner == other.owner
+            && self.source_id == other.source_id
+            && self.generation == other.generation
+            && Weak::ptr_eq(&self.live, &other.live)
+    }
+}
+
+impl Eq for ResponseTicket {}
+
+impl ResponseTicket {
+    /// Constructed only by a host generation admission gate.
+    #[must_use]
+    pub fn from_host_generation(
+        topic: Topic,
+        principal: String,
+        owner: RequestOwnerId,
+        source_id: Uuid,
+        generation: u64,
+        live: Weak<AtomicBool>,
+    ) -> Self {
+        Self {
+            topic,
+            principal,
+            owner,
+            source_id,
+            generation,
+            live,
+        }
+    }
+
+    /// Bind the actual publisher, request owner and response topic.
+    #[must_use]
+    pub fn authorizes(
+        &self,
+        topic: &Topic,
+        principal: &str,
+        owner: Option<RequestOwnerId>,
+        source_id: Uuid,
+        generation: Option<u64>,
+    ) -> bool {
+        self.matches_frame(topic, principal, owner, source_id)
+            && Some(self.generation) == generation
+    }
+
+    /// Validate the host-stamped frame again at native egress.
+    #[must_use]
+    pub fn matches_frame(
+        &self,
+        topic: &Topic,
+        principal: &str,
+        owner: Option<RequestOwnerId>,
+        source_id: Uuid,
+    ) -> bool {
+        self.is_live()
+            && &self.topic == topic
+            && self.principal == principal
+            && Some(self.owner) == owner
+            && self.source_id == source_id
+    }
+
+    /// A retired or dropped producer cannot deliver a delayed reply.
+    #[must_use]
+    pub fn is_live(&self) -> bool {
+        self.live
+            .upgrade()
+            .is_some_and(|live| live.load(Ordering::Acquire))
+    }
+}
 
 /// Opaque host-minted owner of an authenticated request scope.
 ///
@@ -110,6 +202,9 @@ pub struct IpcMessage {
     /// Opt-in correlation captured by the IPC host; external wire data cannot set it.
     #[serde(skip)]
     pub delivery_id: Option<delivery_failure::DeliveryId>,
+    /// Selected broker reply authority; host-only and never a wire field.
+    #[serde(skip)]
+    pub response_ticket: Option<ResponseTicket>,
     /// Optional cryptographic signature for stateless verification across a distributed swarm.
     #[serde(default)]
     pub signature: Option<Vec<u8>>,
@@ -214,6 +309,7 @@ impl IpcMessage {
             topic: topic.into(),
             payload,
             delivery_id: None,
+            response_ticket: None,
             signature: None,
             source_id,
             timestamp: Utc::now(),

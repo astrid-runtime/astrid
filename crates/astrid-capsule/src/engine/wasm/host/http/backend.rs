@@ -172,7 +172,7 @@ impl HostState {
     /// so reqwest never follows a redirect on its own and every hop re-enters
     /// `send_one_hop` for a full airlock re-check. `redirect_policy` is a
     /// parameter only to keep the client builder generic.
-    fn build_http_client(
+    pub(super) fn build_http_client(
         &self,
         opts: &ResolvedOptions,
         exempt_host: Option<Arc<str>>,
@@ -182,6 +182,13 @@ impl HostState {
     ) -> Result<reqwest::Client, ErrorCode> {
         let mut builder = reqwest::Client::builder()
             .redirect(redirect_policy)
+            // Every hop is admitted for the URL that this resolver and dial
+            // observe. A system proxy would move the actual socket and DNS
+            // resolution outside that admission.
+            .no_proxy()
+            // A protocol-level replay is a second effect. It must return to
+            // send_one_hop for a fresh admission instead of retrying here.
+            .retry(reqwest::retry::never())
             .dns_resolver(Arc::new(SafeDnsResolver {
                 tripped,
                 dns_failed,

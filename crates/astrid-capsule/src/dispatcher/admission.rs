@@ -96,7 +96,14 @@ impl ReservedEventDelivery for CommittedDelivery {
 }
 
 enum Delivery {
-    Queues(Vec<(mpsc::OwnedPermit<InterceptorWork>, InterceptorWork)>),
+    Failure {
+        failure: failure::TerminalFailure,
+        reason: &'static str,
+    },
+    Queues {
+        work: Vec<(mpsc::OwnedPermit<InterceptorWork>, InterceptorWork)>,
+        response_ticket: Option<astrid_events::ipc::ResponseTicket>,
+    },
     Chain {
         bus: Arc<EventBus>,
         queues: CapsuleQueues,
@@ -114,7 +121,16 @@ impl ReservedEventDelivery for Delivery {
             _ => None,
         };
         match *self {
-            Self::Queues(work) => {
+            Self::Failure { failure, reason } => failure.report(reason),
+            Self::Queues {
+                work,
+                response_ticket,
+            } => {
+                let message = message.map(|message| {
+                    let mut message = (*message).clone();
+                    message.response_ticket = response_ticket;
+                    Arc::new(message)
+                });
                 for (permit, mut work) in work {
                     work.ipc_message.clone_from(&message);
                     permit.send(work);
@@ -163,7 +179,7 @@ impl EventDeliveryAdmitter for Admitter {
             ),
         };
         let principal = message.and_then(|message| message.principal.as_deref());
-        let (matches, grants) = collect_matching_interceptors(
+        let (mut matches, grants) = collect_matching_interceptors(
             &self.registry,
             &topic,
             principal,
@@ -171,6 +187,22 @@ impl EventDeliveryAdmitter for Admitter {
             self.access_resolver.as_ref(),
         )
         .await;
+        let response_ticket = match super::reply::select_matches(&mut matches, message) {
+            Ok(ticket) => ticket,
+            Err(reason) => {
+                let failure = failure::TerminalFailure::capture(&bus, message)
+                    .ok_or(DeliveryAdmissionError::InvalidEvent)?;
+                return Ok(Box::new(CommittedDelivery {
+                    delivery: Delivery::Failure { failure, reason },
+                    grants: Vec::new(),
+                    principal: None,
+                    owner: None,
+                    resolver: None,
+                    bus: Arc::downgrade(&bus),
+                    gates: vec![self.queues.stopping().clone()],
+                }));
+            },
+        };
         // Capture each runtime once even if several of its handlers match.
         // These gates are not locked until commit, after every capacity wait.
         let mut seen = std::collections::HashSet::new();
@@ -272,6 +304,9 @@ impl EventDeliveryAdmitter for Admitter {
                 },
             ));
         }
-        Ok(committed(Delivery::Queues(reservations)))
+        Ok(committed(Delivery::Queues {
+            work: reservations,
+            response_ticket,
+        }))
     }
 }

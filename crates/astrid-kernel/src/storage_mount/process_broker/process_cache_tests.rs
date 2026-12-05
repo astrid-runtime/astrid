@@ -90,3 +90,356 @@ async fn concurrent_admit_after_failed_cleanup_does_not_hold_lock_across_join() 
     );
     assert!(cache.lock().await.is_empty());
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mount_for_launch_failure_fences_until_cleanup_can_finish() {
+    // Branch, owner, then Fleet shared. Each case must enter mount_for's
+    // launch-failure arm and keep the same-key fence while STOP is wedged.
+    for (fail_at, fleet) in [(0_usize, false), (1, false), (2, true)] {
+        check_mount_for_launch_failure(fail_at, fleet).await;
+    }
+}
+
+#[cfg(unix)]
+async fn check_mount_for_launch_failure(fail_at: usize, fleet: bool) {
+    let fixture = ProjectionFailureFixture::open(fleet).await;
+    fixture.broker.install_test_launcher(fail_at);
+    let uid = fixture.uid;
+    let launched = {
+        let broker = Arc::clone(&fixture.broker);
+        tokio::spawn(async move { mount_for_result(&broker, uid).await })
+    };
+
+    wait_for_cleanup_fence(&fixture.broker).await;
+    let guard = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        fixture.broker.projections.lock(),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "fail_at={fail_at} fleet={fleet}: projection lock must be free while rollback cleans up"
+        )
+    });
+    drop(guard);
+
+    let calls_before_retry = fixture.broker.launch_calls();
+    let retry = {
+        let broker = Arc::clone(&fixture.broker);
+        tokio::spawn(async move { mount_for_result(&broker, uid).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    assert!(
+        !retry.is_finished(),
+        "fail_at={fail_at} fleet={fleet}: same-key retry must stay pending behind the fence"
+    );
+    assert_eq!(
+        fixture.broker.launch_calls(),
+        calls_before_retry,
+        "fail_at={fail_at} fleet={fleet}: fenced retry must not launch a provider"
+    );
+    assert_cleanup_fence_held(&fixture.broker, fail_at, fleet).await;
+    let expected_leases = if fleet { 3 } else { 2 };
+    assert_eq!(
+        fixture.kernel.storage_mounts.len(),
+        expected_leases,
+        "fail_at={fail_at} fleet={fleet}: wedged STOP must still hold the issued leases"
+    );
+
+    retry.abort();
+    let _ = retry.await;
+    fixture.broker.release_test_launch_wedge().await;
+    let launched = launched.await.expect("launch task");
+    let Err(error) = launched else {
+        panic!("fail_at={fail_at} fleet={fleet}: injected provider launch must fail");
+    };
+    assert!(
+        error.contains("injected process provider launch failure"),
+        "fail_at={fail_at} fleet={fleet}: {error}"
+    );
+    assert_projection_cleaned(&fixture, "wedged launch failure").await;
+
+    fixture.broker.reset_test_launcher_for_clean_failure();
+    let cleaned = mount_for_error(&fixture.broker, uid).await;
+    assert!(
+        cleaned.contains("injected process provider launch failure"),
+        "clean fail_at={fail_at} fleet={fleet}: {cleaned}"
+    );
+    assert_projection_cleaned(&fixture, "clean launch failure").await;
+}
+
+#[cfg(unix)]
+async fn wait_for_cleanup_fence(broker: &KernelProcessStorageMountBroker) {
+    let deadline = tokio::time::Instant::now()
+        .checked_add(std::time::Duration::from_secs(8))
+        .expect("fence wait deadline");
+    loop {
+        if cleanup_fence_is_held(broker).await {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "launch failure must publish one cleanup_failed fence within 8s"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(unix)]
+async fn assert_cleanup_fence_held(
+    broker: &KernelProcessStorageMountBroker,
+    fail_at: usize,
+    fleet: bool,
+) {
+    assert!(
+        cleanup_fence_is_held(broker).await,
+        "fail_at={fail_at} fleet={fleet}: same-key fence must remain while STOP is wedged"
+    );
+}
+
+#[cfg(unix)]
+async fn cleanup_fence_is_held(broker: &KernelProcessStorageMountBroker) -> bool {
+    let projections = broker.projections.lock().await;
+    projections.len() == 1
+        && projections
+            .values()
+            .next()
+            .is_some_and(|projection| projection.cleanup_failed.load(Ordering::Acquire))
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn launch_handshake_failure_releases_projection_lock_before_stop() {
+    let fixture = ProjectionFailureFixture::open(false).await;
+    fixture.broker.install_handshake_failure_launcher();
+    let uid = fixture.uid;
+    let launched = {
+        let broker = Arc::clone(&fixture.broker);
+        tokio::spawn(async move { mount_for_result(&broker, uid).await })
+    };
+
+    wait_for_cleanup_fence(&fixture.broker).await;
+    let guard = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        fixture.broker.projections.lock(),
+    )
+    .await
+    .expect("projection lock must be free while STOP handles a handshake failure");
+    drop(guard);
+
+    let calls_before_retry = fixture.broker.launch_calls();
+    let retry = {
+        let broker = Arc::clone(&fixture.broker);
+        tokio::spawn(async move { mount_for_result(&broker, uid).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    assert!(
+        !retry.is_finished(),
+        "same-key retry must stay pending behind the handshake-failure fence"
+    );
+    assert_eq!(
+        fixture.broker.launch_calls(),
+        calls_before_retry,
+        "fenced retry must not enter provider launch"
+    );
+    retry.abort();
+    let _ = retry.await;
+    fixture.broker.release_test_launch_wedge().await;
+    let launched = launched.await.expect("launch task");
+    let Err(error) = launched else {
+        panic!("handshake failure must return Err");
+    };
+    assert!(
+        error.contains("native storage provider stdout unavailable"),
+        "failure must come from the production handshake return: {error}"
+    );
+    assert_projection_cleaned(&fixture, "handshake failure").await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mount_for_pre_lease_and_lease_failures_leave_no_projection() {
+    for fleet in [false, true] {
+        check_pre_lease_failure(fleet).await;
+    }
+    // Attempt 0 is before the branch lease and stays armed. Attempt 1 rolls
+    // back that branch lease. Attempt 2 exists only for a Fleet projection and
+    // rolls back the branch and owner leases; Fleet shared is not issued yet.
+    for (attempt, fleet) in [(0_usize, false), (1, false), (2, true)] {
+        check_lease_attempt_failure(attempt, fleet).await;
+    }
+}
+
+#[cfg(unix)]
+async fn check_pre_lease_failure(fleet: bool) {
+    let fixture = ProjectionFailureFixture::open(fleet).await;
+    fixture
+        .broker
+        .install_test_launcher_config(TestLauncherConfig {
+            launch_call: usize::MAX,
+            lease_attempt: None,
+            before_lease: true,
+            fail_handshake: false,
+        });
+    let error = mount_for_error(&fixture.broker, fixture.uid).await;
+    assert!(
+        error.contains("injected process projection pre-lease failure"),
+        "fleet={fleet}: {error}"
+    );
+    assert_eq!(
+        fixture.broker.launch_calls(),
+        0,
+        "fleet={fleet}: pre-lease failure must not launch"
+    );
+    assert_eq!(
+        fixture.broker.lease_attempts(),
+        0,
+        "fleet={fleet}: pre-lease failure must not request a lease"
+    );
+    assert!(
+        !fixture.broker.pre_lease_failure_armed(),
+        "fleet={fleet}: pre-lease injection is one-shot"
+    );
+    assert_projection_cleaned(&fixture, "pre-lease failure").await;
+}
+
+#[cfg(unix)]
+async fn check_lease_attempt_failure(attempt: usize, fleet: bool) {
+    let fixture = ProjectionFailureFixture::open(fleet).await;
+    fixture
+        .broker
+        .install_test_launcher_config(TestLauncherConfig {
+            launch_call: usize::MAX,
+            lease_attempt: Some(attempt),
+            before_lease: false,
+            fail_handshake: false,
+        });
+    let error = mount_for_error(&fixture.broker, fixture.uid).await;
+    assert!(
+        error.contains("injected process projection lease failure"),
+        "attempt={attempt} fleet={fleet}: {error}"
+    );
+    let expected_attempts = attempt.checked_add(1).expect("lease attempt count");
+    assert_eq!(
+        fixture.broker.lease_attempts(),
+        expected_attempts,
+        "attempt={attempt} fleet={fleet}: failing attempt must be the last lease request"
+    );
+    assert_eq!(
+        fixture.broker.launch_calls(),
+        0,
+        "attempt={attempt} fleet={fleet}: lease failure must not launch a provider"
+    );
+    assert_projection_cleaned(&fixture, "lease failure").await;
+}
+
+#[cfg(unix)]
+struct ProjectionFailureFixture {
+    kernel: Arc<Kernel>,
+    broker: Arc<KernelProcessStorageMountBroker>,
+    uid: astrid_core::PrincipalUid,
+    _home: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl ProjectionFailureFixture {
+    async fn open(fleet: bool) -> Self {
+        let home = tempfile::tempdir().expect("process projection home");
+        let astrid_home = astrid_core::dirs::AstridHome::from_path(home.path().join(".astrid"));
+        let kernel = crate::test_kernel_with_home(astrid_home).await;
+        if fleet {
+            assign_default_principal_to_fleet(&kernel).await;
+        }
+        let uid = kernel
+            .principal_directory
+            .uid_for(&PrincipalId::default())
+            .expect("default principal uid");
+        let broker = Arc::new(KernelProcessStorageMountBroker::new(Arc::downgrade(
+            &kernel,
+        )));
+        Self {
+            kernel,
+            broker,
+            uid,
+            _home: home,
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn mount_for_result(
+    broker: &KernelProcessStorageMountBroker,
+    uid: astrid_core::PrincipalUid,
+) -> Result<astrid_capsule::context::ProcessStorageMount, String> {
+    use astrid_capsule::context::ProcessStorageMountBroker as _;
+
+    let caller = PrincipalId::default();
+    broker.mount_for(&caller, uid).await
+}
+
+#[cfg(unix)]
+async fn mount_for_error(
+    broker: &KernelProcessStorageMountBroker,
+    uid: astrid_core::PrincipalUid,
+) -> String {
+    let Err(error) = mount_for_result(broker, uid).await else {
+        panic!("injected process projection failure must return Err");
+    };
+    error
+}
+
+#[cfg(unix)]
+async fn assert_projection_cleaned(fixture: &ProjectionFailureFixture, reason: &str) {
+    assert!(
+        fixture.broker.projections.lock().await.is_empty(),
+        "{reason}: projection cache must not keep a fence"
+    );
+    assert!(
+        fixture.kernel.storage_mounts.is_empty(),
+        "{reason}: projection leases must be gone"
+    );
+    let process_storage = fixture.kernel.astrid_home.run_dir().join("process-storage");
+    let leftover = std::fs::read_dir(&process_storage).map_or(0, std::iter::Iterator::count);
+    assert_eq!(leftover, 0, "{reason}: process storage root must be empty");
+}
+
+#[cfg(unix)]
+async fn assign_default_principal_to_fleet(kernel: &Kernel) {
+    use astrid_core::{FleetGenesis, FleetIdentity, PrincipalOwnership, UserGenesis, UserIdentity};
+
+    let user = UserIdentity::from_genesis(UserGenesis::from_parts(
+        uuid::Uuid::from_u128(0x2592),
+        chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("user timestamp"),
+        [0x59; 32],
+    ))
+    .expect("test fleet user");
+    let fleet = FleetIdentity::from_genesis(FleetGenesis::from_parts(
+        uuid::Uuid::from_u128(0x2593),
+        chrono::DateTime::from_timestamp(1_700_000_001, 0).expect("fleet timestamp"),
+        user.uid,
+    ))
+    .expect("test fleet");
+    kernel
+        .ownership_store()
+        .create_user(user.clone())
+        .await
+        .expect("create fleet user");
+    kernel
+        .ownership_store()
+        .create_fleet(fleet.clone())
+        .await
+        .expect("create fleet");
+    kernel
+        .ownership_store()
+        .assign_principal(PrincipalOwnership {
+            principal_uid: kernel
+                .principal_directory
+                .uid_for(&PrincipalId::default())
+                .expect("default principal uid"),
+            fleet_uid: fleet.uid,
+            assigned_by: user.uid,
+        })
+        .await
+        .expect("assign default principal to fleet");
+}

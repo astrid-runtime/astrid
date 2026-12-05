@@ -83,6 +83,7 @@ mod legacy_migration_barrier;
 #[cfg(unix)]
 mod native_boot;
 mod native_input;
+mod principal_install_gate;
 mod runtime_work;
 mod shutdown;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -487,6 +488,7 @@ pub struct Kernel {
     /// cover reads. Tokio's `Mutex` is not poisonable — no
     /// `PoisonError::into_inner` dance required.
     pub(crate) admin_write_lock: Mutex<()>,
+    principal_install_gate: principal_install_gate::PrincipalInstallGate,
     /// Admission fence for work that must finish before durable stores close.
     runtime_work: runtime_work::RuntimeWork,
     dispatcher_control: std::sync::OnceLock<astrid_capsule::dispatcher::DispatcherControl>,
@@ -1394,6 +1396,7 @@ impl Kernel {
             groups,
             astrid_home: home,
             admin_write_lock: Mutex::new(()),
+            principal_install_gate: principal_install_gate::PrincipalInstallGate::default(),
             runtime_work: runtime_work::RuntimeWork::default(),
             dispatcher_control: std::sync::OnceLock::new(),
             env_install_fence: Arc::new(tokio::sync::RwLock::new(())),
@@ -3490,6 +3493,7 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
         groups,
         astrid_home: home,
         admin_write_lock: Mutex::new(()),
+        principal_install_gate: principal_install_gate::PrincipalInstallGate::default(),
         runtime_work: runtime_work::RuntimeWork::default(),
         dispatcher_control: std::sync::OnceLock::new(),
         env_install_fence: Arc::new(tokio::sync::RwLock::new(())),

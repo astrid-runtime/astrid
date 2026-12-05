@@ -34,18 +34,16 @@ use astrid_storage::{
 #[cfg(test)]
 use base64::Engine as _;
 use serde_json::json;
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
+#[cfg(test)]
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{Notify, watch};
 
 use crate::Kernel;
 
 mod admin_projection;
 mod requester_lifecycle;
-pub(crate) use requester_lifecycle::{
-    DisableProfileCommit, PendingMountIssues, commit_disabled_profile, retire_disabled_alias,
-    retire_requester,
-};
 use requester_lifecycle::{Issue, Requester};
+pub(crate) use requester_lifecycle::{PendingMountIssues, retire_disabled_alias, retire_requester};
 mod callback_frame;
 mod lease_authority;
 use lease_authority::{LeaseAuthority, admitted_requester_uid, resolve_owner};
@@ -66,9 +64,11 @@ mod process_broker;
 #[cfg(any(unix, windows))]
 pub(crate) use process_broker::KernelProcessStorageMountBroker;
 #[cfg(all(test, any(unix, windows)))]
+pub(super) use process_broker::process_launch::validate_process_provider_ready;
+#[cfg(all(test, any(unix, windows)))]
 pub(super) use process_broker::{
     CachedProcessProjection, ProcessProjectionKey, cached_projection_mount,
-    platform_process_provider_name, retry_failed_projection, validate_process_provider_ready,
+    platform_process_provider_name, retry_failed_projection,
 };
 
 const MAX_CALLBACK_FRAME_BYTES: usize = 8 * 1024 * 1024;
