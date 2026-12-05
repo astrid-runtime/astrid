@@ -903,6 +903,28 @@ fn test_build_sandboxed_command_resolves_absolute_binary_path() {
 }
 
 #[test]
+fn test_sandbox_policy_off_is_direct_opt_out() {
+    // `ASTRID_SANDBOX_POLICY=off` is the operator opt-out. It must not grow a
+    // sandbox prefix, and it is not the confinement guarantee.
+    let manager = ServerManager::new(ServersConfig::default())
+        .with_workspace_root(std::env::temp_dir().join("astrid-test-workspace"))
+        .with_sandbox_policy(astrid_workspace::SandboxPolicy::Off);
+    let config = ServerConfig::stdio("test", "echo");
+
+    let cmd = manager
+        .build_sandboxed_command("test", "echo", &config)
+        .expect("off builds a direct command");
+
+    let program = cmd.as_std().get_program().to_string_lossy().to_string();
+    let expected = which::which("echo").expect("echo should be in PATH");
+    assert_eq!(
+        std::path::Path::new(&program),
+        expected.as_path(),
+        "sandbox policy off must launch the resolved binary directly, got {program}"
+    );
+}
+
+#[test]
 fn test_build_sandboxed_command_rejects_unresolvable_binary() {
     let configs = ServersConfig::default();
     let manager = ServerManager::new(configs)

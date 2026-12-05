@@ -26,8 +26,10 @@
 //!         .with_args(["-y", "@anthropics/mcp-server-filesystem", "/tmp"])
 //!         .auto_start()
 //! )?;
-//! // `trusted` stays false here. That launch is Linux-only. On other hosts
-//! // `connect` fails closed; `.trusted()` is the unsandboxed exclusion.
+//! // `trusted` stays false here. Non-Linux hosts fail closed. Linux
+//! // sandboxes when the policy is required; `off` is an explicit direct
+//! // opt-out, not the confinement guarantee. `.trusted()` is the direct
+//! // exclusion on every host.
 //!
 //! // Create client
 //! let client = McpClient::with_config(config);

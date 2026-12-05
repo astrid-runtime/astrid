@@ -172,7 +172,7 @@ capsule_reload_per_min = 14
 # command = "npx"
 # args = ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
 # auto_start = true
-# trusted = false  # Linux only. Non-Linux refuses this; it is not restart custody.
+# trusted = false  # Non-Linux refuses. Linux sandboxes only when policy is required; off is a direct opt-out.
 # restart_policy = "never"  # Options: "never", "always", or { on_failure = { max_retries = 3 } }
 #
 # [servers.postgres]

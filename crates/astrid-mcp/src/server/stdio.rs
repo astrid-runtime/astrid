@@ -1,9 +1,14 @@
 //! Decide whether a native stdio server may launch.
 //!
-//! Linux can wrap an untrusted server in bubblewrap. Other hosts have no
-//! durable process custody: `sandbox-exec` confines one process and a later
-//! boot cannot use it to quiesce an orphan. Untrusted launches there fail
-//! closed, before a process is created.
+//! Linux can wrap an untrusted server in bubblewrap when the sandbox policy
+//! is required. `ASTRID_SANDBOX_POLICY=off` is an explicit operator opt-out:
+//! that process starts directly and is outside the confinement guarantee.
+//! Other hosts have no durable process custody: `sandbox-exec` confines one
+//! process and a later boot cannot use it to quiesce an orphan. Untrusted
+//! launches there fail closed, before a process is created.
+//!
+//! `trusted = true` is a direct exclusion on every host. It is not
+//! confinement and not a custody claim. Guest processes are not decided here.
 
 use crate::config::ServerConfig;
 use crate::error::{McpError, McpResult};
@@ -13,7 +18,8 @@ use crate::error::{McpError, McpResult};
 pub(super) enum NativeStdioLaunch {
     /// Explicit operator exclusion: direct, unsandboxed, no custody claim.
     Direct,
-    /// Linux bubblewrap wrap. This is not a restart journal.
+    /// Linux sandbox builder. Required policy wraps with bubblewrap.
+    /// `off` is an explicit direct opt-out. This is not a restart journal.
     ///
     /// Only Linux constructs this variant. It remains part of the type so
     /// every host matches the same launch decision.
@@ -23,12 +29,15 @@ pub(super) enum NativeStdioLaunch {
 
 /// Admit one native stdio launch from the server's trust flag.
 ///
-/// `trusted: true` selects [`NativeStdioLaunch::Direct`]. That is an explicit
-/// operator exclusion: the process is not sandboxed, and a restart is not
-/// claimed to be able to quiesce it.
+/// `trusted: true` selects [`NativeStdioLaunch::Direct`] on every host. That
+/// is an explicit operator exclusion: the process is not sandboxed, and a
+/// restart is not claimed to be able to quiesce it.
 ///
-/// Untrusted launches are sandboxed on Linux. Every other host refuses them,
-/// including when the sandbox policy is off.
+/// Untrusted Linux launches go through the sandbox builder. Required policy
+/// wraps them in bubblewrap or refuses if bubblewrap is unavailable. `off`
+/// is an explicit direct opt-out and is not a confinement claim. Every other
+/// host refuses untrusted launches, including when the sandbox policy is off.
+/// Guest processes are outside this decision.
 ///
 /// # Errors
 ///

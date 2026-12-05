@@ -370,7 +370,7 @@ restart_policy = "never"
 # binary_hash = "blake3:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 # cwd = "/path/to/working/dir"     # Optional: working directory for the process
 # description = "Filesystem access" # Optional: human-readable description
-# `trusted = false` does not launch on non-Linux hosts.
+# `trusted = false` is refused on non-Linux. Linux sandboxes it only when the policy is required; `off` is an explicit direct opt-out.
 
 [servers.filesystem.env]
 NODE_ENV = "production"
@@ -386,6 +386,6 @@ NODE_ENV = "production"
 | `cwd` | string | (Optional) Working directory for the server process. |
 | `binary_hash` | string | (Optional) Exact `blake3:<64 lowercase hex>` content hash for a local command. Other forms are rejected; network transports with no local `command` have no binary to verify. |
 | `description` | string | (Optional) Human-readable description of this server. |
-| `trusted` | bool | Explicit operator exclusion. `false` (default) is admitted on Linux and refused on non-Linux, because the OS sandbox is not restart custody. `true` starts the process directly, unsandboxed, with no custody claim. |
+| `trusted` | bool | Explicit operator exclusion. `false` (default) is refused on non-Linux. On Linux, required policy wraps the process in bubblewrap, or refuses if bubblewrap is unavailable. `ASTRID_SANDBOX_POLICY=off` is an explicit direct opt-out and is not the confinement guarantee. `true` starts the process directly on every host, unsandboxed, with no custody claim. This field does not cover guest processes. |
 | `auto_start` | bool | Start automatically with the daemon. |
 | `restart_policy` | string | `"never"`, `"always"`, or `{ on_failure = { max_retries = N } }`. |

@@ -421,8 +421,8 @@ impl ServerManager {
         // override). We surface that message verbatim instead of wrapping
         // it in a misleading "path validation failed" label.
         //
-        // Under `Off` the call returns `Ok(None)` silently. Either
-        // way we don't double-log here.
+        // `Off` returns `Ok(None)` with no warning. That is the explicit
+        // operator opt-out, not the confinement guarantee.
         let sandbox_prefix =
             sandbox_config
                 .sandbox_prefix()
@@ -438,8 +438,8 @@ impl ServerManager {
             cmd.args(&config.args);
             cmd
         } else {
-            // Reached only when the operator explicitly opted into
-            // `Off`, which is intentionally silent.
+            // Explicit `SandboxPolicy::Off`: direct launch, outside the
+            // confinement guarantee. Required mode never reaches here.
             let mut cmd = tokio::process::Command::new(&resolved_command);
             cmd.args(&config.args);
             cmd

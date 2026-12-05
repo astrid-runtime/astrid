@@ -84,15 +84,18 @@ pub struct ServerConfig {
     pub description: Option<String>,
     /// Whether this server is an explicit trusted native exclusion.
     ///
-    /// When `false` (default), Linux admits the launch and, under the
-    /// default sandbox policy, wraps the process in bubblewrap.
-    /// Non-Linux hosts refuse the launch: an OS sandbox such as
-    /// `sandbox-exec` confines one process and is not durable custody
-    /// across restart.
+    /// When `false` (default), non-Linux hosts refuse the launch: an OS
+    /// sandbox such as `sandbox-exec` confines one process and is not
+    /// durable custody across restart. On Linux, the required sandbox
+    /// policy (the default) wraps the process in bubblewrap, or refuses
+    /// if bubblewrap is unavailable. `ASTRID_SANDBOX_POLICY=off` is an
+    /// explicit operator opt-out: the process starts directly and is
+    /// outside that confinement guarantee.
     ///
-    /// When `true`, the process is started directly, without an OS sandbox
-    /// and without a restart-custody claim. This is an operator exclusion,
-    /// not a sandbox.
+    /// When `true`, the process is started directly on every host, without
+    /// an OS sandbox and without a restart-custody claim. This is an
+    /// operator exclusion, not a sandbox. Guest processes are outside this
+    /// flag.
     #[serde(default)]
     pub trusted: bool,
     /// Whether to allow network access when sandboxed.
@@ -163,8 +166,8 @@ impl ServerConfig {
 
     /// Mark this server as an explicit trusted exclusion.
     ///
-    /// The process starts directly, without an OS sandbox and without a
-    /// restart-custody claim. Untrusted servers remain the default.
+    /// The process starts directly on every host, without an OS sandbox and
+    /// without a restart-custody claim. Untrusted servers remain the default.
     #[must_use]
     pub fn trusted(mut self) -> Self {
         self.trusted = true;
