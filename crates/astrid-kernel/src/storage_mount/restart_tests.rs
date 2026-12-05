@@ -276,7 +276,7 @@ async fn system_mount_recovers_rename_after_host_move_before_receipt() {
     check_mount_restart(true, "rename-file-host").await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reopening_after_acknowledged_revocation_rejects_the_old_credential() {
     check_mount_restart_with_revocation(false, "", true).await;
     check_mount_restart_with_revocation(true, "", true).await;
@@ -376,7 +376,21 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, revo
     let home = astrid_core::dirs::AstridHome::from_path(root.path().join("runtime"));
     let file = home.root().join(FILE);
     check_host_before_restart(home.root(), &file, interrupt);
-    let kernel = crate::test_kernel_with_home(home.clone()).await;
+    let kernel = if revoke {
+        Kernel::boot_configured_in_home(
+            home.clone(),
+            astrid_core::SessionId::new(),
+            root.path().to_owned(),
+            std::collections::HashMap::new(),
+            astrid_core::dirs::WorkspaceLayout::default(),
+            |_| Ok(Default::default()),
+        )
+        .await
+        .unwrap()
+        .0
+    } else {
+        crate::test_kernel_with_home(home.clone()).await
+    };
     assert!(kernel.storage_mounts.is_empty());
     assert!(kernel.pending_mount_issues.lock().is_empty());
     if system {
