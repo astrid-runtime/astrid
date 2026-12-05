@@ -3,6 +3,7 @@ use vstd::prelude::*;
 
 verus! {
 
+#[expect(clippy::arithmetic_side_effects, reason = "Verus checks the cursor remains below the snapshot length")]
 pub(crate) fn seal_snapshot<L, Seal: Fn(&L)>(
     leases: Vec<L>,
     seal: Seal,

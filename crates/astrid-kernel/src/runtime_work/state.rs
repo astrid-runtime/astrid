@@ -16,6 +16,7 @@ pub(super) struct DrainObservation {
 
 impl DrainObservation {
     /// Attach the identity selected by the caller to this observation.
+    #[expect(clippy::unused_self, reason = "Retirement must consume the drain witness")]
     pub(super) fn acknowledge<T>(self, identity: T) -> (acknowledged: T)
         ensures acknowledged == identity,
     {

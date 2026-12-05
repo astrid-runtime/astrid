@@ -169,8 +169,8 @@ impl<'a> Issue<'a> {
             }
         }
         let scope = &state.issued.scope;
-        let matches_mount =
-            self.id == scope.id && std::ptr::eq(self.issues, &kernel.pending_mount_issues);
+        let matches_mount = self.id == scope.id
+            && std::ptr::eq(self.issues, &raw const kernel.pending_mount_issues);
         self.publish(
             |requester| matches_mount && requester == &scope.requester,
             state,

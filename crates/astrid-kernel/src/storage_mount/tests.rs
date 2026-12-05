@@ -1523,12 +1523,12 @@ async fn revoke_drains_a_worker_after_its_waiter_is_cancelled() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn admin_revocation_acknowledges_only_after_an_admitted_write_finishes() {
-    check_admin_revoke_drains_admitted_write(false).await;
+    Box::pin(check_admin_revoke_drains_admitted_write(false)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn admin_revocation_drains_an_admitted_write_with_a_cancelled_waiter() {
-    check_admin_revoke_drains_admitted_write(true).await;
+    Box::pin(check_admin_revoke_drains_admitted_write(true)).await;
 }
 
 async fn check_admin_revoke_drains_admitted_write(cancel_waiter: bool) {

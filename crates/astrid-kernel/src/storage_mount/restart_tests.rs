@@ -1,4 +1,7 @@
 //! Exercise lease authority and synced file recovery across an abrupt process exit.
+use crate::kernel_router::admin::{dispatch_as_operator, seed_operator};
+use astrid_events::kernel_api::{AdminRequestKind, AdminResponseBody};
+
 use super::*;
 
 const CHILD_HOME: &str = "ASTRID_MOUNT_RESTART_TEST_HOME";
@@ -136,34 +139,41 @@ async fn exit_with_a_published_mount() {
         assert_eq!(std::fs::read(home.root().join(FILE)).unwrap(), BYTES);
     }
     if std::env::var_os(CHILD_REVOKE).is_some_and(|value| value == "yes") {
-        std::fs::copy(
-            lease.resource_path.join(LEASE_MANIFEST_NAME),
-            root.join("revoked-lease.json"),
-        )
-        .unwrap();
-        use crate::kernel_router::admin::{dispatch_as_operator, seed_operator};
-        use astrid_events::kernel_api::{AdminRequestKind, AdminResponseBody};
-
-        seed_operator(&kernel).await;
-        let reply = dispatch_as_operator(
-            &kernel,
-            &PrincipalId::default(),
-            AdminRequestKind::StorageMountRevoke {
-                mount_id: lease.mount_id,
-            },
-        )
-        .await;
-        assert!(
-            matches!(
-                reply,
-                AdminResponseBody::Success(ref value)
-                    if value["mount_id"] == serde_json::json!(lease.mount_id)
-            ),
-            "expected acknowledgement for the revoked mount, got {reply:?}"
-        );
-        assert!(lease_status(&kernel, &PrincipalId::default(), system, lease.mount_id).is_err());
+        save_and_revoke_mount(&kernel, &root, system, &lease).await;
     }
     std::process::exit(ISSUED);
+}
+
+async fn save_and_revoke_mount(
+    kernel: &Arc<Kernel>,
+    root: &Path,
+    system: bool,
+    lease: &StorageMountLeaseV1,
+) {
+    std::fs::copy(
+        lease.resource_path.join(LEASE_MANIFEST_NAME),
+        root.join("revoked-lease.json"),
+    )
+    .unwrap();
+
+    seed_operator(kernel).await;
+    let reply = dispatch_as_operator(
+        kernel,
+        &PrincipalId::default(),
+        AdminRequestKind::StorageMountRevoke {
+            mount_id: lease.mount_id,
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            reply,
+            AdminResponseBody::Success(ref value)
+                if value["mount_id"] == serde_json::json!(lease.mount_id)
+        ),
+        "expected acknowledgement for the revoked mount, got {reply:?}"
+    );
+    assert!(lease_status(kernel, &PrincipalId::default(), system, lease.mount_id).is_err());
 }
 
 async fn interrupt_rename(lease: &StorageMountLeaseV1, directory: bool) -> ! {
@@ -299,13 +309,13 @@ async fn delayed_retirement_preserves_a_replaced_registry_entry() {
             .value(),
     );
 
-    let _issues = kernel.pending_mount_issues.lock();
+    let issues = kernel.pending_mount_issues.lock();
     // Substitute another instance at the key to exercise the stale
     // retirement path without depending on UUID allocation.
     kernel
         .storage_mounts
         .insert(old.mount_id, Arc::clone(&successor));
-    drop(_issues);
+    drop(issues);
     let receipt = retire_lease(Some(&kernel), &state).await.unwrap();
     assert_eq!(receipt.mount_id(), old.mount_id);
     assert!(Arc::ptr_eq(
@@ -335,45 +345,7 @@ async fn check_mount_restart(system: bool, interrupt: &str) {
 
 async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, revoke: bool) {
     let root = tempfile::tempdir().unwrap();
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "storage_mount::tests::restart_tests::exit_with_a_published_mount",
-            "--ignored",
-            "--nocapture",
-        ])
-        .env(CHILD_HOME, root.path())
-        .env(CHILD_REVOKE, if revoke { "yes" } else { "no" })
-        .env(CHILD_SYSTEM_MOUNT, if system { "yes" } else { "no" })
-        .env(admin_projection::INTERRUPT_AFTER_LOGICAL_EDIT, interrupt)
-        .output()
-        .unwrap();
-    assert_eq!(
-        output.status.code(),
-        Some(if interrupt.is_empty() {
-            ISSUED
-        } else {
-            admin_projection::INTERRUPTED
-        }),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let id = std::fs::read_to_string(root.path().join("issued-id")).unwrap();
-    let id: StorageMountId = id.parse().unwrap();
-    let resource = private_mount_resource_path(id).unwrap();
-    let manifest = if revoke {
-        root.path().join("revoked-lease.json")
-    } else {
-        resource.join(LEASE_MANIFEST_NAME)
-    };
-    let old: StorageMountLeaseV1 =
-        serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
-    if revoke {
-        // Recreate only the persisted description, as if cleanup had left
-        // it behind. No live callback endpoint or registry entry survives.
-        astrid_core::platform_fs::ensure_private_directory(&resource).unwrap();
-        write_private_manifest(&resource.join(LEASE_MANIFEST_NAME), &old).unwrap();
-    }
+    let old = run_mount_subprocess(root.path(), system, interrupt, revoke);
     let home = astrid_core::dirs::AstridHome::from_path(root.path().join("runtime"));
     let file = home.root().join(FILE);
     check_host_before_restart(home.root(), &file, interrupt);
@@ -470,6 +442,54 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, revo
         .await
         .unwrap();
     cleanup_resource(&old.resource_path, &old.callback_path);
+}
+
+fn run_mount_subprocess(
+    root: &Path,
+    system: bool,
+    interrupt: &str,
+    revoke: bool,
+) -> StorageMountLeaseV1 {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "storage_mount::tests::restart_tests::exit_with_a_published_mount",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(CHILD_HOME, root)
+        .env(CHILD_REVOKE, if revoke { "yes" } else { "no" })
+        .env(CHILD_SYSTEM_MOUNT, if system { "yes" } else { "no" })
+        .env(admin_projection::INTERRUPT_AFTER_LOGICAL_EDIT, interrupt)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(if interrupt.is_empty() {
+            ISSUED
+        } else {
+            admin_projection::INTERRUPTED
+        }),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let id = std::fs::read_to_string(root.join("issued-id")).unwrap();
+    let id: StorageMountId = id.parse().unwrap();
+    let resource = private_mount_resource_path(id).unwrap();
+    let manifest = if revoke {
+        root.join("revoked-lease.json")
+    } else {
+        resource.join(LEASE_MANIFEST_NAME)
+    };
+    let old: StorageMountLeaseV1 =
+        serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+    if revoke {
+        // Recreate only the persisted description, as if cleanup had left
+        // it behind. No live callback endpoint or registry entry survives.
+        astrid_core::platform_fs::ensure_private_directory(&resource).unwrap();
+        write_private_manifest(&resource.join(LEASE_MANIFEST_NAME), &old).unwrap();
+    }
+    old
 }
 
 fn check_host_before_restart(root: &Path, file: &Path, interrupt: &str) {

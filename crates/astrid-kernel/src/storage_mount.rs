@@ -337,8 +337,24 @@ async fn issue_bound_lease(
     });
 
     #[cfg(any(unix, windows))]
+    return publish_mount(kernel, issue, &state, token, shutdown_rx, listener_exit);
+    #[cfg(not(any(unix, windows)))]
+    Err("native mount callback transport is not implemented on this platform".to_owned())
+}
+
+#[cfg(any(unix, windows))]
+fn publish_mount(
+    kernel: &Arc<Kernel>,
+    issue: Issue<'_>,
+    state: &Arc<StorageMountLeaseState>,
+    token: String,
+    shutdown_rx: watch::Receiver<bool>,
+    listener_exit: watch::Sender<()>,
+) -> Result<StorageMountLeaseV1, String> {
+    let resource_path = state.resource_path.as_path();
+    let callback_path = state.callback_path.as_path();
     let (listener, lease) = lease_authority::reservation::prepare_publication(
-        bind_private_listener(&resource_path, &callback_path),
+        bind_private_listener(resource_path, callback_path),
         || {
             let lease = state.public_lease(token);
             write_private_manifest(&resource_path.join(LEASE_MANIFEST_NAME), &lease)
@@ -347,14 +363,11 @@ async fn issue_bound_lease(
         },
         |listener| {
             drop(listener);
-            cleanup_resource(&resource_path, &callback_path);
+            cleanup_resource(resource_path, callback_path);
         },
     )?;
-    #[cfg(not(any(unix, windows)))]
-    return Err("native mount callback transport is not implemented on this platform".to_owned());
 
-    if !issue.install(kernel, &state, |published| {
-        #[cfg(any(unix, windows))]
+    if !issue.install(kernel, state, |published| {
         astrid_runtime::spawn(serve_listener(
             Arc::downgrade(kernel),
             published,
@@ -365,7 +378,7 @@ async fn issue_bound_lease(
             shutdown_rx,
         ));
     }) {
-        cleanup_resource(&resource_path, &callback_path);
+        cleanup_resource(resource_path, callback_path);
         return Err("storage mount requester retired during issuance".to_owned());
     }
     Ok(lease)
@@ -630,10 +643,10 @@ struct MountDrain<'a> {
 }
 
 impl MountDrain<'_> {
-    fn acknowledge<'a>(
+    fn acknowledge(
         self,
-        state: &'a Arc<StorageMountLeaseState>,
-    ) -> (StorageMountId, &'a Arc<StorageMountLeaseState>) {
+        state: &Arc<StorageMountLeaseState>,
+    ) -> (StorageMountId, &Arc<StorageMountLeaseState>) {
         let subject = (state.issued.scope.id, state);
         #[cfg(any(unix, windows))]
         return self.connections.acknowledge_after(
@@ -723,7 +736,7 @@ async fn serve_listener(
     loop {
         tokio::select! {
             biased;
-            _ = async { drop(shutdown_rx.wait_for(|closed| *closed).await) } => break,
+            () = async { drop(shutdown_rx.wait_for(|closed| *closed).await) } => break,
             _ = expiry_check.tick() => {
                 if !state.is_live() {
                     break;
@@ -948,12 +961,7 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
                         Backend::Filesystem(
                             LeaseTarget::Subtree(BoundSubtree::PrincipalHome(uid)),
                             operation,
-                        ) => {
-                            let filesystem = PrefixedFilesystem::principal_home(
-                                AstridFilesystem::new(store.content(), StateOwner::Principal(uid)),
-                            );
-                            execute_blocking(&filesystem, operation)
-                        },
+                        ) => execute_home_mount(store.content(), uid, operation),
                     };
                     if result.is_ok() && (is_mutation || is_sync) {
                         state.dirty.store(is_mutation, Ordering::Release);
@@ -968,6 +976,18 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
     })
     .await
     .unwrap_or_else(|error| failure("internal", &format!("filesystem worker failed: {error}")))
+}
+
+fn execute_home_mount(
+    content: Arc<astrid_storage::principal_state::NativePrincipalContentStore>,
+    uid: astrid_core::PrincipalUid,
+    operation: StorageFilesystemOperationV1,
+) -> Result<StorageFilesystemSuccessV1, FilesystemError> {
+    let filesystem = PrefixedFilesystem::principal_home(AstridFilesystem::new(
+        content,
+        StateOwner::Principal(uid),
+    ));
+    execute_blocking(&filesystem, operation)
 }
 
 #[cfg(test)]
