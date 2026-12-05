@@ -392,7 +392,8 @@ pub(crate) async fn sync_lease(
             .block_on(pause_worker_for_test(&state.mutation_test_gate));
         let target = state.issued.scope.target;
         Worker::new((guard, callback), (&state, target, store))
-            .run_admitted(state.admit_effect(), |_, _, (state, target, store)| {
+            .run_admitted(state.admit_effect(), |permit, _, (state, target, store)| {
+                assert!(permit.belongs_to(&state.callbacks));
                 match target {
                     LeaseTarget::OwnerRoot(owner) => {
                         AstridFilesystem::new(store.content(), owner.into())
@@ -721,7 +722,8 @@ async fn execute_volume(state: &Arc<StorageMountLeaseState>) -> StorageFilesyste
     tokio::task::spawn_blocking(move || {
         // Both admission and the backing query borrow the lease owned here.
         Worker::new(callback, &state)
-            .run_admitted(state.admit_effect(), |_, _, state| {
+            .run_admitted(state.admit_effect(), |permit, _, state| {
+                assert!(permit.belongs_to(&state.callbacks));
                 volume_info::read(&state.issued.backing.home)
             })
             .unwrap_or_else(|| failure("stale-lease", STALE_LEASE))
@@ -769,7 +771,8 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
             .retain(callback)
             .run_admitted(
                 state.admit_effect(),
-                |_, _, ((state, target), operation, class)| {
+                |permit, _, ((state, target), operation, class)| {
+                    assert!(permit.belongs_to(&state.callbacks));
                     let backing = &state.issued.backing;
                     let is_sync = matches!(class, OperationClass::Sync);
                     #[cfg(test)]

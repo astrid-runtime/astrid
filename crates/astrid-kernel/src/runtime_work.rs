@@ -23,6 +23,12 @@ impl Default for RuntimeWork {
 pub(crate) struct WorkPermit<'a>(&'a RuntimeWork);
 pub(crate) struct OwnedWorkPermit(Arc<RuntimeWork>);
 
+impl WorkPermit<'_> {
+    pub(crate) fn belongs_to(&self, gate: &RuntimeWork) -> bool {
+        std::ptr::eq(self.0, gate)
+    }
+}
+
 /// Evidence that this gate is sealed and all of its permits have drained.
 pub(crate) struct DrainedWork<'a> {
     gate: &'a RuntimeWork,
@@ -135,6 +141,8 @@ mod tests {
     async fn close_waits_for_work_and_rejects_new_and_nested_admission() {
         let work = RuntimeWork::default();
         let first = work.admit().unwrap();
+        assert!(first.belongs_to(&work));
+        assert!(!first.belongs_to(&RuntimeWork::default()));
         let nested = work.admit().unwrap();
         let mut close = Box::pin(work.close());
         assert!(
