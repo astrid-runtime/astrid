@@ -7,6 +7,16 @@ use vstd::{laws_eq::obeys_concrete_eq, std_specs::hash::{hash_map_inv, obeys_key
 type Id = RuntimeId<u64,[u8;32],RuntimeScope>;
 
 verus! {
+spec fn uplinks_published<D>(
+    before: Map<u64, (u64, (u64,D))>, after: Map<u64, (u64, (u64,D))>,
+    owner: u64, descriptors: Seq<(u64,D)>,
+) -> bool {
+    &&& (forall|d: (u64,D)| #[trigger] descriptors.contains(d) ==>
+        after.contains_key(d.0) && after[d.0] == (owner,d))
+    &&& (forall|k: u64| #[trigger] before.contains_key(k) && before[k].0 != owner ==>
+        after.contains_key(k) && after[k] == before[k])
+}
+
 // Compose the production preflight and publication with no intervening
 // mutation of the uplink index, as under the native registry write lock.
 fn publish_approved_uplinks<D>(
@@ -18,19 +28,21 @@ fn publish_approved_uplinks<D>(
         vstd::std_specs::hash::builds_valid_hashers::<std::hash::RandomState>(),
     ensures
         conflict.is_some() ==> final(entries)@ == old(entries)@,
+        conflict.is_none() ==> uplinks_published(old(entries)@, final(entries)@, owner, descriptors@),
 {
     let id_of = |d: &(u64,D)| -> (id: u64) ensures id == d.0 { d.0 };
     let slice = descriptors.as_slice();
     let ghost pending = slice@;
+    let ghost before = entries@;
     let conflict = crate::uplink_index::replacement_conflict(entries, &owner, slice, id_of);
     if let Some(id) = conflict { return Some(id); }
     assert(conflict.is_none());
+    let ghost ids = choose|ids: Seq<u64>| ids.len() == pending.len() && ids.no_duplicates()
+        && forall|i: int| 0 <= i < ids.len() ==>
+            #[trigger] id_of.ensures((&slice[i],), ids[i])
+            && (!before.contains_key(ids[i]) || before[ids[i]].0 == owner);
     proof {
         assert(pending == descriptors@);
-        let ids = choose|ids: Seq<u64>| ids.len() == pending.len() && ids.no_duplicates()
-            && forall|i: int| 0 <= i < ids.len() ==>
-                #[trigger] id_of.ensures((&slice[i],), ids[i])
-                && (!entries@.contains_key(ids[i]) || entries@[ids[i]].0 == owner);
         assert forall|d: (u64,D)| pending.contains(d) && entries@.contains_key(d.0) implies
             entries@[d.0].0 == owner by {
             let i = pending.index_of(d);
@@ -50,6 +62,20 @@ fn publish_approved_uplinks<D>(
         }
     }
     crate::uplink_index::replace_checked(entries, &owner, descriptors, id_of);
+    assert forall|d: (u64,D)| #[trigger] pending.contains(d) implies
+        entries@.contains_key(d.0) && entries@[d.0] == (owner,d) by {
+        let i = pending.index_of(d);
+        assert(0 <= i < pending.len());
+        assert(id_of.ensures((&slice[i],), ids[i]));
+        assert(ids[i] == d.0);
+        assert(id_of.ensures((&d,), d.0));
+    }
+    assert forall|k: u64| #[trigger] before.contains_key(k) && before[k].0 != owner implies
+        entries@.contains_key(k) && entries@[k] == before[k] by {
+        assert(entries@.contains_key(k) && entries@[k] == before[k]);
+    }
+    reveal(uplinks_published);
+    assert(uplinks_published(before, entries@, owner, pending));
     None
 }
 

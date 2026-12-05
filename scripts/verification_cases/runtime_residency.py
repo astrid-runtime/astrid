@@ -113,6 +113,11 @@ def defects():
     replacement = Path("crates/astrid-capsule/src/registry/generation_replacement.rs")
     uplinks = Path("crates/astrid-capsule/src/registry/uplink_index.rs")
     yield (
+        "successful uplink preflight does not publish",
+        Path("verification/hosted_registry_lookup.rs"),
+        lambda s: replace_once(s, "    crate::uplink_index::replace_checked(entries, &owner, descriptors, id_of);\n", ""),
+    )
+    yield (
         "uplink publication skips conflict preflight",
         Path("verification/hosted_registry_lookup.rs"),
         lambda s: replace_once(s, "    if let Some(id) = conflict { return Some(id); }\n    assert(conflict.is_none());\n", ""),

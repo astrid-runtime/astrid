@@ -112,8 +112,8 @@ pub(super) fn replace_checked<K: Eq+Hash+Copy,O: Eq+Clone,D,F: Fn(&D) -> K>(
         forall|d: D,k: K,j: K| #[trigger] id_of.ensures((&d,), k)
             && #[trigger] id_of.ensures((&d,), j) ==> k == j,
     ensures hash_map_inv(final(entries)),
-        forall|k: K| old(entries)@.contains_key(k) && old(entries)@[k].0 != *owner ==>
-            final(entries)@.contains_key(k) && #[trigger] final(entries)@[k] == old(entries)@[k],
+        forall|k: K| old(entries)@.contains_key(k) && (#[trigger] old(entries)@[k]).0 != *owner ==>
+            final(entries)@.contains_key(k) && final(entries)@[k] == old(entries)@[k],
         forall|k: K| final(entries)@.contains_key(k) && (#[trigger] final(entries)@[k]).0 == *owner ==>
             descriptors@.contains(final(entries)@[k].1) && id_of.ensures((&final(entries)@[k].1,), k),
         forall|d: D,k: K| descriptors@.contains(d) && #[trigger] id_of.ensures((&d,), k) ==>
