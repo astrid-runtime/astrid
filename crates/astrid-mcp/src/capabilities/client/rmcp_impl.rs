@@ -23,8 +23,6 @@ use rmcp::service::{NotificationContext, RequestContext, RoleClient};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use crate::types::ToolDefinition;
-
 use super::super::convert::{convert_rmcp_schema, wrap_response_value};
 use super::super::roots::RootsRequest;
 use super::super::sampling::{SamplingContent, SamplingMessage, SamplingRequest};
@@ -263,11 +261,8 @@ impl rmcp::ClientHandler for AstridClientHandler {
         info!(server = %server, "Received tools/list_changed notification");
 
         // Re-fetch the full tool list from the server.
-        let tools = match context.peer.list_all_tools().await {
-            Ok(rmcp_tools) => rmcp_tools
-                .iter()
-                .map(|t| ToolDefinition::from_rmcp(t, server))
-                .collect::<Vec<_>>(),
+        let tools = match crate::catalog_fetch::fetch_catalog(&context.peer, server).await {
+            Ok(tools) => tools,
             Err(e) => {
                 warn!(
                     server = %server,
