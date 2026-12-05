@@ -135,4 +135,83 @@ mod tests {
         std::os::unix::fs::symlink(root.join("absent"), root.join("tool")).unwrap();
         assert!(resolve("tool", root).is_err());
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn entries_that_resolve_outside_the_capsule_are_refused() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("capsule");
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir(root.join("fat")).unwrap();
+        fs::create_dir(root.join("linked")).unwrap();
+        fs::write(fixture.path().join("outside-tool"), []).unwrap();
+        std::os::unix::fs::symlink(
+            fixture.path().join("outside-tool"),
+            root.join("bin").join("file-link"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(fixture.path(), root.join("linked").join("up")).unwrap();
+        std::os::unix::fs::symlink(
+            fixture.path().join("outside-tool"),
+            root.join("fat").join(env!("TARGET")),
+        )
+        .unwrap();
+
+        let slice = format!("fat/{}", env!("TARGET"));
+        for command in [
+            "bin/file-link",
+            "linked/up/outside-tool",
+            "../outside-tool",
+            slice.as_str(),
+        ] {
+            let error = resolve(command, &root).expect_err(command);
+            assert!(
+                matches!(error, CapsuleError::UnsupportedEntryPoint(_)),
+                "{command}: {error}"
+            );
+            assert!(
+                error
+                    .to_string()
+                    .contains("resolves outside the capsule directory"),
+                "{command}: {error}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_that_is_not_a_regular_file_is_refused() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("capsule");
+        fs::create_dir_all(root.join("bin")).unwrap();
+        let root = root.canonicalize().unwrap();
+        let _socket =
+            std::os::unix::net::UnixListener::bind(root.join("bin").join("tool")).unwrap();
+
+        let error = resolve("bin/tool", &root).expect_err("socket entry");
+        assert!(
+            error.to_string().contains("is not a regular file"),
+            "{error}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_resolved_path_that_is_not_utf_8_is_refused_with_its_path() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"capsule-\xff"));
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        fs::create_dir(root.join("bin")).unwrap();
+        fs::write(root.join("bin").join("tool"), []).unwrap();
+
+        let error = resolve("bin/tool", &root).expect_err("non-UTF-8 path");
+        assert!(error.to_string().contains("is not valid UTF-8"), "{error}");
+    }
 }
