@@ -170,6 +170,20 @@ fn finish_mount_connections<I, L, Remove, Cleanup>(
     finish_drained_mount(callbacks, callback_count, id, lease, remove, cleanup)
 }
 
+// The receipt consumer receives both observations and preserves the
+// exact mount subject passed into cleanup.
+fn acknowledge_mount_drains<T>(callback_gate: &State, connection_gate: &State, subject: T)
+    -> (receipt: Option<T>)
+    ensures
+        receipt.is_some() == (callback_gate.parts() == (true, 0usize)
+            && connection_gate.parts() == (true, 0usize)),
+        receipt.is_some() ==> receipt == Some(subject),
+{
+    let Some(callback) = callback_gate.observe_drain() else { return None; };
+    let Some(connection) = connection_gate.observe_drain() else { return None; };
+    Some(connection.acknowledge_after(callback, subject))
+}
+
 // A mount callback has separate permits for its lifetime and its backend entry.
 // Closing before backend admission rejects the entry even with a retained lease.
 fn close_before_mount_effect(state: &mut State)

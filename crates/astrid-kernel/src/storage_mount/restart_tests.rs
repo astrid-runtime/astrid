@@ -299,13 +299,14 @@ async fn delayed_retirement_preserves_a_replaced_registry_entry() {
             .value(),
     );
 
-    let drained = state.callbacks.close_and_drain().await;
+    let _issues = kernel.pending_mount_issues.lock();
     // Substitute another instance at the key to exercise the stale
     // retirement path without depending on UUID allocation.
     kernel
         .storage_mounts
         .insert(old.mount_id, Arc::clone(&successor));
-    let receipt = remove_retired_lease(Some(&kernel), &state, drained);
+    drop(_issues);
+    let receipt = retire_lease(Some(&kernel), &state).await;
     assert_eq!(receipt.mount_id(), old.mount_id);
     assert!(Arc::ptr_eq(
         kernel.storage_mounts.get(&old.mount_id).unwrap().value(),

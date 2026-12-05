@@ -21,6 +21,16 @@ impl DrainObservation {
     {
         identity
     }
+
+    /// Consume an additional, independently checked drain without changing
+    /// the retirement subject selected by the first observation.
+    #[cfg(any(unix, windows, verus_keep_ghost))]
+    pub(super) fn acknowledge_after<T>(self, first: Self, subject: T) -> (result: T)
+        ensures result == subject,
+    {
+        self.acknowledge(first.acknowledge(subject))
+    }
+
 }
 
 impl State {

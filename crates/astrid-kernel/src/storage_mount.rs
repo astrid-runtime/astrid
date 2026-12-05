@@ -576,24 +576,56 @@ async fn retire_lease(
     state.seal_callbacks();
     // A callback waiting for the mutation lock still owns its lease permit.
     // Drain without either the mutation lock or the issue reservation lock.
-    let drained = state.callbacks.close_and_drain().await;
+    let callbacks = state.callbacks.close_and_drain().await;
     #[cfg(any(unix, windows))]
-    {
+    let connections = {
         let mut exit = state.listener_exit.clone();
         // The sender has no messages. Closing the channel means the native
         // listener has already been dropped.
         let _ = exit.changed().await;
-        state.connections.close_and_drain().await;
+        state.connections.close_and_drain().await
+    };
+    remove_retired_lease(
+        kernel,
+        state,
+        MountDrain {
+            callbacks,
+            #[cfg(any(unix, windows))]
+            connections,
+        },
+    )
+}
+
+struct MountDrain<'a> {
+    callbacks: crate::runtime_work::DrainedWork<'a>,
+    #[cfg(any(unix, windows))]
+    connections: crate::runtime_work::DrainedWork<'a>,
+}
+
+impl MountDrain<'_> {
+    fn acknowledge<'a>(
+        self,
+        state: &'a Arc<StorageMountLeaseState>,
+    ) -> (StorageMountId, &'a Arc<StorageMountLeaseState>) {
+        let subject = (state.issued.scope.id, state);
+        #[cfg(any(unix, windows))]
+        return self.connections.acknowledge_after(
+            &state.connections,
+            self.callbacks,
+            &state.callbacks,
+            subject,
+        );
+        #[cfg(not(any(unix, windows)))]
+        self.callbacks.acknowledge(&state.callbacks, subject)
     }
-    remove_retired_lease(kernel, state, drained)
 }
 
 fn remove_retired_lease(
     kernel: Option<&Kernel>,
     state: &Arc<StorageMountLeaseState>,
-    drained: crate::runtime_work::DrainedWork<'_>,
+    drained: MountDrain<'_>,
 ) -> MountRevocation {
-    let (id, state) = drained.acknowledge(&state.callbacks, (state.issued.scope.id, state));
+    let (id, state) = drained.acknowledge(state);
     // Keep path cleanup ordered against reserving the same mount ID again.
     let _issues = kernel.map(|kernel| kernel.pending_mount_issues.lock());
     lease_authority::retirement::cleanup_after_removal(

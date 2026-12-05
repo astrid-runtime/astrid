@@ -501,7 +501,9 @@ seals admission, and joins all connection tasks before dropping the handle
 and releasing the sender. Every accepted connection also carries a
 permit on its own lease's connection gate. Revocation waits for drained
 callbacks, listener completion and all connection permits before removing
-the registry entry. The checked close sequence requires the native close
+the registry entry. The cleanup transition consumes both drain observations
+and checks their gate identities against the same lease allocation. The
+checked close sequence requires the native close
 adapter before the completion adapter. Native lock coverage, OS handle
 close semantics, Tokio task-join semantics and eventual completion of
 admitted workers remain adapter obligations.

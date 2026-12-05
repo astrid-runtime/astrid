@@ -40,6 +40,20 @@ impl DrainedWork<'_> {
         assert!(std::ptr::eq(self.gate, gate));
         self.observation.acknowledge(identity)
     }
+
+    #[cfg(any(unix, windows))]
+    pub(crate) fn acknowledge_after<T>(
+        self,
+        gate: &RuntimeWork,
+        first: Self,
+        first_gate: &RuntimeWork,
+        subject: T,
+    ) -> T {
+        assert!(std::ptr::eq(self.gate, gate));
+        assert!(std::ptr::eq(first.gate, first_gate));
+        self.observation
+            .acknowledge_after(first.observation, subject)
+    }
 }
 
 impl RuntimeWork {

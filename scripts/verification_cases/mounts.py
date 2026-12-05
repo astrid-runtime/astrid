@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount receipt proceeds with no connection drain observation",
+            Path("verification/hosted_runtime_work.rs"),
+            lambda text: replace_once(
+                text,
+                "    let Some(connection) = connection_gate.observe_drain() else { return None; };\n    Some(connection.acknowledge_after(callback, subject))",
+                "    Some(callback.acknowledge(subject))",
+            ),
+        ),
+        (
             "mount retirement leaves connection work undrained",
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(
