@@ -352,6 +352,14 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn untrusted_linux_off_env_does_not_spawn() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use crate::capabilities::CapabilitiesHandler;
+        use crate::config::ServersConfig;
+        use crate::server::ServerManager;
+
         const CHILD: &str = "ASTRID_TEST_UNTRUSTED_LINUX_OFF_ENV";
         if std::env::var_os(CHILD).is_none() {
             let output =
@@ -378,14 +386,6 @@ mod tests {
             );
             return;
         }
-
-        use std::os::unix::fs::PermissionsExt;
-        use std::sync::Arc;
-        use std::time::Duration;
-
-        use crate::capabilities::CapabilitiesHandler;
-        use crate::config::ServersConfig;
-        use crate::server::ServerManager;
 
         let root = tempfile::tempdir().expect("tempdir");
         let script = root.path().join("spawn.sh");

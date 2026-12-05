@@ -89,8 +89,8 @@ pub struct ServerConfig {
     /// opt-out is inert outside Linux: `sandbox-exec` confines one process
     /// and is not durable custody across restart. On Linux, required policy
     /// (the default) wraps the process in bubblewrap, or refuses if
-    /// bubblewrap is unavailable. `off` starts the Linux process directly
-    /// and is outside that confinement guarantee.
+    /// bubblewrap is unavailable. `off` returns an authorization error
+    /// before a Linux process is created and is outside that guarantee.
     ///
     /// When `true`, the process starts directly on every host and inherits
     /// the daemon environment, except `ASTRID_SOCKET_PATH`,
