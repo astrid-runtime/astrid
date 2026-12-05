@@ -644,7 +644,7 @@ mod tests {
     async fn rollback_revokes_shared_lease_and_removes_mount_root() {
         let launch = rollback_launch(0xD1).await;
         let cache = projection_cache();
-        let mut projections = cache.lock().await;
+        let projections = cache.lock().await;
         let failed = super::super::process_launch::failed_launch(
             launch.key,
             &launch.kernel,
@@ -654,7 +654,8 @@ mod tests {
             Some(&launch.owner_lease),
             Some(&launch.shared_lease),
         );
-        super::super::process_launch::rollback_failed_launch(&mut projections, failed).await;
+        super::super::process_launch::rollback_failed_launch(&cache, projections, failed).await;
+        let projections = cache.lock().await;
         assert!(
             projections.is_empty(),
             "successful rollback must remove the same-key fence"
@@ -741,7 +742,7 @@ mod tests {
         let child = command.spawn().expect("spawn residual projection child");
 
         let cache = projection_cache();
-        let mut projections = cache.lock().await;
+        let projections = cache.lock().await;
         let mut failed = super::super::process_launch::failed_launch(
             launch.key,
             &launch.kernel,
@@ -759,13 +760,14 @@ mod tests {
         );
         let rollback = tokio::time::timeout(
             Duration::from_secs(20),
-            super::super::process_launch::rollback_failed_launch(&mut projections, failed),
+            super::super::process_launch::rollback_failed_launch(&cache, projections, failed),
         )
         .await;
         assert!(
             rollback.is_ok(),
             "live control socket must fail STOP without hanging the rollback"
         );
+        let projections = cache.lock().await;
         let fenced = projections
             .get(&launch.key)
             .expect("failed STOP must retain the same-key fence");

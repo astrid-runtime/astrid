@@ -1,10 +1,11 @@
 //! Fail-closed launch and rollback for one process-storage projection.
 //!
 //! Launch failure happens before the healthy cache insert. Rollback inserts a
-//! same-key fence under the projection lock, then uses the existing cleanup
-//! path for every issued lease, residual child, and the mount root. A finished
-//! rollback removes the fence. A failed STOP/reap leaves it so the next admit
-//! retries cleanup instead of starting a second provider pair.
+//! same-key fence under the projection lock, drops that lock, then uses the
+//! existing cleanup path for every issued lease, residual child, and the mount
+//! root. Other projection keys are not stalled on STOP, unmount, or revocation.
+//! A finished rollback removes the fence. A failed STOP/reap leaves it so the
+//! next admit retries cleanup instead of starting a second provider pair.
 
 use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
@@ -159,19 +160,19 @@ pub(super) fn failed_launch(
     }
 }
 
-/// Insert a same-key fence before cleanup returns.
+/// Insert a same-key fence, then clean up without the global projection lock.
 ///
 /// Launch failure happens before the healthy cache insert. Without this
 /// fence, a retry of the same projection key starts a second provider pair
-/// while the first child, leases, or mount root are still live. Cleanup is
-/// idempotent: a finished rollback removes the fence, and a failed STOP/reap
-/// leaves it so the next admit retries cleanup instead of launching again.
+/// while the first child, leases, or mount root are still live. The fence is
+/// the only admission block for that key. STOP, unmount, and lease revocation
+/// run after the lock is released so other principals are not stalled. Cleanup
+/// is idempotent: a finished rollback removes the fence, and a failed
+/// STOP/reap leaves it so the next admit retries cleanup instead of launching.
 #[cfg(any(unix, windows))]
 pub(super) async fn rollback_failed_launch(
-    projections: &mut tokio::sync::MutexGuard<
-        '_,
-        std::collections::BTreeMap<ProcessProjectionKey, Arc<CachedProcessProjection>>,
-    >,
+    projections: &ProjectionCache,
+    mut guard: tokio::sync::MutexGuard<'_, ProjectionMap>,
     failed: FailedProjection,
 ) {
     let key = failed.key;
@@ -201,43 +202,54 @@ pub(super) async fn rollback_failed_launch(
         cleanup_failed: AtomicBool::new(true),
         cleanup,
     });
-    projections.insert(key, Arc::clone(&projection));
-    if !cleanup_projection_state(cleanup_state).await {
+    guard.insert(key, Arc::clone(&projection));
+    // Admission of every other key uses this mutex. Drop it before the
+    // potentially slow STOP/reap, unmount, and revocation work.
+    drop(guard);
+    let cleaned = cleanup_projection_state(cleanup_state).await;
+    let mut guard = projections.lock().await;
+    if !cleaned {
         tracing::error!(
             "native process projection launch rollback is incomplete; same-key mounts stay fenced until cleanup finishes"
         );
         return;
     }
-    if projections
+    if guard
         .get(&key)
         .is_some_and(|current| Arc::ptr_eq(current, &projection))
     {
-        projections.remove(&key);
+        guard.remove(&key);
         projection.cleanup_failed.store(false, Ordering::Release);
     }
 }
 
 #[cfg(any(unix, windows))]
-pub(super) async fn parent_tokens_or_rollback(
-    projections: &mut tokio::sync::MutexGuard<
-        '_,
-        std::collections::BTreeMap<ProcessProjectionKey, Arc<CachedProcessProjection>>,
-    >,
+pub(super) async fn parent_tokens_or_rollback<'guard>(
+    projections: &ProjectionCache,
+    guard: tokio::sync::MutexGuard<'guard, ProjectionMap>,
     has_shared: bool,
     failed: impl FnOnce() -> FailedProjection,
-) -> Result<(String, String, Option<String>), String> {
+) -> Result<
+    (
+        String,
+        String,
+        Option<String>,
+        tokio::sync::MutexGuard<'guard, ProjectionMap>,
+    ),
+    String,
+> {
     let branch = random_parent_token();
     let owner = random_parent_token();
     let shared = has_shared.then(random_parent_token).transpose();
     match (branch, owner, shared) {
-        (Ok(branch), Ok(owner), Ok(shared)) => Ok((branch, owner, shared)),
+        (Ok(branch), Ok(owner), Ok(shared)) => Ok((branch, owner, shared, guard)),
         (branch, owner, shared) => {
             let message = branch
                 .err()
                 .or_else(|| owner.err())
                 .or_else(|| shared.err())
                 .unwrap_or_else(|| "process provider parent token failed".to_owned());
-            rollback_failed_launch(projections, failed()).await;
+            rollback_failed_launch(projections, guard, failed()).await;
             Err(message)
         },
     }
