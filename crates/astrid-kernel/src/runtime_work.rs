@@ -65,6 +65,19 @@ impl RuntimeWork {
             .then(|| OwnedWorkPermit(Arc::clone(self)))
     }
 
+    pub(crate) fn admit_if(&self, live: impl FnOnce() -> bool) -> Option<WorkPermit<'_>> {
+        self.state().admit_if(live).then(|| WorkPermit(self))
+    }
+
+    pub(crate) fn admit_owned_if(
+        self: &Arc<Self>,
+        live: impl FnOnce() -> bool,
+    ) -> Option<OwnedWorkPermit> {
+        self.state()
+            .admit_if(live)
+            .then(|| OwnedWorkPermit(Arc::clone(self)))
+    }
+
     fn release(&self) {
         let mut state = self.state();
         if state

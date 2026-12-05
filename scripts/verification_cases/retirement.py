@@ -86,6 +86,11 @@ def defects():
         ("omit the admitted count", "self.active = active;\n        true", "true"),
         ("forget to close", "self.closing = true;", ""),
         ("wake before sealing", "Some(self.closing && last)", "Some(last)"),
+        (
+            "count an expired mount admission",
+            "!self.closing && live() && self.admit()",
+            "!self.closing && { let _ = live(); self.admit() }",
+        ),
         ("report drained with active work", "self.closing && self.active == 0", "self.closing"),
         (
             "produce drain evidence before sealing",

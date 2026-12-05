@@ -159,13 +159,11 @@ impl StorageMountLeaseState {
     }
 
     fn accept_callback(&self) -> Option<OwnedWorkPermit> {
-        let permit = self.callbacks.admit_owned()?;
-        self.is_live().then_some(permit)
+        self.callbacks.admit_owned_if(|| self.expiry.live())
     }
 
     fn admit_effect(&self) -> Option<WorkPermit<'_>> {
-        let permit = self.callbacks.admit()?;
-        self.is_live().then_some(permit)
+        self.callbacks.admit_if(|| self.expiry.live())
     }
 
     fn with_reply_poll<T>(&self, requires_live: bool, poll: impl FnOnce() -> T) -> Option<T> {

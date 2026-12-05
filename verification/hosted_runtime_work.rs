@@ -74,10 +74,10 @@ fn close_before_mount_effect(state: &mut State)
     requires old(state).parts() == (false, 0usize),
     ensures final(state).parts() == (true, 0usize),
 {
-    let callback = state.admit();
+    let callback = state.admit_if(|| -> (accepted: bool) ensures accepted { true });
     assert(callback);
     state.close();
-    let late = state.admit();
+    let late = state.admit_if(|| true);
     assert(!late);
     let drained = state.drained();
     assert(!drained);
@@ -85,6 +85,17 @@ fn close_before_mount_effect(state: &mut State)
     assert(after_callback == Some(true));
     let drained = state.drained();
     assert(drained);
+}
+
+fn expired_mount_admission_keeps_count(state: &mut State, live: bool) -> (admitted: bool)
+    requires old(state).parts().1 < usize::MAX,
+    ensures
+        admitted == (!old(state).parts().0 && live),
+        final(state).parts().0 == old(state).parts().0,
+        final(state).parts().1 as int == old(state).parts().1 as int
+            + if admitted { 1int } else { 0int },
+{
+    state.admit_if(|| -> (accepted: bool) ensures accepted == live { live })
 }
 
 // The blocking worker retains both counts even if the asynchronous waiter
@@ -133,7 +144,7 @@ fn refuse_queued_mount_effect<G, P, E, R, F>(
     requires old(state).parts().0,
     ensures result.is_none(), final(state).parts() == old(state).parts(),
 {
-    let entered = state.admit();
+    let entered = state.admit_if(|| -> (accepted: bool) ensures accepted { true });
     assert(!entered);
     let permit = if entered { Some(()) } else { None };
     crate::worker::Worker::new(guard, effect).retain(callback)
@@ -169,7 +180,7 @@ fn finish_admitted_mount_effect<G, P, E, R, F>(
         final(state).parts() == (true, peers),
         sink.ensures((&(), &(guard, callback), effect), result),
 {
-    let entered = state.admit();
+    let entered = state.admit_if(|| -> (accepted: bool) ensures accepted { true });
     assert(entered);
     state.close();
     let drain = state.observe_drain();

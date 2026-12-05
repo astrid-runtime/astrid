@@ -514,7 +514,10 @@ callback permit into the same worker as the selected effect and its
 serialization guard. The checked worker contract preserves that pair
 through invocation of the sink. Volume queries carry the same kind of
 callback permit with the issued backing, without a serialization guard.
-All three workers use checked dispatch that invokes the selected target
+Callback and backend entry sample expiry under the same work-gate mutex
+that counts admission. The checked transition preserves the count when the
+gate is sealed or the lease has expired. All three workers use checked
+dispatch that invokes the selected target
 only while holding a fresh effect permit from the same lease. The
 blocking closure owns the lease allocation. Both the effect payload and
 the admission call borrow that one allocation. At backend entry, the

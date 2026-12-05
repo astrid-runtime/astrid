@@ -51,6 +51,21 @@ impl State {
         true
     }
 
+    /// Check live authority inside the same critical section that counts work.
+    pub(super) fn admit_if<F: FnOnce() -> bool>(&mut self, live: F) -> (admitted: bool)
+        requires !old(self).parts().0 ==> live.requires(()),
+        ensures
+            old(self).parts().0 ==> !admitted,
+            !old(self).parts().0 && old(self).parts().1 < usize::MAX ==>
+                live.ensures((), admitted),
+            admitted ==> live.ensures((), true),
+            final(self).parts().0 == old(self).parts().0,
+            final(self).parts().1 as int == old(self).parts().1 as int
+                + if admitted { 1int } else { 0int },
+    {
+        !self.closing && live() && self.admit()
+    }
+
     pub(super) fn close(&mut self)
         ensures final(self).parts() == (true, old(self).parts().1),
     {
