@@ -25,6 +25,7 @@ const SLEEP_NS_CAP: u64 = 60_000_000_000;
 #[cfg(test)]
 std::thread_local! {
     static LOG_ADMITTED: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
+    static CAPABILITY_LOOKUP_ADMITTED: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
 }
 
 impl sys::Host for HostState {
@@ -188,6 +189,17 @@ impl sys::Host for HostState {
         let _operation = self
             .begin_host_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
+        let _device = self
+            .begin_device_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
+        #[cfg(test)]
+        CAPABILITY_LOOKUP_ADMITTED.with(|hook| {
+            if let Some(entered) = hook.borrow_mut().take() {
+                entered
+                    .send(())
+                    .expect("capability lookup observer is alive");
+            }
+        });
         let registry = self.capsule_registry.clone();
         let rt_handle = self.runtime_handle.clone();
         let blocking_semaphore = self.blocking_semaphore.clone();
@@ -219,6 +231,9 @@ impl sys::Host for HostState {
         let Ok(_operation) = self.begin_host_operation() else {
             return Vec::new();
         };
+        let Ok(_device) = self.begin_device_operation() else {
+            return Vec::new();
+        };
         // Infallible self-introspection (the WIT returns a bare `list<string>`,
         // no `result`). The held-capability snapshot is taken once at load
         // (`CapabilitiesDef::held_names`) and stored on `HostState`, so this
@@ -229,6 +244,10 @@ impl sys::Host for HostState {
         self.capability_names.clone()
     }
 }
+
+#[cfg(test)]
+#[path = "sys/capability_device_tests.rs"]
+mod capability_device_tests;
 
 /// Resolve a secret-typed env value through host-only KV SecretStore scopes.
 ///
