@@ -25,6 +25,7 @@
 //! table is the canonical storage for `ManagedProcess`.
 
 mod audit;
+mod authority;
 mod compat;
 mod context;
 mod handle;
@@ -68,24 +69,6 @@ pub(crate) const MAX_BACKGROUND_PROCESSES: usize = 8;
 /// Per-spawn stdin prelude cap (the WIT: `spawn-request.stdin` "Capped at
 /// 4 MiB per spawn"). Oversized preludes are rejected with `too-large`.
 const MAX_SPAWN_STDIN_BYTES: usize = 4 * 1024 * 1024;
-
-impl HostState {
-    /// Keep the caller's principal live through the native effect.
-    fn begin_process_operation(
-        &self,
-    ) -> Result<Option<crate::engine::wasm::PrincipalInvocationGuard>, ErrorCode> {
-        let principal = self
-            .begin_host_operation()
-            .map_err(|()| ErrorCode::CapabilityDenied)?;
-        Ok(principal)
-    }
-
-    fn ensure_process_launch_authority(&self) -> Result<(), ErrorCode> {
-        self.invocation_authority_active()
-            .then_some(())
-            .ok_or(ErrorCode::Cancelled)
-    }
-}
 
 /// Extract the call_id from the caller's IPC context if it carried a
 /// `ToolExecuteRequest` payload.
@@ -923,12 +906,24 @@ impl process::Host for HostState {
         // child drops on return → kill_on_drop reaps the orphan). Retain the
         // pipe ONLY when the guest asked to keep stdin open.
         if let (Some(prelude), Some(pipe)) = (request.stdin.clone(), stdin.take()) {
-            let (pipe, write_res) = util::bounded_block_on(&handle, &semaphore, async move {
-                use tokio::io::AsyncWriteExt as _;
-                let mut pipe = pipe;
-                let r = pipe.write_all(&prelude).await;
-                (pipe, r)
-            });
+            let cancel = self.effective_cancel_token();
+            let write =
+                util::bounded_block_on_cancellable(&handle, &semaphore, &cancel, async move {
+                    use tokio::io::AsyncWriteExt as _;
+                    let mut pipe = pipe;
+                    let r = pipe.write_all(&prelude).await;
+                    (pipe, r)
+                });
+            let Some((pipe, write_res)) = write else {
+                let result: Result<String, ErrorCode> = Err(ErrorCode::Cancelled);
+                audit_process(
+                    self,
+                    "astrid:process/host.spawn-persistent",
+                    &cmd_for_audit,
+                    &result,
+                );
+                return result;
+            };
             if write_res.is_err() {
                 let result: Result<String, ErrorCode> = Err(ErrorCode::Unknown(
                     "spawn-persistent: stdin prelude write failed".to_string(),
