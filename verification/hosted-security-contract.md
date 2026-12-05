@@ -4,6 +4,15 @@
 
 For each supported hosted configuration, every privileged effect caused by an untrusted guest or external caller must correspond to an admission permitted by the authority policy. The admission identifies the effective principal, its generation, the operation and its target. A forwarded request must retain authenticated provenance. Redirects, aliases, transferred handles and deferred work must preserve the authorization for the actual effect.
 
+For native MCP confinement, the intended hosted configuration requires the OS
+sandbox and, on Linux, the executable gate. The explicit Linux
+`ASTRID_SANDBOX_POLICY=off` setting also reaches the kernel's `ServerManager`
+and launches directly; that configuration and operator-trusted direct servers
+are outside this untrusted confinement claim. This is a boundary on what the
+proof may claim, not evidence that the required sandbox or final process
+effects are already refined. Non-Linux untrusted native MCP must refuse before
+spawn; separate fix #2598 has not yet landed in this branch.
+
 The specification must identify the admission point for each operation. Revocation prevents subsequent admissions under the revoked grant. A previously admitted operation may finish where the interface permits it. Acknowledged durable revocation survives every supported restart. A single-use grant permits at most one successful admission across retries and restarts. Reissuing an alias must never transfer the authority of its previous owner.
 
 ### Token revocation, consumption and restart
