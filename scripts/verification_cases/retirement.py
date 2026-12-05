@@ -86,6 +86,11 @@ def defects():
         ("omit the admitted count", "self.active = active;\n        true", "true"),
         ("forget to close", "self.closing = true;", ""),
         ("report drained with active work", "self.closing && self.active == 0", "self.closing"),
+        (
+            "produce drain evidence before sealing",
+            "if self.drained() { Some(DrainObservation",
+            "if true { Some(DrainObservation",
+        ),
     ]:
         yield (
             f"runtime work fence may {label}",

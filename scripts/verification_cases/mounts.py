@@ -174,6 +174,11 @@ def defects():
             lambda text: replace_once(text, "let admitted = matches!(self, Self::Preparing(_));", "let admitted = true;"),
         ),
         (
+            "mismatched native mount scope claims the reservation",
+            LEASE_RESERVATION,
+            lambda text: replace_once(text, "matches_scope && self.claim_publication()", "self.claim_publication()"),
+        ),
+        (
             "profile-only retirement closes unrelated management requesters",
             LEASE_RESERVATION,
             lambda text: replace_once(text, "Self::Management(name) => name == alias\n                && (matches!(scope, RequesterRetirement::AliasAndCaptured) || uid.is_none()),", "Self::Management(name) => true,"),
