@@ -573,6 +573,7 @@ fn expect_native_gate_ready(child: &mut std::process::Child) {
 #[test]
 fn shipped_native_launch_gate_preserves_protocol_input_after_release() {
     use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
 
     let fixture = tempfile::tempdir().unwrap();
     let program = fixture.path().join("echo-input.sh");
@@ -581,7 +582,6 @@ fn shipped_native_launch_gate_preserves_protocol_input_after_release() {
         b"#!/bin/sh\nIFS= read -r line\nprintf '%s\\n' \"$line\"\n",
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
     let (_pin, selected) = astrid_core::native_executable::open_executable(&program).unwrap();
     let (device, inode) = selected.components();
