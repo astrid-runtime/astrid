@@ -386,49 +386,42 @@ pub(crate) async fn sync_lease(
         .store
         .clone()
         .ok_or_else(|| "native principal store is unavailable".to_owned())?;
-    let target = state.issued.scope.target;
-    let admission_source = Arc::clone(&state);
-    let worker = Worker::new(guard, (target, store, state)).retain(callback);
     tokio::task::spawn_blocking(move || {
         #[cfg(test)]
         tokio::runtime::Handle::current()
-            .block_on(pause_worker_for_test(&admission_source.mutation_test_gate));
-        worker
-            .run_admitted(
-                admission_source.admit_effect(),
-                |_, _, (target, store, state)| {
-                    match target {
-                        LeaseTarget::OwnerRoot(owner) => {
-                            AstridFilesystem::new(store.content(), owner.into())
-                                .sync()
-                                .map_err(|error| error.to_string())
-                        },
-                        LeaseTarget::WorkspaceBranch(owner, workspace) => {
-                            WorkspaceBranchStore::new(store.content())
-                                .filesystem(owner.into(), workspace)
-                                .sync()
-                                .map_err(|error| error.to_string())
-                        },
-                        LeaseTarget::Subtree(BoundSubtree::FleetShared(uid)) => {
-                            AstridFilesystem::new_fleet_shared(
-                                store.content(),
-                                StateOwner::Fleet(uid),
-                            )
+            .block_on(pause_worker_for_test(&state.mutation_test_gate));
+        let target = state.issued.scope.target;
+        Worker::new((guard, callback), (&state, target, store))
+            .run_admitted(state.admit_effect(), |_, _, (state, target, store)| {
+                match target {
+                    LeaseTarget::OwnerRoot(owner) => {
+                        AstridFilesystem::new(store.content(), owner.into())
                             .sync()
                             .map_err(|error| error.to_string())
-                        },
-                        LeaseTarget::Subtree(BoundSubtree::PrincipalHome(uid)) => {
-                            let filesystem = PrefixedFilesystem::principal_home(
-                                AstridFilesystem::new(store.content(), StateOwner::Principal(uid)),
-                            );
-                            filesystem.sync().map_err(|error| error.to_string())
-                        },
-                    }?;
-                    state.dirty.store(false, Ordering::Release);
-                    state.renew();
-                    Ok(())
-                },
-            )
+                    },
+                    LeaseTarget::WorkspaceBranch(owner, workspace) => {
+                        WorkspaceBranchStore::new(store.content())
+                            .filesystem(owner.into(), workspace)
+                            .sync()
+                            .map_err(|error| error.to_string())
+                    },
+                    LeaseTarget::Subtree(BoundSubtree::FleetShared(uid)) => {
+                        AstridFilesystem::new_fleet_shared(store.content(), StateOwner::Fleet(uid))
+                            .sync()
+                            .map_err(|error| error.to_string())
+                    },
+                    LeaseTarget::Subtree(BoundSubtree::PrincipalHome(uid)) => {
+                        let filesystem = PrefixedFilesystem::principal_home(AstridFilesystem::new(
+                            store.content(),
+                            StateOwner::Principal(uid),
+                        ));
+                        filesystem.sync().map_err(|error| error.to_string())
+                    },
+                }?;
+                state.dirty.store(false, Ordering::Release);
+                state.renew();
+                Ok(())
+            })
             .unwrap_or_else(|| Err(STALE_LEASE.to_owned()))
     })
     .await
@@ -724,11 +717,11 @@ async fn execute_volume(state: &Arc<StorageMountLeaseState>) -> StorageFilesyste
         return failure("stale-lease", STALE_LEASE);
     };
     state.renew();
-    let admission_source = Arc::clone(state);
-    let worker = Worker::new(callback, Arc::clone(state));
+    let state = Arc::clone(state);
     tokio::task::spawn_blocking(move || {
-        worker
-            .run_admitted(admission_source.admit_effect(), |_, _, state| {
+        // Both admission and the backing query borrow the lease owned here.
+        Worker::new(callback, &state)
+            .run_admitted(state.admit_effect(), |_, _, state| {
                 volume_info::read(&state.issued.backing.home)
             })
             .unwrap_or_else(|| failure("stale-lease", STALE_LEASE))
@@ -755,30 +748,27 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
         None
     };
     let live_after_wait = guard.is_none() || state.is_live();
-    let Some(worker) = prepare_worker(
-        guard,
-        live_after_wait,
-        (Arc::clone(state), target),
-        operation,
-    ) else {
-        return failure("stale-lease", STALE_LEASE);
-    };
-    let admission_source = Arc::clone(state);
-    let in_flight = is_mutation.then(|| InFlightMutation::begin(state));
-    // Drop mutation accounting before releasing the callback permit that revoke joins.
-    let worker = worker.retain((in_flight, callback));
+    let state = Arc::clone(state);
+    let in_flight = is_mutation.then(|| InFlightMutation::begin(&state));
     tokio::task::spawn_blocking(move || {
-        let Some(store) = &admission_source.issued.backing.store else {
+        // Keep accounting ahead of callback permit release even on refusal.
+        let callback = (in_flight, callback);
+        let Some(worker) = prepare_worker(guard, live_after_wait, (&state, target), operation)
+        else {
+            return failure("stale-lease", STALE_LEASE);
+        };
+        let Some(store) = &state.issued.backing.store else {
             return failure("unavailable", "native principal store is unavailable");
         };
         #[cfg(test)]
         if is_mutation {
             tokio::runtime::Handle::current()
-                .block_on(pause_worker_for_test(&admission_source.mutation_test_gate));
+                .block_on(pause_worker_for_test(&state.mutation_test_gate));
         }
         worker
+            .retain(callback)
             .run_admitted(
-                admission_source.admit_effect(),
+                state.admit_effect(),
                 |_, _, ((state, target), operation, class)| {
                     let backing = &state.issued.backing;
                     let is_sync = matches!(class, OperationClass::Sync);

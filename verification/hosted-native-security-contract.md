@@ -516,7 +516,9 @@ through invocation of the sink. Volume queries carry the same kind of
 callback permit with the issued backing, without a serialization guard.
 All three workers use checked dispatch that invokes the selected target
 only while holding a fresh effect permit from the same lease. The
-composition with the checked state gate rejects a queued sink after
+blocking closure owns the lease allocation. Both the effect payload and
+the admission call borrow that one allocation.
+The composition with the checked state gate rejects a queued sink after
 sealing. If sealing follows backend admission, the checked composition
 allows the selected sink to finish while both admissions remain counted.
 Neither sealing nor release of the effect permit alone produces drain
