@@ -181,7 +181,7 @@ pub(super) async fn write_response<W: AsyncWrite + Unpin>(
 }
 
 fn is_stale_notice(error: &StorageFilesystemFailureV1) -> bool {
-    error.code == "stale-lease" && error.message == STALE_LEASE
+    super::lease_authority::callback::is_stale_notice(&error.code, &error.message, STALE_LEASE)
 }
 
 async fn poll_reply<T>(

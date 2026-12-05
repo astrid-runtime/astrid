@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "a mount failure bypasses expiry on the stale code alone",
+            LEASE_CALLBACK,
+            lambda text: replace_once(
+                text,
+                'code == "stale-lease" && message == stale_message',
+                'code == "stale-lease"',
+            ),
+        ),
+        (
             "a mount callback admits a different operation for the request ID",
             LEASE_CALLBACK,
             lambda text: replace_once(

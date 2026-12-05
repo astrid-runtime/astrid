@@ -276,6 +276,23 @@ fn expire_mount_reply_before_poll<T, P, L>(
     crate::storage_callback::poll_reply(true, poll, expired)
 }
 
+// A failure with the stale code but any other message still goes through
+// expiry. It cannot disclose the extra message after the deadline.
+fn expire_nonconstant_mount_failure<T, P, L>(
+    code: &str, message: &str, stale_message: &str, poll: P, expired: L,
+) -> (result: Option<T>)
+    where P: FnOnce() -> T, L: FnOnce(P) -> Option<T>,
+    requires
+        code@ != "stale-lease"@ || message@ != stale_message@,
+        expired.requires((poll,)),
+        forall|out: Option<T>| expired.ensures((poll,), out) ==> out.is_none(),
+    ensures result.is_none(),
+{
+    let requires_live = !crate::storage_callback::is_stale_notice(code, message, stale_message);
+    assert(requires_live);
+    crate::storage_callback::poll_reply(requires_live, poll, expired)
+}
+
 // Volume queries have no serialization guard. The counted callback permit
 // still travels with the issued backing through the synchronous sink.
 fn mount_volume_retains_admission<P, B, R, F>(
