@@ -366,6 +366,7 @@ fn route_replacement<C: ?Sized>(instances: &mut HashMap<Id,Entry<C,u64>>,
         vstd::pervasive::obeys_clone_eq::<(u64,u64)>(),
         forall|p:u64| old(views)@.contains_key(p) ==> hash_map_inv(&old(views)@[p]),
         old(views)@.contains_key(viewer) && old(views)@[viewer]@.contains_key(package) && old(views)@[viewer]@[package] == expected,
+        !old(instances)@.contains_key(reserved), expected.identity().1 < reserved.identity().1,
         old(views)@.contains_key(outsider) ==> !old(views)@[outsider]@.values().contains(reserved) &&
             !old(views)@[outsider]@.values().contains(expected),
     ensures if old(instances)@.contains_key(expected) {
@@ -451,8 +452,10 @@ fn publish_principal_if_current<C: ?Sized>(instances:&mut HashMap<Id,Entry<C,u64
         let authorized = reserved.identity().0.2 == RuntimeScope::Principal(uid) && reserved.identity().0.0 == package &&
             !provides && expected.identity().0.2 == RuntimeScope::Principal(uid) &&
             view_lookup::slot(old(views)@,principal,package) == Some(*expected);
+        let eligible = !old(instances)@.contains_key(*reserved)
+            && expected.identity().1 < reserved.identity().1;
         &&& result.is_ok() == authorized
-        &&& if authorized && old(instances)@.contains_key(*expected) {
+        &&& if authorized && eligible && old(instances)@.contains_key(*expected) {
             &&& result == Ok(Some(replacement))
             &&& final(instances)@[*reserved].owner_alias == Some(principal)
             &&& final(views)@[principal]@[package] == *reserved
@@ -466,6 +469,9 @@ fn publish_principal_if_current<C: ?Sized>(instances:&mut HashMap<Id,Entry<C,u64
 {
     crate::generation_replacement::admit_principal(views,&principal,&package,uid,expected,reserved,
         || -> (out:bool) ensures out == provides, { provides })?;
+    if crate::generation_replacement::admit_reservation(instances,expected,reserved).is_err() {
+        return Ok(None);
+    }
     let publication = crate::generation_replacement::Replacement {
         expected, reserved, source, materialize:|v:Arc<C>| -> (out:Arc<C>) ensures out == v, { v }, candidate:replacement, owner_alias:Some(principal)
     };

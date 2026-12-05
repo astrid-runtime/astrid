@@ -112,6 +112,15 @@ def defects():
         )
     replacement = Path("crates/astrid-capsule/src/registry/generation_replacement.rs")
     yield (
+        "principal publication skips reservation admission",
+        Path("verification/hosted_registry_lookup.rs"),
+        lambda s: replace_once(
+            s,
+            "    if crate::generation_replacement::admit_reservation(instances,expected,reserved).is_err() {\n        return Ok(None);\n    }\n",
+            "",
+        ),
+    )
+    yield (
         "replacement admits an installed reservation", replacement,
         lambda s: replace_once(s, "    if instances.contains_key(reserved) {\n        return Err(ReservationRefusal::AlreadyInstalled);\n    }\n", ""),
     )

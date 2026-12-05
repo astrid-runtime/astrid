@@ -95,6 +95,8 @@ impl<K: Eq + Hash + Clone,A: Eq + Hash + Clone,P: Eq + Hash + Clone,U: Eq + Hash
         -> (previous:Result<Arc<C>,T>)
         where F: FnOnce(T) -> Arc<C>
         requires self.materialize.requires((self.candidate,)), hash_map_inv(old(instances)), hash_map_inv(old(views)), hash_map_inv(old(routes)),
+            !old(instances)@.contains_key(*self.reserved),
+            self.expected.identity().1 < self.reserved.identity().1,
             hash_map_inv(old(sources)), hash_map_inv(old(names)), hash_map_inv(old(aliases)),
             forall|p:P| old(views)@.contains_key(p) ==> hash_map_inv(&old(views)@[p]),
             obeys_key_model::<Id<K,A>>(), obeys_concrete_eq::<Id<K,A>>(), obeys_clone_eq::<Id<K,A>>(),
