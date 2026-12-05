@@ -71,7 +71,7 @@ pub(super) async fn dispatch(
             )
             .await
             {
-                Ok(()) => AdminResponseBody::Success(serde_json::json!({ "mount_id": mount_id })),
+                Ok(synced) => AdminResponseBody::Success(serde_json::json!({ "mount_id": synced })),
                 Err(error) => AdminResponseBody::Error(error),
             }
         },

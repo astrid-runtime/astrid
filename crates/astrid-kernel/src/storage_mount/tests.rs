@@ -1913,9 +1913,12 @@ async fn check_worker_drain(case: WorkerCase) {
         StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
     );
     if !sync {
-        sync_lease(&kernel, &caller, true, lease.mount_id)
-            .await
-            .unwrap();
+        assert_eq!(
+            sync_lease(&kernel, &caller, true, lease.mount_id)
+                .await
+                .unwrap(),
+            lease.mount_id,
+        );
     }
     let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
     let gate = hold_worker(&state);

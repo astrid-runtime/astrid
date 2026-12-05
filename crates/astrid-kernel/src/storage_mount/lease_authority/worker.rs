@@ -3,6 +3,16 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Only a successful backend completion produces a receipt for this mount.
+pub(crate) fn sync_receipt<I, E>(id: I, completion: Result<(), E>) -> (receipt: Result<I, E>)
+    ensures receipt == match completion { Ok(()) => Ok(id), Err(error) => Err(error) },
+{
+    match completion {
+        Ok(()) => Ok(id),
+        Err(error) => Err(error),
+    }
+}
+
 /// The blocking worker owns the guard. The sink can borrow it during execution.
 pub(crate) struct Worker<G, E> {
     guard: G,

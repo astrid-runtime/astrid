@@ -365,7 +365,7 @@ pub(crate) async fn sync_lease(
     caller: &PrincipalId,
     allow_cross_owner: bool,
     mount_id: StorageMountId,
-) -> Result<(), String> {
+) -> Result<StorageMountId, String> {
     let state = owned_lease(kernel, caller, allow_cross_owner, mount_id)?;
     let callback = state
         .accept_callback()
@@ -392,7 +392,7 @@ pub(crate) async fn sync_lease(
                 state.admit_effect(),
                 |permit, (state, _, _)| permit.belongs_to(&state.callbacks),
                 |_, _, (state, target, store)| {
-                    match target {
+                    let completion = match target {
                         LeaseTarget::OwnerRoot(owner) => {
                             AstridFilesystem::new(store.content(), owner.into())
                                 .sync()
@@ -418,10 +418,12 @@ pub(crate) async fn sync_lease(
                             );
                             filesystem.sync().map_err(|error| error.to_string())
                         },
-                    }?;
+                    };
+                    let receipt =
+                        lease_authority::worker::sync_receipt(state.issued.scope.id, completion)?;
                     state.dirty.store(false, Ordering::Release);
                     state.renew();
-                    Ok(())
+                    Ok(receipt)
                 },
             )
             .unwrap_or_else(|| Err(STALE_LEASE.to_owned()))

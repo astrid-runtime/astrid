@@ -555,6 +555,9 @@ and drain observation. Tokio's notification delivery remains an assumption.
 The runtime binds the drain observation to the specific gate, and removal
 requires the observation for the lease being retired. The administrative
 success response takes its mount ID from the completed revocation receipt.
+Administrative sync takes its success ID from the selected lease only after
+the backend reports success. The checked receipt constructor propagates a
+backend error without issuing an acknowledgement.
 Registry removal checks that the entry still points to the drained
 allocation while holding the issue lock. A delayed retirement skips
 registry removal and path cleanup when another allocation occupies the key.

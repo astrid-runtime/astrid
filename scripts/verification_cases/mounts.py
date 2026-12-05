@@ -20,6 +20,11 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "a mount sync issues a receipt after the backend fails",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+            lambda text: replace_once(text, "        Err(error) => Err(error),", "        Err(_) => Ok(id),"),
+        ),
+        (
             "a mount read grant authorizes cross-owner write effects",
             Path("crates/astrid-kernel/src/kernel_router/admin/storage_mount_handlers/authority.rs"),
             lambda text: replace_once(
