@@ -33,6 +33,71 @@ async fn held_unload_and_remove_do_not_block_management_status() {
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lifecycle_response_timeout_keeps_the_admitted_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let kernel = crate::test_kernel_with_home_and_limits(
+        astrid_core::dirs::AstridHome::from_path(dir.path()),
+        astrid_capsule_types::CapsuleRuntimeLimits {
+            restart_quiesce_timeout: std::time::Duration::from_millis(150),
+            ..Default::default()
+        },
+    )
+    .await;
+    let principal = PrincipalId::new("timeout-operator").unwrap();
+    PrincipalProfile {
+        grants: vec!["self:capsule:remove".into()],
+        ..Default::default()
+    }
+    .save_to_path(&PrincipalProfile::path_for(&kernel.astrid_home, &principal))
+    .unwrap();
+    kernel.profile_cache.invalidate(&principal);
+    drop(spawn_kernel_router(Arc::clone(&kernel)));
+    let id = astrid_capsule::capsule::CapsuleId::new("held-load-lock").unwrap();
+    // Wait beyond view acquisition, with the task stuck before unregister.
+    let load = kernel.capsule_load_lock.lock().await;
+    let slots = kernel.lifecycle_request_slots.available_permits();
+    let mut rx = kernel
+        .event_bus
+        .subscribe_topic(Topic::kernel_response("timed-out-unload").as_str());
+    send(
+        &kernel,
+        &principal,
+        "timed-out-unload",
+        KernelRequest::UnloadCapsule { id: id.to_string() },
+    );
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let event = rx.recv().await.unwrap();
+            if let astrid_events::AstridEvent::Ipc { message, .. } = &*event
+                && let IpcPayload::RawJson(value) = &message.payload
+            {
+                let response = serde_json::from_value::<KernelResponse>(value.clone()).unwrap();
+                if !matches!(response, KernelResponse::Working) {
+                    break response;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(result, KernelResponse::Error(ref message) if message.contains("may still be running"))
+    );
+    assert_eq!(
+        kernel.lifecycle_request_slots.available_permits(),
+        slots - 1
+    );
+    drop(load);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while kernel.lifecycle_request_slots.available_permits() != slots {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the timed-out lifecycle worker must release capacity when done");
+}
+
 async fn check_held_lifecycle_request(
     request: impl FnOnce(String) -> KernelRequest,
     expect_error: bool,

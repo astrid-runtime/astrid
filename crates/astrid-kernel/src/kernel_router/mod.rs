@@ -455,8 +455,10 @@ async fn handle_request(
         };
         let kernel = Arc::clone(kernel);
         astrid_runtime::spawn(async move {
-            let _slot = slot;
-            let _work = request_work;
+            let bound_wait = matches!(
+                &req,
+                KernelRequest::UnloadCapsule { .. } | KernelRequest::RemoveCapsule { .. }
+            );
             let pinger = KeepalivePinger::spawn(
                 &kernel,
                 response_topic.clone(),
@@ -464,7 +466,29 @@ async fn handle_request(
                 device_key_id.as_deref(),
                 recipient,
             );
-            let res = capsule_lifecycle_response(&kernel, req, &caller, admitted_uid).await;
+            let task_kernel = Arc::clone(&kernel);
+            let task_caller = caller.clone();
+            let mut task = astrid_runtime::spawn(async move {
+                let _slot = slot;
+                let _work = request_work;
+                capsule_lifecycle_response(&task_kernel, req, &task_caller, admitted_uid).await
+            });
+            let res = if bound_wait {
+                match astrid_runtime::time::timeout(
+                    kernel.runtime_limits.restart_quiesce_timeout,
+                    &mut task,
+                )
+                .await
+                {
+                    Ok(result) => result.unwrap_or_else(lifecycle_task_failed),
+                    Err(_) => KernelResponse::Error(
+                        "capsule lifecycle request timed out; the operation may still be running"
+                            .into(),
+                    ),
+                }
+            } else {
+                task.await.unwrap_or_else(lifecycle_task_failed)
+            };
             drop(pinger);
             publish_response_for(
                 &kernel,
@@ -739,6 +763,11 @@ async fn handle_request(
         recipient,
         res,
     );
+}
+
+fn lifecycle_task_failed(error: astrid_runtime::JoinError) -> KernelResponse {
+    tracing::error!(%error, "Capsule lifecycle task failed");
+    KernelResponse::Error("capsule lifecycle task failed".into())
 }
 
 async fn capsule_lifecycle_response(
