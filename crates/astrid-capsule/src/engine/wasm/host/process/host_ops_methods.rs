@@ -104,13 +104,15 @@ macro_rules! host_ops_methods {
             let capsule_id = self.capsule_id.as_str().to_owned();
             let handle = self.runtime_handle.clone();
             let semaphore = self.io_semaphore.clone();
+            let cancel = self.effective_cancel_token();
             let registry = self.persistent_processes.clone();
             let id_for_audit = id.clone();
-            let result = util::bounded_block_on(&handle, &semaphore, async move {
+            let result = util::bounded_block_on_cancellable(&handle, &semaphore, &cancel, async move {
                 registry
                     .write_stdin(&id, &principal, &capsule_id, &data)
                     .await
-            });
+            })
+            .unwrap_or(Err(ErrorCode::Cancelled));
             audit_process_id(
                 self,
                 "astrid:process/host.write-stdin",
