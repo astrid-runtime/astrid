@@ -433,12 +433,15 @@ async fn handle_request(
         return;
     }
 
-    // A restart can wait for the old generation to quiesce until its configured
-    // deadline. Keep the admitted request and its reply alive independently so
-    // status, shutdown and other management requests can still be handled.
-    if let KernelRequest::ReloadCapsule { id } = &req {
+    // Drain and view waits must not hold up the serial management router.
+    // The detached task retains request admission and the caller's reply route.
+    if matches!(
+        &req,
+        KernelRequest::ReloadCapsule { .. }
+            | KernelRequest::UnloadCapsule { .. }
+            | KernelRequest::RemoveCapsule { .. },
+    ) {
         let kernel = Arc::clone(kernel);
-        let id = id.clone();
         astrid_runtime::spawn(async move {
             let _work = request_work;
             let pinger = KeepalivePinger::spawn(
@@ -448,7 +451,7 @@ async fn handle_request(
                 device_key_id.as_deref(),
                 recipient,
             );
-            let res = reload_capsule_response(&kernel, &id, &caller).await;
+            let res = capsule_lifecycle_response(&kernel, req, &caller).await;
             drop(pinger);
             publish_response_for(
                 &kernel,
@@ -636,46 +639,10 @@ async fn handle_request(
             };
             KernelResponse::Success(serde_json::json!({ "status": status }))
         },
-        KernelRequest::ReloadCapsule { id } => reload_capsule_response(kernel, &id, &caller).await,
-        KernelRequest::UnloadCapsule { id } => {
-            // Unload a single capsule from the running daemon without a restart.
-            // The on-disk removal that triggers this is authoritative and
-            // dependency-checked by the CLI; here we only unregister the live
-            // instance. `id` is client-supplied over IPC, so validate it
-            // (CapsuleId::new rejects unsafe ids) before using it as a registry
-            // key — never construct it unchecked from untrusted input.
-            match astrid_capsule::capsule::CapsuleId::new(id.clone()) {
-                Ok(cap_id) => match kernel.unload_one_capsule(&cap_id, &caller).await {
-                    Ok(true) => KernelResponse::Success(
-                        serde_json::json!({"status": "unloaded", "capsule": id}),
-                    ),
-                    Ok(false) => KernelResponse::Success(
-                        serde_json::json!({"status": "not_loaded", "capsule": id}),
-                    ),
-                    Err(e) => {
-                        KernelResponse::Error(format!("unload of capsule '{id}' failed: {e}"))
-                    },
-                },
-                Err(e) => KernelResponse::Error(format!("invalid capsule id '{id}': {e}")),
-            }
-        },
-        KernelRequest::RemoveCapsule {
-            id,
-            force: _,
-            purge,
-        } => match astrid_capsule::capsule::CapsuleId::new(id.clone()) {
-            Ok(cap_id) => match kernel.remove_one_capsule(&cap_id, &caller, purge).await {
-                Ok(true) => {
-                    KernelResponse::Success(serde_json::json!({"status": "removed", "capsule": id}))
-                },
-                Ok(false) => KernelResponse::Error(format!(
-                    "capsule '{id}' is not installed for principal '{caller}'"
-                )),
-                Err(error) => {
-                    KernelResponse::Error(format!("remove of capsule '{id}' failed: {error}"))
-                },
-            },
-            Err(error) => KernelResponse::Error(format!("invalid capsule id '{id}': {error}")),
+        KernelRequest::ReloadCapsule { .. }
+        | KernelRequest::UnloadCapsule { .. }
+        | KernelRequest::RemoveCapsule { .. } => {
+            unreachable!("capsule lifecycle requests run separately")
         },
         KernelRequest::PromoteWorkspace { id } => {
             workspace_commit_response(kernel, &caller, &id, true).await
@@ -759,6 +726,57 @@ async fn handle_request(
         recipient,
         res,
     );
+}
+
+async fn capsule_lifecycle_response(
+    kernel: &Arc<crate::Kernel>,
+    request: KernelRequest,
+    caller: &PrincipalId,
+) -> KernelResponse {
+    match request {
+        KernelRequest::ReloadCapsule { id } => reload_capsule_response(kernel, &id, caller).await,
+        KernelRequest::UnloadCapsule { id } => {
+            // Unload a single capsule from the running daemon without a restart.
+            // The on-disk removal that triggers this is authoritative and
+            // dependency-checked by the CLI; here we only unregister the live
+            // instance. `id` is client-supplied over IPC, so validate it
+            // (CapsuleId::new rejects unsafe ids) before using it as a registry
+            // key — never construct it unchecked from untrusted input.
+            match astrid_capsule::capsule::CapsuleId::new(id.clone()) {
+                Ok(cap_id) => match kernel.unload_one_capsule(&cap_id, caller).await {
+                    Ok(true) => KernelResponse::Success(
+                        serde_json::json!({"status": "unloaded", "capsule": id}),
+                    ),
+                    Ok(false) => KernelResponse::Success(
+                        serde_json::json!({"status": "not_loaded", "capsule": id}),
+                    ),
+                    Err(e) => {
+                        KernelResponse::Error(format!("unload of capsule '{id}' failed: {e}"))
+                    },
+                },
+                Err(e) => KernelResponse::Error(format!("invalid capsule id '{id}': {e}")),
+            }
+        },
+        KernelRequest::RemoveCapsule {
+            id,
+            force: _,
+            purge,
+        } => match astrid_capsule::capsule::CapsuleId::new(id.clone()) {
+            Ok(cap_id) => match kernel.remove_one_capsule(&cap_id, caller, purge).await {
+                Ok(true) => {
+                    KernelResponse::Success(serde_json::json!({"status": "removed", "capsule": id}))
+                },
+                Ok(false) => KernelResponse::Error(format!(
+                    "capsule '{id}' is not installed for principal '{caller}'"
+                )),
+                Err(error) => {
+                    KernelResponse::Error(format!("remove of capsule '{id}' failed: {error}"))
+                },
+            },
+            Err(error) => KernelResponse::Error(format!("invalid capsule id '{id}': {error}")),
+        },
+        _ => unreachable!("only capsule lifecycle requests are dispatched here"),
+    }
 }
 
 async fn reload_capsule_response(

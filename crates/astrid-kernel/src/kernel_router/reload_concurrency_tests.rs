@@ -16,12 +16,37 @@ fn send(kernel: &crate::Kernel, principal: &PrincipalId, suffix: &str, request: 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn held_reload_does_not_block_management_status() {
+    check_held_lifecycle_request(|id| KernelRequest::ReloadCapsule { id }, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn held_unload_and_remove_do_not_block_management_status() {
+    check_held_lifecycle_request(|id| KernelRequest::UnloadCapsule { id }, false).await;
+    check_held_lifecycle_request(
+        |id| KernelRequest::RemoveCapsule {
+            id,
+            force: false,
+            purge: false,
+        },
+        true,
+    )
+    .await;
+}
+
+async fn check_held_lifecycle_request(
+    request: impl FnOnce(String) -> KernelRequest,
+    expect_error: bool,
+) {
     let dir = tempfile::tempdir().expect("home");
     let home = astrid_core::dirs::AstridHome::from_path(dir.path());
     let kernel = crate::test_kernel_with_home(home).await;
     let principal = PrincipalId::new("reload-operator").expect("principal");
     PrincipalProfile {
-        grants: vec!["self:capsule:reload".into(), "system:status".into()],
+        grants: vec![
+            "self:capsule:reload".into(),
+            "self:capsule:remove".into(),
+            "system:status".into(),
+        ],
         ..Default::default()
     }
     .save_to_path(&PrincipalProfile::path_for(&kernel.astrid_home, &principal))
@@ -37,12 +62,7 @@ async fn held_reload_does_not_block_management_status() {
     let mut status_rx = kernel
         .event_bus
         .subscribe_topic(Topic::kernel_response("during-reload").as_str());
-    send(
-        &kernel,
-        &principal,
-        "held-reload",
-        KernelRequest::ReloadCapsule { id: id.to_string() },
-    );
+    send(&kernel, &principal, "held-reload", request(id.to_string()));
     send(
         &kernel,
         &principal,
@@ -61,7 +81,7 @@ async fn held_reload_does_not_block_management_status() {
         }
     })
     .await
-    .expect("status must respond while reload awaits its view lock");
+    .expect("status must respond while lifecycle work awaits its view lock");
     assert!(matches!(status, KernelResponse::Status(_)), "{status:?}");
     drop(view_guard);
 
@@ -79,6 +99,12 @@ async fn held_reload_does_not_block_management_status() {
         }
     })
     .await
-    .expect("reload must answer after the view lock is released");
-    assert!(matches!(reload, KernelResponse::Error(_)), "{reload:?}");
+    .expect("the lifecycle request must answer after its view lock is released");
+    if expect_error {
+        assert!(matches!(reload, KernelResponse::Error(_)), "{reload:?}");
+    } else {
+        assert!(
+            matches!(reload, KernelResponse::Success(value) if value["status"] == "not_loaded")
+        );
+    }
 }
