@@ -945,6 +945,16 @@ def consumer_defects():
         )
     consumer = Path("verification/hosted_lease_model.rs")
     yield (
+        "mount reply lifecycle loses the expiry outcome",
+        LEASE_CALLBACK,
+        lambda source: replace_once(
+            source,
+            "requires_live ==> while_live.ensures((poll,), result),",
+            "true,",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "mount lifecycle accepts a worker that can ignore a permit mismatch",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
         lambda source: replace_once(
