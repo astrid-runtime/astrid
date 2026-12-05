@@ -20,6 +20,11 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "production mount shutdown skips a snapshot entry",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+            lambda text: replace_once(text, "        seal(&leases[i]);\n", ""),
+        ),
+        (
             "orderly shutdown skips sealing the mount gates",
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(

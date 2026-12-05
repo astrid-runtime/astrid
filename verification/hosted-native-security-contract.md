@@ -491,8 +491,13 @@ Registry exclusion and filesystem cleanup remain native adapter obligations.
 The orderly shutdown proof consumer drains the issuance gate, then seals
 every gate in the resulting lease snapshot before waiting for any callback
 drain. It establishes that no new issuance can enter and that all supplied
-lease gates are sealed and empty. Integration of the main-side shutdown
-ordering and its snapshot with these gate transitions is tracked in #2627.
+lease gates are sealed and empty. The hosted runtime holds a lifecycle work
+permit through mount publication and requires drain evidence from the same
+kernel gate before collecting the live lease snapshot. Its checked snapshot
+consumer passes every selected allocation to callback sealing and forwards
+that same sequence to async retirement. Native lock coverage, listener exit,
+and eventual completion of admitted workers remain adapter obligations.
+The corresponding main-side shutdown fix is #2627.
 The lease trace model represents preparation, publication,
 callback admission, explicit revoke, requester retirement and restart for one
 mount identity. Revocation, matching retirement and restart permanently close

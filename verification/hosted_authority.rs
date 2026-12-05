@@ -204,6 +204,8 @@ mod worker;
 mod mount_reservation;
 #[path = "../crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"]
 mod mount_retirement;
+#[path = "../crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"]
+mod mount_shutdown;
 
 #[path = "../crates/astrid-kernel/src/storage_mount/lease_authority/subtree.rs"]
 mod storage_subtree;

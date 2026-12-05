@@ -241,6 +241,10 @@ async fn issue_bound_lease(
     if !mountpoint.is_absolute() {
         return Err("native storage mountpoint must be absolute".to_owned());
     }
+    let _work = kernel
+        .runtime_work
+        .admit()
+        .ok_or_else(|| "kernel lifecycle is shutting down".to_owned())?;
     let (requester_uid, allow_cross_owner) = authority.requester(kernel, &caller)?;
     let mount_id = StorageMountId::new();
     let requester = Requester::new(&caller, requester_uid);
@@ -519,6 +523,29 @@ fn owned_lease(
     Ok(state)
 }
 
+/// Drain native mounts after consuming this kernel's lifecycle drain evidence.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) async fn drain_shutdown_mounts(
+    kernel: &Kernel,
+    drained: crate::runtime_work::DrainedWork<'_>,
+) {
+    let kernel = drained.acknowledge(&kernel.runtime_work, kernel);
+    let snapshot = {
+        let _issues = kernel.pending_mount_issues.lock();
+        kernel
+            .storage_mounts
+            .iter()
+            .map(|entry| Arc::clone(entry.value()))
+            .collect()
+    };
+    let sealed = lease_authority::shutdown::seal_snapshot(snapshot, |lease| {
+        StorageMountLeaseState::seal_callbacks(lease);
+    });
+    for lease in sealed {
+        retire_lease(Some(kernel), &lease).await;
+    }
+}
+
 async fn retire_lease(
     kernel: Option<&Kernel>,
     state: &Arc<StorageMountLeaseState>,
@@ -629,7 +656,8 @@ async fn serve_listener(
     let mut accepted = Box::pin(local_transport::accept(&listener));
     loop {
         tokio::select! {
-            _ = shutdown_rx.changed() => break,
+            biased;
+            _ = async { drop(shutdown_rx.wait_for(|closed| *closed).await) } => break,
             _ = expiry_check.tick() => {
                 if !state.is_live() {
                     break;

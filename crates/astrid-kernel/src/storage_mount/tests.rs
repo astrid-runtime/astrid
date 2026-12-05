@@ -17,6 +17,9 @@ mod cleanup_tests;
 #[path = "restart_tests.rs"]
 mod restart_tests;
 
+#[path = "shutdown_tests.rs"]
+mod shutdown_tests;
+
 #[path = "branch_target_tests.rs"]
 mod branch_target_tests;
 #[path = "runtime_tree_tests.rs"]

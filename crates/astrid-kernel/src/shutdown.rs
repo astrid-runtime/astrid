@@ -117,7 +117,13 @@ impl Kernel {
         tracing::info!(reason = ?reason, "Kernel shutting down");
         self.shutdown_tx.send_replace(true);
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-        let ((), mcp_shutdown) = tokio::join!(self.runtime_work.close(), self.mcp.shutdown());
+        let ((), mcp_shutdown) = tokio::join!(
+            async {
+                let drained = self.runtime_work.close_and_drain().await;
+                crate::storage_mount::drain_shutdown_mounts(self, drained).await;
+            },
+            self.mcp.shutdown(),
+        );
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         let mcp_shutdown: Result<(), astrid_storage::StorageError> = {
             self.runtime_work.close().await;

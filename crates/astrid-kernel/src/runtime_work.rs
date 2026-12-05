@@ -96,6 +96,7 @@ impl RuntimeWork {
         self.state().close();
     }
 
+    #[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
     pub(crate) async fn close(&self) {
         self.close_and_drain().await;
     }
