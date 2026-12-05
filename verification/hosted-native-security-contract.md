@@ -539,6 +539,13 @@ Registry removal checks that the entry still points to the drained
 allocation while holding the issue lock. A delayed retirement skips
 registry removal and path cleanup when another allocation occupies the key.
 
+| Lifecycle boundary | Production binding | Remaining proof obligation |
+| --- | --- | --- |
+| Publish | `Issue::install` holds the issue lock across registry insertion and listener startup. Both receive the same allocation from the checked reservation claim. | Show that issue lookup, registry insertion and listener startup implement one publication event, including bind and manifest failures. |
+| Admit and finish | `execute_operation`, `execute_volume` and `sync_lease` move owned admission into blocking work and take effect admission from the payload's gate. `Drop` releases both permit types. | Relate queued, running, cancelled and unwinding tasks to the counted transitions. The Rust tests exercise these transitions but leave the scheduler and destructor behavior outside Verus. |
+| Acknowledge | `retire_lease` waits for a drain observation, and `remove_retired_lease` consumes it for the same allocation. The administrative reply takes the receipt's mount ID. | Show that the mutex, notification and conditional removal preserve the verified count and identity through concurrent retirement. |
+| Restart | `new_mount_authority` gives native boot fresh tables. A stale manifest cannot supply an entry, and the fresh listener uses the credential for its newly issued lease. | Relate production boot and the local transport to the model, including old process exit and the credential comparison assumption. |
+
 The replacement kernel and the restart test fixture use the same
 `new_mount_authority` constructor for empty lease and pending issue tables.
 The constructor accepts no persisted mount data. The restart test checks
