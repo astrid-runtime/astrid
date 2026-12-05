@@ -319,17 +319,20 @@ async fn shutdown_drains_native_mount_workers_before_finishing() {
         .forget();
 
     let closing = Arc::clone(&kernel);
-    let shutdown = tokio::spawn(async move { closing.shutdown(None).await });
+    let mut shutdown = tokio::spawn(async move { closing.shutdown(None).await });
     let mut second_closed = second_state.shutdown_tx.subscribe();
     let sealed = tokio::time::timeout(deadline, second_closed.wait_for(|closed| *closed)).await;
-    let finished_while_held = shutdown.is_finished();
+    let pending_while_held =
+        tokio::time::timeout(std::time::Duration::from_millis(100), &mut shutdown)
+            .await
+            .is_err();
     gate.release.add_permits(1);
     assert!(
         sealed.is_ok_and(|result| result.is_ok()),
         "all leases must be sealed before draining any worker"
     );
     assert!(
-        !finished_while_held,
+        pending_while_held,
         "shutdown finished before the worker drained"
     );
     tokio::time::timeout(deadline, shutdown)

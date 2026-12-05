@@ -519,7 +519,14 @@ pub(crate) async fn drain_shutdown_mounts(kernel: &Kernel) {
 
 fn seal_mount(state: &StorageMountLeaseState) {
     state.revoked.store(true, Ordering::Release);
-    state.shutdown_tx.send_replace(true);
+    state.shutdown_tx.send_if_modified(|closed| {
+        if *closed {
+            false
+        } else {
+            *closed = true;
+            true
+        }
+    });
 }
 
 /// Publish revocation, wait until this generation's accepted callbacks finish,
@@ -648,7 +655,11 @@ async fn serve_listener(
     loop {
         tokio::select! {
             biased;
-            _ = async { drop(shutdown_rx.wait_for(|closed| *closed).await) } => break,
+            _ = async {
+                // Both a shutdown signal and sender closure stop acceptance.
+                // Keep the non-Send watch guard inside this future.
+                drop(shutdown_rx.wait_for(|closed| *closed).await);
+            } => break,
             _ = expiry_check.tick() => {
                 let upgraded = kernel.upgrade();
                 if expire_idle_lease(upgraded.as_deref(), &state).await {
