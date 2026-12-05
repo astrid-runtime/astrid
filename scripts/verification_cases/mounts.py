@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "system mount recovery clears the intent after an unexpected catalog change",
+            Path("crates/astrid-storage/src/principal_state/runtime_tree/file_edit/decision.rs"),
+            lambda text: replace_once(
+                text,
+                "        match self {\n            Self::Unexpected => None,",
+                "        match self {\n            Self::Unexpected => Some(false),",
+            ),
+        ),
+        (
             "a system projection edit acknowledges before flushing its receipt",
             Path("crates/astrid-storage/src/principal_state/runtime_tree/edit_receipt.rs"),
             lambda text: replace_once(

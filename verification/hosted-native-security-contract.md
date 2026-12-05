@@ -512,6 +512,10 @@ The production receipt publication checks the exact pending edit marker
 when replacing it with the active receipt. The checked sequencing returns
 success only after replacement and flush both succeed. Crash durability still
 depends on the exact-match catalog operation, flush semantics and replay.
+For non-rename recovery the checked receipt decision stops before host repair
+or intent retirement if the observed catalog transition is unexpected. An
+unchanged edit only clears its intent. A repaired edit publishes the active
+receipt for that intent after the native repair completes.
 Owner conversion, filesystem construction, confinement,
 host filesystem operations and worker completion require further refinement.
 

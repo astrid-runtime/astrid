@@ -20,6 +20,24 @@ pub(super) enum Recovery<P,F> {
     Unexpected,
 }
 
+impl<P, F> Recovery<P, F> {
+    /// Unexpected catalog state must retain the intent and perform no repair.
+    /// An unchanged edit clears its intent without replacing the active receipt.
+    pub(super) fn requires_receipt(&self) -> (decision: Option<bool>)
+        ensures decision == match self {
+            Self::Unexpected => None,
+            Self::Unchanged => Some(false),
+            _ => Some(true),
+        },
+    {
+        match self {
+            Self::Unexpected => None,
+            Self::Unchanged => Some(false),
+            _ => Some(true),
+        }
+    }
+}
+
 pub(super) fn select<P,F>(target:P,mode:Mode,previous:Option<[u8;32]>,current:Option<([u8;32],F)>)
     -> (result:Recovery<P,F>)
     ensures match result {

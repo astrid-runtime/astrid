@@ -261,13 +261,12 @@ pub(in crate::principal_state) fn recover(
         .map_err(|error| tree_error(home.root(), error))?;
     let current = current.map(|file| (*file.descriptor().file().as_bytes(), file));
     let repair = decision::select(relative, intent.kind.mode(), intent.previous, current);
-    if matches!(repair, Recovery::Unexpected) {
-        return Err(tree_error(
+    let update_receipt = repair.requires_receipt().ok_or_else(|| {
+        tree_error(
             home.root(),
             "system mount intent catalog changed unexpectedly",
-        ));
-    }
-    let update_receipt = !matches!(repair, Recovery::Unchanged);
+        )
+    })?;
     let staging = staged_leaves(home, parent, scope)?;
     if update_receipt || !staging.is_empty() {
         let writer = PrivateFileProjection::open_with_staging(home.root(), scope)

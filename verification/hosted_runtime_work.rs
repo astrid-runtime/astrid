@@ -4,6 +4,16 @@ use vstd::prelude::*;
 
 verus! {
 
+fn unexpected_mount_recovery_keeps_intent<P, F>(
+    path: P, previous: [u8; 32], current: [u8; 32], file: F,
+) -> (receipt: Option<bool>)
+    requires previous != current,
+    ensures receipt.is_none(),
+{
+    use crate::mount_file_recovery::{Mode, select};
+    select(path, Mode::RemoveFile, Some(previous), Some((current, file))).requires_receipt()
+}
+
 fn close_before_finishing(state: &mut State) -> (drained: bool)
     requires old(state).parts().1 > 0,
     ensures
