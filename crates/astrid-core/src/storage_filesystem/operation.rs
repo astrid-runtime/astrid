@@ -21,6 +21,7 @@ pub open spec fn component(path: Seq<u8>, name: Seq<u8>) -> bool {
 
 #[expect(clippy::arithmetic_side_effects, reason = "Verus checks the cursor remains below the component length")]
 /// Check a path prefix at a slash boundary or at the end of the path.
+#[must_use]
 pub fn starts_with_component(path: &[u8], name: &[u8]) -> (matches: bool)
     ensures matches == component(path@, name@),
 {
