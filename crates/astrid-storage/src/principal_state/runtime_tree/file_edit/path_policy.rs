@@ -6,6 +6,7 @@ use vstd::prelude::*;
 
 verus! {
 
+#[expect(clippy::needless_range_loop, reason = "Verus checks the protected prefix by index")]
 pub(super) fn permits(path: &[u8], excluded: bool, protected: &[&[u8]]) -> (allowed: bool)
     ensures allowed == (path@.len() > 0 && relative_path::canonical(path@) && !excluded
         && forall|i: int| 0 <= i < protected@.len() ==>

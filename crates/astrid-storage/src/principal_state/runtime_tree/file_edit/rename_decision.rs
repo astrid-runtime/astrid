@@ -3,7 +3,7 @@ use vstd::prelude::*;
 
 verus! {
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase { Unchanged, Committed, Unexpected }
 
 /// Decide from the observed operands whether recovery can move the source.
