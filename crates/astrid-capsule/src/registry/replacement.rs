@@ -87,6 +87,9 @@ impl CapsuleRegistry {
     }
 
     /// Publish a reserved principal generation or return its candidate for teardown.
+    /// The reservation must be newer than the expected principal generation and
+    /// must not already name an installed runtime. Refusal returns the candidate
+    /// for teardown and leaves the registry unchanged.
     pub fn try_replace_principal_runtime_reserved(
         &mut self,
         expected: &RuntimeId,
@@ -175,6 +178,9 @@ impl CapsuleRegistry {
     /// # Errors
     ///
     /// A stale generation, mismatched reservation or conflicting uplink leaves the registry unchanged.
+    /// The reservation must be newer than the expected system generation and
+    /// must not already name an installed runtime. Refusal returns the candidate
+    /// for teardown and leaves the registry unchanged.
     pub fn try_replace_system_runtime_reserved(
         &mut self,
         expected: &RuntimeId,
