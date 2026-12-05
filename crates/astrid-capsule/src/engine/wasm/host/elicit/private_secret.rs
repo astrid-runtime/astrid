@@ -27,6 +27,13 @@ pub(super) fn collect(
         ));
     };
     let device_key_id = device.as_str().to_owned();
+    let registration = state.profile_cache.as_ref().and_then(|cache| {
+        let profile = cache.resolve(&principal).ok()?;
+        let key = astrid_core::profile::DeviceKeyId::new(device.as_str()).ok()?;
+        profile
+            .active_device(&key)
+            .and_then(|record| record.registration_id.map(uuid::Uuid::from))
+    });
     let identity = SecretElicitIdentity::new(
         principal.clone(),
         state.capsule_id.clone(),
@@ -42,6 +49,7 @@ pub(super) fn collect(
         field.clone(),
         principal.to_string(),
         Some(device_key_id),
+        registration,
     );
     let bus = state.event_bus.clone();
     let cancellation = state.effective_cancel_token();

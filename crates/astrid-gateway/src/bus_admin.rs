@@ -67,6 +67,8 @@ pub struct BusAdminClient {
     /// device's scope as an attenuation floor on `caller`'s authority. `None`
     /// for a legacy full-authority bearer or a bootstrap (`default`) caller.
     device_key_id: Option<String>,
+    /// Registration captured with `device_key_id`. Cleared whenever the key changes.
+    device_registration_id: Option<uuid::Uuid>,
     request_owner: RequestOwnerId,
     timeout: Duration,
 }
@@ -85,6 +87,7 @@ impl BusAdminClient {
             caller,
             expected_source_id,
             device_key_id: None,
+            device_registration_id: None,
             request_owner: RequestOwnerId::generate(),
             timeout: DEFAULT_TIMEOUT,
         }
@@ -95,7 +98,18 @@ impl BusAdminClient {
     /// leaves the request unattenuated (full principal authority).
     #[must_use]
     pub fn with_device_key_id(mut self, device_key_id: Option<String>) -> Self {
+        self.device_registration_id = None;
         self.device_key_id = device_key_id;
+        self
+    }
+
+    /// Bind the registration captured with the device key.
+    ///
+    /// A registration without a key is not stamped. Call this after
+    /// [`with_device_key_id`](Self::with_device_key_id), which clears it.
+    #[must_use]
+    pub fn with_device_registration_id(mut self, registration: Option<uuid::Uuid>) -> Self {
+        self.device_registration_id = registration.filter(|_| self.device_key_id.is_some());
         self
     }
 
@@ -143,6 +157,7 @@ impl BusAdminClient {
         // even though its principal holds `self:auth:pair`).
         if let Some(key_id) = &self.device_key_id {
             msg = msg.with_device_key_id(key_id.clone());
+            msg.device_registration_id = self.device_registration_id;
         }
         self.bus.publish(AstridEvent::Ipc {
             metadata: EventMetadata::new("astrid-gateway::bus_admin"),

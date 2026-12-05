@@ -495,10 +495,15 @@ async fn pair_device_redeem_reserved(
         "Layer 6 auth.pair.redeem"
     );
 
+    let registration_id = profile
+        .auth
+        .device_by_typed_pubkey(&normalised_key)
+        .and_then(|device| device.registration_id);
     Ok(AdminResponseBody::PairTokenRedeemed(PairTokenRedeemed {
         principal,
         public_key_fingerprint: fingerprint,
         key_id: key_id.into_inner(),
+        registration_id,
     }))
 }
 

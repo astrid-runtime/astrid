@@ -206,6 +206,7 @@ pub struct KernelClient {
     /// cap-gate applies the per-device capability scope (#999); `None` for a
     /// full-authority caller (no attenuation).
     device_key_id: Option<String>,
+    device_registration_id: Option<Uuid>,
 }
 
 /// Build the request message and its private response topic for `req` on behalf
@@ -219,12 +220,14 @@ pub struct KernelClient {
 fn build_request_message(
     caller: &PrincipalId,
     device_key_id: Option<&str>,
+    registration: Option<Uuid>,
     req: &KernelRequest,
 ) -> Result<(IpcMessage, Topic)> {
     let payload = serde_json::to_value(req).context("serialise KernelRequest")?;
     Ok(build_named_request_message(
         caller,
         device_key_id,
+        registration,
         topic_suffix(req),
         payload,
     ))
@@ -233,6 +236,7 @@ fn build_request_message(
 fn build_named_request_message(
     caller: &PrincipalId,
     device_key_id: Option<&str>,
+    registration: Option<Uuid>,
     suffix: &str,
     payload: serde_json::Value,
 ) -> (IpcMessage, Topic) {
@@ -245,6 +249,7 @@ fn build_named_request_message(
         .with_principal(caller.to_string());
     if let Some(kid) = device_key_id {
         msg = msg.with_device_key_id(kid);
+        msg.device_registration_id = registration;
     }
     (msg, want_response)
 }
@@ -268,6 +273,7 @@ impl KernelClient {
             caller,
             timeout: DEFAULT_TIMEOUT,
             device_key_id: None,
+            device_registration_id: None,
         })
     }
 
@@ -284,7 +290,18 @@ impl KernelClient {
     /// a full-authority bearer passes `None` (unattenuated, the prior behaviour).
     #[must_use]
     pub fn with_device_key_id(mut self, device_key_id: Option<String>) -> Self {
+        self.device_registration_id = None;
         self.device_key_id = device_key_id;
+        self
+    }
+
+    /// Bind the registration captured with the device key.
+    ///
+    /// Call this after [`with_device_key_id`](Self::with_device_key_id). A
+    /// registration is ignored when no key is bound.
+    #[must_use]
+    pub fn with_device_registration_id(mut self, registration: Option<Uuid>) -> Self {
+        self.device_registration_id = registration.filter(|_| self.device_key_id.is_some());
         self
     }
 
@@ -332,6 +349,7 @@ impl KernelClient {
         let (message, response_topic) = build_named_request_message(
             &self.caller,
             self.device_key_id.as_deref(),
+            self.device_registration_id,
             PROJECTION_NAME_DIAGNOSTIC_TOPIC,
             payload,
         );
@@ -361,9 +379,13 @@ impl KernelClient {
         req: KernelRequest,
         max_total: Duration,
     ) -> std::result::Result<KernelResponse, KernelClientError> {
-        let (msg, want_response) =
-            build_request_message(&self.caller, self.device_key_id.as_deref(), &req)
-                .map_err(|source| KernelClientError::Build { source })?;
+        let (msg, want_response) = build_request_message(
+            &self.caller,
+            self.device_key_id.as_deref(),
+            self.device_registration_id,
+            &req,
+        )
+        .map_err(|source| KernelClientError::Build { source })?;
         self.send_and_wait(msg, want_response, max_total).await
     }
 
@@ -465,6 +487,7 @@ impl KernelClient {
             caller,
             timeout,
             device_key_id: None,
+            device_registration_id: None,
         }
     }
 }
@@ -544,9 +567,11 @@ mod tests {
         // without the stamp, every HTTP gateway admin call (status, readiness,
         // reload, capsule list/install) bypasses device-scope attenuation.
         let caller = PrincipalId::new("alice").unwrap();
+        let registration = Uuid::from_u128(0x4f1c_0b2a_6d44_4a8e_9c31_7ab0_e5d2_1c44);
         let (msg, want) = build_request_message(
             &caller,
             Some("abcdef0123456789"),
+            Some(registration),
             &KernelRequest::GetAgentReadiness,
         )
         .expect("build message");
@@ -556,6 +581,7 @@ mod tests {
             Some("abcdef0123456789"),
             "device key id must reach the kernel cap-gate"
         );
+        assert_eq!(msg.device_registration_id, Some(registration));
         // Response topic carries the request suffix so the reply is correlated.
         assert!(want.starts_with("astrid.v1.response."));
         assert!(want.contains("agent_readiness"));
@@ -568,8 +594,10 @@ mod tests {
         // preserving the prior single-tenant behaviour.
         let caller = PrincipalId::new("alice").unwrap();
         let (msg, _) =
-            build_request_message(&caller, None, &KernelRequest::GetStatus).expect("build message");
+            build_request_message(&caller, None, Some(Uuid::nil()), &KernelRequest::GetStatus)
+                .expect("build message");
         assert!(msg.device_key_id.is_none());
+        assert!(msg.device_registration_id.is_none());
     }
 
     #[test]
@@ -583,6 +611,7 @@ mod tests {
         let (msg, want) = build_named_request_message(
             &caller,
             Some("device-1"),
+            None,
             PROJECTION_NAME_DIAGNOSTIC_TOPIC,
             payload.clone(),
         );
