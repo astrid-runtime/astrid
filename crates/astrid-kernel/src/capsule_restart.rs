@@ -1,6 +1,6 @@
 //! Principal-scoped replacement with lifecycle admission.
 
-use super::{Kernel, capsule_audit};
+use super::{Kernel, PreparedRuntimeReplacement, capsule_audit};
 use astrid_capsule_types::error::CapsuleError;
 use astrid_core::PrincipalId;
 use std::sync::Arc;
@@ -71,12 +71,16 @@ impl Kernel {
         let load_guard = self.capsule_load_lock.lock().await;
         if self.capabilities.is_principal_retiring(principal).await {
             drop(load_guard);
-            prepared.capsule.retire();
-            prepared.capsule.request_cancel();
-            if let Err(cleanup) = prepared.capsule.unload().await {
-                tracing::warn!(capsule_id = %id, %cleanup, "Failed to unload replacement rejected by principal retirement");
-            }
+            discard_prepared_runtime(id, &mut prepared).await;
             anyhow::bail!("cannot replace capsule '{id}' for retiring principal '{principal}'");
+        }
+        let preflight = self
+            .quiesce_old_generation(id, principal, &current_runtime, &prepared)
+            .await;
+        if !matches!(preflight, Ok(true)) {
+            drop(load_guard);
+            discard_prepared_runtime(id, &mut prepared).await;
+            return preflight.map(|_| RestartOutcome::Superseded);
         }
         let (mut previous, replacement) = {
             let mut registry = self.capsules.write().await;
@@ -120,11 +124,8 @@ impl Kernel {
                 .get_for(principal, id)
                 .expect("replacement generation was atomically published");
 
-            // Close the old generation before publishing the candidate's
-            // already-ready routes. Dispatcher lookups already resolve the new
-            // view, so no interval admits fresh work to both generations.
-            replaced.previous.retire();
-            replaced.previous.request_cancel();
+            // The old generation was retired and its attached views drained
+            // before this atomic registry replacement.
             for viewer in registry.principals_viewing_runtime(&replaced.runtime_id) {
                 replacement.resume_for(&viewer);
             }
@@ -147,6 +148,58 @@ impl Kernel {
         }
 
         Ok(outcome)
+    }
+
+    async fn quiesce_old_generation(
+        &self,
+        id: &astrid_capsule_types::CapsuleId,
+        principal: &PrincipalId,
+        current_runtime: &astrid_capsule::registry::RuntimeId,
+        prepared: &PreparedRuntimeReplacement,
+    ) -> Result<bool, anyhow::Error> {
+        let (old, viewers) = {
+            let registry = self.capsules.read().await;
+            if registry.runtime_id_for(principal, id).as_ref() != Some(current_runtime) {
+                return Ok(false);
+            }
+            if prepared.system_runtime {
+                registry.validate_system_runtime_replacement(
+                    current_runtime,
+                    prepared.capsule.as_ref(),
+                    &prepared.runtime_id,
+                )?;
+            }
+            (
+                registry
+                    .get_for(principal, id)
+                    .expect("validated runtime remains registered"),
+                registry.principals_viewing_runtime(current_runtime),
+            )
+        };
+
+        // A held Arc can prevent exclusive unload. Retire every attached view
+        // before waiting, then drain old host work before publishing the new
+        // generation. Cancellation leaves the registered old view closed.
+        old.retire();
+        old.request_cancel();
+        for viewer in &viewers {
+            old.request_cancel_for(viewer);
+        }
+        for viewer in &viewers {
+            old.quiesce_for(viewer).await;
+        }
+        Ok(true)
+    }
+}
+
+async fn discard_prepared_runtime(
+    id: &astrid_capsule_types::CapsuleId,
+    prepared: &mut PreparedRuntimeReplacement,
+) {
+    prepared.capsule.retire();
+    prepared.capsule.request_cancel();
+    if let Err(cleanup) = prepared.capsule.unload().await {
+        tracing::warn!(capsule_id = %id, %cleanup, "Failed to unload rejected replacement candidate");
     }
 }
 

@@ -766,6 +766,8 @@ async fn materialized_child_symlink_is_rejected() {
     assert!(error.to_string().contains("redirect"), "{error:#}");
 }
 
+mod restart_tests;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn same_runtime_durable_upgrade_materializes_a_new_live_source() {
     let (_home_temp, home) = scratch_home();
