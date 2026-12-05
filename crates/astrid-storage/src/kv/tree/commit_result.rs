@@ -2,7 +2,7 @@
 use std::borrow::Borrow;
 
 use crate::engine::{KvProjectionEngine, KvProjectionError, RootTransaction};
-use crate::storage_model::{ModelError, ObjectId, RootState};
+use crate::storage_model::{ModelError, ObjectId, RootGeneration, RootState};
 use crate::{StorageError, StorageResult};
 
 /// Reject a crossed owner before an engine can commit or publish a checkpoint cache.
@@ -23,10 +23,23 @@ pub(super) enum CommitResult<P> {
     Retry,
 }
 
-fn validate_root(commit: ObjectId, root: RootState) -> Result<RootState, KvProjectionError> {
+fn validate_root(
+    expected: Option<RootState>,
+    commit: ObjectId,
+    root: RootState,
+) -> Result<RootState, KvProjectionError> {
     if root.commit != commit {
         return Err(KvProjectionError::Engine(
             "KV engine returned a root for a different commit".to_owned(),
+        ));
+    }
+    let generation = match expected {
+        Some(prior) => prior.generation.checked_next(),
+        None => Some(RootGeneration::INITIAL),
+    };
+    if Some(root.generation) != generation {
+        return Err(KvProjectionError::Engine(
+            "KV engine returned a root with an unexpected generation".to_owned(),
         ));
     }
     Ok(root)
@@ -41,11 +54,12 @@ pub(super) fn commit<P: Clone, E: KvProjectionEngine<P>>(
     transaction: RootTransaction<P>,
 ) -> Result<CommitResult<P>, KvProjectionError> {
     let owner = transaction.principal().clone();
+    let expected = transaction.expected();
     let commit = transaction.commit();
     match engine.commit_kv_root(transaction) {
         Ok(outcome) => Ok(CommitResult::Published {
             owner,
-            root: validate_root(commit, outcome.root())?,
+            root: validate_root(expected, commit, outcome.root())?,
         }),
         Err(KvProjectionError::Model(ModelError::RootConflict { .. })) => Ok(CommitResult::Retry),
         Err(error) => Err(error),
@@ -99,7 +113,7 @@ mod tests {
     fn commit_receipt_binds_owner_and_rejects_mismatched_root() {
         let expected = ObjectId::new([1; 32]);
         let wrong = RootState {
-            generation: RootGeneration::new(2),
+            generation: RootGeneration::INITIAL,
             commit: ObjectId::new([2; 32]),
         };
         let fake = FakeEngine {
@@ -120,6 +134,21 @@ mod tests {
         assert!(matches!(
             commit(&fake, transaction(expected)),
             Ok(CommitResult::Published { owner, root }) if owner == "alice" && root == right
+        ));
+    }
+
+    #[test]
+    fn commit_receipt_rejects_wrong_generation() {
+        let commit_id = ObjectId::new([1; 32]);
+        let fake = FakeEngine {
+            returned: Ok(crate::engine::CommitOutcome::for_test(RootState {
+                generation: RootGeneration::new(9),
+                commit: commit_id,
+            })),
+        };
+        assert!(matches!(
+            commit(&fake, transaction(commit_id)),
+            Err(KvProjectionError::Engine(_))
         ));
     }
 

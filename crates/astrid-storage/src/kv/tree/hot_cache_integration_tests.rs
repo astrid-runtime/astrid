@@ -27,6 +27,7 @@ struct CountingEngine {
     inner: InMemoryEngine<String, Blake3ObjectIdentityV1>,
     object_loads: AtomicU64,
     misreport_commit: AtomicBool,
+    misreport_generation: AtomicBool,
 }
 
 impl CountingEngine {
@@ -35,6 +36,7 @@ impl CountingEngine {
             inner: InMemoryEngine::new(Blake3ObjectIdentityV1),
             object_loads: AtomicU64::new(0),
             misreport_commit: AtomicBool::new(false),
+            misreport_generation: AtomicBool::new(false),
         }
     }
 
@@ -85,6 +87,13 @@ impl KvProjectionEngine<String> for CountingEngine {
                 ..root
             }));
         }
+        if self.misreport_generation.load(Ordering::Acquire) {
+            let root = outcome.root();
+            return Ok(CommitOutcome::for_test(RootState {
+                generation: root.generation.checked_next().unwrap(),
+                ..root
+            }));
+        }
         Ok(outcome)
     }
 
@@ -97,6 +106,26 @@ impl KvProjectionEngine<String> for CountingEngine {
 async fn mutation_refuses_engine_root_from_another_commit_before_caching() {
     let engine = Arc::new(CountingEngine::new());
     engine.misreport_commit.store(true, Ordering::Release);
+    let store = TreeKvStore::<String, Blake3ObjectIdentityV1, Resolver, _>::from_engine(
+        Arc::clone(&engine),
+        Resolver,
+    );
+
+    assert!(matches!(
+        store
+            .set("alice:capsule:test", "key", b"value".to_vec())
+            .await,
+        Err(StorageError::Internal(_))
+    ));
+    assert!(engine.inner.root(&"alice".to_owned()).is_some());
+    assert!(store.validation.projections.lock().is_empty());
+    assert!(store.validation.trees.lock().is_empty());
+}
+
+#[tokio::test]
+async fn mutation_refuses_engine_root_with_wrong_generation_before_caching() {
+    let engine = Arc::new(CountingEngine::new());
+    engine.misreport_generation.store(true, Ordering::Release);
     let store = TreeKvStore::<String, Blake3ObjectIdentityV1, Resolver, _>::from_engine(
         Arc::clone(&engine),
         Resolver,
