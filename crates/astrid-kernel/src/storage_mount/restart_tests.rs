@@ -3,6 +3,7 @@ use super::*;
 
 const CHILD_HOME: &str = "ASTRID_MOUNT_RESTART_TEST_HOME";
 const CHILD_SYSTEM_MOUNT: &str = "ASTRID_MOUNT_RESTART_TEST_SYSTEM";
+const CHILD_REVOKE: &str = "ASTRID_MOUNT_RESTART_TEST_REVOKE";
 const ISSUED: i32 = 75;
 const UNRELATED: &str = "unrelated-host-edit.txt";
 const FILE: &str = "synced-before-process-exit.txt";
@@ -134,6 +135,17 @@ async fn exit_with_a_published_mount() {
     if system {
         assert_eq!(std::fs::read(home.root().join(FILE)).unwrap(), BYTES);
     }
+    if std::env::var_os(CHILD_REVOKE).is_some_and(|value| value == "yes") {
+        std::fs::copy(
+            lease.resource_path.join(LEASE_MANIFEST_NAME),
+            root.join("revoked-lease.json"),
+        )
+        .unwrap();
+        revoke_lease(&kernel, &PrincipalId::default(), system, lease.mount_id)
+            .await
+            .unwrap();
+        assert!(lease_status(&kernel, &PrincipalId::default(), system, lease.mount_id).is_err());
+    }
     std::process::exit(ISSUED);
 }
 
@@ -247,7 +259,17 @@ async fn system_mount_recovers_rename_after_host_move_before_receipt() {
     check_mount_restart(true, "rename-file-host").await;
 }
 
+#[tokio::test]
+async fn reopening_after_acknowledged_revocation_rejects_the_old_credential() {
+    check_mount_restart_with_revocation(false, "", true).await;
+    check_mount_restart_with_revocation(true, "", true).await;
+}
+
 async fn check_mount_restart(system: bool, interrupt: &str) {
+    check_mount_restart_with_revocation(system, interrupt, false).await;
+}
+
+async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, revoke: bool) {
     let root = tempfile::tempdir().unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -257,6 +279,7 @@ async fn check_mount_restart(system: bool, interrupt: &str) {
             "--nocapture",
         ])
         .env(CHILD_HOME, root.path())
+        .env(CHILD_REVOKE, if revoke { "yes" } else { "no" })
         .env(CHILD_SYSTEM_MOUNT, if system { "yes" } else { "no" })
         .env(admin_projection::INTERRUPT_AFTER_LOGICAL_EDIT, interrupt)
         .output()
@@ -274,9 +297,13 @@ async fn check_mount_restart(system: bool, interrupt: &str) {
     let id = std::fs::read_to_string(root.path().join("issued-id")).unwrap();
     let id: StorageMountId = id.parse().unwrap();
     let resource = private_mount_resource_path(id).unwrap();
+    let manifest = if revoke {
+        root.path().join("revoked-lease.json")
+    } else {
+        resource.join(LEASE_MANIFEST_NAME)
+    };
     let old: StorageMountLeaseV1 =
-        serde_json::from_slice(&std::fs::read(resource.join(LEASE_MANIFEST_NAME)).unwrap())
-            .unwrap();
+        serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(root.path().join("runtime"));
     let file = home.root().join(FILE);
     check_host_before_restart(home.root(), &file, interrupt);
@@ -306,10 +333,29 @@ async fn check_mount_restart(system: bool, interrupt: &str) {
         &kernel,
         root.path(),
         system,
-        StorageProviderAccessV1::ReadOnly,
+        if revoke {
+            StorageProviderAccessV1::ReadWrite
+        } else {
+            StorageProviderAccessV1::ReadOnly
+        },
     )
     .await;
     assert_ne!(fresh.mount_id, old.mount_id);
+    if revoke {
+        assert!(matches!(
+            callback(
+                &fresh,
+                &old.lease_token,
+                StorageFilesystemOperationV1::Write {
+                    path: FILE.to_owned(),
+                    offset: 0,
+                    data: b"old authority must not write".to_vec(),
+                },
+            )
+            .await,
+            StorageFilesystemOutcomeV1::Failure(ref error) if error.code == "unauthorized"
+        ));
+    }
     assert!(
         matches!(callback(&fresh, &old.lease_token, StorageFilesystemOperationV1::Sync).await,
         StorageFilesystemOutcomeV1::Failure(ref error) if error.code == "unauthorized")

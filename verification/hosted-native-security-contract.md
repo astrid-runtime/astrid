@@ -500,3 +500,23 @@ those events under concurrency. Restart in this model discards process-local
 authority; recovery must prove that no old listener, worker or credential can
 admit an effect in the replacement daemon. The backing volume described by
 `VolumeInfo` is a distinct target from the mounted subtree.
+
+Explicit revoke resolves the lease and checks ownership before sealing its
+`RuntimeWork` gate. The gate counts admission under a mutex. The close
+future registers for notification before observing the drained state.
+Administrative sync moves its owned callback permit and mutation guard
+into the blocking closure, then obtains effect admission before invoking
+the selected target. Dropping the async waiter leaves those guards with
+the closure. Revocation waits for the counted work before conditionally
+removing the same lease instance from the registry. Path cleanup alone
+does not establish authority retirement.
+
+The replacement kernel initializes its lease registry and pending issue
+table empty. A manifest describes a lease but does not recreate its
+in-memory authority. Issuance creates a fresh random token, and callback
+authentication compares its hash against the hash on the issued lease.
+The restart argument depends on termination of the old process and its
+in-process workers, and on the token generator and hash assumptions.
+Prior filesystem effects and their recovery follow the storage durability
+contract. The remaining refinement connects these runtime observations,
+including worker permit lifetimes, to the verified lease trace.
