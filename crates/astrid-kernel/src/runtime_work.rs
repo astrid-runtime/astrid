@@ -16,7 +16,17 @@ pub(crate) struct RuntimeWork {
 }
 
 pub(crate) struct WorkPermit<'a>(&'a RuntimeWork);
-pub(crate) struct OwnedWorkPermit(Arc<RuntimeWork>);
+
+/// One admission that may be shared with a worker it must outlive.
+///
+/// Every clone shares the admission. The count is released once, when the
+/// last clone drops. The field is never read; it exists for its `Drop`.
+#[derive(Clone)]
+pub(crate) struct OwnedWorkPermit {
+    _admission: Arc<Admission>,
+}
+
+struct Admission(Arc<RuntimeWork>);
 
 impl RuntimeWork {
     fn state(&self) -> MutexGuard<'_, State> {
@@ -32,7 +42,9 @@ impl RuntimeWork {
     }
 
     pub(crate) fn admit_owned(self: &Arc<Self>) -> Option<OwnedWorkPermit> {
-        self.try_count().then(|| OwnedWorkPermit(Arc::clone(self)))
+        self.try_count().then(|| OwnedWorkPermit {
+            _admission: Arc::new(Admission(Arc::clone(self))),
+        })
     }
 
     fn try_count(&self) -> bool {
@@ -73,14 +85,18 @@ impl Drop for WorkPermit<'_> {
     }
 }
 
-impl Drop for OwnedWorkPermit {
+impl Drop for Admission {
     fn drop(&mut self) {
         self.0.release();
     }
 }
 
+impl astrid_storage::principal_state::AdmissionKeepAlive for OwnedWorkPermit {}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::RuntimeWork;
 
     #[tokio::test]
@@ -109,5 +125,26 @@ mod tests {
         close.await;
         assert!(work.admit().is_none());
         work.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_owned_permit_is_released_by_its_last_clone() {
+        let work = Arc::new(RuntimeWork::default());
+        let owned = work.admit_owned().expect("admit");
+        let worker = owned.clone();
+        drop(owned);
+
+        let mut close = Box::pin(work.close());
+        assert!(
+            std::future::Future::poll(
+                close.as_mut(),
+                &mut std::task::Context::from_waker(std::task::Waker::noop())
+            )
+            .is_pending()
+        );
+        assert!(work.admit_owned().is_none());
+
+        drop(worker);
+        close.await;
     }
 }

@@ -105,7 +105,7 @@ pub(super) async fn try_handle(
         resolve_device_key_id(message),
         recipient,
         request.params.policy,
-        &Arc::new(work),
+        work,
     )
     .await;
     true
@@ -118,9 +118,8 @@ async fn handle(
     device_key_id: Option<String>,
     recipient: ResponseRecipient,
     policy: ProjectionNamePolicyPreset,
-    #[cfg_attr(target_family = "wasm", allow(unused_variables))] work: &Arc<
-        crate::runtime_work::OwnedWorkPermit,
-    >,
+    #[cfg_attr(target_family = "wasm", allow(unused_variables))]
+    work: crate::runtime_work::OwnedWorkPermit,
 ) {
     let audit_params = Some(serde_json::json!({ "policy": policy }));
     let response_topic = response_topic_for(&topic);
@@ -186,7 +185,7 @@ async fn handle(
                     .projection_name_diagnostic_retaining(
                         astrid_storage::StateOwner::Principal(uid),
                         policy,
-                        Arc::clone(work),
+                        work.clone(),
                     )
                     .await
                 {
