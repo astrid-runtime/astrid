@@ -541,6 +541,11 @@ success response takes its mount ID from the completed revocation receipt.
 Registry removal checks that the entry still points to the drained
 allocation while holding the issue lock. A delayed retirement skips
 registry removal and path cleanup when another allocation occupies the key.
+Verus checks the production cleanup selection: it returns the exact drained
+lease only when the removal adapter succeeds. The composed check retains
+that lease and its mount ID through the drain and cleanup selection. The
+adapter relies on atomic conditional removal, allocation identity, and the
+issue lock covering both registry removal and path cleanup.
 
 | Lifecycle boundary | Production binding | Remaining proof obligation |
 | --- | --- | --- |

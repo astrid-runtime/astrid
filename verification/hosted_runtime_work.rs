@@ -50,6 +50,24 @@ fn drain_sealed_mount<T>(state: &mut State, mut remaining: usize, id: T) -> (rec
     }
 }
 
+// The replacement observed by the registry does not authorize path cleanup
+// for a different lease, even after the old lease has fully drained.
+fn finish_drained_mount<'a, I, L, Remove>(
+    state: &mut State, remaining: usize, id: I, lease: &'a L, remove: Remove,
+) -> (result: (I, Option<&'a L>))
+    where Remove: FnOnce(&I, &L) -> bool,
+    requires old(state).parts() == (true, remaining), remove.requires((&id, lease)),
+    ensures
+        final(state).parts() == (true, 0usize),
+        result.0 == id,
+        result.1.is_some() ==> result.1 == Some(lease),
+        remove.ensures((&id, lease), result.1.is_some()),
+{
+    let (id, lease) = drain_sealed_mount(state, remaining, (id, lease));
+    let target = crate::mount_retirement::cleanup_target(&id, lease, remove);
+    (id, target)
+}
+
 // A mount callback has separate permits for its lifetime and its backend entry.
 // Closing before backend admission rejects the entry even with a retained lease.
 fn close_before_mount_effect(state: &mut State)

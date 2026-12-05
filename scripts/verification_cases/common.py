@@ -238,6 +238,7 @@ INPUTS = [
     Path("crates/astrid-capsule/src/security/identity.rs"),
     Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs"),
     Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+    Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
     LEASE_SUBTREE,
     LEASE_RESERVATION,
     Path("verification/hosted_lease_model.rs"),

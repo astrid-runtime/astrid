@@ -85,6 +85,7 @@ def defects():
         ("admit after closing", "if self.closing {\n            return false;", "if false {\n            return false;"),
         ("omit the admitted count", "self.active = active;\n        true", "true"),
         ("forget to close", "self.closing = true;", ""),
+        ("wake before sealing", "Some(self.closing && last)", "Some(last)"),
         ("report drained with active work", "self.closing && self.active == 0", "self.closing"),
         (
             "produce drain evidence before sealing",
@@ -98,6 +99,17 @@ def defects():
             lambda text, original=original, changed=changed: replace_once(text, original, changed),
             runtime,
         )
+    mount_retirement = Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs")
+    yield (
+        "mount retirement may clean up after conditional removal fails",
+        mount_retirement,
+        lambda source: replace_once(
+            source,
+            "if remove(id, lease) { Some(lease) } else { None }",
+            "let _ = remove(id, lease);\n    Some(lease)",
+        ),
+        mount_retirement,
+    )
     aliases = Path("crates/astrid-storage/src/principal_directory/binding.rs")
     fences = Path("crates/astrid-core/src/principal/retirement.rs")
     for name, path, original, changed in [

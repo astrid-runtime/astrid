@@ -198,6 +198,8 @@ mod mount_projection_commit;
 mod worker;
 #[path = "../crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"]
 mod mount_reservation;
+#[path = "../crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"]
+mod mount_retirement;
 
 #[path = "../crates/astrid-kernel/src/storage_mount/lease_authority/subtree.rs"]
 mod storage_subtree;

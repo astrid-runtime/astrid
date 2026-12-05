@@ -4,6 +4,7 @@ pub(super) mod callback;
 pub(super) mod destination;
 mod requester;
 pub(super) mod reservation;
+pub(super) mod retirement;
 pub(super) mod subtree;
 pub(super) mod worker;
 pub(super) use requester::same_requester;
