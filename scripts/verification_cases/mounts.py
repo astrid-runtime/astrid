@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "directory recovery releases a replacement operand for removal",
+            Path("crates/astrid-storage/src/principal_state/runtime_tree/file_edit/decision.rs"),
+            lambda text: replace_once(
+                text,
+                "    if matches_record { Some(operand) } else { None }",
+                "    Some(operand)",
+            ),
+        ),
+        (
             "rename recovery accepts an unrelated native destination",
             Path("crates/astrid-storage/src/principal_state/runtime_tree/file_edit/rename_decision.rs"),
             lambda text: replace_once(

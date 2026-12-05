@@ -27,6 +27,11 @@ fn invalid_path() -> io::Error {
     )
 }
 
+#[cfg(any(unix, windows))]
+fn replaced() -> io::Error {
+    io::Error::other("recorded system mount directory was replaced")
+}
+
 fn exact_child(parent: &Dir, leaf: &OsStr) -> io::Result<bool> {
     match parent.symlink_metadata(leaf) {
         Ok(metadata) if metadata.is_dir() => {},
@@ -112,11 +117,9 @@ pub(super) fn remove(root: &Path, relative: &Path, expected: Option<Identity>) -
     };
     #[cfg(unix)]
     {
-        if Some(unix_identity(&parent, leaf)?) != expected {
-            return Err(io::Error::other(
-                "recorded system mount directory was replaced",
-            ));
-        }
+        let observed = unix_identity(&parent, leaf)?;
+        let leaf = super::decision::directory_operand(leaf, Some(observed) == expected)
+            .ok_or_else(replaced)?;
         // Unix rmdir is name-relative. External writers to this parent between
         // the identity sample and rmdir remain outside the projection lock.
         parent.remove_dir(leaf)?;
@@ -126,15 +129,12 @@ pub(super) fn remove(root: &Path, relative: &Path, expected: Option<Identity>) -
     {
         let _ = (parent, leaf);
         let selected = astrid_core::platform_fs::CapturedDirectory::open(&root.join(relative))?;
-        if Some(Identity::Windows {
+        let observed = Identity::Windows {
             identity: selected.identity(),
-        }) != expected
-        {
-            return Err(io::Error::other(
-                "recorded system mount directory was replaced",
-            ));
-        }
-        selected.remove_empty()
+        };
+        super::decision::directory_operand(selected, Some(observed) == expected)
+            .ok_or_else(replaced)?
+            .remove_empty()
     }
     #[cfg(not(any(unix, windows)))]
     {

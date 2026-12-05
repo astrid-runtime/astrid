@@ -3,6 +3,14 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Only a matching native identity releases an operand for directory removal.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(super) fn directory_operand<T>(operand: T, matches_record: bool) -> (selected: Option<T>)
+    ensures selected == if matches_record { Some(operand) } else { None },
+{
+    if matches_record { Some(operand) } else { None }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
     ReplaceFile,

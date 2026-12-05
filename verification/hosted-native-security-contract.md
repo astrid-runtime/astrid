@@ -516,6 +516,10 @@ For non-rename recovery the checked receipt decision stops before host repair
 or intent retirement if the observed catalog transition is unexpected. An
 unchanged edit only clears its intent. A repaired edit publishes the active
 receipt for that intent after the native repair completes.
+Directory removal recovery uses a checked selector for the observed native
+operand. A mismatch with the recorded directory identity withholds that
+operand. Unix pathname stability until removal and Windows captured-handle
+deletion semantics remain native obligations.
 Rename recovery invokes the host move only after the checked catalog
 classifier observes the committed source and destination identities. The
 checked host handoff reports success only after the adapter succeeds for
