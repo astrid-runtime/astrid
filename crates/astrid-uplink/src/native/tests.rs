@@ -42,6 +42,69 @@ fn native_wire_frame_preserves_request_owner() {
 }
 
 #[test]
+fn native_grant_results_require_the_exact_request_owner_and_envelope() {
+    let bus = Arc::new(EventBus::new());
+    let registry = egress::Registry::install(&bus);
+    let owner = astrid_types::ipc::RequestOwnerId::generate();
+    let mut exact = registry.subscribe("alice".into(), None, owner);
+    let mut wrong_principal = registry.subscribe("bob".into(), None, owner);
+    let mut peer = registry.subscribe(
+        "alice".into(),
+        None,
+        astrid_types::ipc::RequestOwnerId::generate(),
+    );
+    let message = IpcMessage::new(
+        Topic::grant_result("request-1"),
+        IpcPayload::GrantResult {
+            request_id: "request-1".into(),
+            request_owner: owner.to_string(),
+            principal: "alice".into(),
+            capsule_id: "capsule".into(),
+            granted: true,
+        },
+        Uuid::nil(),
+    )
+    .with_principal("alice")
+    .with_request_owner(owner);
+    let publish = |message| {
+        bus.publish(AstridEvent::Ipc {
+            metadata: EventMetadata::new("test"),
+            message,
+        });
+    };
+    let mut ownerless = message.clone();
+    ownerless.request_owner = None;
+    let mut misaddressed = message.clone();
+    misaddressed.topic = Topic::grant_result("another-request");
+    let mut other_source = message.clone();
+    other_source.source_id = Uuid::new_v4();
+    let mut wrong_payload = message.clone();
+    wrong_payload.payload = IpcPayload::RawJson(serde_json::json!({}));
+    let mut wrong_payload_owner = message.clone();
+    let IpcPayload::GrantResult { request_owner, .. } = &mut wrong_payload_owner.payload else {
+        panic!("expected a grant result");
+    };
+    *request_owner = astrid_types::ipc::RequestOwnerId::generate().to_string();
+    for rejected in [
+        ownerless,
+        misaddressed,
+        other_source,
+        wrong_payload,
+        wrong_payload_owner,
+        message.clone().with_principal("bob"),
+    ] {
+        publish(rejected);
+    }
+    assert!(exact.try_recv().is_err());
+    assert!(peer.try_recv().is_err());
+    assert!(wrong_principal.try_recv().is_err());
+    publish(message);
+    assert!(exact.try_recv().is_ok());
+    assert!(peer.try_recv().is_err());
+    assert!(wrong_principal.try_recv().is_err());
+}
+
+#[test]
 fn general_connection_limit_does_not_consume_the_admin_reserve() {
     let established = Arc::new(tokio::sync::Semaphore::new(1));
     let reserved = Arc::new(tokio::sync::Semaphore::new(1));
