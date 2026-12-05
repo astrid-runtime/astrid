@@ -65,7 +65,7 @@ mod gateway {
 
     use anyhow::Result;
 
-    pub(crate) async fn run(_principal: Option<&str>) -> Result<ExitCode> {
+    pub(crate) async fn run(_principal: Option<&str>, _broker: Option<&str>) -> Result<ExitCode> {
         anyhow::bail!("MCP gateway is only supported on Unix hosts")
     }
 }
@@ -184,6 +184,7 @@ pub(crate) fn mcp_serve_daemon_root(cwd: &Path, _workspace: Option<&Path>) -> Re
 pub(crate) async fn serve(
     principal: Option<&str>,
     workspace: Option<&std::path::Path>,
+    broker: Option<&str>,
 ) -> Result<ExitCode> {
     // The subcommand `--principal` is an explicit per-invocation
     // override; when absent, fall back to the process-wide principal
@@ -248,7 +249,7 @@ pub(crate) async fn serve(
     // client tools/list can be published before the broker subscribes and be
     // dropped forever by the non-durable event bus.
     if broker_readiness_required(&caller) {
-        readiness::wait_for_broker(&mut client, &caller)
+        readiness::wait_for_selected_broker(&mut client, &caller, broker)
             .await
             .context("MCP broker readiness check failed")?;
     }
@@ -269,7 +270,8 @@ pub(crate) async fn serve(
         daemon_root.clone(),
         workspace_context,
     )
-    .context("Failed to initialize the MCP request-state codec")?;
+    .context("Failed to initialize the MCP request-state codec")?
+    .with_broker(broker);
 
     // `rmcp::transport::stdio()` yields the (stdin, stdout) pair the MCP
     // transport drives. `serve` performs the MCP handshake and spawns the
@@ -289,7 +291,12 @@ pub(crate) async fn serve(
     // if the watch uplink dies, tool-list pushes simply stop, but the server
     // keeps serving `tools/list`/`tools/call` on demand.
     let peer = running.peer().clone();
-    let watcher = tokio::spawn(watch::run(peer, caller.to_string(), daemon_root));
+    let watcher = tokio::spawn(watch::run(
+        peer,
+        caller.to_string(),
+        daemon_root,
+        broker.map(str::to_owned),
+    ));
 
     // Race the normal stdin-EOF quit against parent-death. `waiting()` only
     // returns when the client closes stdin; an MCP client that DIES without

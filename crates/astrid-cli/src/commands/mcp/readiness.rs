@@ -44,6 +44,7 @@ const BROKER_READY_DEADLINE: Duration = Duration::from_secs(55);
 /// a healthy but cold broker while still recovering a request dropped before
 /// subscription registration.
 const PROBE_RETRY_INTERVAL: Duration = Duration::from_secs(3);
+const BROKER_STILL_LOADING: &str = "requested MCP broker is unavailable for this principal";
 
 /// Minimal transport seam for a deterministic cold-start regression test.
 /// Production uses [`SocketClient`]; tests model the first probe being dropped,
@@ -70,9 +71,18 @@ pub(super) async fn wait_for_broker(
     client: &mut SocketClient,
     principal: &PrincipalId,
 ) -> Result<()> {
+    wait_for_selected_broker(client, principal, None).await
+}
+
+pub(super) async fn wait_for_selected_broker(
+    client: &mut SocketClient,
+    principal: &PrincipalId,
+    broker: Option<&str>,
+) -> Result<()> {
     wait_for_broker_on(
         client,
         principal,
+        broker,
         BROKER_READY_DEADLINE,
         PROBE_RETRY_INTERVAL,
     )
@@ -82,6 +92,7 @@ pub(super) async fn wait_for_broker(
 async fn wait_for_broker_on<I: ReadinessIo>(
     io: &mut I,
     principal: &PrincipalId,
+    broker: Option<&str>,
     ready_deadline: Duration,
     retry_interval: Duration,
 ) -> Result<()> {
@@ -90,7 +101,7 @@ async fn wait_for_broker_on<I: ReadinessIo>(
         .unwrap_or_else(Instant::now);
     let mut outstanding = HashSet::new();
 
-    send_probe(io, principal, &mut outstanding).await?;
+    send_probe(io, principal, broker, &mut outstanding).await?;
     let mut retry_at = Instant::now()
         .checked_add(retry_interval)
         .unwrap_or(deadline);
@@ -105,7 +116,7 @@ async fn wait_for_broker_on<I: ReadinessIo>(
         }
         if now >= retry_at {
             debug!(%principal, "MCP broker readiness probe interval elapsed; retrying idempotent tools/list");
-            send_probe(io, principal, &mut outstanding).await?;
+            send_probe(io, principal, broker, &mut outstanding).await?;
             retry_at = Instant::now()
                 .checked_add(retry_interval)
                 .unwrap_or(deadline);
@@ -135,7 +146,7 @@ async fn wait_for_broker_on<I: ReadinessIo>(
                     );
                 }
                 debug!(%principal, "MCP broker readiness probe unanswered; retrying idempotent tools/list");
-                send_probe(io, principal, &mut outstanding).await?;
+                send_probe(io, principal, broker, &mut outstanding).await?;
                 retry_at = Instant::now()
                     .checked_add(retry_interval)
                     .unwrap_or(deadline);
@@ -151,6 +162,24 @@ async fn wait_for_broker_on<I: ReadinessIo>(
         }
 
         let topic = raw.get("topic").and_then(Value::as_str);
+        if topic.is_some_and(|topic| {
+            topic.starts_with("astrid.v1.response.failure.") && outstanding.contains(topic)
+        }) {
+            let req_id = topic
+                .and_then(|topic| topic.rsplit('.').next())
+                .expect("failure topic has a request ID");
+            if let Err(error) = super::terminal_failure::reply(&raw, req_id, principal.as_str()) {
+                if broker.is_some()
+                    && raw.pointer("/payload/reason").and_then(Value::as_str)
+                        == Some(BROKER_STILL_LOADING)
+                {
+                    debug!(%principal, broker, "selected MCP broker is still loading; retrying readiness probe");
+                    continue;
+                }
+                anyhow::bail!("MCP broker readiness failed: {}", error.message);
+            }
+            continue;
+        }
         if topic.is_some_and(|topic| outstanding.contains(topic)) {
             info!(%principal, "MCP broker readiness confirmed");
             return Ok(());
@@ -158,7 +187,7 @@ async fn wait_for_broker_on<I: ReadinessIo>(
 
         if topic == Some(CAPSULES_LOADED_TOPIC) {
             debug!(%principal, "principal capsule load completed; reproving MCP broker readiness");
-            send_probe(io, principal, &mut outstanding).await?;
+            send_probe(io, principal, broker, &mut outstanding).await?;
             retry_at = Instant::now()
                 .checked_add(retry_interval)
                 .unwrap_or(deadline);
@@ -169,13 +198,18 @@ async fn wait_for_broker_on<I: ReadinessIo>(
 async fn send_probe<I: ReadinessIo>(
     io: &mut I,
     principal: &PrincipalId,
+    broker: Option<&str>,
     outstanding: &mut HashSet<String>,
 ) -> Result<()> {
     let req_id = new_req_id();
     let response_topic = astrid_types::Topic::kernel_response(&req_id).to_string();
+    let mut payload = json!({ "req_id": req_id });
+    if let Some(broker) = broker {
+        payload["broker"] = Value::String(broker.to_owned());
+    }
     let message = IpcMessage::new(
         astrid_types::Topic::from_raw(TOOLS_LIST_TOPIC),
-        IpcPayload::RawJson(json!({ "req_id": req_id })),
+        IpcPayload::RawJson(payload),
         Uuid::nil(),
     )
     .with_principal(principal.to_string());
@@ -184,6 +218,7 @@ async fn send_probe<I: ReadinessIo>(
         .await
         .context("failed to publish MCP broker readiness probe")?;
     outstanding.insert(response_topic);
+    outstanding.insert(astrid_types::ipc::request_failure::failure_topic(&req_id).to_string());
     Ok(())
 }
 
@@ -203,12 +238,20 @@ mod tests {
 
     use super::*;
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ProbeFailure {
+        None,
+        Ambiguous,
+        SelectedBrokerLoadingOnce,
+    }
+
     struct ColdStartIo {
         frames: VecDeque<Vec<u8>>,
         sends: usize,
         principal: PrincipalId,
         drop_first_probe: bool,
         continuous_noise: bool,
+        failure: ProbeFailure,
     }
 
     impl ColdStartIo {
@@ -219,6 +262,7 @@ mod tests {
                 principal,
                 drop_first_probe,
                 continuous_noise: false,
+                failure: ProbeFailure::None,
             }
         }
 
@@ -237,16 +281,40 @@ mod tests {
     impl ReadinessIo for ColdStartIo {
         async fn send_message(&mut self, message: IpcMessage) -> Result<()> {
             self.sends = self.sends.checked_add(1).expect("test send count overflow");
-            let req_id = match message.payload {
-                IpcPayload::RawJson(body) => body
-                    .get("req_id")
-                    .and_then(Value::as_str)
-                    .expect("probe req_id")
-                    .to_string(),
+            let (req_id, broker) = match message.payload {
+                IpcPayload::RawJson(body) => (
+                    body.get("req_id")
+                        .and_then(Value::as_str)
+                        .expect("probe req_id")
+                        .to_string(),
+                    body.get("broker")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                ),
                 other => panic!("unexpected probe payload: {other:?}"),
             };
 
-            if self.drop_first_probe && self.sends == 1 {
+            if self.failure == ProbeFailure::SelectedBrokerLoadingOnce && self.sends == 1 {
+                assert_eq!(broker.as_deref(), Some("sage-mcp"));
+                self.frames.push_back(Self::raw_frame(&json!({
+                    "topic": astrid_types::ipc::request_failure::failure_topic(&req_id).to_string(),
+                    "source_id": Uuid::nil(),
+                    "request_owner": astrid_types::ipc::RequestOwnerId::generate(),
+                    "principal": self.principal.to_string(),
+                    "payload": {"req_id": req_id, "reason": BROKER_STILL_LOADING}
+                })));
+            } else if self.failure == ProbeFailure::Ambiguous {
+                self.frames.push_back(Self::raw_frame(&json!({
+                    "topic": astrid_types::ipc::request_failure::failure_topic(&req_id).to_string(),
+                    "source_id": Uuid::nil(),
+                    "request_owner": astrid_types::ipc::RequestOwnerId::generate(),
+                    "principal": self.principal.to_string(),
+                    "payload": {
+                        "req_id": req_id,
+                        "reason": "multiple MCP brokers match; select one broker"
+                    }
+                })));
+            } else if self.drop_first_probe && self.sends == 1 {
                 // Exact cold-start race: the event-bus request had no broker
                 // subscriber, then the principal's capsule view completed.
                 if !self.continuous_noise {
@@ -290,6 +358,7 @@ mod tests {
         wait_for_broker_on(
             &mut io,
             &principal,
+            None,
             Duration::from_secs(1),
             Duration::from_millis(50),
         )
@@ -307,6 +376,7 @@ mod tests {
         wait_for_broker_on(
             &mut io,
             &principal,
+            None,
             Duration::from_secs(1),
             Duration::from_millis(50),
         )
@@ -317,6 +387,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ambiguous_brokers_fail_readiness_without_waiting_for_deadline() {
+        let principal = PrincipalId::new("codex-code").expect("principal");
+        let mut io = ColdStartIo::new(principal.clone(), false);
+        io.failure = ProbeFailure::Ambiguous;
+        let error = wait_for_broker_on(
+            &mut io,
+            &principal,
+            None,
+            Duration::from_secs(1),
+            Duration::from_millis(50),
+        )
+        .await
+        .expect_err("ambiguous producer must fail before MCP is exposed");
+        assert!(error.to_string().contains("multiple MCP brokers match"));
+        assert_eq!(io.sends, 1);
+    }
+
+    #[tokio::test]
+    async fn selected_broker_loading_retries_until_ready() {
+        let principal = PrincipalId::new("codex-code").expect("principal");
+        let mut io = ColdStartIo::new(principal.clone(), false);
+        io.failure = ProbeFailure::SelectedBrokerLoadingOnce;
+        wait_for_broker_on(
+            &mut io,
+            &principal,
+            Some("sage-mcp"),
+            Duration::from_secs(1),
+            Duration::from_millis(10),
+        )
+        .await
+        .expect("selected broker loads before readiness deadline");
+        assert_eq!(io.sends, 2);
+    }
+
+    #[tokio::test]
     async fn unrelated_frames_cannot_starve_retry_interval() {
         let principal = PrincipalId::new("codex-code").expect("principal");
         let mut io = ColdStartIo::noisy(principal.clone());
@@ -324,6 +429,7 @@ mod tests {
         wait_for_broker_on(
             &mut io,
             &principal,
+            None,
             Duration::from_millis(100),
             Duration::from_millis(10),
         )

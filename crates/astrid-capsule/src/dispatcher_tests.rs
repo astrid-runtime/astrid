@@ -26,6 +26,8 @@ mod consumer_lifecycle_tests;
 mod delivery_tests;
 #[path = "dispatcher/failure_tests.rs"]
 mod failure_tests;
+#[path = "dispatcher/reply_tests.rs"]
+mod reply_tests;
 
 /// A minimal mock capsule for dispatch tests.
 #[derive(Clone)]
@@ -46,6 +48,8 @@ struct MockCapsule {
     invoke_counter: Option<Arc<AtomicUsize>>,
     /// Ordered payloads observed by the real dispatcher consumer.
     payload_log: Option<Arc<Mutex<Vec<Vec<u8>>>>>,
+    /// Whether each invoked request carried a host-selected reply ticket.
+    reply_ticket_log: Option<Arc<Mutex<Vec<bool>>>>,
     /// Hold one principal's consumer to exercise real bounded backpressure.
     blocked_principal: Option<(String, Arc<tokio::sync::Semaphore>)>,
     delivery_gate: astrid_events::RouteAdmissionGate,
@@ -121,6 +125,7 @@ impl MockCapsule {
             principal_log: None,
             invoke_counter: None,
             payload_log: None,
+            reply_ticket_log: None,
             blocked_principal: None,
             delivery_gate: astrid_events::RouteAdmissionGate::published(),
         };
@@ -165,6 +170,13 @@ impl Capsule for MockCapsule {
         }
         if let Some(log) = &self.payload_log {
             log.lock().unwrap().push(payload.to_vec());
+        }
+        if let Some(log) = &self.reply_ticket_log {
+            log.lock().unwrap().push(
+                caller
+                    .and_then(|message| message.response_ticket.as_ref())
+                    .is_some(),
+            );
         }
         if let Some(ref log) = self.invocation_log {
             log.lock().unwrap().push(self.id.to_string());

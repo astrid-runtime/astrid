@@ -1,7 +1,11 @@
 //! Shared publication gate for staged routed subscriptions.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+use astrid_types::Topic;
+use astrid_types::ipc::{RequestOwnerId, ResponseTicket};
+use uuid::Uuid;
 
 #[repr(u8)]
 enum AdmissionState {
@@ -19,6 +23,7 @@ enum AdmissionState {
 #[derive(Clone, Debug)]
 pub struct RouteAdmissionGate {
     state: Arc<AtomicU8>,
+    response_live: Arc<AtomicBool>,
     commit: Arc<parking_lot::Mutex<()>>,
     retired: Arc<tokio::sync::Notify>,
 }
@@ -35,6 +40,7 @@ impl RouteAdmissionGate {
     pub fn published() -> Self {
         Self {
             state: Arc::new(AtomicU8::new(AdmissionState::Published as u8)),
+            response_live: Arc::new(AtomicBool::new(true)),
             commit: Arc::new(parking_lot::Mutex::new(())),
             retired: Arc::new(tokio::sync::Notify::new()),
         }
@@ -45,6 +51,7 @@ impl RouteAdmissionGate {
     pub fn staged() -> Self {
         Self {
             state: Arc::new(AtomicU8::new(AdmissionState::Staged as u8)),
+            response_live: Arc::new(AtomicBool::new(false)),
             commit: Arc::new(parking_lot::Mutex::new(())),
             retired: Arc::new(tokio::sync::Notify::new()),
         }
@@ -56,12 +63,14 @@ impl RouteAdmissionGate {
         if self.state.load(Ordering::Acquire) != AdmissionState::Retired as u8 {
             self.state
                 .store(AdmissionState::Published as u8, Ordering::Release);
+            self.response_live.store(true, Ordering::Release);
         }
     }
 
     /// Atomically reject all future events for a retiring runtime.
     pub fn retire(&self) {
         let _guard = self.commit.lock();
+        self.response_live.store(false, Ordering::Release);
         self.state
             .store(AdmissionState::Retired as u8, Ordering::Release);
         self.retired.notify_waiters();
@@ -71,6 +80,27 @@ impl RouteAdmissionGate {
     #[must_use]
     pub fn is_published(&self) -> bool {
         self.state.load(Ordering::Acquire) == AdmissionState::Published as u8
+    }
+
+    /// Mint host-only reply authority for this exact live runtime generation.
+    #[must_use]
+    pub fn response_ticket(
+        &self,
+        topic: Topic,
+        principal: String,
+        owner: RequestOwnerId,
+        source_id: Uuid,
+        generation: u64,
+    ) -> Option<ResponseTicket> {
+        let _guard = self.commit_guard()?;
+        Some(ResponseTicket::from_host_generation(
+            topic,
+            principal,
+            owner,
+            source_id,
+            generation,
+            Arc::downgrade(&self.response_live),
+        ))
     }
 
     /// Wait for permanent retirement, including retirement before registration.
@@ -157,5 +187,26 @@ mod tests {
         });
         assert!(!gate.is_published());
         assert!(gate.commit_guard().is_none());
+    }
+
+    #[test]
+    fn response_ticket_expires_when_generation_is_retired_or_dropped() {
+        let topic = Topic::kernel_response("request-id");
+        let owner = RequestOwnerId::generate();
+        let source = Uuid::new_v4();
+        let gate = RouteAdmissionGate::published();
+        let ticket = gate
+            .response_ticket(topic.clone(), "alice".into(), owner, source, 7)
+            .unwrap();
+        assert!(ticket.authorizes(&topic, "alice", Some(owner), source, Some(7)));
+        gate.retire();
+        assert!(!ticket.is_live());
+
+        let gate = RouteAdmissionGate::published();
+        let ticket = gate
+            .response_ticket(topic, "alice".into(), owner, source, 8)
+            .unwrap();
+        drop(gate);
+        assert!(!ticket.is_live());
     }
 }
