@@ -112,6 +112,14 @@ def defects():
         )
     replacement = Path("crates/astrid-capsule/src/registry/generation_replacement.rs")
     yield (
+        "system replacement admits a missing predecessor", replacement,
+        lambda s: replace_once(s, "\n        || !instances.contains_key(expected)\n", "\n"),
+    )
+    yield (
+        "system replacement admits a different package", replacement,
+        lambda s: replace_once(s, "    if !K::eq(expected.key().capsule_id(), package) {\n        return Err(SystemRefusal::Package);\n    }\n", ""),
+    )
+    yield (
         "principal publication skips reservation admission",
         Path("verification/hosted_registry_lookup.rs"),
         lambda s: replace_once(

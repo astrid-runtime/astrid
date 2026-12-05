@@ -19,6 +19,36 @@ pub(super) enum ReservationRefusal {
     NotNewer,
 }
 
+pub(super) enum SystemRefusal {
+    Superseded,
+    Package,
+}
+
+/// Bind system replacement to the installed singleton for the selected package.
+pub(super) fn admit_system<K: Eq + Hash, A: Eq + Hash, C: ?Sized, P>(
+    instances: &HashMap<Id<K,A>, instance_swap::Entry<C,P>>,
+    expected: &Id<K,A>,
+    package: &K,
+) -> (result: Result<(), SystemRefusal>)
+    requires hash_map_inv(instances), obeys_key_model::<Id<K,A>>(), obeys_concrete_eq::<Id<K,A>>(),
+        obeys_concrete_eq::<K>(), obeys_concrete_eq::<RuntimeScope>(),
+    ensures result == if expected.identity().0.2 != RuntimeScope::SystemResident
+        || !instances@.contains_key(*expected) { Err(SystemRefusal::Superseded) }
+        else if expected.identity().0.0 != *package { Err(SystemRefusal::Package) }
+        else { Ok(()) },
+{
+    proof { reveal(obeys_concrete_eq); }
+    if !RuntimeScope::eq(&expected.key().scope(), &RuntimeScope::SystemResident)
+        || !instances.contains_key(expected)
+    {
+        return Err(SystemRefusal::Superseded);
+    }
+    if !K::eq(expected.key().capsule_id(), package) {
+        return Err(SystemRefusal::Package);
+    }
+    Ok(())
+}
+
 /// Check that publication cannot overwrite another generation or re-use the predecessor.
 pub(super) fn admit_reservation<K: Eq + Hash, A: Eq + Hash, C: ?Sized, P>(
     instances: &HashMap<Id<K,A>, instance_swap::Entry<C,P>>,

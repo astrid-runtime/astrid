@@ -242,20 +242,20 @@ impl CapsuleRegistry {
         expected: &RuntimeId,
         replacement: &dyn Capsule,
     ) -> CapsuleResult<CheckedSystemUplinks> {
+        use super::generation_replacement::{SystemRefusal, admit_system};
+
         let id = replacement.id();
-        if expected.key().scope() != RuntimeScope::SystemResident
-            || !self.instances.contains_key(expected)
-        {
-            return Err(CapsuleError::ExecutionFailed(format!(
-                "system runtime generation changed before replacing '{id}'"
-            )));
-        }
-        if expected.key().capsule_id() != id {
-            return Err(CapsuleError::ExecutionFailed(format!(
-                "replacement capsule id '{id}' does not match runtime '{}'",
-                expected.key().capsule_id()
-            )));
-        }
+        admit_system(&self.instances, expected, id).map_err(|error| {
+            CapsuleError::ExecutionFailed(match error {
+                SystemRefusal::Superseded => {
+                    format!("system runtime generation changed before replacing '{id}'")
+                },
+                SystemRefusal::Package => format!(
+                    "replacement capsule id '{id}' does not match runtime '{}'",
+                    expected.key().capsule_id()
+                ),
+            })
+        })?;
         CheckedSystemUplinks::new(self, id, system_uplink_descriptors(replacement)?)
     }
 
