@@ -124,6 +124,12 @@ impl CapsuleRegistry {
                 )),
             });
         }
+        if let Err(error) = self.admit_reserved_replacement(expected, &runtime_id) {
+            return Err(RuntimePublicationError {
+                capsule: replacement,
+                error,
+            });
+        }
         let previous = self.swap_runtime(
             expected,
             runtime_id.clone(),
@@ -236,6 +242,7 @@ impl CapsuleRegistry {
                 "reserved runtime identity does not match system replacement '{id}'"
             )));
         }
+        self.admit_reserved_replacement(expected, runtime_id)?;
         self.system_replacement_uplinks(expected, replacement)
     }
 
@@ -259,6 +266,34 @@ impl CapsuleRegistry {
             )));
         }
         CheckedSystemUplinks::new(self, id, system_uplink_descriptors(replacement)?)
+    }
+
+    /// A reservation may be published only when it is strictly newer than the
+    /// installed generation and is not already installed. This read happens
+    /// before any index, uplink, or view change.
+    fn admit_reserved_replacement(
+        &self,
+        expected: &RuntimeId,
+        reserved: &RuntimeId,
+    ) -> CapsuleResult<()> {
+        let id = reserved.key.capsule_id();
+        if self.instances.contains_key(reserved) {
+            return Err(CapsuleError::ExecutionFailed(format!(
+                "reserved generation {} of '{id}' is already installed and cannot replace \
+                 installed generation {}",
+                reserved.generation(),
+                expected.generation()
+            )));
+        }
+        if reserved.generation() <= expected.generation() {
+            return Err(CapsuleError::ExecutionFailed(format!(
+                "reserved generation {} of '{id}' is not newer than installed generation {} \
+                 and cannot replace it",
+                reserved.generation(),
+                expected.generation()
+            )));
+        }
+        Ok(())
     }
 
     pub(super) fn next_runtime_id(
