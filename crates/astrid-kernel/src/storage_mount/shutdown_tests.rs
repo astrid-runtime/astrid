@@ -41,18 +41,21 @@ async fn scratch_stronger_shutdown_regression() {
     let mut second_closed = second_state.shutdown_tx.subscribe();
     let closing = Arc::clone(&kernel);
     let mut shutdown = tokio::spawn(async move { closing.shutdown(None).await });
-    let sealed = async {
-        let a = tokio::time::timeout(deadline, first_closed.wait_for(|closed| *closed)).await;
-        let b = tokio::time::timeout(deadline, second_closed.wait_for(|closed| *closed)).await;
-        a.and(b).map(|_| ())
-    }
+    let sealed = tokio::time::timeout(deadline, async {
+        first_closed.wait_for(|closed| *closed).await?;
+        second_closed.wait_for(|closed| *closed).await?;
+        Ok::<(), watch::error::RecvError>(())
+    })
     .await;
     let store_open = kernel.kv.exists("scratch-probe", "scratch-probe").await;
-    let finished_while_held = shutdown.is_finished();
+    let pending_while_held =
+        tokio::time::timeout(std::time::Duration::from_millis(100), &mut shutdown)
+            .await
+            .is_err();
     first_gate.release.add_permits(1);
     second_gate.release.add_permits(1);
     assert!(
-        sealed.is_ok(),
+        sealed.is_ok_and(|result| result.is_ok()),
         "all leases must be sealed before draining any worker"
     );
     assert!(
@@ -60,13 +63,19 @@ async fn scratch_stronger_shutdown_regression() {
         "storage was finalized before the held workers drained: {store_open:?}"
     );
     assert!(
-        !finished_while_held,
+        pending_while_held,
         "shutdown finished before the workers drained"
     );
     tokio::time::timeout(deadline, shutdown)
         .await
         .unwrap()
         .unwrap();
-    tokio::time::timeout(deadline, first_read).await.unwrap();
-    tokio::time::timeout(deadline, second_read).await.unwrap();
+    tokio::time::timeout(deadline, first_read)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(deadline, second_read)
+        .await
+        .unwrap()
+        .unwrap();
 }
