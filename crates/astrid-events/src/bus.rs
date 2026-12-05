@@ -163,6 +163,7 @@ impl EventBus {
     ///
     /// This observer is called only by the native listener publication path,
     /// including Wasmtime's host-side socket adapter.
+    /// The callback must return quickly and must not own this event bus.
     pub fn observe_client_lifecycle<F>(&self, name: &'static str, callback: F)
     where
         F: Fn(&AstridEvent) + Send + Sync + 'static,

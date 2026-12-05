@@ -1,7 +1,8 @@
 //! Unit tests for [`super::connection_signal`] — the classifier that lets the
 //! connection tracker recognise both typed `IpcPayload::Connect`/`Disconnect`
-//! (native producers) and the `client.v1.connect`/`client.v1.disconnect`
-//! topics (uplink capsules, which can only publish JSON via the SDK).
+//! from native listeners and the `client.v1.connect`/`client.v1.disconnect`
+//! topics. Only the host listener lifecycle lane reaches the tracker; ordinary
+//! IPC on those topics is classified here but never delivered to it.
 
 use astrid_events::AstridEvent;
 use astrid_events::EventMetadata;

@@ -33,8 +33,9 @@ pub(super) fn connection_signal(topic: &str, payload: &IpcPayload) -> Option<Con
             reason: reason.clone(),
         }),
         IpcPayload::Connect => Some(ConnectionSignal::Opened),
-        // Uplink capsules can only publish JSON; the topic is the signal, and
-        // the reason (if any) rides along under the `"reason"` key.
+        // A lifecycle event published as JSON carries its reason, if any,
+        // under the `"reason"` key. Ordinary publication on the disconnect
+        // topic is classified here but is never delivered to the tracker.
         IpcPayload::RawJson(val) if topic == "client.v1.disconnect" => {
             let reason = val.get("reason").and_then(|r| r.as_str().map(String::from));
             Some(ConnectionSignal::Closed { reason })
