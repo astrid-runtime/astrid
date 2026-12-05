@@ -495,8 +495,14 @@ lease gates are sealed and empty. The hosted runtime holds a lifecycle work
 permit through mount publication and requires drain evidence from the same
 kernel gate before collecting the live lease snapshot. Its checked snapshot
 consumer passes every selected allocation to callback sealing and forwards
-that same sequence to async retirement. Native lock coverage, listener exit,
-and eventual completion of admitted workers remain adapter obligations.
+that same sequence to async retirement. The listener task owns the native
+handle and the only completion sender. It drops the pending accept future
+and the handle before releasing the sender. Normal revocation waits for
+both drained callbacks and that listener completion before removing the
+registry entry. The checked close sequence requires the native close
+adapter before the completion adapter. Native lock coverage, OS handle
+close semantics and eventual completion of admitted workers remain
+adapter obligations.
 The corresponding main-side shutdown fix is #2627.
 The lease trace model represents preparation, publication,
 callback admission, explicit revoke, requester retirement and restart for one

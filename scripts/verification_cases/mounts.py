@@ -20,6 +20,11 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount listener exit is signalled without closing the socket",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            lambda text: replace_once(text, "    close(listener);\n    signal(exit);", "    signal(exit);"),
+        ),
+        (
             "production mount shutdown skips a snapshot entry",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
             lambda text: replace_once(text, "        seal(&leases[i]);\n", ""),

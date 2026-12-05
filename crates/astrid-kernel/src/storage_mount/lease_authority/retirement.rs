@@ -45,4 +45,22 @@ pub(crate) fn cleanup_after_removal<I, L, Remove, Cleanup>(
     }
 }
 
+/// Consume the native listener before making exit observable to waiters.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn close_listener<L, E, Close, Signal>(
+    listener: L,
+    exit: E,
+    close: Close,
+    signal: Signal,
+)
+    where Close: FnOnce(L), Signal: FnOnce(E),
+    requires
+        close.requires((listener,)),
+        close.ensures((listener,), ()) ==> signal.requires((exit,)),
+    ensures close.ensures((listener,), ()), signal.ensures((exit,), ()),
+{
+    close(listener);
+    signal(exit);
+}
+
 }

@@ -116,6 +116,10 @@ pub(crate) struct StorageMountLeaseState {
     dirty: AtomicBool,
     in_flight_mutations: AtomicU64,
     shutdown_tx: watch::Sender<bool>,
+    #[cfg(any(unix, windows))]
+    listener_exit: watch::Receiver<()>,
+    #[cfg(test)]
+    listener_exit_test_gate: std::sync::Mutex<Option<Arc<WorkerTestGate>>>,
     #[cfg(test)]
     mutation_test_gate: std::sync::Mutex<Option<Arc<WorkerTestGate>>>,
     #[cfg(test)]
@@ -268,6 +272,8 @@ async fn issue_bound_lease(
         .join(mount_id.to_string());
     let (token, token_hash) = generate_lease_token()?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    #[cfg(any(unix, windows))]
+    let (listener_exit, listener_exited) = watch::channel(());
     #[cfg(target_os = "macos")]
     let callback_path = if provider == "astrid-storage-provider-fskit" {
         callback_resolver::resolve(mount_id).await?
@@ -306,6 +312,10 @@ async fn issue_bound_lease(
         dirty: AtomicBool::new(false),
         in_flight_mutations: AtomicU64::new(0),
         shutdown_tx,
+        #[cfg(any(unix, windows))]
+        listener_exit: listener_exited,
+        #[cfg(test)]
+        listener_exit_test_gate: std::sync::Mutex::new(None),
         #[cfg(test)]
         mutation_test_gate: std::sync::Mutex::new(None),
         #[cfg(test)]
@@ -328,7 +338,10 @@ async fn issue_bound_lease(
         astrid_runtime::spawn(serve_listener(
             Arc::downgrade(kernel),
             published,
-            listener,
+            MountedListener {
+                socket: listener,
+                exit: listener_exit,
+            },
             shutdown_rx,
         ));
     }) {
@@ -554,6 +567,13 @@ async fn retire_lease(
     // A callback waiting for the mutation lock still owns its lease permit.
     // Drain without either the mutation lock or the issue reservation lock.
     let drained = state.callbacks.close_and_drain().await;
+    #[cfg(any(unix, windows))]
+    {
+        let mut exit = state.listener_exit.clone();
+        // The sender has no messages. Closing the channel means the native
+        // listener has already been dropped.
+        let _ = exit.changed().await;
+    }
     remove_retired_lease(kernel, state, drained)
 }
 
@@ -636,11 +656,18 @@ fn private_mount_resource_path(mount_id: StorageMountId) -> Result<PathBuf, Stri
     Ok(root.join(mount_id.to_string()))
 }
 
+/// Drop the native listener before closing its completion channel.
+#[cfg(any(unix, windows))]
+struct MountedListener {
+    socket: LocalListener,
+    exit: watch::Sender<()>,
+}
+
 #[cfg(any(unix, windows))]
 async fn serve_listener(
     kernel: std::sync::Weak<Kernel>,
     state: Arc<StorageMountLeaseState>,
-    listener: LocalListener,
+    listener: MountedListener,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let expiry_period = std::time::Duration::from_mins(1);
@@ -653,7 +680,7 @@ async fn serve_listener(
     // then pre-reads one byte before authenticating the client. Keep that one
     // future alive across harmless expiry ticks: recreating it on every
     // `select!` iteration could drop a claimed pipe and break a valid client.
-    let mut accepted = Box::pin(local_transport::accept(&listener));
+    let mut accepted = Box::pin(local_transport::accept(&listener.socket));
     loop {
         tokio::select! {
             biased;
@@ -664,7 +691,7 @@ async fn serve_listener(
                 }
             },
             result = accepted.as_mut() => {
-                accepted.set(local_transport::accept(&listener));
+                accepted.set(local_transport::accept(&listener.socket));
                 match result {
                     Ok(stream) => {
                         let Some(kernel) = kernel.upgrade() else { break };
@@ -683,6 +710,17 @@ async fn serve_listener(
             }
         }
     }
+    drop(accepted);
+    #[cfg(test)]
+    {
+        let pause = state.listener_exit_test_gate.lock().unwrap().take();
+        if let Some(pause) = pause {
+            pause.entered.add_permits(1);
+            pause.release.acquire().await.unwrap().forget();
+        }
+    }
+    let MountedListener { socket, exit } = listener;
+    lease_authority::retirement::close_listener(socket, exit, drop, drop);
     retire_lease(kernel.upgrade().as_deref(), &state).await;
 }
 
