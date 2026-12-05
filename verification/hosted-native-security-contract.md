@@ -554,6 +554,8 @@ derives the old mount ID from drain evidence, and rejects the old
 credential at a replacement listener under those assumptions. The
 comparison is supplied to the proof as an input. A live replacement
 requires a callable comparison whose contract rules out a match.
+After acknowledgement, the old gate remains sealed and empty for any
+number of later attempts to admit a backend operation or poll a reply.
 Prior filesystem effects and their recovery follow the storage durability
 contract. The remaining refinement connects these runtime observations,
 including worker permit lifetimes, to the verified lease trace.

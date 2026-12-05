@@ -176,10 +176,29 @@ fn revoke_mount_then_restart<G, P, E, R, F, L, C: FnOnce() -> bool>(
 {
     let completed = finish_admitted_mount_effect(state, guard, callback, effect, sink);
     let receipt = drain_sealed_mount(state, 0, revoked_id);
+    refuse_after_mount_receipt(state, 1);
     let admission = crate::lease_model::previous_credential_cannot_enter_fresh_listener(
         replacement, operation, replacement_live, true, compare_previous_credential,
     );
     (completed, receipt, admission)
+}
+
+// After acknowledgement, both new backend admission and continued reply
+// transport polling are fenced, for any number of subsequent attempts.
+fn refuse_after_mount_receipt(state: &mut State, mut attempts: usize)
+    requires old(state).parts() == (true, 0usize),
+    ensures final(state).parts() == (true, 0usize),
+{
+    while attempts != 0
+        invariant state.parts() == (true, 0usize),
+        decreases attempts,
+    {
+        let admitted = state.admit();
+        assert(!admitted);
+        let reply = state.while_open(|| ());
+        assert(reply.is_none());
+        attempts -= 1;
+    }
 }
 
 // Volume queries have no serialization guard. The counted callback permit
