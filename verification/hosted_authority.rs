@@ -169,6 +169,9 @@ mod process_reap;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/signal_target.rs"]
 mod signal_target;
 mod hosted_process_selection;
+#[path = "../crates/astrid-capsule/src/engine/wasm/host/sys/entropy_admission.rs"]
+mod entropy_admission;
+mod hosted_entropy_admission;
 #[path = "../crates/astrid-capsule/src/profile_cache/command.rs"]
 mod profile_command;
 mod hosted_process_command;

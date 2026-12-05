@@ -4,6 +4,14 @@
 
 For each supported hosted configuration, every privileged effect caused by an untrusted guest or external caller must correspond to an admission permitted by the authority policy. The admission identifies the effective principal, its generation, the operation and its target. A forwarded request must retain authenticated provenance. Redirects, aliases, transferred handles and deferred work must preserve the authorization for the actual effect.
 
+The WIT clock and OS-random imports are public ambient guest utilities under
+this policy. Their observations do not select a principal-owned target and may
+remain available to a guest until execution stops after authority retirement.
+The OS wall clock, monotonic clock and CSPRNG are trusted inputs, not proved
+implementations. The production random-length selector is machine-checked to
+permit at most 4,096 bytes per call. Binding its selected length to the native
+fill and accounting for repeated-call host resource use remain open.
+
 For native MCP confinement, the intended hosted configuration requires the OS
 sandbox and, on Linux, the executable gate. The explicit Linux
 `ASTRID_SANDBOX_POLICY=off` setting also reaches the kernel's `ServerManager`
@@ -98,16 +106,15 @@ principal operation, and `begin_device_operation` retains its caller device.
 | `get-caller` | Discloses the copied caller principal, source ID and timestamp | Principal and caller-device operations held through the copied snapshot | Bind the copied fields to the authenticated dispatch and admitted registration in a machine-checked production refinement. |
 | `log` | Writes the selected native log file or tracing subscriber | Principal and device operations before file resolution and write dispatch | Bind selected file, generation and exact record through deferred open, partial writes and retirement. |
 | `signal-ready` | Publishes capsule readiness on the retained watch sender | Principal and caller-device operations held through send | Bind the sender to the active runtime generation and prove the sent value reaches only that generation's readiness receiver. |
-| `clock-ms` | Discloses wall-clock time | No live operation guard; reads `SystemTime` | Classify the time source as an allowed ambient observation or specify a scoped admission and native refinement. |
-| `clock-monotonic-ns` | Discloses elapsed time from a process anchor | No live operation guard; reads `Instant` | Classify the process anchor and observation as ambient or specify a scoped admission. |
+| `clock-ms` | Discloses wall-clock time | Public ambient observation from trusted `SystemTime`; no live operation guard | Bind the returned value to the OS clock observation and account for repeated-call resource use. |
+| `clock-monotonic-ns` | Discloses elapsed time from a process anchor | Public ambient observation from trusted `Instant`; no live operation guard | Bind the returned value to the process anchor and OS observation and account for repeated-call resource use. |
 | `sleep-ns` | Uses a blocking slot and timer for at most 60 seconds | Principal and caller-device admission; bounded slot and timer are cancelled by invocation or device retirement, even while queued | Prove the slot, timer and cancellation observations correspond to the admitted generation and signed registration. |
-| `random-bytes` | Draws up to 4,096 bytes from the OS CSPRNG | Length cap and fallible `SysRng` read | Classify entropy access as ambient or bind its resource use and returned bytes to a scoped admission. |
+| `random-bytes` | Draws up to 4,096 bytes from the OS CSPRNG | Public ambient primitive; source-included selector proves the per-call allocation bound before the fallible trusted `SysRng` read | Bind the selected length to the native fill and returned bytes; account for repeated-call resource use and the OS CSPRNG trust boundary. |
 | `check-capsule-capability` | Discloses one named capability of a selected installed capsule | Principal and caller-device operations held across UUID parse, registry read and principal-scoped instance lookup | The source-included scoped lookup checks alias precedence and unique legacy selection. Prove that the selected instance, requested capability, returned decision and caller registration match the admitted native operation, including the async registry wait. |
 | `enumerate-capabilities` | Discloses the held-capability snapshot captured at load | Principal and caller-device operations held through the clone of `capability_names` | Prove the snapshot belongs to the admitted generation and specify its behavior after grant withdrawal. |
 
-The clock and random imports have no common live device guard today. They need
-an explicit policy classification before treating their observations as
-ambient. `get-caller` and both capability-introspection imports now retain the
+The public ambient clock and random imports have no live device guard.
+`get-caller` and both capability-introspection imports now retain the
 caller-device operation through disclosure. `sleep-ns` retains it while waiting
 for a host slot and timer, and cancels promptly when the signed device retires.
 A regression holds every host slot, retires the signed device and confirms the

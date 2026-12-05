@@ -16,9 +16,6 @@ use crate::engine::wasm::bindings::astrid::sys::host::{
 use crate::engine::wasm::host::util;
 use crate::engine::wasm::host_state::HostState;
 
-/// Cap on a single `random-bytes` request, per the WIT contract.
-const RANDOM_BYTES_CAP: u64 = 4096;
-
 /// Cap on a single `sleep-ns` request (60 seconds in nanoseconds).
 const SLEEP_NS_CAP: u64 = 60_000_000_000;
 
@@ -190,10 +187,7 @@ impl sys::Host for HostState {
     }
 
     fn random_bytes(&mut self, length: u64) -> Result<Vec<u8>, ErrorCode> {
-        if length > RANDOM_BYTES_CAP {
-            return Err(ErrorCode::TooLarge);
-        }
-        let len = usize::try_from(length).map_err(|_| ErrorCode::TooLarge)?;
+        let len = entropy_admission::random_length(length).ok_or(ErrorCode::TooLarge)?;
         // Pull straight from the OS CSPRNG so the bytes match the WIT
         // contract's "OS-level CSPRNG" guarantee. `try_fill_bytes` (not
         // `fill_bytes`) so a practically-impossible entropy-source failure
@@ -283,6 +277,13 @@ mod ready_device_tests;
 
 #[path = "sys/sleep.rs"]
 mod sleep;
+
+#[path = "sys/entropy_admission.rs"]
+mod entropy_admission;
+
+#[cfg(test)]
+#[path = "sys/entropy_tests.rs"]
+mod entropy_tests;
 
 #[cfg(test)]
 #[path = "sys/sleep_device_tests.rs"]
