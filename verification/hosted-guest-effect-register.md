@@ -69,7 +69,10 @@ I/O in its adapter.
 
 These rows exhaust `astrid:io/poll@1.0.0` in the resolved kernel world. The
 pollable's resource-table index is the immediate target, but the underlying
-readiness future may observe an IPC, network, HTTP or process object. Main-based
+readiness future may observe or mutate an IPC, network, HTTP or process object.
+In particular, TCP-listener readiness can accept a connection, reserve a stream
+slot, store that connection and emit an audit event before the `poll` import
+returns. Main-based
 PR #2607 fixes a reproduced cancellation stall in `poll` and `block`; until it
 lands and is integrated, the hosted proof branch still has the old synchronous
 wait. Even after that fix, the resource's creation-time principal and generation,
@@ -79,10 +82,52 @@ per-principal cap below 256; the current adapter only applies the hard cap.
 
 | WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
 | --- | --- | --- | --- |
-| `poll` | Waits on the supplied pollable representations and reveals the ready indices | `io.rs` | Bind every representation to its creating principal, generation and underlying object; prove returned indices and cancellation under retirement. |
-| `pollable.ready` | Reveals immediate readiness of one resource-table entry | `io.rs` | Bind the observed object and caller; reject retired authority before disclosure. |
-| `pollable.block` | Waits on one resource-table entry until readiness | `io.rs` | Bind its creating principal and generation; prove cancellation and no late readiness after retirement. |
+| `poll` | Polls the supplied representations and reveals ready indices; a TCP-listener future may accept and reserve a connection | `io.rs` | Bind every representation to its creating principal, generation and underlying object; prove callback effects, returned indices and cancellation under retirement. |
+| `pollable.ready` | Checks one resource-table entry; an immediately ready TCP listener may accept and reserve a connection | `io.rs` | Bind the callback target and caller before its effect; reject retired authority before disclosure. |
+| `pollable.block` | Waits on one entry; a TCP-listener future may accept and reserve a connection | `io.rs` | Bind its creating principal and generation; prove callback effects, cancellation and no late readiness after retirement. |
 | `[drop]pollable` | Deletes the pollable and possibly its owned parent resource | `io.rs` | Bind child/parent disposal to the exact table entry and account for any native cleanup effect. |
+
+### IO stream effect register
+
+These rows exhaust `astrid:io/streams@1.0.0`. Immediate methods use a typed
+table lookup and the current principal-directory binding; blocking methods
+also acquire I/O capacity and retain an invocation and device admission while
+polling the WASI future. The dynamic stream's creation-time owner and native
+backend are not encoded in its table entry. A successful admission for the
+current caller therefore does not yet prove that the selected stream belongs
+to that caller or that bytes reach only the stated native endpoint. Returned
+byte counts, closed/error conversion, partial writes and disposal need the same
+production correspondence.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `input-stream.read` | Reads and discloses up to the requested length from a dynamic input stream | `io.rs` | Bind selected stream, native source, actual bytes and caller generation. |
+| `input-stream.blocking-read` | Waits for input, then reads and discloses bytes | `io.rs` | Bind source and bytes through each wait, cancellation and final disclosure. |
+| `input-stream.skip` | Consumes bytes without returning their contents | `io.rs` | Bind consumed count and actual native source to admission. |
+| `input-stream.blocking-skip` | Waits, then consumes input bytes | `io.rs` | Bind the source and consumed count across waits and retirement. |
+| `input-stream.subscribe` | Creates a child readiness pollable for the input stream | `io.rs` | Bind the child to its parent, creator and future callback effects. |
+| `output-stream.check-write` | Discloses the current write permit for a dynamic output stream | `io.rs` | Bind the permit to the selected destination and current owner. |
+| `output-stream.write` | Writes guest bytes to the selected output stream | `io.rs` | Bind the original payload, permit and actual native destination. |
+| `output-stream.blocking-write-and-flush` | Segments guest bytes, writes and flushes the output stream | `io.rs` | Bind every segment and flush through cancellation and partial completion. |
+| `output-stream.flush` | Requests a flush on the selected output stream | `io.rs` | Bind the dirty output and actual flush target to admission. |
+| `output-stream.blocking-flush` | Waits for flush completion | `io.rs` | Bind completed bytes and destination across wait and retirement. |
+| `output-stream.subscribe` | Creates a child readiness pollable for the output stream | `io.rs` | Bind the child to its parent, creator and future callback effects. |
+| `output-stream.write-zeroes` | Writes the requested number of zero bytes | `io.rs` | Bind actual count, permit and native destination. |
+| `output-stream.blocking-write-zeroes-and-flush` | Segments zero-fill writes and flushes | `io.rs` | Bind each count and flush across cancellation and partial completion. |
+| `output-stream.splice` | Reads from one stream and writes to another in one host call | `io.rs` | Bind both resource identities, read bytes, permit and output target. |
+| `output-stream.blocking-splice` | Waits for both ends and transfers bytes | `io.rs` | Bind both identities and each transferred chunk across waits and retirement. |
+| `[drop]input-stream` | Disposes the input stream and any native resource it owns | `io.rs` | Prove the selected table entry and child-edge refusal match backend disposal. |
+| `[drop]output-stream` | Disposes the output stream and may flush or close its backend | `io.rs` | Prove exact destination cleanup, child-edge refusal and cancellation behavior. |
+
+### IO error effect register
+
+The error resource carries backend failure details. Its debug string is a
+disclosure even when the original stream operation returned an error.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `error.to-debug-string` | Discloses the selected backend error's debug representation | `io.rs` | Bind the error resource and its origin to the current caller before disclosure. |
+| `[drop]error` | Deletes the selected error resource | `io.rs` | Bind table disposal to the exact entry; prove no unrelated resource is removed. |
 
 The `sys.get-config` adapter retains the principal operation and the caller's
 exact device session through the synchronous SecretStore read. A paused read

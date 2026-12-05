@@ -152,6 +152,22 @@ fn io_poll_effect_register_names_every_resolved_import_and_drop() {
     );
 }
 
+#[test]
+fn io_stream_effect_register_names_every_resolved_import_and_drop() {
+    effect_register_names_every_resolved_import_and_drop(
+        "### IO stream effect register",
+        "astrid:io/streams@1.0.0",
+    );
+}
+
+#[test]
+fn io_error_effect_register_names_every_resolved_import_and_drop() {
+    effect_register_names_every_resolved_import_and_drop(
+        "### IO error effect register",
+        "astrid:io/error@1.0.0",
+    );
+}
+
 fn effect_register_names_every_resolved_import_and_drop(section_name: &str, interface_name: &str) {
     let register = include_str!("../../../verification/hosted-guest-effect-register.md");
     let table = register
