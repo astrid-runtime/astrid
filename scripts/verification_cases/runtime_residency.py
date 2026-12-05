@@ -113,6 +113,10 @@ def defects():
     replacement = Path("crates/astrid-capsule/src/registry/generation_replacement.rs")
     uplinks = Path("crates/astrid-capsule/src/registry/uplink_index.rs")
     yield (
+        "system replacement skips an approved descriptor", uplinks,
+        lambda s: replace_once(s, "        entries.insert(id, (selected_owner, descriptor));\n", ""),
+    )
+    yield (
         "system replacement leaves the retired uplink registrations", uplinks,
         lambda s: replace_once(s, "    withdraw(entries, owner);\n    let ghost initial", "    let ghost initial"),
     )
