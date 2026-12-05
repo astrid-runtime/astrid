@@ -5,10 +5,10 @@ use super::{
     StateOwner, StorageFilesystemTargetV1, StorageMountId, StorageMountLeaseV1,
     StorageProviderAccessV1, StorageProviderParentLifetimeV1, StorageProviderServiceLaunchV1,
     StorageProviderServiceReadyV1, StorageProviderViewV1, generate_lease_token, issue_bound_lease,
-    revoke_lease_if_present, storage_provider_service_ready_challenge,
+    storage_provider_service_ready_challenge,
 };
 #[cfg(test)]
-use super::{issue_lease, revoke_lease};
+use super::{issue_lease, revoke_lease, revoke_lease_if_present};
 
 #[cfg(any(unix, windows))]
 mod process_identity;

@@ -4,13 +4,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::process_stop::stop_process_provider;
-use super::{Arc, Kernel, PathBuf, PrincipalId, StorageMountId, revoke_lease_if_present};
+use super::{Arc, Kernel, PathBuf, PrincipalId, StorageMountId};
+use crate::storage_mount::retire_projection_mounts;
 
 #[cfg(test)]
 use super::{
     CachedProcessProjection, Ordering, ProcessProjectionKey, StateOwner, StorageFilesystemTargetV1,
     StorageMountLeaseV1, StorageProviderAccessV1, StorageProviderViewV1,
-    admit_cached_process_projection, issue_lease, revoke_lease,
+    admit_cached_process_projection, issue_lease, revoke_lease, revoke_lease_if_present,
 };
 
 const UNMOUNT_CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
@@ -129,22 +130,18 @@ fn projection_mountpoints(state: &ProjectionCleanupState) -> impl Iterator<Item 
 }
 
 async fn revoke_projection_leases(kernel: &Kernel, state: &ProjectionCleanupState) -> bool {
-    let mut mount_ids = vec![state.branch_id];
-    mount_ids.extend(state.owner_id);
-    mount_ids.extend(state.shared_id);
-    for mount_id in mount_ids {
-        if revoke_lease_if_present(kernel, &state.principal, true, mount_id)
-            .await
-            .is_err()
-        {
+    let mounts = [Some(state.branch_id), state.owner_id, state.shared_id];
+    match retire_projection_mounts(kernel, mounts.into_iter().flatten()).await {
+        Ok(()) => true,
+        Err(error) => {
             tracing::error!(
-                %mount_id,
-                "failed to revoke process storage projection lease; retaining resources"
+                principal = %state.principal,
+                %error,
+                "failed to retire process storage projection leases; retaining resources"
             );
-            return false;
-        }
+            false
+        },
     }
-    true
 }
 
 async fn ensure_unmounted(mountpoint: &Path) -> Result<(), String> {
@@ -683,6 +680,64 @@ mod tests {
             );
         }
         drop(launch);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rollback_drains_peer_leases_when_branch_cleanup_fails() {
+        let launch = rollback_launch(0xD2).await;
+        let obstruction = launch
+            .branch_lease
+            .resource_path
+            .join("cleanup-obstruction");
+        std::fs::write(&obstruction, b"retain branch contents").unwrap();
+        let cache = projection_cache();
+        let projections = cache.lock().await;
+        let failed = super::super::process_launch::failed_launch(
+            launch.key,
+            &launch.kernel,
+            &launch.caller,
+            &launch.paths,
+            &launch.branch_lease,
+            Some(&launch.owner_lease),
+            Some(&launch.shared_lease),
+        );
+        super::super::process_launch::rollback_failed_launch(&cache, projections, failed).await;
+
+        assert!(
+            launch.mount_root.exists(),
+            "failed rollback must retain the root"
+        );
+        assert!(lease_recorded(&launch.kernel, launch.branch_lease.mount_id));
+        assert!(
+            super::super::super::lease_status(
+                &launch.kernel,
+                &launch.caller,
+                true,
+                launch.branch_lease.mount_id,
+            )
+            .is_err(),
+            "the retained branch must already be sealed"
+        );
+        assert!(!lease_recorded(&launch.kernel, launch.owner_lease.mount_id));
+        assert!(!lease_recorded(
+            &launch.kernel,
+            launch.shared_lease.mount_id
+        ));
+        let fenced = Arc::clone(
+            cache
+                .lock()
+                .await
+                .get(&launch.key)
+                .expect("cleanup is still fenced"),
+        );
+        std::fs::remove_file(obstruction).unwrap();
+        assert!(super::super::retry_failed_projection(&fenced, &cache, launch.key).await);
+        assert!(cache.lock().await.is_empty());
+        assert!(!lease_recorded(
+            &launch.kernel,
+            launch.branch_lease.mount_id
+        ));
+        assert!(!launch.mount_root.exists());
     }
 
     #[cfg(unix)]
