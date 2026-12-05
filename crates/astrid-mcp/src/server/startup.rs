@@ -37,10 +37,7 @@ impl ServerManager {
                 // still constructs an unsandboxed command for non-MCP callers
                 // and for tests; it is not permission to create this process.
                 #[cfg(target_os = "linux")]
-                admit_untrusted_linux_sandbox(
-                    self.sandbox_policy_override
-                        .unwrap_or_else(astrid_workspace::SandboxPolicy::from_env),
-                )?;
+                admit_untrusted_linux_sandbox(self.effective_sandbox_policy())?;
                 self.build_sandboxed_command(name, command, config)?
             },
         };
@@ -140,6 +137,16 @@ impl ServerManager {
 
         Ok(())
     }
+
+    /// Policy for the Linux admission gate.
+    ///
+    /// A manager override wins. Otherwise this is [`SandboxPolicy::from_env`],
+    /// the same `ASTRID_SANDBOX_POLICY` value the sandbox builder reads.
+    #[cfg(target_os = "linux")]
+    fn effective_sandbox_policy(&self) -> astrid_workspace::SandboxPolicy {
+        self.sandbox_policy_override
+            .unwrap_or_else(astrid_workspace::SandboxPolicy::from_env)
+    }
 }
 
 pub(super) async fn startup_failure(
@@ -153,6 +160,22 @@ pub(super) async fn startup_failure(
             "{failure}; native process cleanup for {name} is unconfirmed: {error}"
         )),
     }
+}
+
+/// MCP-facing text for a missing OS sandbox.
+///
+/// Workspace errors still tell other capsules to set `ASTRID_SANDBOX_POLICY=off`.
+/// Untrusted Linux MCP refuses that policy before the builder runs, so this
+/// keeps the diagnostic and drops that escape.
+pub(super) fn sandbox_unavailable_without_off_escape(workspace_error: &str) -> String {
+    const OFF_ESCAPE: &str = "To run without the sandbox anyway";
+    let diagnostic = match workspace_error.find(OFF_ESCAPE) {
+        Some(index) => workspace_error[..index].trim_end(),
+        None => workspace_error.trim_end(),
+    };
+    format!(
+        "{diagnostic} Restore bubblewrap, or set `trusted = true` for the unsandboxed operator exclusion."
+    )
 }
 
 /// Stable reason for refusing untrusted Linux stdio when the sandbox policy is off.
@@ -172,9 +195,7 @@ const UNTRUSTED_LINUX_SANDBOX_OFF: &str =
 /// Returns [`McpError::AuthorizationFailed`] when `policy` is
 /// [`astrid_workspace::SandboxPolicy::Off`].
 #[cfg(any(test, target_os = "linux"))]
-pub(super) fn admit_untrusted_linux_sandbox(
-    policy: astrid_workspace::SandboxPolicy,
-) -> McpResult<()> {
+fn admit_untrusted_linux_sandbox(policy: astrid_workspace::SandboxPolicy) -> McpResult<()> {
     if policy == astrid_workspace::SandboxPolicy::Off {
         return Err(McpError::AuthorizationFailed {
             reason: UNTRUSTED_LINUX_SANDBOX_OFF.to_owned(),
@@ -288,6 +309,120 @@ mod tests {
         assert!(
             !matches!(error, McpError::AuthorizationFailed { .. }),
             "trusted exclusion was refused: {error}"
+        );
+    }
+
+    #[test]
+    fn missing_bwrap_hint_omits_the_off_escape() {
+        let workspace = "OS-level sandbox unavailable and policy is `required`. \
+                         On Ubuntu 24.04+, install bubblewrap. \
+                         To run without the sandbox anyway (trusted dev environments, \
+                         CI runners where the kernel can't be configured), set \
+                         `ASTRID_SANDBOX_POLICY=off`. The `required` default remains.";
+        let reason = super::sandbox_unavailable_without_off_escape(workspace);
+        assert!(
+            !reason.contains("ASTRID_SANDBOX_POLICY=off"),
+            "missing sandbox hint still offers the refused opt-out: {reason}"
+        );
+        assert!(
+            !reason.contains("To run without the sandbox anyway"),
+            "off escape sentence remains: {reason}"
+        );
+        assert!(reason.contains("On Ubuntu 24.04+"), "{reason}");
+        assert!(
+            reason.contains("Restore bubblewrap"),
+            "hint must name the sandbox repair: {reason}"
+        );
+        assert!(
+            reason.contains("trusted = true"),
+            "hint must name the operator exclusion: {reason}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn untrusted_linux_off_env_does_not_spawn() {
+        const CHILD: &str = "ASTRID_TEST_UNTRUSTED_LINUX_OFF_ENV";
+        if std::env::var_os(CHILD).is_none() {
+            let output =
+                std::process::Command::new(std::env::current_exe().expect("test executable"))
+                    .args([
+                        "server::startup::tests::untrusted_linux_off_env_does_not_spawn",
+                        "--exact",
+                        "--nocapture",
+                    ])
+                    .env(CHILD, "1")
+                    .env("ASTRID_SANDBOX_POLICY", "off")
+                    .output()
+                    .expect("re-exec admission test");
+            assert!(
+                output.status.success(),
+                "stdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "child did not run the env admission test: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
+
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use crate::capabilities::CapabilitiesHandler;
+        use crate::config::ServersConfig;
+        use crate::server::ServerManager;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let script = root.path().join("spawn.sh");
+        std::fs::write(&script, "#!/bin/sh\ntouch \"$1\"\n").expect("script");
+        let mut permissions = std::fs::metadata(&script).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("executable");
+
+        let name = format!(
+            "linux-off-env-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        );
+        let fallback_root = std::env::temp_dir().join("astrid-mcp").join(&name);
+        assert!(
+            !fallback_root.exists(),
+            "fallback writable root already existed"
+        );
+        let marker = root.path().join("spawned");
+        // No override: admission must read ASTRID_SANDBOX_POLICY from the child.
+        let manager = ServerManager::new(ServersConfig::default());
+        assert!(manager.sandbox_policy_override.is_none());
+        let mut config = crate::config::ServerConfig::stdio(&name, script.display().to_string());
+        config.args = vec![marker.display().to_string()];
+        assert!(!config.trusted);
+        manager.add_server(&name, config).await.expect("register");
+
+        let connected = tokio::time::timeout(
+            Duration::from_secs(5),
+            manager.connect_server(&name, Arc::new(CapabilitiesHandler::new()), None),
+        )
+        .await
+        .expect("untrusted env connect hung");
+        match connected.expect_err("env off must fail") {
+            McpError::AuthorizationFailed { reason } => {
+                assert_eq!(reason, super::UNTRUSTED_LINUX_SANDBOX_OFF);
+            },
+            other => panic!("expected admission failure, got {other:?}"),
+        }
+        assert!(!marker.exists(), "untrusted server spawned under env off");
+        assert!(
+            !fallback_root.exists(),
+            "admission created {} before refusing",
+            fallback_root.display()
         );
     }
 }

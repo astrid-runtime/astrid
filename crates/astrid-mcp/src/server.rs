@@ -420,11 +420,10 @@ impl ServerManager {
         // Get sandbox prefix (bwrap/sandbox-exec args).
         //
         // Under the default `SandboxPolicy::Required` policy this errors
-        // out when the OS sandbox is unavailable — the error carries the
-        // operator-facing remediation hint (sysctl command on Ubuntu
-        // 24.04+, package-install on other distros, or explicit policy
-        // override). We surface that message verbatim instead of wrapping
-        // it in a misleading "path validation failed" label.
+        // out when the OS sandbox is unavailable. The workspace error still
+        // tells other capsules to set `ASTRID_SANDBOX_POLICY=off`. Untrusted
+        // Linux MCP refuses that policy before this builder, so the reason
+        // keeps the diagnostic and drops that escape.
         //
         // `Off` returns `Ok(None)`. Linux untrusted MCP startup refuses
         // that policy before calling this builder, so this is not
@@ -432,9 +431,9 @@ impl ServerManager {
         let sandbox_prefix =
             sandbox_config
                 .sandbox_prefix()
-                .map_err(|e| McpError::ServerStartFailed {
+                .map_err(|error| McpError::ServerStartFailed {
                     name: name.to_string(),
-                    reason: e.to_string(),
+                    reason: startup::sandbox_unavailable_without_off_escape(&error.to_string()),
                 })?;
 
         // Build the command
