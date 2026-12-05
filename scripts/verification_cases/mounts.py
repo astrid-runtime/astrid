@@ -20,9 +20,17 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount endpoint bind failure skips empty directory cleanup",
+            LEASE_RESERVATION,
+            lambda text: replace_once(text, "        cleanup(error);\n", ""),
+        ),
+        (
             "mount publication skips rollback after its manifest fails",
             LEASE_RESERVATION,
-            lambda text: replace_once(text, "            rollback(listener);\n", ""),
+            lambda text: replace_once(
+                text, "    match write() {\n        Ok(manifest) => Ok((listener, manifest)),\n        Err(error) => {\n            rollback(listener);",
+                "    match write() {\n        Ok(manifest) => Ok((listener, manifest)),\n        Err(error) => {",
+            ),
         ),
         (
             "mount resource cleanup ignores a failed prior stage",

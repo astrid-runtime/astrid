@@ -68,6 +68,22 @@ impl<R> Reservation<R> {
     }
 }
 
+/// A failed bind has no owned endpoint. Only its directory cleanup runs.
+pub(crate) fn finish_endpoint_bind<L, E, Cleanup>(
+    bound: Result<L, E>, cleanup: Cleanup,
+) -> (candidate: Result<L, E>)
+    where Cleanup: FnOnce(&E),
+    requires match bound { Err(ref error) => cleanup.requires((error,)), Ok(_) => true },
+    ensures
+        candidate == bound,
+        match bound { Err(ref error) => cleanup.ensures((error,), ()), Ok(_) => true },
+{
+    if let Err(ref error) = bound {
+        cleanup(error);
+    }
+    bound
+}
+
 /// A publication candidate exists only after the private endpoint and its
 /// manifest are prepared. Rollback consumes the exact bound handle.
 pub(crate) fn prepare_publication<L, P, E, Write, Rollback>(

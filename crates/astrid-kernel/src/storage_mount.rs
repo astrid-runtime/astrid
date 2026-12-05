@@ -39,6 +39,10 @@ mod callback_frame;
 use callback_frame::{
     CallbackRequest, CallbackResponse, read_request, response_v2, write_response,
 };
+#[cfg(any(unix, windows))]
+mod listener_preparation;
+#[cfg(any(unix, windows))]
+use listener_preparation::bind_private_listener;
 mod lease_authority;
 use lease_authority::callback::{
     Admission, Admitted, Destinations, Effect, Issued, OperationClass, admit_request,
@@ -334,7 +338,7 @@ async fn issue_bound_lease(
 
     #[cfg(any(unix, windows))]
     let (listener, lease) = lease_authority::reservation::prepare_publication(
-        bind_private_listener(&callback_path),
+        bind_private_listener(&resource_path, &callback_path),
         || {
             let lease = state.public_lease(token);
             write_private_manifest(&resource_path.join(LEASE_MANIFEST_NAME), &lease)
@@ -675,48 +679,6 @@ fn remove_retired_lease(
         },
     )?;
     Ok(MountRevocation { mount_id: id })
-}
-
-#[cfg(any(unix, windows))]
-fn bind_private_listener(callback_path: &Path) -> Result<LocalListener, String> {
-    let listener = local_transport::bind(callback_path)
-        .map_err(|error| format!("bind private mount callback endpoint: {error}"))?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        std::fs::set_permissions(callback_path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|error| format!("restrict private mount callback socket: {error}"))?;
-        validate_private_listener(callback_path)?;
-    }
-
-    Ok(listener)
-}
-
-#[cfg(unix)]
-fn validate_private_listener(callback_path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
-
-    let metadata = std::fs::symlink_metadata(callback_path)
-        .map_err(|error| format!("inspect private mount callback socket: {error}"))?;
-    if !metadata.file_type().is_socket() {
-        return Err("private mount callback path is not a socket".to_owned());
-    }
-    if metadata.uid() != nix::unistd::getuid().as_raw() {
-        return Err("private mount callback socket is foreign-owned".to_owned());
-    }
-    if metadata.permissions().mode() & 0o777 != 0o600 {
-        return Err("private mount callback socket is not owner-only".to_owned());
-    }
-    astrid_core::platform_fs::validate_no_extended_acl(callback_path)
-        .map_err(|error| format!("validate private mount callback ACL: {error}"))?;
-    let parent = callback_path
-        .parent()
-        .ok_or_else(|| "private mount callback socket has no parent".to_owned())?;
-    astrid_core::platform_fs::validate_private_directory(parent)
-        .map_err(|error| format!("validate private mount callback parent: {error}"))?;
-    Ok(())
 }
 
 #[cfg(unix)]
