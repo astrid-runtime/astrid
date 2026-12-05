@@ -501,7 +501,9 @@ Filesystem operations preserve the issued target, lease, operation and access
 class. The checked backend selector routes only writes on the system owner root to
 the admin projection. All other filesystem calls keep the exact issued owner,
 workspace branch or subtree target. The production admin projection uses the
-captured runtime home. Owner conversion, filesystem construction, confinement,
+captured runtime home. The checked backend handoff retains the exact
+backing supplied with that lease and pairs it with the selected operation.
+Owner conversion, filesystem construction, confinement,
 host filesystem operations and worker completion require further refinement.
 
 The remaining proof must establish that publication, enumeration of affected

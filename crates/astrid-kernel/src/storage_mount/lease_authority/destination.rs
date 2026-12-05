@@ -21,6 +21,19 @@ pub(crate) enum Backend<P, F, W> {
 }
 
 impl<P, F, W> Target<P,F,W> {
+    /// Pair a backend decision with the backing captured in the same lease.
+    pub(crate) fn backend_on<B>(self, backing: B, operation: Operation)
+        -> (result: (B, Backend<P,F,W>))
+        ensures
+            result.0 == backing,
+            (result.1 is SystemProjection) == ((self matches Self::OwnerRoot(Owner::System))
+                && super::callback::access_class(operation) == OperationClass::Write),
+            result.1 matches Backend::SystemProjection(request) ==> request == operation,
+            result.1 matches Backend::Filesystem(target, request) ==> target == self && request == operation,
+    {
+        (backing, self.backend(operation))
+    }
+
     pub(crate) fn backend(self, operation: Operation) -> (result: Backend<P,F,W>)
         ensures
             (result is SystemProjection) ==

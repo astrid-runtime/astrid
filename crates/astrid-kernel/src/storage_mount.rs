@@ -787,12 +787,12 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
                 state.admit_effect(),
                 |permit, ((state, _), _, _)| permit.belongs_to(&state.callbacks),
                 |_, _, ((state, target), operation, class)| {
-                    let backing = &state.issued.backing;
+                    let (backing, backend) = target.backend_on(&state.issued.backing, operation);
                     let is_sync = matches!(class, OperationClass::Sync);
                     #[cfg(test)]
                     tokio::runtime::Handle::current()
                         .block_on(pause_worker_for_test(&state.effect_test_gate));
-                    let result = match target.backend(operation) {
+                    let result = match backend {
                         Backend::SystemProjection(operation) => {
                             admin_projection::execute(&backing.home, store, operation)
                         },

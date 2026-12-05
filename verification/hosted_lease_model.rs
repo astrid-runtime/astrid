@@ -17,6 +17,20 @@ fn refuse_unbound_mount_management<L>(lease: L, issued: Option<[u8; 32]>)
     )
 }
 
+fn route_principal_mount_without_system_projection<P, F, W, B>(
+    principal: P, backing: B, operation: StorageFilesystemOperationV1,
+) -> (result: (B, crate::mount_destination::Backend<P,F,W>))
+    ensures
+        result.0 == backing,
+        !(result.1 is SystemProjection),
+        result.1 matches crate::mount_destination::Backend::Filesystem(target, request) ==>
+            target == crate::mount_destination::Target::OwnerRoot(crate::storage_subtree::Owner::Principal(principal))
+                && request == operation,
+{
+    crate::mount_destination::Target::OwnerRoot(crate::storage_subtree::Owner::Principal(principal))
+        .backend_on(backing, operation)
+}
+
 fn read_grant_cannot_manage_another_mount<L>(
     lease: L, issued: [u8; 32], caller: [u8; 32],
 ) -> (selected: Option<L>)
