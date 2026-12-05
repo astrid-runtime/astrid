@@ -3,8 +3,6 @@
 #[cfg(feature = "test-support")]
 use std::sync::Arc;
 #[cfg(feature = "test-support")]
-use std::sync::OnceLock;
-#[cfg(feature = "test-support")]
 use std::time::Duration;
 
 use crate::error::{StorageError, StorageResult};
@@ -18,12 +16,13 @@ pub trait AdmissionKeepAlive: Send + 'static {}
 
 pub(super) async fn run<T: Send + 'static>(
     work: impl AdmissionKeepAlive,
+    #[cfg(feature = "test-support")] gate: Option<ProjectionWorkerGate>,
     project: impl FnOnce() -> StorageResult<T> + Send + 'static,
 ) -> StorageResult<T> {
     tokio::task::spawn_blocking(move || {
         let _work = work;
         #[cfg(feature = "test-support")]
-        if let Some(gate) = parked_worker() {
+        if let Some(gate) = gate {
             gate.park();
         }
         project()
@@ -43,10 +42,12 @@ impl AdmissionKeepAlive for WithoutAdmission {}
 
 /// One-shot latch that parks a projection worker after it takes its permit.
 ///
-/// Available with `test-support`. [`park_next_projection_worker`] arms the
-/// gate for the next worker in this process. That worker reports itself
-/// through the receiver and then blocks until [`ProjectionWorkerGate::release`]
-/// or for ten seconds, so a test that never releases cannot pin a thread.
+/// Available with `test-support`. A test arms the gate on one store with
+/// [`RuntimePrincipalStore::park_next_projection_worker`](super::RuntimePrincipalStore::park_next_projection_worker),
+/// so parallel tests on separate stores never take each other's worker. The
+/// worker reports itself through the receiver and then blocks until
+/// [`ProjectionWorkerGate::release`] or for ten seconds, so a test that never
+/// releases cannot pin a thread.
 #[cfg(feature = "test-support")]
 #[derive(Clone)]
 pub struct ProjectionWorkerGate {
@@ -103,22 +104,6 @@ impl ProjectionWorkerGate {
 }
 
 /// Park the next projection worker after it has taken ownership of its permit.
-#[cfg(feature = "test-support")]
-pub fn park_next_projection_worker(gate: ProjectionWorkerGate) {
-    *next_gate().lock() = Some(gate);
-}
-
-#[cfg(feature = "test-support")]
-fn next_gate() -> &'static parking_lot::Mutex<Option<ProjectionWorkerGate>> {
-    static NEXT: OnceLock<parking_lot::Mutex<Option<ProjectionWorkerGate>>> = OnceLock::new();
-    NEXT.get_or_init(|| parking_lot::Mutex::new(None))
-}
-
-#[cfg(feature = "test-support")]
-fn parked_worker() -> Option<ProjectionWorkerGate> {
-    next_gate().lock().take()
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
@@ -145,11 +130,16 @@ mod tests {
         let (finished, mut permit_dropped) = oneshot::channel();
         let work = NotifyDrop(Some(finished));
         let timeout = Duration::from_secs(5);
-        let waiter = tokio::spawn(super::run(work, move || {
-            started.send(()).expect("worker admission");
-            released.recv_timeout(timeout).expect("release worker");
-            Ok(())
-        }));
+        let waiter = tokio::spawn(super::run(
+            work,
+            #[cfg(feature = "test-support")]
+            None,
+            move || {
+                started.send(()).expect("worker admission");
+                released.recv_timeout(timeout).expect("release worker");
+                Ok(())
+            },
+        ));
 
         tokio::time::timeout(timeout, entered)
             .await

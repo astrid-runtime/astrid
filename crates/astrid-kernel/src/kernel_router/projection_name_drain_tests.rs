@@ -7,14 +7,17 @@ use astrid_core::principal::PrincipalId;
 use astrid_core::profile::PrincipalProfile;
 use astrid_events::ipc::{IpcMessage, IpcPayload, Topic};
 use astrid_events::kernel_api::{PROJECTION_NAME_DIAGNOSTIC_METHOD, ProjectionNamePolicyPreset};
-use astrid_storage::principal_state::{ProjectionWorkerGate, park_next_projection_worker};
+use astrid_storage::principal_state::ProjectionWorkerGate;
 
 use super::projection_names::try_handle;
 
 const WAIT: Duration = Duration::from_secs(5);
 
 /// Build the diagnostic request of a caller that holds the required capability.
-fn authorized_diagnostic(kernel: &Arc<crate::Kernel>) -> (IpcMessage, serde_json::Value) {
+fn authorized_diagnostic(
+    kernel: &Arc<crate::Kernel>,
+    policy: ProjectionNamePolicyPreset,
+) -> (IpcMessage, serde_json::Value) {
     let caller = PrincipalId::default();
     let profile = PrincipalProfile {
         grants: vec!["system:status".to_owned()],
@@ -26,7 +29,7 @@ fn authorized_diagnostic(kernel: &Arc<crate::Kernel>) -> (IpcMessage, serde_json
     kernel.profile_cache.invalidate(&caller);
     let value = serde_json::json!({
         "method": PROJECTION_NAME_DIAGNOSTIC_METHOD,
-        "params": { "policy": ProjectionNamePolicyPreset::WindowsCaselessV1 },
+        "params": { "policy": policy },
     });
     let mut message = IpcMessage::new(
         Topic::kernel_request("projection_names.drain"),
@@ -42,13 +45,28 @@ fn authorized_diagnostic(kernel: &Arc<crate::Kernel>) -> (IpcMessage, serde_json
 /// plan, so the shutdown drain joins the worker.
 #[tokio::test(flavor = "multi_thread")]
 async fn shutdown_joins_the_projection_worker_after_its_router_is_dropped() {
+    drain_joins_the_worker(ProjectionNamePolicyPreset::WindowsCaselessV1).await;
+}
+
+/// The gate is per store, so a second drain test running in parallel on its
+/// own kernel parks its own worker and never the other test's.
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_joins_each_stores_own_projection_worker() {
+    drain_joins_the_worker(ProjectionNamePolicyPreset::UnicodeCanonicalCaselessV1).await;
+}
+
+async fn drain_joins_the_worker(policy: ProjectionNamePolicyPreset) {
     let dir = tempfile::tempdir().expect("tempdir");
     let home = astrid_core::dirs::AstridHome::from_path(dir.path());
     let kernel = crate::test_kernel_with_home(home).await;
-    let (message, value) = authorized_diagnostic(&kernel);
+    let (message, value) = authorized_diagnostic(&kernel, policy);
 
     let (gate, parked) = ProjectionWorkerGate::new();
-    park_next_projection_worker(gate.clone());
+    kernel
+        .principal_store
+        .as_ref()
+        .expect("the kernel opened a principal store")
+        .park_next_projection_worker(gate.clone());
     let router = {
         let kernel = Arc::clone(&kernel);
         tokio::spawn(async move { try_handle(&kernel, &message, &value).await })

@@ -91,6 +91,7 @@ impl Drop for Admission {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl astrid_storage::principal_state::AdmissionKeepAlive for OwnedWorkPermit {}
 
 #[cfg(test)]
@@ -145,6 +146,8 @@ mod tests {
         assert!(work.admit_owned().is_none());
 
         drop(worker);
-        close.await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), close)
+            .await
+            .expect("the last clone releases the admission");
     }
 }
