@@ -549,6 +549,9 @@ Composing the gate with operation admission shows that a mismatch on a
 fresh writable lease cannot admit any operation, including a write.
 The restart argument depends on termination of the old process and its
 in-process workers, and on the token generator and hash assumptions.
+The checked composition joins an admitted effect and its callback,
+derives the old mount ID from drain evidence, and rejects the old
+credential at a replacement listener under those assumptions.
 Prior filesystem effects and their recovery follow the storage durability
 contract. The remaining refinement connects these runtime observations,
 including worker permit lifetimes, to the verified lease trace.

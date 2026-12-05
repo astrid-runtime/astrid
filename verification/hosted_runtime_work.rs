@@ -153,6 +153,32 @@ fn finish_admitted_mount_effect<G, P, E, R, F>(
     result.unwrap()
 }
 
+// Compose the admitted worker, drain acknowledgement, and replacement
+// listener under the replacement credential mismatch assumption.
+fn revoke_mount_then_restart<G, P, E, R, F, L>(
+    state: &mut State, guard: G, callback: P, effect: E, sink: F,
+    revoked_id: L, replacement: L,
+    operation: crate::storage_filesystem::StorageFilesystemOperationV1,
+    replacement_live: bool,
+) -> (result: (R, L, crate::storage_callback::Admission<L, crate::storage_filesystem::StorageFilesystemOperationV1>))
+    where F: FnOnce(&(), &(G, P), E) -> R,
+    requires
+        old(state).parts() == (false, 1usize),
+        sink.requires((&(), &(guard, callback), effect)),
+    ensures
+        final(state).parts() == (true, 0usize),
+        sink.ensures((&(), &(guard, callback), effect), result.0),
+        result.1 == revoked_id,
+        !(result.2 is Accepted),
+{
+    let completed = finish_admitted_mount_effect(state, guard, callback, effect, sink);
+    let receipt = drain_sealed_mount(state, 0, revoked_id);
+    let admission = crate::lease_model::previous_credential_cannot_enter_fresh_listener(
+        replacement, operation, replacement_live, true,
+    );
+    (completed, receipt, admission)
+}
+
 // Volume queries have no serialization guard. The counted callback permit
 // still travels with the issued backing through the synchronous sink.
 fn mount_volume_retains_admission<P, B, R, F>(

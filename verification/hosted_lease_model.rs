@@ -194,7 +194,7 @@ impl<T,B> RuntimeLease<T,B> {
 
 // The replacement listener uses its own issued credential. This theorem
 // assumes the cryptographic comparison rejects the previous credential.
-fn previous_credential_cannot_enter_fresh_listener<L>(
+pub(super) fn previous_credential_cannot_enter_fresh_listener<L>(
     lease: L,
     operation: StorageFilesystemOperationV1,
     live: bool,
