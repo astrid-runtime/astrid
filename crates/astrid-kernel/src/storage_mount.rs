@@ -648,7 +648,7 @@ async fn serve_listener(
     loop {
         tokio::select! {
             biased;
-            _ = shutdown_rx.wait_for(|closed| *closed) => break,
+            _ = async { drop(shutdown_rx.wait_for(|closed| *closed).await) } => break,
             _ = expiry_check.tick() => {
                 let upgraded = kernel.upgrade();
                 if expire_idle_lease(upgraded.as_deref(), &state).await {
