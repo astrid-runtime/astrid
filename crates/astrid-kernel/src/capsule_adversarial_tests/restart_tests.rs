@@ -414,7 +414,8 @@ async fn quiescence_deadline_keeps_old_view_closed_until_retry_publishes() {
         .expect("deadline must bound restart")
         .unwrap()
         .expect_err("old generation cannot quiesce before deadline");
-    assert!(error.to_string().contains("did not quiesce"), "{error}");
+    assert!(error.is::<crate::capsule_restart::RestartDrainTimeout>());
+    assert!(error.to_string().contains("principal drain"), "{error}");
     assert!(controls.retired.load(std::sync::atomic::Ordering::SeqCst));
     assert_original_registered(&kernel, &principal, &id, &original_runtime).await;
     assert!(matches!(

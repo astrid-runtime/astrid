@@ -8,6 +8,25 @@ use std::{
     sync::Arc,
 };
 
+/// A retired generation did not drain within the restart deadline.
+#[derive(Debug)]
+pub(super) struct RestartDrainTimeout {
+    id: astrid_capsule_types::CapsuleId,
+    phase: &'static str,
+}
+
+impl std::fmt::Display for RestartDrainTimeout {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "capsule '{}' restart deadline expired during {}; the old generation remains retired",
+            self.id, self.phase,
+        )
+    }
+}
+
+impl std::error::Error for RestartDrainTimeout {}
+
 struct ActiveRestart<'a> {
     kernel: &'a Kernel,
     runtime: &'a astrid_capsule::registry::RuntimeId,
@@ -395,10 +414,9 @@ impl Kernel {
                     deadline.saturating_duration_since(astrid_runtime::time::Instant::now());
                 astrid_runtime::time::timeout(remaining, old.quiesce_for(&viewer))
                     .await
-                    .map_err(|_| {
-                        anyhow::anyhow!(
-                            "old capsule '{id}' did not quiesce before restart deadline; its registered generation remains retired until retry"
-                        )
+                    .map_err(|_| RestartDrainTimeout {
+                        id: id.clone(),
+                        phase: "principal drain",
                     })?;
                 drained.push(viewer);
             }
@@ -409,23 +427,19 @@ impl Kernel {
                 deadline.saturating_duration_since(astrid_runtime::time::Instant::now());
             astrid_runtime::time::timeout(remaining, old.quiesce_all())
                 .await
-                .map_err(|_| {
-                    anyhow::anyhow!(
-                        "old capsule '{id}' retained in-flight work past restart deadline; its registered generation remains retired until retry"
-                    )
+                .map_err(|_| RestartDrainTimeout {
+                    id: id.clone(),
+                    phase: "runtime drain",
                 })?;
             let remaining =
                 deadline.saturating_duration_since(astrid_runtime::time::Instant::now());
-            let load_guard = astrid_runtime::time::timeout(
-                remaining,
-                self.capsule_load_lock.lock(),
-            )
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!(
-                    "capsule '{id}' restart could not reacquire lifecycle lock before deadline; its registered generation remains retired until retry"
-                )
-            })?;
+            let load_guard =
+                astrid_runtime::time::timeout(remaining, self.capsule_load_lock.lock())
+                    .await
+                    .map_err(|_| RestartDrainTimeout {
+                        id: id.clone(),
+                        phase: "lifecycle lock reacquisition",
+                    })?;
             let attached = self
                 .capsules
                 .read()

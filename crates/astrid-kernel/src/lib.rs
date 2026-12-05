@@ -4205,25 +4205,25 @@ async fn attempt_capsule_restart(
                 "Skipping restart because the failed runtime generation was already replaced"
             );
         },
-        Err(e) => {
+        Err(error) => {
             tracing::error!(
                 capsule_id = %id_str,
                 principal = %principal,
                 attempt,
-                error = %e,
+                error = %error,
                 "Capsule restart failed"
             );
+            if attempt >= RestartTracker::MAX_ATTEMPTS {
+                let drain_timed_out = error.is::<capsule_restart::RestartDrainTimeout>();
+                tracing::error!(
+                    capsule_id = %id_str,
+                    principal = %principal,
+                    attempt,
+                    drain_timed_out,
+                    "Automatic capsule restart attempts exhausted; inspect the last failure and retry reload after the underlying work has cleared"
+                );
+            }
         },
-    }
-
-    if attempt >= RestartTracker::MAX_ATTEMPTS {
-        tracing::error!(
-            capsule_id = %id_str,
-            principal = %principal,
-            "All restart attempts exhausted after {} consecutive failing health checks - \
-             capsule will remain down until it recovers or the daemon restarts",
-            RestartTracker::MAX_ATTEMPTS
-        );
     }
 }
 
