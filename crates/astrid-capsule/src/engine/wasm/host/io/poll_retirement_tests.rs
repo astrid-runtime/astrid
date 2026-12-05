@@ -148,3 +148,59 @@ async fn pending_block_exits_when_invocation_is_cancelled() {
         "block stayed blocked or completed after cancellation: {result:?}"
     );
 }
+
+struct ImmediatePollable;
+
+#[async_trait::async_trait]
+impl wasmtime_wasi::p2::Pollable for ImmediatePollable {
+    async fn ready(&mut self) {}
+}
+
+fn immediate_pollable(state: &mut HostState) -> Resource<Pollable> {
+    let resource = state
+        .resource_table
+        .push(ImmediatePollable)
+        .expect("resource table accepts the immediate pollable");
+    subscribe(
+        &mut state.resource_table,
+        Resource::<ImmediatePollable>::new_borrow(resource.rep()),
+    )
+    .expect("immediate pollable subscribes")
+}
+
+/// `ready` is synchronous and non-blocking, but the sync WASI shim still
+/// enters `in_tokio` and panics on this worker. A pending pollable must
+/// report false without waiting to be released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ready_on_worker_reports_pending_without_blocking() {
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let (pollable, release, _entered_rx) = held_pollable(&mut state);
+    let backstop = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        release.notify_one();
+    });
+
+    let ready = HostPollable::ready(&mut state, pollable);
+    backstop.abort();
+
+    assert!(
+        !ready,
+        "a pending pollable was reported ready, or the check waited for release"
+    );
+}
+
+/// An already-ready pollable still reports ready, and `poll` still returns
+/// its index, after both calls moved off the sync shim.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ready_pollable_completes_on_worker() {
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let probe = immediate_pollable(&mut state);
+    assert!(HostPollable::ready(&mut state, probe));
+
+    let polled = immediate_pollable(&mut state);
+    let result = Host::poll(&mut state, vec![polled]);
+    assert!(
+        matches!(result, Ok(ref ready) if ready == &vec![0]),
+        "immediate poll did not return its index: {result:?}"
+    );
+}

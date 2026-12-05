@@ -55,8 +55,8 @@ impl astrid_poll::Host for HostState {
         // entered the runtime. `wasmtime_wasi::runtime::in_tokio` calls
         // `Handle::enter` and `Handle::block_on` there and panics. Drive
         // the async poll on the host bridge instead: it leaves the runtime
-        // with `block_in_place`, and `None` means this invocation was
-        // retired before the pollable became ready.
+        // with `block_in_place`. `None` means cancellation won, including
+        // when readiness is observed in the same wake.
         let runtime_handle = self.runtime_handle.clone();
         let blocking_semaphore = self.blocking_semaphore.clone();
         let cancel = self.effective_cancel_token();
@@ -100,9 +100,18 @@ impl astrid_poll::Host for HostState {
 
 impl astrid_poll::HostPollable for HostState {
     fn ready(&mut self, self_: Resource<Pollable>) -> bool {
-        // Non-blocking check; high volume, not audit-recorded per call.
-        // We forward to wasi-poll's ready (operates on the same DynPollable).
-        wasi_poll::HostPollable::ready(&mut self.resource_table, self_).unwrap_or(false)
+        // Non-blocking and not audit-recorded. The sync shim calls
+        // `in_tokio`, which panics on this entered worker. The async
+        // future is `poll_immediate`, so the bridge returns without
+        // waiting or observing cancellation.
+        let runtime_handle = self.runtime_handle.clone();
+        let blocking_semaphore = self.blocking_semaphore.clone();
+        util::bounded_block_on(
+            &runtime_handle,
+            &blocking_semaphore,
+            wasi_async_poll::HostPollable::ready(&mut self.resource_table, self_),
+        )
+        .unwrap_or(false)
     }
 
     fn block(&mut self, self_: Resource<Pollable>) -> Result<(), ErrorCode> {
