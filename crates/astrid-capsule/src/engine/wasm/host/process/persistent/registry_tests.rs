@@ -556,3 +556,85 @@ fn token_collision_never_replaces_another_child() {
         }
     }
 }
+
+#[tokio::test]
+async fn cancelled_blocked_stdin_write_closes_the_checked_out_pipe() {
+    let reg = PersistentProcessRegistry::new(tokio::runtime::Handle::current());
+    let principal = PrincipalId::new("blocked-writer").unwrap();
+    let (child, stdout, stderr, stdin, pid) = spawn_raw_stdin("sleep 30");
+    let mut spawn_params = params(&principal, "cap", child, stdout, stderr, pid, 1);
+    spawn_params.stdin = Some(stdin);
+    let id = reg
+        .spawn(spawn_params)
+        .expect("spawn child with unread stdin");
+
+    // The child never reads stdin. A write larger than the pipe buffer must
+    // remain pending until cancellation drops its future.
+    {
+        let data = vec![0u8; super::MAX_STDIN_WRITE];
+        let write = reg.write_stdin(&id, &principal, "cap", &data);
+        tokio::pin!(write);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut write)
+                .await
+                .is_err(),
+            "unread child stdin must leave the write pending"
+        );
+    }
+
+    let core = reg.resolve(&id, &principal, "cap").unwrap().core;
+    assert!(
+        !core.lock().unwrap().stdin_open,
+        "dropped write must publish a closed stdin"
+    );
+    assert!(matches!(
+        reg.write_stdin(&id, &principal, "cap", b"retry").await,
+        Err(super::ErrorCode::Closed)
+    ));
+    reg.shutdown_for(&principal);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_stdin_write_unblocks_when_its_principal_is_cancelled() {
+    use crate::engine::wasm::bindings::astrid::process1_1_0::host::{ErrorCode, Host as _};
+    use crate::engine::wasm::test_fixtures::minimal_host_state;
+
+    let runtime = tokio::runtime::Handle::current();
+    let registry = Arc::new(PersistentProcessRegistry::new(runtime.clone()));
+    let principal = PrincipalId::new("blocked-host-writer").unwrap();
+    let (child, stdout, stderr, stdin, pid) = spawn_raw_stdin("sleep 30");
+    let mut spawn_params = params(&principal, "cap", child, stdout, stderr, pid, 1);
+    spawn_params.stdin = Some(stdin);
+    let id = registry
+        .spawn(spawn_params)
+        .expect("spawn child with unread stdin");
+    let core = registry.resolve(&id, &principal, "cap").unwrap().core;
+
+    let mut state = minimal_host_state(runtime);
+    state.principal = principal.clone();
+    state.capsule_id = astrid_capsule_types::CapsuleId::from_static("cap");
+    state.persistent_processes = Arc::clone(&registry);
+    let cancel = state.cancel_token.clone();
+    let write = tokio::task::spawn_blocking(move || {
+        state.write_stdin(id, vec![0u8; super::MAX_STDIN_WRITE])
+    });
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if core.lock().unwrap().stdin.is_none() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("host write checked out stdin before retirement");
+    cancel.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(1), write)
+        .await
+        .expect("cancelled host write must not stall retirement")
+        .expect("host task joins");
+    assert!(matches!(result, Err(ErrorCode::Cancelled)));
+    assert!(!core.lock().unwrap().stdin_open);
+    registry.shutdown_for(&principal);
+}

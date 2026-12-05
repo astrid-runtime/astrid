@@ -32,7 +32,10 @@ impl spawn_admission::Gate<PrincipalId, ErrorCode, Option<ProcessStorageMount>> 
     }
 
     fn audit(&mut self, command: &str) -> Option<ErrorCode> {
-        admit_spawn(self.0, command).err()
+        self.0
+            .ensure_audited_process_launch("astrid:process/host.spawn-persistent", command)
+            .and_then(|()| admit_spawn(self.0, command))
+            .err()
     }
     fn prepare(
         &mut self,

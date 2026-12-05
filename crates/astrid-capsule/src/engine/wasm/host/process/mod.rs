@@ -25,6 +25,7 @@
 //! table is the canonical storage for `ManagedProcess`.
 
 mod audit;
+mod authority;
 mod command;
 mod compat;
 mod context;
@@ -32,6 +33,7 @@ mod handle;
 mod inject;
 mod managed;
 mod persistent;
+mod persistent_command;
 mod process_batch;
 use crate::registry_keys;
 mod spawn_admission;
@@ -54,7 +56,7 @@ use crate::engine::wasm::bindings::astrid::process1_1_0::host::{
 };
 use crate::engine::wasm::host::util;
 use crate::engine::wasm::host_state::HostState;
-use context::{PreparedSpawnContext, prepare_spawn_context_with_roots};
+use context::prepare_spawn_context_with_roots;
 use managed::{ManagedProcess, attach_pipes, configure_piped, prepare_sandboxed_command};
 
 pub(crate) use audit::{
@@ -168,50 +170,13 @@ fn prepare_process_storage_mount_for(
     })
 }
 
-/// Build the sandboxed `Child` for a persistent spawn: stdout/stderr piped,
-/// stdin piped only when a prelude or `keep-stdin-open` needs it, own process
-/// group (so signals reach descendants), `kill_on_drop` as the reap backstop.
-fn build_persistent_child(
-    request: &SpawnRequest,
-    workspace_root: &std::path::Path,
-    context: &PreparedSpawnContext,
-    want_stdin: bool,
-    injections: &[astrid_workspace::RoInjection],
-    inject_env: &[(String, String)],
-    extra_masks: &[std::path::PathBuf],
-) -> Result<tokio::process::Child, ErrorCode> {
-    let mut sandboxed = prepare_sandboxed_command(
-        &request.cmd,
-        &request.args,
-        workspace_root,
-        context,
-        injections,
-        inject_env,
-        extra_masks,
-    )
-    .map_err(|error| {
-        tracing::warn!(%error, "native process sandbox construction failed");
-        ErrorCode::InvalidInput
-    })?;
-    // `configure_piped` sets the process group + stdout/stderr pipes.
-    configure_piped(&mut sandboxed);
-    if want_stdin {
-        sandboxed.stdin(Stdio::piped());
-    } else {
-        sandboxed.stdin(Stdio::null());
-    }
-    let mut tokio_cmd = TokioCommand::from(sandboxed);
-    tokio_cmd.kill_on_drop(true);
-    tokio_cmd
-        .spawn()
-        .map_err(|e| ErrorCode::Unknown(format!("spawn-persistent failed: {e}")))
-}
-
 include!("host_ops_methods.rs");
 
 impl process::Host for HostState {
     fn spawn(&mut self, request: SpawnRequest) -> Result<ProcessResult, ErrorCode> {
         let cmd_for_audit = request.cmd.clone();
+        let _authority =
+            self.begin_audited_process_launch("astrid:process/host.spawn", &cmd_for_audit)?;
         if request
             .stdin
             .as_ref()
@@ -348,6 +313,7 @@ impl process::Host for HostState {
             Stdio::null()
         });
 
+        self.ensure_audited_process_launch("astrid:process/host.spawn", &cmd_for_audit)?;
         let child = match sandboxed_cmd.spawn() {
             Ok(child) => child,
             Err(e) => {
@@ -421,6 +387,9 @@ impl process::Host for HostState {
         &mut self,
         request: SpawnRequest,
     ) -> Result<Resource<ProcessHandle>, ErrorCode> {
+        let cmd_for_audit = request.cmd.clone();
+        let _authority = self
+            .begin_audited_process_launch("astrid:process/host.spawn-background", &cmd_for_audit)?;
         let principal = self.effective_principal();
         let profile_cap = usize::try_from(self.effective_profile().quotas.max_background_processes)
             .unwrap_or(MAX_BACKGROUND_PROCESSES);
@@ -444,7 +413,6 @@ impl process::Host for HostState {
         let capsule_id = self.capsule_id.as_str().to_owned();
         let handle = self.runtime_handle.clone();
         let semaphore = self.blocking_semaphore.clone();
-        let cmd_for_audit = request.cmd.clone();
 
         if !self.principal_process_allows(&request.cmd) {
             record_process_denied(
@@ -486,9 +454,7 @@ impl process::Host for HostState {
         // non-zero — surfacing Cancelled here avoids fork+exec
         // immediately followed by tracker-less orphaning if the
         // capsule is being torn down right now.
-        if self.effective_cancel_token().is_cancelled() {
-            return Err(ErrorCode::Cancelled);
-        }
+        self.ensure_audited_process_launch("astrid:process/host.spawn-background", &cmd_for_audit)?;
 
         admit_spawn(self, &cmd_for_audit)?;
         let process_mount = prepare_process_storage_mount(
@@ -591,6 +557,7 @@ impl process::Host for HostState {
         tokio_cmd.kill_on_drop(true);
 
         let command_str = format!("{} {}", request.cmd, request.args.join(" "));
+        self.ensure_audited_process_launch("astrid:process/host.spawn-background", &cmd_for_audit)?;
         let child = match tokio_cmd.spawn() {
             Ok(child) => child,
             Err(e) => {
@@ -645,6 +612,7 @@ impl process::Host for HostState {
                 // via `managed`, which drops here). The spawn genuinely happened,
                 // so audit it as a Failed spawn rather than returning with no
                 // trace of the exec.
+                self.process_tracker.unregister(pid);
                 let result: Result<Resource<ProcessHandle>, ErrorCode> =
                     Err(ErrorCode::Unknown(format!("resource table: {e}")));
                 audit_spawn_result(
@@ -692,6 +660,8 @@ impl process::Host for HostState {
 
     fn spawn_persistent(&mut self, request: SpawnRequest) -> Result<String, ErrorCode> {
         let cmd_for_audit = request.cmd.clone();
+        let _authority = self
+            .begin_audited_process_launch("astrid:process/host.spawn-persistent", &cmd_for_audit)?;
         let handle = self.runtime_handle.clone();
         let semaphore = self.blocking_semaphore.clone();
 
@@ -785,7 +755,7 @@ impl process::Host for HostState {
         }
 
         let want_stdin = request.keep_stdin_open.unwrap_or(false) || request.stdin.is_some();
-        let mut child = match build_persistent_child(
+        let command = persistent_command::build(
             &request,
             &workspace_root,
             &spawn_context,
@@ -793,7 +763,13 @@ impl process::Host for HostState {
             &prepared.sandbox,
             &prepared.env,
             &self.spawn_mask_paths,
-        ) {
+        );
+        let mut child = match command.and_then(|mut command| {
+            self.ensure_process_launch_authority()?;
+            command
+                .spawn()
+                .map_err(|e| ErrorCode::Unknown(format!("spawn-persistent failed: {e}")))
+        }) {
             Ok(c) => c,
             Err(e) => {
                 let result: Result<String, ErrorCode> = Err(e);
@@ -828,29 +804,25 @@ impl process::Host for HostState {
         };
         let mut stdin = child.stdin.take();
 
-        // Write the optional stdin prelude; on failure, fail the spawn (the
-        // child drops on return → kill_on_drop reaps the orphan). Retain the
-        // pipe ONLY when the guest asked to keep stdin open.
+        // Write the optional stdin prelude before registry publication.
+        // The helper kills the whole group on failure or cancellation.
         if let (Some(prelude), Some(pipe)) = (request.stdin.clone(), stdin.take()) {
-            let (pipe, write_res) = util::bounded_block_on(&handle, &semaphore, async move {
-                use tokio::io::AsyncWriteExt as _;
-                let mut pipe = pipe;
-                let r = pipe.write_all(&prelude).await;
-                (pipe, r)
-            });
-            if write_res.is_err() {
-                let result: Result<String, ErrorCode> = Err(ErrorCode::Unknown(
-                    "spawn-persistent: stdin prelude write failed".to_string(),
-                ));
-                audit_process(
-                    self,
-                    "astrid:process/host.spawn-persistent",
-                    &cmd_for_audit,
-                    &result,
-                );
-                return result;
+            let cancel = self.effective_cancel_token();
+            match persistent_command::write_prelude(
+                &mut child, pipe, prelude, &handle, &semaphore, &cancel,
+            ) {
+                Ok(pipe) => stdin = Some(pipe),
+                Err(error) => {
+                    let result: Result<String, ErrorCode> = Err(error);
+                    audit_process(
+                        self,
+                        "astrid:process/host.spawn-persistent",
+                        &cmd_for_audit,
+                        &result,
+                    );
+                    return result;
+                },
             }
-            stdin = Some(pipe);
         }
         let stdin_for_registry = if request.keep_stdin_open.unwrap_or(false) {
             stdin
@@ -900,3 +872,8 @@ impl process::Host for HostState {
 
     host_ops_methods!();
 }
+
+#[cfg(test)]
+mod authority_tests;
+#[cfg(all(test, unix))]
+mod quiescence_tests;
