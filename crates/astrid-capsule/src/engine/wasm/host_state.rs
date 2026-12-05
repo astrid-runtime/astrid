@@ -21,6 +21,10 @@ mod signed_socket;
 pub use signed_socket::SignedSocket;
 pub(crate) use signed_socket::SocketAuthority;
 
+#[path = "host_state_poll_caller.rs"]
+mod poll_caller;
+pub(crate) use poll_caller::PollCallerStamp;
+
 /// An active network stream owned by a capsule.
 ///
 /// Holds either an inbound host-local connection (accepted from the
@@ -67,9 +71,14 @@ pub struct TcpStreamSlot {
 /// One bound loopback TCP listener plus the number of live guest slots
 /// holding it. The last slot drop evicts the registry entry so the OS
 /// socket actually closes.
+///
+/// `principal` is the caller that bound the socket. Every slot that joins
+/// the entry inherits that authority, so a worker that re-binds under a
+/// peer's event holds a slot the peer cannot accept from.
 pub struct SharedTcpListener {
     pub listener: Arc<tokio::net::TcpListener>,
     pub holders: std::sync::atomic::AtomicUsize,
+    pub principal: astrid_core::principal::PrincipalId,
 }
 
 /// The lifecycle phase a capsule is currently executing in.
@@ -311,6 +320,9 @@ pub struct HostState {
     /// Kernel-reserved runtime incarnation; absent test/compatibility state
     /// cannot publish a selected native broker reply.
     pub(crate) runtime_generation: Option<u64>,
+    /// Caller published by `astrid:io/poll` before a pollable future runs.
+    /// Each store owns a fresh stamp; pooled stores must not share one.
+    pub(crate) poll_caller: Arc<std::sync::Mutex<PollCallerStamp>>,
     /// Workspace root directory (file operations are confined here).
     ///
     /// For a non-git workspace this is the copy-on-write **merged** path (an
