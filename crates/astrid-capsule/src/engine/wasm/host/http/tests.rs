@@ -972,6 +972,9 @@ fn guest_http_client_ignores_ambient_proxy() {
             match listener.accept() {
                 Ok((mut stream, _)) => {
                     stream
+                        .set_nonblocking(false)
+                        .expect("blocking HTTP request stream");
+                    stream
                         .set_read_timeout(Some(Duration::from_secs(5)))
                         .expect("HTTP request read timeout");
                     let mut request = BufReader::new(&stream);
