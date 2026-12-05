@@ -20,6 +20,7 @@ macro_rules! host_ops_methods {
             &mut self,
             label_filter: Option<String>,
         ) -> Result<Vec<ProcessInfo>, ErrorCode> {
+            let _authority = self.begin_process_operation()?;
             let principal = self.effective_principal();
             let capsule_id = self.capsule_id.as_str().to_owned();
             let result = Ok(self.persistent_processes.list(
@@ -38,6 +39,7 @@ macro_rules! host_ops_methods {
         }
 
         fn status(&mut self, id: String) -> Result<ProcessInfo, ErrorCode> {
+            let _authority = self.begin_process_operation()?;
             let principal = self.effective_principal();
             let capsule_id = self.capsule_id.as_str().to_owned();
             let result = self
@@ -48,6 +50,7 @@ macro_rules! host_ops_methods {
         }
 
         fn status_many(&mut self, ids: Vec<String>) -> Result<Vec<ProcessInfo>, ErrorCode> {
+            let _authority = self.begin_process_operation()?;
             let principal = self.effective_principal();
             let capsule_id = self.capsule_id.as_str().to_owned();
             let result = Ok(self
@@ -63,6 +66,7 @@ macro_rules! host_ops_methods {
         }
 
         fn read_logs(&mut self, id: String) -> Result<ReadLogsResult, ErrorCode> {
+            let _authority = self.begin_process_operation()?;
             let principal = self.effective_principal();
             let capsule_id = self.capsule_id.as_str().to_owned();
             let result = self
@@ -79,6 +83,7 @@ macro_rules! host_ops_methods {
             cursor: LogCursor,
             max_bytes: u32,
         ) -> Result<LogChunk, ErrorCode> {
+            let _authority = self.begin_process_operation()?;
             let principal = self.effective_principal();
             let capsule_id = self.capsule_id.as_str().to_owned();
             let result = self.persistent_processes.read_since(
@@ -94,6 +99,7 @@ macro_rules! host_ops_methods {
         }
 
         fn write_stdin(&mut self, id: String, data: Vec<u8>) -> Result<u32, ErrorCode> {
+            let _authority = self.begin_process_operation()?;
             let principal = self.effective_principal();
             let capsule_id = self.capsule_id.as_str().to_owned();
             let handle = self.runtime_handle.clone();
@@ -115,6 +121,7 @@ macro_rules! host_ops_methods {
         }
 
         fn close_stdin(&mut self, id: String) -> Result<(), ErrorCode> {
+            let _authority = self.begin_process_operation()?;
             let principal = self.effective_principal();
             let capsule_id = self.capsule_id.as_str().to_owned();
             let result = self
@@ -125,6 +132,7 @@ macro_rules! host_ops_methods {
         }
 
         fn signal(&mut self, id: String, sig: ProcessSignal) -> Result<(), ErrorCode> {
+            let _authority = self.begin_process_operation()?;
             let principal = self.effective_principal();
             let capsule_id = self.capsule_id.as_str().to_owned();
             let result = self
@@ -135,6 +143,7 @@ macro_rules! host_ops_methods {
         }
 
         fn wait(&mut self, id: String, timeout_ms: u64) -> Result<ExitInfo, ErrorCode> {
+            let _authority = self.begin_process_operation()?;
             let principal = self.effective_principal();
             let capsule_id = self.capsule_id.as_str().to_owned();
             let handle = self.runtime_handle.clone();
@@ -153,6 +162,7 @@ macro_rules! host_ops_methods {
         }
 
         fn stop(&mut self, id: String, grace_ms: Option<u64>) -> Result<ExitInfo, ErrorCode> {
+            let _authority = self.begin_process_operation()?;
             let principal = self.effective_principal();
             let capsule_id = self.capsule_id.as_str().to_owned();
             let handle = self.runtime_handle.clone();
@@ -171,6 +181,7 @@ macro_rules! host_ops_methods {
         }
 
         fn release_process(&mut self, id: String) -> Result<(), ErrorCode> {
+            let _authority = self.begin_process_operation()?;
             let principal = self.effective_principal();
             let capsule_id = self.capsule_id.as_str().to_owned();
             let result = self

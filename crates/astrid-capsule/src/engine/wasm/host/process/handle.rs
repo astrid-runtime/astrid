@@ -27,7 +27,7 @@ use crate::engine::wasm::host_state::HostState;
 
 impl HostProcessHandle for HostState {
     fn read_logs(&mut self, self_: Resource<ProcessHandle>) -> Result<ReadLogsResult, ErrorCode> {
-        self.ensure_process_handle_authority()?;
+        let _authority = self.begin_process_operation()?;
         let principal = self.effective_principal();
         let (running, exit_code, stdout, stderr, process_mount) = {
             let proc = self
@@ -107,7 +107,7 @@ impl HostProcessHandle for HostState {
         self_: Resource<ProcessHandle>,
         sig: ProcessSignal,
     ) -> Result<(), ErrorCode> {
-        self.ensure_process_handle_authority()?;
+        let _authority = self.begin_process_operation()?;
         let principal = self.effective_principal();
         #[cfg(unix)]
         {
@@ -151,7 +151,7 @@ impl HostProcessHandle for HostState {
     }
 
     fn kill(&mut self, self_: Resource<ProcessHandle>) -> Result<KillResult, ErrorCode> {
-        self.ensure_process_handle_authority()?;
+        let _authority = self.begin_process_operation()?;
         let principal = self.effective_principal();
         let (killed, exit_code, process_mount, stdout, stderr) = {
             let proc = self
@@ -199,7 +199,7 @@ impl HostProcessHandle for HostState {
         self_: Resource<ProcessHandle>,
         timeout_ms: Option<u64>,
     ) -> Result<ExitInfo, ErrorCode> {
-        self.ensure_process_handle_authority()?;
+        let _authority = self.begin_process_operation()?;
         let principal = self.effective_principal();
         let rt = self.runtime_handle.clone();
         let sem = self.blocking_semaphore.clone();
@@ -289,7 +289,7 @@ impl HostProcessHandle for HostState {
     }
 
     fn os_pid(&mut self, self_: Resource<ProcessHandle>) -> Result<u32, ErrorCode> {
-        self.ensure_process_handle_authority()?;
+        let _authority = self.begin_process_operation()?;
         let principal = self.effective_principal();
         let proc = self
             .resource_table
@@ -325,7 +325,8 @@ impl HostProcessHandle for HostState {
     }
 
     fn drop(&mut self, rep: Resource<ProcessHandle>) -> wasmtime::Result<()> {
-        self.ensure_process_handle_authority()
+        let _authority = self
+            .begin_process_operation()
             .map_err(|_| wasmtime::Error::msg("process handle authority retired"))?;
         let principal = self.effective_principal();
         let resource = Resource::new_borrow(rep.rep());
@@ -372,20 +373,43 @@ impl HostProcessHandle for HostState {
     }
 }
 
-impl HostState {
-    fn ensure_process_handle_authority(&self) -> Result<(), ErrorCode> {
-        self.invocation_authority_active()
-            .then_some(())
-            .ok_or(ErrorCode::CapabilityDenied)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
     use super::*;
+
+    #[tokio::test]
+    async fn retired_principal_cannot_observe_a_process_handle() {
+        let mut state = crate::engine::wasm::test_fixtures::minimal_host_state(
+            tokio::runtime::Handle::current(),
+        );
+        let principal = state.effective_principal();
+        let tracker = Arc::new(crate::engine::wasm::PrincipalInvocationTracker::default());
+        state.principal_invocations = Some(Arc::clone(&tracker));
+        let resource = state
+            .resource_table
+            .push(ManagedProcess {
+                child: None,
+                stdout_buf: Arc::new(Mutex::new(VecDeque::new())),
+                stderr_buf: Arc::new(Mutex::new(VecDeque::new())),
+                command: "fixture".into(),
+                creator: principal.clone(),
+                injection_guard: None,
+                process_storage_mount: None,
+            })
+            .expect("process resource");
+
+        tracker.retire(&principal);
+        assert!(matches!(
+            HostProcessHandle::os_pid(
+                &mut state,
+                Resource::<ProcessHandle>::new_borrow(resource.rep()),
+            ),
+            Err(ErrorCode::CapabilityDenied)
+        ));
+    }
 
     #[tokio::test]
     async fn process_handle_rejects_a_different_principal() {

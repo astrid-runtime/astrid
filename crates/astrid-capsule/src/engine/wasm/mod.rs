@@ -3070,6 +3070,17 @@ impl ExecutionEngine for WasmEngine {
         if let Some(tracker) = &self.principal_invocations {
             tracker.wait_for_quiescence(principal).await;
         }
+        // A process operation admitted before retirement can race the first
+        // cancellation sweep and register a child afterward. Once its guard
+        // drains, repeat the sweep before reporting quiescence to the caller.
+        if let Some(processes) = &self.persistent_processes {
+            processes.shutdown_for(principal);
+        }
+        if let Some(processes) = &self.process_tracker
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            processes.cancel_for_principal(principal, &runtime);
+        }
     }
 
     async fn wait_ready(&self, timeout: std::time::Duration) -> crate::capsule::ReadyStatus {

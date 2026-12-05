@@ -69,6 +69,24 @@ pub(crate) const MAX_BACKGROUND_PROCESSES: usize = 8;
 /// 4 MiB per spawn"). Oversized preludes are rejected with `too-large`.
 const MAX_SPAWN_STDIN_BYTES: usize = 4 * 1024 * 1024;
 
+impl HostState {
+    /// Keep the caller's principal live through the native effect.
+    fn begin_process_operation(
+        &self,
+    ) -> Result<Option<crate::engine::wasm::PrincipalInvocationGuard>, ErrorCode> {
+        let principal = self
+            .begin_host_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
+        Ok(principal)
+    }
+
+    fn ensure_process_launch_authority(&self) -> Result<(), ErrorCode> {
+        self.invocation_authority_active()
+            .then_some(())
+            .ok_or(ErrorCode::Cancelled)
+    }
+}
+
 /// Extract the call_id from the caller's IPC context if it carried a
 /// `ToolExecuteRequest` payload.
 fn extract_call_id(state: &HostState) -> Option<String> {
@@ -154,10 +172,8 @@ fn prepare_process_storage_mount(
     })
 }
 
-/// Build the sandboxed `Child` for a persistent spawn: stdout/stderr piped,
-/// stdin piped only when a prelude or `keep-stdin-open` needs it, own process
-/// group (so signals reach descendants), `kill_on_drop` as the reap backstop.
-fn build_persistent_child(
+/// Build the sandboxed command with piped output, an owned process group and reaping.
+fn build_persistent_command(
     request: &SpawnRequest,
     workspace_root: &std::path::Path,
     context: &PreparedSpawnContext,
@@ -165,7 +181,7 @@ fn build_persistent_child(
     injections: &[astrid_workspace::RoInjection],
     inject_env: &[(String, String)],
     extra_masks: &[std::path::PathBuf],
-) -> Result<tokio::process::Child, ErrorCode> {
+) -> Result<TokioCommand, ErrorCode> {
     let mut sandboxed = prepare_sandboxed_command(
         &request.cmd,
         &request.args,
@@ -188,15 +204,14 @@ fn build_persistent_child(
     }
     let mut tokio_cmd = TokioCommand::from(sandboxed);
     tokio_cmd.kill_on_drop(true);
-    tokio_cmd
-        .spawn()
-        .map_err(|e| ErrorCode::Unknown(format!("spawn-persistent failed: {e}")))
+    Ok(tokio_cmd)
 }
 
 include!("host_ops_methods.rs");
 
 impl process::Host for HostState {
     fn spawn(&mut self, request: SpawnRequest) -> Result<ProcessResult, ErrorCode> {
+        let _authority = self.begin_process_operation()?;
         let cmd_for_audit = request.cmd.clone();
         if request
             .stdin
@@ -334,6 +349,7 @@ impl process::Host for HostState {
             Stdio::null()
         });
 
+        self.ensure_process_launch_authority()?;
         let child = match sandboxed_cmd.spawn() {
             Ok(child) => child,
             Err(e) => {
@@ -407,6 +423,7 @@ impl process::Host for HostState {
         &mut self,
         request: SpawnRequest,
     ) -> Result<Resource<ProcessHandle>, ErrorCode> {
+        let _authority = self.begin_process_operation()?;
         let principal = self.effective_principal();
         let profile_cap = usize::try_from(self.effective_profile().quotas.max_background_processes)
             .unwrap_or(MAX_BACKGROUND_PROCESSES);
@@ -577,6 +594,7 @@ impl process::Host for HostState {
         tokio_cmd.kill_on_drop(true);
 
         let command_str = format!("{} {}", request.cmd, request.args.join(" "));
+        self.ensure_process_launch_authority()?;
         let child = match tokio_cmd.spawn() {
             Ok(child) => child,
             Err(e) => {
@@ -677,6 +695,7 @@ impl process::Host for HostState {
     // ================================================================
 
     fn spawn_persistent(&mut self, request: SpawnRequest) -> Result<String, ErrorCode> {
+        let _authority = self.begin_process_operation()?;
         let cmd_for_audit = request.cmd.clone();
         let handle = self.runtime_handle.clone();
         let semaphore = self.blocking_semaphore.clone();
@@ -851,7 +870,7 @@ impl process::Host for HostState {
         }
 
         let want_stdin = request.keep_stdin_open.unwrap_or(false) || request.stdin.is_some();
-        let mut child = match build_persistent_child(
+        let command = build_persistent_command(
             &request,
             &workspace_root,
             &spawn_context,
@@ -859,7 +878,13 @@ impl process::Host for HostState {
             &prepared.sandbox,
             &prepared.env,
             &self.spawn_mask_paths,
-        ) {
+        );
+        let mut child = match command.and_then(|mut command| {
+            self.ensure_process_launch_authority()?;
+            command
+                .spawn()
+                .map_err(|e| ErrorCode::Unknown(format!("spawn-persistent failed: {e}")))
+        }) {
             Ok(c) => c,
             Err(e) => {
                 let result: Result<String, ErrorCode> = Err(e);
@@ -966,3 +991,6 @@ impl process::Host for HostState {
 
     host_ops_methods!();
 }
+
+#[cfg(test)]
+mod authority_tests;
