@@ -12,6 +12,15 @@ The persistent capability store starts with a private, empty recovery state. Its
 
 A [physical reopen regression](../crates/astrid-capabilities/src/store/physical_reopen_tests.rs) writes a revoked marker, a consumed marker and a later unrelated system-owner row through the shipped durable tree, drops every store and engine handle, reopens the same directory and checks the stored bytes and admission denial. This tests clean reopen through the production owner codec and namespace resolver. It does not establish power-loss durability, every supported crash point or the general correspondence between an acknowledged update and the recovered owner graph.
 
+An additional process-exit regression uses the same shipped tree in a separate
+writer process. After both marker operations and a later unrelated root update
+return success, the writer signals the parent while its store and runtime remain
+live. The parent kills that process without dropping its store, opens the same
+directory in a fresh runtime and checks both marker bytes and admission denial.
+This covers one abrupt process termination after acknowledged writes. It does
+not simulate loss of acknowledged bytes from the operating system's page cache,
+prove fsync ordering, or cover every crash point and root-conflict interleaving.
+
 On native daemon startup, the singleton owner opens the principal store before constructing the kernel. The process can already own a bound listener at this stage. The native uplink starts serving after kernel construction succeeds. A fresh-process test boots and stops the public daemon, writes an undecodable consumed-token key through the production principal store, and restarts the daemon. It checks the reported namespace error, unsuccessful process exit and absence of a readiness file. After deleting that key, it verifies a successful restart and an acknowledged shutdown over management IPC. This exercises the production bootstrap on the test platform. [Public daemon boot regression](../crates/astrid-daemon/tests/admitted_boot.rs)
 
 The capability store takes its live authority write lock and fences a revoked token before awaiting the durable marker write. The verified transition returns the revocation namespace and the fenced token ID, preserves consumption and every peer entry, and closes both reusable and single-use admission for that token. The persistent path passes the fenced token through the UUID adapter and canonical encoder, then constructs the storage future with that namespace, the encoded key and the one-byte presence marker. Verus binds the returned callback result to those three arguments. The native adapter awaits the future under the write lock and propagates a backend error before token cleanup. A regression checks rejection before a write and cancellation after the backend applies it. Both keep the live fence. On reopening the same backend only the applied marker denies use. The proof assumes the token key’s hash, equality and clone laws, the native UUID projection and the async storage adapter.
