@@ -4256,6 +4256,11 @@ async fn reap_finished_health_restarts(
     }
 }
 
+// Allow a peer to recover while one generation drains, and bound the
+// number of overlapping candidate builds during a fleet-wide failure.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+const MAX_PARALLEL_HEALTH_RESTARTS: usize = 2;
+
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn schedule_failed_capsule_restarts(
     kernel: &Arc<Kernel>,
@@ -4272,6 +4277,9 @@ fn schedule_failed_capsule_restarts(
     >,
 ) {
     for (principal, id_str, runtime_id, _) in failures {
+        if in_flight.len() >= MAX_PARALLEL_HEALTH_RESTARTS {
+            break;
+        }
         let key = restart_tracker_key(runtime_id);
         if in_flight.contains_key(&key) {
             continue;
@@ -5909,6 +5917,12 @@ mod tests {
 
     /// A test capsule that reports `Failed` from `check_health`, for the health
     /// monitor dedup test.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    mod health_restart_tests {
+        use super::*;
+        include!("health_restart_tests.rs");
+    }
+
     struct FailingTestCapsule {
         id: CapsuleId,
         manifest: CapsuleManifest,
@@ -6060,101 +6074,6 @@ mod tests {
         );
         assert_eq!(failures[0].1, id.as_str());
         assert_eq!(failures[0].2.key().artifact(), &hash);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn held_health_restart_does_not_block_another_runtime_or_duplicate_itself() {
-        let (_d, home) = scratch_home();
-        let kernel = test_kernel_with_home(home).await;
-        let principal = PrincipalId::default();
-        let uid = kernel.principal_directory.uid_for(&principal).unwrap();
-        let held_id = CapsuleId::new("held-health-restart").unwrap();
-        let peer_id = CapsuleId::new("peer-health-restart").unwrap();
-        let (held_runtime, peer_runtime) = {
-            let mut registry = kernel.capsules.write().await;
-            let held = registry
-                .register_principal_runtime(
-                    Box::new(FailingTestCapsule {
-                        id: held_id.clone(),
-                        manifest: CapsuleManifest::default(),
-                    }),
-                    astrid_capsule::registry::WasmHash::from_raw("held-health-restart"),
-                    &principal,
-                    uid,
-                )
-                .unwrap();
-            let peer = registry
-                .register_principal_runtime(
-                    Box::new(FailingTestCapsule {
-                        id: peer_id.clone(),
-                        manifest: CapsuleManifest::default(),
-                    }),
-                    astrid_capsule::registry::WasmHash::from_raw("peer-health-restart"),
-                    &principal,
-                    uid,
-                )
-                .unwrap();
-            (held, peer)
-        };
-        let held_key = restart_tracker_key(&held_runtime);
-        let peer_key = restart_tracker_key(&peer_runtime);
-        let failures = vec![
-            (
-                principal.clone(),
-                held_id.to_string(),
-                held_runtime,
-                "failed".into(),
-            ),
-            (
-                principal.clone(),
-                peer_id.to_string(),
-                peer_runtime,
-                "failed".into(),
-            ),
-        ];
-        let mut trackers = std::collections::HashMap::new();
-        for key in [held_key.clone(), peer_key.clone()] {
-            let mut tracker = RestartTracker::new();
-            tracker.last_attempt = astrid_runtime::time::Instant::now()
-                .checked_sub(RestartTracker::MAX_BACKOFF)
-                .unwrap();
-            trackers.insert(key, tracker);
-        }
-        let mut in_flight = std::collections::HashMap::new();
-        let held_view = kernel.lock_capsule_view(&principal, &held_id).await;
-
-        schedule_failed_capsule_restarts(&kernel, &failures, &mut trackers, &mut in_flight);
-        assert_eq!(in_flight.len(), 2, "both distinct runtimes must start");
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while !in_flight.get(&peer_key).unwrap().is_finished() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("peer restart must finish while the first view is held");
-        assert!(!in_flight.get(&held_key).unwrap().is_finished());
-        schedule_failed_capsule_restarts(&kernel, &failures, &mut trackers, &mut in_flight);
-        assert_eq!(in_flight.len(), 2, "a second tick cannot duplicate work");
-        assert_eq!(trackers.get(&held_key).unwrap().attempts, 1);
-        assert_eq!(trackers.get(&peer_key).unwrap().attempts, 1);
-        trackers.retain(|key, tracker| {
-            in_flight.contains_key(key) || tracker_should_be_retained(tracker, true)
-        });
-        assert!(
-            trackers.contains_key(&held_key),
-            "in-flight budget must remain"
-        );
-
-        drop(held_view);
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while in_flight.values().any(|task| !task.is_finished()) {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("both restart attempts must finish");
-        reap_finished_health_restarts(&mut in_flight).await;
-        assert!(in_flight.is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread")]
