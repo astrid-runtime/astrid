@@ -787,6 +787,10 @@ async fn revocation_fences_a_validated_token_before_consumption() {
 #[path = "store/canceled_consume_tests.rs"]
 mod canceled_consume;
 
+#[cfg(not(target_family = "wasm"))]
+#[path = "store/physical_reopen_tests.rs"]
+mod physical_reopen;
+
 #[tokio::test]
 async fn operation_binding_mismatch_does_not_consume_the_grant() {
     let store = CapabilityStore::in_memory();
