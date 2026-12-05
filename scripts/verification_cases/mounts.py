@@ -194,6 +194,11 @@ def defects():
             lambda text: replace_once(text, "\n        match (self, owner) {\n            (Self::PrincipalHome, Owner::Principal(uid)) => Some(BoundSubtree::PrincipalHome(uid)),", "\n        match (self, owner) {\n            (Self::PrincipalHome, Owner::Principal(_)) => None,"),
         ),
         (
+            "live native mount can skip the credential comparison",
+            LEASE_CALLBACK,
+            lambda text: replace_once(text, "live && credential_matches()", "live || credential_matches()"),
+        ),
+        (
             "native mount wire rename is classified as a read",
             LEASE_CALLBACK,
             lambda text: replace_once(text, "| Operation::Rename { .. } => OperationClass::Write,\n        Operation::Sync", "=> OperationClass::Write,\n        Operation::Rename { .. } => OperationClass::Read,\n        Operation::Sync"),

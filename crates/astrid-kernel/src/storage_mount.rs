@@ -654,7 +654,9 @@ async fn dispatch_request(
     let request = callback.request;
     let request_id = request.request_id.clone();
     let live = state.is_live();
-    let authenticated = live && token_matches(&state.token_hash, &request.lease_token);
+    let authenticated = lease_authority::callback::authenticates_live_lease(live, || {
+        token_matches(&state.token_hash, &request.lease_token)
+    });
     let outcome = match admit(
         state.issued.bind(state),
         live,

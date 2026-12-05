@@ -83,6 +83,16 @@ pub(crate) fn prepare_worker<G,T>(guard: Option<G>, live_after_wait: bool,
     Some(Worker::new(guard, (target, operation, class)))
 }
 
+/// Interpret the credential match for the lease that owns this listener.
+pub(crate) fn authenticates_live_lease<F: FnOnce() -> bool>(
+    live: bool, credential_matches: F,
+) -> (accepted: bool)
+    requires live ==> credential_matches.requires(()),
+    ensures !live ==> !accepted, live ==> credential_matches.ensures((), accepted),
+{
+    live && credential_matches()
+}
+
 /// One-use evidence for the effect executor. Only admission can construct it.
 pub(crate) struct Admitted<L, O> {
     lease: L,

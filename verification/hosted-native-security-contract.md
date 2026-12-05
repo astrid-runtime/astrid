@@ -520,6 +520,9 @@ The replacement kernel initializes its lease registry and pending issue
 table empty. A manifest describes a lease but does not recreate its
 in-memory authority. Issuance creates a fresh random token, and callback
 authentication compares its hash against the hash on the issued lease.
+The checked callback gate runs that comparison only on a live lease.
+Composing the gate with operation admission shows that a mismatch on a
+fresh writable lease cannot admit any operation, including a write.
 The restart argument depends on termination of the old process and its
 in-process workers, and on the token generator and hash assumptions.
 Prior filesystem effects and their recovery follow the storage durability
