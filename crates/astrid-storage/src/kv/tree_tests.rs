@@ -494,6 +494,68 @@ async fn legacy_avl_migration_preserves_entries_and_commit_lineage() {
     assert_eq!(parent.target(), legacy_commit);
 }
 
+struct MisreportingMigrationEngine {
+    inner: InMemoryEngine<String, TestIdentity>,
+}
+
+impl KvProjectionEngine<String> for MisreportingMigrationEngine {
+    fn identify_kv_object(&self, record: &ObjectRecord) -> ObjectId {
+        self.inner.identify(record)
+    }
+
+    fn current_kv_root(&self, principal: &String) -> Result<Option<RootState>, KvProjectionError> {
+        Ok(self.inner.root(principal))
+    }
+
+    fn load_kv_object(&self, id: ObjectId) -> Result<Option<ObjectRecord>, KvProjectionError> {
+        Ok(self.inner.object(id))
+    }
+
+    fn snapshot_kv_root(
+        &self,
+        principal: &String,
+    ) -> Result<Option<RootSnapshot>, KvProjectionError> {
+        self.inner.snapshot(principal).map_err(Into::into)
+    }
+
+    fn commit_kv_root(
+        &self,
+        transaction: RootTransaction<String>,
+    ) -> Result<CommitOutcome, KvProjectionError> {
+        let outcome = self
+            .inner
+            .commit(transaction)
+            .map_err(KvProjectionError::from)?;
+        let wrong = ObjectId::new([0; 32]);
+        assert_ne!(outcome.root().commit, wrong);
+        Ok(CommitOutcome::for_test(RootState {
+            commit: wrong,
+            ..outcome.root()
+        }))
+    }
+
+    fn flush_kv(&self) -> Result<(), KvProjectionError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn legacy_migration_refuses_a_root_receipt_for_another_commit() {
+    let engine = MisreportingMigrationEngine {
+        inner: InMemoryEngine::new(TestIdentity),
+    };
+    let (prior, _) = publish_legacy_tree(&engine.inner, 0);
+    assert!(matches!(
+        migrate_legacy_avl(&engine, &"alice".to_owned()),
+        Err(StorageError::Internal(_))
+    ));
+    // Refusing a forged success receipt does not undo an engine commit.
+    assert_ne!(
+        engine.inner.root(&"alice".to_owned()).unwrap().commit,
+        prior
+    );
+}
+
 #[test]
 fn legacy_avl_migration_rejects_forged_wrapper_totals() {
     let engine = InMemoryEngine::new(TestIdentity);

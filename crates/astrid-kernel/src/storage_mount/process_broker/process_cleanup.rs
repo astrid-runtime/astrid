@@ -3,13 +3,23 @@
 use std::path::Path;
 use std::time::Duration;
 
-use super::*;
+use super::process_stop::stop_process_provider;
+use super::{Arc, Kernel, PathBuf, PrincipalId, StorageMountId, revoke_lease_if_present};
+
+#[cfg(test)]
+use super::{
+    CachedProcessProjection, Ordering, ProcessProjectionKey, StateOwner, StorageFilesystemTargetV1,
+    StorageMountLeaseV1, StorageProviderAccessV1, StorageProviderViewV1,
+    admit_cached_process_projection, issue_lease, revoke_lease,
+};
 
 const UNMOUNT_CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
 const UNMOUNT_CONFIRM_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(super) struct RunningProvider {
-    pub(super) child: tokio::process::Child,
+    /// `None` when this slot never started or its process was already reaped.
+    /// A live residual stays here so a later same-key retry can finish STOP/reap.
+    pub(super) child: Option<tokio::process::Child>,
     pub(super) control_path: PathBuf,
     pub(super) token: String,
     pub(super) stopped: bool,
@@ -23,7 +33,7 @@ pub(super) struct ProjectionCleanupState {
     pub(super) owner: RunningProvider,
     pub(super) shared: Option<RunningProvider>,
     pub(super) branch_id: StorageMountId,
-    pub(super) owner_id: StorageMountId,
+    pub(super) owner_id: Option<StorageMountId>,
     pub(super) shared_id: Option<StorageMountId>,
     pub(super) mount_root: PathBuf,
     pub(super) cleaned: bool,
@@ -80,12 +90,12 @@ async fn stop_running_provider(provider: &mut RunningProvider) -> bool {
     if provider.stopped {
         return true;
     }
-    let stopped = stop_process_provider(
-        &mut provider.child,
-        provider.control_path.clone(),
-        provider.token.clone(),
-    )
-    .await;
+    let Some(child) = provider.child.as_mut() else {
+        tracing::error!("process projection provider is not stopped and has no process handle");
+        return false;
+    };
+    let stopped =
+        stop_process_provider(child, provider.control_path.clone(), provider.token.clone()).await;
     if stopped {
         provider.stopped = true;
     }
@@ -119,23 +129,20 @@ fn projection_mountpoints(state: &ProjectionCleanupState) -> impl Iterator<Item 
 }
 
 async fn revoke_projection_leases(kernel: &Kernel, state: &ProjectionCleanupState) -> bool {
-    if revoke_lease_if_present(kernel, &state.principal, true, state.branch_id)
-        .await
-        .is_err()
-        || revoke_lease_if_present(kernel, &state.principal, true, state.owner_id)
+    let mut mount_ids = vec![state.branch_id];
+    mount_ids.extend(state.owner_id);
+    mount_ids.extend(state.shared_id);
+    for mount_id in mount_ids {
+        if revoke_lease_if_present(kernel, &state.principal, true, mount_id)
             .await
             .is_err()
-    {
-        tracing::error!("failed to revoke process storage projection leases; retaining resources");
-        return false;
-    }
-    if let Some(shared_id) = state.shared_id
-        && revoke_lease_if_present(kernel, &state.principal, true, shared_id)
-            .await
-            .is_err()
-    {
-        tracing::error!("failed to revoke Fleet shared projection lease");
-        return false;
+        {
+            tracing::error!(
+                %mount_id,
+                "failed to revoke process storage projection lease; retaining resources"
+            );
+            return false;
+        }
     }
     true
 }
@@ -326,7 +333,7 @@ mod tests {
 
     async fn reaped_provider(mountpoint: PathBuf) -> RunningProvider {
         RunningProvider {
-            child: spawn_reaped_child().await,
+            child: Some(spawn_reaped_child().await),
             control_path: mountpoint.join("missing.sock"),
             token: "unused-token".to_owned(),
             stopped: true,
@@ -472,7 +479,7 @@ mod tests {
             owner: reaped_provider(owner).await,
             shared: None,
             branch_id: branch_lease.mount_id,
-            owner_id: owner_lease.mount_id,
+            owner_id: Some(owner_lease.mount_id),
             shared_id: None,
             mount_root: mount_root.clone(),
             cleaned: false,
@@ -545,5 +552,264 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn lease_recorded(kernel: &Kernel, mount_id: StorageMountId) -> bool {
+        kernel.storage_mounts.get(&mount_id).is_some()
+    }
+
+    async fn issue_rollback_lease(
+        kernel: &Arc<Kernel>,
+        caller: &PrincipalId,
+        provider: &str,
+        mountpoint: PathBuf,
+    ) -> StorageMountLeaseV1 {
+        issue_lease(
+            kernel,
+            caller.clone(),
+            true,
+            StorageProviderViewV1::Admin,
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadWrite,
+            provider.to_owned(),
+            mountpoint,
+        )
+        .await
+        .expect("issue process projection lease")
+    }
+
+    struct RollbackLaunch {
+        kernel: Arc<Kernel>,
+        // Keeps the throwaway Astrid home alive until the kernel drops.
+        _home: tempfile::TempDir,
+        caller: PrincipalId,
+        mount_root: PathBuf,
+        paths: super::super::process_launch::ProjectionPaths,
+        branch_lease: StorageMountLeaseV1,
+        owner_lease: StorageMountLeaseV1,
+        shared_lease: StorageMountLeaseV1,
+        key: ProcessProjectionKey,
+    }
+
+    async fn rollback_launch(marker: u8) -> RollbackLaunch {
+        let home = tempfile::tempdir().expect("rollback home");
+        let astrid_home = astrid_core::dirs::AstridHome::from_path(home.path().join(".astrid"));
+        let kernel = crate::test_kernel_with_home(astrid_home).await;
+        let caller = PrincipalId::default();
+        let mount_root = home.path().join("process-root");
+        let workspace = mount_root.join("workspace");
+        let owner = mount_root.join("owner");
+        let shared = mount_root.join("shared");
+        for path in [&workspace, &owner, &shared] {
+            astrid_core::platform_fs::ensure_private_directory(path)
+                .expect("projection mount directory");
+        }
+        assert!(
+            mount_root.is_absolute(),
+            "process projection leases require an absolute mount root"
+        );
+        let branch_lease =
+            issue_rollback_lease(&kernel, &caller, "rollback-branch", workspace.clone()).await;
+        let owner_lease =
+            issue_rollback_lease(&kernel, &caller, "rollback-owner", owner.clone()).await;
+        let shared_lease =
+            issue_rollback_lease(&kernel, &caller, "rollback-shared", shared.clone()).await;
+        let paths = super::super::process_launch::ProjectionPaths {
+            mount_root: mount_root.clone(),
+            workspace_mountpoint: workspace,
+            home_mountpoint: owner,
+            fleet_shared_mountpoint: Some(shared),
+        };
+        let key = ProcessProjectionKey {
+            principal_uid: astrid_core::PrincipalUid::from_bytes([marker; 32]),
+            owner: StateOwner::Principal(astrid_core::PrincipalUid::from_bytes([marker; 32])),
+            branch: astrid_core::WorkspaceUid::from_bytes([marker; 16]),
+            read_write: true,
+        };
+        RollbackLaunch {
+            kernel,
+            _home: home,
+            caller,
+            mount_root,
+            paths,
+            branch_lease,
+            owner_lease,
+            shared_lease,
+            key,
+        }
+    }
+
+    fn projection_cache() -> Arc<
+        tokio::sync::Mutex<
+            std::collections::BTreeMap<ProcessProjectionKey, Arc<CachedProcessProjection>>,
+        >,
+    > {
+        Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new()))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rollback_revokes_shared_lease_and_removes_mount_root() {
+        let launch = rollback_launch(0xD1).await;
+        let cache = projection_cache();
+        let projections = cache.lock().await;
+        let failed = super::super::process_launch::failed_launch(
+            launch.key,
+            &launch.kernel,
+            &launch.caller,
+            &launch.paths,
+            &launch.branch_lease,
+            Some(&launch.owner_lease),
+            Some(&launch.shared_lease),
+        );
+        super::super::process_launch::rollback_failed_launch(&cache, projections, failed).await;
+        let projections = cache.lock().await;
+        assert!(
+            projections.is_empty(),
+            "successful rollback must remove the same-key fence"
+        );
+        drop(projections);
+        assert!(
+            !launch.mount_root.exists(),
+            "rollback must remove the projection mount root"
+        );
+        for mount_id in [
+            launch.branch_lease.mount_id,
+            launch.owner_lease.mount_id,
+            launch.shared_lease.mount_id,
+        ] {
+            assert!(
+                !lease_recorded(&launch.kernel, mount_id),
+                "rollback must revoke every issued lease, including the shared lease {mount_id}"
+            );
+        }
+        drop(launch);
+    }
+
+    #[cfg(unix)]
+    fn bind_ready_control_socket() -> (tempfile::TempDir, PathBuf, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let socket_root = tempfile::tempdir_in("/tmp").expect("short control socket root");
+        let control_path = socket_root.path().join("ready.sock");
+        let path_len = control_path.as_os_str().len();
+        assert!(
+            path_len < 104,
+            "control socket must fit the shortest Unix sun_path ({path_len})"
+        );
+        let listener = astrid_core::local_transport::bind(&control_path)
+            .expect("bind residual control socket");
+        let listener_task = tokio::spawn(async move {
+            loop {
+                let Ok(mut stream) = astrid_core::local_transport::accept(&listener).await else {
+                    break;
+                };
+                let mut saw_newline = false;
+                let mut byte = [0_u8; 1];
+                for _ in 0..8192 {
+                    match stream.read(&mut byte).await {
+                        Ok(1) if byte[0] == b'\n' => {
+                            saw_newline = true;
+                            break;
+                        },
+                        Ok(1) => {},
+                        _ => break,
+                    }
+                }
+                if saw_newline {
+                    let _ = stream.write_all(b"{\"status\":\"ready\"}\n").await;
+                    let _ = stream.flush().await;
+                }
+            }
+        });
+        (socket_root, control_path, listener_task)
+    }
+
+    #[cfg(unix)]
+    fn assert_launch_leases(launch: &RollbackLaunch, present: bool, reason: &str) {
+        for mount_id in [
+            launch.branch_lease.mount_id,
+            launch.owner_lease.mount_id,
+            launch.shared_lease.mount_id,
+        ] {
+            assert_eq!(
+                lease_recorded(&launch.kernel, mount_id),
+                present,
+                "{reason} {mount_id}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_stop_fences_same_key_until_retry_finishes_cleanup() {
+        let launch = rollback_launch(0xD2).await;
+        let (_socket_root, control_path, listener_task) = bind_ready_control_socket();
+        let mut command = tokio::process::Command::new("/bin/sleep");
+        command.arg("30").kill_on_drop(true);
+        let child = command.spawn().expect("spawn residual projection child");
+
+        let cache = projection_cache();
+        let projections = cache.lock().await;
+        let mut failed = super::super::process_launch::failed_launch(
+            launch.key,
+            &launch.kernel,
+            &launch.caller,
+            &launch.paths,
+            &launch.branch_lease,
+            Some(&launch.owner_lease),
+            Some(&launch.shared_lease),
+        );
+        failed.branch = super::super::process_launch::provider_slot(
+            Some(child),
+            control_path.clone(),
+            "residual-token",
+            launch.paths.workspace_mountpoint.clone(),
+        );
+        let rollback = tokio::time::timeout(
+            Duration::from_secs(20),
+            super::super::process_launch::rollback_failed_launch(&cache, projections, failed),
+        )
+        .await;
+        assert!(
+            rollback.is_ok(),
+            "live control socket must fail STOP without hanging the rollback"
+        );
+        let projections = cache.lock().await;
+        let fenced = projections
+            .get(&launch.key)
+            .expect("failed STOP must retain the same-key fence");
+        assert!(
+            fenced.cleanup_failed.load(Ordering::Acquire),
+            "fenced projection must stay cleanup_failed"
+        );
+        assert!(
+            launch.mount_root.exists(),
+            "failed STOP must retain the mount root"
+        );
+        assert_launch_leases(&launch, true, "failed STOP must retain lease");
+        listener_task.abort();
+        let _ = listener_task.await;
+        let _ = std::fs::remove_file(&control_path);
+        let admitted = tokio::time::timeout(Duration::from_secs(20), async {
+            admit_cached_process_projection(&cache, projections, launch.key).await
+        })
+        .await
+        .expect("cleanup retry must finish after the control socket is gone");
+        let (cached, projections) = admitted.expect("retryable cleanup returns the cache guard");
+        assert!(
+            cached.is_none(),
+            "successful retry must clear the fence instead of reusing it"
+        );
+        assert!(
+            projections.get(&launch.key).is_none(),
+            "successful retry must remove the projection key"
+        );
+        drop(projections);
+        assert!(
+            !launch.mount_root.exists(),
+            "retry must remove the projection mount root"
+        );
+        assert_launch_leases(&launch, false, "retry must revoke lease");
+        drop(launch);
     }
 }

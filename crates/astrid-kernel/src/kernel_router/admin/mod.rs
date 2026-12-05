@@ -43,6 +43,7 @@ mod pair_device_handlers;
 mod pair_device_tests;
 #[cfg(test)]
 mod principal_ownership;
+pub(super) mod profile_state;
 mod quota;
 mod request_authorization;
 #[cfg(test)]

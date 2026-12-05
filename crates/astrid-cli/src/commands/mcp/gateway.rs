@@ -36,6 +36,10 @@ use super::lifecycle::{
 };
 use super::server::AstridMcpServer;
 
+#[path = "gateway_fs.rs"]
+mod gateway_fs;
+use gateway_fs::{set_socket_mode, validate_workspace};
+
 /// A gateway-side attach cap. It is intentionally process-local and bounded:
 /// a hostile host can open many sockets, but cannot make one principal consume
 /// an unbounded number of broker sessions.
@@ -73,6 +77,9 @@ struct GatewayState {
     daemon_root: PathBuf,
     principal: astrid_core::PrincipalId,
     hook_token: String,
+    /// Operator-selected broker package. Each principal uplink sends this name;
+    /// the kernel resolves it inside that principal's own runtime view.
+    broker: Option<String>,
     clients: Mutex<HashMap<String, Client>>,
     peers: Mutex<HashMap<String, Peers>>,
     permits: Mutex<HashMap<String, Arc<Semaphore>>>,
@@ -95,6 +102,7 @@ impl GatewayState {
             daemon_root,
             principal,
             hook_token,
+            broker: None,
             clients: Mutex::new(HashMap::new()),
             peers: Mutex::new(HashMap::new()),
             permits: Mutex::new(HashMap::new()),
@@ -110,6 +118,15 @@ impl GatewayState {
             shutdown_ack_sent: Notify::new(),
             stop_ack_waiters: AtomicUsize::new(0),
         }
+    }
+
+    fn with_broker(mut self, broker: Option<&str>) -> Self {
+        self.broker = broker.map(str::to_owned);
+        self
+    }
+
+    fn broker_selector(&self) -> Option<&str> {
+        self.broker.as_deref()
     }
 
     /// Get or establish the one daemon uplink for `principal`.
@@ -142,9 +159,13 @@ impl GatewayState {
         .with_context(|| format!("failed to connect MCP gateway uplink for principal {key}"))?;
         super::require_authenticated_unless_anonymous(principal, client.is_authenticated())?;
         if super::broker_readiness_required(principal) {
-            super::readiness::wait_for_broker(&mut client, principal)
-                .await
-                .with_context(|| format!("MCP broker readiness failed for principal {key}"))?;
+            super::readiness::wait_for_selected_broker(
+                &mut client,
+                principal,
+                self.broker_selector(),
+            )
+            .await
+            .with_context(|| format!("MCP broker readiness failed for principal {key}"))?;
         }
 
         let shared = Arc::new(Mutex::new(client));
@@ -162,6 +183,7 @@ impl GatewayState {
             key.clone(),
             self.daemon_root.clone(),
             self.shutdown.clone(),
+            self.broker_selector().map(str::to_owned),
         ));
         self.watchers.lock().await.push(watcher);
         info!(principal = %key, "MCP gateway opened persistent principal uplink");
@@ -436,7 +458,7 @@ impl AttachReservation {
 }
 
 /// Run the durable MCP gateway until it is terminated.
-pub(crate) async fn run(principal: Option<&str>) -> Result<ExitCode> {
+pub(crate) async fn run(principal: Option<&str>, broker: Option<&str>) -> Result<ExitCode> {
     let caller = super::lifecycle::resolve_principal(principal)?;
     let lifecycle = try_acquire_gateway_lifecycle()?.ok_or_else(|| {
         anyhow::anyhow!("another MCP gateway startup or lifecycle is already active")
@@ -479,11 +501,9 @@ pub(crate) async fn run(principal: Option<&str>) -> Result<ExitCode> {
     }
 
     let hook_token = mint_hook_token();
-    let state = Arc::new(GatewayState::new(
-        daemon_root,
-        caller.clone(),
-        hook_token.clone(),
-    ));
+    let state = Arc::new(
+        GatewayState::new(daemon_root, caller.clone(), hook_token.clone()).with_broker(broker),
+    );
     // Warm the authenticated principal selected by `ready`/`gateway` before
     // accepting any attach registration. The lease was published first so this
     // slow, pre-listener generation remains authenticated-stop capable.
@@ -736,7 +756,8 @@ async fn serve_attach(
         "MCP gateway accepted attach"
     );
     let server = AstridMcpServer::new(client, principal, state.daemon_root.clone(), workspace)
-        .context("Failed to initialize the MCP request-state codec");
+        .context("Failed to initialize the MCP request-state codec")
+        .map(|server| server.with_broker(state.broker_selector()));
     let result = match server {
         Ok(server) => {
             run_attached_session(server, reader, write_half, peers, slot_id, cancel).await
@@ -965,27 +986,6 @@ fn mint_hook_token() -> String {
 
 fn mint_boot_token() -> String {
     Uuid::new_v4().as_simple().to_string()
-}
-
-fn validate_workspace(value: &str) -> Result<PathBuf> {
-    if value.is_empty() {
-        anyhow::bail!("MCP attach workspace is empty");
-    }
-    let path = PathBuf::from(value);
-    if !path.is_absolute() {
-        anyhow::bail!("MCP attach workspace must be absolute: {value}");
-    }
-    std::fs::canonicalize(&path)
-        .with_context(|| format!("failed to resolve MCP attach workspace {value}"))
-}
-
-fn set_socket_mode(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

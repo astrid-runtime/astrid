@@ -140,6 +140,7 @@ mod tests {
             device_scope: None,
             device_key_id: None,
             authenticated_public_key: None,
+            profile_state_target: None,
         };
         let status = dispatch(
             &kernel,

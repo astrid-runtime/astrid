@@ -42,6 +42,7 @@ pub(crate) async fn run(
     listen: Option<SocketAddr>,
     token_file: Option<&Path>,
     workspace: Option<&Path>,
+    broker: Option<&str>,
 ) -> Result<ExitCode> {
     let cwd = std::env::current_dir().context("read MCP project directory")?;
     let root = crate::daemon_workspace::selected(Some(&cwd))?;
@@ -75,13 +76,16 @@ pub(crate) async fn run(
         crate::socket_client::connect_for_workspace(session, principal.clone(), Some(&root))
             .await?;
     super::require_authenticated_unless_anonymous(&principal, client.is_authenticated())?;
-    super::readiness::wait_for_broker(&mut client, &principal).await?;
-    let server = Arc::new(super::server::AstridMcpServer::new(
-        Arc::new(Mutex::new(client)),
-        principal.clone(),
-        root.clone(),
-        workspace,
-    )?);
+    super::readiness::wait_for_selected_broker(&mut client, &principal, broker).await?;
+    let server = Arc::new(
+        super::server::AstridMcpServer::new(
+            Arc::new(Mutex::new(client)),
+            principal.clone(),
+            root.clone(),
+            workspace,
+        )?
+        .with_broker(broker),
+    );
     let shutdown = CancellationToken::new();
     let endpoint_principal = principal.clone();
     let app = router(

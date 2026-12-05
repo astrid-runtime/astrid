@@ -64,6 +64,7 @@ pub(super) async fn run_authorized_archive_install(
     home: astrid_core::dirs::AstridHome,
     options: InstallOptions,
     authority: CapsuleInstallAuthority,
+    install_guard: std::sync::Arc<crate::principal_install_gate::PrincipalInstallGuard>,
 ) -> Result<InstallOutput, String> {
     let workspace_layout = kernel.workspace_layout.clone();
     let workspace_root = kernel.workspace_root.clone();
@@ -93,6 +94,7 @@ pub(super) async fn run_authorized_archive_install(
         }
     };
     tokio::task::spawn_blocking(move || {
+        let _guard = install_guard;
         astrid_capsule_install::unpack_and_install_authorized_bytes_for_principal_in_workspace(
             &archive,
             &home,

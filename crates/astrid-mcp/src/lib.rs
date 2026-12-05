@@ -26,6 +26,11 @@
 //!         .with_args(["-y", "@anthropics/mcp-server-filesystem", "/tmp"])
 //!         .auto_start()
 //! )?;
+//! // `trusted` stays false here. Non-Linux hosts fail closed, and `off`
+//! // does not admit them. Linux sandboxes when the policy is required;
+//! // `off` refuses before spawn and is not the confinement guarantee.
+//! // `.trusted()` inherits the daemon environment on every host. Capsule
+//! // host engines cannot set that exclusion.
 //!
 //! // Create client
 //! let client = McpClient::with_config(config);

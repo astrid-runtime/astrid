@@ -82,11 +82,23 @@ pub struct ServerConfig {
     pub auto_start: bool,
     /// Description for users.
     pub description: Option<String>,
-    /// Whether this server is trusted (runs natively vs WASM sandbox).
+    /// Whether this server is an explicit trusted native exclusion.
     ///
-    /// When `false` (default), the server process is wrapped in an OS-level
-    /// sandbox (bwrap on Linux, sandbox-exec on macOS) that restricts
-    /// filesystem and optionally network access.
+    /// When `false` (default), non-Linux hosts refuse the launch before a
+    /// process is created, including when `ASTRID_SANDBOX_POLICY=off`. That
+    /// opt-out is inert outside Linux: `sandbox-exec` confines one process
+    /// and is not durable custody across restart. On Linux, required policy
+    /// (the default) wraps the process in bubblewrap, or refuses if
+    /// bubblewrap is unavailable. `off` returns an authorization error
+    /// before a Linux process is created and is outside that guarantee.
+    ///
+    /// When `true`, the process starts directly on every host and inherits
+    /// the daemon environment, except `ASTRID_SOCKET_PATH`,
+    /// `ASTRID_SESSION_TOKEN`, and `ASTRID_HOME`, which are removed. This is
+    /// an operator exclusion, not a sandbox and not a custody claim.
+    /// Capsule-declared MCP host engines do not read this flag: they always
+    /// prepare untrusted, and a manifest cannot opt out. WASM guest process
+    /// spawns are a separate path.
     #[serde(default)]
     pub trusted: bool,
     /// Whether to allow network access when sandboxed.
@@ -155,7 +167,12 @@ impl ServerConfig {
         }
     }
 
-    /// Mark this server as trusted (native execution).
+    /// Mark this server as an explicit trusted exclusion.
+    ///
+    /// The process starts directly on every host, inherits the daemon
+    /// environment except the runtime socket, session token, and
+    /// `ASTRID_HOME`, and carries no custody claim. Untrusted servers remain
+    /// the default. This does not apply to capsule-declared host engines.
     #[must_use]
     pub fn trusted(mut self) -> Self {
         self.trusted = true;

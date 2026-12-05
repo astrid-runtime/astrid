@@ -64,7 +64,7 @@ async fn neighboring_response_family_remains_guest_publishable() {
 }
 
 #[tokio::test]
-async fn guest_single_segment_replies_remain_publishable() {
+async fn guest_single_segment_kernel_replies_require_a_selected_broker_ticket() {
     let legacy_kernel_reply = Topic::kernel_response("get_commands");
     for topic in [
         "astrid.v1.response.request-id",
@@ -74,9 +74,85 @@ async fn guest_single_segment_replies_remain_publishable() {
         state.ipc_publish_patterns = vec!["astrid.v1.response.*".to_owned()];
         let mut receiver = state.event_bus.subscribe_topic(topic);
 
-        IpcHost::publish(&mut state, topic.to_owned(), "{}".to_owned())
-            .await
-            .expect("one-segment response remains publishable until producer binding");
-        assert!(receiver.try_recv().is_some());
+        assert!(matches!(
+            IpcHost::publish(&mut state, topic.to_owned(), "{}".to_owned()).await,
+            Err(ErrorCode::CapabilityDenied)
+        ));
+        assert!(receiver.try_recv().is_none());
     }
+}
+
+#[tokio::test]
+async fn selected_broker_reply_binds_owner_topic_and_live_generation() {
+    let topic = Topic::kernel_response("request-id");
+    let owner = astrid_events::ipc::RequestOwnerId::generate();
+    let gate = astrid_events::RouteAdmissionGate::published();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.ipc_publish_patterns = vec!["astrid.v1.response.*".to_owned()];
+    state.runtime_generation = Some(7);
+    let mut caller = InternalIpcMessage::new(
+        Topic::from_raw("astrid.v1.request.mcp.tool.call"),
+        IpcPayload::RawJson(serde_json::json!({"req_id":"request-id"})),
+        uuid::Uuid::nil(),
+    )
+    .with_principal("alice")
+    .with_request_owner(owner);
+    caller.response_ticket = gate.response_ticket(
+        topic.clone(),
+        "alice".to_owned(),
+        owner,
+        state.capsule_uuid,
+        7,
+    );
+    state.caller_context = Some(caller);
+    let mut receiver = state.event_bus.subscribe_topic(topic.as_str());
+
+    IpcHost::publish(&mut state, topic.to_string(), "{}".to_owned())
+        .await
+        .expect("selected live broker");
+    let event = receiver.try_recv().expect("selected reply");
+    let AstridEvent::Ipc { message, .. } = event.as_ref() else {
+        panic!("IPC reply")
+    };
+    assert_eq!(message.request_owner, Some(owner));
+    assert_eq!(message.source_id, state.capsule_uuid);
+    assert!(
+        message
+            .response_ticket
+            .as_ref()
+            .is_some_and(|ticket| ticket.is_live())
+    );
+
+    state.has_uplink_capability = true;
+    assert!(matches!(
+        IpcHost::publish_as(
+            &mut state,
+            topic.to_string(),
+            "{}".to_owned(),
+            "alice".to_owned(),
+        )
+        .await,
+        Err(ErrorCode::CapabilityDenied)
+    ));
+
+    state.caller_context.as_mut().unwrap().request_owner =
+        Some(astrid_events::ipc::RequestOwnerId::generate());
+    assert!(matches!(
+        IpcHost::publish(&mut state, topic.to_string(), "{}".to_owned()).await,
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    state.caller_context.as_mut().unwrap().request_owner = Some(owner);
+
+    state.runtime_generation = Some(8);
+    assert!(matches!(
+        IpcHost::publish(&mut state, topic.to_string(), "{}".to_owned()).await,
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    state.runtime_generation = Some(7);
+    gate.retire();
+    assert!(matches!(
+        IpcHost::publish(&mut state, topic.to_string(), "{}".to_owned()).await,
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(receiver.try_recv().is_none());
 }

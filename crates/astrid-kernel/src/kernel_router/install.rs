@@ -37,6 +37,8 @@ use astrid_core::kernel_api::{
 use astrid_events::kernel_api::KernelResponse;
 use astrid_storage::{KvBatchCondition, KvBatchMutation, KvEntryKey, KvMutationBatch};
 
+use crate::principal_install_gate::PrincipalInstallGuard;
+
 #[derive(Clone)]
 struct EnvSnapshot {
     kind: EnvValueKind,
@@ -130,6 +132,10 @@ pub(super) async fn handle_install_capsule(
     ) {
         return KernelResponse::Error(error);
     }
+    let install_guard = match admit_install(kernel, target).await {
+        Ok(guard) => guard,
+        Err(error) => return KernelResponse::Error(error),
+    };
     // Resolve the immutable UID before any environment or package mutation.
     // A caller may name only a principal already present in the authenticated
     // directory; aliases never become durable package authorities.
@@ -176,12 +182,44 @@ pub(super) async fn handle_install_capsule(
         env_transaction,
         expected_package_generation,
         lifecycle_cpu,
+        &install_guard,
     )
     .await
     {
         Ok(output) => KernelResponse::Success(install_output_json(&output)),
         Err(error) => KernelResponse::Error(error),
     }
+}
+
+pub(super) async fn admit_install(
+    kernel: &crate::Kernel,
+    target: &astrid_core::PrincipalId,
+) -> Result<Arc<PrincipalInstallGuard>, String> {
+    let guard = kernel
+        .principal_install_gate
+        .try_enter(target)
+        .ok_or_else(|| {
+            format!(
+                "principal {target} has an install, provisioning, or retirement in progress; retry"
+            )
+        })?;
+    // Exclude a new deletion reservation while checking for one retained
+    // by an interrupted deletion, including after daemon restart.
+    kernel
+        .ownership_store
+        .ensure_alias_available(target)
+        .await
+        .map_err(|error| format!("principal {target} is unavailable for install: {error}"))?;
+    if let Some(store) = kernel.principal_store.as_ref()
+        && crate::invite::PendingEnrollment::exists(store.kv().as_ref(), target)
+            .await
+            .map_err(|error| format!("check invite enrollment for {target}: {error}"))?
+    {
+        return Err(format!(
+            "principal {target} has a pending invite enrollment"
+        ));
+    }
+    Ok(guard)
 }
 
 /// Install against the kernel-bound home, then activate once, rolling env back on failure.
@@ -197,6 +235,7 @@ async fn install_and_activate(
     env_transaction: Option<EnvTransaction>,
     expected_package_generation: Option<astrid_storage::CapsulePackageGeneration>,
     lifecycle_cpu: Option<astrid_capsule::user_cpu::throttle::ExecutionThrottle>,
+    install_guard: &Arc<PrincipalInstallGuard>,
 ) -> Result<InstallOutput, String> {
     let home = kernel.astrid_home.clone();
     let options = daemon_install_options(
@@ -215,10 +254,22 @@ async fn install_and_activate(
                 home,
                 options,
                 authority,
+                Arc::clone(install_guard),
             )
             .await
         },
-        None => run_authorized_install(kernel, target, path, home, options, authority).await,
+        None => {
+            run_authorized_install(
+                kernel,
+                target,
+                path,
+                home,
+                options,
+                authority,
+                Arc::clone(install_guard),
+            )
+            .await
+        },
     };
     let output = match install {
         Ok(output) => output,
@@ -296,6 +347,7 @@ async fn run_authorized_install(
     home: astrid_core::dirs::AstridHome,
     options: InstallOptions,
     authority: CapsuleInstallAuthority,
+    install_guard: Arc<PrincipalInstallGuard>,
 ) -> Result<InstallOutput, String> {
     let workspace_layout = kernel.workspace_layout.clone();
     let workspace_root = kernel.workspace_root.clone();
@@ -310,6 +362,7 @@ async fn run_authorized_install(
         daemon_authority_decision(&path, &home, &principal, &workspace_layout, authority)?;
     let task = if is_archive {
         tokio::task::spawn_blocking(move || {
+            let _guard = install_guard;
             astrid_capsule_install::unpack_and_install_authorized_for_principal_in_workspace(
                 &path,
                 &home,
@@ -322,6 +375,7 @@ async fn run_authorized_install(
         })
     } else if path.is_dir() {
         tokio::task::spawn_blocking(move || {
+            let _guard = install_guard;
             astrid_capsule_install::install_from_local_path_authorized_for_principal_in_workspace(
                 &path,
                 &home,

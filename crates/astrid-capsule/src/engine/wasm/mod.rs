@@ -502,6 +502,24 @@ impl Drop for PrincipalInvocationGuard {
 }
 
 impl WasmEngine {
+    fn sweep_processes_for(&self, principal: &astrid_core::PrincipalId) {
+        if let Some(processes) = &self.persistent_processes {
+            processes.shutdown_for(principal);
+        }
+        if let Some(processes) = &self.process_tracker
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            processes.cancel_for_principal(principal, &runtime);
+        }
+    }
+
+    async fn finish_quiescence_for(&self, principal: &astrid_core::PrincipalId) {
+        if let Some(tracker) = &self.principal_invocations {
+            tracker.wait_for_quiescence(principal).await;
+        }
+        self.sweep_processes_for(principal);
+    }
+
     /// Use a kernel-shared cache for verified immutable compiled artifacts.
     #[must_use]
     pub fn with_compiled_cache(mut self, cache: CompiledWasmCache) -> Self {
@@ -2262,6 +2280,7 @@ impl ExecutionEngine for WasmEngine {
             let memory_ledger = memory_ledger.clone();
             let st_principal = ctx.principal.clone();
             let st_system_runtime = system_runtime;
+            let st_runtime_generation = self.runtime_id.as_ref().map(crate::registry::RuntimeId::generation);
             let st_capsule_registry = ctx.capsule_registry.clone();
             let st_allowance_store = ctx.allowance_store.clone();
             let st_secret_elicits = ctx.secret_elicits.clone();
@@ -2333,6 +2352,7 @@ impl ExecutionEngine for WasmEngine {
                 system_runtime: st_system_runtime,
                 runtime_owner_uid: native_owner_uid,
                 capsule_uuid,
+                runtime_generation: st_runtime_generation,
                 caller_context: None,
                 interceptor_active: false,
                 invocation_kv: None,
@@ -3044,14 +3064,7 @@ impl ExecutionEngine for WasmEngine {
         if let (Some(tokens), Some(parent)) = (&self.principal_cancel_tokens, &self.cancel_token) {
             cancel_principal_token(tokens, parent, principal);
         }
-        if let Some(processes) = &self.persistent_processes {
-            processes.shutdown_for(principal);
-        }
-        if let Some(processes) = &self.process_tracker
-            && let Ok(runtime) = tokio::runtime::Handle::try_current()
-        {
-            processes.cancel_for_principal(principal, &runtime);
-        }
+        self.sweep_processes_for(principal);
     }
 
     fn resume_for(&self, principal: &astrid_core::principal::PrincipalId) {
@@ -3065,9 +3078,7 @@ impl ExecutionEngine for WasmEngine {
 
     async fn quiesce_for(&self, principal: &astrid_core::principal::PrincipalId) {
         self.request_cancel_for(principal);
-        if let Some(tracker) = &self.principal_invocations {
-            tracker.wait_for_quiescence(principal).await;
-        }
+        self.finish_quiescence_for(principal).await;
     }
 
     async fn wait_ready(&self, timeout: std::time::Duration) -> crate::capsule::ReadyStatus {
@@ -3746,6 +3757,7 @@ async fn build_lifecycle_host_state(
         system_runtime: false,
         runtime_owner_uid: None,
         capsule_uuid: uuid::Uuid::new_v4(),
+        runtime_generation: None,
         caller_context: None,
         interceptor_active: false,
         invocation_kv: None,
