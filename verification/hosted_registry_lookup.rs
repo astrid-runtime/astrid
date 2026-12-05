@@ -15,6 +15,8 @@ spec fn uplinks_published<D>(
         after.contains_key(d.0) && after[d.0] == (owner,d))
     &&& (forall|k: u64| #[trigger] before.contains_key(k) && before[k].0 != owner ==>
         after.contains_key(k) && after[k] == before[k])
+    &&& (forall|k: u64| #[trigger] after.contains_key(k) && after[k].0 == owner ==>
+        descriptors.contains(after[k].1) && after[k].1.0 == k)
 }
 
 // Compose the production preflight and publication with no intervening
@@ -73,6 +75,10 @@ fn publish_approved_uplinks<D>(
     assert forall|k: u64| #[trigger] before.contains_key(k) && before[k].0 != owner implies
         entries@.contains_key(k) && entries@[k] == before[k] by {
         assert(entries@.contains_key(k) && entries@[k] == before[k]);
+    }
+    assert forall|k: u64| #[trigger] entries@.contains_key(k) && entries@[k].0 == owner implies
+        pending.contains(entries@[k].1) && entries@[k].1.0 == k by {
+        assert(id_of.ensures((&entries@[k].1,), k));
     }
     reveal(uplinks_published);
     assert(uplinks_published(before, entries@, owner, pending));
