@@ -26,12 +26,13 @@ pub(crate) struct OwnedWorkPermit(Arc<RuntimeWork>);
 /// Evidence that this gate is sealed and all of its permits have drained.
 pub(crate) struct DrainedWork<'a> {
     gate: &'a RuntimeWork,
-    _observation: state::DrainObservation,
+    observation: state::DrainObservation,
 }
 
 impl DrainedWork<'_> {
-    pub(crate) fn belongs_to(self, gate: &RuntimeWork) -> bool {
-        std::ptr::eq(self.gate, gate)
+    pub(crate) fn acknowledge<T>(self, gate: &RuntimeWork, identity: T) -> T {
+        assert!(std::ptr::eq(self.gate, gate));
+        self.observation.acknowledge(identity)
     }
 }
 
@@ -90,7 +91,7 @@ impl RuntimeWork {
             if let Some(observation) = self.state().observe_drain() {
                 return DrainedWork {
                     gate: self,
-                    _observation: observation,
+                    observation,
                 };
             }
             notified.await;

@@ -512,34 +512,29 @@ async fn retire_lease(
     // A callback waiting for the mutation lock still owns its lease permit.
     // Drain without either the mutation lock or the issue reservation lock.
     let drained = state.callbacks.close_and_drain().await;
-    remove_retired_lease(kernel, state, drained);
-    MountRevocation {
-        mount_id: state.issued.scope.id,
-    }
+    remove_retired_lease(kernel, state, drained)
 }
 
 fn remove_retired_lease(
     kernel: Option<&Kernel>,
     state: &Arc<StorageMountLeaseState>,
     drained: crate::runtime_work::DrainedWork<'_>,
-) {
-    assert!(drained.belongs_to(&state.callbacks));
+) -> MountRevocation {
+    let id = drained.acknowledge(&state.callbacks, state.issued.scope.id);
     if let Some(kernel) = kernel {
         // Keep path cleanup ordered against reserving the same mount ID again.
         let _issues = kernel.pending_mount_issues.lock();
         if kernel
             .storage_mounts
-            .remove_if(&state.issued.scope.id, |_, current| {
-                Arc::ptr_eq(current, state)
-            })
-            .is_none()
+            .remove_if(&id, |_, current| Arc::ptr_eq(current, state))
+            .is_some()
         {
-            return;
+            cleanup_resource(&state.resource_path, &state.callback_path);
         }
-        cleanup_resource(&state.resource_path, &state.callback_path);
     } else {
         cleanup_resource(&state.resource_path, &state.callback_path);
     }
+    MountRevocation { mount_id: id }
 }
 
 #[cfg(any(unix, windows))]

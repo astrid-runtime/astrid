@@ -24,9 +24,9 @@ fn close_before_finishing(state: &mut State) -> (drained: bool)
 
 // Once the production gate seals, an arbitrary number of existing
 // admissions can drain, and no intervening admission changes that count.
-fn drain_sealed_mount(state: &mut State, mut remaining: usize)
+fn drain_sealed_mount<T>(state: &mut State, mut remaining: usize, id: T) -> (receipt: T)
     requires old(state).parts() == (true, remaining),
-    ensures final(state).parts() == (true, 0usize),
+    ensures final(state).parts() == (true, 0usize), receipt == id,
 {
     while remaining > 0
         invariant state.parts() == (true, remaining),
@@ -44,6 +44,10 @@ fn drain_sealed_mount(state: &mut State, mut remaining: usize)
     assert(acknowledged.is_some());
     let late = state.admit();
     assert(!late);
+    match acknowledged {
+        Some(observation) => observation.acknowledge(id),
+        None => { assert(false); id },
+    }
 }
 
 // A mount callback has separate permits for its lifetime and its backend entry.

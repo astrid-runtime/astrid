@@ -14,6 +14,15 @@ pub(super) struct DrainObservation {
     _private: (),
 }
 
+impl DrainObservation {
+    /// Attach the identity selected by the caller to this observation.
+    pub(super) fn acknowledge<T>(self, identity: T) -> (acknowledged: T)
+        ensures acknowledged == identity,
+    {
+        identity
+    }
+}
+
 impl State {
     pub(super) closed spec fn parts(&self) -> (bool, usize) {
         (self.closing, self.active)
