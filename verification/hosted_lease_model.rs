@@ -130,6 +130,29 @@ fn disable_after_registered_alias_rebind(
     )
 }
 
+// Startup consumes the same pair presented for publication, or the caller
+// gets that exact pair back and can roll back the prepared listener.
+fn publish_prepared_mount<R,L,H,Insert,Start>(
+    reservation: &mut Reservation<R>, matches_scope: bool, candidate: (L,H),
+    insert: Insert, start: Start,
+) -> (result: Result<(),(L,H)>)
+    where Insert: FnOnce(&(L,H)), Start: FnOnce((L,H)),
+    requires matches_scope && *old(reservation) is Preparing ==> (
+        insert.requires((&candidate,)) && start.requires((candidate,))),
+    ensures
+        (result is Ok) == (matches_scope && *old(reservation) is Preparing),
+        result is Ok ==> insert.ensures((&candidate,), ()) && start.ensures((candidate,), ()),
+        result is Err ==> result == Err(candidate),
+{
+    let install = |selected: (L,H)|
+        requires selected == candidate, insert.requires((&selected,)), start.requires((selected,)),
+        ensures insert.ensures((&selected,), ()) && start.ensures((selected,), ()),
+    {
+        crate::mount_reservation::install_before_start(selected, insert, start);
+    };
+    reservation.install_or_return(matches_scope, candidate, install)
+}
+
 // Interpret the issue map entry, listener publication and per-lease revoked bit.
 // Their synchronization and the transport's process lifetime are adapter obligations.
 struct RuntimeLease<T,B> {

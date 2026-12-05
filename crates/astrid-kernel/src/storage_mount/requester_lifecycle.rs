@@ -174,19 +174,20 @@ impl<'a> Issue<'a> {
             && std::ptr::eq(self.issues, &raw const kernel.pending_mount_issues);
         self.publish(
             |requester| matches_mount && requester == &scope.requester,
-            listener,
-            |selected_listener| {
+            (Arc::clone(state), listener),
+            |candidate| {
                 super::lease_authority::reservation::install_before_start(
-                    Arc::clone(state),
-                    |selected| {
+                    candidate,
+                    |(selected, _)| {
                         kernel
                             .storage_mounts
                             .insert(selected.issued.scope.id, Arc::clone(selected));
                     },
-                    |published| start_listener(published, selected_listener),
+                    |(published, selected_listener)| start_listener(published, selected_listener),
                 );
             },
         )
+        .map_err(|(_, listener)| listener)
     }
 
     fn publish<L>(
