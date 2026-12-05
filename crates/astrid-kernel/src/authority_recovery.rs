@@ -20,15 +20,23 @@ impl RetirementSink<PrincipalId> for RecoveringStores<'_> {
     type Error = std::io::Error;
 
     fn restore(&mut self, alias: PrincipalId) -> Result<(), Self::Error> {
-        let fence = self
-            .capabilities
-            .restore_principal_retirement(alias.clone());
-        self.allowances
-            .restore_principal_retirement(fence)
-            .map_err(std::io::Error::other)?;
-        self.devices
-            .restore_principal_retirement(alias)
-            .map_err(std::io::Error::other)
+        publication::restore_alias(
+            &alias,
+            |alias| {
+                self.capabilities
+                    .restore_principal_retirement(alias.clone())
+            },
+            |fence| {
+                self.allowances
+                    .restore_principal_retirement(fence)
+                    .map_err(std::io::Error::other)
+            },
+            |alias| {
+                self.devices
+                    .restore_principal_retirement(alias.clone())
+                    .map_err(std::io::Error::other)
+            },
+        )
     }
 }
 

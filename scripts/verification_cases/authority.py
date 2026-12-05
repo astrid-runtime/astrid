@@ -14,6 +14,11 @@ def defects():
     storage = "recovery_observes_acknowledged_markers"
     return [
         (
+            "retirement recovery skips the signed device admission fence",
+            Path("crates/astrid-kernel/src/authority_recovery/publication.rs"),
+            lambda text: replace_once(text, "    device(alias)\n", "    Ok(())\n"),
+        ),
+        (
             "restart enumerates revoked markers twice and drops consumption",
             AUTHORITY,
             lambda text: replace_once(text, "[Self::Revoked, Self::Consumed]", "[Self::Revoked, Self::Revoked]"),

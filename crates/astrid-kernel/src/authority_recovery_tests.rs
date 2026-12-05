@@ -26,7 +26,7 @@ fn grant(alias: &PrincipalId) -> Allowance {
 }
 
 #[tokio::test]
-async fn restored_fences_cover_legacy_and_renamed_reservations_in_both_stores() {
+async fn restored_fences_cover_legacy_and_renamed_reservations_and_device_admission() {
     let retained = PrincipalId::new("retained").unwrap();
     let renamed = PrincipalId::new("renamed").unwrap();
     let legacy = PrincipalId::new("legacy").unwrap();
@@ -81,6 +81,15 @@ async fn restored_fences_cover_legacy_and_renamed_reservations_in_both_stores() 
 
     for (alias, expected) in cases {
         assert_eq!(capabilities.is_principal_retiring(&alias).await, expected);
+        let challenge = devices.challenge(alias.clone());
+        if expected {
+            assert!(matches!(
+                challenge,
+                Err(astrid_core::profile::device_sessions::DeviceSessionError::PrincipalRetiring)
+            ));
+        } else {
+            assert!(challenge.is_ok());
+        }
         assert_eq!(allowances.count_for(&alias), usize::from(!expected));
         let result = allowances.add_allowance(grant(&alias));
         if expected {
