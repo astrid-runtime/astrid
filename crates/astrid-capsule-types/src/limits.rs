@@ -165,6 +165,9 @@ pub struct CapsuleRuntimeLimits {
     /// grows lazily toward it. (Run-loop and `host_process` capsules are pinned
     /// to a single Store regardless and ignore this.)
     pub instance_pool_size: usize,
+    /// Wait budget for live restart drainage and the manual unload/removal
+    /// view-lock and response waits.
+    pub restart_quiesce_timeout: Duration,
 }
 
 impl CapsuleRuntimeLimits {
@@ -188,6 +191,7 @@ impl CapsuleRuntimeLimits {
             instance_pool_size: instance_pool_size
                 .unwrap_or_else(host_instance_pool_size_default)
                 .max(1),
+            restart_quiesce_timeout: Duration::from_secs(60),
         }
     }
 

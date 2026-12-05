@@ -207,6 +207,12 @@ fn validate_timeouts(config: &Config) -> ConfigResult<()> {
             message: "daemon_ready_secs must be greater than 0".to_owned(),
         });
     }
+    if t.restart_quiesce_secs == 0 {
+        return Err(ConfigError::ValidationError {
+            field: "timeouts.restart_quiesce_secs".to_owned(),
+            message: "restart_quiesce_secs must be greater than 0".to_owned(),
+        });
+    }
 
     Ok(())
 }
@@ -653,6 +659,17 @@ mod tests {
         let mut config = Config::default();
         config.timeouts.daemon_ready_secs = 0;
         assert!(validate(&config).is_err());
+    }
+
+    #[test]
+    fn test_invalid_restart_quiesce_timeout_zero() {
+        let mut config = Config::default();
+        config.timeouts.restart_quiesce_secs = 0;
+        assert!(matches!(
+            validate(&config),
+            Err(ConfigError::ValidationError { field, .. })
+                if field == "timeouts.restart_quiesce_secs"
+        ));
     }
 
     #[test]

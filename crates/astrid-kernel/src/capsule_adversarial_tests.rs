@@ -281,12 +281,14 @@ async fn workspace_portal_discovery_and_runtime_keep_the_selected_hosted_portal(
         )
         .unwrap();
 
+    let work = kernel.runtime_work.admit().unwrap();
     let runtime = kernel
         .build_capsule_runtime(
             manifest,
             &portal_capsule,
             Some(&PrincipalId::default()),
             runtime_id,
+            &work,
         )
         .await;
     let captured = CONTEXT_CAPTURE
@@ -321,7 +323,7 @@ async fn workspace_portal_discovery_and_runtime_keep_the_selected_hosted_portal(
             panic!("workspace runtime must retain the selected HostedPortal, got {other:?}")
         },
     }
-    capsule.unload().await.expect("unload static test capsule");
+    capsule.cleanup().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -765,6 +767,8 @@ async fn materialized_child_symlink_is_rejected() {
         .unwrap_err();
     assert!(error.to_string().contains("redirect"), "{error:#}");
 }
+
+mod restart_tests;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn same_runtime_durable_upgrade_materializes_a_new_live_source() {

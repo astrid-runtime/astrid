@@ -381,6 +381,7 @@ pub(super) struct PrincipalInvocationTracker {
 
 #[derive(Default)]
 struct PrincipalInvocationState {
+    retired_all: bool,
     retired: std::collections::HashSet<astrid_core::PrincipalId>,
     active: std::collections::HashMap<astrid_core::PrincipalId, usize>,
 }
@@ -405,7 +406,7 @@ impl PrincipalInvocationTracker {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.retired.contains(principal) {
+        if state.retired_all || state.retired.contains(principal) {
             return None;
         }
         *state.active.entry(principal.clone()).or_default() += 1;
@@ -421,6 +422,31 @@ impl PrincipalInvocationTracker {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retired
             .insert(principal.clone());
+    }
+
+    fn retire_all(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retired_all = true;
+    }
+
+    async fn wait_for_all(&self) {
+        loop {
+            let notified = self.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .active
+                .is_empty()
+            {
+                return;
+            }
+            notified.await;
+        }
     }
 
     fn resume(&self, principal: &astrid_core::PrincipalId) {
@@ -2999,6 +3025,9 @@ impl ExecutionEngine for WasmEngine {
 
     fn retire(&self) {
         self.route_admission_gate.retire();
+        if let Some(tracker) = &self.principal_invocations {
+            tracker.retire_all();
+        }
     }
 
     async fn unload(&mut self) -> CapsuleResult<()> {
@@ -3080,6 +3109,20 @@ impl ExecutionEngine for WasmEngine {
     async fn quiesce_for(&self, principal: &astrid_core::principal::PrincipalId) {
         self.request_cancel_for(principal);
         self.finish_quiescence_for(principal).await;
+    }
+
+    async fn quiesce_all(&self) {
+        self.request_cancel();
+        if let Some(tracker) = &self.principal_invocations {
+            tracker.retire_all();
+            tracker.wait_for_all().await;
+        }
+        // A run-loop invocation does not pass through invoke_interceptor's
+        // principal tracker. Cancellation is requested above; wait until its
+        // Store-owning task has actually exited before replacement publishes.
+        while self.run_handles.iter().any(|handle| !handle.is_finished()) {
+            astrid_runtime::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     }
 
     async fn wait_ready(&self, timeout: std::time::Duration) -> crate::capsule::ReadyStatus {
@@ -3592,6 +3635,15 @@ impl ExecutionEngine for WasmEngine {
     }
 
     fn check_health(&self) -> crate::capsule::CapsuleState {
+        // A restart deadline deliberately leaves the retired generation in
+        // the registry with its routes closed. Report it as failed so the
+        // health monitor can retry after backoff instead of treating a
+        // non-running interceptor pool as recovered.
+        if !self.route_admission_gate.is_published() {
+            return crate::capsule::CapsuleState::Failed(
+                "WASM runtime generation is not published".into(),
+            );
+        }
         // Any worker's run task finishing means its loop exited unexpectedly
         // — treat the capsule as failed, including the `bind_workers > 1` case.
         if self.run_handles.iter().any(|h| h.is_finished()) {
@@ -4369,11 +4421,39 @@ fn wasm_exports_contain(name: &str, wasm_bytes: &[u8]) -> bool {
 }
 
 #[cfg(test)]
+#[path = "run_quiescence_tests.rs"]
+mod run_quiescence_tests;
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use super::*;
     use astrid_events::ipc::Topic;
+
+    #[tokio::test]
+    async fn instance_retirement_drains_unregistered_principals() {
+        let tracker = Arc::new(PrincipalInvocationTracker::default());
+        let caller = astrid_core::PrincipalId::new("unregistered-caller").unwrap();
+        let admitted = tracker.begin(&caller).unwrap();
+        tracker.retire_all();
+        assert!(tracker.begin(&caller).is_none());
+        assert!(
+            tracker
+                .begin(&astrid_core::PrincipalId::default())
+                .is_none()
+        );
+        let mut wait = Box::pin(tracker.wait_for_all());
+        assert!(
+            std::future::Future::poll(
+                wait.as_mut(),
+                &mut std::task::Context::from_waker(std::task::Waker::noop())
+            )
+            .is_pending()
+        );
+        drop(admitted);
+        wait.await;
+    }
 
     #[test]
     fn runtime_scope_is_the_only_system_authority_source() {
