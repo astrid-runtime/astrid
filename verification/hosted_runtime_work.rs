@@ -178,6 +178,7 @@ fn revoke_mount_then_restart<G, P, E, R, F, L, C: FnOnce() -> bool>(
     operation: crate::storage_filesystem::StorageFilesystemOperationV1,
     replacement_live: bool,
     compare_previous_credential: C,
+    old_listener_attempts: usize,
 ) -> (result: (R, L, crate::storage_callback::Admission<L, crate::storage_filesystem::StorageFilesystemOperationV1>))
     where F: FnOnce(&(), &(G, P), E) -> R,
     requires
@@ -195,7 +196,7 @@ fn revoke_mount_then_restart<G, P, E, R, F, L, C: FnOnce() -> bool>(
 {
     let completed = finish_admitted_mount_effect(state, peers, guard, callback, effect, sink);
     let receipt = drain_sealed_mount(state, peers, revoked_id);
-    refuse_after_mount_receipt(state, 1);
+    refuse_after_mount_receipt(state, old_listener_attempts);
     let admission = crate::lease_model::previous_credential_cannot_enter_fresh_listener(
         replacement, operation, replacement_live, true, compare_previous_credential,
     );
