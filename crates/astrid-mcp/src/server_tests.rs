@@ -1106,10 +1106,10 @@ fn test_build_sandboxed_command_resolves_absolute_binary_path() {
 
 #[test]
 fn test_sandbox_policy_off_is_direct_opt_out() {
-    // `ASTRID_SANDBOX_POLICY=off` is the Linux builder opt-out. It must not
-    // grow a sandbox prefix, and it is not the confinement guarantee.
-    // Non-Linux admission never reaches this builder, so `off` does not admit
-    // an untrusted server there.
+    // The sandbox builder still returns a direct command for `Off`. That is
+    // not admission: untrusted MCP refuses `ASTRID_SANDBOX_POLICY=off` before
+    // this builder on Linux, and non-Linux admission never reaches it.
+    // This test must not grow a sandbox prefix, and it does not spawn.
     let manager = ServerManager::new(ServersConfig::default())
         .with_workspace_root(std::env::temp_dir().join("astrid-test-workspace"))
         .with_sandbox_policy(astrid_workspace::SandboxPolicy::Off);

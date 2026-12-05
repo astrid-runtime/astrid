@@ -472,7 +472,7 @@ impl ServerManager {
                 .sandbox_prefix()
                 .map_err(|e| McpError::ServerStartFailed {
                     name: name.to_string(),
-                    reason: e.to_string(),
+                    reason: native_stdio::sandbox_unavailable_without_off_escape(&e.to_string()),
                 });
 
         let mut prepared = command::assemble_child(

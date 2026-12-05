@@ -8,8 +8,8 @@
 //! boot cannot use it to quiesce an orphan.
 //!
 //! Linux untrusted launches use the sandbox builder. Required policy wraps
-//! them in bubblewrap or refuses if bubblewrap is unavailable. `off` starts
-//! the resolved binary directly and is outside the confinement guarantee.
+//! them in bubblewrap or refuses if bubblewrap is unavailable. The startup
+//! path refuses `off` before command preparation.
 //!
 //! `trusted = true` is an operator exclusion on every host. The process is
 //! not sandboxed, inherits the daemon environment except
@@ -29,8 +29,7 @@ pub(super) enum NativeStdioLaunch {
     /// No custody claim.
     Direct,
     /// Linux untrusted launch. Required policy wraps with bubblewrap or
-    /// refuses. `off` is a direct opt-out inside the builder, so this variant
-    /// does not mean the process is confined. This is not a restart journal.
+    /// refuses. Startup refuses `off` before the builder.
     ///
     /// Only Linux constructs this variant. It remains part of the type so
     /// every host matches the same launch decision.
@@ -46,7 +45,7 @@ pub(super) enum NativeStdioLaunch {
 ///
 /// Untrusted Linux launches go through the sandbox builder. Required policy
 /// wraps them in bubblewrap or refuses if bubblewrap is unavailable. `off`
-/// is an explicit direct opt-out on Linux and is not a confinement claim.
+/// is refused at startup before command preparation.
 /// Every other host refuses untrusted launches. `off` does not admit them.
 /// Capsule-declared host engines are untrusted and use this same decision.
 /// WASM guest process spawns are a separate path.
@@ -67,6 +66,51 @@ pub(super) fn native_stdio_launch(config: &ServerConfig) -> McpResult<NativeStdi
                 .to_owned(),
         }),
     }
+}
+
+/// MCP-facing text for a missing OS sandbox.
+///
+/// Only the unavailable-sandbox sentence that offers `ASTRID_SANDBOX_POLICY=off`
+/// is rewritten. Other sandbox errors pass through unchanged. Untrusted Linux
+/// MCP refuses that policy before the builder runs, so this keeps the
+/// diagnostic and drops that escape.
+pub(super) fn sandbox_unavailable_without_off_escape(workspace_error: &str) -> String {
+    const OFF_ESCAPE: &str = "To run without the sandbox anyway";
+    let Some(index) = workspace_error.find(OFF_ESCAPE) else {
+        return workspace_error.trim_end().to_owned();
+    };
+    let diagnostic = workspace_error[..index].trim_end();
+    format!(
+        "{diagnostic} Restore bubblewrap, or set `trusted = true` for the unsandboxed operator exclusion."
+    )
+}
+
+/// Stable reason for refusing untrusted Linux stdio when the sandbox policy is off.
+#[cfg(any(test, target_os = "linux"))]
+const UNTRUSTED_LINUX_SANDBOX_OFF: &str =
+    "untrusted native MCP cannot launch on Linux when the sandbox policy is off";
+
+/// Admit an untrusted Linux stdio launch under the effective sandbox policy.
+///
+/// `Required` may continue into the sandbox builder, which still refuses when
+/// bubblewrap cannot be applied. `Off` is an authorization failure here, before
+/// any process is created. This does not change `sandbox_prefix`: other
+/// subprocess capsules still use `Off` as a constructor mode.
+///
+/// # Errors
+///
+/// Returns [`McpError::AuthorizationFailed`] when `policy` is
+/// [`astrid_workspace::SandboxPolicy::Off`].
+#[cfg(any(test, target_os = "linux"))]
+pub(super) fn admit_untrusted_linux_sandbox(
+    policy: astrid_workspace::SandboxPolicy,
+) -> McpResult<()> {
+    if policy == astrid_workspace::SandboxPolicy::Off {
+        return Err(McpError::AuthorizationFailed {
+            reason: UNTRUSTED_LINUX_SANDBOX_OFF.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

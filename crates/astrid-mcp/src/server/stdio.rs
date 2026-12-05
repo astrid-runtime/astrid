@@ -139,7 +139,18 @@ impl<'a> StdioStart<'a> {
         let config = self.registration.config();
         // Untrusted non-Linux native servers have no durable process custody.
         // Refuse before constructing or spawning their command.
+        #[cfg(not(target_os = "linux"))]
         super::native_stdio::native_stdio_launch(config)?;
+        #[cfg(target_os = "linux")]
+        if super::native_stdio::native_stdio_launch(config)?
+            == super::native_stdio::NativeStdioLaunch::UntrustedLinux
+        {
+            super::native_stdio::admit_untrusted_linux_sandbox(
+                self.manager
+                    .sandbox_policy_override
+                    .unwrap_or_else(astrid_workspace::SandboxPolicy::from_env),
+            )?;
+        }
         let command = config.command.as_ref().ok_or_else(|| {
             McpError::ConfigError(format!("No command specified for stdio server {name}"))
         })?;
