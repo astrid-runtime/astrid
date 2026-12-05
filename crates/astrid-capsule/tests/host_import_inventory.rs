@@ -200,6 +200,30 @@ fn guest_ipc_effect_register_names_every_resolved_import_and_drop() {
     );
 }
 
+#[test]
+fn guest_identity_effect_register_names_every_resolved_import_and_drop() {
+    effect_register_names_every_resolved_import_and_drop(
+        "### Guest identity effect register",
+        "astrid:identity/host@1.0.0",
+    );
+}
+
+#[test]
+fn request_context_effect_register_names_every_resolved_import_and_drop() {
+    effect_register_names_every_resolved_import_and_drop(
+        "### Request-context effect register",
+        "astrid:request-context/host@1.0.0",
+    );
+}
+
+#[test]
+fn guest_uplink_effect_register_names_every_resolved_import_and_drop() {
+    effect_register_names_every_resolved_import_and_drop(
+        "### Guest uplink effect register",
+        "astrid:uplink/host@1.0.0",
+    );
+}
+
 fn effect_register_names_every_resolved_import_and_drop(section_name: &str, interface_name: &str) {
     let register = include_str!("../../../verification/hosted-guest-effect-register.md");
     let table = register

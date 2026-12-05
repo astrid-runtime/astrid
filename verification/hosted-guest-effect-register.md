@@ -321,6 +321,43 @@ receiver notification channel.
 | `get-interceptor-bindings` | Discloses the Store's captured interceptor handle, action and topic metadata | `ipc.rs` | Bind the snapshot to this capsule generation and prevent stale or foreign metadata disclosure. |
 | `[drop]subscription` | Deletes the selected resource-table entry and decrements the subscription count after success | `ipc/subscription.rs` | Bind the exact receiver disposal and count to its owner; account for concurrent delivery and cancellation. |
 
+### Guest identity effect register
+
+These rows exhaust `astrid:identity/host@1.0.0`. Each method holds invocation
+and device guards while a single owned `IdentityEffect` selects both the
+security operation and backend operands. The selector does not itself prove
+the storage backend's actual target, persistence or cancellation behavior.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `identity-resolve` | Reads the platform/user link and discloses the linked Astrid user | `identity.rs` | Bind request operands, checked operation, actual lookup and returned user. |
+| `identity-link` | Writes a platform/user link to the parsed Astrid user UUID | `identity.rs` | Bind both identities, method and durable store write to the checked effect. |
+| `identity-unlink` | Removes the platform/user link or reports it missing | `identity.rs` | Bind the removed link and result to the checked target under races. |
+| `identity-create-user` | Creates a user with optional display name and returns its UUID | `identity.rs` | Bind the created identity and durable commit to this admitted invocation. |
+| `identity-list-links` | Lists and discloses links for the parsed Astrid user UUID | `identity.rs` | Bind each returned link to the requested user and backend snapshot. |
+
+### Request-context effect register
+
+Both rows exhaust `astrid:request-context/host@1.0.0`. They borrow the supplied
+TCP-stream representation and project host-bound identity; a signed stream
+uses its live socket binding while Unix/TCP streams use Store registration.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `connection-owner` | Discloses the selected stream's host-bound request owner, if present | `request_context.rs` | Bind representation, live socket or registration, owner and returned string through retirement. |
+| `connection-principal` | Discloses the selected stream's host-bound principal, if present | `request_context.rs` | Bind representation, live socket or registration, principal and returned string through retirement. |
+
+### Guest uplink effect register
+
+These rows exhaust `astrid:uplink/host@1.0.0`. Registration creates a
+receive-only descriptor. Send selects an existing descriptor and attempts a
+nonblocking enqueue of an inbound message; a full channel returns `false`.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `uplink-register` | Registers a receive-only uplink descriptor for this capsule and returns its ID | `uplink.rs` | Bind capability, checked name/platform, capsule source, descriptor and registered ID under retirement. |
+| `uplink-send` | Enqueues an inbound message through the selected registered uplink, returning whether it was queued | `uplink.rs` | Bind descriptor ID, platform user, content and actual channel enqueue to the admitted call and lifetime. |
+
 ### Guest command approvals
 
 A guest prompt subscribes to its UUID-specific reply topic before publication. Command approval and local-egress consent use the same checked comparison of the responder's stamped principal and authenticated request owner. Both classify the reply bytes using the exact three wire spellings for one-shot, session and persistent consent. Every other byte string yields denial.
