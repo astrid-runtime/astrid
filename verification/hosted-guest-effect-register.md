@@ -385,6 +385,10 @@ the legacy path. A separate `has-secret` guard holds device admission through
 the backing presence lookup. These are production fences exercised by focused
 regressions, not yet a machine-checked correspondence from the WIT call and
 selected native secret store to the actual publication, disclosure or write.
+The source-included admission wrapper is checked by Verus: if admission fails,
+the callback does not run; on success, it receives the exact retained guard.
+The production prompt paths use that wrapper. The native session binding,
+event-bus publication and eventual guest result remain refinement boundaries.
 
 | WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
 | --- | --- | --- | --- |

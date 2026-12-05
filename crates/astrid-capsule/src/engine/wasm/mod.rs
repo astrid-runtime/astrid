@@ -76,6 +76,7 @@ use compiled::CompiledWasmArtifact;
 pub use compiled::{COMPILED_ENGINE_ABI, CompiledWasmCache};
 #[cfg(test)]
 mod fuel_scheduling_tests;
+mod guest_effect_admission;
 mod guest_kv;
 mod guest_uplink;
 pub mod host;

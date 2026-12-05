@@ -179,6 +179,8 @@ mod hosted_process_command;
 mod guest_kv_dispatch;
 #[path = "../crates/astrid-capsule/src/engine/wasm/guest_uplink.rs"]
 mod guest_uplink;
+#[path = "../crates/astrid-capsule/src/engine/wasm/guest_effect_admission.rs"]
+mod guest_effect_admission;
 mod hosted_uplink_model;
 mod hosted_wal_model;
 

@@ -19,10 +19,11 @@ const MAX_ELICIT_TIMEOUT_MS: u64 = 120_000;
 /// Admit the original caller at the publication edge without retaining its
 /// device session across the potentially long wait for a human response.
 fn publish_for_caller<T>(state: &HostState, publish: impl FnOnce() -> T) -> Result<T, ErrorCode> {
-    let _device = state
-        .begin_device_operation()
-        .map_err(|()| ErrorCode::Cancelled)?;
-    Ok(publish())
+    crate::engine::wasm::guest_effect_admission::with_guard(
+        || state.begin_device_operation(),
+        |_device| publish(),
+    )
+    .map_err(|()| ErrorCode::Cancelled)
 }
 
 #[path = "elicit/hosted_settlement.rs"]
