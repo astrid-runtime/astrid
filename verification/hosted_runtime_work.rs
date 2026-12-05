@@ -215,10 +215,21 @@ fn refuse_after_mount_receipt(state: &mut State, mut attempts: usize)
     {
         let admitted = state.admit();
         assert(!admitted);
-        let reply = state.while_open(|| ());
-        assert(reply.is_none());
+        let stale_notice = refuse_closed_mount_reply(state, false);
+        assert(stale_notice.is_none());
+        let result_reply = refuse_closed_mount_reply(state, true);
+        assert(result_reply.is_none());
         attempts -= 1;
     }
+}
+
+fn refuse_closed_mount_reply(state: &State, requires_live: bool) -> (result: Option<Option<()>>)
+    requires state.parts().0,
+    ensures result.is_none(),
+{
+    state.while_open(|| {
+        crate::storage_callback::poll_reply(requires_live, || (), |_| None)
+    })
 }
 
 fn expire_mount_reply_before_poll<T, P, L>(
