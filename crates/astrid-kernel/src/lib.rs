@@ -31,6 +31,8 @@ mod audit_retirement_tests;
 pub mod audit_sink;
 mod authority_recovery;
 #[cfg(test)]
+mod authority_recovery_tests;
+#[cfg(test)]
 mod authority_restart_tests;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod boot_policy;
