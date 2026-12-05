@@ -165,6 +165,9 @@ mod tests {
             "linked/up/outside-tool",
             "../outside-tool",
             slice.as_str(),
+            // A directory entry takes the architecture-slice branch, where the
+            // slice itself is the link that leaves the capsule.
+            "fat",
         ] {
             let error = resolve(command, &root).expect_err(command);
             assert!(
@@ -212,6 +215,11 @@ mod tests {
         fs::write(root.join("bin").join("tool"), []).unwrap();
 
         let error = resolve("bin/tool", &root).expect_err("non-UTF-8 path");
-        assert!(error.to_string().contains("is not valid UTF-8"), "{error}");
+        let message = error.to_string();
+        assert!(message.contains("is not valid UTF-8"), "{message}");
+        assert!(
+            message.contains(&root.display().to_string()),
+            "refusal must name the path: {message}"
+        );
     }
 }
