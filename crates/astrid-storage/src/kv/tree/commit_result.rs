@@ -164,11 +164,24 @@ mod tests {
                 generation: RootGeneration::new(generation),
                 commit: commit_id,
             };
-            assert_eq!(
-                validate_root(Some(prior), commit_id, returned).is_ok(),
-                accepted,
-                "generation {generation}"
-            );
+            let fake = FakeEngine {
+                returned: Ok(crate::engine::CommitOutcome::for_test(returned)),
+            };
+            let transaction =
+                RootTransaction::new("alice".to_owned(), Some(prior), commit_id, Vec::new());
+            let result = commit(&fake, transaction);
+            if accepted {
+                assert!(matches!(
+                    result,
+                    Ok(CommitResult::Published { owner, root })
+                        if owner == "alice" && root == returned
+                ));
+            } else {
+                assert!(
+                    matches!(result, Err(KvProjectionError::Engine(_))),
+                    "generation {generation}"
+                );
+            }
         }
     }
 
