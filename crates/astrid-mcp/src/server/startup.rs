@@ -164,15 +164,16 @@ pub(super) async fn startup_failure(
 
 /// MCP-facing text for a missing OS sandbox.
 ///
-/// Workspace errors still tell other capsules to set `ASTRID_SANDBOX_POLICY=off`.
-/// Untrusted Linux MCP refuses that policy before the builder runs, so this
-/// keeps the diagnostic and drops that escape.
+/// Only the unavailable-sandbox sentence that offers `ASTRID_SANDBOX_POLICY=off`
+/// is rewritten. Other sandbox errors pass through unchanged. Untrusted Linux
+/// MCP refuses that policy before the builder runs, so this keeps the
+/// diagnostic and drops that escape.
 pub(super) fn sandbox_unavailable_without_off_escape(workspace_error: &str) -> String {
     const OFF_ESCAPE: &str = "To run without the sandbox anyway";
-    let diagnostic = match workspace_error.find(OFF_ESCAPE) {
-        Some(index) => workspace_error[..index].trim_end(),
-        None => workspace_error.trim_end(),
+    let Some(index) = workspace_error.find(OFF_ESCAPE) else {
+        return workspace_error.trim_end().to_owned();
     };
+    let diagnostic = workspace_error[..index].trim_end();
     format!(
         "{diagnostic} Restore bubblewrap, or set `trusted = true` for the unsandboxed operator exclusion."
     )
@@ -336,6 +337,15 @@ mod tests {
         assert!(
             reason.contains("trusted = true"),
             "hint must name the operator exclusion: {reason}"
+        );
+    }
+
+    #[test]
+    fn unrelated_sandbox_error_stays_verbatim() {
+        let workspace = "sandbox path validation failed: relative bind";
+        assert_eq!(
+            super::sandbox_unavailable_without_off_escape(workspace),
+            workspace
         );
     }
 
