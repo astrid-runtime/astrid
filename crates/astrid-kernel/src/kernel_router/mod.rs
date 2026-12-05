@@ -468,26 +468,38 @@ async fn handle_request(
             );
             let task_kernel = Arc::clone(&kernel);
             let task_caller = caller.clone();
+            let operation = match &req {
+                KernelRequest::ReloadCapsule { id } => ("reload", id.clone()),
+                KernelRequest::UnloadCapsule { id } => ("unload", id.clone()),
+                KernelRequest::RemoveCapsule { id, .. } => ("remove", id.clone()),
+                _ => unreachable!("only capsule lifecycle requests are dispatched here"),
+            };
             let mut task = astrid_runtime::spawn(async move {
                 let _slot = slot;
                 let _work = request_work;
                 capsule_lifecycle_response(&task_kernel, req, &task_caller, admitted_uid).await
             });
-            let res = if bound_wait {
+            let (res, timed_out) = if bound_wait {
                 match astrid_runtime::time::timeout(
                     kernel.runtime_limits.restart_quiesce_timeout,
                     &mut task,
                 )
                 .await
                 {
-                    Ok(result) => result.unwrap_or_else(lifecycle_task_failed),
-                    Err(_) => KernelResponse::Error(
-                        "capsule lifecycle request timed out; the operation may still be running"
-                            .into(),
+                    Ok(result) => (result.unwrap_or_else(lifecycle_task_failed), false),
+                    Err(_) => (
+                        KernelResponse::Error(
+                            "capsule lifecycle request timed out; the operation may still be running"
+                                .into(),
+                        ),
+                        true,
                     ),
                 }
             } else {
-                task.await.unwrap_or_else(lifecycle_task_failed)
+                (
+                    (&mut task).await.unwrap_or_else(lifecycle_task_failed),
+                    false,
+                )
             };
             drop(pinger);
             publish_response_for(
@@ -498,6 +510,20 @@ async fn handle_request(
                 recipient,
                 res,
             );
+            if timed_out {
+                let (method, capsule_id) = operation;
+                let result = task.await.unwrap_or_else(lifecycle_task_failed);
+                match result {
+                    KernelResponse::Error(error) => tracing::warn!(
+                        method, %capsule_id, %caller, %error,
+                        "Capsule lifecycle operation failed after response timeout"
+                    ),
+                    result => tracing::info!(
+                        method, %capsule_id, %caller, ?result,
+                        "Capsule lifecycle operation finished after response timeout"
+                    ),
+                }
+            }
         });
         return;
     }
