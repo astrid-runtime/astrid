@@ -29,6 +29,7 @@ fn publish_approved_uplinks<D>(
     requires hash_map_inv(old(entries)),
         vstd::std_specs::hash::builds_valid_hashers::<std::hash::RandomState>(),
     ensures
+        hash_map_inv(final(entries)),
         conflict.is_some() ==> final(entries)@ == old(entries)@,
         conflict.is_none() ==> uplinks_published(old(entries)@, final(entries)@, owner, descriptors@),
 {
@@ -83,6 +84,24 @@ fn publish_approved_uplinks<D>(
     reveal(uplinks_published);
     assert(uplinks_published(before, entries@, owner, pending));
     None
+}
+
+// Observe the exact descriptor returned by the production lookup after publication.
+// A refused publication leaves lookup intact.
+fn lookup_after_uplink_replacement<'a,D>(
+    entries: &'a mut HashMap<u64, (u64, (u64,D))>,
+    owner: u64, descriptors: Vec<(u64,D)>, key: u64,
+) -> (receipt: (Option<u64>, Option<&'a (u64,D)>))
+    requires hash_map_inv(old(entries)),
+        vstd::std_specs::hash::builds_valid_hashers::<std::hash::RandomState>(),
+    ensures
+        receipt.1 == if final(entries)@.contains_key(key) { Some(&final(entries)@[key].1) } else { None },
+        receipt.0.is_some() ==> final(entries)@ == old(entries)@,
+        receipt.0.is_none() ==> uplinks_published(old(entries)@, final(entries)@, owner, descriptors@),
+{
+    let conflict = publish_approved_uplinks(entries, owner, descriptors);
+    let descriptor = crate::uplink_index::descriptor(entries, &key);
+    (conflict, descriptor)
 }
 
 // The key model for the derived native identity remains an explicit premise.
