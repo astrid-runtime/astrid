@@ -68,6 +68,34 @@ impl<R> Reservation<R> {
     }
 }
 
+/// A publication candidate exists only after the private endpoint and its
+/// manifest are prepared. Rollback consumes the exact bound handle.
+pub(crate) fn prepare_publication<L, P, E, Write, Rollback>(
+    bound: Result<L, E>, write: Write, rollback: Rollback,
+) -> (candidate: Result<(L, P), E>)
+    where Write: FnOnce() -> Result<P, E>, Rollback: FnOnce(L),
+    requires match bound {
+        Err(_) => true,
+        Ok(listener) => write.requires(()) && rollback.requires((listener,)),
+    },
+    ensures match bound {
+        Err(error) => candidate == Err(error),
+        Ok(listener) => match candidate {
+            Ok((selected, manifest)) => selected == listener && write.ensures((), Ok(manifest)),
+            Err(error) => write.ensures((), Err(error)) && rollback.ensures((listener,), ()),
+        },
+    },
+{
+    let listener = bound?;
+    match write() {
+        Ok(manifest) => Ok((listener, manifest)),
+        Err(error) => {
+            rollback(listener);
+            Err(error)
+        },
+    }
+}
+
 /// A stable disable has the same retirement scope as delete. If the alias
 /// changed, a captured registered UID cannot retire its management replacement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

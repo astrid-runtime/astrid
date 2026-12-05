@@ -622,18 +622,17 @@ success response takes its mount ID from the completed revocation receipt.
 Administrative sync takes its success ID from the selected lease only after
 the backend reports success. The checked receipt constructor propagates a
 backend error without issuing an acknowledgement.
-Registry removal checks that the entry still points to the drained
-allocation while holding the issue lock. A delayed retirement skips
-registry removal and path cleanup when another allocation occupies the key.
-Verus checks the production cleanup selection: it returns the exact drained
-lease only when the removal adapter succeeds. The composed check retains
-that lease and its mount ID through the drain and cleanup selection. The
-adapter relies on atomic conditional removal, allocation identity, and the
-issue lock covering both registry removal and path cleanup.
+Resource cleanup checks that the entry still points to the drained
+allocation while holding the issue lock. A delayed retirement skips both
+path cleanup and registry removal when another allocation occupies the key.
+The checked transition retains the lease and its mount ID through selection
+and cleanup. It releases the registry slot only after cleanup succeeds.
+The adapter relies on allocation identity and the issue lock covering both
+path cleanup and registry removal.
 
 | Lifecycle boundary | Production binding | Remaining proof obligation |
 | --- | --- | --- |
-| Publish | `Issue::install` holds the issue lock across registry insertion and listener startup. The checked reservation transition transfers the exact selected allocation to that installation callback, once, on a matching claim. | Relate issue lookup, the native insertion and listener startup, and bind and manifest failures to the checked publication event. |
+| Publish | `Issue::install` holds the issue lock across registry insertion and listener startup. The checked reservation transition transfers the exact selected allocation to that installation callback, once, on a matching claim. | The checked preparation step preserves bind errors, rejects a failed manifest and returns the bound handle to rollback. Relate issue lookup, native insertion, listener startup and filesystem adapters to the checked publication event. |
 | Admit and finish | `execute_operation`, `execute_volume` and `sync_lease` move owned admission into blocking work and take effect admission from the payload's gate. `Drop` releases both permit types. | Relate queued, running, cancelled and unwinding tasks to the counted transitions. The Rust tests exercise these transitions but leave the scheduler and destructor behavior outside Verus. |
 | Acknowledge | `retire_lease` waits for a drain observation, and `remove_retired_lease` consumes it for the same allocation. The administrative reply takes the receipt's mount ID. | Show that the mutex, notification and conditional removal preserve the verified count and identity through concurrent retirement. |
 | Restart | `new_mount_authority` gives native boot fresh tables. A stale manifest cannot supply an entry, and the fresh listener uses the credential for its newly issued lease. | Relate production boot and the local transport to the model, including old process exit and the credential comparison assumption. |

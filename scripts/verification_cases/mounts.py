@@ -20,6 +20,11 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount publication skips rollback after its manifest fails",
+            LEASE_RESERVATION,
+            lambda text: replace_once(text, "            rollback(listener);\n", ""),
+        ),
+        (
             "mount resource cleanup ignores a failed prior stage",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(

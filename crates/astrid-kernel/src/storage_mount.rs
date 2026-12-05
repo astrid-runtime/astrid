@@ -333,16 +333,22 @@ async fn issue_bound_lease(
     });
 
     #[cfg(any(unix, windows))]
-    let listener = bind_private_listener(&callback_path)?;
+    let (listener, lease) = lease_authority::reservation::prepare_publication(
+        bind_private_listener(&callback_path),
+        || {
+            let lease = state.public_lease(token);
+            write_private_manifest(&resource_path.join(LEASE_MANIFEST_NAME), &lease)
+                .map_err(|error| format!("write private mount manifest: {error}"))?;
+            Ok(lease)
+        },
+        |listener| {
+            drop(listener);
+            cleanup_resource(&resource_path, &callback_path);
+        },
+    )?;
     #[cfg(not(any(unix, windows)))]
     return Err("native mount callback transport is not implemented on this platform".to_owned());
 
-    let lease = state.public_lease(token);
-    if let Err(error) = write_private_manifest(&resource_path.join(LEASE_MANIFEST_NAME), &lease) {
-        drop(listener);
-        cleanup_resource(&resource_path, &callback_path);
-        return Err(format!("write private mount manifest: {error}"));
-    }
     if !issue.install(kernel, &state, |published| {
         #[cfg(any(unix, windows))]
         astrid_runtime::spawn(serve_listener(
