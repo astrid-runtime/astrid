@@ -394,6 +394,8 @@ pub struct Kernel {
     /// Coalesces full capsule reload requests so the router cannot spawn
     /// overlapping all-principal discovery/load sweeps.
     full_reload_in_flight: AtomicBool,
+    /// Bounds detached management lifecycle operations, including drains.
+    lifecycle_request_slots: Arc<tokio::sync::Semaphore>,
     /// Serializes per-principal capsule load/warm operations.
     ///
     /// WASM component construction is CPU-heavy and can involve synchronous
@@ -1373,6 +1375,11 @@ impl Kernel {
             system_capsules: RwLock::new(std::collections::HashSet::new()),
             http_limits,
             full_reload_in_flight: AtomicBool::new(false),
+            lifecycle_request_slots: Arc::new(tokio::sync::Semaphore::new(
+                runtime_limits
+                    .blocking_concurrency
+                    .clamp(1, tokio::sync::Semaphore::MAX_PERMITS),
+            )),
             capsule_load_lock: Mutex::new(()),
             active_restarts: DashMap::new(),
             capsule_view_locks: Arc::new(DashMap::new()),
@@ -3498,6 +3505,11 @@ pub(crate) async fn test_kernel_with_home_and_limits(
         system_capsules: RwLock::new(std::collections::HashSet::new()),
         http_limits: astrid_capsule_types::HttpLimits::default(),
         full_reload_in_flight: AtomicBool::new(false),
+        lifecycle_request_slots: Arc::new(tokio::sync::Semaphore::new(
+            runtime_limits
+                .blocking_concurrency
+                .clamp(1, tokio::sync::Semaphore::MAX_PERMITS),
+        )),
         capsule_load_lock: Mutex::new(()),
         active_restarts: DashMap::new(),
         capsule_view_locks: Arc::new(DashMap::new()),

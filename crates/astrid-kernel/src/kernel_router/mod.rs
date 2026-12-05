@@ -442,8 +442,20 @@ async fn handle_request(
             | KernelRequest::UnloadCapsule { .. }
             | KernelRequest::RemoveCapsule { .. },
     ) {
+        let Ok(slot) = Arc::clone(&kernel.lifecycle_request_slots).try_acquire_owned() else {
+            publish_response_for(
+                kernel,
+                response_topic,
+                caller.as_str(),
+                device_key_id.as_deref(),
+                recipient,
+                KernelResponse::Error("capsule lifecycle queue is busy; retry the request".into()),
+            );
+            return;
+        };
         let kernel = Arc::clone(kernel);
         astrid_runtime::spawn(async move {
+            let _slot = slot;
             let _work = request_work;
             let pinger = KeepalivePinger::spawn(
                 &kernel,

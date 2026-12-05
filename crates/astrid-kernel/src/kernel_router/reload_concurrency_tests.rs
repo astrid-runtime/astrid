@@ -39,7 +39,14 @@ async fn check_held_lifecycle_request(
 ) {
     let dir = tempfile::tempdir().expect("home");
     let home = astrid_core::dirs::AstridHome::from_path(dir.path());
-    let kernel = crate::test_kernel_with_home(home).await;
+    let kernel = crate::test_kernel_with_home_and_limits(
+        home,
+        astrid_capsule_types::CapsuleRuntimeLimits {
+            blocking_concurrency: 1,
+            ..Default::default()
+        },
+    )
+    .await;
     let principal = PrincipalId::new("reload-operator").expect("principal");
     PrincipalProfile {
         grants: vec![
@@ -62,7 +69,16 @@ async fn check_held_lifecycle_request(
     let mut status_rx = kernel
         .event_bus
         .subscribe_topic(Topic::kernel_response("during-reload").as_str());
+    let mut busy_rx = kernel
+        .event_bus
+        .subscribe_topic(Topic::kernel_response("busy-reload").as_str());
     send(&kernel, &principal, "held-reload", request(id.to_string()));
+    send(
+        &kernel,
+        &principal,
+        "busy-reload",
+        KernelRequest::ReloadCapsule { id: id.to_string() },
+    );
     send(
         &kernel,
         &principal,
@@ -83,6 +99,22 @@ async fn check_held_lifecycle_request(
     .await
     .expect("status must respond while lifecycle work awaits its view lock");
     assert!(matches!(status, KernelResponse::Status(_)), "{status:?}");
+    let busy = astrid_runtime::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let event = busy_rx.recv().await.expect("busy response");
+            if let astrid_events::AstridEvent::Ipc { message, .. } = &*event
+                && let IpcPayload::RawJson(value) = &message.payload
+            {
+                break serde_json::from_value::<KernelResponse>(value.clone()).unwrap();
+            }
+        }
+    })
+    .await
+    .expect("a saturated lifecycle budget must answer promptly");
+    assert!(matches!(
+        busy,
+        KernelResponse::Error(message) if message.contains("lifecycle queue is busy")
+    ));
     drop(view_guard);
 
     let reload = astrid_runtime::time::timeout(std::time::Duration::from_secs(5), async {
