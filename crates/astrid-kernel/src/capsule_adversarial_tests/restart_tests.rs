@@ -272,6 +272,112 @@ async fn abandoned_restart_releases_lifecycle_lock_and_retry_drains_old_runtime(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_interrupts_restart_drain_before_its_normal_deadline() {
+    let (_home_temp, home) = scratch_home();
+    let limits = astrid_capsule_types::CapsuleRuntimeLimits {
+        restart_quiesce_timeout: std::time::Duration::from_secs(30),
+        ..Default::default()
+    };
+    let kernel = crate::test_kernel_with_home_and_limits(home, limits).await;
+    let principal = PrincipalId::default();
+    let id = CapsuleId::from_static("restart-shutdown-old");
+    let controls = HeldRuntimeControls::new();
+    let original_runtime = register_held_runtime(&kernel, &principal, &id, &controls).await;
+    let held_old = kernel
+        .capsules
+        .read()
+        .await
+        .get_for(&principal, &id)
+        .unwrap();
+    let restarting = {
+        let kernel = Arc::clone(&kernel);
+        let id = id.clone();
+        let principal = principal.clone();
+        tokio::spawn(async move { kernel.restart_capsule(&id, &principal, None).await })
+    };
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        controls.entered.notified(),
+    )
+    .await
+    .expect("restart must enter old-generation drain");
+    kernel.shutdown_tx.send_replace(true);
+    let error = tokio::time::timeout(std::time::Duration::from_secs(5), restarting)
+        .await
+        .expect("shutdown must interrupt the drain promptly")
+        .unwrap()
+        .expect_err("shutdown must prevent replacement publication");
+    assert!(
+        error.to_string().contains("interrupted by shutdown"),
+        "{error}"
+    );
+    assert!(controls.retired.load(std::sync::atomic::Ordering::SeqCst));
+    assert_original_registered(&kernel, &principal, &id, &original_runtime).await;
+    assert!(matches!(
+        held_old
+            .invoke_interceptor("read", &[], None)
+            .await
+            .unwrap(),
+        astrid_capsule::capsule::InterceptResult::Deny { .. }
+    ));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        kernel.runtime_work.close(),
+    )
+    .await
+    .expect("candidate cleanup must release runtime work before shutdown grace");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_interrupts_candidate_preparation_without_retiring_old_view() {
+    let barrier =
+        crate::capsule_restart::preparation_test_hook::SHUTDOWN_BARRIER.get_or_init(|| {
+            crate::capsule_restart::preparation_test_hook::Barrier {
+                entered: tokio::sync::Notify::new(),
+                release: tokio::sync::Semaphore::new(0),
+            }
+        });
+    let (_home_temp, home) = scratch_home();
+    let kernel = crate::test_kernel_with_home(home).await;
+    let principal = PrincipalId::default();
+    let id = CapsuleId::from_static("restart-shutdown-preparation");
+    let controls = HeldRuntimeControls::new();
+    let original_runtime = register_held_runtime(&kernel, &principal, &id, &controls).await;
+    let restarting = {
+        let kernel = Arc::clone(&kernel);
+        let id = id.clone();
+        let principal = principal.clone();
+        tokio::spawn(async move { kernel.restart_capsule(&id, &principal, None).await })
+    };
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        barrier.entered.notified(),
+    )
+    .await
+    .expect("restart must hold the prepared candidate before activation");
+    kernel.shutdown_tx.send_replace(true);
+    let error = tokio::time::timeout(std::time::Duration::from_secs(5), restarting)
+        .await
+        .expect("shutdown must interrupt candidate preparation")
+        .unwrap()
+        .expect_err("shutdown must prevent replacement publication");
+    assert!(
+        error.to_string().contains("interrupted by shutdown"),
+        "{error}"
+    );
+    assert!(!controls.retired.load(std::sync::atomic::Ordering::SeqCst));
+    assert_original_registered(&kernel, &principal, &id, &original_runtime).await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        kernel.runtime_work.close(),
+    )
+    .await
+    .expect("candidate cleanup must release runtime work before shutdown grace");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quiescence_deadline_keeps_old_view_closed_until_retry_publishes() {
     let (_home_temp, home) = scratch_home();
     let limits = astrid_capsule_types::CapsuleRuntimeLimits {

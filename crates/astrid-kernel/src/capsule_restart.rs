@@ -284,14 +284,16 @@ impl Kernel {
         current_runtime: &astrid_capsule::registry::RuntimeId,
         work: &WorkPermit,
     ) -> Result<PendingRestart, anyhow::Error> {
-        self.prepare_runtime_replacement(
-            id,
-            source_dir,
-            principal,
-            current_runtime.key().scope(),
-            work,
-        )
-        .await
+        let mut shutdown = self.shutdown_tx.subscribe();
+        tokio::select! {
+            biased;
+            _ = shutdown.wait_for(|requested| *requested) => {
+                anyhow::bail!("capsule '{id}' restart preparation interrupted by shutdown");
+            },
+            result = self.prepare_runtime_replacement(
+                id, source_dir, principal, current_runtime.key().scope(), work
+            ) => result,
+        }
     }
 
     async fn retire_old_generation(
@@ -334,6 +336,27 @@ impl Kernel {
     }
 
     async fn drain_old_generation<'a>(
+        &'a self,
+        id: &astrid_capsule_types::CapsuleId,
+        current_runtime: &astrid_capsule::registry::RuntimeId,
+        old: &Arc<dyn astrid_capsule::capsule::Capsule>,
+        viewers: Vec<PrincipalId>,
+    ) -> Result<tokio::sync::MutexGuard<'a, ()>, anyhow::Error> {
+        // Shutdown joins this restart's work permit, but has a shorter hard
+        // grace than a normal restart drain. Dropping the drain future leaves
+        // the old generation retired and registered; the pending candidate's
+        // owned cleanup continues under its split work permit.
+        let mut shutdown = self.shutdown_tx.subscribe();
+        tokio::select! {
+            biased;
+            _ = shutdown.wait_for(|requested| *requested) => {
+                anyhow::bail!("capsule '{id}' restart interrupted by shutdown; its registered generation remains retired");
+            },
+            result = self.drain_old_generation_inner(id, current_runtime, old, viewers) => result,
+        }
+    }
+
+    async fn drain_old_generation_inner<'a>(
         &'a self,
         id: &astrid_capsule_types::CapsuleId,
         current_runtime: &astrid_capsule::registry::RuntimeId,
@@ -416,11 +439,15 @@ pub(super) mod preparation_test_hook {
     }
 
     pub(crate) static BARRIER: OnceLock<Barrier> = OnceLock::new();
+    pub(crate) static SHUTDOWN_BARRIER: OnceLock<Barrier> = OnceLock::new();
 
     pub(crate) async fn pause(id: &astrid_capsule_types::CapsuleId) {
-        if id.as_str() == "restart-abandoned-before-activation"
-            && let Some(barrier) = BARRIER.get()
-        {
+        let barrier = match id.as_str() {
+            "restart-abandoned-before-activation" => BARRIER.get(),
+            "restart-shutdown-preparation" => SHUTDOWN_BARRIER.get(),
+            _ => None,
+        };
+        if let Some(barrier) = barrier {
             barrier.entered.notify_one();
             barrier.release.acquire().await.unwrap().forget();
         }
