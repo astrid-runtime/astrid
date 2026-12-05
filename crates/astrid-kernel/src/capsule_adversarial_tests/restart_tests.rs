@@ -173,9 +173,10 @@ async fn restart_drains_a_held_old_runtime_before_publishing_replacement() {
         "old route admission must close before quiescence"
     );
     assert!(!restarting.is_finished(), "restart must wait for old work");
+    assert!(kernel.active_restarts.contains_key(&original_runtime));
     assert_eq!(
         kernel.capsules.read().await.runtime_id_for(&principal, &id),
-        Some(original_runtime),
+        Some(original_runtime.clone()),
         "the old generation remains registered until its work drains"
     );
     controls.release.notify_one();
@@ -186,6 +187,7 @@ async fn restart_drains_a_held_old_runtime_before_publishing_replacement() {
         ),
         "a held old Arc may defer exclusive unload after quiescence"
     );
+    assert!(!kernel.active_restarts.contains_key(&original_runtime));
     assert!(
         !Arc::ptr_eq(
             &held_old,

@@ -401,6 +401,8 @@ pub struct Kernel {
     /// path, so queue them instead of letting admin-driven warms stampede the
     /// daemon and starve unrelated HTTP/auth routes.
     capsule_load_lock: Mutex<()>,
+    /// Runtime generations currently being restarted, including operator reloads.
+    active_restarts: DashMap<astrid_capsule::registry::RuntimeId, ()>,
     /// Serializes lifecycle transitions for one `(principal, capsule)` view.
     ///
     /// The global load lock protects short publication and retirement edges;
@@ -1372,6 +1374,7 @@ impl Kernel {
             http_limits,
             full_reload_in_flight: AtomicBool::new(false),
             capsule_load_lock: Mutex::new(()),
+            active_restarts: DashMap::new(),
             capsule_view_locks: Arc::new(DashMap::new()),
             ephemeral: AtomicBool::new(false),
             ephemeral_startup_pending: AtomicBool::new(false),
@@ -3496,6 +3499,7 @@ pub(crate) async fn test_kernel_with_home_and_limits(
         http_limits: astrid_capsule_types::HttpLimits::default(),
         full_reload_in_flight: AtomicBool::new(false),
         capsule_load_lock: Mutex::new(()),
+        active_restarts: DashMap::new(),
         capsule_view_locks: Arc::new(DashMap::new()),
         ephemeral: AtomicBool::new(false),
         ephemeral_startup_pending: AtomicBool::new(false),
@@ -4357,7 +4361,9 @@ fn spawn_capsule_health_monitor(kernel: Arc<Kernel>) -> astrid_runtime::JoinHand
                     .cloned_runtimes_with_principal()
                     .into_iter()
                     .filter_map(|(principal, runtime_id, capsule)| {
-                        if capsule.state() == astrid_capsule::capsule::CapsuleState::Ready {
+                        if capsule.state() == astrid_capsule::capsule::CapsuleState::Ready
+                            && !kernel.active_restarts.contains_key(&runtime_id)
+                        {
                             Some((principal, runtime_id, capsule))
                         } else {
                             None
@@ -4373,7 +4379,9 @@ fn spawn_capsule_health_monitor(kernel: Arc<Kernel>) -> astrid_runtime::JoinHand
             // RuntimeId already carries authority scope and generation, so each
             // mutable runtime is probed exactly once. A SystemResident runtime
             // likewise appears once regardless of its number of views.
-            let failures = collect_failed_runtimes(&ready_capsules);
+            let mut failures = collect_failed_runtimes(&ready_capsules);
+            failures
+                .retain(|(_, _, runtime_id, _)| !kernel.active_restarts.contains_key(runtime_id));
             for (principal, id_str, _runtime_id, reason) in &failures {
                 tracing::error!(
                     capsule_id = %id_str,

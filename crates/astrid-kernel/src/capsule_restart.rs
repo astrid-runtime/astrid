@@ -8,6 +8,17 @@ use std::{
     sync::Arc,
 };
 
+struct ActiveRestart<'a> {
+    kernel: &'a Kernel,
+    runtime: &'a astrid_capsule::registry::RuntimeId,
+}
+
+impl Drop for ActiveRestart<'_> {
+    fn drop(&mut self) {
+        self.kernel.active_restarts.remove(self.runtime);
+    }
+}
+
 /// Own a ready replacement until its registry publication consumes it. A
 /// cancelled restart must not detach activated run-loop workers by dropping
 /// their `JoinHandle`s without first requesting cancellation and unload.
@@ -147,6 +158,17 @@ impl Kernel {
             self.restart_source(id, principal, expected_runtime).await?
         else {
             return Ok(RestartOutcome::Superseded);
+        };
+
+        match self.active_restarts.entry(current_runtime.clone()) {
+            dashmap::mapref::entry::Entry::Occupied(_) => return Ok(RestartOutcome::Superseded),
+            dashmap::mapref::entry::Entry::Vacant(entry) => {
+                entry.insert(());
+            },
+        }
+        let _active = ActiveRestart {
+            kernel: self,
+            runtime: &current_runtime,
         };
 
         // Prepare and prove a route-gated replacement while the current
