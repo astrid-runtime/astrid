@@ -58,9 +58,10 @@ async fn removal_requests_time_out_while_restart_owns_the_view() {
     let uid = kernel.principal_directory.uid_for(&principal).unwrap();
     let unload = kernel.unload_one_capsule_bound(&id, &principal, Some(uid));
     let remove = kernel.remove_one_capsule(&id, &principal, false);
-    let (unload, remove) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        tokio::join!(unload, remove)
-    })
+    let (unload, remove) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        Box::pin(async { tokio::join!(unload, remove) }),
+    )
     .await
     .expect("both requests must reject a busy view");
     assert!(

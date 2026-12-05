@@ -507,7 +507,7 @@ async fn handle_request(
                 )
                 .await
                 {
-                    Ok(result) => (result.unwrap_or_else(lifecycle_task_failed), false),
+                    Ok(result) => (result.unwrap_or_else(|error| lifecycle_task_failed(&error)), false),
                     Err(_) => (
                         KernelResponse::Error(
                             "capsule lifecycle request timed out; the operation may still be running"
@@ -518,7 +518,9 @@ async fn handle_request(
                 }
             } else {
                 (
-                    (&mut task).await.unwrap_or_else(lifecycle_task_failed),
+                    (&mut task)
+                        .await
+                        .unwrap_or_else(|error| lifecycle_task_failed(&error)),
                     false,
                 )
             };
@@ -533,7 +535,9 @@ async fn handle_request(
             );
             if timed_out {
                 let (method, capsule_id) = operation;
-                let result = task.await.unwrap_or_else(lifecycle_task_failed);
+                let result = task
+                    .await
+                    .unwrap_or_else(|error| lifecycle_task_failed(&error));
                 match result {
                     KernelResponse::Error(error) => tracing::warn!(
                         method, %capsule_id, %caller, %error,
@@ -812,7 +816,7 @@ async fn handle_request(
     );
 }
 
-fn lifecycle_task_failed(error: astrid_runtime::JoinError) -> KernelResponse {
+fn lifecycle_task_failed(error: &astrid_runtime::JoinError) -> KernelResponse {
     tracing::error!(%error, "Capsule lifecycle task failed");
     KernelResponse::Error("capsule lifecycle task failed".into())
 }

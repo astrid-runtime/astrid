@@ -4327,6 +4327,36 @@ fn schedule_failed_capsule_restarts(
     }
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn publish_capsule_health_failure(
+    kernel: &Kernel,
+    principal: &PrincipalId,
+    id: &str,
+    reason: &str,
+) {
+    tracing::error!(
+        capsule_id = %id,
+        principal = %principal,
+        reason = %reason,
+        "Capsule health check failed"
+    );
+    let msg = astrid_events::ipc::IpcMessage::new(
+        astrid_events::ipc::Topic::from_raw("astrid.v1.health.failed"),
+        astrid_events::ipc::IpcPayload::Custom {
+            data: serde_json::json!({
+                "capsule_id": id,
+                "principal": principal.as_str(),
+                "reason": reason,
+            }),
+        },
+        uuid::Uuid::new_v4(),
+    );
+    let _ = kernel.event_bus.publish(astrid_events::AstridEvent::Ipc {
+        metadata: astrid_events::EventMetadata::new("kernel"),
+        message: msg,
+    });
+}
+
 /// Spawns a background task that periodically probes capsule health.
 ///
 /// Every 10 seconds, reads the capsule registry and calls `check_health()` on
@@ -4394,28 +4424,8 @@ fn spawn_capsule_health_monitor(kernel: Arc<Kernel>) -> astrid_runtime::JoinHand
             let mut failures = collect_failed_runtimes(&ready_capsules);
             failures
                 .retain(|(_, _, runtime_id, _)| !kernel.active_restarts.contains_key(runtime_id));
-            for (principal, id_str, _runtime_id, reason) in &failures {
-                tracing::error!(
-                    capsule_id = %id_str,
-                    principal = %principal,
-                    reason = %reason,
-                    "Capsule health check failed"
-                );
-                let msg = astrid_events::ipc::IpcMessage::new(
-                    astrid_events::ipc::Topic::from_raw("astrid.v1.health.failed"),
-                    astrid_events::ipc::IpcPayload::Custom {
-                        data: serde_json::json!({
-                            "capsule_id": id_str,
-                            "principal": principal.as_str(),
-                            "reason": reason,
-                        }),
-                    },
-                    uuid::Uuid::new_v4(),
-                );
-                let _ = kernel.event_bus.publish(astrid_events::AstridEvent::Ipc {
-                    metadata: astrid_events::EventMetadata::new("kernel"),
-                    message: msg,
-                });
+            for (principal, id, _, reason) in &failures {
+                publish_capsule_health_failure(&kernel, principal, id, reason);
             }
 
             let ready_this_tick: std::collections::HashSet<astrid_capsule::registry::RuntimeKey> =

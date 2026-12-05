@@ -8,43 +8,17 @@ async fn held_health_restart_does_not_block_another_runtime_or_duplicate_itself(
     let uid = kernel.principal_directory.uid_for(&principal).unwrap();
     let held_id = CapsuleId::new("held-health-restart").unwrap();
     let peer_id = CapsuleId::new("peer-health-restart").unwrap();
-    let (held_runtime, peer_runtime, deferred_runtime) = {
-        let mut registry = kernel.capsules.write().await;
-        let held = registry
-            .register_principal_runtime(
-                Box::new(FailingTestCapsule {
-                    id: held_id.clone(),
-                    manifest: CapsuleManifest::default(),
-                }),
-                astrid_capsule::registry::WasmHash::from_raw("held-health-restart"),
-                &principal,
-                uid,
-            )
-            .unwrap();
-        let peer = registry
-            .register_principal_runtime(
-                Box::new(FailingTestCapsule {
-                    id: peer_id.clone(),
-                    manifest: CapsuleManifest::default(),
-                }),
-                astrid_capsule::registry::WasmHash::from_raw("peer-health-restart"),
-                &principal,
-                uid,
-            )
-            .unwrap();
-        let deferred = registry
-            .register_principal_runtime(
-                Box::new(FailingTestCapsule {
-                    id: CapsuleId::new("deferred-health-restart").unwrap(),
-                    manifest: CapsuleManifest::default(),
-                }),
-                astrid_capsule::registry::WasmHash::from_raw("deferred-health-restart"),
-                &principal,
-                uid,
-            )
-            .unwrap();
-        (held, peer, deferred)
-    };
+    let [held_runtime, peer_runtime, deferred_runtime] = register_failed_runtimes(
+        &kernel,
+        &principal,
+        uid,
+        [
+            "held-health-restart",
+            "peer-health-restart",
+            "deferred-health-restart",
+        ],
+    )
+    .await;
     let held_key = restart_tracker_key(&held_runtime);
     let peer_key = restart_tracker_key(&peer_runtime);
     let mut failures = vec![
@@ -118,4 +92,26 @@ async fn held_health_restart_does_not_block_another_runtime_or_duplicate_itself(
     .expect("both restart attempts must finish");
     reap_finished_health_restarts(&mut in_flight).await;
     assert!(in_flight.is_empty());
+}
+
+async fn register_failed_runtimes<const N: usize>(
+    kernel: &Kernel,
+    principal: &PrincipalId,
+    uid: astrid_core::PrincipalUid,
+    ids: [&str; N],
+) -> [astrid_capsule::registry::RuntimeId; N] {
+    let mut registry = kernel.capsules.write().await;
+    ids.map(|id| {
+        registry
+            .register_principal_runtime(
+                Box::new(FailingTestCapsule {
+                    id: CapsuleId::new(id).unwrap(),
+                    manifest: CapsuleManifest::default(),
+                }),
+                astrid_capsule::registry::WasmHash::from_raw(id),
+                principal,
+                uid,
+            )
+            .unwrap()
+    })
 }

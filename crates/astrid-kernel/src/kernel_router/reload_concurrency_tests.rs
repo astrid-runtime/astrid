@@ -247,31 +247,9 @@ async fn check_held_lifecycle_request(
         KernelRequest::GetStatus,
     );
 
-    let status = astrid_runtime::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            let event = status_rx.recv().await.expect("status response");
-            if let astrid_events::AstridEvent::Ipc { message, .. } = &*event
-                && let IpcPayload::RawJson(value) = &message.payload
-            {
-                break serde_json::from_value::<KernelResponse>(value.clone()).unwrap();
-            }
-        }
-    })
-    .await
-    .expect("status must respond while lifecycle work awaits its view lock");
+    let status = terminal_response(&mut status_rx).await;
     assert!(matches!(status, KernelResponse::Status(_)), "{status:?}");
-    let busy = astrid_runtime::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            let event = busy_rx.recv().await.expect("busy response");
-            if let astrid_events::AstridEvent::Ipc { message, .. } = &*event
-                && let IpcPayload::RawJson(value) = &message.payload
-            {
-                break serde_json::from_value::<KernelResponse>(value.clone()).unwrap();
-            }
-        }
-    })
-    .await
-    .expect("a saturated lifecycle budget must answer promptly");
+    let busy = terminal_response(&mut busy_rx).await;
     assert!(matches!(
         busy,
         KernelResponse::Error(message) if message.contains("lifecycle queue is busy")
@@ -301,21 +279,7 @@ async fn check_held_lifecycle_request(
     );
     drop(view_guard);
 
-    let reload = astrid_runtime::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let event = reload_rx.recv().await.expect("reload response");
-            if let astrid_events::AstridEvent::Ipc { message, .. } = &*event
-                && let IpcPayload::RawJson(value) = &message.payload
-            {
-                let response: KernelResponse = serde_json::from_value(value.clone()).unwrap();
-                if !matches!(response, KernelResponse::Working) {
-                    break response;
-                }
-            }
-        }
-    })
-    .await
-    .expect("the lifecycle request must answer after its view lock is released");
+    let reload = terminal_response(&mut reload_rx).await;
     if expect_error {
         assert!(matches!(reload, KernelResponse::Error(_)), "{reload:?}");
     } else {
