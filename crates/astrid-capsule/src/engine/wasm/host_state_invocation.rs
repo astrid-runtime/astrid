@@ -174,6 +174,13 @@ impl HostState {
     /// `resume_for` deletes the map entry. The next install mints a child.
     /// A tombstone that is still present is cloned again, and the wait stays
     /// cancelled. Instance teardown is left alone.
+    ///
+    /// This does not drop the overlay the way
+    /// [`clear_stale_invocation_cancel_token`](Self::clear_stale_invocation_cancel_token)
+    /// does. That helper stays on the recv pump because dropping a cancelled
+    /// overlay while the tombstone remains would let the pump wait. Rearm is
+    /// the opposite: the tombstone keeps the wait cancelled, and only deleting
+    /// it lets the next TCP wait mint.
     pub(crate) fn rearm_resumed_invocation_token(&mut self) {
         if self.cancel_token.is_cancelled()
             || !self

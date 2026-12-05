@@ -614,9 +614,18 @@ async fn run_loop_retirement_does_not_complete_readiness() {
     assert_eq!(state.capsule_net_stream_count.load(Ordering::Acquire), 0);
     assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 0);
     assert_eq!(audit.len(), 0);
-    let blocked = tokio::task::block_in_place(|| {
-        HostPollable::block(&mut state, Resource::<Pollable>::new_borrow(poll_rep))
+    // A live overlay would park in the wasi executor. Time out that hang
+    // instead of letting a bad rearm stall the suite.
+    let retired = tokio::spawn(async move {
+        let blocked = tokio::task::block_in_place(|| {
+            HostPollable::block(&mut state, Resource::<Pollable>::new_borrow(poll_rep))
+        });
+        (state, blocked)
     });
+    let (mut state, blocked) = tokio::time::timeout(std::time::Duration::from_secs(5), retired)
+        .await
+        .expect("retired block parked instead of returning cancelled")
+        .expect("retired block task");
     assert!(
         matches!(blocked, Err(PollErrorCode::Cancelled)),
         "retired readiness blocked instead of cancelling: {blocked:?}"
@@ -633,7 +642,7 @@ async fn run_loop_retirement_does_not_complete_readiness() {
         tokio::task::block_in_place(|| drive_host_pollable(&mut state, listener_rep, poll_rep));
         state
     });
-    let state = tokio::time::timeout(std::time::Duration::from_secs(5), resumed)
+    let mut state = tokio::time::timeout(std::time::Duration::from_secs(5), resumed)
         .await
         .expect("resumed readiness did not accept the queued connection")
         .expect("readiness task");
@@ -645,8 +654,62 @@ async fn run_loop_retirement_does_not_complete_readiness() {
     assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 1);
     assert_eq!(state.net_stream_count, 0);
     assert_eq!(audit.len(), 1);
+    // `ready` can publish from the slot's instance child without rearming.
+    // The guest accept is the call that must mint after resume and claim it.
+    let accepted = tokio::task::block_in_place(|| {
+        HostTcpListener::accept(&mut state, Resource::new_borrow(listener_rep))
+    });
+    assert!(
+        accepted.is_ok(),
+        "resumed accept did not claim the queued socket: {accepted:?}"
+    );
+    assert_eq!(state.net_stream_count, 1);
+    assert_eq!(state.capsule_net_stream_count.load(Ordering::Acquire), 1);
+    assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 1);
+    assert_eq!(audit.len(), 1, "claiming the reservation audited again");
     drop(client);
+    drop(accepted);
     let _ = (listener, pollable);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rearm_keeps_a_tombstone_until_resume() {
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let alice = astrid_core::PrincipalId::new("alice").expect("alice");
+    state.caller_context = Some(caller_message(&alice));
+    state.install_invocation_cancel_token(Some(&alice));
+
+    retire_principal(&state, &alice);
+    state.install_invocation_cancel_token(Some(&alice));
+    state.rearm_resumed_invocation_token();
+    assert!(
+        state.effective_cancel_token().is_cancelled(),
+        "rearm cleared a retirement tombstone"
+    );
+
+    crate::engine::wasm::resume_principal_token(&state.principal_cancel_tokens, &alice);
+    assert!(
+        state.effective_cancel_token().is_cancelled(),
+        "resume replaced the cancelled overlay"
+    );
+    state.rearm_resumed_invocation_token();
+    assert!(
+        !state.effective_cancel_token().is_cancelled(),
+        "resume did not mint a live overlay"
+    );
+
+    crate::engine::wasm::resume_principal_token(&state.principal_cancel_tokens, &alice);
+    state.cancel_token.cancel();
+    state.rearm_resumed_invocation_token();
+    let minted = state
+        .principal_cancel_tokens
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains_key(&alice);
+    assert!(
+        !minted && state.effective_cancel_token().is_cancelled(),
+        "instance teardown minted a replacement token"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
