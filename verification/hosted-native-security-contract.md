@@ -520,7 +520,9 @@ composition with the checked state gate rejects a queued sink after
 sealing. If sealing follows backend admission, the checked composition
 allows the selected sink to finish while both admissions remain counted.
 Neither sealing nor release of the effect permit alone produces drain
-evidence. Dropping the async waiter leaves the guards with the worker.
+evidence. If other permits remain, releasing this worker leaves their
+count unchanged and withholds the acknowledgement until they drain.
+Dropping the async waiter leaves the guards with the worker.
 Mutation accounting is released before its counted callback permit.
 Revocation waits for the counted work before conditionally
 removing the same lease instance from the registry. The checked gate

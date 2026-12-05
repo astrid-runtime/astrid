@@ -124,14 +124,16 @@ fn refuse_queued_mount_effect<G, P, E, R, F>(
 // The scheduler can let revoke seal after effect admission and before the
 // worker enters its sink. Neither admission count can disappear on sealing.
 fn finish_admitted_mount_effect<G, P, E, R, F>(
-    state: &mut State, guard: G, callback: P, effect: E, sink: F,
+    state: &mut State, peers: usize, guard: G, callback: P, effect: E, sink: F,
 ) -> (result: R)
     where F: FnOnce(&(), &(G, P), E) -> R,
     requires
-        old(state).parts() == (false, 1usize),
+        peers as int + 2 <= usize::MAX,
+        !old(state).parts().0,
+        old(state).parts().1 as int == peers as int + 1,
         sink.requires((&(), &(guard, callback), effect)),
     ensures
-        final(state).parts() == (true, 0usize),
+        final(state).parts() == (true, peers),
         sink.ensures((&(), &(guard, callback), effect), result),
 {
     let entered = state.admit();
@@ -147,16 +149,16 @@ fn finish_admitted_mount_effect<G, P, E, R, F>(
     let drain = state.observe_drain();
     assert(drain.is_none());
     let after_callback = state.release();
-    assert(after_callback == Some(true));
+    assert(after_callback == Some(peers == 0));
     let drain = state.observe_drain();
-    assert(drain.is_some());
+    assert(drain.is_some() == (peers == 0));
     result.unwrap()
 }
 
 // Compose the admitted worker, drain acknowledgement, and replacement
 // listener under the replacement credential mismatch assumption.
 fn revoke_mount_then_restart<G, P, E, R, F, L, C: FnOnce() -> bool>(
-    state: &mut State, guard: G, callback: P, effect: E, sink: F,
+    state: &mut State, peers: usize, guard: G, callback: P, effect: E, sink: F,
     revoked_id: L, replacement: L,
     operation: crate::storage_filesystem::StorageFilesystemOperationV1,
     replacement_live: bool,
@@ -164,7 +166,9 @@ fn revoke_mount_then_restart<G, P, E, R, F, L, C: FnOnce() -> bool>(
 ) -> (result: (R, L, crate::storage_callback::Admission<L, crate::storage_filesystem::StorageFilesystemOperationV1>))
     where F: FnOnce(&(), &(G, P), E) -> R,
     requires
-        old(state).parts() == (false, 1usize),
+        peers as int + 2 <= usize::MAX,
+        !old(state).parts().0,
+        old(state).parts().1 as int == peers as int + 1,
         sink.requires((&(), &(guard, callback), effect)),
         replacement_live ==> compare_previous_credential.requires(()),
         replacement_live ==> !compare_previous_credential.ensures((), true),
@@ -174,8 +178,8 @@ fn revoke_mount_then_restart<G, P, E, R, F, L, C: FnOnce() -> bool>(
         result.1 == revoked_id,
         !(result.2 is Accepted),
 {
-    let completed = finish_admitted_mount_effect(state, guard, callback, effect, sink);
-    let receipt = drain_sealed_mount(state, 0, revoked_id);
+    let completed = finish_admitted_mount_effect(state, peers, guard, callback, effect, sink);
+    let receipt = drain_sealed_mount(state, peers, revoked_id);
     refuse_after_mount_receipt(state, 1);
     let admission = crate::lease_model::previous_credential_cannot_enter_fresh_listener(
         replacement, operation, replacement_live, true, compare_previous_credential,
