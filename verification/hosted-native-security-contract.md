@@ -479,6 +479,11 @@ kernel and that the issued mount ID and requester match the reserved scope
 before claiming publication. The checked claim releases the selected
 lease only on success. Registry insertion and listener startup take that
 same allocation while the issue lock is held. A rejected issue is dropped.
+Requester retirement uses the checked selection to pass affected live leases
+to sealing and retain those same allocations for drain. Disable acknowledges
+only if the captured and observed identities agree before drain and the
+post-drain observation still agrees. These observations do not establish
+continuous directory stability between samples.
 The lease trace model represents preparation, publication,
 callback admission, explicit revoke, requester retirement and restart for one
 mount identity. Revocation, matching retirement and restart permanently close

@@ -34,11 +34,15 @@ impl Requester {
         uid: Option<PrincipalUid>,
         scope: RequesterRetirement,
     ) -> bool {
-        let key = match self {
+        self.key()
+            .retires(alias.as_str(), uid.map(|id| *id.as_bytes()), scope)
+    }
+
+    fn key(&self) -> RequesterKey<'_> {
+        match self {
             Self::Registered(id) => RequesterKey::Registered(*id.as_bytes()),
             Self::Management(name) => RequesterKey::Management(name.as_str()),
-        };
-        key.retires(alias.as_str(), uid.map(|id| *id.as_bytes()), scope)
+        }
     }
 }
 
@@ -219,12 +223,13 @@ pub(crate) async fn retire_disabled_alias(
     // The directory can change while published mounts are being removed.
     // A success after that change would hide a generation this drain did not select.
     let after = kernel.principal_directory.uid_for(alias).ok();
-    let rebound = scope == RequesterRetirement::Captured
-        || disable_scope(observed, after) == RequesterRetirement::Captured;
-    if rebound {
-        Err("storage mount requester changed while disabling".to_owned())
-    } else {
+    if scope.stable_through_drain(
+        observed.map(|uid| *uid.as_bytes()),
+        after.map(|uid| *uid.as_bytes()),
+    ) {
         Ok(())
+    } else {
+        Err("storage mount requester changed while disabling".to_owned())
     }
 }
 
@@ -262,9 +267,14 @@ async fn retire_matching(
         }
         let mut retired = Vec::new();
         for lease in kernel.storage_mounts.iter() {
-            if lease.issued.scope.requester.retiring(alias, uid, scope) {
-                lease.seal_callbacks();
-                retired.push(Arc::clone(lease.value()));
+            if let Some(sealed) = lease.issued.scope.requester.key().seal_matching(
+                alias.as_str(),
+                uid.map(|id| *id.as_bytes()),
+                scope,
+                lease.value(),
+                |state| state.seal_callbacks(),
+            ) {
+                retired.push(Arc::clone(sealed));
             }
         }
         retired

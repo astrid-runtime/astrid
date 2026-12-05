@@ -17,6 +17,21 @@ fn refuse_unbound_mount_management<L>(lease: L, issued: Option<[u8; 32]>)
     )
 }
 
+fn preserve_replacement_mount_on_disable<L, Seal: FnOnce(&L)>(
+    alias: &str, original: [u8; 32], replacement: [u8; 32], lease: L, seal: Seal,
+) -> (result: (bool, Option<L>))
+    requires original@ != replacement@, seal.requires((&lease,)),
+    ensures !result.0, result.1.is_none(),
+{
+    let captured = Some(original);
+    let observed = Some(replacement);
+    let scope = RequesterRetirement::for_disable(captured, observed);
+    let retired = RequesterKey::Registered(replacement).seal_matching(
+        alias, captured, scope, lease, seal,
+    );
+    (scope.stable_through_drain(observed, observed), retired)
+}
+
 enum Phase { Preparing, Published, Closed }
 enum Event { Publish, Retire { affected: bool }, Revoke, Restart, Callback }
 

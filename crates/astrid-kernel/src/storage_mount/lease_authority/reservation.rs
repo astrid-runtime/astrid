@@ -77,6 +77,20 @@ pub(crate) enum RequesterRetirement {
 }
 
 impl RequesterRetirement {
+    /// A disable can acknowledge the drain only if all observations agree.
+    pub(crate) fn stable_through_drain(
+        self, observed: Option<[u8; 32]>, after: Option<[u8; 32]>,
+    ) -> (stable: bool)
+        ensures stable == (self is AliasAndCaptured && match (observed, after) {
+            (Some(before), Some(current)) => before@ == current@,
+            (None, None) => true,
+            _ => false,
+        }),
+    {
+        matches!(self, Self::AliasAndCaptured)
+            && matches!(Self::for_disable(observed, after), Self::AliasAndCaptured)
+    }
+
     pub(crate) fn for_disable(
         captured: Option<[u8; 32]>,
         observed: Option<[u8; 32]>,
@@ -102,6 +116,25 @@ impl RequesterRetirement {
 pub(crate) enum RequesterKey<'a> { Registered([u8; 32]), Management(&'a str) }
 
 impl RequesterKey<'_> {
+    /// Hand the live lease to the sealing adapter only when it is selected.
+    pub(crate) fn seal_matching<L, Seal: FnOnce(&L)>(
+        self, alias: &str, uid: Option<[u8; 32]>, scope: RequesterRetirement,
+        lease: L, seal: Seal,
+    ) -> (retired: Option<L>)
+        requires seal.requires((&lease,)),
+        ensures
+            retired.is_some() == match self {
+                Self::Registered(id) => uid matches Some(current) && current@ == id@,
+                Self::Management(name) => name@ == alias@ && (scope is AliasAndCaptured || uid.is_none()),
+            },
+            retired.is_some() ==> retired == Some(lease) && seal.ensures((&lease,), ()),
+    {
+        if self.retires(alias, uid, scope) {
+            seal(&lease);
+            Some(lease)
+        } else { None }
+    }
+
     pub(crate) fn retires(
         self,
         alias: &str,
