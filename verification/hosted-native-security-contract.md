@@ -510,7 +510,9 @@ future registers for notification before observing the drained state.
 Administrative sync and filesystem callback dispatch move their owned
 callback permit into the same worker as the selected effect and its
 serialization guard. The checked worker contract preserves that pair
-through invocation of the sink. The blocking closure obtains effect
+through invocation of the sink. Volume queries carry the same kind of
+callback permit with the issued backing, without a serialization guard.
+The blocking closure obtains effect
 admission before invoking the selected target. Dropping the async waiter leaves those guards with
 the closure. Revocation waits for the counted work before conditionally
 removing the same lease instance from the registry. The checked gate

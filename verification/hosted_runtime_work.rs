@@ -103,6 +103,18 @@ fn mount_worker_retains_admission<G, P, E, R, F>(
     crate::worker::Worker::new(guard, effect).retain(permit).run(sink)
 }
 
+// Volume queries have no serialization guard. The counted callback permit
+// still travels with the issued backing through the synchronous sink.
+fn mount_volume_retains_admission<P, B, R, F>(
+    permit: P, backing: B, sink: F,
+) -> (result: R)
+    where F: FnOnce(&P, B) -> R,
+    requires sink.requires((&permit, backing)),
+    ensures sink.ensures((&permit, backing), result),
+{
+    crate::worker::Worker::new(permit, backing).run(sink)
+}
+
 // Model the ownership of one already-counted diagnostic after handoff.
 // Rust supplies the two Arc references in the native router and worker.
 struct DiagnosticOwners {
