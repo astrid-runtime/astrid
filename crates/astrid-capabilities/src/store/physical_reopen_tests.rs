@@ -49,6 +49,9 @@ async fn durable_tree_reopen_denies_revoked_and_consumed_tokens() {
             .mark_used(&consumed_id)
             .await
             .expect("commit consumed marker");
+        kv.set("verification:unrelated", "after-markers", vec![42])
+            .await
+            .expect("commit an unrelated later owner-root update");
         assert_eq!(
             kv.get(NS_REVOKED, &revoked_id.0.to_string())
                 .await
@@ -83,6 +86,13 @@ async fn durable_tree_reopen_denies_revoked_and_consumed_tokens() {
             .unwrap()
             .as_deref(),
         Some(PRESENCE_MARKER),
+    );
+    assert_eq!(
+        kv.get("verification:unrelated", "after-markers")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(&[42][..]),
     );
     assert!(matches!(
         recovered.get(&revoked_id).await,
