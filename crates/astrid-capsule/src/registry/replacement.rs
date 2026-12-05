@@ -152,7 +152,9 @@ impl CapsuleRegistry {
     ///
     /// # Errors
     ///
-    /// A stale generation, mismatched reservation or conflicting uplink leaves the registry unchanged.
+    /// A stale generation, a reservation that is not a newer unused generation,
+    /// a mismatched reservation or a conflicting uplink leaves the registry
+    /// unchanged.
     pub fn try_replace_system_runtime_reserved(
         &mut self,
         expected: &RuntimeId,
@@ -254,7 +256,7 @@ impl CapsuleRegistry {
         expected: &RuntimeId,
         reserved: &RuntimeId,
     ) -> CapsuleResult<()> {
-        let id = expected.key.capsule_id();
+        let id = reserved.key.capsule_id();
         if self.instances.contains_key(reserved) {
             return Err(CapsuleError::ExecutionFailed(format!(
                 "reserved generation {} of '{id}' is already installed and cannot replace \

@@ -321,6 +321,10 @@ fn system_reserved_replacement_refuses_without_mutating() {
             Err(error) => error,
         };
         assert!(
+            matches!(error, CapsuleError::ExecutionFailed(_)),
+            "{label}: {error}"
+        );
+        assert!(
             error.to_string().contains("cannot replace"),
             "{label}: {error}"
         );
