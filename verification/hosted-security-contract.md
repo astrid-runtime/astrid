@@ -18,8 +18,10 @@ sandbox and, on Linux, the executable gate. The explicit Linux
 and launches directly; that configuration and operator-trusted direct servers
 are outside this untrusted confinement claim. This is a boundary on what the
 proof may claim, not evidence that the required sandbox or final process
-effects are already refined. Non-Linux untrusted native MCP must refuse before
-spawn; separate fix #2598 has not yet landed in this branch.
+effects are already refined. The landed #2598 refusal now reaches the
+refactored `StdioStart` before command construction on non-Linux hosts.
+Its production wiring is tested, while its admission-to-native-effect
+refinement remains open.
 
 The specification must identify the admission point for each operation. Revocation prevents subsequent admissions under the revoked grant. A previously admitted operation may finish where the interface permits it. Acknowledged durable revocation survives every supported restart. A single-use grant permits at most one successful admission across retries and restarts. Reissuing an alias must never transfer the authority of its previous owner.
 
