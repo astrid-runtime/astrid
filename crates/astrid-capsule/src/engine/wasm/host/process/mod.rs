@@ -868,43 +868,25 @@ impl process::Host for HostState {
         };
         let mut stdin = child.stdin.take();
 
-        // Write the optional stdin prelude; on failure, fail the spawn (the
-        // child drops on return → kill_on_drop reaps the orphan). Retain the
-        // pipe ONLY when the guest asked to keep stdin open.
+        // Write the optional stdin prelude before registry publication.
+        // The helper kills the whole group on failure or cancellation.
         if let (Some(prelude), Some(pipe)) = (request.stdin.clone(), stdin.take()) {
             let cancel = self.effective_cancel_token();
-            let write =
-                util::bounded_block_on_cancellable(&handle, &semaphore, &cancel, async move {
-                    use tokio::io::AsyncWriteExt as _;
-                    let mut pipe = pipe;
-                    let r = pipe.write_all(&prelude).await;
-                    (pipe, r)
-                });
-            let Some((pipe, write_res)) = write else {
-                managed::kill_and_reap(&mut child);
-                let result: Result<String, ErrorCode> = Err(ErrorCode::Cancelled);
-                audit_process(
-                    self,
-                    "astrid:process/host.spawn-persistent",
-                    &cmd_for_audit,
-                    &result,
-                );
-                return result;
-            };
-            if write_res.is_err() {
-                managed::kill_and_reap(&mut child);
-                let result: Result<String, ErrorCode> = Err(ErrorCode::Unknown(
-                    "spawn-persistent: stdin prelude write failed".to_string(),
-                ));
-                audit_process(
-                    self,
-                    "astrid:process/host.spawn-persistent",
-                    &cmd_for_audit,
-                    &result,
-                );
-                return result;
+            match persistent_command::write_prelude(
+                &mut child, pipe, prelude, &handle, &semaphore, &cancel,
+            ) {
+                Ok(pipe) => stdin = Some(pipe),
+                Err(error) => {
+                    let result: Result<String, ErrorCode> = Err(error);
+                    audit_process(
+                        self,
+                        "astrid:process/host.spawn-persistent",
+                        &cmd_for_audit,
+                        &result,
+                    );
+                    return result;
+                },
             }
-            stdin = Some(pipe);
         }
         let stdin_for_registry = if request.keep_stdin_open.unwrap_or(false) {
             stdin
