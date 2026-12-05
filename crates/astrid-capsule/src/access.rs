@@ -255,10 +255,11 @@ impl CapsuleAccessResolver {
     /// Resolve the durable principal a grant-on-use prompt may name.
     ///
     /// `None` publishes no prompt. That covers a topic outside the
-    /// user-invocable surface, a missing request owner, an invalid principal,
-    /// and a principal that has no uid in the grant directory. An unset
-    /// directory is the same fail-closed case: the prompt would have no
-    /// durable uid to bind. The production kernel installs the directory with
+    /// user-invocable surface (the ordinary case, not logged), a missing
+    /// request owner, a missing or invalid principal, and a principal that
+    /// has no uid in the grant directory; each of those is a security event.
+    /// An unset directory is the same fail-closed case: the prompt would have
+    /// no durable uid to bind. The production kernel installs the directory with
     /// [`Self::with_grant_directory`]; a test that expects `GrantRequired`
     /// has to do the same.
     pub(crate) fn grant_subject(
@@ -267,12 +268,53 @@ impl CapsuleAccessResolver {
         principal: Option<&str>,
         request_owner: Option<astrid_events::ipc::RequestOwnerId>,
     ) -> Option<GrantSubject> {
-        let request_owner = request_owner?;
         if !is_user_invocable_surface(topic) {
             return None;
         }
-        let principal = PrincipalId::new(principal?).ok()?;
-        let uid = self.grant_directory.as_ref()?.uid_for(&principal).ok()?;
+        let Some(request_owner) = request_owner else {
+            tracing::warn!(
+                security_event = true,
+                topic,
+                principal = principal.unwrap_or("<none>"),
+                "grant-on-use request has no authenticated owner; refusing to prompt"
+            );
+            return None;
+        };
+        let Some(principal) = principal else {
+            tracing::warn!(
+                security_event = true,
+                topic,
+                "grant-on-use request has no principal; refusing to prompt"
+            );
+            return None;
+        };
+        let Ok(principal) = PrincipalId::new(principal) else {
+            tracing::warn!(
+                security_event = true,
+                topic,
+                principal,
+                "grant-on-use request has an invalid principal; refusing to prompt"
+            );
+            return None;
+        };
+        let Some(directory) = self.grant_directory.as_ref() else {
+            tracing::warn!(
+                security_event = true,
+                topic,
+                %principal,
+                "grant-on-use has no grant directory; refusing to prompt without a durable uid"
+            );
+            return None;
+        };
+        let Ok(uid) = directory.uid_for(&principal) else {
+            tracing::warn!(
+                security_event = true,
+                topic,
+                %principal,
+                "grant-on-use request names a principal without a durable uid; refusing to prompt"
+            );
+            return None;
+        };
         Some(GrantSubject {
             principal,
             uid,

@@ -30,7 +30,7 @@ async fn fixture() -> (tempfile::TempDir, AstridHome, Arc<Kernel>) {
     (dir, home, kernel)
 }
 
-/// Write a principal profile to disk so `require_principal_exists` passes.
+/// Write a principal profile to disk so the grant's `load_required` finds one.
 fn seed_profile(home: &AstridHome, principal: &str, capsules: &[&str]) {
     let pid = PrincipalId::new(principal).expect("valid principal");
     let profile = PrincipalProfile {
@@ -486,7 +486,7 @@ async fn grant_required_from_non_kernel_source_does_not_grant() {
 }
 
 /// Fail-closed: an APPROVE for a principal with NO profile on disk is a no-op,
-/// never a create. (`require_principal_exists` rejects it.)
+/// never a create. (`load_required` reports the missing profile as an error.)
 #[tokio::test]
 async fn approve_for_nonexistent_principal_does_not_create() {
     let (_dir, home, kernel) = fixture().await;
@@ -667,7 +667,246 @@ async fn queued_grant_refuses_alias_reassigned_before_profile_write() {
         .unwrap();
     drop(writer);
 
-    assert_eq!(grant.await, None);
+    assert_eq!(
+        grant.await,
+        Err("principal binding changed since the prompt"),
+        "a reused name must be refused with the binding reason"
+    );
     assert!(on_disk_capsules(&home, "x").is_empty());
     assert!(on_disk_capsules(&home, "former-x").is_empty());
+}
+
+/// Publish a `GrantRequired` with explicit control over the host-stamped
+/// principal and uid, for the refusals the correlation step owns.
+fn publish_grant_required_stamped(
+    kernel: &Kernel,
+    request_id: &str,
+    payload_principal: &str,
+    capsule_id: &str,
+    stamped_principal: &str,
+    uid: Option<astrid_core::PrincipalUid>,
+) {
+    let request_owner = test_request_owner();
+    let payload = IpcPayload::GrantRequired {
+        request_id: request_id.to_string(),
+        request_owner: request_owner.to_string(),
+        principal: payload_principal.to_string(),
+        capsule_id: capsule_id.to_string(),
+    };
+    let message = IpcMessage::new(Topic::approval_request(), payload, uuid::Uuid::nil())
+        .with_principal(stamped_principal)
+        .with_request_owner(request_owner);
+    let metadata = match uid {
+        Some(uid) => EventMetadata::new("test-dispatcher").with_grant_principal_uid(uid),
+        None => EventMetadata::new("test-dispatcher"),
+    };
+    kernel
+        .event_bus
+        .publish(AstridEvent::Ipc { message, metadata });
+}
+
+/// SECURITY: a rename and reuse of the prompted name between the prompt and
+/// the approval grants nothing. The refusal is recorded on the durable
+/// principal's chain under its new name, never on the replacement's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approve_after_the_prompted_name_is_reused_is_refused_on_the_renamed_chain() {
+    use astrid_audit::AuditAction;
+
+    let (_dir, home, kernel) = fixture().await;
+    let alias = PrincipalId::new("x").unwrap();
+    let renamed = PrincipalId::new("renamed-x").unwrap();
+    let original = astrid_core::PrincipalUid::from_bytes([7; 32]);
+    let replacement = astrid_core::PrincipalUid::from_bytes([8; 32]);
+    seed_profile(&home, "x", &[]);
+    seed_profile(&home, "renamed-x", &[]);
+    kernel
+        .principal_directory
+        .register(alias.clone(), original)
+        .unwrap();
+
+    let rid = "rid-reused-name";
+    publish_grant_required(&kernel, rid, "x", "cap");
+    settle().await;
+    kernel
+        .principal_directory
+        .rename(original, &alias, renamed.clone())
+        .unwrap();
+    kernel
+        .principal_directory
+        .register(alias.clone(), replacement)
+        .unwrap();
+    publish_response_as(&kernel, rid, "x", "approve");
+
+    assert_no_grant(&home, "x", "cap").await;
+    assert_no_grant(&home, "renamed-x", "cap").await;
+
+    let entries = drained_entries(&kernel, "renamed-x", 1, |entries| {
+        entries.iter().any(|e| {
+            matches!(
+                &e.action,
+                AuditAction::ApprovalDenied {
+                    request_id: Some(id),
+                    ..
+                } if id == rid
+            )
+        })
+    })
+    .await;
+    let decision = entries
+        .iter()
+        .find(|e| {
+            matches!(
+                &e.action,
+                AuditAction::ApprovalDenied {
+                    request_id: Some(id),
+                    ..
+                } if id == rid
+            )
+        })
+        .expect("the refusal is recorded on the renamed principal's chain");
+    assert_eq!(decision.principal, Some(renamed.clone()));
+    assert!(
+        matches!(
+            &decision.action,
+            AuditAction::ApprovalDenied {
+                request_id: Some(id),
+                reason: Some(reason),
+                ..
+            } if id == rid && reason == "principal binding changed since the prompt"
+        ),
+        "the refusal must be a denial that names its reason: {:?}",
+        decision.action
+    );
+    assert!(
+        matches!(
+            &decision.authorization,
+            astrid_audit::AuthorizationProof::Denied { .. }
+        ),
+        "the refusal is authorized as a denial: {:?}",
+        decision.authorization
+    );
+
+    let replacement_entries = kernel
+        .audit_log
+        .get_principal_entries(&kernel.session_id, Some(&alias))
+        .await
+        .expect("replacement entries");
+    assert!(
+        !replacement_entries.iter().any(|e| {
+            matches!(
+                &e.action,
+                AuditAction::ApprovalDenied {
+                    request_id: Some(id),
+                    ..
+                } if id == rid
+            )
+        }),
+        "the replacement principal's chain must not carry the decision"
+    );
+}
+
+/// SECURITY: a durable principal retired between the prompt and the approval
+/// has no chain to record on and no name to answer. The approval grants
+/// nothing, publishes no result, and leaves no decision under its freed name
+/// once that name belongs to a replacement.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approve_after_the_durable_principal_is_retired_records_nothing() {
+    use astrid_audit::AuditAction;
+
+    let (_dir, home, kernel) = fixture().await;
+    let alias = PrincipalId::new("x").unwrap();
+    seed_profile(&home, "x", &[]);
+    let user = kernel
+        .identity_store
+        .create_principal(alias.clone(), [0x41; 32])
+        .await
+        .expect("register the prompted durable identity");
+
+    let rid = "rid-retired-uid";
+    let mut completion = kernel
+        .event_bus
+        .subscribe_topic_as(Topic::grant_result(rid).as_str(), "grant_result_test");
+    publish_grant_required(&kernel, rid, "x", "cap");
+    settle().await;
+    assert!(
+        kernel.identity_store.delete_user(user.id).await.unwrap(),
+        "the durable principal is retired"
+    );
+    kernel
+        .principal_directory
+        .register(
+            alias.clone(),
+            astrid_core::PrincipalUid::from_bytes([12; 32]),
+        )
+        .unwrap();
+    publish_response_as(&kernel, rid, "x", "approve");
+
+    assert_no_grant(&home, "x", "cap").await;
+    assert!(
+        astrid_runtime::time::timeout(Duration::from_millis(750), completion.recv())
+            .await
+            .is_err(),
+        "a retired durable principal is answered with no grant result"
+    );
+    let entries = kernel
+        .audit_log
+        .get_principal_entries(&kernel.session_id, Some(&alias))
+        .await
+        .expect("replacement entries");
+    assert!(
+        !entries.iter().any(|e| {
+            matches!(
+                &e.action,
+                AuditAction::ApprovalRequested {
+                    request_id: Some(id),
+                    ..
+                } | AuditAction::ApprovalGranted {
+                    request_id: Some(id),
+                    ..
+                } | AuditAction::ApprovalDenied {
+                    request_id: Some(id),
+                    ..
+                } if id == rid
+            )
+        }),
+        "the freed name must carry no decision for the retired principal's request: {entries:?}"
+    );
+}
+
+/// A `GrantRequired` without a durable uid is never correlated, so a later
+/// approval for it grants nothing.
+#[tokio::test]
+async fn grant_required_without_a_durable_uid_is_not_correlated() {
+    let (_dir, home, kernel) = fixture().await;
+    seed_profile(&home, "x", &[]);
+
+    let rid = "rid-no-uid";
+    publish_grant_required_stamped(&kernel, rid, "x", "cap", "x", None);
+    settle().await;
+    publish_response_as(&kernel, rid, "x", "approve");
+
+    assert_no_grant(&home, "x", "cap").await;
+}
+
+/// A `GrantRequired` whose principal stamp differs from the metadata principal
+/// is never correlated, so a later approval grants nothing to either name.
+#[tokio::test]
+async fn grant_required_with_a_mismatched_principal_stamp_is_not_correlated() {
+    let (_dir, home, kernel) = fixture().await;
+    let uid = astrid_core::PrincipalUid::from_bytes([9; 32]);
+    seed_profile(&home, "x", &[]);
+    seed_profile(&home, "y", &[]);
+    kernel
+        .principal_directory
+        .register(PrincipalId::new("x").unwrap(), uid)
+        .unwrap();
+
+    let rid = "rid-stamp-mismatch";
+    publish_grant_required_stamped(&kernel, rid, "x", "cap", "y", Some(uid));
+    settle().await;
+    publish_response_as(&kernel, rid, "x", "approve");
+    publish_response_as(&kernel, rid, "y", "approve");
+
+    assert_no_grant(&home, "x", "cap").await;
+    assert_no_grant(&home, "y", "cap").await;
 }
