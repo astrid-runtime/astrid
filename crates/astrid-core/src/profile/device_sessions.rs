@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::watch;
 
-use super::DeviceKeyId;
+use super::{DeviceKeyId, DeviceRegistrationId};
 use crate::PrincipalId;
 
 /// Failure to establish or retire local device authority.
@@ -102,6 +102,32 @@ impl DeviceSessions {
             signal.closed().await;
         }
         Ok(())
+    }
+}
+
+impl DeviceSessions {
+    /// Challenge, resolve the live registration, then bind.
+    ///
+    /// The challenge is registered before `resolve` reads the profile. A
+    /// concurrent retire can mark this key in the outstanding challenge, and
+    /// [`DeviceChallenge::bind`] then fails closed. The generation is not
+    /// stored on the session; the caller holds the session for the effect.
+    ///
+    /// # Errors
+    /// Returns the resolver error, or [`DeviceSessionError::Retired`] when the
+    /// key was removed during this challenge.
+    pub fn bind_current(
+        &self,
+        principal: &PrincipalId,
+        key: DeviceKeyId,
+        resolve: impl FnOnce(
+            &PrincipalId,
+            &DeviceKeyId,
+        ) -> Result<Option<DeviceRegistrationId>, DeviceSessionError>,
+    ) -> Result<DeviceSession, DeviceSessionError> {
+        let challenge = self.challenge(principal.clone())?;
+        let _generation = resolve(principal, &key)?;
+        challenge.bind(key)
     }
 }
 

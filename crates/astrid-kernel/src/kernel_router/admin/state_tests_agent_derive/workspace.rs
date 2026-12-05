@@ -197,6 +197,8 @@ async fn concurrent_profile_loader_binds_assigned_owner(derived: bool) {
     )
     .await
     .unwrap();
+    assert_install_blocked_during_provisioning(&kernel, &principal).await;
+
     // This is the same principal load used by reload and background warm.
     // Bind through the same resolver the engine constructor uses, before any
     // later install/inheritance work can conceal an unassigned published UID.
@@ -216,6 +218,7 @@ async fn concurrent_profile_loader_binds_assigned_owner(derived: bool) {
         matches!(response, AdminResponseBody::Success(_)),
         "{response:?}"
     );
+    assert_install_available_after_provisioning(&kernel, &principal).await;
     let initial = initial.expect("published principal must resolve its workspace owner");
     kernel.ensure_principal_loaded(&principal).await;
     assert_eq!(initial.owner, expected_owner);
@@ -230,6 +233,30 @@ async fn concurrent_profile_loader_binds_assigned_owner(derived: bool) {
     assert_eq!(
         recovered.filesystem(rebound).read(&path, 0, 16).unwrap(),
         b"initial snapshot"
+    );
+}
+
+async fn assert_install_blocked_during_provisioning(
+    kernel: &crate::Kernel,
+    principal: &PrincipalId,
+) {
+    assert!(kernel.principal_directory.uid_for(principal).is_ok());
+    let admission = super::super::super::install::admit_install(kernel, principal).await;
+    assert!(
+        matches!(admission, Err(ref error) if error.contains("provisioning")),
+        "published identity must remain unavailable to hosted installs"
+    );
+}
+
+async fn assert_install_available_after_provisioning(
+    kernel: &crate::Kernel,
+    principal: &PrincipalId,
+) {
+    assert!(
+        super::super::super::install::admit_install(kernel, principal)
+            .await
+            .is_ok(),
+        "successful provisioning must release install exclusion"
     );
 }
 

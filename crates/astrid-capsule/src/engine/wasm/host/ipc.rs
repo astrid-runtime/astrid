@@ -68,7 +68,7 @@ const KERNEL_ADMIN_RESPONSE_PREFIX: &str = "astrid.v1.admin.response.";
 /// kernel clients use one-segment suffixes. A manifest's trailing wildcard
 /// covers both depths, so this guard reserves the correlated shape before
 /// consulting the manifest; producer binding for one-segment replies is
-/// tracked separately in #2583.
+/// enforced by the host-selected response ticket below.
 fn reserved_guest_reply_topic(topic: &str) -> bool {
     astrid_events::ipc::delivery_failure::is_failure_topic(topic)
         || topic
@@ -242,15 +242,32 @@ fn check_subscribe_acl(state: &HostState, topic_pattern: &str) -> Result<(), Err
 /// to `LocalSocket`. The freshly built `InternalIpcMessage` would otherwise
 /// reset origin to its `System` default, dropping the provenance the egress
 /// gate depends on.
+#[derive(Clone, Copy)]
+enum PublishPath {
+    Caller(astrid_events::ipc::MessageOrigin),
+    PublishAs(astrid_events::ipc::MessageOrigin),
+}
+
+/// Host-captured device identity for one publication. The registration is the
+/// generation that arrived with the fingerprint, not a fresh profile lookup.
+#[derive(Clone, Copy)]
+struct PublishedDevice<'a> {
+    key_id: Option<&'a str>,
+    registration_id: Option<uuid::Uuid>,
+}
+
 async fn publish_inner(
     state: &mut HostState,
     topic: String,
     payload: String,
     principal_str: String,
-    device_key_id: Option<&str>,
+    device: PublishedDevice<'_>,
     request_owner: Option<astrid_events::ipc::RequestOwnerId>,
-    origin: astrid_events::ipc::MessageOrigin,
+    path: PublishPath,
 ) -> Result<(), ErrorCode> {
+    let origin = match path {
+        PublishPath::Caller(origin) | PublishPath::PublishAs(origin) => origin,
+    };
     // View retirement is an authority fence, not merely a liveness hint. A
     // guest invocation that raced unregister retains a cancelled per-principal
     // token and may no longer publish effects onto the bus.
@@ -264,6 +281,28 @@ async fn publish_inner(
     if topic.starts_with(KERNEL_ADMIN_RESPONSE_PREFIX) {
         return Err(ErrorCode::CapabilityDenied);
     }
+    // Every one-segment native response is host-owned unless this exact
+    // invocation received the selected broker reply ticket. The source UUID alone
+    // is content-derived and can recur after a same-artifact reload; the
+    // ticket also binds the current runtime generation and request owner.
+    let response_ticket = if topic.starts_with(Topic::KERNEL_RESPONSE_PREFIX) {
+        let ticket = matches!(path, PublishPath::Caller(_))
+            .then(|| state.caller_context.as_ref()?.response_ticket.as_ref())
+            .flatten()
+            .filter(|ticket| {
+                ticket.authorizes(
+                    &Topic::from_raw(&topic),
+                    &principal_str,
+                    request_owner,
+                    state.capsule_uuid,
+                    state.runtime_generation,
+                )
+            })
+            .ok_or(ErrorCode::CapabilityDenied)?;
+        Some(ticket.clone())
+    } else {
+        None
+    };
     if topic.len() > 256 {
         return Err(ErrorCode::InvalidInput);
     }
@@ -339,12 +378,16 @@ async fn publish_inner(
             .with_origin(origin);
     // Stamp the host-derived authenticating-device fingerprint so the kernel
     // cap-gate can apply the device's scope as an attenuation floor.
-    if let Some(id) = device_key_id {
+    if let Some(id) = device.key_id {
         message = message.with_device_key_id(id);
+    }
+    if let Some(id) = device.registration_id {
+        message = message.with_device_registration_id(id);
     }
     if let Some(owner) = request_owner {
         message = message.with_request_owner(owner);
     }
+    message.response_ticket = response_ticket.clone();
 
     message.delivery_id = delivery_id;
 
@@ -368,7 +411,12 @@ async fn publish_inner(
     })?;
     // Retirement while waiting must not let the old invocation commit an
     // effect after its view has been revoked. Dropping releases all permits.
-    if !state.invocation_authority_active() || cancel_token.is_cancelled() {
+    if !state.invocation_authority_active()
+        || cancel_token.is_cancelled()
+        || response_ticket
+            .as_ref()
+            .is_some_and(|ticket| !ticket.is_live())
+    {
         return Err(ErrorCode::CapabilityDenied);
     }
     publication
@@ -483,6 +531,10 @@ impl ipc::Host for HostState {
             .caller_context
             .as_ref()
             .and_then(|message| message.device_key_id.clone());
+        let device_registration_id = self
+            .caller_context
+            .as_ref()
+            .and_then(|message| message.device_registration_id);
         let request_owner = self
             .caller_context
             .as_ref()
@@ -492,9 +544,12 @@ impl ipc::Host for HostState {
             topic,
             payload,
             principal_str,
-            device_key_id.as_deref(),
+            PublishedDevice {
+                key_id: device_key_id.as_deref(),
+                registration_id: device_registration_id,
+            },
             request_owner,
-            origin,
+            PublishPath::Caller(origin),
         )
         .await;
         audit_ipc(
@@ -533,6 +588,7 @@ impl ipc::Host for HostState {
         // `None` for an unbound (unauthenticated) connection — the anonymous
         // stamp already fails closed on every capability check.
         let device_key_id = self.ingress_device_key_id.clone();
+        let device_registration_id = self.ingress_device_registration_id;
         let request_owner = self.ingress_request_owner;
         // The transport origin is host-derived from the SAME in-flight
         // connection (recorded by the framed read that pulled this frame),
@@ -551,8 +607,9 @@ impl ipc::Host for HostState {
             Some(socket)
                 if socket.identity.principal.as_str() == effective.as_str()
                     && socket.identity.device_key_id == device_key_id
+                    && socket.identity.registration_id == device_registration_id
                     && Some(socket.identity.request_owner) == request_owner => {},
-            None if device_key_id.is_none() => {},
+            None if device_key_id.is_none() && device_registration_id.is_none() => {},
             _ => return Err(ErrorCode::CapabilityDenied),
         }
         let publication = publish_inner(
@@ -560,9 +617,12 @@ impl ipc::Host for HostState {
             topic,
             payload,
             effective,
-            device_key_id.as_deref(),
+            PublishedDevice {
+                key_id: device_key_id.as_deref(),
+                registration_id: device_registration_id,
+            },
             request_owner,
-            origin,
+            PublishPath::PublishAs(origin),
         );
         let result = match authority {
             Some(authority) => authority

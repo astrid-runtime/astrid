@@ -36,12 +36,15 @@ pub(super) fn install_accepted(
     identity: Option<(
         astrid_core::PrincipalId,
         String,
+        Option<astrid_core::profile::DeviceRegistrationId>,
         astrid_core::profile::device_sessions::DeviceSession,
     )>,
 ) -> Result<Resource<TcpStream>, ErrorCode> {
     let (stream, signed) = match identity {
-        Some((principal, key, session)) => {
-            let identity = ConnectionIdentity::new(principal, Some(key));
+        Some((principal, key, registration, session)) => {
+            // Ingress stores the UUID; the handshake speaks the registration newtype.
+            let identity = ConnectionIdentity::new(principal, Some(key))
+                .with_registration(registration.map(uuid::Uuid::from));
             let socket = SignedSocket::new(stream, session, identity, &state.runtime_handle);
             (NetStream::Signed(socket.clone()), Some(socket))
         },
@@ -108,9 +111,10 @@ impl HostUnixListener for HostState {
             None
         };
 
-        // The handshake yields `Some((principal, device_key_id, session))` for a
-        // crypto-authenticated connection — the device id rides forward so the
-        // cap-gate can scope it — or `None` for a legacy/unauthenticated peer.
+        // The handshake yields `Some((principal, device_key_id, registration, session))`
+        // for a crypto-authenticated connection. The device id and its captured
+        // registration ride forward so the cap-gate can scope them. `None` is a
+        // legacy or unauthenticated peer.
         let (stream, verified_identity) = loop {
             let accept_result = util::bounded_block_on_cancellable(
                 &rt_handle,

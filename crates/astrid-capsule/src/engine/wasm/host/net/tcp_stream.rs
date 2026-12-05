@@ -132,6 +132,7 @@ impl HostTcpStream for HostState {
             self.ingress_socket = authority;
             self.ingress_principal = Some(identity.principal);
             self.ingress_device_key_id = identity.device_key_id;
+            self.ingress_device_registration_id = identity.registration_id;
             self.ingress_request_owner = Some(identity.request_owner);
             // A data frame off a kernel-BOUND (handshake-verified)
             // connection is the positive local-operator signal: stamp

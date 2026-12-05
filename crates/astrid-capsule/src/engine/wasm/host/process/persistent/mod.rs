@@ -78,6 +78,25 @@ use ring::{LogRing, Stream, decode_cursor, encode_cursor};
 /// Keyed-hash map key derived from a `process-id` token.
 type IdHash = [u8; 32];
 
+/// A cancelled write must close the pipe it removed from `ProcessCore` and
+/// publish the closed state. The host's cancellable block-on drops the write
+/// future when retirement fires, including while `write_all` is pending.
+struct CheckedOutStdin {
+    core: Arc<Mutex<ProcessCore>>,
+    pipe: Option<tokio::process::ChildStdin>,
+}
+
+impl Drop for CheckedOutStdin {
+    fn drop(&mut self) {
+        if self.pipe.is_some() {
+            self.core
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .stdin_open = false;
+        }
+    }
+}
+
 /// Everything the registry needs to take ownership of a freshly-spawned
 /// child. The caller (`spawn-persistent` host fn) has already run the
 /// `host_process` capability gate and built the sandboxed `Child`; the
@@ -430,18 +449,25 @@ impl PersistentProcessRegistry {
         }
         let core = self.resolve(id, principal, capsule_id)?.core;
         // Take the pipe out under the lock, write outside it, restore it.
-        let mut pipe = {
+        let pipe = {
             let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
             if !c.stdin_open {
                 return Err(ErrorCode::Closed);
             }
             c.stdin.take().ok_or(ErrorCode::Closed)?
         };
+        let mut checkout = CheckedOutStdin {
+            core: Arc::clone(&core),
+            pipe: Some(pipe),
+        };
+        let Some(pipe) = checkout.pipe.as_mut() else {
+            return Err(ErrorCode::Closed);
+        };
         let res = pipe.write_all(data).await;
         let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
         match res {
             Ok(()) if c.stdin_open => {
-                c.stdin = Some(pipe);
+                c.stdin = checkout.pipe.take();
                 Ok(data.len() as u32)
             },
             Ok(()) => Ok(data.len() as u32), // closed concurrently; drop pipe

@@ -53,6 +53,7 @@ impl HostState {
             system_runtime: false,
             runtime_owner_uid: None,
             capsule_uuid: uuid::Uuid::new_v4(),
+            runtime_generation: None,
             caller_context: None,
             interceptor_active: false,
             // Hooks run a transient one-shot, not a bound run loop, so the
@@ -168,6 +169,7 @@ impl HostState {
             ingress_publication: None,
             ingress_principal: None,
             ingress_device_key_id: None,
+            ingress_device_registration_id: None,
             ingress_request_owner: None,
             ingress_origin: None,
             ingress_socket: None,

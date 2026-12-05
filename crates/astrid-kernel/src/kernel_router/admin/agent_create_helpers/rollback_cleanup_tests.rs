@@ -139,9 +139,10 @@ async fn changed_assignment_cannot_retire_the_new_owner() {
 
     let view_id = astrid_capsule_types::CapsuleId::new("provider").unwrap();
     let views = vec![kernel.lock_capsule_view(&child, &view_id).await];
+    let install_guard = kernel.principal_install_gate.try_enter(&child).unwrap();
     let response = super::rollback::rollback_failed_initialization_with_views(
         &kernel,
-        &child,
+        &install_guard,
         &receipt,
         views,
         super::super::handlers::err_internal("injected initialization failure".into()),
@@ -280,13 +281,17 @@ async fn rollback_closes_only_mounts_from_the_captured_generation() {
     let old = issue(&kernel, &alias, &mountpoint).await.unwrap();
     let late = PreparedIssue::begin(&kernel, &alias, &mountpoint).await;
     let constructor = kernel.capsule_load_lock.lock().await;
+    let install_guard = kernel
+        .principal_install_gate
+        .try_enter(&alias)
+        .expect("rollback holds the install exclusion for the captured alias");
     let rollback = {
         let kernel = std::sync::Arc::clone(&kernel);
-        let alias = alias.clone();
+        let install_guard = std::sync::Arc::clone(&install_guard);
         tokio::spawn(async move {
             super::rollback::rollback_failed_initialization(
                 &kernel,
-                &alias,
+                &install_guard,
                 &initialization,
                 super::super::handlers::err_internal("injected initialization failure".into()),
             )

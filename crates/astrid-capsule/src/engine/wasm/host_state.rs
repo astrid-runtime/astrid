@@ -219,6 +219,8 @@ pub struct ConnectionIdentity {
     /// The `key_id` of the device key that verified the challenge, if the
     /// principal authenticated via the keypair challenge.
     pub device_key_id: Option<String>,
+    /// Registration captured with `device_key_id`, when that key has one.
+    pub registration_id: Option<uuid::Uuid>,
     /// Opaque owner minted for this authenticated connection. Interactive
     /// responses must carry this exact host-stamped value.
     pub request_owner: astrid_events::ipc::RequestOwnerId,
@@ -308,6 +310,9 @@ pub struct HostState {
     pub interceptor_active: bool,
     /// The unique session UUID for this plugin's execution state.
     pub capsule_uuid: uuid::Uuid,
+    /// Kernel-reserved runtime incarnation; absent test/compatibility state
+    /// cannot publish a selected native broker reply.
+    pub(crate) runtime_generation: Option<u64>,
     /// Workspace root directory (file operations are confined here).
     ///
     /// For a non-git workspace this is the copy-on-write **merged** path (an
@@ -754,6 +759,11 @@ pub struct HostState {
     /// effective capabilities. `None` for an unbound connection or a binding
     /// that carried no specific device.
     pub ingress_device_key_id: Option<String>,
+    /// Registration captured with [`ingress_device_key_id`](Self::ingress_device_key_id).
+    ///
+    /// Set and cleared with that fingerprint. `publish-as` copies it and does
+    /// not look it up again.
+    pub ingress_device_registration_id: Option<uuid::Uuid>,
     /// Host-minted request owner for the source connection whose inbound frame
     /// is currently in flight. Set and cleared with the other ingress identity
     /// fields; `publish-as` propagates it without accepting a guest override.

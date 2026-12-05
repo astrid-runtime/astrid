@@ -38,6 +38,49 @@ impl HostState {
             .map(|tracker| tracker.begin(&self.effective_principal()).ok_or(()))
             .transpose()
     }
+
+    /// Bind an effect to the registration captured by its caller.
+    ///
+    /// The pending lookup is registered before the profile is read, so device
+    /// retirement also fences an in-flight lookup. The caller holds the
+    /// returned session until the effect ends. No caller, or a caller with
+    /// neither fingerprint nor registration, is not a device effect. A
+    /// registration without a fingerprint is denied.
+    pub(crate) fn begin_device_operation(
+        &self,
+    ) -> Result<Option<astrid_core::profile::device_sessions::DeviceSession>, ()> {
+        let Some(message) = self.caller_context.as_ref() else {
+            return Ok(None);
+        };
+        let registration = message.device_registration_id;
+        let Some(raw) = message.device_key_id.as_deref() else {
+            return if registration.is_none() {
+                Ok(None)
+            } else {
+                Err(())
+            };
+        };
+        let principal = astrid_core::PrincipalId::new(message.principal.as_deref().ok_or(())?)
+            .map_err(|_| ())?;
+        let key = astrid_core::profile::DeviceKeyId::new(raw.to_owned()).map_err(|_| ())?;
+        self.device_sessions
+            .bind_current(&principal, key, |owner, fingerprint| {
+                use astrid_core::profile::device_sessions::DeviceSessionError;
+                let profile = self
+                    .profile_cache
+                    .as_ref()
+                    .ok_or(DeviceSessionError::Unavailable)?
+                    .resolve(owner)
+                    .map_err(|_| DeviceSessionError::Unavailable)?;
+                let record = profile
+                    .active_registration(fingerprint, registration)
+                    .ok_or(DeviceSessionError::Unavailable)?;
+                Ok(record.registration_id)
+            })
+            .map(Some)
+            .map_err(|_| ())
+    }
+
     /// Return the effective KV store for the current invocation.
     ///
     /// Per-principal isolation lives HERE, not in capsule keys. Every real store

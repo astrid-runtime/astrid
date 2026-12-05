@@ -85,10 +85,11 @@ impl ServerHandler for HttpHandler {
         let lifetime = self.lifetime.clone();
         let principal = self.principal.to_string();
         let root = self.root.clone();
+        let broker = self.broker.broker_selector().map(str::to_owned);
         tokio::spawn(async move {
             tokio::select! {
                 () = lifetime.cancelled() => {},
-                () = super::super::watch::run(context.peer, principal, root) => {},
+                () = super::super::watch::run(context.peer, principal, root, broker) => {},
             }
         });
     }

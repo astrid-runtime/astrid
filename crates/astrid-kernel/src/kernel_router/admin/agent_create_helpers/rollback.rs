@@ -4,25 +4,27 @@ use std::sync::Arc;
 use astrid_core::principal::PrincipalId;
 use astrid_events::kernel_api::AdminResponseBody;
 
+use crate::principal_install_gate::PrincipalInstallGuard;
+
 use super::super::handlers::{AGENT_IDENTITY_PLATFORM, err_internal, principal_profile_path};
 
 pub(super) async fn rollback_after_failure(
     kernel: &Arc<crate::Kernel>,
-    principal: &PrincipalId,
+    install_guard: &Arc<PrincipalInstallGuard>,
     original: AdminResponseBody,
 ) -> AdminResponseBody {
-    rollback_with_initialization(kernel, principal, None, Vec::new(), original).await
+    rollback_with_initialization(kernel, install_guard, None, Vec::new(), original).await
 }
 
 pub(super) async fn rollback_failed_initialization(
     kernel: &Arc<crate::Kernel>,
-    principal: &PrincipalId,
+    install_guard: &Arc<PrincipalInstallGuard>,
     initialization: &astrid_storage::ownership::PrincipalInitialization,
     original: AdminResponseBody,
 ) -> AdminResponseBody {
     rollback_failed_initialization_with_views(
         kernel,
-        principal,
+        install_guard,
         initialization,
         Vec::new(),
         original,
@@ -34,22 +36,22 @@ pub(super) async fn rollback_failed_initialization(
 /// assignment is reserved and both retirement fences have closed admission.
 pub(super) async fn rollback_failed_initialization_with_views(
     kernel: &Arc<crate::Kernel>,
-    principal: &PrincipalId,
+    install_guard: &Arc<PrincipalInstallGuard>,
     initialization: &astrid_storage::ownership::PrincipalInitialization,
     views: Vec<crate::CapsuleViewGuard>,
     original: AdminResponseBody,
 ) -> AdminResponseBody {
-    rollback_with_initialization(kernel, principal, Some(initialization), views, original).await
+    rollback_with_initialization(kernel, install_guard, Some(initialization), views, original).await
 }
 
 async fn rollback_with_initialization(
     kernel: &Arc<crate::Kernel>,
-    principal: &PrincipalId,
+    install_guard: &Arc<PrincipalInstallGuard>,
     initialization: Option<&astrid_storage::ownership::PrincipalInitialization>,
     views: Vec<crate::CapsuleViewGuard>,
     original: AdminResponseBody,
 ) -> AdminResponseBody {
-    match rollback_derived_principal(kernel, principal, initialization, views).await {
+    match rollback_derived_principal(kernel, install_guard, initialization, views).await {
         Ok(()) => original,
         Err(error) => err_internal(format!(
             "derived principal provisioning failed ({original:?}) and rollback could not complete: {error}"
@@ -59,19 +61,27 @@ async fn rollback_with_initialization(
 
 async fn rollback_derived_principal(
     kernel: &Arc<crate::Kernel>,
-    principal: &PrincipalId,
+    install_guard: &Arc<PrincipalInstallGuard>,
     initialization: Option<&astrid_storage::ownership::PrincipalInitialization>,
     views: Vec<crate::CapsuleViewGuard>,
 ) -> Result<(), String> {
-    let pending = prepare_rollback(kernel, principal, initialization).await?;
-    reclaim_derived_principal(kernel, principal, pending, views, initialization).await
+    let pending = prepare_rollback(kernel, install_guard, initialization).await?;
+    reclaim_derived_principal(
+        kernel,
+        install_guard.principal(),
+        pending,
+        views,
+        initialization,
+    )
+    .await
 }
 
 async fn prepare_rollback(
     kernel: &Arc<crate::Kernel>,
-    principal: &PrincipalId,
+    install_guard: &Arc<PrincipalInstallGuard>,
     initialization: Option<&astrid_storage::ownership::PrincipalInitialization>,
 ) -> Result<super::super::agent_delete::PendingIdentityRemoval, String> {
+    let principal = install_guard.principal();
     crate::legacy_migration_barrier::ensure_principal_delete_allowed(
         &kernel.astrid_home,
         principal,
@@ -82,12 +92,12 @@ async fn prepare_rollback(
         Some(initialization) => {
             super::super::agent_delete::prepare_initialization_rollback(
                 kernel,
-                principal,
+                install_guard,
                 initialization,
             )
             .await
         },
-        None => super::super::agent_delete::prepare_identity_removal(kernel, principal).await,
+        None => super::super::agent_delete::prepare_identity_removal(kernel, install_guard).await,
     }
     .map_err(|response| format!("identity removal preparation returned {response:?}"))
 }
@@ -196,7 +206,7 @@ async fn reclaim_derived_principal(
     if !cleanup_errors.is_empty() {
         return Err(cleanup_errors.join("; "));
     }
-    super::super::agent_delete::finish_identity_removal(kernel, principal, pending)
+    super::super::agent_delete::finish_identity_removal(kernel, pending)
         .await
         .map_err(|response| format!("identity removal completion returned {response:?}"))
 }
