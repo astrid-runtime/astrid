@@ -632,6 +632,7 @@ impl process::Host for HostState {
                 // via `managed`, which drops here). The spawn genuinely happened,
                 // so audit it as a Failed spawn rather than returning with no
                 // trace of the exec.
+                self.process_tracker.unregister(pid);
                 let result: Result<Resource<ProcessHandle>, ErrorCode> =
                     Err(ErrorCode::Unknown(format!("resource table: {e}")));
                 audit_spawn_result(
