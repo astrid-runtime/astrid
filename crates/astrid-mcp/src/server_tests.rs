@@ -1116,7 +1116,14 @@ fn test_sandbox_policy_off_is_direct_opt_out() {
     let config = ServerConfig::stdio("test", "echo");
 
     let cmd = manager
-        .build_sandboxed_command("test", "echo", &config, false)
+        .build_sandboxed_command(
+            "test",
+            "echo",
+            &config,
+            false,
+            #[cfg(target_os = "linux")]
+            None,
+        )
         .expect("off builds a direct command");
 
     let program = cmd
