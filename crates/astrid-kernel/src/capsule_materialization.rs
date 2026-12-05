@@ -307,12 +307,16 @@ impl Kernel {
         let _repair_guard = repair.lock();
         let publication =
             self.verified_publication(uid, &discovery_manifest.package.name, snapshot)?;
+        let manifest_text = std::str::from_utf8(publication.manifest_bytes()).map_err(|error| {
+            anyhow::anyhow!(
+                "durable publication manifest of capsule '{}' is not valid UTF-8: {error}",
+                discovery_manifest.package.name
+            )
+        })?;
         // Use the normal runtime parser, including its validation and
         // component capability merge, on the authenticated manifest bytes.
-        let bound_manifest = astrid_capsule::discovery::parse_manifest(
-            &target.join("Capsule.toml"),
-            std::str::from_utf8(publication.manifest_bytes())?,
-        )?;
+        let bound_manifest =
+            astrid_capsule::discovery::parse_manifest(&target.join("Capsule.toml"), manifest_text)?;
         let require_current_projection = || {
             self.validate_published_cache_path(target, principal, &bound_manifest, snapshot)?;
             self.require_current_publication(principal, &bound_manifest, snapshot)
