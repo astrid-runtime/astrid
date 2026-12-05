@@ -82,19 +82,12 @@ async fn reload_after_env_change(
 ) -> Result<(), String> {
     let id = CapsuleId::new(capsule.to_owned())
         .map_err(|error| format!("invalid capsule id: {error}"))?;
-    let was_loaded = kernel
-        .capsules
-        .read()
-        .await
-        .get_for(principal, &id)
-        .is_some();
-    match kernel.reload_one_capsule(&id, principal).await {
-        Ok(()) => Ok(()),
-        Err(error) if !was_loaded => {
+    match kernel.reload_one_capsule_if_present(&id, principal).await {
+        Ok(true) => Ok(()),
+        Ok(false) => {
             tracing::debug!(
                 %principal,
                 capsule = %id,
-                error = %error,
                 "environment changed before capsule was loaded; next load will use the new value"
             );
             Ok(())

@@ -435,3 +435,84 @@ fn default_write_uses_write_authority_and_redacts_audit_value() {
     assert!(!audit.contains("sensitive-test-value"));
     assert!(audit.contains("redacted"));
 }
+
+#[tokio::test]
+async fn runtime_published_during_refresh_keeps_ticket_when_reload_fails() {
+    use astrid_capsule::capsule::{Capsule, CapsuleState};
+    use astrid_capsule::context::CapsuleContext;
+    use astrid_capsule::error::CapsuleResult;
+    use astrid_capsule::manifest::CapsuleManifest;
+    use astrid_capsule::registry::WasmHash;
+
+    struct CapsuleWithoutSource {
+        id: CapsuleId,
+        manifest: CapsuleManifest,
+    }
+
+    #[async_trait::async_trait]
+    impl Capsule for CapsuleWithoutSource {
+        fn id(&self) -> &CapsuleId {
+            &self.id
+        }
+        fn manifest(&self) -> &CapsuleManifest {
+            &self.manifest
+        }
+        fn state(&self) -> CapsuleState {
+            CapsuleState::Ready
+        }
+        async fn load(&mut self, _: &CapsuleContext) -> CapsuleResult<()> {
+            Ok(())
+        }
+        async fn unload(&mut self) -> CapsuleResult<()> {
+            Ok(())
+        }
+    }
+
+    let (_dir, kernel) = fixture().await;
+    let principal = PrincipalId::default();
+    let id = CapsuleId::new("provider").unwrap();
+    let view = kernel.lock_capsule_view(&principal, &id).await;
+    let mut write = std::pin::pin!(env_set(
+        &kernel,
+        request(
+            "VALUE",
+            "new",
+            EnvValueKind::Text,
+            EnvStorageScope::Agent,
+            false
+        ),
+    ));
+    let wait_for_ticket = async {
+        while kernel.env_refresh_pending.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = &mut write => panic!("refresh completed while the capsule view was locked"),
+        observed = tokio::time::timeout(std::time::Duration::from_secs(5), wait_for_ticket) => {
+            observed.expect("environment write must publish a refresh ticket");
+        }
+    }
+    assert_eq!(kernel.env_refresh_pending.len(), 1);
+    kernel
+        .capsules
+        .write()
+        .await
+        .register_for(
+            Box::new(CapsuleWithoutSource {
+                id: id.clone(),
+                manifest: CapsuleManifest::default(),
+            }),
+            WasmHash::from_raw("env-refresh-test"),
+            &principal,
+        )
+        .unwrap();
+    drop(view);
+
+    let result = write.await;
+    assert!(
+        matches!(result, AdminResponseBody::Error(error) if error.contains("has no source directory"))
+    );
+    assert_eq!(kernel.env_refresh_pending.len(), 1);
+}
