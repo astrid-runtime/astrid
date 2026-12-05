@@ -331,4 +331,38 @@ mod tests {
         assert_eq!(waiter.wait().await, result);
         assert!(waiter.register("late-server".to_owned()).is_none());
     }
+
+    #[tokio::test]
+    async fn cancelled_cleanup_waiter_does_not_consume_retirement_completion() {
+        let teardown = McpTeardown::new();
+        let activation = teardown.register("capsule:test".to_owned()).unwrap();
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        activation.record(Box::new(PendingRetirement {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        }));
+        drop(activation);
+
+        let first = tokio::spawn({
+            let teardown = teardown.clone();
+            async move { teardown.wait().await }
+        });
+        let deadline = Duration::from_secs(5);
+        tokio::time::timeout(deadline, entered.notified())
+            .await
+            .unwrap();
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+
+        release.notify_one();
+        let (left, right) = tokio::time::timeout(deadline, async {
+            tokio::join!(teardown.wait(), teardown.wait())
+        })
+        .await
+        .unwrap();
+        assert_eq!(left, Err("native cleanup unconfirmed".to_owned()));
+        assert_eq!(right, left);
+        assert!(teardown.register("late-server".to_owned()).is_none());
+    }
 }
