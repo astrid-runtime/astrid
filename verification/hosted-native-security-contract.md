@@ -514,6 +514,8 @@ callback permit into the same worker as the selected effect and its
 serialization guard. The checked worker contract preserves that pair
 through invocation of the sink. Volume queries carry the same kind of
 callback permit with the issued backing, without a serialization guard.
+The checked volume worker invokes the backing query only when it holds
+a fresh effect permit from the same lease.
 The blocking closure obtains effect
 admission before invoking the selected target. Dropping the async waiter leaves those guards with
 the closure. Revocation waits for the counted work before conditionally

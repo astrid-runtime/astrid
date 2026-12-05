@@ -717,14 +717,14 @@ async fn execute_volume(state: &Arc<StorageMountLeaseState>) -> StorageFilesyste
         return failure("stale-lease", STALE_LEASE);
     };
     state.renew();
+    let admission_source = Arc::clone(state);
     let worker = Worker::new(callback, Arc::clone(state));
     tokio::task::spawn_blocking(move || {
-        worker.run(|_callback, state| {
-            let Some(_effect) = state.admit_effect() else {
-                return failure("stale-lease", STALE_LEASE);
-            };
-            volume_info::read(&state.issued.backing.home)
-        })
+        worker
+            .run_admitted(admission_source.admit_effect(), |_, _, state| {
+                volume_info::read(&state.issued.backing.home)
+            })
+            .unwrap_or_else(|| failure("stale-lease", STALE_LEASE))
     })
     .await
     .unwrap_or_else(|error| failure("internal", &format!("volume worker failed: {error}")))
