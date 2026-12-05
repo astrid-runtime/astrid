@@ -358,6 +358,27 @@ nonblocking enqueue of an inbound message; a full channel returns `false`.
 | `uplink-register` | Registers a receive-only uplink descriptor for this capsule and returns its ID | `uplink.rs` | Bind capability, checked name/platform, capsule source, descriptor and registered ID under retirement. |
 | `uplink-send` | Enqueues an inbound message through the selected registered uplink, returning whether it was queued | `uplink.rs` | Bind descriptor ID, platform user, content and actual channel enqueue to the admitted call and lifetime. |
 
+### Guest approval effect register
+
+This row exhausts `astrid:approval/host@1.0.0`. The call can reuse an
+allowance or publish a prompt, wait for a response, and establish a new
+session or persisted allowance. Those are distinct effects of one import.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `request-approval` | Reads existing allowances, publishes an approval request, waits for an owner-matched response, and may persist or create an allowance with audit records | `approval.rs` | Bind sanitized action, exact resource, principal, request owner, responder, grant destination and persisted effect through wait, re-admission, cancellation and restart. |
+
+### Guest elicitation effect register
+
+These rows exhaust `astrid:elicit/host@1.0.0`. Hosted elicitation uses the
+principal/UID rendezvous; a secret response stores its value host-side rather
+than returning it to the guest. The non-hosted path uses an IPC reply topic.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `elicit` | Publishes or routes a prompt, waits for a matching reply, and may store a secret under the selected key | `elicit.rs` | Bind prompt, responder principal/owner UID, exact key, reply and secret-store mutation through cancellation and retirement. |
+| `has-secret` | Discloses whether the selected key exists in the effective secret store | `elicit.rs` | Bind the key and secret-store scope to the invoking principal and device generation before disclosure. |
+
 ### Guest command approvals
 
 A guest prompt subscribes to its UUID-specific reply topic before publication. Command approval and local-egress consent use the same checked comparison of the responder's stamped principal and authenticated request owner. Both classify the reply bytes using the exact three wire spellings for one-shot, session and persistent consent. Every other byte string yields denial.

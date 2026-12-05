@@ -224,6 +224,22 @@ fn guest_uplink_effect_register_names_every_resolved_import_and_drop() {
     );
 }
 
+#[test]
+fn guest_approval_effect_register_names_every_resolved_import_and_drop() {
+    effect_register_names_every_resolved_import_and_drop(
+        "### Guest approval effect register",
+        "astrid:approval/host@1.0.0",
+    );
+}
+
+#[test]
+fn guest_elicitation_effect_register_names_every_resolved_import_and_drop() {
+    effect_register_names_every_resolved_import_and_drop(
+        "### Guest elicitation effect register",
+        "astrid:elicit/host@1.0.0",
+    );
+}
+
 fn effect_register_names_every_resolved_import_and_drop(section_name: &str, interface_name: &str) {
     let register = include_str!("../../../verification/hosted-guest-effect-register.md");
     let table = register
