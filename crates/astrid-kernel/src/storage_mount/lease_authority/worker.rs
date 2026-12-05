@@ -25,6 +25,7 @@ impl<G, E> Worker<G, E> {
         Worker::new((self.guard, permit), self.effect)
     }
 
+    #[cfg(verus_keep_ghost)]
     pub(crate) fn run<R, F>(self, sink: F) -> (result: R)
         where F: FnOnce(&G, E) -> R,
         requires sink.requires((&self.binding().0, self.binding().1)),

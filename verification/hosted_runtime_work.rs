@@ -107,6 +107,20 @@ fn mount_worker_retains_admission<G, P, E, R, F>(
     crate::worker::Worker::new(guard, effect).retain(permit).run(sink)
 }
 
+// A queued worker that reaches the gate after sealing cannot invoke its sink.
+fn refuse_queued_mount_effect<G, P, E, R, F>(
+    state: &mut State, guard: G, callback: P, effect: E, sink: F,
+) -> (result: Option<R>)
+    where F: FnOnce(&(), &(G, P), E) -> R,
+    requires old(state).parts().0,
+    ensures result.is_none(), final(state).parts() == old(state).parts(),
+{
+    let entered = state.admit();
+    assert(!entered);
+    let permit = if entered { Some(()) } else { None };
+    crate::worker::Worker::new(guard, effect).retain(callback).run_admitted(permit, sink)
+}
+
 // Volume queries have no serialization guard. The counted callback permit
 // still travels with the issued backing through the synchronous sink.
 fn mount_volume_retains_admission<P, B, R, F>(

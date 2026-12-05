@@ -514,11 +514,12 @@ callback permit into the same worker as the selected effect and its
 serialization guard. The checked worker contract preserves that pair
 through invocation of the sink. Volume queries carry the same kind of
 callback permit with the issued backing, without a serialization guard.
-The checked volume worker invokes the backing query only when it holds
-a fresh effect permit from the same lease.
-The blocking closure obtains effect
-admission before invoking the selected target. Dropping the async waiter leaves those guards with
-the closure. Revocation waits for the counted work before conditionally
+All three workers use checked dispatch that invokes the selected target
+only while holding a fresh effect permit from the same lease. The
+composition with the checked state gate rejects a queued sink after
+sealing. Dropping the async waiter leaves the guards with the worker.
+Mutation accounting is released before its counted callback permit.
+Revocation waits for the counted work before conditionally
 removing the same lease instance from the registry. The checked gate
 produces a drain observation only when it is sealed and empty. The
 runtime binds that observation to the specific gate, and removal
