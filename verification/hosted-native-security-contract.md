@@ -666,10 +666,13 @@ fresh writable lease cannot admit any operation, including a write.
 The restart argument depends on termination of the old process and its
 in-process workers, and on the token generator and hash assumptions.
 The checked restart composition joins the admitted effect, callback workers
-and connection handlers. It derives the old mount ID from drain evidence,
-requires cleanup and confirmed removal for the selected lease, and rejects
-the old credential at a replacement listener under those assumptions. The
-comparison is supplied to the proof as an input. A live replacement
+and connection handlers. It drains callbacks before connections and binds
+both drain observations to the exact retiring mount ID and lease. The
+native adapter also waits for listener exit before observing the connection
+drain. The composition requires cleanup and confirmed removal for that
+lease and rejects the old credential at a replacement listener under
+those assumptions. The comparison is supplied to the proof as an input.
+A live replacement
 requires a callable comparison whose contract rules out a match.
 After acknowledgement, the old gate remains sealed and empty for any
 number of later attempts to admit a backend operation or poll a reply.
