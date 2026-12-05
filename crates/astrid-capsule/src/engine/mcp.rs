@@ -103,7 +103,9 @@ impl McpHostEngine {
     /// Resolved stdio command stored by a successful `load`.
     ///
     /// `None` means preparation did not finish. Reading it does not spawn.
-    #[cfg(test)]
+    /// Only unix tests call this. Windows clippy builds the test crate and
+    /// rejects an unused accessor.
+    #[cfg(all(test, unix))]
     pub(crate) fn prepared_command(&self) -> Option<&str> {
         self.pending_config
             .as_ref()
@@ -113,8 +115,9 @@ impl McpHostEngine {
     /// Trust bit stored by a successful `load`.
     ///
     /// Capsule manifests have no trust field. A prepared host engine is
-    /// always untrusted.
-    #[cfg(test)]
+    /// always untrusted. Only unix tests call this. Windows clippy builds
+    /// the test crate and rejects an unused accessor.
+    #[cfg(all(test, unix))]
     pub(crate) fn prepared_trusted(&self) -> Option<bool> {
         self.pending_config.as_ref().map(|config| config.trusted)
     }
