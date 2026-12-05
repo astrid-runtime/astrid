@@ -426,8 +426,9 @@ impl ServerManager {
         // override). We surface that message verbatim instead of wrapping
         // it in a misleading "path validation failed" label.
         //
-        // `Off` returns `Ok(None)` with no warning. That is the explicit
-        // operator opt-out, not the confinement guarantee.
+        // `Off` returns `Ok(None)`. Linux untrusted MCP startup refuses
+        // that policy before calling this builder, so this is not
+        // permission to spawn. Non-MCP capsules still use the helper.
         let sandbox_prefix =
             sandbox_config
                 .sandbox_prefix()
@@ -443,8 +444,9 @@ impl ServerManager {
             cmd.args(&config.args);
             cmd
         } else {
-            // Explicit `SandboxPolicy::Off`: direct launch, outside the
-            // confinement guarantee. Required mode never reaches here.
+            // Constructor arm for `SandboxPolicy::Off`. Tests inspect this
+            // command without spawning. Linux untrusted startup refuses
+            // `Off` before calling this builder.
             let mut cmd = tokio::process::Command::new(&resolved_command);
             cmd.args(&config.args);
             cmd

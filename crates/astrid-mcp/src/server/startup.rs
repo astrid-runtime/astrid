@@ -33,6 +33,14 @@ impl ServerManager {
                 build_unsandboxed_command(name, command, config)
             },
             super::stdio::NativeStdioLaunch::UntrustedLinux => {
+                // Linux untrusted stdio fails closed before the builder. `Off`
+                // still constructs an unsandboxed command for non-MCP callers
+                // and for tests; it is not permission to create this process.
+                #[cfg(target_os = "linux")]
+                admit_untrusted_linux_sandbox(
+                    self.sandbox_policy_override
+                        .unwrap_or_else(astrid_workspace::SandboxPolicy::from_env),
+                )?;
                 self.build_sandboxed_command(name, command, config)?
             },
         };
@@ -144,5 +152,142 @@ pub(super) async fn startup_failure(
         Err(error) => McpError::InitializationFailed(format!(
             "{failure}; native process cleanup for {name} is unconfirmed: {error}"
         )),
+    }
+}
+
+/// Stable reason for refusing untrusted Linux stdio when the sandbox policy is off.
+#[cfg(any(test, target_os = "linux"))]
+const UNTRUSTED_LINUX_SANDBOX_OFF: &str =
+    "untrusted native MCP cannot launch on Linux when the sandbox policy is off";
+
+/// Admit an untrusted Linux stdio launch under the effective sandbox policy.
+///
+/// `Required` may continue into the sandbox builder, which still refuses when
+/// bubblewrap cannot be applied. `Off` is an authorization failure here, before
+/// any process is created. This does not change `sandbox_prefix`: other
+/// subprocess capsules still use `Off` as a constructor mode.
+///
+/// # Errors
+///
+/// Returns [`McpError::AuthorizationFailed`] when `policy` is
+/// [`astrid_workspace::SandboxPolicy::Off`].
+#[cfg(any(test, target_os = "linux"))]
+pub(super) fn admit_untrusted_linux_sandbox(
+    policy: astrid_workspace::SandboxPolicy,
+) -> McpResult<()> {
+    if policy == astrid_workspace::SandboxPolicy::Off {
+        return Err(McpError::AuthorizationFailed {
+            reason: UNTRUSTED_LINUX_SANDBOX_OFF.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::admit_untrusted_linux_sandbox;
+    use crate::error::McpError;
+    use astrid_workspace::SandboxPolicy;
+
+    #[test]
+    fn off_is_not_admission_for_untrusted_linux() {
+        let error = admit_untrusted_linux_sandbox(SandboxPolicy::Off)
+            .expect_err("off must not admit an untrusted Linux server");
+        match error {
+            McpError::AuthorizationFailed { reason } => {
+                assert_eq!(reason, super::UNTRUSTED_LINUX_SANDBOX_OFF);
+            },
+            other => panic!("expected authorization failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn required_reaches_the_sandbox_builder() {
+        assert!(admit_untrusted_linux_sandbox(SandboxPolicy::Required).is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn untrusted_linux_off_does_not_spawn() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use crate::capabilities::CapabilitiesHandler;
+        use crate::config::ServersConfig;
+        use crate::server::ServerManager;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let script = root.path().join("spawn.sh");
+        std::fs::write(&script, "#!/bin/sh\ntouch \"$1\"\n").expect("script");
+        let mut permissions = std::fs::metadata(&script).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("executable");
+
+        let marker = root.path().join("spawned");
+        let manager =
+            ServerManager::new(ServersConfig::default()).with_sandbox_policy(SandboxPolicy::Off);
+        let mut config =
+            crate::config::ServerConfig::stdio("linux-off", script.display().to_string());
+        config.args = vec![marker.display().to_string()];
+        assert!(!config.trusted);
+        manager
+            .add_server("linux-off", config)
+            .await
+            .expect("register");
+
+        let connected = tokio::time::timeout(
+            Duration::from_secs(5),
+            manager.connect_server("linux-off", Arc::new(CapabilitiesHandler::new()), None),
+        )
+        .await
+        .expect("untrusted connect hung after the admission gate");
+        match connected.expect_err("untrusted Linux off must fail") {
+            McpError::AuthorizationFailed { reason } => {
+                assert_eq!(reason, super::UNTRUSTED_LINUX_SANDBOX_OFF);
+            },
+            other => panic!("expected admission failure, got {other:?}"),
+        }
+        assert!(
+            !marker.exists(),
+            "untrusted server spawned under policy off"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn trusted_linux_off_is_still_the_operator_exclusion() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use crate::capabilities::CapabilitiesHandler;
+        use crate::config::ServersConfig;
+        use crate::server::ServerManager;
+
+        let manager =
+            ServerManager::new(ServersConfig::default()).with_sandbox_policy(SandboxPolicy::Off);
+        manager
+            .add_server(
+                "trusted-exclusion",
+                crate::config::ServerConfig::stdio("trusted-exclusion", "/bin/true").trusted(),
+            )
+            .await
+            .expect("register");
+
+        let connected = tokio::time::timeout(
+            Duration::from_secs(5),
+            manager.connect_server(
+                "trusted-exclusion",
+                Arc::new(CapabilitiesHandler::new()),
+                None,
+            ),
+        )
+        .await
+        .expect("trusted connect hung");
+        let error = connected.expect_err("true is not an MCP server");
+        assert!(
+            !matches!(error, McpError::AuthorizationFailed { .. }),
+            "trusted exclusion was refused: {error}"
+        );
     }
 }
