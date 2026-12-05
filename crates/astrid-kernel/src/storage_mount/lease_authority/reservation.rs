@@ -30,6 +30,17 @@ impl<R> Reservation<R> {
         matches_scope && self.claim_publication()
     }
 
+    /// Release the selected lease to publication only after a valid claim.
+    pub(crate) fn publish_matching<L>(
+        &mut self, matches_scope: bool, lease: L,
+    ) -> (published: Option<L>)
+        ensures
+            published == if matches_scope && *old(self) is Preparing { Some(lease) } else { None },
+            *final(self) == if matches_scope { Self::Closed } else { *old(self) },
+    {
+        if self.claim_matching_publication(matches_scope) { Some(lease) } else { None }
+    }
+
     pub(crate) fn claim_publication(&mut self) -> (admitted: bool)
         ensures
             *final(self) == Self::Closed,

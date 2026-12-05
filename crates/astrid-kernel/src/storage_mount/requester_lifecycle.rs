@@ -158,7 +158,7 @@ impl<'a> Issue<'a> {
         self,
         kernel: &Kernel,
         state: &Arc<StorageMountLeaseState>,
-        start_listener: impl FnOnce(),
+        start_listener: impl FnOnce(Arc<StorageMountLeaseState>),
     ) -> bool {
         #[cfg(test)]
         {
@@ -178,29 +178,31 @@ impl<'a> Issue<'a> {
             self.id == scope.id && std::ptr::eq(self.issues, &kernel.pending_mount_issues);
         self.publish(
             |requester| matches_mount && requester == &scope.requester,
-            || {
+            state,
+            |published| {
                 kernel
                     .storage_mounts
-                    .insert(state.issued.scope.id, Arc::clone(state));
-                start_listener();
+                    .insert(published.issued.scope.id, Arc::clone(published));
+                start_listener(Arc::clone(published));
             },
         )
     }
 
-    fn publish(
+    fn publish<L>(
         self,
         matches_scope: impl FnOnce(&Requester) -> bool,
-        install: impl FnOnce(),
+        lease: L,
+        install: impl FnOnce(L),
     ) -> bool {
         let mut pending = self.issues.lock();
         let Some(reservation) = pending.get_mut(&self.id) else {
             return false;
         };
         let matches_scope = reservation.requester().is_some_and(matches_scope);
-        if !reservation.claim_matching_publication(matches_scope) {
+        let Some(published) = reservation.publish_matching(matches_scope, lease) else {
             return false;
-        }
-        install();
+        };
+        install(published);
         drop(pending);
         true
     }
@@ -308,8 +310,8 @@ mod tests {
         .unwrap();
         retire_requester(&kernel, &renamed, Some(uid)).await;
         assert!(Issue::begin(&kernel, id, Requester::Registered(uid)).is_err());
-        assert!(!prepared.publish(|_| true, || panic!("retired issue published")));
-        assert!(other.publish(|_| true, || {}));
+        assert!(!prepared.publish(|_| true, (), |()| panic!("retired issue published")));
+        assert!(other.publish(|_| true, (), |()| {}));
         assert!(kernel.pending_mount_issues.lock().is_empty());
         let abandoned = Issue::begin(&kernel, id, Requester::Registered(uid)).unwrap();
         drop(abandoned);

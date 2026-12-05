@@ -476,8 +476,10 @@ The production reservation transitions are checked. A matching retirement
 closes a reservation; a publication claim consumes it. A closed reservation
 cannot publish. The runtime checks that the issue belongs to the current
 kernel and that the issued mount ID and requester match the reserved scope
-before claiming publication. The checked claim rejects a mismatch without
-claiming publication. The issue is then dropped. The lease trace model represents preparation, publication,
+before claiming publication. The checked claim releases the selected
+lease only on success. Registry insertion and listener startup take that
+same allocation while the issue lock is held. A rejected issue is dropped.
+The lease trace model represents preparation, publication,
 callback admission, explicit revoke, requester retirement and restart for one
 mount identity. Revocation, matching retirement and restart permanently close
 that identity in the model. A verified consumer takes a runtime phase equal to

@@ -323,11 +323,11 @@ async fn issue_bound_lease(
         cleanup_resource(&resource_path, &callback_path);
         return Err(format!("write private mount manifest: {error}"));
     }
-    if !issue.install(kernel, &state, || {
+    if !issue.install(kernel, &state, |published| {
         #[cfg(any(unix, windows))]
         astrid_runtime::spawn(serve_listener(
             Arc::downgrade(kernel),
-            Arc::clone(&state),
+            published,
             listener,
             shutdown_rx,
         ));
