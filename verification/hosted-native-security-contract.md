@@ -524,6 +524,9 @@ move with the captured source handle and an unchanged destination. It
 recognizes an already-completed move only when the source is absent and
 the destination has its stamp. Identity observation, path stability during
 the syscall, and the move itself remain adapter obligations.
+On Unix, a checked sequence requires successful syncs of both captured
+parent directories after a new move or recognition of an earlier move.
+The filesystem's sync semantics remain a durability assumption.
 Owner conversion, filesystem construction, confinement,
 host filesystem operations and worker completion require further refinement.
 

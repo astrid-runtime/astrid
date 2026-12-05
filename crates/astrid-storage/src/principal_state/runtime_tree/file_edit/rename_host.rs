@@ -264,8 +264,10 @@ pub(super) fn finish(
     }
     #[cfg(unix)]
     {
-        to.parent.open(".")?.sync_all()?;
-        from.parent.open(".")?.sync_all()?;
+        let destination = to.parent.open(".").and_then(|parent| parent.sync_all());
+        super::super::edit_receipt::flush_after_replace(destination, || {
+            from.parent.open(".")?.sync_all()
+        })?;
     }
     Ok(())
 }

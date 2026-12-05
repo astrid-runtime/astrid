@@ -4,6 +4,17 @@ use vstd::prelude::*;
 
 verus! {
 
+fn rename_parent_sync_requires_destination<E, Source: FnOnce() -> Result<(), E>>(
+    destination: Result<(), E>, sync_source: Source,
+) -> (result: Result<(), E>)
+    requires destination.is_ok() ==> sync_source.requires(()),
+    ensures
+        result.is_ok() ==> destination.is_ok() && sync_source.ensures((), result),
+        destination.is_err() ==> result == destination,
+{
+    crate::mount_edit_receipt::flush_after_replace(destination, sync_source)
+}
+
 fn unexpected_mount_recovery_keeps_intent<P, F>(
     path: P, previous: [u8; 32], current: [u8; 32], file: F,
 ) -> (receipt: Option<bool>)
