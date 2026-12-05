@@ -926,3 +926,93 @@ fn v11_error_maps_to_v10_arm_set() {
         V10::Unknown(_)
     ));
 }
+
+#[test]
+fn guest_http_client_ignores_ambient_proxy() {
+    use std::io::Write as _;
+    use std::net::TcpListener;
+    use std::process::Command;
+    use std::sync::{Arc, atomic::AtomicBool};
+    use std::time::{Duration, Instant};
+
+    use crate::engine::wasm::{limits::HttpLimits, test_fixtures::minimal_host_state};
+
+    if let Ok(origin) = std::env::var("ASTRID_HTTP_PROXY_TEST_CHILD") {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        runtime.block_on(async {
+            let state = minimal_host_state(tokio::runtime::Handle::current());
+            let client = state
+                .build_http_client(
+                    &super::options::ResolvedOptions::v10_defaults(&HttpLimits::default()),
+                    Some(Arc::<str>::from("localhost")),
+                    Arc::new(AtomicBool::new(false)),
+                    Arc::new(AtomicBool::new(false)),
+                    reqwest::redirect::Policy::none(),
+                )
+                .expect("production guest HTTP client");
+            let response = client
+                .get(origin)
+                .send()
+                .await
+                .expect("direct origin response");
+            assert_eq!(response.status(), reqwest::StatusCode::OK);
+        });
+        return;
+    }
+
+    fn serve_once(listener: TcpListener) -> bool {
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .expect("test HTTP response");
+                    return true;
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                },
+                Err(error) => panic!("test HTTP accept: {error}"),
+            }
+        }
+    }
+
+    let origin = TcpListener::bind("127.0.0.1:0").expect("origin listener");
+    let origin_url = format!("http://localhost:{}/", origin.local_addr().unwrap().port());
+    let proxy = TcpListener::bind("127.0.0.1:0").expect("proxy listener");
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let origin_thread = std::thread::spawn(|| serve_once(origin));
+    let proxy_thread = std::thread::spawn(|| serve_once(proxy));
+
+    // Environment is set only for this child test process, so parallel tests
+    // in the parent cannot inherit the proxy override.
+    let output = Command::new(std::env::current_exe().expect("test executable"))
+        .arg("--exact")
+        .arg("engine::wasm::host::http::tests::guest_http_client_ignores_ambient_proxy")
+        .env("ASTRID_HTTP_PROXY_TEST_CHILD", origin_url)
+        .env("HTTP_PROXY", &proxy_url)
+        .env("HTTPS_PROXY", &proxy_url)
+        .env("ALL_PROXY", &proxy_url)
+        .env("NO_PROXY", "")
+        .output()
+        .expect("run isolated proxy test");
+    assert!(
+        output.status.success(),
+        "isolated guest HTTP request failed: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(origin_thread.join().expect("origin thread"));
+    assert!(!proxy_thread.join().expect("proxy thread"));
+}

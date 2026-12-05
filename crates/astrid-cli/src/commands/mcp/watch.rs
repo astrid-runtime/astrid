@@ -55,7 +55,7 @@ use uuid::Uuid;
 
 use crate::socket_client::SocketClient;
 
-use super::server::{TOOLS_LIST_TOPIC, new_req_id, unwrap_reply_payload, unwrap_reply_payload_ref};
+use super::server::{TOOLS_LIST_TOPIC, new_req_id, unwrap_reply_payload_ref};
 
 /// Kernel broadcast emitted once every capsule (re)load completes.
 const CAPSULES_LOADED_TOPIC: &str = "astrid.v1.capsules_loaded";
@@ -72,8 +72,13 @@ const ENUMERATE_DEADLINE: Duration = Duration::from_secs(55);
 /// so the kernel scopes discovery to the same identity as the request
 /// handlers. The function owns a freshly-connected [`SocketClient`] and
 /// drives it to EOF; it returns when the daemon closes the watch uplink.
-pub(super) async fn run(peer: Peer<RoleServer>, principal: String, daemon_root: PathBuf) {
-    run_with_sink(ChangeSink::Legacy(peer), principal, daemon_root).await;
+pub(super) async fn run(
+    peer: Peer<RoleServer>,
+    principal: String,
+    daemon_root: PathBuf,
+    broker: Option<String>,
+) {
+    run_with_sink(ChangeSink::Legacy(peer), principal, daemon_root, broker).await;
 }
 
 /// The 2026 subscription is request-scoped on both stdio and HTTP. Cancelling
@@ -82,10 +87,11 @@ pub(super) async fn run_subscription(
     context: rmcp::service::SubscriptionContext,
     principal: String,
     daemon_root: PathBuf,
+    broker: Option<String>,
 ) {
     tokio::select! {
         () = context.cancelled() => {},
-        () = run_with_sink(ChangeSink::Subscription(context.sink().clone()), principal, daemon_root) => {},
+        () = run_with_sink(ChangeSink::Subscription(context.sink().clone()), principal, daemon_root, broker) => {},
     }
 }
 
@@ -104,7 +110,12 @@ impl ChangeSink {
     }
 }
 
-async fn run_with_sink(sink: ChangeSink, principal: String, daemon_root: PathBuf) {
+async fn run_with_sink(
+    sink: ChangeSink,
+    principal: String,
+    daemon_root: PathBuf,
+    broker: Option<String>,
+) {
     // The watch uplink's session id is ephemeral — it only keys this
     // transport's frames. Bind the connection to the SAME principal the
     // request handlers use: the native uplink binds that principal during the
@@ -154,7 +165,13 @@ async fn run_with_sink(sink: ChangeSink, principal: String, daemon_root: PathBuf
     // re-enumeration then over-notifies once (the client harmlessly re-fetches)
     // rather than under-notifying. The bind still took effect as long as the
     // request was sent, so the read loop remains live.
-    let mut last_known: BTreeSet<String> = match enumerate_on(&mut watch_client, &principal).await {
+    let mut last_known: BTreeSet<String> = match enumerate_on(
+        &mut watch_client,
+        &principal,
+        broker.as_deref(),
+    )
+    .await
+    {
         Ok(names) => names,
         Err(e) => {
             warn!(error = %e, "MCP hot-reload watcher: baseline seed failed; starting from empty set");
@@ -228,6 +245,7 @@ pub(super) async fn run_many(
     principal: String,
     daemon_root: PathBuf,
     shutdown: CancellationToken,
+    broker: Option<String>,
 ) {
     let caller = match astrid_core::PrincipalId::new(&principal) {
         Ok(c) => c,
@@ -253,7 +271,7 @@ pub(super) async fn run_many(
     };
     let mut last_known = match tokio::select! {
         () = shutdown.cancelled() => return,
-        enumerated = enumerate_on(&mut watch_client, &principal) => enumerated,
+        enumerated = enumerate_on(&mut watch_client, &principal, broker.as_deref()) => enumerated,
     } {
         Ok(names) => names,
         Err(e) => {
@@ -324,24 +342,39 @@ async fn notify_peers(peers: &Arc<Mutex<HashMap<String, Peer<RoleServer>>>>) {
 async fn enumerate_on(
     client: &mut SocketClient,
     principal: &str,
+    broker: Option<&str>,
 ) -> anyhow::Result<BTreeSet<String>> {
     let req_id = new_req_id();
     let reply_topic = astrid_types::Topic::kernel_response(&req_id);
-    let body = json!({ "req_id": req_id });
-
-    let msg = astrid_types::ipc::IpcMessage::new(
-        astrid_types::Topic::from_raw(TOOLS_LIST_TOPIC),
-        astrid_types::ipc::IpcPayload::RawJson(body),
-        Uuid::nil(),
-    )
-    .with_principal(principal.to_string());
+    let msg = enumeration_request(&req_id, principal, broker);
 
     client.send_message(msg).await?;
 
     let raw = client
-        .read_until_topic(&reply_topic, ENUMERATE_DEADLINE)
+        .read_until_matching_typed(ENUMERATE_DEADLINE, |raw| {
+            super::terminal_failure::accepts(raw, reply_topic.as_str(), &req_id, principal)
+        })
         .await?;
-    Ok(tool_names_from_reply(&unwrap_reply_payload(&raw)))
+    let reply = super::terminal_failure::reply(&raw, &req_id, principal)
+        .map_err(|error| anyhow::anyhow!("MCP watcher enumeration failed: {}", error.message))?;
+    Ok(tool_names_from_reply(&reply))
+}
+
+fn enumeration_request(
+    req_id: &str,
+    principal: &str,
+    broker: Option<&str>,
+) -> astrid_types::ipc::IpcMessage {
+    let mut body = json!({ "req_id": req_id });
+    if let Some(broker) = broker {
+        body["broker"] = Value::String(broker.to_owned());
+    }
+    astrid_types::ipc::IpcMessage::new(
+        astrid_types::Topic::from_raw(TOOLS_LIST_TOPIC),
+        astrid_types::ipc::IpcPayload::RawJson(body),
+        Uuid::nil(),
+    )
+    .with_principal(principal.to_string())
 }
 
 /// Extract the set of tool names from a broker `tools.list` reply
@@ -400,6 +433,21 @@ fn tool_names_from_capsules_loaded(payload: &Value, principal: &str) -> BTreeSet
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enumeration_request_carries_selected_broker() {
+        let request = enumeration_request(
+            "1234567890abcdef1234567890abcdef",
+            "alice",
+            Some("sage-mcp"),
+        );
+        let astrid_types::ipc::IpcPayload::RawJson(payload) = request.payload else {
+            panic!("raw MCP request");
+        };
+        assert_eq!(payload["broker"], "sage-mcp");
+        assert_eq!(payload["req_id"], "1234567890abcdef1234567890abcdef");
+        assert_eq!(request.principal.as_deref(), Some("alice"));
+    }
 
     /// Names are extracted and collected into an order-insensitive set.
     #[test]

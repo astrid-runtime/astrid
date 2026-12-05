@@ -574,6 +574,10 @@ async fn approved_identity_survives_a_rewritten_installed_manifest() {
     let caller = astrid_core::PrincipalId::default();
     let source_name = archive.display().to_string();
     let options = super::daemon_install_options(&kernel, &source_name, None, None, None);
+    let install_guard = kernel
+        .principal_install_gate
+        .try_enter(&caller)
+        .expect("approved install holds the caller exclusion");
     let output = super::run_authorized_install(
         &kernel,
         &caller,
@@ -581,6 +585,7 @@ async fn approved_identity_survives_a_rewritten_installed_manifest() {
         kernel.astrid_home.clone(),
         options,
         astrid_core::kernel_api::CapsuleInstallAuthority::Automatic,
+        install_guard,
     )
     .await
     .expect("install");

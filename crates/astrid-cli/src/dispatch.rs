@@ -484,18 +484,28 @@ async fn dispatch_mcp(command: McpCommands) -> Result<ExitCode> {
     }
     match command {
         McpCommands::Serve {
+            broker,
             workspace,
             request_timeout: _,
-        } => commands::mcp::serve(None, workspace.as_deref()).await,
+        } => commands::mcp::serve(None, workspace.as_deref(), broker.as_deref()).await,
         McpCommands::Attach { workspace } => {
             commands::mcp::attach(None, workspace.as_deref()).await
         },
-        McpCommands::Gateway => commands::mcp::gateway(None).await,
+        McpCommands::Gateway { broker } => commands::mcp::gateway(None, broker.as_deref()).await,
         McpCommands::Http {
             listen,
             token_file,
             workspace,
-        } => commands::mcp::http::run(listen, token_file.as_deref(), workspace.as_deref()).await,
+            broker,
+        } => {
+            commands::mcp::http::run(
+                listen,
+                token_file.as_deref(),
+                workspace.as_deref(),
+                broker.as_deref(),
+            )
+            .await
+        },
         McpCommands::Ready { format } => commands::mcp::ready(None, &format).await,
         McpCommands::Gc => commands::mcp::gc(),
     }

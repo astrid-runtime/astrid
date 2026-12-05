@@ -10,7 +10,7 @@ use std::io::Read as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use astrid_core::PrincipalId;
+use astrid_core::PrincipalUid;
 use astrid_core::kernel_api::{
     CapsuleInstallBatchContext, CapsuleInstallBatchId, CapsuleInstallBatchMember,
     CapsuleInstallProvenance,
@@ -34,12 +34,24 @@ struct MemberState {
     recovery_attempted: bool,
 }
 
+mod owners;
+pub(super) use owners::InstallOwners;
+
 #[derive(Debug)]
 struct Lease {
-    caller: PrincipalId,
-    target: PrincipalId,
+    owners: InstallOwners,
     expires_at: Instant,
     members: BTreeMap<String, MemberState>,
+}
+
+impl Lease {
+    fn require_owners(&self, owners: &InstallOwners) -> Result<(), String> {
+        if &self.owners == owners {
+            Ok(())
+        } else {
+            Err("capsule install batch lease does not belong to this caller and target".into())
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -138,8 +150,7 @@ impl InstallBatchReservation {
 impl InstallBatchRegistry {
     pub(super) fn begin(
         &mut self,
-        caller: &PrincipalId,
-        target: &PrincipalId,
+        owners: &InstallOwners,
         members: Vec<CapsuleInstallBatchMember>,
     ) -> Result<InstallBatchLease, String> {
         let now = Instant::now();
@@ -181,7 +192,7 @@ impl InstallBatchRegistry {
         if let Some((batch_id, lease)) = self
             .leases
             .iter()
-            .find(|(_, lease)| &lease.caller == caller && &lease.target == target)
+            .find(|(_, lease)| &lease.owners == owners)
         {
             let same_declaration = lease.members.len() == declared.len()
                 && lease.members.iter().all(|(id, existing)| {
@@ -196,7 +207,8 @@ impl InstallBatchRegistry {
                 });
             }
             return Err(format!(
-                "a different capsule install batch is already active for target {target}"
+                "a different capsule install batch is already active for target {}",
+                owners.target_alias()
             ));
         }
 
@@ -207,8 +219,7 @@ impl InstallBatchRegistry {
         self.leases.insert(
             batch_id,
             Lease {
-                caller: caller.clone(),
-                target: target.clone(),
+                owners: owners.clone(),
                 expires_at,
                 members: declared,
             },
@@ -221,8 +232,7 @@ impl InstallBatchRegistry {
 
     pub(super) fn reserve(
         &mut self,
-        caller: &PrincipalId,
-        target: &PrincipalId,
+        owners: &InstallOwners,
         context: &CapsuleInstallBatchContext,
         source: &str,
         provenance: Option<&CapsuleInstallProvenance>,
@@ -232,11 +242,7 @@ impl InstallBatchRegistry {
             .leases
             .get_mut(&context.batch_id)
             .ok_or_else(|| "capsule install batch lease is absent or expired".to_owned())?;
-        if &lease.caller != caller || &lease.target != target {
-            return Err(
-                "capsule install batch lease does not belong to this caller and target".into(),
-            );
-        }
+        lease.require_owners(owners)?;
         let member = lease.members.get_mut(&context.member_id).ok_or_else(|| {
             format!(
                 "capsule '{}' is not declared in this install batch",
@@ -285,11 +291,16 @@ impl InstallBatchRegistry {
         Ok(InstallBatchReservation::Pending(member.declaration.clone()))
     }
 
-    pub(super) fn complete(&mut self, context: &CapsuleInstallBatchContext) -> Result<(), String> {
+    pub(super) fn complete(
+        &mut self,
+        owners: &InstallOwners,
+        context: &CapsuleInstallBatchContext,
+    ) -> Result<(), String> {
         let lease = self
             .leases
             .get_mut(&context.batch_id)
             .ok_or_else(|| "capsule install batch lease is absent or expired".to_owned())?;
+        lease.require_owners(owners)?;
         let member = lease
             .members
             .get_mut(&context.member_id)
@@ -300,26 +311,21 @@ impl InstallBatchRegistry {
 
     pub(super) fn finish<F>(
         &mut self,
-        caller: &PrincipalId,
-        target: &PrincipalId,
+        owners: &InstallOwners,
         batch_id: CapsuleInstallBatchId,
         mut verify: F,
     ) -> Result<(), String>
     where
-        F: FnMut(&PrincipalId, &CapsuleInstallBatchMember) -> Result<bool, String>,
+        F: FnMut(PrincipalUid, &CapsuleInstallBatchMember) -> Result<bool, String>,
     {
         self.prune_expired();
         let lease = self
             .leases
             .get(&batch_id)
             .ok_or_else(|| "capsule install batch lease is absent or expired".to_owned())?;
-        if &lease.caller != caller || &lease.target != target {
-            return Err(
-                "capsule install batch lease does not belong to this caller and target".into(),
-            );
-        }
+        lease.require_owners(owners)?;
         for member in lease.members.values() {
-            if !verify(&lease.target, &member.declaration)? {
+            if !verify(lease.owners.target_uid(), &member.declaration)? {
                 return Err(format!(
                     "capsule install batch is incomplete at '{}'",
                     member.declaration.id
@@ -422,7 +428,7 @@ fn canonical_source_digest(value: &str) -> bool {
 
 pub(super) fn installed_member_matches(
     kernel: &crate::Kernel,
-    target: &PrincipalId,
+    target: PrincipalUid,
     member: &CapsuleInstallBatchMember,
 ) -> Result<bool, String> {
     Ok(verified_installed_member(kernel, target, member)?.is_some())
@@ -446,17 +452,13 @@ impl VerifiedInstalledBatchMember {
 
 pub(super) fn verified_installed_member(
     kernel: &crate::Kernel,
-    target: &PrincipalId,
+    target: PrincipalUid,
     member: &CapsuleInstallBatchMember,
 ) -> Result<Option<VerifiedInstalledBatchMember>, String> {
     let Some(store) = kernel.principal_store.as_ref() else {
         return Err("durable capsule registry is unavailable".to_owned());
     };
-    let uid = kernel
-        .principal_directory
-        .uid_for(target)
-        .map_err(|error| format!("resolve batch target principal {target}: {error}"))?;
-    let owner = StateOwner::Principal(uid);
+    let owner = StateOwner::Principal(target);
     let package =
         astrid_capsule_install::read_verified_durable_package_for_owner(store, &owner, &member.id)
             .map_err(|error| format!("verify durable batch member '{}': {error}", member.id))?;
@@ -477,8 +479,12 @@ pub(super) fn verified_installed_member(
 mod tests {
     use super::*;
 
-    fn principal(value: &str) -> PrincipalId {
-        PrincipalId::new(value).expect("valid principal")
+    fn self_install() -> InstallOwners {
+        InstallOwners::test_pair(("default", 1), ("default", 1))
+    }
+
+    fn cross_install() -> InstallOwners {
+        InstallOwners::test_pair(("default", 1), ("worker", 2))
     }
 
     fn member(id: &str, bytes: u64) -> CapsuleInstallBatchMember {
@@ -509,11 +515,11 @@ mod tests {
 
     #[test]
     fn begin_rejects_duplicate_and_aggregate_overflow() {
-        let caller = principal("default");
+        let owners = self_install();
         let mut registry = InstallBatchRegistry::default();
         assert!(
             registry
-                .begin(&caller, &caller, vec![member("one", 1), member("one", 1)])
+                .begin(&owners, vec![member("one", 1), member("one", 1)])
                 .unwrap_err()
                 .contains("duplicate")
         );
@@ -523,7 +529,7 @@ mod tests {
             .collect();
         assert!(
             registry
-                .begin(&caller, &caller, oversized)
+                .begin(&owners, oversized)
                 .unwrap_err()
                 .contains("source ceiling")
         );
@@ -544,20 +550,19 @@ mod tests {
 
     #[test]
     fn one_active_batch_is_bound_to_caller_and_target() {
-        let caller = principal("default");
-        let target = principal("worker");
+        let owners = cross_install();
         let mut registry = InstallBatchRegistry::default();
         let first = registry
-            .begin(&caller, &target, vec![member("one", 1)])
+            .begin(&owners, vec![member("one", 1)])
             .expect("first lease");
         let resumed = registry
-            .begin(&caller, &target, vec![member("one", 1)])
+            .begin(&owners, vec![member("one", 1)])
             .expect("matching lease resumes");
         assert_eq!(resumed.batch_id, first.batch_id);
         assert_eq!(resumed.expires_in_secs, BATCH_LEASE_LIFETIME.as_secs());
         assert!(
             registry
-                .begin(&caller, &target, vec![member("two", 1)])
+                .begin(&owners, vec![member("two", 1)])
                 .unwrap_err()
                 .contains("different")
         );
@@ -565,16 +570,15 @@ mod tests {
 
     #[test]
     fn resumed_batch_reports_its_actual_remaining_lifetime() {
-        let caller = principal("default");
-        let target = principal("worker");
+        let owners = cross_install();
         let mut registry = InstallBatchRegistry::default();
         let first = registry
-            .begin(&caller, &target, vec![member("one", 1)])
+            .begin(&owners, vec![member("one", 1)])
             .expect("first lease");
         registry.set_remaining_for_test(first.batch_id, Duration::from_secs(7));
 
         let resumed = registry
-            .begin(&caller, &target, vec![member("one", 1)])
+            .begin(&owners, vec![member("one", 1)])
             .expect("matching lease resumes");
         assert_eq!(resumed.batch_id, first.batch_id);
         assert_eq!(resumed.expires_in_secs, 7);
@@ -582,8 +586,7 @@ mod tests {
 
     #[test]
     fn reserve_binds_caller_and_target() {
-        let caller = principal("default");
-        let target = principal("worker");
+        let owners = cross_install();
         let source = tempfile::NamedTempFile::new().expect("source file");
         std::fs::write(source.path(), b"x").expect("source bytes");
         let mut declaration = member("one", 1);
@@ -598,7 +601,7 @@ mod tests {
         };
         let mut registry = InstallBatchRegistry::default();
         let batch_id = registry
-            .begin(&caller, &target, vec![declaration])
+            .begin(&owners, vec![declaration])
             .expect("batch lease")
             .batch_id;
         let context = CapsuleInstallBatchContext {
@@ -609,8 +612,7 @@ mod tests {
         assert!(
             registry
                 .reserve(
-                    &principal("other"),
-                    &target,
+                    &InstallOwners::test_pair(("other", 3), ("worker", 2)),
                     &context,
                     source.path().to_str().unwrap(),
                     Some(&provenance),
@@ -621,8 +623,7 @@ mod tests {
         assert!(
             registry
                 .reserve(
-                    &caller,
-                    &principal("other-target"),
+                    &InstallOwners::test_pair(("default", 1), ("other-target", 3)),
                     &context,
                     source.path().to_str().unwrap(),
                     Some(&provenance),
@@ -633,9 +634,57 @@ mod tests {
     }
 
     #[test]
+    fn same_alias_with_a_new_uid_does_not_inherit_the_lease() {
+        let owners = cross_install();
+        let mut registry = InstallBatchRegistry::default();
+        let declaration = member("one", 1);
+        let lease = registry.begin(&owners, vec![declaration.clone()]).unwrap();
+        let context = CapsuleInstallBatchContext {
+            batch_id: lease.batch_id,
+            member_id: declaration.id.clone(),
+        };
+        for replacement in [
+            InstallOwners::test_pair(("default", 3), ("worker", 2)),
+            InstallOwners::test_pair(("default", 1), ("worker", 4)),
+        ] {
+            let new_lease = registry
+                .begin(&replacement, vec![declaration.clone()])
+                .unwrap();
+            assert_ne!(new_lease.batch_id, lease.batch_id);
+            assert!(
+                registry
+                    .reserve(&replacement, &context, "unused", None)
+                    .unwrap_err()
+                    .contains("does not belong")
+            );
+            assert!(
+                registry
+                    .complete(&replacement, &context)
+                    .unwrap_err()
+                    .contains("does not belong")
+            );
+            assert!(
+                registry
+                    .finish(&replacement, lease.batch_id, |_, _| {
+                        panic!("a replacement UID must not reach the durable package verifier")
+                    })
+                    .unwrap_err()
+                    .contains("does not belong")
+            );
+        }
+        registry.complete(&owners, &context).unwrap();
+        registry
+            .finish(&owners, lease.batch_id, |target, declared| {
+                assert_eq!(target, owners.target_uid());
+                assert_eq!(declared, &declaration);
+                Ok(true)
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn reserve_binds_digest_size_and_attempts() {
-        let caller = principal("default");
-        let target = principal("worker");
+        let owners = cross_install();
         let source = tempfile::NamedTempFile::new().expect("source file");
         std::fs::write(source.path(), b"x").expect("source bytes");
         let declaration = member("one", 1);
@@ -645,7 +694,7 @@ mod tests {
         };
         let mut registry = InstallBatchRegistry::default();
         let batch_id = registry
-            .begin(&caller, &target, vec![declaration])
+            .begin(&owners, vec![declaration])
             .expect("batch lease")
             .batch_id;
         let context = CapsuleInstallBatchContext {
@@ -659,8 +708,7 @@ mod tests {
         assert!(
             registry
                 .reserve(
-                    &caller,
-                    &target,
+                    &owners,
                     &context,
                     source.path().to_str().unwrap(),
                     Some(&wrong),
@@ -673,8 +721,7 @@ mod tests {
         assert!(
             registry
                 .reserve(
-                    &caller,
-                    &target,
+                    &owners,
                     &context,
                     wrong_size.path().to_str().unwrap(),
                     Some(&provenance),
@@ -684,8 +731,7 @@ mod tests {
         );
         registry
             .reserve(
-                &caller,
-                &target,
+                &owners,
                 &context,
                 source.path().to_str().unwrap(),
                 Some(&provenance),
@@ -693,8 +739,7 @@ mod tests {
             .expect("first bounded attempt");
         registry
             .reserve(
-                &caller,
-                &target,
+                &owners,
                 &context,
                 source.path().to_str().unwrap(),
                 Some(&provenance),
@@ -703,8 +748,7 @@ mod tests {
         assert!(
             registry
                 .reserve(
-                    &caller,
-                    &target,
+                    &owners,
                     &context,
                     source.path().to_str().unwrap(),
                     Some(&provenance),
@@ -716,7 +760,7 @@ mod tests {
 
     #[test]
     fn completed_member_can_recover_after_two_install_attempts() {
-        let caller = principal("default");
+        let owners = self_install();
         let source = tempfile::NamedTempFile::new().expect("source file");
         std::fs::write(source.path(), b"x").expect("source bytes");
         let mut declaration = member("one", 1);
@@ -731,7 +775,7 @@ mod tests {
         };
         let mut registry = InstallBatchRegistry::default();
         let batch_id = registry
-            .begin(&caller, &caller, vec![declaration])
+            .begin(&owners, vec![declaration])
             .expect("batch lease")
             .batch_id;
         let context = CapsuleInstallBatchContext {
@@ -742,8 +786,7 @@ mod tests {
         assert!(matches!(
             registry
                 .reserve(
-                    &caller,
-                    &caller,
+                    &owners,
                     &context,
                     source.path().to_str().unwrap(),
                     Some(&provenance),
@@ -754,8 +797,7 @@ mod tests {
         assert!(matches!(
             registry
                 .reserve(
-                    &caller,
-                    &caller,
+                    &owners,
                     &context,
                     source.path().to_str().unwrap(),
                     Some(&provenance),
@@ -763,12 +805,11 @@ mod tests {
                 .expect("second install attempt"),
             InstallBatchReservation::Pending(_)
         ));
-        registry.complete(&context).expect("mark complete");
+        registry.complete(&owners, &context).expect("mark complete");
         assert!(matches!(
             registry
                 .reserve(
-                    &caller,
-                    &caller,
+                    &owners,
                     &context,
                     source.path().to_str().unwrap(),
                     Some(&provenance),
@@ -779,8 +820,7 @@ mod tests {
         assert!(
             registry
                 .reserve(
-                    &caller,
-                    &caller,
+                    &owners,
                     &context,
                     source.path().to_str().unwrap(),
                     Some(&provenance),
@@ -792,7 +832,7 @@ mod tests {
 
     #[test]
     fn failed_completed_source_verification_consumes_recovery_budget() {
-        let caller = principal("default");
+        let owners = self_install();
         let source = tempfile::NamedTempFile::new().expect("source file");
         std::fs::write(source.path(), b"x").expect("source bytes");
         let mut declaration = member("one", 1);
@@ -807,7 +847,7 @@ mod tests {
         };
         let mut registry = InstallBatchRegistry::default();
         let batch_id = registry
-            .begin(&caller, &caller, vec![declaration])
+            .begin(&owners, vec![declaration])
             .expect("batch lease")
             .batch_id;
         let context = CapsuleInstallBatchContext {
@@ -816,20 +856,18 @@ mod tests {
         };
         registry
             .reserve(
-                &caller,
-                &caller,
+                &owners,
                 &context,
                 source.path().to_str().unwrap(),
                 Some(&provenance),
             )
             .expect("install attempt");
-        registry.complete(&context).expect("mark complete");
+        registry.complete(&owners, &context).expect("mark complete");
         std::fs::write(source.path(), b"y").expect("tampered source bytes");
         assert!(
             registry
                 .reserve(
-                    &caller,
-                    &caller,
+                    &owners,
                     &context,
                     source.path().to_str().unwrap(),
                     Some(&provenance),
@@ -841,8 +879,7 @@ mod tests {
         assert!(
             registry
                 .reserve(
-                    &caller,
-                    &caller,
+                    &owners,
                     &context,
                     source.path().to_str().unwrap(),
                     Some(&provenance),
@@ -854,7 +891,7 @@ mod tests {
 
     #[test]
     fn expired_lease_is_rejected_before_reserve_or_finish_verification() {
-        let caller = principal("default");
+        let owners = self_install();
         let source = tempfile::NamedTempFile::new().expect("source file");
         std::fs::write(source.path(), b"x").expect("source bytes");
         let declaration = member("one", 1);
@@ -864,7 +901,7 @@ mod tests {
         };
         let mut registry = InstallBatchRegistry::default();
         let reserve_batch = registry
-            .begin(&caller, &caller, vec![declaration.clone()])
+            .begin(&owners, vec![declaration.clone()])
             .expect("reserve lease")
             .batch_id;
         let context = CapsuleInstallBatchContext {
@@ -875,8 +912,7 @@ mod tests {
         assert!(
             registry
                 .reserve(
-                    &caller,
-                    &caller,
+                    &owners,
                     &context,
                     source.path().to_str().unwrap(),
                     Some(&provenance),
@@ -886,13 +922,13 @@ mod tests {
         );
 
         let finish_batch = registry
-            .begin(&caller, &caller, vec![declaration])
+            .begin(&owners, vec![declaration])
             .expect("finish lease")
             .batch_id;
         registry.expire_for_test(finish_batch);
         assert!(
             registry
-                .finish(&caller, &caller, finish_batch, |_, _| {
+                .finish(&owners, finish_batch, |_, _| {
                     panic!("expired finish must not inspect durable packages")
                 })
                 .unwrap_err()
