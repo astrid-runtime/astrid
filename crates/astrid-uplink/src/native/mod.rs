@@ -898,8 +898,5 @@ fn publish_lifecycle(event_bus: &EventBus, topic: Topic, principal: &str, reason
         None => IpcPayload::Connect,
     };
     let message = IpcMessage::new(topic, payload, uuid::Uuid::nil()).with_principal(principal);
-    event_bus.publish(AstridEvent::Ipc {
-        metadata: EventMetadata::new(EVENT_SOURCE),
-        message,
-    });
+    event_bus.publish_client_lifecycle(EventMetadata::new(EVENT_SOURCE), message);
 }
