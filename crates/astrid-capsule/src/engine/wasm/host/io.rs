@@ -1,13 +1,9 @@
 //! `astrid:io@1.0.0` — Astrid-owned readiness multiplexing.
 //!
-//! The kernel does NOT delegate poll/block to wasmtime-wasi's
-//! implementation, because that path lacks Astrid's audit, cancellation,
-//! and per-principal accounting. Instead, `Host` and `HostPollable` are
-//! implemented here. The `pollable` resource is *stored* as a
-//! [`wasmtime_wasi::p2::DynPollable`] (Future-based) — we reuse the
-//! storage type because it's just a `Future`, not a syscall — but every
-//! transition into / out of the future races against the calling
-//! capsule's cancellation token and emits an audit event.
+//! Astrid wraps wasmtime-wasi-io's asynchronous pollable future with the
+//! calling invocation's cancellation token and audit record. The resource
+//! remains a [`wasmtime_wasi::p2::DynPollable`], but a pending wait must end
+//! when its invocation is retired.
 //!
 //! Forward-compatibility: when Astrid ships as a hermit-rs unikernel,
 //! the wasmtime-wasi-io future type is replaced with a hermit-native
@@ -18,6 +14,7 @@ use std::time::Instant;
 
 use wasmtime::Result as WResult;
 use wasmtime::component::Resource;
+use wasmtime_wasi::p2::bindings::io::poll as wasi_async_poll;
 use wasmtime_wasi::p2::bindings::sync::io::poll as wasi_poll;
 
 use crate::engine::wasm::bindings::astrid::io::poll::{self as astrid_poll, ErrorCode, Pollable};
@@ -53,18 +50,19 @@ impl astrid_poll::Host for HostState {
         let count = pollables.len();
         let started = Instant::now();
 
-        // `astrid:io/poll/pollable` is wired (via the bindgen `with:`
-        // map in `bindings.rs`) to `wasmtime_wasi::p2::DynPollable`, so
-        // the wasi sync poll impl on `&mut ResourceTable` is the
-        // correct executor. We delegate to it AFTER racing against the
-        // cancel token so capsule unload always wins over a stuck
-        // future.
+        // The synchronous WASI shim blocks until readiness, leaving no
+        // opportunity to observe retirement. Race its underlying async
+        // future so cancellation drops the pending readiness borrow.
         let cancel = self.effective_cancel_token();
-        let result = if cancel.is_cancelled() {
-            Err(ErrorCode::Cancelled)
-        } else {
-            wasi_poll::Host::poll(&mut self.resource_table, pollables).map_err(map_inner_err)
-        };
+        let result = wasmtime_wasi::runtime::in_tokio(async {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => Err(ErrorCode::Cancelled),
+                result = wasi_async_poll::Host::poll(&mut self.resource_table, pollables) => {
+                    result.map_err(map_inner_err)
+                }
+            }
+        });
 
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match &result {
@@ -107,11 +105,15 @@ impl astrid_poll::HostPollable for HostState {
         let started = Instant::now();
 
         let cancel = self.effective_cancel_token();
-        let result = if cancel.is_cancelled() {
-            Err(ErrorCode::Cancelled)
-        } else {
-            wasi_poll::HostPollable::block(&mut self.resource_table, self_).map_err(map_inner_err)
-        };
+        let result = wasmtime_wasi::runtime::in_tokio(async {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => Err(ErrorCode::Cancelled),
+                result = wasi_async_poll::HostPollable::block(&mut self.resource_table, self_) => {
+                    result.map_err(map_inner_err)
+                }
+            }
+        });
 
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match &result {
@@ -608,3 +610,5 @@ mod astrid_streams_impl {
 
 #[cfg(test)]
 mod blocking_splice_tests;
+#[cfg(test)]
+mod poll_retirement_tests;
