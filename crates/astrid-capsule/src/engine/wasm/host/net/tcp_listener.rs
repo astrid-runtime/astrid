@@ -255,6 +255,10 @@ impl Pollable for TcpListenerReadiness {
         let Some(Ok((stream, peer_addr))) = accepted else {
             return;
         };
+        // This connection is already off the kernel queue. Completing the
+        // watch tells the guest; parking here would wait for instance
+        // teardown after the socket was dropped. The pre-accept branch stays
+        // pending so a later admitted poll can still take a queued socket.
         if self.cancel_token.is_cancelled() || !self.binding.admits_poll() {
             drop(stream);
             return;
@@ -499,6 +503,7 @@ fn allocate_tcp_readiness(
 
 impl HostTcpListener for HostState {
     fn accept(&mut self, self_: Resource<TcpListener>) -> Result<Resource<TcpStream>, ErrorCode> {
+        self.rearm_resumed_invocation_token();
         let (listener, pending, _, binding) = self.admitted_tcp_listener(self_.rep())?;
         let accepted = match self.admit_tcp_accept(pending)? {
             TcpAcceptAdmission::Full => return Err(ErrorCode::Quota),
@@ -516,6 +521,7 @@ impl HostTcpListener for HostState {
         self_: Resource<TcpListener>,
         timeout_ms: u64,
     ) -> Result<Option<Resource<TcpStream>>, ErrorCode> {
+        self.rearm_resumed_invocation_token();
         let (listener, pending, _, binding) = self.admitted_tcp_listener(self_.rep())?;
         match self.admit_tcp_accept(pending)? {
             TcpAcceptAdmission::Full => return Err(ErrorCode::Quota),

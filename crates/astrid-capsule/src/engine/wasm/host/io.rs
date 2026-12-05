@@ -67,7 +67,10 @@ impl astrid_poll::Host for HostState {
         // the wasi sync poll impl on `&mut ResourceTable` is the
         // correct executor. We delegate to it AFTER racing against the
         // cancel token so capsule unload always wins over a stuck
-        // future.
+        // future. Resume on a run-loop store deletes the tombstone without
+        // passing through `ipc::recv`; rearm before this check so the next
+        // poll is not stuck on the cancelled clone.
+        self.rearm_resumed_invocation_token();
         let cancel = self.effective_cancel_token();
         let result = if cancel.is_cancelled() {
             Err(ErrorCode::Cancelled)
@@ -117,6 +120,9 @@ impl astrid_poll::HostPollable for HostState {
         let principal = self.effective_principal();
         let started = Instant::now();
 
+        // Same rearm as `poll`: a resumed run-loop principal must be able to
+        // block again without a fresh `ipc::recv`.
+        self.rearm_resumed_invocation_token();
         let cancel = self.effective_cancel_token();
         let result = if cancel.is_cancelled() {
             Err(ErrorCode::Cancelled)

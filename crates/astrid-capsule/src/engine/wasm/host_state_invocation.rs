@@ -167,6 +167,26 @@ impl HostState {
         }
     }
 
+    /// Mint a fresh overlay when resume has already removed the tombstone.
+    ///
+    /// A typed principal `run` export installs its token once and does not
+    /// return to `ipc::recv`, so the store keeps the cancelled clone after
+    /// `resume_for` deletes the map entry. The next install mints a child.
+    /// A tombstone that is still present is cloned again, and the wait stays
+    /// cancelled. Instance teardown is left alone.
+    pub(crate) fn rearm_resumed_invocation_token(&mut self) {
+        if self.cancel_token.is_cancelled()
+            || !self
+                .invocation_cancel_token
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+        {
+            return;
+        }
+        let principal = self.effective_principal();
+        self.install_invocation_cancel_token(Some(&principal));
+    }
+
     /// Install per-invocation context from an inbound IPC message picked
     /// up via [`ipc::Host::ipc_recv`](crate::engine::wasm::host::ipc) /
     /// [`ipc::Host::ipc_poll`].

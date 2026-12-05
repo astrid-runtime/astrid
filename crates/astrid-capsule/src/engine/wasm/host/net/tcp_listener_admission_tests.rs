@@ -14,7 +14,9 @@ use wasmtime::component::Resource;
 
 use super::{PendingTcpConnection, TcpListenerSlot};
 use crate::audit_sink::{HostAuditEvent, HostAuditOutcome, HostAuditSink};
-use crate::engine::wasm::bindings::astrid::io::poll::{HostPollable, Pollable};
+use crate::engine::wasm::bindings::astrid::io::poll::{
+    ErrorCode as PollErrorCode, HostPollable, Pollable,
+};
 use crate::engine::wasm::bindings::astrid::net::host::{
     ErrorCode, Host as _, HostTcpListener, TcpListener,
 };
@@ -612,9 +614,21 @@ async fn run_loop_retirement_does_not_complete_readiness() {
     assert_eq!(state.capsule_net_stream_count.load(Ordering::Acquire), 0);
     assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 0);
     assert_eq!(audit.len(), 0);
+    let blocked = tokio::task::block_in_place(|| {
+        HostPollable::block(&mut state, Resource::<Pollable>::new_borrow(poll_rep))
+    });
+    assert!(
+        matches!(blocked, Err(PollErrorCode::Cancelled)),
+        "retired readiness blocked instead of cancelling: {blocked:?}"
+    );
 
+    // Resume only removes the tombstone. The run export does not return to
+    // `ipc::recv`, and this test must not install a token resume does not install.
     crate::engine::wasm::resume_principal_token(&state.principal_cancel_tokens, &alice);
-    state.install_invocation_cancel_token(Some(&alice));
+    assert!(
+        state.effective_cancel_token().is_cancelled(),
+        "resume replaced the cancelled overlay"
+    );
     let resumed = tokio::spawn(async move {
         tokio::task::block_in_place(|| drive_host_pollable(&mut state, listener_rep, poll_rep));
         state
@@ -665,6 +679,9 @@ async fn retired_reserved_delivery_releases_the_pending_reservation() {
     );
     assert_eq!(prepared.state.net_stream_count, 0);
     assert_eq!(prepared.audit.len(), 1);
+    // A claimed stream is not the pending reservation. Discard must not
+    // saturating-sub it.
+    prepared.state.net_stream_count = 1;
 
     let gate = arm_delivery_gate(&mut prepared.state, prepared.listener_rep);
     let tokens = Arc::clone(&prepared.state.principal_cancel_tokens);
@@ -692,7 +709,7 @@ async fn retired_reserved_delivery_releases_the_pending_reservation() {
     );
     assert_eq!(state.capsule_net_stream_count.load(Ordering::Acquire), 0);
     assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 0);
-    assert_eq!(state.net_stream_count, 0);
+    assert_eq!(state.net_stream_count, 1);
     assert_eq!(
         prepared.audit.len(),
         1,
