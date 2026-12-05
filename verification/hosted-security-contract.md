@@ -69,6 +69,30 @@ session registry, source key selection and returned secret still need a
 machine-checked production refinement. Other `sys` effects remain separate
 inventory obligations.
 
+The ten `sys` imports in `host/sys.rs` have distinct effects. This source trace
+records the current admission boundary; it is not a proof that their native
+adapters refine the policy. `begin_host_operation` retains the invocation's
+principal operation, and `begin_device_operation` retains its caller device.
+
+| Import | Observable effect or target | Current production boundary | Open obligation |
+| --- | --- | --- | --- |
+| `get-config` | Discloses the requested secret, operator overlay or manifest value | Principal and device operations before lookup | Bind the selected key, source scope and returned bytes through the store and device lifetime. |
+| `get-caller` | Discloses the copied caller principal, source ID and timestamp | Reads `caller_context` without a live operation or device guard | Specify whether a retired invocation may still disclose this snapshot; bind the copied fields to the authenticated dispatch. |
+| `log` | Writes the selected native log file or tracing subscriber | Principal and device operations before file resolution and write dispatch | Bind selected file, generation and exact record through deferred open, partial writes and retirement. |
+| `signal-ready` | Publishes capsule readiness on the retained watch sender | Principal operation before send | Bind the sender to the active runtime generation and define readiness after retirement. |
+| `clock-ms` | Discloses wall-clock time | No live operation guard; reads `SystemTime` | Classify the time source as an allowed ambient observation or specify a scoped admission and native refinement. |
+| `clock-monotonic-ns` | Discloses elapsed time from a process anchor | No live operation guard; reads `Instant` | Classify the process anchor and observation as ambient or specify a scoped admission. |
+| `sleep-ns` | Uses a blocking slot and timer for at most 60 seconds | Duration cap, bounded semaphore and invocation cancellation token | Bind the charged slot and cancellation observation to the invoking generation, including a retired caller. |
+| `random-bytes` | Draws up to 4,096 bytes from the OS CSPRNG | Length cap and fallible `SysRng` read | Classify entropy access as ambient or bind its resource use and returned bytes to a scoped admission. |
+| `check-capsule-capability` | Discloses one named capability of a selected installed capsule | Principal operation, UUID parse, registry read and principal-scoped instance lookup | The source-included scoped lookup checks alias precedence and unique legacy selection; compose that selected instance with the capability name and returned decision across the async registry wait. |
+| `enumerate-capabilities` | Discloses the held-capability snapshot captured at load | Principal operation, then a clone of `capability_names` | Prove the snapshot belongs to that generation and specify whether it remains readable after grant withdrawal. |
+
+The `get-caller`, clock, sleep and random imports have no common live device
+guard today. That observation alone does not establish a violation: the policy
+must first classify each disclosure or resource use and then prove its claimed
+admission or explicitly include it in the trusted ambient boundary. Until
+then, none of these rows closes the whole-host claim.
+
 The five identity imports acquire the caller's device session as well as the
 principal invocation guard before entering the blocking policy and store path.
 A storage-blocked user creation keeps device retirement pending; after
