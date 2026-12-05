@@ -155,16 +155,31 @@ impl sys::Host for HostState {
             return Err(ErrorCode::TooLarge);
         }
         let cancel = self.effective_cancel_token();
-        let rt = self.runtime_handle.clone();
-        let sem = self.blocking_semaphore.clone();
-        let duration = std::time::Duration::from_nanos(duration_ns);
-        let cancelled = util::bounded_block_on(&rt, &sem, async move {
-            tokio::select! {
-                () = tokio::time::sleep(duration) => false,
-                () = cancel.cancelled() => true,
+        if cancel.is_cancelled() {
+            return Err(ErrorCode::Cancelled);
+        }
+        let _operation = self.begin_host_operation().map_err(|()| {
+            if cancel.is_cancelled() {
+                ErrorCode::Cancelled
+            } else {
+                ErrorCode::CapabilityDenied
             }
-        });
-        if cancelled {
+        })?;
+        let device = self.begin_device_operation().map_err(|()| {
+            if cancel.is_cancelled() {
+                ErrorCode::Cancelled
+            } else {
+                ErrorCode::CapabilityDenied
+            }
+        })?;
+        let duration = std::time::Duration::from_nanos(duration_ns);
+        if !sleep::wait(
+            &self.runtime_handle,
+            &self.blocking_semaphore,
+            &cancel,
+            device.as_ref(),
+            duration,
+        ) {
             Err(ErrorCode::Cancelled)
         } else {
             if duration_ns > 0 {
@@ -265,6 +280,13 @@ mod caller_device_tests;
 #[cfg(test)]
 #[path = "sys/ready_device_tests.rs"]
 mod ready_device_tests;
+
+#[path = "sys/sleep.rs"]
+mod sleep;
+
+#[cfg(test)]
+#[path = "sys/sleep_device_tests.rs"]
+mod sleep_device_tests;
 
 /// Resolve a secret-typed env value through host-only KV SecretStore scopes.
 ///
@@ -554,48 +576,8 @@ mod retirement_secret_tests {
 }
 
 #[cfg(test)]
-mod sleep_watchdog_tests {
-    use super::*;
-    use crate::engine::wasm::test_fixtures::minimal_host_state;
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn completed_sleep_marks_progress() {
-        let mut state = minimal_host_state(tokio::runtime::Handle::current());
-        assert!(sys::Host::sleep_ns(&mut state, 1_000_000).is_ok());
-        assert!(state.recv_yielded);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn zero_sleep_does_not_mark_or_erase_progress() {
-        let mut state = minimal_host_state(tokio::runtime::Handle::current());
-        assert!(sys::Host::sleep_ns(&mut state, 0).is_ok());
-        assert!(!state.recv_yielded);
-        state.recv_yielded = true;
-        assert!(sys::Host::sleep_ns(&mut state, 0).is_ok());
-        assert!(state.recv_yielded);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn rejected_sleep_does_not_mark_progress() {
-        let mut state = minimal_host_state(tokio::runtime::Handle::current());
-        assert!(matches!(
-            sys::Host::sleep_ns(&mut state, SLEEP_NS_CAP + 1),
-            Err(ErrorCode::TooLarge)
-        ));
-        assert!(!state.recv_yielded);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cancelled_sleep_does_not_mark_progress() {
-        let mut state = minimal_host_state(tokio::runtime::Handle::current());
-        state.cancel_token.cancel();
-        assert!(matches!(
-            sys::Host::sleep_ns(&mut state, SLEEP_NS_CAP),
-            Err(ErrorCode::Cancelled)
-        ));
-        assert!(!state.recv_yielded);
-    }
-}
+#[path = "sys/sleep_watchdog_tests.rs"]
+mod sleep_watchdog_tests;
 
 #[cfg(test)]
 mod ready_signal_tests {
