@@ -282,6 +282,52 @@ async fn reopening_after_acknowledged_revocation_rejects_the_old_credential() {
     check_mount_restart_with_revocation(true, "", true).await;
 }
 
+#[tokio::test]
+async fn delayed_retirement_preserves_a_replaced_registry_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(root.path().join("runtime"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let access = StorageProviderAccessV1::ReadWrite;
+    let old = issue(&kernel, root.path(), false, access).await;
+    let replacement = issue(&kernel, root.path(), false, access).await;
+    let state = Arc::clone(kernel.storage_mounts.get(&old.mount_id).unwrap().value());
+    let successor = Arc::clone(
+        kernel
+            .storage_mounts
+            .get(&replacement.mount_id)
+            .unwrap()
+            .value(),
+    );
+
+    let drained = state.callbacks.close_and_drain().await;
+    // Substitute another instance at the key to exercise the stale
+    // retirement path without depending on UUID allocation.
+    kernel
+        .storage_mounts
+        .insert(old.mount_id, Arc::clone(&successor));
+    let receipt = remove_retired_lease(Some(&kernel), &state, drained);
+    assert_eq!(receipt.mount_id(), old.mount_id);
+    assert!(Arc::ptr_eq(
+        kernel.storage_mounts.get(&old.mount_id).unwrap().value(),
+        &successor,
+    ));
+    assert!(old.resource_path.join(LEASE_MANIFEST_NAME).is_file());
+    assert!(successor.is_live());
+
+    kernel
+        .storage_mounts
+        .insert(old.mount_id, Arc::clone(&state));
+    retire_lease(Some(&kernel), &state).await;
+    revoke_lease(
+        &kernel,
+        &PrincipalId::default(),
+        false,
+        replacement.mount_id,
+    )
+    .await
+    .unwrap();
+}
+
 async fn check_mount_restart(system: bool, interrupt: &str) {
     check_mount_restart_with_revocation(system, interrupt, false).await;
 }

@@ -520,8 +520,9 @@ produces a drain observation only when it is sealed and empty. The
 runtime binds that observation to the specific gate, and removal
 requires the observation for the lease being retired. The administrative
 success response takes its mount ID from the completed revocation receipt.
-Path cleanup alone
-does not establish authority retirement.
+Registry removal checks that the entry still points to the drained
+allocation while holding the issue lock. A delayed retirement skips
+registry removal and path cleanup when another allocation occupies the key.
 
 The replacement kernel and the restart test fixture use the same
 `new_mount_authority` constructor for empty lease and pending issue tables.
