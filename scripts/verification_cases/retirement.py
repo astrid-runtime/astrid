@@ -115,6 +115,13 @@ def defects():
         ),
         mount_retirement,
     )
+    mount_reservation = Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs")
+    yield (
+        "mount publication may report success without installing the selected lease",
+        mount_reservation,
+        lambda source: replace_once(source, "install(published);\n        true", "let _ = published;\n        true"),
+        mount_reservation,
+    )
     aliases = Path("crates/astrid-storage/src/principal_directory/binding.rs")
     fences = Path("crates/astrid-core/src/principal/retirement.rs")
     for name, path, original, changed in [

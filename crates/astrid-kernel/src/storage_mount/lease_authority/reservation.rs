@@ -41,6 +41,22 @@ impl<R> Reservation<R> {
         if self.claim_matching_publication(matches_scope) { Some(lease) } else { None }
     }
 
+    /// Transfer the selected lease to the installation adapter once.
+    pub(crate) fn publish_and_install<L, Install>(
+        &mut self, matches_scope: bool, lease: L, install: Install,
+    ) -> (installed: bool)
+        where Install: FnOnce(L),
+        requires matches_scope && *old(self) is Preparing ==> install.requires((lease,)),
+        ensures
+            installed == (matches_scope && *old(self) is Preparing),
+            installed ==> install.ensures((lease,), ()),
+            *final(self) == if matches_scope { Self::Closed } else { *old(self) },
+    {
+        let Some(published) = self.publish_matching(matches_scope, lease) else { return false; };
+        install(published);
+        true
+    }
+
     pub(crate) fn claim_publication(&mut self) -> (admitted: bool)
         ensures
             *final(self) == Self::Closed,

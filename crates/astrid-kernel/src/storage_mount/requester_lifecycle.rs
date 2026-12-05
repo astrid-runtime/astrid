@@ -199,12 +199,7 @@ impl<'a> Issue<'a> {
             return false;
         };
         let matches_scope = reservation.requester().is_some_and(matches_scope);
-        let Some(published) = reservation.publish_matching(matches_scope, lease) else {
-            return false;
-        };
-        install(published);
-        drop(pending);
-        true
+        reservation.publish_and_install(matches_scope, lease, install)
     }
 }
 
