@@ -394,6 +394,43 @@ async fn handle_request(
         );
         return;
     }
+    let lifecycle_slot = if matches!(
+        &req,
+        KernelRequest::ReloadCapsule { .. }
+            | KernelRequest::UnloadCapsule { .. }
+            | KernelRequest::RemoveCapsule { .. },
+    ) {
+        let Ok(slot) = Arc::clone(&kernel.lifecycle_request_slots).try_acquire_owned() else {
+            let reason = "capsule lifecycle queue is busy; retry the request";
+            record_admin_audit(
+                kernel,
+                AdminAuditEntry {
+                    caller: &caller,
+                    method,
+                    required_cap,
+                    device_key_id: device_key_id.as_deref(),
+                    target_principal: requested_target,
+                    params: None,
+                    authorization: authorization_proof,
+                    outcome: AuditOutcome::failure(reason),
+                },
+            )
+            .await;
+            publish_response_for(
+                kernel,
+                response_topic,
+                caller.as_str(),
+                device_key_id.as_deref(),
+                recipient,
+                KernelResponse::Error(reason.into()),
+            );
+            return;
+        };
+        Some(slot)
+    } else {
+        None
+    };
+
     // Liveness probes (`aos status`, `astrid status`/`doctor`, gateway
     // `/api/sys/readiness`, MCP reconnect) must not mill the admin chain.
     // Denies stay audited. Mutating admin methods stay durable on success.
@@ -436,23 +473,7 @@ async fn handle_request(
 
     // Drain and view waits must not hold up the serial management router.
     // The detached task retains request admission and the caller's reply route.
-    if matches!(
-        &req,
-        KernelRequest::ReloadCapsule { .. }
-            | KernelRequest::UnloadCapsule { .. }
-            | KernelRequest::RemoveCapsule { .. },
-    ) {
-        let Ok(slot) = Arc::clone(&kernel.lifecycle_request_slots).try_acquire_owned() else {
-            publish_response_for(
-                kernel,
-                response_topic,
-                caller.as_str(),
-                device_key_id.as_deref(),
-                recipient,
-                KernelResponse::Error("capsule lifecycle queue is busy; retry the request".into()),
-            );
-            return;
-        };
+    if let Some(slot) = lifecycle_slot {
         let kernel = Arc::clone(kernel);
         astrid_runtime::spawn(async move {
             let bound_wait = matches!(

@@ -180,6 +180,29 @@ async fn check_held_lifecycle_request(
         busy,
         KernelResponse::Error(message) if message.contains("lifecycle queue is busy")
     ));
+    let audit = kernel
+        .audit_log
+        .get_session_entries(&kernel.session_id)
+        .await
+        .expect("read lifecycle audit rows");
+    assert_eq!(
+        audit
+            .iter()
+            .filter(|entry| {
+                entry.principal.as_ref() == Some(&principal)
+                    && matches!(
+                        &entry.action,
+                        AuditAction::AdminRequest { method, .. } if method == "ReloadCapsule"
+                    )
+                    && matches!(
+                        &entry.outcome,
+                        AuditOutcome::Failure { error } if error.contains("lifecycle queue is busy")
+                    )
+            })
+            .count(),
+        1,
+        "the busy lifecycle response must have one failure audit entry"
+    );
     drop(view_guard);
 
     let reload = astrid_runtime::time::timeout(std::time::Duration::from_secs(5), async {
