@@ -20,6 +20,7 @@ use crate::error::{McpError, McpResult};
 mod command;
 #[cfg(target_os = "linux")]
 mod linux_launch;
+mod native_stdio;
 #[cfg(target_os = "linux")]
 pub use crate::process_transport::launch_release_policy::{
     LINUX_LAUNCH_READY, LINUX_LAUNCH_RELEASE,

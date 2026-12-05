@@ -140,6 +140,17 @@ impl McpHostEngine {
         self.runtime_id = runtime_id;
         self
     }
+    #[cfg(all(test, unix))]
+    pub(crate) fn prepared_command(&self) -> Option<&str> {
+        self.pending
+            .as_ref()
+            .and_then(|pending| pending.config.command.as_deref())
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn prepared_trusted(&self) -> Option<bool> {
+        self.pending.as_ref().map(|pending| pending.config.trusted)
+    }
 }
 
 #[async_trait]
@@ -218,6 +229,8 @@ impl ExecutionEngine for McpHostEngine {
         .await?;
         let server_id = runtime_server_id(&self.server_def.id, runtime_id);
 
+        // `trusted` stays at its default of false. A capsule manifest has no
+        // trust bit, so a host engine cannot opt out of the native stdio gate.
         let config = astrid_mcp::ServerConfig {
             name: server_id.clone(),
             command: Some(command_str),

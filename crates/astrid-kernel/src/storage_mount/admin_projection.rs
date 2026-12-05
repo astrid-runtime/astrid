@@ -5,8 +5,13 @@
 //! Principal/fleet mounts never enter this path. Directory capabilities confine
 //! every host operation to the already-selected runtime root.
 
+#[cfg(test)]
+use super::StorageFilesystemEntryKindV1;
 use super::filesystem::CallbackFilesystem;
-use super::*;
+use super::{
+    AstridFilesystem, FilesystemEntryKind, FilesystemError, FilesystemPath, Path, StateOwner,
+    StorageFilesystemOperationV1, StorageFilesystemSuccessV1, execute_blocking, io,
+};
 use astrid_storage::SystemProjectionMutation;
 use cap_std::fs::{Dir, OpenOptions};
 use std::io::Write;

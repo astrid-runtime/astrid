@@ -1,5 +1,10 @@
 //! Stream replacement bytes without treating the RPC payload ceiling as a file limit.
-use super::*;
+use super::{
+    CallbackFilesystem, FilesystemError, FilesystemPath, Read, STORAGE_FILESYSTEM_MAX_IO_BYTES,
+};
+
+#[cfg(test)]
+use super::{AstridFilesystem, StateOwner, StorageFilesystemOperationV1, execute_blocking};
 
 pub(super) fn replace(
     filesystem: &impl CallbackFilesystem,

@@ -137,6 +137,9 @@ impl<'a> StdioStart<'a> {
     ) -> McpResult<StartedStdio> {
         let name = self.registration.key();
         let config = self.registration.config();
+        // Untrusted non-Linux native servers have no durable process custody.
+        // Refuse before constructing or spawning their command.
+        super::native_stdio::native_stdio_launch(config)?;
         let command = config.command.as_ref().ok_or_else(|| {
             McpError::ConfigError(format!("No command specified for stdio server {name}"))
         })?;
