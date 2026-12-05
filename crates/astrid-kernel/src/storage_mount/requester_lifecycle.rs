@@ -116,6 +116,7 @@ impl PendingMountIssues {
 pub(super) struct Issue<'a> {
     issues: &'a PendingMountIssues,
     id: StorageMountId,
+    _work: crate::runtime_work::WorkPermit<'a>,
 }
 
 impl<'a> Issue<'a> {
@@ -140,17 +141,27 @@ impl<'a> Issue<'a> {
     }
 
     fn begin(kernel: &'a Kernel, id: StorageMountId, requester: Requester) -> Result<Self, String> {
+        // The reservation owns admission through publication or rollback.
+        // Shutdown cannot collect the registry while either is pending.
+        let work = kernel
+            .runtime_work
+            .admit()
+            .ok_or_else(|| "kernel lifecycle is shutting down".to_owned())?;
         let issues = &kernel.pending_mount_issues;
         let mut pending = issues.lock();
         if pending.contains_key(&id) || kernel.storage_mounts.contains_key(&id) {
             return Err("storage mount identity already allocated".to_owned());
         }
         pending.insert(id, Reservation::Preparing(requester));
-        Ok(Self { issues, id })
+        Ok(Self {
+            issues,
+            id,
+            _work: work,
+        })
     }
 
     pub(super) fn install<H>(
-        self,
+        &self,
         kernel: &Kernel,
         state: &Arc<StorageMountLeaseState>,
         listener: H,
@@ -191,7 +202,7 @@ impl<'a> Issue<'a> {
     }
 
     fn publish<L>(
-        self,
+        &self,
         matches_scope: impl FnOnce(&Requester) -> bool,
         lease: L,
         install: impl FnOnce(L),
@@ -296,6 +307,29 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn shutdown_waits_for_a_pending_mount_reservation() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = astrid_core::dirs::AstridHome::from_path(dir.path().join(".astrid"));
+        let kernel = crate::test_kernel_with_home(home).await;
+        let requester = Requester::Management(PrincipalId::default());
+        let issue = Issue::begin(&kernel, StorageMountId::new(), requester.clone()).unwrap();
+        let drain = kernel.runtime_work.close_and_drain();
+        let mut drain = std::pin::pin!(drain);
+        std::future::poll_fn(|cx| {
+            assert!(std::future::Future::poll(drain.as_mut(), cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert!(Issue::begin(&kernel, StorageMountId::new(), requester).is_err());
+        drop(issue);
+        let drained = tokio::time::timeout(std::time::Duration::from_secs(5), drain)
+            .await
+            .unwrap();
+        drained.acknowledge(&kernel.runtime_work, ());
+        assert!(kernel.pending_mount_issues.lock().is_empty());
+    }
+
+    #[tokio::test]
     async fn retirement_closes_prepared_publication_and_preserves_other_requesters() {
         let dir = tempfile::tempdir().unwrap();
         let home = astrid_core::dirs::AstridHome::from_path(dir.path().join(".astrid"));
@@ -318,6 +352,8 @@ mod tests {
             Err(id)
         );
         assert!(other.publish(|_| true, (), |()| {}).is_ok());
+        drop(prepared);
+        drop(other);
         assert!(kernel.pending_mount_issues.lock().is_empty());
         let abandoned = Issue::begin(&kernel, id, Requester::Registered(uid)).unwrap();
         drop(abandoned);

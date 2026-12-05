@@ -500,9 +500,12 @@ The orderly shutdown proof consumer drains the issuance gate, then seals
 the callback and connection gates of every lease in the snapshot before
 draining any lease. It establishes that no new issuance can enter and
 that both gates on every supplied lease are sealed and empty. The hosted
-runtime holds a lifecycle work
-permit through mount publication and requires drain evidence from the same
-kernel gate before collecting the live lease snapshot. Verus checks that
+runtime makes the mount reservation own its lifecycle work permit through
+publication or rollback. Shutdown requires drain evidence from the same
+kernel gate before collecting the live lease snapshot. The native registry
+uses the reservation lock for publication, removal and snapshot iteration.
+A lease removed before the snapshot has already drained, and no new
+reservation can enter after shutdown seals admission. Verus checks that
 the selection callback receives the kernel carried by the drain consumer.
 The native adapter checks gate identity before invoking it. Its checked snapshot
 consumer passes every selected allocation to callback sealing and forwards
