@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "a mount read grant authorizes cross-owner write effects",
+            Path("crates/astrid-kernel/src/kernel_router/admin/storage_mount_handlers/authority.rs"),
+            lambda text: replace_once(
+                text,
+                "        self.full || self.write || (!writes && self.read)\n",
+                "        self.full || self.write || self.read\n",
+            ),
+        ),
+        (
             "mount disable acknowledges after the requester changes during drain",
             LEASE_RESERVATION,
             lambda text: replace_once(

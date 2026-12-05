@@ -17,6 +17,21 @@ fn refuse_unbound_mount_management<L>(lease: L, issued: Option<[u8; 32]>)
     )
 }
 
+fn read_grant_cannot_manage_another_mount<L>(
+    lease: L, issued: [u8; 32], caller: [u8; 32],
+) -> (selected: Option<L>)
+    requires issued@ != caller@,
+    ensures selected.is_none(),
+{
+    let grants = crate::mount_management_authority::MountGrants {
+        full: false, read: true, write: false,
+    };
+    crate::storage_lease_requester::select_management_lease(
+        lease, Some(issued), grants.allows_cross_owner(true),
+        || -> (uid: Option<[u8; 32]>) ensures uid == Some(caller) { Some(caller) },
+    )
+}
+
 fn preserve_replacement_mount_on_disable<L, Seal: FnOnce(&L)>(
     alias: &str, original: [u8; 32], replacement: [u8; 32], lease: L, seal: Seal,
 ) -> (result: (bool, Option<L>))

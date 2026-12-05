@@ -216,6 +216,8 @@ mod mount_destination;
 
 #[path = "../crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"]
 mod storage_lease_requester;
+#[path = "../crates/astrid-kernel/src/kernel_router/admin/storage_mount_handlers/authority.rs"]
+mod mount_management_authority;
 use storage_lease_requester as requester;
 
 #[path = "../crates/astrid-capsule/src/engine/wasm/invocation_owner/admission.rs"]

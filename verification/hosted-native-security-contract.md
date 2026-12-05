@@ -512,6 +512,9 @@ admit an effect in the replacement daemon. The backing volume described by
 `VolumeInfo` is a distinct target from the mounted subtree.
 
 Status, sync and revoke use the same checked management lease selector.
+The management dispatcher also uses a checked capability combination:
+read-only grants permit cross-owner status and read-only issue, while sync,
+revoke and writable issue need write or full mount authority for cross-owner use.
 It preserves the observed lease and requires either cross-owner authority
 or matching immutable requester identities. An unresolved requester
 confers no owner-local authority. The directory lookup and the capability

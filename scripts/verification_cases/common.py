@@ -311,6 +311,7 @@ INPUTS = [
     Path("verification/hosted_wal_model.rs"),
     Path("crates/astrid-core/src/storage_filesystem/operation.rs"),
     LEASE_REQUESTER,
+    Path("crates/astrid-kernel/src/kernel_router/admin/storage_mount_handlers/authority.rs"),
     INVOCATION_OWNER,
     MOUNT,
     Path("crates/astrid-vfs/src/open_options.rs"),
