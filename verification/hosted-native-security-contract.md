@@ -551,7 +551,9 @@ The restart argument depends on termination of the old process and its
 in-process workers, and on the token generator and hash assumptions.
 The checked composition joins an admitted effect and its callback,
 derives the old mount ID from drain evidence, and rejects the old
-credential at a replacement listener under those assumptions.
+credential at a replacement listener under those assumptions. The
+comparison is supplied to the proof as an input. A live replacement
+requires a callable comparison whose contract rules out a match.
 Prior filesystem effects and their recovery follow the storage durability
 contract. The remaining refinement connects these runtime observations,
 including worker permit lifetimes, to the verified lease trace.

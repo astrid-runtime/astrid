@@ -194,18 +194,18 @@ impl<T,B> RuntimeLease<T,B> {
 
 // The replacement listener uses its own issued credential. This theorem
 // assumes the cryptographic comparison rejects the previous credential.
-pub(super) fn previous_credential_cannot_enter_fresh_listener<L>(
+pub(super) fn previous_credential_cannot_enter_fresh_listener<L, C: FnOnce() -> bool>(
     lease: L,
     operation: StorageFilesystemOperationV1,
     live: bool,
     writable: bool,
+    compare: C,
 ) -> (result: Admission<L, StorageFilesystemOperationV1>)
+    requires live ==> compare.requires(()),
+        live ==> !compare.ensures((), true),
     ensures !(result is Accepted),
 {
-    let authenticated = storage_callback::authenticates_live_lease(
-        live,
-        || -> (matched: bool) ensures !matched { false },
-    );
+    let authenticated = storage_callback::authenticates_live_lease(live, compare);
     storage_callback::admit(lease, live, authenticated, writable, operation)
 }
 

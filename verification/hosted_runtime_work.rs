@@ -155,16 +155,19 @@ fn finish_admitted_mount_effect<G, P, E, R, F>(
 
 // Compose the admitted worker, drain acknowledgement, and replacement
 // listener under the replacement credential mismatch assumption.
-fn revoke_mount_then_restart<G, P, E, R, F, L>(
+fn revoke_mount_then_restart<G, P, E, R, F, L, C: FnOnce() -> bool>(
     state: &mut State, guard: G, callback: P, effect: E, sink: F,
     revoked_id: L, replacement: L,
     operation: crate::storage_filesystem::StorageFilesystemOperationV1,
     replacement_live: bool,
+    compare_previous_credential: C,
 ) -> (result: (R, L, crate::storage_callback::Admission<L, crate::storage_filesystem::StorageFilesystemOperationV1>))
     where F: FnOnce(&(), &(G, P), E) -> R,
     requires
         old(state).parts() == (false, 1usize),
         sink.requires((&(), &(guard, callback), effect)),
+        replacement_live ==> compare_previous_credential.requires(()),
+        replacement_live ==> !compare_previous_credential.ensures((), true),
     ensures
         final(state).parts() == (true, 0usize),
         sink.ensures((&(), &(guard, callback), effect), result.0),
@@ -174,7 +177,7 @@ fn revoke_mount_then_restart<G, P, E, R, F, L>(
     let completed = finish_admitted_mount_effect(state, guard, callback, effect, sink);
     let receipt = drain_sealed_mount(state, 0, revoked_id);
     let admission = crate::lease_model::previous_credential_cannot_enter_fresh_listener(
-        replacement, operation, replacement_live, true,
+        replacement, operation, replacement_live, true, compare_previous_credential,
     );
     (completed, receipt, admission)
 }
