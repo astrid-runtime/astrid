@@ -9,10 +9,10 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use crate::engine::{KvProjectionEngine, KvProjectionError};
+use crate::engine::KvProjectionEngine;
 use crate::storage_model::{
-    ModelError, ObjectClass, ObjectFormatVersion, ObjectId, ObjectKind, ObjectRecord,
-    ObjectReference, ReferenceLabel, RootState,
+    ObjectClass, ObjectFormatVersion, ObjectId, ObjectKind, ObjectRecord, ObjectReference,
+    ReferenceLabel, RootState,
 };
 use parking_lot::Mutex;
 
@@ -54,6 +54,7 @@ mod checkpoint_summary;
 mod checkpoint_totals;
 mod checkpoint_value;
 mod checkpoint_walk;
+mod commit_result;
 mod context;
 mod delta;
 use crate::storage_model::reference_lookup;
@@ -414,8 +415,12 @@ where
                 let tree = projection.tree;
                 let validated_projection = projection.clone();
                 let transaction = context.finish_projection(header, &projection)?;
-                match self.engine.commit_kv_root(transaction) {
-                    Ok(outcome) => {
+                commit_result::require_owner(owner, transaction.principal())?;
+                match commit_result::commit(self.engine.as_ref(), transaction) {
+                    Ok(commit_result::CommitResult::Published {
+                        owner: committed_owner,
+                        root,
+                    }) => {
                         // A delta projection keeps the checkpoint tree unchanged;
                         // its totals include the overlay and therefore must never
                         // be cached as validation for that checkpoint tree.
@@ -435,8 +440,8 @@ where
                         };
                         self.validation.publish_if_current(
                             self.engine.as_ref(),
-                            owner.clone(),
-                            outcome.root(),
+                            committed_owner,
+                            root,
                             validated_projection,
                             checkpoint,
                             epoch,
@@ -446,7 +451,7 @@ where
                         }
                         Ok(true)
                     },
-                    Err(KvProjectionError::Model(ModelError::RootConflict { .. })) => Ok(false),
+                    Ok(commit_result::CommitResult::Retry) => Ok(false),
                     Err(error) => Err(map_engine(&error)),
                 }
             })?;
@@ -515,7 +520,7 @@ where
         let (tree, validation) = context.build_validated_checkpoint(&base)?;
         let checkpoint_totals = base_projection.totals;
         interleave()?;
-        let current = self.header_at_epoch(owner, epoch)?;
+        let current = self.header_at_epoch(owner.clone(), epoch)?;
         let current_projection = projection_from_header(&current);
         if !force && !should_checkpoint(&current_projection) {
             return Ok(false);
@@ -530,6 +535,7 @@ where
         else {
             return Ok(false);
         };
+        commit_result::require_owner(owner, transaction.principal())?;
         let transaction = transaction.with_kv_checkpoint_publication(|owner, commit| {
             KvCheckpointPublication::new(
                 Arc::clone(&self.validation),
@@ -541,21 +547,31 @@ where
             )
         });
         let target = transaction.checkpoint_target();
-        match self.engine.commit_kv_root(transaction) {
-            Ok(outcome) => {
-                target.publish(outcome.root(), |owner, root| {
+        match commit_result::commit(self.engine.as_ref(), transaction) {
+            Ok(commit_result::CommitResult::Published {
+                owner: committed_owner,
+                root,
+            }) => {
+                let published = target.publish(root, |owner, root| {
+                    commit_result::require_owner(&committed_owner, &owner)?;
                     self.validation.publish_if_current(
                         self.engine.as_ref(),
-                        owner,
+                        committed_owner,
                         root,
                         rebased,
                         Some(validation),
                         epoch,
                     );
+                    Ok(())
                 });
+                published.ok_or_else(|| {
+                    StorageError::Internal(
+                        "KV checkpoint target differs from committed root".to_owned(),
+                    )
+                })??;
                 Ok(true)
             },
-            Err(KvProjectionError::Model(ModelError::RootConflict { .. })) => Ok(false),
+            Ok(commit_result::CommitResult::Retry) => Ok(false),
             Err(error) => Err(map_engine(&error)),
         }
     }
