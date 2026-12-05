@@ -240,6 +240,22 @@ fn guest_elicitation_effect_register_names_every_resolved_import_and_drop() {
     );
 }
 
+#[test]
+fn http_v10_effect_register_names_every_resolved_import_and_drop() {
+    effect_register_names_every_resolved_import_and_drop(
+        "### HTTP 1.0 effect register",
+        "astrid:http/host@1.0.0",
+    );
+}
+
+#[test]
+fn http_v11_effect_register_names_every_resolved_import_and_drop() {
+    effect_register_names_every_resolved_import_and_drop(
+        "### HTTP 1.1 effect register",
+        "astrid:http/host@1.1.0",
+    );
+}
+
 fn effect_register_names_every_resolved_import_and_drop(section_name: &str, interface_name: &str) {
     let register = include_str!("../../../verification/hosted-guest-effect-register.md");
     let table = register

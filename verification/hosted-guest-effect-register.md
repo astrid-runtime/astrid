@@ -379,6 +379,51 @@ than returning it to the guest. The non-hosted path uses an IPC reply topic.
 | `elicit` | Publishes or routes a prompt, waits for a matching reply, and may store a secret under the selected key | `elicit.rs` | Bind prompt, responder principal/owner UID, exact key, reply and secret-store mutation through cancellation and retirement. |
 | `has-secret` | Discloses whether the selected key exists in the effective secret store | `elicit.rs` | Bind the key and secret-store scope to the invoking principal and device generation before disclosure. |
 
+### HTTP 1.0 effect register
+
+These rows exhaust `astrid:http/host@1.0.0`. The 1.0 adapter translates
+requests and handles to the shared 1.1 backend. The live response stream can
+hold transport and audit state across guest calls.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `http-request` | Sends a buffered HTTP request and returns status, headers and body | `http/mod.rs` | Bind URL, resolved peer, redirects, credentials, body, response and audit to admission. |
+| `http-stream-start` | Starts a request and inserts a live response-stream handle | `http/mod.rs` | Bind request and actual transport to the allocated handle and opening generation. |
+| `http-stream.status` | Discloses status from the selected live stream | `http/mod.rs` | Bind representation, opening authority and returned status. |
+| `http-stream.headers` | Discloses headers from the selected live stream | `http/mod.rs` | Bind representation, opening authority and returned headers. |
+| `http-stream.read-chunk` | Reads and discloses bytes from the selected response stream | `http/mod.rs` | Bind each native read, returned chunk and audit update across cancellation and retirement. |
+| `http-stream.close` | Closes the selected response stream and completes its exchange | `http/mod.rs` | Bind exact resource disposal, transport cleanup and audit completion. |
+| `http-stream.subscribe-readable` | Allocates an always-ready pollable sentinel | `http/mod.rs` | Prove no response or native read occurs through the sentinel. |
+| `http-stream.body-stream` | Allocates a closed input-stream sentinel | `http/mod.rs` | Prove no response bytes are disclosed through the sentinel. |
+| `[drop]http-stream` | Drops the selected stream and completes its exchange | `http/mod.rs` | Bind exact handle disposal, pending read cancellation and audit completion. |
+
+### HTTP 1.1 effect register
+
+These rows exhaust `astrid:http/host@1.1.0`. Optional request settings
+change redirect and response handling. Upload-start currently refuses before
+creating an upload resource; the upload methods are trait implementations for
+a handle the guest cannot obtain through this interface.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `http-request` | Sends a buffered request with default options and returns the response | `http/mod.rs` | Bind URL, peer, redirects, credentials, response and audit to admission. |
+| `http-request-opts` | Sends a buffered request with resolved caller options | `http/mod.rs` | Bind option resolution and each actual hop, response and audit to admission. |
+| `http-stream-start` | Starts a default-options request and allocates a response handle | `http/mod.rs` | Bind transport, opening identity and allocated handle. |
+| `http-stream-start-opts` | Starts a caller-options request and allocates a response handle | `http/mod.rs` | Bind options, transport, opening identity and allocated handle. |
+| `http-upload-start` | Refuses before creating an upload handle | `http/mod.rs` | Prove no request, output sink or native upload starts. |
+| `http-stream.status` | Discloses the selected stream's response status | `http/mod.rs` | Bind representation, opening authority and status. |
+| `http-stream.headers` | Discloses the selected stream's response headers | `http/mod.rs` | Bind representation, opening authority and headers. |
+| `http-stream.read-chunk` | Reads and discloses a response chunk | `http/mod.rs` | Bind native read, returned bytes and audit across cancellation and retirement. |
+| `http-stream.close` | Closes the selected stream and completes its exchange | `http/mod.rs` | Bind exact cleanup and audit completion. |
+| `http-stream.subscribe-readable` | Allocates an always-ready pollable sentinel | `http/mod.rs` | Prove the sentinel does not read or disclose the response. |
+| `http-stream.body-stream` | Allocates a closed input-stream sentinel | `http/mod.rs` | Prove the sentinel does not read or disclose the response. |
+| `http-stream.trailers` | Returns no trailers | `http/mod.rs` | Prove no backend trailer disclosure. |
+| `http-upload.body-sink` | Allocates a closed output-stream sentinel for an unreachable upload handle | `http/mod.rs` | Prove unreachable resource construction from guest imports and no upload write. |
+| `http-upload.subscribe-writable` | Allocates an always-ready sentinel for an unreachable upload handle | `http/mod.rs` | Prove unreachable resource construction and no upload effect. |
+| `http-upload.finish` | Refuses an unreachable upload handle | `http/mod.rs` | Prove no native request or response handle is created. |
+| `[drop]http-stream` | Drops the selected response stream and completes its exchange | `http/mod.rs` | Bind exact cleanup, pending read cancellation and audit completion. |
+| `[drop]http-upload` | Returns success without native upload cleanup | `http/mod.rs` | Prove no upload handle was issued through the guest ABI. |
+
 ### Guest command approvals
 
 A guest prompt subscribes to its UUID-specific reply topic before publication. Command approval and local-egress consent use the same checked comparison of the responder's stamped principal and authenticated request owner. Both classify the reply bytes using the exact three wire spellings for one-shot, session and persistent consent. Every other byte string yields denial.
