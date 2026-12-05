@@ -296,11 +296,12 @@ async fn handle_request(
     let install_owners = match captured_install_owners {
         Ok(owners) => owners,
         Err(error) => {
-            publish_response(
+            publish_response_for(
                 kernel,
                 response_topic,
                 caller.as_str(),
                 device_key_id.as_deref(),
+                recipient,
                 KernelResponse::Error(error),
             );
             return;
@@ -415,11 +416,12 @@ async fn handle_request(
     if let Some(owners) = install_owners.as_ref()
         && let Err(error) = owners.ensure_current(&kernel.principal_directory)
     {
-        publish_response(
+        publish_response_for(
             kernel,
             response_topic,
             caller.as_str(),
             device_key_id.as_deref(),
+            recipient,
             KernelResponse::Error(error),
         );
         return;
