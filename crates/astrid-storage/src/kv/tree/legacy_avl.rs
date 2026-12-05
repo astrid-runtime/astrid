@@ -5,12 +5,13 @@
 
 use std::collections::BTreeMap;
 
-use crate::engine::{KvProjectionEngine, KvProjectionError};
+use crate::engine::KvProjectionEngine;
 use crate::storage_model::{
     ModelError, ObjectClass, ObjectId, ObjectKind, ObjectRecord, ReferenceKind, ReferenceLabel,
     RootState,
 };
 
+use super::commit_result::{self, CommitResult};
 use super::context::TreeContext;
 use super::header::{TreeHeader, validated_projection};
 use super::overlay::OverlayMap;
@@ -277,9 +278,10 @@ where
         let mut context = TreeContext::new(engine, owner);
         let tree = context.build_sorted(source.entries)?;
         let transaction = context.finish(source.header, tree)?;
-        match engine.commit_kv_root(transaction) {
-            Ok(_) => return Ok(true),
-            Err(KvProjectionError::Model(ModelError::RootConflict { .. })) => {},
+        commit_result::require_owner(owner, transaction.principal())?;
+        match commit_result::commit(engine, transaction) {
+            Ok(CommitResult::Published { .. }) => return Ok(true),
+            Ok(CommitResult::Retry) => {},
             Err(error) => return Err(map_engine(&error)),
         }
     }

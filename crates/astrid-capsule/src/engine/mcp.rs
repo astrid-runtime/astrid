@@ -99,6 +99,28 @@ impl McpHostEngine {
             .as_ref()
             .map(|config| config.allow_network)
     }
+
+    /// Resolved stdio command stored by a successful `load`.
+    ///
+    /// `None` means preparation did not finish. Reading it does not spawn.
+    /// Only unix tests call this. Windows clippy builds the test crate and
+    /// rejects an unused accessor.
+    #[cfg(all(test, unix))]
+    pub(crate) fn prepared_command(&self) -> Option<&str> {
+        self.pending_config
+            .as_ref()
+            .and_then(|config| config.command.as_deref())
+    }
+
+    /// Trust bit stored by a successful `load`.
+    ///
+    /// Capsule manifests have no trust field. A prepared host engine is
+    /// always untrusted. Only unix tests call this. Windows clippy builds
+    /// the test crate and rejects an unused accessor.
+    #[cfg(all(test, unix))]
+    pub(crate) fn prepared_trusted(&self) -> Option<bool> {
+        self.pending_config.as_ref().map(|config| config.trusted)
+    }
 }
 
 #[async_trait]
@@ -227,6 +249,8 @@ impl ExecutionEngine for McpHostEngine {
         let server_id =
             runtime_server_id(&self.manifest.package.name, &self.server_def.id, runtime_id);
 
+        // `trusted` stays at its default of false. A capsule manifest has no
+        // trust bit, so a host engine cannot opt out of the native stdio gate.
         let config = astrid_mcp::ServerConfig {
             name: server_id.clone(),
             command: Some(command_str),

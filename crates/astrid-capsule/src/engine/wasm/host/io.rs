@@ -1,13 +1,9 @@
 //! `astrid:io@1.0.0` — Astrid-owned readiness multiplexing.
 //!
-//! The kernel does NOT delegate poll/block to wasmtime-wasi's
-//! implementation, because that path lacks Astrid's audit, cancellation,
-//! and per-principal accounting. Instead, `Host` and `HostPollable` are
-//! implemented here. The `pollable` resource is *stored* as a
-//! [`wasmtime_wasi::p2::DynPollable`] (Future-based) — we reuse the
-//! storage type because it's just a `Future`, not a syscall — but every
-//! transition into / out of the future races against the calling
-//! capsule's cancellation token and emits an audit event.
+//! Astrid wraps wasmtime-wasi-io's asynchronous pollable future with the
+//! calling invocation's cancellation token and audit record. The resource
+//! remains a [`wasmtime_wasi::p2::DynPollable`], but a pending wait must end
+//! when its invocation is retired.
 //!
 //! Forward-compatibility: when Astrid ships as a hermit-rs unikernel,
 //! the wasmtime-wasi-io future type is replaced with a hermit-native
@@ -18,9 +14,11 @@ use std::time::Instant;
 
 use wasmtime::Result as WResult;
 use wasmtime::component::Resource;
+use wasmtime_wasi::p2::bindings::io::poll as wasi_async_poll;
 use wasmtime_wasi::p2::bindings::sync::io::poll as wasi_poll;
 
 use crate::engine::wasm::bindings::astrid::io::poll::{self as astrid_poll, ErrorCode, Pollable};
+use crate::engine::wasm::host::util;
 use crate::engine::wasm::host_state::HostState;
 
 /// Hard cap on the number of pollables in a single `poll` call.
@@ -62,20 +60,27 @@ impl astrid_poll::Host for HostState {
         let count = pollables.len();
         let started = Instant::now();
 
-        // `astrid:io/poll/pollable` is wired (via the bindgen `with:`
-        // map in `bindings.rs`) to `wasmtime_wasi::p2::DynPollable`, so
-        // the wasi sync poll impl on `&mut ResourceTable` is the
-        // correct executor. We delegate to it AFTER racing against the
-        // cancel token so capsule unload always wins over a stuck
-        // future. Resume on a run-loop store deletes the tombstone without
-        // passing through `ipc::recv`; rearm before this check so the next
-        // poll is not stuck on the cancelled clone.
+        // Resume on a run-loop store deletes the tombstone without passing
+        // through `ipc::recv`; rearm before this check so the next poll is
+        // not stuck on the cancelled clone.
         self.rearm_resumed_invocation_token();
+        // The guest fiber resumes on a Tokio worker that has already
+        // entered the runtime. `wasmtime_wasi::runtime::in_tokio` calls
+        // `Handle::enter` and `Handle::block_on` there and panics. Drive
+        // the async poll on the host bridge instead: it leaves the runtime
+        // with `block_in_place`. `None` means cancellation won, including
+        // when readiness is observed in the same wake.
+        let runtime_handle = self.runtime_handle.clone();
+        let blocking_semaphore = self.blocking_semaphore.clone();
         let cancel = self.effective_cancel_token();
-        let result = if cancel.is_cancelled() {
-            Err(ErrorCode::Cancelled)
-        } else {
-            wasi_poll::Host::poll(&mut self.resource_table, pollables).map_err(map_inner_err)
+        let result = match util::bounded_block_on_cancellable(
+            &runtime_handle,
+            &blocking_semaphore,
+            &cancel,
+            wasi_async_poll::Host::poll(&mut self.resource_table, pollables),
+        ) {
+            None => Err(ErrorCode::Cancelled),
+            Some(inner) => inner.map_err(map_inner_err),
         };
 
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -108,10 +113,20 @@ impl astrid_poll::Host for HostState {
 
 impl astrid_poll::HostPollable for HostState {
     fn ready(&mut self, self_: Resource<Pollable>) -> bool {
+        // The readiness future reads this stamp, so publish before it runs.
         publish_poll_caller(self);
-        // Non-blocking check; high volume, not audit-recorded per call.
-        // We forward to wasi-poll's ready (operates on the same DynPollable).
-        wasi_poll::HostPollable::ready(&mut self.resource_table, self_).unwrap_or(false)
+        // Non-blocking and not audit-recorded. The sync shim calls
+        // `in_tokio`, which panics on this entered worker. The async
+        // future is `poll_immediate`, so the bridge returns without
+        // waiting or observing cancellation.
+        let runtime_handle = self.runtime_handle.clone();
+        let blocking_semaphore = self.blocking_semaphore.clone();
+        util::bounded_block_on(
+            &runtime_handle,
+            &blocking_semaphore,
+            wasi_async_poll::HostPollable::ready(&mut self.resource_table, self_),
+        )
+        .unwrap_or(false)
     }
 
     fn block(&mut self, self_: Resource<Pollable>) -> Result<(), ErrorCode> {
@@ -123,11 +138,20 @@ impl astrid_poll::HostPollable for HostState {
         // Same rearm as `poll`: a resumed run-loop principal must be able to
         // block again without a fresh `ipc::recv`.
         self.rearm_resumed_invocation_token();
+        // Same entered-runtime constraint as `poll`: retirement has to
+        // win while this worker is inside the runtime, which `in_tokio`
+        // cannot do.
+        let runtime_handle = self.runtime_handle.clone();
+        let blocking_semaphore = self.blocking_semaphore.clone();
         let cancel = self.effective_cancel_token();
-        let result = if cancel.is_cancelled() {
-            Err(ErrorCode::Cancelled)
-        } else {
-            wasi_poll::HostPollable::block(&mut self.resource_table, self_).map_err(map_inner_err)
+        let result = match util::bounded_block_on_cancellable(
+            &runtime_handle,
+            &blocking_semaphore,
+            &cancel,
+            wasi_async_poll::HostPollable::block(&mut self.resource_table, self_),
+        ) {
+            None => Err(ErrorCode::Cancelled),
+            Some(inner) => inner.map_err(map_inner_err),
         };
 
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -625,3 +649,5 @@ mod astrid_streams_impl {
 
 #[cfg(test)]
 mod blocking_splice_tests;
+#[cfg(test)]
+mod poll_retirement_tests;
