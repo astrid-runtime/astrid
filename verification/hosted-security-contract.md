@@ -127,6 +127,25 @@ I/O in its adapter.
 | `fs-hard-link` | Refuses; no hard link | `fs/mod.rs` | Prove no native link creation. |
 | `[drop]file-handle` | Releases the guest resource; no native file I/O in adapter | `fs/file_handle.rs` | Bind resource-table disposal; prove no native file effect. |
 
+### IO poll effect register
+
+These rows exhaust `astrid:io/poll@1.0.0` in the resolved kernel world. The
+pollable's resource-table index is the immediate target, but the underlying
+readiness future may observe an IPC, network, HTTP or process object. Main-based
+PR #2607 fixes a reproduced cancellation stall in `poll` and `block`; until it
+lands and is integrated, the hosted proof branch still has the old synchronous
+wait. Even after that fix, the resource's creation-time principal and generation,
+the exact underlying object, and the correspondence of Wasmtime's table lookups
+to the checked authority model remain open. The WIT also promises a possible
+per-principal cap below 256; the current adapter only applies the hard cap.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `poll` | Waits on the supplied pollable representations and reveals the ready indices | `io.rs` | Bind every representation to its creating principal, generation and underlying object; prove returned indices and cancellation under retirement. |
+| `pollable.ready` | Reveals immediate readiness of one resource-table entry | `io.rs` | Bind the observed object and caller; reject retired authority before disclosure. |
+| `pollable.block` | Waits on one resource-table entry until readiness | `io.rs` | Bind its creating principal and generation; prove cancellation and no late readiness after retirement. |
+| `[drop]pollable` | Deletes the pollable and possibly its owned parent resource | `io.rs` | Bind child/parent disposal to the exact table entry and account for any native cleanup effect. |
+
 The `sys.get-config` adapter retains the principal operation and the caller's
 exact device session through the synchronous SecretStore read. A paused read
 regression checks that device retirement waits for that read, then denies a

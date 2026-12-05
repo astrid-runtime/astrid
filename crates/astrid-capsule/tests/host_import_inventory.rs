@@ -138,10 +138,25 @@ fn guest_effect_contract_covers_the_resolved_interfaces_and_resource_drops() {
 
 #[test]
 fn filesystem_effect_register_names_every_resolved_import_and_drop() {
+    effect_register_names_every_resolved_import_and_drop(
+        "### Filesystem effect register",
+        "astrid:fs/host@1.0.0",
+    );
+}
+
+#[test]
+fn io_poll_effect_register_names_every_resolved_import_and_drop() {
+    effect_register_names_every_resolved_import_and_drop(
+        "### IO poll effect register",
+        "astrid:io/poll@1.0.0",
+    );
+}
+
+fn effect_register_names_every_resolved_import_and_drop(section_name: &str, interface_name: &str) {
     let contract = include_str!("../../../verification/hosted-security-contract.md");
     let table = contract
-        .split_once("### Filesystem effect register")
-        .expect("filesystem effect register")
+        .split_once(section_name)
+        .unwrap_or_else(|| panic!("missing {section_name}"))
         .1;
     let mut documented = BTreeSet::new();
     for row in table
@@ -174,13 +189,13 @@ fn filesystem_effect_register_names_every_resolved_import_and_drop() {
         .values()
         .find_map(|item| match item {
             WorldItem::Interface { id, .. }
-                if resolve.id_of(*id).as_deref() == Some("astrid:fs/host@1.0.0") =>
+                if resolve.id_of(*id).as_deref() == Some(interface_name) =>
             {
                 Some(&resolve.interfaces[*id])
             },
             _ => None,
         })
-        .expect("filesystem host interface");
+        .unwrap_or_else(|| panic!("missing {interface_name}"));
     let mut actual = BTreeSet::new();
     for function in interface.functions.values() {
         let name = match function.kind.resource() {
