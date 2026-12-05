@@ -490,7 +490,10 @@ drained allocation, forwards it to native resource cleanup, and releases
 its registry slot only after successful cleanup. On failure the sealed lease
 remains registered for retry. Shutdown continues draining the remaining
 leases and records cleanup errors in the same storage custody used for
-finalization. A missing path counts as already cleaned.
+finalization. The production adapter applies the same checked sequencing
+step between endpoint, manifest and directory cleanup. The step returns
+the preceding error unchanged and does not call the next adapter after a
+failure. A missing path counts as already cleaned.
 The acknowledgement identifies the drained lease. Registry exclusion and
 filesystem cleanup remain native adapter obligations.
 The orderly shutdown proof consumer drains the issuance gate, then seals

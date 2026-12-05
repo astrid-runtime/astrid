@@ -122,6 +122,17 @@ fn drain_sealed_mount<T>(state: &mut State, mut remaining: usize, id: T) -> (rec
     }
 }
 
+/// A known endpoint failure survives both later cleanup stages unchanged.
+fn failed_endpoint_preserves_mount_cleanup_error<E, Manifest, Directory>(
+    error: E, manifest: Manifest, directory: Directory,
+) -> (result: Result<(), E>)
+    where Manifest: FnOnce() -> Result<(), E>, Directory: FnOnce() -> Result<(), E>,
+    ensures result == Err(error),
+{
+    let manifest_result = crate::mount_retirement::remove_after(Err(error), manifest);
+    crate::mount_retirement::remove_after(manifest_result, directory)
+}
+
 // The replacement observed by the registry does not authorize path cleanup
 // for a different lease, even after the old lease has fully drained.
 fn finish_drained_mount<I, L, Select, Cleanup, Remove>(

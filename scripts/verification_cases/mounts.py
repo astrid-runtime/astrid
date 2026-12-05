@@ -20,6 +20,14 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount resource cleanup ignores a failed prior stage",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            lambda text: replace_once(
+                text, "        Err(error) => Err(error),\n        Ok(()) => remove(),",
+                "        Err(_) | Ok(()) => remove(),",
+            ),
+        ),
+        (
             "requester disable can acknowledge failed mount cleanup",
             LEASE_RESERVATION,
             lambda text: replace_once(text, "        cleanup?;\n", ""),

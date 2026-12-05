@@ -1077,11 +1077,15 @@ fn remove_mount_resources(resource_path: &Path, callback_path: &Path) -> io::Res
             }
         })
     };
-    absent_ok(local_transport::remove_endpoint(callback_path))?;
-    absent_ok(std::fs::remove_file(
-        resource_path.join(LEASE_MANIFEST_NAME),
-    ))?;
-    absent_ok(std::fs::remove_dir(resource_path))
+    let endpoint = absent_ok(local_transport::remove_endpoint(callback_path));
+    let manifest = lease_authority::retirement::remove_after(endpoint, || {
+        absent_ok(std::fs::remove_file(
+            resource_path.join(LEASE_MANIFEST_NAME),
+        ))
+    });
+    lease_authority::retirement::remove_after(manifest, || {
+        absent_ok(std::fs::remove_dir(resource_path))
+    })
 }
 
 #[cfg(all(test, any(unix, windows)))]

@@ -34,6 +34,22 @@ pub(crate) fn cleanup_before_removal<I, L, Select, Cleanup, Remove>(
     Ok(true)
 }
 
+/// Proceed with the next removal only when the preceding adapter succeeded.
+pub(crate) fn remove_after<E, Remove: FnOnce() -> Result<(), E>>(
+    previous: Result<(), E>, remove: Remove,
+) -> (result: Result<(), E>)
+    requires previous.is_ok() ==> remove.requires(()),
+    ensures match previous {
+        Err(error) => result == Err(error),
+        Ok(()) => remove.ensures((), result),
+    },
+{
+    match previous {
+        Err(error) => Err(error),
+        Ok(()) => remove(),
+    }
+}
+
 /// Consume the native listener before making exit observable to waiters.
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) fn close_listener<L, E, Close, Signal>(
