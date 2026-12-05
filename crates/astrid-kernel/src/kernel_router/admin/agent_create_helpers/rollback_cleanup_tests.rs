@@ -281,13 +281,17 @@ async fn rollback_closes_only_mounts_from_the_captured_generation() {
     let old = issue(&kernel, &alias, &mountpoint).await.unwrap();
     let late = PreparedIssue::begin(&kernel, &alias, &mountpoint).await;
     let constructor = kernel.capsule_load_lock.lock().await;
+    let install_guard = kernel
+        .principal_install_gate
+        .try_enter(&alias)
+        .expect("rollback holds the install exclusion for the captured alias");
     let rollback = {
         let kernel = std::sync::Arc::clone(&kernel);
-        let alias = alias.clone();
+        let install_guard = std::sync::Arc::clone(&install_guard);
         tokio::spawn(async move {
             super::rollback::rollback_failed_initialization(
                 &kernel,
-                &alias,
+                &install_guard,
                 &initialization,
                 super::super::handlers::err_internal("injected initialization failure".into()),
             )
