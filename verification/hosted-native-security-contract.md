@@ -532,7 +532,10 @@ Mutation accounting is released before its counted callback permit.
 Revocation waits for the counted work before conditionally
 removing the same lease instance from the registry. The checked gate
 produces a drain observation only when it is sealed and empty. The
-runtime binds that observation to the specific gate, and removal
+last permit release requests a wake only when the gate is sealed. The
+runtime uses this checked transition under the same mutex as admission
+and drain observation. Tokio's notification delivery remains an assumption.
+The runtime binds the drain observation to the specific gate, and removal
 requires the observation for the lease being retired. The administrative
 success response takes its mount ID from the completed revocation receipt.
 Registry removal checks that the entry still points to the drained

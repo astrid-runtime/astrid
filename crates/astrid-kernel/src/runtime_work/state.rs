@@ -72,6 +72,21 @@ impl State {
         Some(active == 0)
     }
 
+    /// Tell a waiting close operation that the sealed gate just drained.
+    pub(super) fn release_for_drain(&mut self) -> (notify: Option<bool>)
+        ensures
+            final(self).parts().0 == old(self).parts().0,
+            notify.is_none() == (old(self).parts().1 == 0),
+            notify.is_none() ==> final(self).parts() == old(self).parts(),
+            notify matches Some(wake) ==> {
+                &&& final(self).parts().1 as int == old(self).parts().1 as int - 1
+                &&& wake == (final(self).parts() == (true, 0usize))
+            },
+    {
+        let last = self.release()?;
+        Some(self.closing && last)
+    }
+
     /// Order one synchronous transport poll against sealing this fence.
     pub(super) fn while_open<T, F: FnOnce() -> T>(&self, poll: F) -> (result: Option<T>)
         requires !self.parts().0 ==> poll.requires(()),

@@ -85,11 +85,11 @@ fn close_during_mount_effect(state: &mut State)
     assert(!late);
     let drained = state.drained();
     assert(!drained);
-    let after_effect = state.release();
+    let after_effect = state.release_for_drain();
     assert(after_effect == Some(false));
     let drained = state.drained();
     assert(!drained);
-    let after_callback = state.release();
+    let after_callback = state.release_for_drain();
     assert(after_callback == Some(true));
     let drained = state.drained();
     assert(drained);
@@ -159,11 +159,11 @@ fn finish_admitted_mount_effect<G, P, E, R, F>(
     let result = crate::worker::Worker::new(guard, effect)
         .retain(callback)
         .run_matching(Some(()), |_, _| -> (matches: bool) ensures matches { true }, sink);
-    let after_effect = state.release();
+    let after_effect = state.release_for_drain();
     assert(after_effect == Some(false));
     let drain = state.observe_drain();
     assert(drain.is_none());
-    let after_callback = state.release();
+    let after_callback = state.release_for_drain();
     assert(after_callback == Some(peers == 0));
     let drain = state.observe_drain();
     assert(drain.is_some() == (peers == 0));

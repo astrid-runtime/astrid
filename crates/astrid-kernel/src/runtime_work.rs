@@ -68,7 +68,7 @@ impl RuntimeWork {
     fn release(&self) {
         let mut state = self.state();
         if state
-            .release()
+            .release_for_drain()
             .expect("runtime work permit must be counted")
         {
             self.drained.notify_waiters();
