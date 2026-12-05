@@ -486,10 +486,21 @@ fn lookup_lease(
     else {
         return Ok(None);
     };
-    if !allow_cross_owner && !state.is_owned_by(kernel.principal_directory.uid_for(caller).ok()) {
-        return Err("storage mount lease belongs to another principal".to_owned());
-    }
-    Ok(Some(state))
+    let issued = state
+        .issued
+        .scope
+        .requester
+        .uid()
+        .map(|uid| *uid.as_bytes());
+    lease_authority::select_management_lease(state, issued, allow_cross_owner, || {
+        kernel
+            .principal_directory
+            .uid_for(caller)
+            .ok()
+            .map(|uid| *uid.as_bytes())
+    })
+    .map(Some)
+    .ok_or_else(|| "storage mount lease belongs to another principal".to_owned())
 }
 
 fn owned_lease(

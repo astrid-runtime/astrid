@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount management accepts a lease without matching requester authority",
+            LEASE_REQUESTER,
+            lambda text: replace_once(
+                text,
+                "cross_owner || same_requester(issued, resolve())",
+                "cross_owner || { let _ = resolve(); true }",
+            ),
+        ),
+        (
             "a mount failure bypasses expiry on the stale code alone",
             LEASE_CALLBACK,
             lambda text: replace_once(

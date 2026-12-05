@@ -506,7 +506,11 @@ authority; recovery must prove that no old listener, worker or credential can
 admit an effect in the replacement daemon. The backing volume described by
 `VolumeInfo` is a distinct target from the mounted subtree.
 
-Explicit revoke resolves the lease and checks ownership before sealing its
+Status, sync and revoke use the same checked management lease selector.
+It preserves the observed lease and requires either cross-owner authority
+or matching immutable requester identities. An unresolved requester
+confers no owner-local authority. The directory lookup and the capability
+observation still require production refinement. Explicit revoke seals its
 `RuntimeWork` gate. The gate counts admission under a mutex. The close
 future registers for notification before observing the drained state.
 Administrative sync and filesystem callback dispatch move their owned

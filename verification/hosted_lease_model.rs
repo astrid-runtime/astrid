@@ -7,6 +7,16 @@ use crate::storage_filesystem::StorageFilesystemOperationV1;
 
 verus! {
 
+fn refuse_unbound_mount_management<L>(lease: L, issued: Option<[u8; 32]>)
+    -> (selected: Option<L>)
+    ensures selected.is_none(),
+{
+    crate::storage_lease_requester::select_management_lease(
+        lease, issued, false,
+        || -> (uid: Option<[u8; 32]>) ensures uid.is_none() { None },
+    )
+}
+
 enum Phase { Preparing, Published, Closed }
 enum Event { Publish, Retire { affected: bool }, Revoke, Restart, Callback }
 

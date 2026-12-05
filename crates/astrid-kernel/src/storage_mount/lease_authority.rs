@@ -7,7 +7,7 @@ pub(super) mod reservation;
 pub(super) mod retirement;
 pub(super) mod subtree;
 pub(super) mod worker;
-pub(super) use requester::same_requester;
+pub(super) use requester::select_management_lease;
 use subtree::{BoundSubtree, Owner, Subtree};
 
 use super::{

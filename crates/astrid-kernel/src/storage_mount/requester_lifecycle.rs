@@ -42,15 +42,6 @@ impl Requester {
     }
 }
 
-impl StorageMountLeaseState {
-    pub(super) fn is_owned_by(&self, caller: Option<astrid_core::PrincipalUid>) -> bool {
-        super::lease_authority::same_requester(
-            self.issued.scope.requester.uid().map(|uid| *uid.as_bytes()),
-            caller.map(|uid| *uid.as_bytes()),
-        )
-    }
-}
-
 type Reservations = HashMap<StorageMountId, Reservation<Requester>>;
 
 #[derive(Default)]
