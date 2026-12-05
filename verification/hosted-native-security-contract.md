@@ -525,8 +525,11 @@ does not establish authority retirement.
 
 The replacement kernel and the restart test fixture use the same
 `new_mount_authority` constructor for empty lease and pending issue tables.
-The constructor accepts no persisted mount data. The post-revocation
-restart test leaves an old manifest on disk and checks that both tables
+The constructor accepts no persisted mount data. The restart test checks
+the successful management revoke response before exiting the old process.
+Its management fixture starts with an authenticated registered device and
+exercises authorization below signature verification. The test leaves an
+old manifest on disk and checks that both tables
 start empty, the old endpoint stays unavailable, and a fresh writable
 lease rejects the old credential. Issuance creates a fresh random token, and callback
 authentication compares its hash against the hash on the issued lease.

@@ -141,9 +141,26 @@ async fn exit_with_a_published_mount() {
             root.join("revoked-lease.json"),
         )
         .unwrap();
-        revoke_lease(&kernel, &PrincipalId::default(), system, lease.mount_id)
-            .await
-            .unwrap();
+        use crate::kernel_router::admin::{dispatch_as_operator, seed_operator};
+        use astrid_events::kernel_api::{AdminRequestKind, AdminResponseBody};
+
+        seed_operator(&kernel).await;
+        let reply = dispatch_as_operator(
+            &kernel,
+            &PrincipalId::default(),
+            AdminRequestKind::StorageMountRevoke {
+                mount_id: lease.mount_id,
+            },
+        )
+        .await;
+        assert!(
+            matches!(
+                reply,
+                AdminResponseBody::Success(ref value)
+                    if value["mount_id"] == serde_json::json!(lease.mount_id)
+            ),
+            "expected acknowledgement for the revoked mount, got {reply:?}"
+        );
         assert!(lease_status(&kernel, &PrincipalId::default(), system, lease.mount_id).is_err());
     }
     std::process::exit(ISSUED);
