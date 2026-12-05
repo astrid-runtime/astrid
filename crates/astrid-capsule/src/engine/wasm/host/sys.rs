@@ -66,6 +66,12 @@ impl sys::Host for HostState {
     }
 
     fn get_caller(&mut self) -> Result<CallerContext, ErrorCode> {
+        let _operation = self
+            .begin_host_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
+        let _device = self
+            .begin_device_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
         if let Some(ref msg) = self.caller_context {
             Ok(CallerContext {
                 principal: msg.principal.clone(),
@@ -248,6 +254,10 @@ impl sys::Host for HostState {
 #[cfg(test)]
 #[path = "sys/capability_device_tests.rs"]
 mod capability_device_tests;
+
+#[cfg(test)]
+#[path = "sys/caller_device_tests.rs"]
+mod caller_device_tests;
 
 /// Resolve a secret-typed env value through host-only KV SecretStore scopes.
 ///

@@ -95,7 +95,7 @@ principal operation, and `begin_device_operation` retains its caller device.
 | Import | Observable effect or target | Current production boundary | Open obligation |
 | --- | --- | --- | --- |
 | `get-config` | Discloses the requested secret, operator overlay or manifest value | Principal and device operations before lookup | Bind the selected key, source scope and returned bytes through the store and device lifetime. |
-| `get-caller` | Discloses the copied caller principal, source ID and timestamp | Reads `caller_context` without a live operation or device guard | Specify whether a retired invocation may still disclose this snapshot; bind the copied fields to the authenticated dispatch. |
+| `get-caller` | Discloses the copied caller principal, source ID and timestamp | Principal and caller-device operations held through the copied snapshot | Bind the copied fields to the authenticated dispatch and admitted registration in a machine-checked production refinement. |
 | `log` | Writes the selected native log file or tracing subscriber | Principal and device operations before file resolution and write dispatch | Bind selected file, generation and exact record through deferred open, partial writes and retirement. |
 | `signal-ready` | Publishes capsule readiness on the retained watch sender | Principal operation before send | Bind the sender to the active runtime generation and define readiness after retirement. |
 | `clock-ms` | Discloses wall-clock time | No live operation guard; reads `SystemTime` | Classify the time source as an allowed ambient observation or specify a scoped admission and native refinement. |
@@ -105,10 +105,11 @@ principal operation, and `begin_device_operation` retains its caller device.
 | `check-capsule-capability` | Discloses one named capability of a selected installed capsule | Principal and caller-device operations held across UUID parse, registry read and principal-scoped instance lookup | The source-included scoped lookup checks alias precedence and unique legacy selection. Prove that the selected instance, requested capability, returned decision and caller registration match the admitted native operation, including the async registry wait. |
 | `enumerate-capabilities` | Discloses the held-capability snapshot captured at load | Principal and caller-device operations held through the clone of `capability_names` | Prove the snapshot belongs to the admitted generation and specify its behavior after grant withdrawal. |
 
-The `get-caller`, clock, sleep and random imports have no common live device
-guard today. They need an explicit policy classification before treating their
-observations as ambient. Both capability-introspection imports now retain the
-caller-device operation through disclosure. An integrated regression blocks a
+The clock, sleep and random imports have no common live device guard today.
+They need an explicit policy classification before treating their observations
+as ambient. `get-caller` and both capability-introspection imports now retain
+the caller-device operation through disclosure. A regression denies the copied
+caller context after signed-device retirement. Another regression blocks a
 `check-capsule-capability` registry read, confirms device retirement waits for
 that admitted lookup, then confirms late lookups are denied. This native guard
 and regression do not yet prove the correspondence between the registration,
