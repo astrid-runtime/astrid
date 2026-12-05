@@ -97,12 +97,12 @@ impl uplink::Host for HostState {
         }
 
         let uplink_uuid: uuid::Uuid = uplink_id.parse().map_err(|_| ErrorCode::InvalidInput)?;
-        let _device = self
+        let device = self
             .begin_device_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
         let inbound_tx = self.inbound_tx.as_ref();
         crate::engine::wasm::guest_uplink::send(
-            admission,
+            (admission, device),
             &self.registered_uplinks,
             uplink_uuid.as_u128(),
             (platform_user_id, content),
