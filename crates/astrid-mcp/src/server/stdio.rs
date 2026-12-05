@@ -17,7 +17,9 @@
 //! not a custody claim. WASM guest process spawns are a separate path.
 
 use crate::config::ServerConfig;
-use crate::error::{McpError, McpResult};
+#[cfg(not(target_os = "linux"))]
+use crate::error::McpError;
+use crate::error::McpResult;
 
 /// How [`super::ServerManager::connect_stdio_server`] may create the process.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -53,6 +55,7 @@ pub(super) enum NativeStdioLaunch {
 ///
 /// Returns [`McpError::AuthorizationFailed`] when an untrusted server would
 /// launch on a non-Linux host.
+#[cfg_attr(target_os = "linux", allow(clippy::unnecessary_wraps))]
 pub(super) fn native_stdio_launch(config: &ServerConfig) -> McpResult<NativeStdioLaunch> {
     if config.trusted {
         return Ok(NativeStdioLaunch::Direct);
@@ -70,6 +73,7 @@ pub(super) fn native_stdio_launch(config: &ServerConfig) -> McpResult<NativeStdi
 mod tests {
     use super::{NativeStdioLaunch, native_stdio_launch};
     use crate::config::ServerConfig;
+    #[cfg(not(target_os = "linux"))]
     use crate::error::McpError;
 
     #[test]
