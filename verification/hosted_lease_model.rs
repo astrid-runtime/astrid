@@ -153,7 +153,7 @@ impl<T,B> RuntimeLease<T,B> {
             ok == (old(self).phase() == Phase::Preparing),
             final(self).phase() == step(old(self).phase(), Event::Publish),
     {
-        let ok = self.issue.publish_and_install(true, (), |()| {});
+        let ok = self.issue.install_or_return(true, (), |()| {}).is_ok();
         if ok { self.published = true; }
         ok
     }
@@ -161,8 +161,8 @@ impl<T,B> RuntimeLease<T,B> {
     fn refuse_mismatched_publication(&mut self)
         ensures *final(self) == *old(self),
     {
-        let published = self.issue.publish_and_install(false, (), |()| {});
-        assert(!published);
+        let published = self.issue.install_or_return(false, (), |()| {});
+        assert(published == Err(()));
     }
 
     fn retire(&mut self, affected: bool)

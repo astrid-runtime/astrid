@@ -367,7 +367,7 @@ fn publish_mount(
         },
     )?;
 
-    if !issue.install(kernel, state, |published| {
+    let installation = issue.install(kernel, state, listener, |published, listener| {
         astrid_runtime::spawn(serve_listener(
             Arc::downgrade(kernel),
             published,
@@ -377,11 +377,16 @@ fn publish_mount(
             },
             shutdown_rx,
         ));
-    }) {
-        cleanup_resource(resource_path, callback_path);
-        return Err("storage mount requester retired during issuance".to_owned());
-    }
-    Ok(lease)
+    });
+    lease_authority::reservation::finish_install(
+        installation,
+        lease,
+        "storage mount requester retired during issuance".to_owned(),
+        |listener| {
+            drop(listener);
+            cleanup_resource(resource_path, callback_path);
+        },
+    )
 }
 
 /// Return non-secret status for a lease owned by the caller.

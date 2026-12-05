@@ -149,12 +149,13 @@ impl<'a> Issue<'a> {
         Ok(Self { issues, id })
     }
 
-    pub(super) fn install(
+    pub(super) fn install<H>(
         self,
         kernel: &Kernel,
         state: &Arc<StorageMountLeaseState>,
-        start_listener: impl FnOnce(Arc<StorageMountLeaseState>),
-    ) -> bool {
+        listener: H,
+        start_listener: impl FnOnce(Arc<StorageMountLeaseState>, H),
+    ) -> Result<(), H> {
         #[cfg(test)]
         {
             let pause = self.issues.1.lock().unwrap().take();
@@ -173,16 +174,16 @@ impl<'a> Issue<'a> {
             && std::ptr::eq(self.issues, &raw const kernel.pending_mount_issues);
         self.publish(
             |requester| matches_mount && requester == &scope.requester,
-            state,
-            |published| {
+            listener,
+            |selected_listener| {
                 super::lease_authority::reservation::install_before_start(
-                    Arc::clone(published),
+                    Arc::clone(state),
                     |selected| {
                         kernel
                             .storage_mounts
                             .insert(selected.issued.scope.id, Arc::clone(selected));
                     },
-                    start_listener,
+                    |published| start_listener(published, selected_listener),
                 );
             },
         )
@@ -193,13 +194,13 @@ impl<'a> Issue<'a> {
         matches_scope: impl FnOnce(&Requester) -> bool,
         lease: L,
         install: impl FnOnce(L),
-    ) -> bool {
+    ) -> Result<(), L> {
         let mut pending = self.issues.lock();
         let Some(reservation) = pending.get_mut(&self.id) else {
-            return false;
+            return Err(lease);
         };
         let matches_scope = reservation.requester().is_some_and(matches_scope);
-        reservation.publish_and_install(matches_scope, lease, install)
+        reservation.install_or_return(matches_scope, lease, install)
     }
 }
 
@@ -311,8 +312,11 @@ mod tests {
         .unwrap();
         retire_requester(&kernel, &renamed, Some(uid)).await;
         assert!(Issue::begin(&kernel, id, Requester::Registered(uid)).is_err());
-        assert!(!prepared.publish(|_| true, (), |()| panic!("retired issue published")));
-        assert!(other.publish(|_| true, (), |()| {}));
+        assert_eq!(
+            prepared.publish(|_| true, id, |_| panic!("retired issue published")),
+            Err(id)
+        );
+        assert!(other.publish(|_| true, (), |()| {}).is_ok());
         assert!(kernel.pending_mount_issues.lock().is_empty());
         let abandoned = Issue::begin(&kernel, id, Requester::Registered(uid)).unwrap();
         drop(abandoned);

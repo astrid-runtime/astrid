@@ -20,6 +20,11 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount publication rejected by retirement skips listener rollback",
+            LEASE_RESERVATION,
+            lambda text: replace_once(text, "            rollback(handle);\n", ""),
+        ),
+        (
             "mount listener starts without inserting the selected lease",
             LEASE_RESERVATION,
             lambda text: replace_once(text, "    insert(&lease);\n", ""),

@@ -30,31 +30,24 @@ impl<R> Reservation<R> {
         matches_scope && self.claim_publication()
     }
 
-    /// Release the selected lease to publication only after a valid claim.
-    pub(crate) fn publish_matching<L>(
-        &mut self, matches_scope: bool, lease: L,
-    ) -> (published: Option<L>)
-        ensures
-            published == if matches_scope && *old(self) is Preparing { Some(lease) } else { None },
-            *final(self) == if matches_scope { Self::Closed } else { *old(self) },
-    {
-        if self.claim_matching_publication(matches_scope) { Some(lease) } else { None }
-    }
-
-    /// Transfer the selected lease to the installation adapter once.
-    pub(crate) fn publish_and_install<L, Install>(
-        &mut self, matches_scope: bool, lease: L, install: Install,
-    ) -> (installed: bool)
+    /// A refused claim returns its exact prepared input to the caller.
+    pub(crate) fn install_or_return<L, Install>(
+        &mut self, matches_scope: bool, candidate: L, install: Install,
+    ) -> (result: Result<(), L>)
         where Install: FnOnce(L),
-        requires matches_scope && *old(self) is Preparing ==> install.requires((lease,)),
+        requires matches_scope && *old(self) is Preparing ==> install.requires((candidate,)),
         ensures
-            installed == (matches_scope && *old(self) is Preparing),
-            installed ==> install.ensures((lease,), ()),
+            (result is Ok) == (matches_scope && *old(self) is Preparing),
+            result is Ok ==> install.ensures((candidate,), ()),
+            result is Err ==> result == Err(candidate),
             *final(self) == if matches_scope { Self::Closed } else { *old(self) },
     {
-        let Some(published) = self.publish_matching(matches_scope, lease) else { return false; };
-        install(published);
-        true
+        if self.claim_matching_publication(matches_scope) {
+            install(candidate);
+            Ok(())
+        } else {
+            Err(candidate)
+        }
     }
 
     pub(crate) fn claim_publication(&mut self) -> (admitted: bool)
@@ -81,6 +74,26 @@ pub(crate) fn install_before_start<L, Insert, Start>(
 {
     insert(&lease);
     start(lease);
+}
+
+/// Complete publication or return the rejected handle to native rollback.
+pub(crate) fn finish_install<L, P, E, Rollback>(
+    installation: Result<(), L>, lease: P, rejected: E, rollback: Rollback,
+) -> (published: Result<P, E>)
+    where Rollback: FnOnce(L),
+    requires match installation { Ok(()) => true, Err(handle) => rollback.requires((handle,)) },
+    ensures match installation {
+        Ok(()) => published == Ok(lease),
+        Err(handle) => published == Err(rejected) && rollback.ensures((handle,), ()),
+    },
+{
+    match installation {
+        Ok(()) => Ok(lease),
+        Err(handle) => {
+            rollback(handle);
+            Err(rejected)
+        },
+    }
 }
 
 /// A failed bind has no owned endpoint. Only its directory cleanup runs.
