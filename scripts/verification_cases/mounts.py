@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount restart proof skips draining old connections",
+            Path("verification/hosted_runtime_work.rs"),
+            lambda text: replace_once(
+                text,
+                "    let (receipt, cleanup) = finish_mount_connections(\n        connections, state, connection_count, peers, revoked_id, revoked, select, cleanup, remove,\n    );",
+                "    let (receipt, cleanup) = finish_drained_mount(state, peers, revoked_id, revoked, select, cleanup, remove);",
+            ),
+        ),
+        (
             "mount retirement acknowledges unconfirmed registry removal",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(text, "    remove(id, lease)?;\n", "    let _ = remove(id, lease);\n"),

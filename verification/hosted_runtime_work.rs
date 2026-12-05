@@ -335,7 +335,8 @@ fn finish_admitted_mount_effect<G, P, E, R, F>(
 // Compose the admitted worker, drain acknowledgement, and replacement
 // listener under the replacement credential mismatch assumption.
 fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Q, Select, Cleanup, Remove, C: FnOnce() -> bool>(
-    state: &mut State, peers: usize, guard: G, callback: P, effect: E, sink: F,
+    state: &mut State, connections: &mut State, peers: usize, connection_count: usize,
+    guard: G, callback: P, effect: E, sink: F,
     revoked_id: I, revoked: &'a L, select: Select, cleanup: Cleanup, remove: Remove, replacement: &'a L,
     request_id: Q,
     operation: crate::storage_filesystem::StorageFilesystemOperationV1,
@@ -346,6 +347,7 @@ fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Q, Select, Cleanup, Remove
     where F: FnOnce(&(), &(G, P), E) -> R, Select: FnOnce(&I, &L) -> bool, Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L) -> Result<(), String>,
     requires
         peers as int + 2 <= usize::MAX,
+        old(connections).parts().1 == connection_count,
         !old(state).parts().0,
         old(state).parts().1 as int == peers as int + 1,
         sink.requires((&(), &(guard, callback), effect)),
@@ -356,6 +358,7 @@ fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Q, Select, Cleanup, Remove
         replacement_live ==> !compare_previous_credential.ensures((), true),
     ensures
         final(state).parts() == (true, 0usize),
+        final(connections).parts() == (true, 0usize),
         sink.ensures((&(), &(guard, callback), effect), result.0),
         result.1 == revoked_id,
         result.2 == Ok(true) ==> cleanup.ensures((revoked,), Ok(()))
@@ -366,7 +369,9 @@ fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Q, Select, Cleanup, Remove
         !(result.3.1 is Accepted),
 {
     let completed = finish_admitted_mount_effect(state, peers, guard, callback, effect, sink);
-    let (receipt, cleanup) = finish_drained_mount(state, peers, revoked_id, revoked, select, cleanup, remove);
+    let (receipt, cleanup) = finish_mount_connections(
+        connections, state, connection_count, peers, revoked_id, revoked, select, cleanup, remove,
+    );
     refuse_after_mount_receipt(state, old_listener_attempts);
     let admission = crate::lease_model::previous_credential_cannot_enter_fresh_listener(
         request_id, replacement, operation, replacement_live, true, compare_previous_credential,

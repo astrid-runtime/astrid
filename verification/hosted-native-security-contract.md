@@ -665,9 +665,9 @@ Composing the gate with operation admission shows that a mismatch on a
 fresh writable lease cannot admit any operation, including a write.
 The restart argument depends on termination of the old process and its
 in-process workers, and on the token generator and hash assumptions.
-The checked composition joins an admitted effect and its callback,
-derives the old mount ID from drain evidence, selects cleanup for the
-same drained lease only if the removal adapter succeeds, and rejects
+The checked restart composition joins the admitted effect, callback workers
+and connection handlers. It derives the old mount ID from drain evidence,
+requires cleanup and confirmed removal for the selected lease, and rejects
 the old credential at a replacement listener under those assumptions. The
 comparison is supplied to the proof as an input. A live replacement
 requires a callable comparison whose contract rules out a match.
