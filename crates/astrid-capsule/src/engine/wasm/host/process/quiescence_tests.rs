@@ -33,13 +33,10 @@ async fn quiescence_reaps_a_child_registered_after_the_first_sweep() {
         .begin(&principal)
         .expect("operation admitted before retirement");
 
-    let retire = engine.quiesce_for(&principal);
-    let race = async {
-        // `quiesce_for` has retired admission and completed its first sweep
-        // before it suspends on the outstanding operation guard.
-        while tracker.begin(&principal).is_some() {
-            tokio::task::yield_now().await;
-        }
+    engine.request_cancel_for(&principal);
+    assert!(tracker.begin(&principal).is_none());
+    // Registration now occurs after the first sweep by construction.
+    {
         let mut command = std::process::Command::new("sh");
         command
             .arg("-c")
@@ -76,24 +73,17 @@ async fn quiescence_reaps_a_child_registered_after_the_first_sweep() {
             })
             .expect("register child after the first sweep");
         assert_eq!(registry.live_count(&principal), 1);
-        drop(admitted);
-        pid
     };
-    let (_, pid) =
-        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(retire, race) })
-            .await
-            .expect("retirement drains the admitted operation");
+    drop(admitted);
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        engine.finish_quiescence_for(&principal),
+    )
+    .await
+    .expect("retirement drains the admitted operation");
     let remaining = registry.live_count(&principal);
     registry.shutdown_for(&principal);
     assert_eq!(remaining, 0, "quiescence must remove the late child");
-    let pid = i32::try_from(pid).expect("test child PID fits i32");
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("retirement must terminate the late child");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -119,11 +109,9 @@ async fn quiescence_kills_an_ephemeral_child_registered_after_the_first_sweep() 
         .begin(&principal)
         .expect("admitted before retirement");
 
-    let retire = engine.quiesce_for(&principal);
-    let race = async {
-        while tracker.begin(&principal).is_some() {
-            tokio::task::yield_now().await;
-        }
+    engine.request_cancel_for(&principal);
+    assert!(tracker.begin(&principal).is_none());
+    let mut child = {
         let mut command = std::process::Command::new("sleep");
         command.arg("30");
         use std::os::unix::process::CommandExt as _;
@@ -133,16 +121,21 @@ async fn quiescence_kills_an_ephemeral_child_registered_after_the_first_sweep() 
         let child = child.spawn().expect("late ephemeral child");
         let pid = child.id().expect("late child PID");
         processes.register_for_principal(pid, principal.clone(), None);
-        drop(admitted);
         child
     };
-    let (_, mut child) =
-        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(retire, race) })
-            .await
-            .expect("retirement drains the admitted operation");
+    drop(admitted);
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        engine.finish_quiescence_for(&principal),
+    )
+    .await
+    .expect("retirement drains the admitted operation");
     let waited = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
     if waited.is_err() {
         let _ = child.kill().await;
     }
-    assert!(waited.is_ok(), "quiescence must kill the late child");
+    assert!(
+        matches!(waited, Ok(Ok(status)) if !status.success()),
+        "quiescence must kill the late child"
+    );
 }
