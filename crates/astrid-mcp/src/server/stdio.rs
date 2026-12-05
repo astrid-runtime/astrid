@@ -1,14 +1,20 @@
 //! Decide whether a native stdio server may launch.
 //!
-//! Linux can wrap an untrusted server in bubblewrap when the sandbox policy
-//! is required. `ASTRID_SANDBOX_POLICY=off` is an explicit operator opt-out:
-//! that process starts directly and is outside the confinement guarantee.
-//! Other hosts have no durable process custody: `sandbox-exec` confines one
-//! process and a later boot cannot use it to quiesce an orphan. Untrusted
-//! launches there fail closed, before a process is created.
+//! Operator servers and capsule-declared MCP host engines share this gate.
+//! A host engine always prepares `trusted = false`. Its manifest has no trust
+//! bit and cannot opt out. Non-Linux untrusted launches fail closed before a
+//! process is created, including when `ASTRID_SANDBOX_POLICY=off`. That
+//! opt-out is inert here: `sandbox-exec` confines one process and a later
+//! boot cannot use it to quiesce an orphan.
 //!
-//! `trusted = true` is a direct exclusion on every host. It is not
-//! confinement and not a custody claim. Guest processes are not decided here.
+//! Linux untrusted launches use the sandbox builder. Required policy wraps
+//! them in bubblewrap or refuses if bubblewrap is unavailable. `off` starts
+//! the resolved binary directly and is outside the confinement guarantee.
+//!
+//! `trusted = true` is an operator exclusion on every host. The process is
+//! not sandboxed, inherits the daemon environment except
+//! `ASTRID_SOCKET_PATH`, `ASTRID_SESSION_TOKEN`, and `ASTRID_HOME`, and is
+//! not a custody claim. WASM guest process spawns are a separate path.
 
 use crate::config::ServerConfig;
 use crate::error::{McpError, McpResult};
@@ -16,15 +22,18 @@ use crate::error::{McpError, McpResult};
 /// How [`super::ServerManager::connect_stdio_server`] may create the process.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum NativeStdioLaunch {
-    /// Explicit operator exclusion: direct, unsandboxed, no custody claim.
+    /// Explicit operator exclusion: direct, unsandboxed, inherits the daemon
+    /// environment except the runtime socket, session token, and `ASTRID_HOME`.
+    /// No custody claim.
     Direct,
-    /// Linux sandbox builder. Required policy wraps with bubblewrap.
-    /// `off` is an explicit direct opt-out. This is not a restart journal.
+    /// Linux untrusted launch. Required policy wraps with bubblewrap or
+    /// refuses. `off` is a direct opt-out inside the builder, so this variant
+    /// does not mean the process is confined. This is not a restart journal.
     ///
     /// Only Linux constructs this variant. It remains part of the type so
     /// every host matches the same launch decision.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    Sandboxed,
+    UntrustedLinux,
 }
 
 /// Admit one native stdio launch from the server's trust flag.
@@ -35,9 +44,10 @@ pub(super) enum NativeStdioLaunch {
 ///
 /// Untrusted Linux launches go through the sandbox builder. Required policy
 /// wraps them in bubblewrap or refuses if bubblewrap is unavailable. `off`
-/// is an explicit direct opt-out and is not a confinement claim. Every other
-/// host refuses untrusted launches, including when the sandbox policy is off.
-/// Guest processes are outside this decision.
+/// is an explicit direct opt-out on Linux and is not a confinement claim.
+/// Every other host refuses untrusted launches. `off` does not admit them.
+/// Capsule-declared host engines are untrusted and use this same decision.
+/// WASM guest process spawns are a separate path.
 ///
 /// # Errors
 ///
@@ -48,7 +58,7 @@ pub(super) fn native_stdio_launch(config: &ServerConfig) -> McpResult<NativeStdi
         return Ok(NativeStdioLaunch::Direct);
     }
     cfg_select! {
-        target_os = "linux" => Ok(NativeStdioLaunch::Sandboxed),
+        target_os = "linux" => Ok(NativeStdioLaunch::UntrustedLinux),
         _ => Err(McpError::AuthorizationFailed {
             reason: "untrusted native MCP has no durable process custody on non-Linux hosts"
                 .to_owned(),
@@ -69,7 +79,7 @@ mod tests {
 
         cfg_select! {
             target_os = "linux" => {
-                assert_eq!(untrusted.expect("linux admits untrusted"), NativeStdioLaunch::Sandboxed);
+                assert_eq!(untrusted.expect("linux admits untrusted"), NativeStdioLaunch::UntrustedLinux);
                 assert_eq!(trusted.expect("trusted exclusion"), NativeStdioLaunch::Direct);
             }
             _ => {

@@ -904,8 +904,10 @@ fn test_build_sandboxed_command_resolves_absolute_binary_path() {
 
 #[test]
 fn test_sandbox_policy_off_is_direct_opt_out() {
-    // `ASTRID_SANDBOX_POLICY=off` is the operator opt-out. It must not grow a
-    // sandbox prefix, and it is not the confinement guarantee.
+    // `ASTRID_SANDBOX_POLICY=off` is the Linux builder opt-out. It must not
+    // grow a sandbox prefix, and it is not the confinement guarantee.
+    // Non-Linux admission never reaches this builder, so `off` does not admit
+    // an untrusted server there.
     let manager = ServerManager::new(ServersConfig::default())
         .with_workspace_root(std::env::temp_dir().join("astrid-test-workspace"))
         .with_sandbox_policy(astrid_workspace::SandboxPolicy::Off);
@@ -951,6 +953,37 @@ fn test_trusted_server_bypasses_sandbox() {
     assert_eq!(
         program, "echo",
         "trusted server should run without sandbox wrapper"
+    );
+}
+
+#[tokio::test]
+async fn test_trusted_server_inherits_daemon_env() {
+    let path = std::env::var("PATH").expect("PATH");
+    let config = ServerConfig::stdio("probe", "/bin/sh")
+        .trusted()
+        .with_args(["-c", "printf %s \"$PATH\""]);
+    let mut cmd = build_unsandboxed_command("probe", "/bin/sh", &config);
+    let removed: Vec<String> = cmd
+        .as_std()
+        .get_envs()
+        .filter(|&(_key, value)| value.is_none())
+        .map(|(key, _value)| key.to_string_lossy().into_owned())
+        .collect();
+    for key in ["ASTRID_SOCKET_PATH", "ASTRID_SESSION_TOKEN", "ASTRID_HOME"] {
+        assert!(
+            removed.iter().any(|item| item == key),
+            "{key} should be removed, got {removed:?}"
+        );
+    }
+    let output = cmd.output().await.expect("trusted command spawns");
+    assert!(
+        output.status.success(),
+        "trusted command failed: {output:?}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        path,
+        "trusted launch must inherit the daemon PATH rather than the sandbox PATH"
     );
 }
 

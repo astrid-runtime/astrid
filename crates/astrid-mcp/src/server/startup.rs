@@ -32,7 +32,7 @@ impl ServerManager {
             super::stdio::NativeStdioLaunch::Direct => {
                 build_unsandboxed_command(name, command, config)
             },
-            super::stdio::NativeStdioLaunch::Sandboxed => {
+            super::stdio::NativeStdioLaunch::UntrustedLinux => {
                 self.build_sandboxed_command(name, command, config)?
             },
         };

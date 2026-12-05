@@ -129,9 +129,10 @@ impl ServerManager {
 
     /// Set the workspace root directory for sandbox writable access.
     ///
-    /// When sandboxing is active (`trusted: false`), the sandboxed process
-    /// will have write access to this directory. If not set, falls back
-    /// to the server's `cwd` or a system temp directory.
+    /// When the Linux sandbox builder runs, the sandboxed process can write
+    /// this directory. Untrusted non-Linux launches are refused before this
+    /// is used. If not set, the builder falls back to the server's `cwd` or
+    /// a system temp directory.
     #[must_use]
     pub fn with_workspace_root(mut self, root: PathBuf) -> Self {
         self.workspace_root = Some(root);
@@ -303,10 +304,14 @@ impl ServerManager {
         Ok(())
     }
 
-    /// Build a sandboxed `tokio::process::Command` for an untrusted server.
+    /// Build the command for an untrusted Linux launch.
     ///
-    /// Applies OS-level sandboxing (bwrap on Linux, sandbox-exec on macOS),
-    /// scrubs inherited environment variables, and hides `~/.astrid/`.
+    /// Required policy wraps with bubblewrap, scrubs the environment, and
+    /// hides `~/.astrid/`. `SandboxPolicy::Off` returns the resolved binary
+    /// directly and is not confinement. Non-Linux admission refuses an
+    /// untrusted launch before this builder runs, so `off` does not admit it.
+    /// A direct call on macOS under required policy can still build a
+    /// Seatbelt prefix; production admission does not use that path.
     #[allow(clippy::too_many_lines)]
     fn build_sandboxed_command(
         &self,

@@ -84,18 +84,21 @@ pub struct ServerConfig {
     pub description: Option<String>,
     /// Whether this server is an explicit trusted native exclusion.
     ///
-    /// When `false` (default), non-Linux hosts refuse the launch: an OS
-    /// sandbox such as `sandbox-exec` confines one process and is not
-    /// durable custody across restart. On Linux, the required sandbox
-    /// policy (the default) wraps the process in bubblewrap, or refuses
-    /// if bubblewrap is unavailable. `ASTRID_SANDBOX_POLICY=off` is an
-    /// explicit operator opt-out: the process starts directly and is
-    /// outside that confinement guarantee.
+    /// When `false` (default), non-Linux hosts refuse the launch before a
+    /// process is created, including when `ASTRID_SANDBOX_POLICY=off`. That
+    /// opt-out is inert outside Linux: `sandbox-exec` confines one process
+    /// and is not durable custody across restart. On Linux, required policy
+    /// (the default) wraps the process in bubblewrap, or refuses if
+    /// bubblewrap is unavailable. `off` starts the Linux process directly
+    /// and is outside that confinement guarantee.
     ///
-    /// When `true`, the process is started directly on every host, without
-    /// an OS sandbox and without a restart-custody claim. This is an
-    /// operator exclusion, not a sandbox. Guest processes are outside this
-    /// flag.
+    /// When `true`, the process starts directly on every host and inherits
+    /// the daemon environment, except `ASTRID_SOCKET_PATH`,
+    /// `ASTRID_SESSION_TOKEN`, and `ASTRID_HOME`, which are removed. This is
+    /// an operator exclusion, not a sandbox and not a custody claim.
+    /// Capsule-declared MCP host engines do not read this flag: they always
+    /// prepare untrusted, and a manifest cannot opt out. WASM guest process
+    /// spawns are a separate path.
     #[serde(default)]
     pub trusted: bool,
     /// Whether to allow network access when sandboxed.
@@ -166,8 +169,10 @@ impl ServerConfig {
 
     /// Mark this server as an explicit trusted exclusion.
     ///
-    /// The process starts directly on every host, without an OS sandbox and
-    /// without a restart-custody claim. Untrusted servers remain the default.
+    /// The process starts directly on every host, inherits the daemon
+    /// environment except the runtime socket, session token, and
+    /// `ASTRID_HOME`, and carries no custody claim. Untrusted servers remain
+    /// the default. This does not apply to capsule-declared host engines.
     #[must_use]
     pub fn trusted(mut self) -> Self {
         self.trusted = true;
