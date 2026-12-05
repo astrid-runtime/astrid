@@ -114,3 +114,61 @@ async fn revocation_acknowledges_after_the_native_listener_exits() {
     assert_eq!(receipt.mount_id(), lease.mount_id);
     assert!(!local_transport::endpoint_is_present(&lease.callback_path).unwrap());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revocation_joins_an_accepted_connection_before_acknowledging() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    let gate = Arc::new(WorkerTestGate {
+        entered: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    *state.connection_exit_test_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let mut stream = local_transport::connect(&lease.callback_path)
+        .await
+        .unwrap();
+    assert!(matches!(
+        request_v1(
+            &mut stream,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Sync
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(_)
+    ));
+
+    let deadline = std::time::Duration::from_secs(5);
+    let mut revoke = std::pin::pin!(revoke_lease(&kernel, &caller, false, lease.mount_id));
+    let early = tokio::select! {
+        result = &mut revoke => Some(result),
+        reached = tokio::time::timeout(deadline, gate.entered.acquire()) => {
+            reached.expect("accepted connection reached exit").unwrap().forget();
+            None
+        },
+    };
+    gate.release.add_permits(1);
+    assert!(
+        early.is_none(),
+        "revocation returned before its accepted connection exited"
+    );
+    let receipt = tokio::time::timeout(deadline, revoke)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.mount_id(), lease.mount_id);
+}

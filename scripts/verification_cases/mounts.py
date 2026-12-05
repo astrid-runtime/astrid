@@ -20,6 +20,13 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount retirement leaves connection work undrained",
+            Path("verification/hosted_runtime_work.rs"),
+            lambda text: replace_once(
+                text, "    drain_sealed_mount(connections, connection_count, ());\n", "",
+            ),
+        ),
+        (
             "mount listener exit is signalled without closing the socket",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(text, "    close(listener);\n    signal(exit);", "    signal(exit);"),

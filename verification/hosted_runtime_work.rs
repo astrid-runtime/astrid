@@ -143,6 +143,33 @@ fn finish_drained_mount<I, L, Remove, Cleanup>(
     (id, invoked)
 }
 
+// Connection handlers and their detached native workers have separate
+// gates. Neither can be admitted after sealing. The retirement receipt
+// follows both drains and is bound to the same lease.
+fn finish_mount_connections<I, L, Remove, Cleanup>(
+    connections: &mut State, callbacks: &mut State,
+    connection_count: usize, callback_count: usize,
+    id: I, lease: &L, remove: Remove, cleanup: Cleanup,
+) -> (receipt: (I, bool))
+    where Remove: FnOnce(&I, &L) -> bool, Cleanup: FnOnce(&L),
+    requires
+        old(connections).parts().1 == connection_count,
+        old(callbacks).parts().1 == callback_count,
+        remove.requires((&id, lease)),
+        cleanup.requires((lease,)),
+    ensures
+        final(connections).parts() == (true, 0usize),
+        final(callbacks).parts() == (true, 0usize),
+        receipt.0 == id,
+        remove.ensures((&id, lease), receipt.1),
+        receipt.1 ==> cleanup.ensures((lease,), ()),
+{
+    callbacks.close();
+    connections.close();
+    drain_sealed_mount(connections, connection_count, ());
+    finish_drained_mount(callbacks, callback_count, id, lease, remove, cleanup)
+}
+
 // A mount callback has separate permits for its lifetime and its backend entry.
 // Closing before backend admission rejects the entry even with a retained lease.
 fn close_before_mount_effect(state: &mut State)

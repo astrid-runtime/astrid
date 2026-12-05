@@ -113,6 +113,8 @@ pub(crate) struct StorageMountLeaseState {
     token_hash: [u8; 32],
     expiry: LeaseExpiry,
     callbacks: Arc<RuntimeWork>,
+    #[cfg(any(unix, windows))]
+    connections: Arc<RuntimeWork>,
     dirty: AtomicBool,
     in_flight_mutations: AtomicU64,
     shutdown_tx: watch::Sender<bool>,
@@ -120,6 +122,8 @@ pub(crate) struct StorageMountLeaseState {
     listener_exit: watch::Receiver<()>,
     #[cfg(test)]
     listener_exit_test_gate: std::sync::Mutex<Option<Arc<WorkerTestGate>>>,
+    #[cfg(test)]
+    connection_exit_test_gate: std::sync::Mutex<Option<Arc<WorkerTestGate>>>,
     #[cfg(test)]
     mutation_test_gate: std::sync::Mutex<Option<Arc<WorkerTestGate>>>,
     #[cfg(test)]
@@ -160,6 +164,8 @@ impl StorageMountLeaseState {
 
     fn seal_callbacks(&self) {
         self.callbacks.seal();
+        #[cfg(any(unix, windows))]
+        self.connections.seal();
         self.shutdown_tx.send_replace(true);
     }
 
@@ -309,6 +315,8 @@ async fn issue_bound_lease(
         token_hash,
         expiry,
         callbacks: Arc::new(RuntimeWork::default()),
+        #[cfg(any(unix, windows))]
+        connections: Arc::new(RuntimeWork::default()),
         dirty: AtomicBool::new(false),
         in_flight_mutations: AtomicU64::new(0),
         shutdown_tx,
@@ -316,6 +324,8 @@ async fn issue_bound_lease(
         listener_exit: listener_exited,
         #[cfg(test)]
         listener_exit_test_gate: std::sync::Mutex::new(None),
+        #[cfg(test)]
+        connection_exit_test_gate: std::sync::Mutex::new(None),
         #[cfg(test)]
         mutation_test_gate: std::sync::Mutex::new(None),
         #[cfg(test)]
@@ -573,6 +583,7 @@ async fn retire_lease(
         // The sender has no messages. Closing the channel means the native
         // listener has already been dropped.
         let _ = exit.changed().await;
+        state.connections.close_and_drain().await;
     }
     remove_retired_lease(kernel, state, drained)
 }
@@ -681,6 +692,7 @@ async fn serve_listener(
     // future alive across harmless expiry ticks: recreating it on every
     // `select!` iteration could drop a claimed pipe and break a valid client.
     let mut accepted = Box::pin(local_transport::accept(&listener.socket));
+    let mut connections = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
             biased;
@@ -690,15 +702,15 @@ async fn serve_listener(
                     break;
                 }
             },
+            Some(_) = connections.join_next(), if !connections.is_empty() => {},
             result = accepted.as_mut() => {
                 accepted.set(local_transport::accept(&listener.socket));
                 match result {
                     Ok(stream) => {
                         let Some(kernel) = kernel.upgrade() else { break };
+                        let Some(permit) = state.connections.admit_owned() else { break };
                         let state = Arc::clone(&state);
-                        astrid_runtime::spawn(async move {
-                            handle_connection(kernel, state, stream).await;
-                        });
+                        connections.spawn(handle_connection(kernel, state, permit, stream));
                     },
                     Err(error)
                         if matches!(
@@ -711,6 +723,10 @@ async fn serve_listener(
         }
     }
     drop(accepted);
+    // Expiry and listener failure must wake connections just like explicit
+    // revocation. Accepted workers remain counted by the separate callback gate.
+    state.seal_callbacks();
+    while connections.join_next().await.is_some() {}
     #[cfg(test)]
     {
         let pause = state.listener_exit_test_gate.lock().unwrap().take();
@@ -729,6 +745,7 @@ async fn handle_connection(
     // Keep the issuing kernel alive for this connection.
     _kernel: Arc<Kernel>,
     state: Arc<StorageMountLeaseState>,
+    _connection: OwnedWorkPermit,
     mut stream: LocalStream,
 ) {
     let mut shutdown = state.shutdown_tx.subscribe();
@@ -747,6 +764,8 @@ async fn handle_connection(
             }
         } => {},
     }
+    #[cfg(test)]
+    pause_worker_for_test(&state.connection_exit_test_gate).await;
 }
 
 async fn dispatch_request(
