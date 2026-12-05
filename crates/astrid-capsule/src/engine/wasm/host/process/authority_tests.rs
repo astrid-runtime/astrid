@@ -12,6 +12,10 @@ async fn cancellation_after_admission_refuses_native_launch() {
         state.ensure_process_launch_authority(),
         Err(super::ErrorCode::Cancelled)
     ));
+    assert!(matches!(
+        state.begin_process_operation(),
+        Err(super::ErrorCode::Cancelled)
+    ));
 }
 
 #[tokio::test]

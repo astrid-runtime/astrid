@@ -32,6 +32,7 @@ mod handle;
 mod inject;
 mod managed;
 mod persistent;
+mod persistent_command;
 mod synchronous;
 mod tracker;
 
@@ -50,7 +51,7 @@ use crate::engine::wasm::bindings::astrid::process1_1_0::host::{
 };
 use crate::engine::wasm::host::util;
 use crate::engine::wasm::host_state::HostState;
-use context::{PreparedSpawnContext, prepare_spawn_context_with_roots};
+use context::prepare_spawn_context_with_roots;
 use managed::{ManagedProcess, attach_pipes, configure_piped, prepare_sandboxed_command};
 
 pub(crate) use audit::{
@@ -155,47 +156,13 @@ fn prepare_process_storage_mount(
     })
 }
 
-/// Build the sandboxed command with piped output, an owned process group and reaping.
-fn build_persistent_command(
-    request: &SpawnRequest,
-    workspace_root: &std::path::Path,
-    context: &PreparedSpawnContext,
-    want_stdin: bool,
-    injections: &[astrid_workspace::RoInjection],
-    inject_env: &[(String, String)],
-    extra_masks: &[std::path::PathBuf],
-) -> Result<TokioCommand, ErrorCode> {
-    let mut sandboxed = prepare_sandboxed_command(
-        &request.cmd,
-        &request.args,
-        workspace_root,
-        context,
-        injections,
-        inject_env,
-        extra_masks,
-    )
-    .map_err(|error| {
-        tracing::warn!(%error, "native process sandbox construction failed");
-        ErrorCode::InvalidInput
-    })?;
-    // `configure_piped` sets the process group + stdout/stderr pipes.
-    configure_piped(&mut sandboxed);
-    if want_stdin {
-        sandboxed.stdin(Stdio::piped());
-    } else {
-        sandboxed.stdin(Stdio::null());
-    }
-    let mut tokio_cmd = TokioCommand::from(sandboxed);
-    tokio_cmd.kill_on_drop(true);
-    Ok(tokio_cmd)
-}
-
 include!("host_ops_methods.rs");
 
 impl process::Host for HostState {
     fn spawn(&mut self, request: SpawnRequest) -> Result<ProcessResult, ErrorCode> {
-        let _authority = self.begin_process_operation()?;
         let cmd_for_audit = request.cmd.clone();
+        let _authority =
+            self.begin_audited_process_launch("astrid:process/host.spawn", &cmd_for_audit)?;
         if request
             .stdin
             .as_ref()
@@ -332,7 +299,7 @@ impl process::Host for HostState {
             Stdio::null()
         });
 
-        self.ensure_process_launch_authority()?;
+        self.ensure_audited_process_launch("astrid:process/host.spawn", &cmd_for_audit)?;
         let child = match sandboxed_cmd.spawn() {
             Ok(child) => child,
             Err(e) => {
@@ -406,7 +373,9 @@ impl process::Host for HostState {
         &mut self,
         request: SpawnRequest,
     ) -> Result<Resource<ProcessHandle>, ErrorCode> {
-        let _authority = self.begin_process_operation()?;
+        let cmd_for_audit = request.cmd.clone();
+        let _authority = self
+            .begin_audited_process_launch("astrid:process/host.spawn-background", &cmd_for_audit)?;
         let principal = self.effective_principal();
         let profile_cap = usize::try_from(self.effective_profile().quotas.max_background_processes)
             .unwrap_or(MAX_BACKGROUND_PROCESSES);
@@ -430,7 +399,6 @@ impl process::Host for HostState {
         let capsule_id = self.capsule_id.as_str().to_owned();
         let handle = self.runtime_handle.clone();
         let semaphore = self.blocking_semaphore.clone();
-        let cmd_for_audit = request.cmd.clone();
 
         if !self.principal_process_allows(&request.cmd) {
             record_process_denied(
@@ -577,7 +545,7 @@ impl process::Host for HostState {
         tokio_cmd.kill_on_drop(true);
 
         let command_str = format!("{} {}", request.cmd, request.args.join(" "));
-        self.ensure_process_launch_authority()?;
+        self.ensure_audited_process_launch("astrid:process/host.spawn-background", &cmd_for_audit)?;
         let child = match tokio_cmd.spawn() {
             Ok(child) => child,
             Err(e) => {
@@ -679,8 +647,9 @@ impl process::Host for HostState {
     // ================================================================
 
     fn spawn_persistent(&mut self, request: SpawnRequest) -> Result<String, ErrorCode> {
-        let _authority = self.begin_process_operation()?;
         let cmd_for_audit = request.cmd.clone();
+        let _authority = self
+            .begin_audited_process_launch("astrid:process/host.spawn-persistent", &cmd_for_audit)?;
         let handle = self.runtime_handle.clone();
         let semaphore = self.blocking_semaphore.clone();
 
@@ -854,7 +823,7 @@ impl process::Host for HostState {
         }
 
         let want_stdin = request.keep_stdin_open.unwrap_or(false) || request.stdin.is_some();
-        let command = build_persistent_command(
+        let command = persistent_command::build(
             &request,
             &workspace_root,
             &spawn_context,
@@ -990,3 +959,5 @@ impl process::Host for HostState {
 
 #[cfg(test)]
 mod authority_tests;
+#[cfg(all(test, unix))]
+mod quiescence_tests;

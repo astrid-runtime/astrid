@@ -325,10 +325,18 @@ impl HostProcessHandle for HostState {
     }
 
     fn drop(&mut self, rep: Resource<ProcessHandle>) -> wasmtime::Result<()> {
-        let _authority = self
-            .begin_process_operation()
-            .map_err(|_| wasmtime::Error::msg("process handle authority retired"))?;
-        let principal = self.effective_principal();
+        // A destructor only removes its creator's already-owned resource.
+        // Keep cleanup available after retirement so the child is reaped and
+        // its PID cannot remain in the cancellation tracker.
+        let principal = match self
+            .caller_context
+            .as_ref()
+            .and_then(|m| m.principal.as_deref())
+        {
+            Some(raw) => astrid_core::PrincipalId::new(raw)
+                .map_err(|_| wasmtime::Error::msg("invalid process handle caller"))?,
+            None => self.principal.clone(),
+        };
         let resource = Resource::new_borrow(rep.rep());
         let managed = self
             .resource_table
@@ -409,6 +417,91 @@ mod tests {
             ),
             Err(ErrorCode::CapabilityDenied)
         ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retired_creator_can_drop_and_reap_their_process() {
+        let mut state = crate::engine::wasm::test_fixtures::minimal_host_state(
+            tokio::runtime::Handle::current(),
+        );
+        let principal = state.effective_principal();
+        let tracker = Arc::new(crate::engine::wasm::PrincipalInvocationTracker::default());
+        state.principal_invocations = Some(Arc::clone(&tracker));
+        let mut command = tokio::process::Command::new("sleep");
+        command.arg("30").kill_on_drop(true);
+        let child = command.spawn().expect("test child");
+        let pid = child.id().expect("test child pid");
+        let resource = state
+            .resource_table
+            .push(ManagedProcess {
+                child: Some(child),
+                stdout_buf: Arc::new(Mutex::new(VecDeque::new())),
+                stderr_buf: Arc::new(Mutex::new(VecDeque::new())),
+                command: "sleep 30".into(),
+                creator: principal.clone(),
+                injection_guard: None,
+                process_storage_mount: None,
+            })
+            .expect("process resource");
+        state
+            .process_tracker
+            .register_for_principal(pid, principal.clone(), None);
+        tracker.retire(&principal);
+
+        HostProcessHandle::drop(
+            &mut state,
+            Resource::<ProcessHandle>::new_own(resource.rep()),
+        )
+        .expect("creator may clean up after retirement");
+        assert!(state.process_tracker.active_pids_snapshot().is_empty());
+        assert!(
+            state
+                .resource_table
+                .get::<ManagedProcess>(&Resource::new_borrow(resource.rep()))
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_caller_cannot_drop_the_capsule_owners_handle() {
+        let mut state = crate::engine::wasm::test_fixtures::minimal_host_state(
+            tokio::runtime::Handle::current(),
+        );
+        let resource = state
+            .resource_table
+            .push(ManagedProcess {
+                child: None,
+                stdout_buf: Arc::new(Mutex::new(VecDeque::new())),
+                stderr_buf: Arc::new(Mutex::new(VecDeque::new())),
+                command: "fixture".into(),
+                creator: state.principal.clone(),
+                injection_guard: None,
+                process_storage_mount: None,
+            })
+            .expect("process resource");
+        state.caller_context = Some(
+            astrid_events::ipc::IpcMessage::new(
+                astrid_events::ipc::Topic::from_raw("test"),
+                astrid_events::ipc::IpcPayload::Connect,
+                uuid::Uuid::nil(),
+            )
+            .with_principal("invalid@caller"),
+        );
+
+        assert!(
+            HostProcessHandle::drop(
+                &mut state,
+                Resource::<ProcessHandle>::new_own(resource.rep()),
+            )
+            .is_err()
+        );
+        assert!(
+            state
+                .resource_table
+                .get::<ManagedProcess>(&Resource::new_borrow(resource.rep()))
+                .is_ok()
+        );
     }
 
     #[tokio::test]

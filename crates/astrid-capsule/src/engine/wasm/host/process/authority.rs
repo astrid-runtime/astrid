@@ -6,13 +6,46 @@ impl HostState {
     pub(super) fn begin_process_operation(
         &self,
     ) -> Result<Option<crate::engine::wasm::PrincipalInvocationGuard>, ErrorCode> {
-        self.begin_host_operation()
-            .map_err(|()| ErrorCode::CapabilityDenied)
+        self.begin_host_operation().map_err(|()| {
+            if self.effective_cancel_token().is_cancelled() {
+                ErrorCode::Cancelled
+            } else {
+                ErrorCode::CapabilityDenied
+            }
+        })
     }
 
     pub(super) fn ensure_process_launch_authority(&self) -> Result<(), ErrorCode> {
         self.invocation_authority_active()
             .then_some(())
             .ok_or(ErrorCode::Cancelled)
+    }
+
+    pub(super) fn begin_audited_process_launch(
+        &self,
+        op: &'static str,
+        command: &str,
+    ) -> Result<Option<crate::engine::wasm::PrincipalInvocationGuard>, ErrorCode> {
+        self.begin_process_operation().inspect_err(|error| {
+            self.audit_launch_refusal(op, command, error);
+        })
+    }
+
+    pub(super) fn ensure_audited_process_launch(
+        &self,
+        op: &'static str,
+        command: &str,
+    ) -> Result<(), ErrorCode> {
+        self.ensure_process_launch_authority().inspect_err(|error| {
+            self.audit_launch_refusal(op, command, error);
+        })
+    }
+
+    fn audit_launch_refusal(&self, op: &'static str, command: &str, error: &ErrorCode) {
+        if matches!(error, ErrorCode::CapabilityDenied) {
+            super::record_process_denied(self, op, command, "principal authority retired");
+        } else {
+            super::audit_process(self, op, command, &Err::<(), _>(error));
+        }
     }
 }
