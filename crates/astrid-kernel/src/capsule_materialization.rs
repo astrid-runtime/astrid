@@ -109,7 +109,7 @@ impl Kernel {
     fn verified_publication(
         &self,
         uid: astrid_core::PrincipalUid,
-        name: &str,
+        name: &astrid_capsule_types::CapsuleId,
         snapshot: &astrid_storage::CapsulePackageSnapshot,
     ) -> anyhow::Result<astrid_capsule_install::VerifiedDurableCapsulePackage> {
         let verified = astrid_capsule_install::read_verified_durable_package_for_owner(
@@ -117,13 +117,20 @@ impl Kernel {
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("durable capsule registry is unavailable"))?,
             &astrid_storage::StateOwner::Principal(uid),
-            name,
+            name.as_str(),
         )?
         .ok_or_else(|| anyhow::anyhow!("materialized capsule is absent from durable registry"))?;
         if verified.snapshot() != snapshot {
             anyhow::bail!("materialized capsule snapshot differs from the caller's publication");
         }
         Ok(verified)
+    }
+
+    /// Validate the capsule id a manifest names before it reaches the durable registry.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    fn durable_capsule_id(name: &str) -> anyhow::Result<astrid_capsule_types::CapsuleId> {
+        astrid_capsule_types::CapsuleId::new(name)
+            .map_err(|error| anyhow::anyhow!("invalid durable capsule id: {error}"))
     }
 
     /// Verify every projected byte against one immutable package snapshot.
@@ -140,7 +147,11 @@ impl Kernel {
             .principal_directory
             .uid_for(principal)
             .map_err(|error| anyhow::anyhow!("resolve capsule cache owner UID: {error}"))?;
-        let verified = self.verified_publication(uid, &manifest.package.name, snapshot)?;
+        let verified = self.verified_publication(
+            uid,
+            &Self::durable_capsule_id(&manifest.package.name)?,
+            snapshot,
+        )?;
         Self::verify_projection_files(dir, manifest, &verified)
     }
 
@@ -305,8 +316,11 @@ impl Kernel {
             &digest,
         );
         let _repair_guard = repair.lock();
-        let publication =
-            self.verified_publication(uid, &discovery_manifest.package.name, snapshot)?;
+        let publication = self.verified_publication(
+            uid,
+            &Self::durable_capsule_id(&discovery_manifest.package.name)?,
+            snapshot,
+        )?;
         let manifest_text = std::str::from_utf8(publication.manifest_bytes()).map_err(|error| {
             anyhow::anyhow!(
                 "durable publication manifest of capsule '{}' is not valid UTF-8: {error}",
@@ -315,8 +329,17 @@ impl Kernel {
         })?;
         // Use the normal runtime parser, including its validation and
         // component capability merge, on the authenticated manifest bytes.
-        let bound_manifest =
-            astrid_capsule::discovery::parse_manifest(&target.join("Capsule.toml"), manifest_text)?;
+        let bound_manifest = astrid_capsule::discovery::parse_manifest(
+            &target.join("Capsule.toml"),
+            manifest_text,
+        )
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "durable publication manifest of capsule '{}' is not a valid runtime manifest: \
+                 {error:#}",
+                discovery_manifest.package.name
+            )
+        })?;
         let require_current_projection = || {
             self.validate_published_cache_path(target, principal, &bound_manifest, snapshot)?;
             self.require_current_publication(principal, &bound_manifest, snapshot)
