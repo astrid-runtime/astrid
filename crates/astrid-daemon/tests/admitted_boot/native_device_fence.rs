@@ -163,15 +163,18 @@ fn restored_native_marker_denies_old_signed_registration_and_allows_new_generati
         result.is_err(),
         "the retired registration completed the handshake"
     );
+    let replacement = save_device_profile(&home, &principal, &key);
+    assert_eq!(replacement.key_id, previous.key_id);
+    assert_ne!(replacement.registration_id, previous.registration_id);
+    // The client sees the closed socket before the connection task necessarily
+    // writes its rejection diagnostic. Join the daemon before inspecting its
+    // stderr so the assertion witnesses the completed server path.
+    stop(&home, &mut retired);
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(
         text.contains("native socket write authority unavailable"),
         "{text}"
     );
-    let replacement = save_device_profile(&home, &principal, &key);
-    assert_eq!(replacement.key_id, previous.key_id);
-    assert_ne!(replacement.registration_id, previous.registration_id);
-    stop(&home, &mut retired);
 
     let mut repaired = launch(&home, &workspace, &root.path().join("repaired.log"), false);
     assert!(
