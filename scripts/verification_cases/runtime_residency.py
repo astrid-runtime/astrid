@@ -112,6 +112,10 @@ def defects():
         )
     replacement = Path("crates/astrid-capsule/src/registry/generation_replacement.rs")
     yield (
+        "reserved system candidate may use principal scope", replacement,
+        lambda s: replace_once(s, "    RuntimeScope::eq(&reserved.key().scope(), &RuntimeScope::SystemResident)\n        && K::eq(reserved.key().capsule_id(), package)", "    K::eq(reserved.key().capsule_id(), package)"),
+    )
+    yield (
         "system replacement admits a missing predecessor", replacement,
         lambda s: replace_once(s, "\n        || !instances.contains_key(expected)\n", "\n"),
     )

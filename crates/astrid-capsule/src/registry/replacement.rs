@@ -226,9 +226,7 @@ impl CapsuleRegistry {
         runtime_id: &RuntimeId,
     ) -> CapsuleResult<CheckedSystemUplinks> {
         let id = replacement.id();
-        if runtime_id.key().scope() != RuntimeScope::SystemResident
-            || runtime_id.key().capsule_id() != id
-        {
+        if !super::generation_replacement::matches_system_reservation(runtime_id, id) {
             return Err(CapsuleError::ExecutionFailed(format!(
                 "reserved runtime identity does not match system replacement '{id}'"
             )));

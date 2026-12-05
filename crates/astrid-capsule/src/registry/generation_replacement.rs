@@ -24,6 +24,20 @@ pub(super) enum SystemRefusal {
     Package,
 }
 
+/// A reserved system candidate must name this package and system scope.
+pub(super) fn matches_system_reservation<K: Eq, A>(
+    reserved: &Id<K,A>,
+    package: &K,
+) -> (matches: bool)
+    requires obeys_concrete_eq::<K>(), obeys_concrete_eq::<RuntimeScope>(),
+    ensures matches == (reserved.identity().0.2 == RuntimeScope::SystemResident
+        && reserved.identity().0.0 == *package),
+{
+    proof { reveal(obeys_concrete_eq); }
+    RuntimeScope::eq(&reserved.key().scope(), &RuntimeScope::SystemResident)
+        && K::eq(reserved.key().capsule_id(), package)
+}
+
 /// Bind system replacement to the installed singleton for the selected package.
 pub(super) fn admit_system<K: Eq + Hash, A: Eq + Hash, C: ?Sized, P>(
     instances: &HashMap<Id<K,A>, instance_swap::Entry<C,P>>,

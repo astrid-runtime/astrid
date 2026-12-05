@@ -436,6 +436,27 @@ fn directory_candidate<T,R,F:FnOnce(T)->R>(aliases:&HashMap<Vec<u8>,[u8;32]>,
     crate::principal_binding::with_pair(alias.as_slice(),uid,forward,reverse_bytes,candidate,operation)
 }
 
+// Compose the production reserved-system preflight in adapter order.
+fn reserved_system_preflight<C: ?Sized>(
+    instances: &HashMap<Id, Entry<C,u64>>, expected: &Id, reserved: &Id, package: u64,
+) -> (admitted: bool)
+    requires hash_map_inv(instances), obeys_key_model::<Id>(), obeys_concrete_eq::<Id>(),
+        obeys_concrete_eq::<RuntimeScope>(),
+    ensures admitted == (
+        reserved.identity().0.2 == RuntimeScope::SystemResident
+        && reserved.identity().0.0 == package
+        && !instances@.contains_key(*reserved)
+        && expected.identity().1 < reserved.identity().1
+        && expected.identity().0.2 == RuntimeScope::SystemResident
+        && instances@.contains_key(*expected)
+        && expected.identity().0.0 == package
+    ),
+{
+    crate::generation_replacement::matches_system_reservation(reserved, &package)
+        && crate::generation_replacement::admit_reservation(instances, expected, reserved).is_ok()
+        && crate::generation_replacement::admit_system(instances, expected, &package).is_ok()
+}
+
 // Bind the principal preflight to the six-map publication and an actual scoped lookup.
 fn publish_principal_if_current<C: ?Sized>(instances:&mut HashMap<Id,Entry<C,u64>>,
     views:&mut HashMap<u64,HashMap<u64,Id>>, routes:&mut HashMap<(u64,u64),Id>,
