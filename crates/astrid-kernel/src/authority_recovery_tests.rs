@@ -8,7 +8,7 @@ use astrid_core::{PrincipalId, PrincipalUid, types::Timestamp};
 use astrid_crypto::KeyPair;
 use astrid_storage::{MemoryKvStore, OwnershipStore, PrincipalDirectory};
 
-fn grant(alias: &PrincipalId) -> Allowance {
+pub(crate) fn test_allowance(alias: &PrincipalId) -> Allowance {
     Allowance {
         id: AllowanceId::new(),
         principal: alias.clone(),
@@ -67,7 +67,7 @@ async fn restored_fences_cover_legacy_and_renamed_reservations_and_device_admiss
         (unrelated, false),
     ];
     for (alias, _) in &cases {
-        allowances.add_allowance(grant(alias)).unwrap();
+        allowances.add_allowance(test_allowance(alias)).unwrap();
     }
     let devices = astrid_core::profile::device_sessions::DeviceSessions::default();
     let (capabilities, allowances, devices) = super::authority_recovery::restore_retirement_fences(
@@ -91,7 +91,7 @@ async fn restored_fences_cover_legacy_and_renamed_reservations_and_device_admiss
             assert!(challenge.is_ok());
         }
         assert_eq!(allowances.count_for(&alias), usize::from(!expected));
-        let result = allowances.add_allowance(grant(&alias));
+        let result = allowances.add_allowance(test_allowance(&alias));
         if expected {
             assert!(matches!(
                 result,

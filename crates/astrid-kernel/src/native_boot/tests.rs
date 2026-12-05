@@ -99,6 +99,7 @@ fn interrupt_retirement(home: &AstridHome, store: RuntimePrincipalStore, singlet
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_boot_keeps_the_recovered_principal_fences() {
+    use crate::authority_recovery_tests::test_allowance;
     use astrid_core::PrincipalId;
     use astrid_core::profile::device_sessions::DeviceSessionError;
     use astrid_storage::OwnershipStore;
@@ -130,11 +131,20 @@ async fn native_boot_keeps_the_recovered_principal_fences() {
 
     assert!(kernel.capabilities.is_principal_retiring(&retiring).await);
     assert!(matches!(
+        kernel.allowance_store.add_allowance(test_allowance(&retiring)),
+        Err(astrid_approval::ApprovalError::Storage(message))
+            if message == format!("principal {retiring} is retiring")
+    ));
+    assert!(matches!(
         kernel.device_sessions.challenge(retiring),
         Err(DeviceSessionError::PrincipalRetiring)
     ));
     let unrelated = PrincipalId::new("unrelated-at-boot").unwrap();
     assert!(!kernel.capabilities.is_principal_retiring(&unrelated).await);
+    kernel
+        .allowance_store
+        .add_allowance(test_allowance(&unrelated))
+        .unwrap();
     assert!(kernel.device_sessions.challenge(unrelated).is_ok());
     kernel.shutdown(None).await;
 }
