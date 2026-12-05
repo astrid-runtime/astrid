@@ -504,9 +504,11 @@ admit an effect in the replacement daemon. The backing volume described by
 Explicit revoke resolves the lease and checks ownership before sealing its
 `RuntimeWork` gate. The gate counts admission under a mutex. The close
 future registers for notification before observing the drained state.
-Administrative sync moves its owned callback permit and mutation guard
-into the blocking closure, then obtains effect admission before invoking
-the selected target. Dropping the async waiter leaves those guards with
+Administrative sync and filesystem callback dispatch move their owned
+callback permit into the same worker as the selected effect and its
+serialization guard. The checked worker contract preserves that pair
+through invocation of the sink. The blocking closure obtains effect
+admission before invoking the selected target. Dropping the async waiter leaves those guards with
 the closure. Revocation waits for the counted work before conditionally
 removing the same lease instance from the registry. Path cleanup alone
 does not establish authority retirement.

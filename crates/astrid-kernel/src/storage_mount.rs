@@ -376,9 +376,8 @@ pub(crate) async fn sync_lease(
         .clone()
         .ok_or_else(|| "native principal store is unavailable".to_owned())?;
     let target = state.issued.scope.target;
-    let worker = Worker::new(guard, (target, store, state));
+    let worker = Worker::new(guard, (target, store, state)).retain(callback);
     tokio::task::spawn_blocking(move || {
-        let _callback = callback;
         worker.run(|_guard, (target, store, state)| {
             #[cfg(test)]
             tokio::runtime::Handle::current()
@@ -726,9 +725,9 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
     ) else {
         return failure("stale-lease", STALE_LEASE);
     };
+    let worker = worker.retain(callback);
     let in_flight = is_mutation.then(|| InFlightMutation::begin(state));
     tokio::task::spawn_blocking(move || {
-        let _callback = callback;
         worker.run(|_guard, ((state, target), operation, class)| {
             let backing = &state.issued.backing;
             let Some(store) = &backing.store else {

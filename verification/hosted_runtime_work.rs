@@ -67,6 +67,18 @@ fn close_during_mount_effect(state: &mut State)
     assert(drained);
 }
 
+// Administrative sync and filesystem callbacks move the counted permit
+// alongside the serialization guard and the exact effect.
+fn mount_worker_retains_admission<G, P, E, R, F>(
+    guard: G, permit: P, effect: E, sink: F,
+) -> (result: R)
+    where F: FnOnce(&(G, P), E) -> R,
+    requires sink.requires((&(guard, permit), effect)),
+    ensures sink.ensures((&(guard, permit), effect), result),
+{
+    crate::worker::Worker::new(guard, effect).retain(permit).run(sink)
+}
+
 // Model the ownership of one already-counted diagnostic after handoff.
 // Rust supplies the two Arc references in the native router and worker.
 struct DiagnosticOwners {
