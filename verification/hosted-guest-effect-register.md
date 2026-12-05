@@ -129,6 +129,71 @@ disclosure even when the original stream operation returned an error.
 | `error.to-debug-string` | Discloses the selected backend error's debug representation | `io.rs` | Bind the error resource and its origin to the current caller before disclosure. |
 | `[drop]error` | Deletes the selected error resource | `io.rs` | Bind table disposal to the exact entry; prove no unrelated resource is removed. |
 
+### Network effect register
+
+These rows exhaust `astrid:net/host@1.0.0` in the resolved kernel world.
+The live TCP and Unix adapters use resource-table representations that may
+survive a pooled invocation. A table lookup alone does not bind a resource to
+the current principal and generation. DNS resolution and TCP connection also
+have native targets selected after the manifest gate. The rows describe the
+current adapter, including UDP refusal and the stream sentinels; they do not
+assert production refinement or safety under resource reuse. TCP listener
+readiness can accept and reserve a connection through the IO poll imports.
+
+| WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
+| --- | --- | --- | --- |
+| `unix-listener.accept` | Attempts admission from the control socket and publishes a stream | `net/unix_listener.rs` | Bind accepted peer, handshake and stream to the invoking principal and generation. |
+| `unix-listener.poll-accept` | Waits for a control-socket peer and may publish a stream | `net/unix_listener.rs` | Bind peer and publication across wait, cancellation and retirement. |
+| `unix-listener.subscribe-readiness` | Publishes an always-ready pollable | `net/unix_listener.rs` | Prove sentinel allocation has no native accept; bind resource disposal. |
+| `tcp-listener.accept` | Accepts or claims a reserved TCP connection and publishes a stream | `net/tcp_listener.rs` | Bind listener, actual peer, quota and published stream to admission. |
+| `tcp-listener.poll-accept` | Waits, accepts or claims a reserved TCP connection | `net/tcp_listener.rs` | Bind listener and peer through wait, cancellation and publication. |
+| `tcp-listener.local-addr` | Discloses the selected listener's local address | `net/tcp_listener.rs` | Bind address and listener to the current caller. |
+| `tcp-listener.subscribe-readiness` | Publishes a pollable whose callback may accept and reserve a connection | `net/tcp_listener.rs` | Bind callback owner, listener, peer, quota and audit effect before IO polling. |
+| `tcp-stream.read` | Reads a framed message; may stamp ingress identity | `net/tcp_stream.rs` | Bind source socket, returned frame and identity stamp to current authority. |
+| `tcp-stream.write` | Writes a framed message to the selected socket | `net/tcp_stream.rs` | Bind payload and actual peer across timeout and cancellation. |
+| `tcp-stream.read-bytes` | Reads and discloses bytes from the selected socket | `net/tcp_stream.rs` | Bind returned bytes and source to current authority. |
+| `tcp-stream.write-bytes` | Writes guest bytes to the selected socket | `net/tcp_stream.rs` | Bind payload, actual count and destination under partial writes. |
+| `tcp-stream.peek` | Discloses available TCP bytes without consuming them | `net/tcp_stream.rs` | Bind disclosed bytes and native TCP socket to admission. |
+| `tcp-stream.shutdown` | Shuts down directions of the selected TCP socket | `net/tcp_stream.rs` | Bind shutdown direction and actual socket to admission. |
+| `tcp-stream.peer-addr` | Discloses the selected TCP peer address | `net/tcp_stream.rs` | Bind address and socket to current caller. |
+| `tcp-stream.local-addr` | Discloses the selected TCP local address | `net/tcp_stream.rs` | Bind address and socket to current caller. |
+| `tcp-stream.set-nodelay` | Changes TCP_NODELAY on the selected socket | `net/tcp_stream.rs` | Bind option value and actual socket to admission. |
+| `tcp-stream.nodelay` | Discloses TCP_NODELAY on the selected socket | `net/tcp_stream.rs` | Bind observed value and socket to current caller. |
+| `tcp-stream.set-read-timeout` | Changes the selected stream slot's read deadline | `net/tcp_stream.rs` | Bind mutable slot and later reads to the same owner. |
+| `tcp-stream.read-timeout` | Discloses the selected stream slot's read deadline | `net/tcp_stream.rs` | Bind returned value and slot to current caller. |
+| `tcp-stream.set-write-timeout` | Changes the selected stream slot's write deadline | `net/tcp_stream.rs` | Bind mutable slot and later writes to the same owner. |
+| `tcp-stream.write-timeout` | Discloses the selected stream slot's write deadline | `net/tcp_stream.rs` | Bind returned value and slot to current caller. |
+| `tcp-stream.set-hop-limit` | Changes the selected TCP socket's hop limit | `net/tcp_stream.rs` | Bind value and actual socket to admission. |
+| `tcp-stream.hop-limit` | Discloses the selected TCP socket's hop limit | `net/tcp_stream.rs` | Bind value and socket to current caller. |
+| `tcp-stream.set-keepalive` | Changes keepalive on the selected TCP socket | `net/tcp_stream.rs` | Bind value and actual socket to admission. |
+| `tcp-stream.keepalive` | Discloses keepalive state of the selected TCP socket | `net/tcp_stream.rs` | Bind returned state and socket to current caller. |
+| `tcp-stream.set-linger` | Changes linger on the selected TCP socket | `net/tcp_stream.rs` | Bind value and actual socket to admission. |
+| `tcp-stream.linger` | Discloses linger on the selected TCP socket | `net/tcp_stream.rs` | Bind returned value and socket to current caller. |
+| `tcp-stream.set-reuseaddr` | Changes address reuse on the selected TCP socket | `net/tcp_stream.rs` | Bind value and actual socket to admission. |
+| `tcp-stream.reuseaddr` | Discloses address reuse on the selected TCP socket | `net/tcp_stream.rs` | Bind returned value and socket to current caller. |
+| `tcp-stream.subscribe-readable` | Publishes an always-ready pollable | `net/tcp_stream.rs` | Prove sentinel allocation has no native read; bind child disposal. |
+| `tcp-stream.read-stream` | Publishes a closed input-stream sentinel | `net/tcp_stream.rs` | Prove sentinel cannot read the underlying socket; bind child disposal. |
+| `tcp-stream.write-stream` | Publishes a closed output-stream sentinel | `net/tcp_stream.rs` | Prove sentinel cannot write to the underlying socket; bind child disposal. |
+| `udp-socket.send-to` | Refuses; no UDP send | `net/udp_socket.rs` | Prove no native send. |
+| `udp-socket.recv-from` | Refuses; no UDP receive | `net/udp_socket.rs` | Prove no native receive or disclosure. |
+| `udp-socket.connect` | Refuses; no UDP connect | `net/udp_socket.rs` | Prove no native connect. |
+| `udp-socket.disconnect` | Refuses; no UDP disconnect | `net/udp_socket.rs` | Prove no native disconnect. |
+| `udp-socket.send` | Refuses; no UDP send | `net/udp_socket.rs` | Prove no native send. |
+| `udp-socket.recv` | Refuses; no UDP receive | `net/udp_socket.rs` | Prove no native receive or disclosure. |
+| `udp-socket.peer-addr` | Refuses; no UDP peer disclosure | `net/udp_socket.rs` | Prove no native peer lookup. |
+| `udp-socket.set-read-timeout` | Refuses; no UDP option change | `net/udp_socket.rs` | Prove no native option change. |
+| `udp-socket.local-addr` | Refuses; no UDP address disclosure | `net/udp_socket.rs` | Prove no native address lookup. |
+| `udp-socket.subscribe-readable` | Publishes an always-ready pollable | `net/udp_socket.rs` | Prove sentinel allocation has no UDP effect; bind disposal. |
+| `bind-unix` | Publishes a descriptor for the pre-provisioned control socket | `net/mod.rs` | Bind gate, selected socket identity, audit and table insertion to caller. |
+| `bind-tcp` | Binds a loopback TCP listener and publishes its handle | `net/mod.rs` | Bind checked host and port to actual bound address, listener and quota. |
+| `connect-tcp` | Resolves host, connects to a selected TCP address and publishes a stream | `net/mod.rs` | Bind every resolved address, final peer, timeout, quota and stream to admission. |
+| `udp-bind` | Refuses; no UDP bind | `net/mod.rs` | Prove no native bind or socket insertion. |
+| `lookup-host` | Resolves a hostname and discloses filtered addresses | `net/mod.rs` | Bind requested name, resolved answers and disclosed addresses to the same policy. |
+| `[drop]unix-listener` | Removes the control-socket descriptor | `net/unix_listener.rs` | Bind disposal to the exact owned table entry. |
+| `[drop]tcp-listener` | Removes and closes the selected TCP listener | `net/tcp_listener.rs` | Bind native closure, pending reservations and quota to the exact entry. |
+| `[drop]tcp-stream` | Removes the selected stream and releases its quota or identity | `net/tcp_stream.rs` | Bind closure and accounting to the exact owned stream. |
+| `[drop]udp-socket` | Removes a UDP socket slot, if one exists | `net/udp_socket.rs` | Bind disposal to the exact owned entry; account for current absence of a constructor. |
+
 The `sys.get-config` adapter retains the principal operation and the caller's
 exact device session through the synchronous SecretStore read. A paused read
 regression checks that device retirement waits for that read, then denies a
