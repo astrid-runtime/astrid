@@ -60,8 +60,15 @@ pub(crate) async fn nudge_daemon_reload(capsule_ids: &[String]) {
                     "Note: installed '{id}' to disk, but the running daemon didn't confirm a live reload in time and may still be working."
                 );
             },
-            _ => {
-                eprintln!("Note: installed '{id}' to disk, but couldn't confirm a live reload.");
+            Err(error) => {
+                eprintln!(
+                    "Note: installed '{id}' to disk, but couldn't confirm a live reload ({error})."
+                );
+            },
+            Ok(_) => {
+                eprintln!(
+                    "Note: installed '{id}' to disk, but the daemon returned an unexpected live reload response."
+                );
             },
         }
     }
@@ -71,8 +78,8 @@ async fn request_reload(
     client: &mut astrid_uplink::KernelClient,
     id: &str,
 ) -> Result<astrid_core::kernel_api::KernelResponse, astrid_uplink::KernelClientError> {
-    // Keepalives reset the shared client's 15-second inactivity deadline.
-    // Its ten-minute ceiling bounds each reload even during continuous progress.
+    // Keepalives reset the inactivity deadline. A separate overall ceiling
+    // bounds each reload even during continuous progress.
     client
         .request(astrid_core::kernel_api::KernelRequest::ReloadCapsule { id: id.to_owned() })
         .await
