@@ -18,6 +18,7 @@ use wasmtime_wasi::p2::bindings::io::poll as wasi_async_poll;
 use wasmtime_wasi::p2::bindings::sync::io::poll as wasi_poll;
 
 use crate::engine::wasm::bindings::astrid::io::poll::{self as astrid_poll, ErrorCode, Pollable};
+use crate::engine::wasm::host::util;
 use crate::engine::wasm::host_state::HostState;
 
 /// Hard cap on the number of pollables in a single `poll` call.
@@ -50,19 +51,24 @@ impl astrid_poll::Host for HostState {
         let count = pollables.len();
         let started = Instant::now();
 
-        // The synchronous WASI shim blocks until readiness, leaving no
-        // opportunity to observe retirement. Race its underlying async
-        // future so cancellation drops the pending readiness borrow.
+        // The guest fiber resumes on a Tokio worker that has already
+        // entered the runtime. `wasmtime_wasi::runtime::in_tokio` calls
+        // `Handle::enter` and `Handle::block_on` there and panics. Drive
+        // the async poll on the host bridge instead: it leaves the runtime
+        // with `block_in_place`, and `None` means this invocation was
+        // retired before the pollable became ready.
+        let runtime_handle = self.runtime_handle.clone();
+        let blocking_semaphore = self.blocking_semaphore.clone();
         let cancel = self.effective_cancel_token();
-        let result = wasmtime_wasi::runtime::in_tokio(async {
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => Err(ErrorCode::Cancelled),
-                result = wasi_async_poll::Host::poll(&mut self.resource_table, pollables) => {
-                    result.map_err(map_inner_err)
-                }
-            }
-        });
+        let result = match util::bounded_block_on_cancellable(
+            &runtime_handle,
+            &blocking_semaphore,
+            &cancel,
+            wasi_async_poll::Host::poll(&mut self.resource_table, pollables),
+        ) {
+            None => Err(ErrorCode::Cancelled),
+            Some(inner) => inner.map_err(map_inner_err),
+        };
 
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match &result {
@@ -104,16 +110,21 @@ impl astrid_poll::HostPollable for HostState {
         let principal = self.effective_principal();
         let started = Instant::now();
 
+        // Same entered-runtime constraint as `poll`: retirement has to
+        // win while this worker is inside the runtime, which `in_tokio`
+        // cannot do.
+        let runtime_handle = self.runtime_handle.clone();
+        let blocking_semaphore = self.blocking_semaphore.clone();
         let cancel = self.effective_cancel_token();
-        let result = wasmtime_wasi::runtime::in_tokio(async {
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => Err(ErrorCode::Cancelled),
-                result = wasi_async_poll::HostPollable::block(&mut self.resource_table, self_) => {
-                    result.map_err(map_inner_err)
-                }
-            }
-        });
+        let result = match util::bounded_block_on_cancellable(
+            &runtime_handle,
+            &blocking_semaphore,
+            &cancel,
+            wasi_async_poll::HostPollable::block(&mut self.resource_table, self_),
+        ) {
+            None => Err(ErrorCode::Cancelled),
+            Some(inner) => inner.map_err(map_inner_err),
+        };
 
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match &result {
