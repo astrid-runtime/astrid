@@ -484,6 +484,10 @@ to sealing and retain those same allocations for drain. Disable acknowledges
 only if the captured and observed identities agree before drain and the
 post-drain observation still agrees. These observations do not establish
 continuous directory stability between samples.
+The verified cleanup consumer passes the same drained allocation to the
+registry removal adapter and, if the adapter reports success, to native
+resource cleanup. The acknowledgement identifies the drained lease.
+Registry exclusion and filesystem cleanup remain native adapter obligations.
 The lease trace model represents preparation, publication,
 callback admission, explicit revoke, requester retirement and restart for one
 mount identity. Revocation, matching retirement and restart permanently close

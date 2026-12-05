@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount retirement reports cleanup without invoking it",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            lambda text: replace_once(
+                text,
+                "        cleanup(target);\n        true",
+                "        true",
+            ),
+        ),
+        (
             "mount recovery removes staging that is still catalogued as durable content",
             Path("crates/astrid-storage/src/principal_state/runtime_tree/file_edit/decision.rs"),
             lambda text: replace_once(

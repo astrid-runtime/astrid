@@ -21,4 +21,28 @@ pub(crate) fn cleanup_target<'a, I, L, Remove>(
     if remove(id, lease) { Some(lease) } else { None }
 }
 
+/// Run cleanup only on the exact lease released by registry removal.
+/// The result describes whether the cleanup callback was invoked.
+pub(crate) fn cleanup_after_removal<I, L, Remove, Cleanup>(
+    id: &I,
+    lease: &L,
+    remove: Remove,
+    cleanup: Cleanup,
+) -> (invoked: bool)
+    where Remove: FnOnce(&I, &L) -> bool, Cleanup: FnOnce(&L),
+    requires
+        remove.requires((id, lease)),
+        cleanup.requires((lease,)),
+    ensures
+        remove.ensures((id, lease), invoked),
+        invoked ==> cleanup.ensures((lease,), ()),
+{
+    if let Some(target) = cleanup_target(id, lease, remove) {
+        cleanup(target);
+        true
+    } else {
+        false
+    }
+}
+
 }

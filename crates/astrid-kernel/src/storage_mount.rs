@@ -538,17 +538,19 @@ fn remove_retired_lease(
     let (id, state) = drained.acknowledge(&state.callbacks, (state.issued.scope.id, state));
     // Keep path cleanup ordered against reserving the same mount ID again.
     let _issues = kernel.map(|kernel| kernel.pending_mount_issues.lock());
-    let target = lease_authority::retirement::cleanup_target(&id, state, |id, retired| {
-        kernel.is_none_or(|kernel| {
-            kernel
-                .storage_mounts
-                .remove_if(id, |_, current| Arc::ptr_eq(current, retired))
-                .is_some()
-        })
-    });
-    if let Some(retired) = target {
-        cleanup_resource(&retired.resource_path, &retired.callback_path);
-    }
+    lease_authority::retirement::cleanup_after_removal(
+        &id,
+        state,
+        |id, retired| {
+            kernel.is_none_or(|kernel| {
+                kernel
+                    .storage_mounts
+                    .remove_if(id, |_, current| Arc::ptr_eq(current, retired))
+                    .is_some()
+            })
+        },
+        |retired| cleanup_resource(&retired.resource_path, &retired.callback_path),
+    );
     MountRevocation { mount_id: id }
 }
 
