@@ -105,6 +105,34 @@ impl MaterializationRepairLocks {
 }
 
 impl Kernel {
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    fn verified_publication(
+        &self,
+        uid: astrid_core::PrincipalUid,
+        name: &astrid_capsule_types::CapsuleId,
+        snapshot: &astrid_storage::CapsulePackageSnapshot,
+    ) -> anyhow::Result<astrid_capsule_install::VerifiedDurableCapsulePackage> {
+        let verified = astrid_capsule_install::read_verified_durable_package_for_owner(
+            self.principal_store
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("durable capsule registry is unavailable"))?,
+            &astrid_storage::StateOwner::Principal(uid),
+            name.as_str(),
+        )?
+        .ok_or_else(|| anyhow::anyhow!("materialized capsule is absent from durable registry"))?;
+        if verified.snapshot() != snapshot {
+            anyhow::bail!("materialized capsule snapshot differs from the caller's publication");
+        }
+        Ok(verified)
+    }
+
+    /// Validate the capsule id a manifest names before it reaches the durable registry.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    fn durable_capsule_id(name: &str) -> anyhow::Result<astrid_capsule_types::CapsuleId> {
+        astrid_capsule_types::CapsuleId::new(name)
+            .map_err(|error| anyhow::anyhow!("invalid durable capsule id: {error}"))
+    }
+
     /// Verify every projected byte against one immutable package snapshot.
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub(crate) fn verify_published_materialization(
@@ -119,17 +147,20 @@ impl Kernel {
             .principal_directory
             .uid_for(principal)
             .map_err(|error| anyhow::anyhow!("resolve capsule cache owner UID: {error}"))?;
-        let verified = astrid_capsule_install::read_verified_durable_package_for_owner(
-            self.principal_store
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("durable capsule registry is unavailable"))?,
-            &astrid_storage::StateOwner::Principal(uid),
-            manifest.package.name.as_str(),
-        )?
-        .ok_or_else(|| anyhow::anyhow!("materialized capsule is absent from durable registry"))?;
-        if verified.snapshot() != snapshot {
-            anyhow::bail!("materialized capsule snapshot differs from the caller's publication");
-        }
+        let verified = self.verified_publication(
+            uid,
+            &Self::durable_capsule_id(&manifest.package.name)?,
+            snapshot,
+        )?;
+        Self::verify_projection_files(dir, manifest, &verified)
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    fn verify_projection_files(
+        dir: &Path,
+        manifest: &astrid_capsule_types::manifest::CapsuleManifest,
+        verified: &astrid_capsule_install::VerifiedDurableCapsulePackage,
+    ) -> anyhow::Result<()> {
         if verified.manifest().package.name != manifest.package.name
             || verified.manifest().package.version != manifest.package.version
         {
@@ -152,22 +183,18 @@ impl Kernel {
         }
         let mut expected_files = verified
             .archive_entries()
-            .map(|(path, bytes)| (path.to_owned(), bytes.to_vec()))
             .collect::<std::collections::BTreeMap<_, _>>();
+        expected_files.insert("Capsule.toml", verified.manifest_bytes());
+        expected_files.insert("meta.json", verified.metadata_bytes());
         expected_files.insert(
-            "Capsule.toml".to_owned(),
-            verified.manifest_bytes().to_vec(),
-        );
-        expected_files.insert("meta.json".to_owned(), verified.metadata_bytes().to_vec());
-        expected_files.insert(
-            "authority.json".to_owned(),
-            verified.snapshot().package().authority.clone(),
+            "authority.json",
+            verified.snapshot().package().authority.as_slice(),
         );
         let actual = Self::inventory_projection_files(dir)?;
         if actual.files
             != expected_files
                 .keys()
-                .cloned()
+                .map(|name| (*name).to_owned())
                 .collect::<std::collections::BTreeSet<_>>()
         {
             anyhow::bail!("materialized capsule file inventory differs from durable package");
@@ -195,7 +222,7 @@ impl Kernel {
                 Self::read_projection_file_nofollow(&dir.join(relative)).map_err(|error| {
                     anyhow::anyhow!("read materialized capsule member {relative}: {error}")
                 })?;
-            if materialized != *expected {
+            if materialized.as_slice() != *expected {
                 anyhow::bail!(
                     "materialized capsule member {relative} differs from durable archive"
                 );
@@ -289,6 +316,34 @@ impl Kernel {
             &digest,
         );
         let _repair_guard = repair.lock();
+        let publication = self.verified_publication(
+            uid,
+            &Self::durable_capsule_id(&discovery_manifest.package.name)?,
+            snapshot,
+        )?;
+        let manifest_text = std::str::from_utf8(publication.manifest_bytes()).map_err(|error| {
+            anyhow::anyhow!(
+                "durable publication manifest of capsule '{}' is not valid UTF-8: {error}",
+                discovery_manifest.package.name
+            )
+        })?;
+        // Use the normal runtime parser, including its validation and
+        // component capability merge, on the authenticated manifest bytes.
+        let bound_manifest = astrid_capsule::discovery::parse_manifest(
+            &target.join("Capsule.toml"),
+            manifest_text,
+        )
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "durable publication manifest of capsule '{}' is not a valid runtime manifest: \
+                 {error:#}",
+                discovery_manifest.package.name
+            )
+        })?;
+        let require_current_projection = || {
+            self.validate_published_cache_path(target, principal, &bound_manifest, snapshot)?;
+            self.require_current_publication(principal, &bound_manifest, snapshot)
+        };
         let target_metadata = match std::fs::symlink_metadata(target) {
             Ok(metadata) => Some(metadata),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -298,12 +353,8 @@ impl Kernel {
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
                 anyhow::bail!("capsule materialization target is redirected or not a directory");
             }
-            if let Ok(bound_manifest) =
-                astrid_capsule::discovery::load_manifest(&target.join("Capsule.toml"))
-                && self
-                    .verify_published_materialization(target, principal, &bound_manifest, snapshot)
-                    .is_ok()
-            {
+            if Self::verify_projection_files(target, &bound_manifest, &publication).is_ok() {
+                require_current_projection()?;
                 return Ok(bound_manifest);
             }
             astrid_core::platform_fs::verify_no_redirects(target).map_err(|error| {
@@ -315,9 +366,9 @@ impl Kernel {
         }
         astrid_capsule_install::materialize_capsule_package(snapshot.package(), target)
             .map_err(|error| anyhow::anyhow!("materialize durable capsule package: {error:#}"))?;
-        let bound_manifest = astrid_capsule::discovery::load_manifest(&target.join("Capsule.toml"))
-            .map_err(|error| anyhow::anyhow!(error))?;
-        self.verify_published_materialization(target, principal, &bound_manifest, snapshot)?;
+
+        Self::verify_projection_files(target, &bound_manifest, &publication)?;
+        require_current_projection()?;
         Ok(bound_manifest)
     }
 
@@ -386,6 +437,17 @@ impl Kernel {
         manifest: &astrid_capsule_types::manifest::CapsuleManifest,
         snapshot: &astrid_storage::CapsulePackageSnapshot,
     ) -> anyhow::Result<()> {
+        self.require_current_publication(principal, manifest, snapshot)?;
+        self.verify_published_materialization(dir, principal, manifest, snapshot)
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    fn require_current_publication(
+        &self,
+        principal: &astrid_core::principal::PrincipalId,
+        manifest: &astrid_capsule_types::manifest::CapsuleManifest,
+        snapshot: &astrid_storage::CapsulePackageSnapshot,
+    ) -> anyhow::Result<()> {
         let current = self.published_capsule_snapshot(principal, manifest)?;
         if current.as_ref() != Some(snapshot) {
             anyhow::bail!(
@@ -393,7 +455,7 @@ impl Kernel {
                 manifest.package.name
             );
         }
-        self.verify_published_materialization(dir, principal, manifest, snapshot)
+        Ok(())
     }
 }
 
