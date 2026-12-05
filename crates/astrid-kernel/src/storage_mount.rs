@@ -453,6 +453,7 @@ pub(crate) async fn revoke_lease(
 /// Missing leases succeed. A recorded lease that is expired or already marked
 /// revoked is still removed and cleaned. A live lease owned by another
 /// principal remains fail-closed.
+#[cfg(test)]
 pub(crate) async fn revoke_lease_if_present(
     kernel: &Kernel,
     caller: &PrincipalId,
@@ -496,6 +497,41 @@ fn owned_lease(
         return Err("storage mount lease is expired or revoked".to_owned());
     }
     Ok(state)
+}
+
+/// Seal every live projection lease before awaiting any of their retirements.
+#[cfg(any(unix, windows))]
+async fn retire_projection_mounts(
+    kernel: &Kernel,
+    mount_ids: impl IntoIterator<Item = StorageMountId>,
+) -> Result<(), String> {
+    let leases: Vec<_> = {
+        let _issues = kernel.pending_mount_issues.lock();
+        mount_ids
+            .into_iter()
+            .filter_map(|id| {
+                kernel
+                    .storage_mounts
+                    .get(&id)
+                    .map(|row| Arc::clone(row.value()))
+            })
+            .collect()
+    };
+    for lease in &leases {
+        lease.revoked.store(true, Ordering::Release);
+        lease.shutdown_tx.send_replace(true);
+    }
+    let mut failures = Vec::new();
+    for lease in leases {
+        if let Err(error) = retire_lease(kernel, &lease).await {
+            failures.push(error);
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("; "))
+    }
 }
 
 async fn finish_revoke(kernel: &Kernel, state: Arc<StorageMountLeaseState>) -> Result<(), String> {
