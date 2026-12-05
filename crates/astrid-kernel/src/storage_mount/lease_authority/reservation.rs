@@ -68,6 +68,21 @@ impl<R> Reservation<R> {
     }
 }
 
+/// Install the selected allocation in the live registry before handing the
+/// same allocation to the listener startup adapter.
+pub(crate) fn install_before_start<L, Insert, Start>(
+    lease: L, insert: Insert, start: Start,
+)
+    where Insert: FnOnce(&L), Start: FnOnce(L),
+    requires
+        insert.requires((&lease,)),
+        insert.ensures((&lease,), ()) ==> start.requires((lease,)),
+    ensures insert.ensures((&lease,), ()), start.ensures((lease,), ()),
+{
+    insert(&lease);
+    start(lease);
+}
+
 /// A failed bind has no owned endpoint. Only its directory cleanup runs.
 pub(crate) fn finish_endpoint_bind<L, E, Cleanup>(
     bound: Result<L, E>, cleanup: Cleanup,

@@ -175,10 +175,15 @@ impl<'a> Issue<'a> {
             |requester| matches_mount && requester == &scope.requester,
             state,
             |published| {
-                kernel
-                    .storage_mounts
-                    .insert(published.issued.scope.id, Arc::clone(published));
-                start_listener(Arc::clone(published));
+                super::lease_authority::reservation::install_before_start(
+                    Arc::clone(published),
+                    |selected| {
+                        kernel
+                            .storage_mounts
+                            .insert(selected.issued.scope.id, Arc::clone(selected));
+                    },
+                    start_listener,
+                );
             },
         )
     }

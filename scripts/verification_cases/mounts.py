@@ -20,6 +20,11 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount listener starts without inserting the selected lease",
+            LEASE_RESERVATION,
+            lambda text: replace_once(text, "    insert(&lease);\n", ""),
+        ),
+        (
             "mount endpoint bind failure skips empty directory cleanup",
             LEASE_RESERVATION,
             lambda text: replace_once(text, "        cleanup(error);\n", ""),
