@@ -136,140 +136,78 @@ fn guest_effect_contract_covers_the_resolved_interfaces_and_resource_drops() {
     assert_eq!(documented, actual);
 }
 
-#[test]
-fn filesystem_effect_register_names_every_resolved_import_and_drop() {
-    effect_register_names_every_resolved_import_and_drop(
-        "### Filesystem effect register",
-        "astrid:fs/host@1.0.0",
-    );
-}
-
-#[test]
-fn io_poll_effect_register_names_every_resolved_import_and_drop() {
-    effect_register_names_every_resolved_import_and_drop(
-        "### IO poll effect register",
-        "astrid:io/poll@1.0.0",
-    );
-}
-
-#[test]
-fn io_stream_effect_register_names_every_resolved_import_and_drop() {
-    effect_register_names_every_resolved_import_and_drop(
-        "### IO stream effect register",
-        "astrid:io/streams@1.0.0",
-    );
-}
-
-#[test]
-fn io_error_effect_register_names_every_resolved_import_and_drop() {
-    effect_register_names_every_resolved_import_and_drop(
-        "### IO error effect register",
-        "astrid:io/error@1.0.0",
-    );
-}
-
-#[test]
-fn network_effect_register_names_every_resolved_import_and_drop() {
-    effect_register_names_every_resolved_import_and_drop(
-        "### Network effect register",
-        "astrid:net/host@1.0.0",
-    );
-}
-
-#[test]
-fn system_effect_register_names_every_resolved_import_and_drop() {
-    effect_register_names_every_resolved_import_and_drop(
-        "### System effect register",
-        "astrid:sys/host@1.0.0",
-    );
-}
-
-#[test]
-fn guest_kv_effect_register_names_every_resolved_import_and_drop() {
-    effect_register_names_every_resolved_import_and_drop(
-        "### Guest KV effect register",
-        "astrid:kv/host@1.0.0",
-    );
-}
-
-#[test]
-fn guest_ipc_effect_register_names_every_resolved_import_and_drop() {
-    effect_register_names_every_resolved_import_and_drop(
-        "### Guest IPC effect register",
-        "astrid:ipc/host@1.0.0",
-    );
-}
-
-#[test]
-fn guest_identity_effect_register_names_every_resolved_import_and_drop() {
-    effect_register_names_every_resolved_import_and_drop(
-        "### Guest identity effect register",
-        "astrid:identity/host@1.0.0",
-    );
-}
-
-#[test]
-fn request_context_effect_register_names_every_resolved_import_and_drop() {
-    effect_register_names_every_resolved_import_and_drop(
-        "### Request-context effect register",
-        "astrid:request-context/host@1.0.0",
-    );
-}
-
-#[test]
-fn guest_uplink_effect_register_names_every_resolved_import_and_drop() {
-    effect_register_names_every_resolved_import_and_drop(
-        "### Guest uplink effect register",
-        "astrid:uplink/host@1.0.0",
-    );
-}
-
-#[test]
-fn guest_approval_effect_register_names_every_resolved_import_and_drop() {
-    effect_register_names_every_resolved_import_and_drop(
-        "### Guest approval effect register",
+const EFFECT_REGISTERS: &[(&str, &str)] = &[
+    (
         "astrid:approval/host@1.0.0",
-    );
-}
-
-#[test]
-fn guest_elicitation_effect_register_names_every_resolved_import_and_drop() {
-    effect_register_names_every_resolved_import_and_drop(
-        "### Guest elicitation effect register",
+        "### Guest approval effect register",
+    ),
+    (
         "astrid:elicit/host@1.0.0",
-    );
-}
+        "### Guest elicitation effect register",
+    ),
+    ("astrid:fs/host@1.0.0", "### Filesystem effect register"),
+    ("astrid:http/host@1.0.0", "### HTTP 1.0 effect register"),
+    ("astrid:http/host@1.1.0", "### HTTP 1.1 effect register"),
+    (
+        "astrid:identity/host@1.0.0",
+        "### Guest identity effect register",
+    ),
+    ("astrid:io/error@1.0.0", "### IO error effect register"),
+    ("astrid:io/poll@1.0.0", "### IO poll effect register"),
+    ("astrid:io/streams@1.0.0", "### IO stream effect register"),
+    ("astrid:ipc/host@1.0.0", "### Guest IPC effect register"),
+    ("astrid:kv/host@1.0.0", "### Guest KV effect register"),
+    ("astrid:net/host@1.0.0", "### Network effect register"),
+    ("astrid:process/host@1.0.0", "### Process effect register"),
+    ("astrid:process/host@1.1.0", "### Process effect register"),
+    (
+        "astrid:request-context/host@1.0.0",
+        "### Request-context effect register",
+    ),
+    ("astrid:sys/host@1.0.0", "### System effect register"),
+    (
+        "astrid:uplink/host@1.0.0",
+        "### Guest uplink effect register",
+    ),
+];
 
 #[test]
-fn http_v10_effect_register_names_every_resolved_import_and_drop() {
-    effect_register_names_every_resolved_import_and_drop(
-        "### HTTP 1.0 effect register",
-        "astrid:http/host@1.0.0",
+fn every_effectful_resolved_import_has_a_complete_named_register() {
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut resolve = Resolve::default();
+    let (package, _) = resolve.push_dir(crate_dir.join("wit-staging")).unwrap();
+    let world = resolve.packages[package].worlds["kernel"];
+    let actual: BTreeSet<_> = resolve.worlds[world]
+        .imports
+        .values()
+        .filter_map(|item| {
+            let WorldItem::Interface { id, .. } = item else {
+                panic!("classify the new world-level import in the hosted security contract");
+            };
+            let interface = &resolve.interfaces[*id];
+            let has_drop = interface
+                .types
+                .values()
+                .any(|ty| matches!(resolve.types[*ty].kind, TypeDefKind::Resource));
+            (interface.functions.len() > 0 || has_drop).then(|| resolve.id_of(*id).unwrap())
+        })
+        .collect();
+    let mapped: BTreeSet<_> = EFFECT_REGISTERS
+        .iter()
+        .map(|(interface, _)| (*interface).to_owned())
+        .collect();
+    assert_eq!(
+        mapped.len(),
+        EFFECT_REGISTERS.len(),
+        "duplicate register mapping"
     );
-}
-
-#[test]
-fn http_v11_effect_register_names_every_resolved_import_and_drop() {
-    effect_register_names_every_resolved_import_and_drop(
-        "### HTTP 1.1 effect register",
-        "astrid:http/host@1.1.0",
+    assert_eq!(
+        mapped, actual,
+        "every effectful import needs a named register"
     );
-}
-
-#[test]
-fn process_v10_effect_register_names_every_resolved_import_and_drop() {
-    effect_register_names_every_resolved_import_and_drop(
-        "### Process effect register",
-        "astrid:process/host@1.0.0",
-    );
-}
-
-#[test]
-fn process_v11_effect_register_names_every_resolved_import_and_drop() {
-    effect_register_names_every_resolved_import_and_drop(
-        "### Process effect register",
-        "astrid:process/host@1.1.0",
-    );
+    for (interface, section) in EFFECT_REGISTERS {
+        effect_register_names_every_resolved_import_and_drop(section, interface);
+    }
 }
 
 fn effect_register_names_every_resolved_import_and_drop(section_name: &str, interface_name: &str) {
