@@ -8,6 +8,8 @@
 //! Device registrations use a seven-segment bearer (v4). The first five segments
 //! match v3, followed by the persisted registration UUID and signature. The v4
 //! signature covers a protocol tag and the six dot-separated wire segments.
+//! The preceding main format placed registration before request owner and
+//! signed the decoded claims. Its signature selects that interpretation.
 //! Refresh preserves the authenticated generation, including its absence on a legacy key.
 //!
 //! ## Wire format (v3)
@@ -397,11 +399,27 @@ pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, G
     let mut sig_arr = [0u8; ed25519_dalek::SIGNATURE_LENGTH];
     sig_arr.copy_from_slice(&s_bytes);
     let sig = Signature::from_bytes(&sig_arr);
-    state
-        .signing
-        .verifier
-        .verify(msg.as_bytes(), &sig)
-        .map_err(|_| GatewayError::Unauthorized)?;
+    let verifier = &state.signing.verifier;
+    let (request_owner, registration_id) = if verifier.verify(msg.as_bytes(), &sig).is_ok() {
+        (request_owner, registration_id)
+    } else if let (7, Some(key)) = (parts.len(), &device_key_id) {
+        let previous_registration: DeviceRegistrationId =
+            parts[4].parse().map_err(|_| GatewayError::Unauthorized)?;
+        let previous_owner: RequestOwnerId =
+            parts[5].parse().map_err(|_| GatewayError::Unauthorized)?;
+        if previous_owner.to_string() != parts[5] || previous_registration.to_string() != parts[4] {
+            return Err(GatewayError::Unauthorized);
+        }
+        let previous = format!(
+            "{principal_str}:{issued_at_epoch}:{expires_at_epoch}:{key}:{previous_registration}:{previous_owner}"
+        );
+        verifier
+            .verify(previous.as_bytes(), &sig)
+            .map_err(|_| GatewayError::Unauthorized)?;
+        (Some(previous_owner), Some(previous_registration))
+    } else {
+        return Err(GatewayError::Unauthorized);
+    };
 
     let principal = PrincipalId::new(principal_str).map_err(|_| GatewayError::Unauthorized)?;
     let caller = CallerContext {

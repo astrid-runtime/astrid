@@ -315,3 +315,24 @@ fn deferred_effect_holds_the_original_close_guard() {
     drop(session);
     assert_eq!(deferred.with_live_poll(|| 8), None);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bind_current_refuses_a_key_retired_during_resolution() {
+    let sessions = DeviceSessions::default();
+    let alice = PrincipalId::new("alice").unwrap();
+    let key = DeviceKeyId::new("c".repeat(16)).unwrap();
+    let sessions_for_retire = sessions.clone();
+    let retire_key = key.clone();
+    let retire_principal = alice.clone();
+    let result = sessions.bind_current(&alice, key, move |_owner, _fingerprint| {
+        let principal = retire_principal;
+        let key = retire_key;
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async move {
+                sessions_for_retire.retire(&principal, &key).await.unwrap();
+            });
+        });
+        Ok(None)
+    });
+    assert!(matches!(result, Err(DeviceSessionError::Retired)));
+}

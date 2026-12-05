@@ -438,6 +438,16 @@ impl IpcMessage {
         self
     }
 
+    /// Set the registration captured with [`device_key_id`](Self::device_key_id).
+    ///
+    /// Host publishers copy the value that ingress already verified. They do
+    /// not look the registration up again.
+    #[must_use]
+    pub fn with_device_registration_id(mut self, id: impl Into<Option<Uuid>>) -> Self {
+        self.device_registration_id = id.into();
+        self
+    }
+
     /// Set the host-minted owner of the originating authenticated request.
     #[must_use]
     pub fn with_request_owner(mut self, owner: RequestOwnerId) -> Self {

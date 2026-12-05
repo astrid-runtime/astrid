@@ -342,6 +342,46 @@ async fn http_refresh_preserves_the_signed_device_registration() {
     }
 }
 
+#[test]
+fn previous_registered_bearer_preserves_registration_and_request_owner() {
+    let mut state = test_state();
+    let principal = PrincipalId::new("paired").unwrap();
+    let key = "0123456789abcdef";
+    let registration: DeviceRegistrationId = uuid::Uuid::new_v4().to_string().parse().unwrap();
+    let owner = RequestOwnerId::generate();
+    let issued = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let expires = issued + 600;
+    let message = format!("{principal}:{issued}:{expires}:{key}:{registration}:{owner}");
+    let signature = hex::encode(state.signing.signer.sign(message.as_bytes()).to_bytes());
+    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let claims = [
+        principal.to_string(),
+        issued.to_string(),
+        expires.to_string(),
+        key.to_owned(),
+    ]
+    .map(|claim| engine.encode(claim));
+    let claims = claims.join(".");
+    let token = format!("{claims}.{registration}.{owner}.{signature}");
+    let caller = verify_bearer(&state, &token).unwrap();
+    assert_eq!(caller.registration_id, Some(registration));
+    assert_eq!(caller.request_owner, owner);
+    assert!(
+        verify_bearer(
+            &state,
+            &format!("{claims}.{owner}.{registration}.{signature}")
+        )
+        .is_err()
+    );
+
+    Arc::get_mut(&mut state).unwrap().active_registration =
+        Some(Arc::new(move |_, _, id| id != registration));
+    assert!(verify_bearer(&state, &token).is_err());
+}
+
 #[tokio::test]
 async fn refreshing_paired_bearer_keeps_uid_and_registration_across_alias_reuse() {
     use tower::ServiceExt;

@@ -84,6 +84,14 @@ impl DeviceScope {
 #[serde(transparent)]
 pub struct DeviceRegistrationId(uuid::Uuid);
 
+impl DeviceRegistrationId {
+    /// Return the UUID persisted when the device was paired.
+    #[must_use]
+    pub const fn as_uuid(self) -> uuid::Uuid {
+        self.0
+    }
+}
+
 impl From<DeviceRegistrationId> for uuid::Uuid {
     fn from(id: DeviceRegistrationId) -> Self {
         id.0
