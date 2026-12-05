@@ -114,6 +114,8 @@ pub(super) fn replace_checked<K: Eq+Hash+Copy,O: Eq+Clone,D,F: Fn(&D) -> K>(
     ensures hash_map_inv(final(entries)),
         forall|k: K| old(entries)@.contains_key(k) && (#[trigger] old(entries)@[k]).0 != *owner ==>
             final(entries)@.contains_key(k) && final(entries)@[k] == old(entries)@[k],
+        forall|k: K| #[trigger] final(entries)@.contains_key(k) && final(entries)@[k].0 != *owner ==>
+            old(entries)@.contains_key(k) && final(entries)@[k] == old(entries)@[k],
         forall|k: K| final(entries)@.contains_key(k) && (#[trigger] final(entries)@[k]).0 == *owner ==>
             descriptors@.contains(final(entries)@[k].1) && id_of.ensures((&final(entries)@[k].1,), k),
         forall|d: D,k: K| descriptors@.contains(d) && #[trigger] id_of.ensures((&d,), k) ==>
@@ -140,6 +142,8 @@ pub(super) fn replace_checked<K: Eq+Hash+Copy,O: Eq+Clone,D,F: Fn(&D) -> K>(
                 entries@.contains_key(k) && entries@[k] == (*owner,d),
             forall|k: K| before.contains_key(k) && (#[trigger] before[k]).0 != *owner ==>
                 entries@.contains_key(k) && entries@[k] == before[k],
+            forall|k: K| #[trigger] entries@.contains_key(k) && entries@[k].0 != *owner ==>
+                before.contains_key(k) && entries@[k] == before[k],
             forall|k: K| entries@.contains_key(k) && (#[trigger] entries@[k]).0 == *owner ==>
                 initial.contains(entries@[k].1) && id_of.ensures((&entries@[k].1,), k),
         decreases remaining@.len(),
@@ -163,6 +167,11 @@ pub(super) fn replace_checked<K: Eq+Hash+Copy,O: Eq+Clone,D,F: Fn(&D) -> K>(
             entries@.contains_key(k) && entries@[k] == before[k] by {
             assert(k != id);
             assert(previous.contains_key(k) && previous[k] == before[k]);
+        }
+        assert forall|k: K| #[trigger] entries@.contains_key(k) && entries@[k].0 != *owner implies
+            before.contains_key(k) && entries@[k] == before[k] by {
+            assert(k != id);
+            assert(previous.contains_key(k) && previous[k] == entries@[k]);
         }
         assert forall|d: D,k: K| initial.contains(d) && !remaining@.contains(d)
             && #[trigger] id_of.ensures((&d,), k) implies
