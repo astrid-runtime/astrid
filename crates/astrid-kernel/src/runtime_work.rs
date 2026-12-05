@@ -23,6 +23,18 @@ impl Default for RuntimeWork {
 pub(crate) struct WorkPermit<'a>(&'a RuntimeWork);
 pub(crate) struct OwnedWorkPermit(Arc<RuntimeWork>);
 
+/// Evidence that this gate is sealed and all of its permits have drained.
+pub(crate) struct DrainedWork<'a> {
+    gate: &'a RuntimeWork,
+    _observation: state::DrainObservation,
+}
+
+impl DrainedWork<'_> {
+    pub(crate) fn belongs_to(self, gate: &RuntimeWork) -> bool {
+        std::ptr::eq(self.gate, gate)
+    }
+}
+
 impl RuntimeWork {
     fn state(&self) -> MutexGuard<'_, State> {
         // Only scalar updates occur while held. A panic cannot leave a partial
@@ -65,14 +77,21 @@ impl RuntimeWork {
     }
 
     pub(crate) async fn close(&self) {
+        self.close_and_drain().await;
+    }
+
+    pub(crate) async fn close_and_drain(&self) -> DrainedWork<'_> {
         self.seal();
         loop {
             // Register before testing the count so the last drop cannot be lost.
             let notified = self.drained.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if self.state().drained() {
-                return;
+            if let Some(observation) = self.state().observe_drain() {
+                return DrainedWork {
+                    gate: self,
+                    _observation: observation,
+                };
             }
             notified.await;
         }

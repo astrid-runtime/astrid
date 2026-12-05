@@ -510,7 +510,10 @@ serialization guard. The checked worker contract preserves that pair
 through invocation of the sink. The blocking closure obtains effect
 admission before invoking the selected target. Dropping the async waiter leaves those guards with
 the closure. Revocation waits for the counted work before conditionally
-removing the same lease instance from the registry. Path cleanup alone
+removing the same lease instance from the registry. The checked gate
+produces a drain observation only when it is sealed and empty. The
+runtime binds that observation to the specific gate, and removal
+requires the observation for the lease being retired. Path cleanup alone
 does not establish authority retirement.
 
 The replacement kernel initializes its lease registry and pending issue

@@ -40,8 +40,8 @@ fn drain_sealed_mount(state: &mut State, mut remaining: usize)
         assert(released.is_some());
         remaining -= 1;
     }
-    let acknowledged = state.drained();
-    assert(acknowledged);
+    let acknowledged = state.observe_drain();
+    assert(acknowledged.is_some());
     let late = state.admit();
     assert(!late);
 }

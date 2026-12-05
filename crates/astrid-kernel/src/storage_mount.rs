@@ -490,7 +490,16 @@ async fn retire_lease(kernel: Option<&Kernel>, state: &Arc<StorageMountLeaseStat
     state.seal_callbacks();
     // A callback waiting for the mutation lock still owns its lease permit.
     // Drain without either the mutation lock or the issue reservation lock.
-    state.callbacks.close().await;
+    let drained = state.callbacks.close_and_drain().await;
+    remove_retired_lease(kernel, state, drained);
+}
+
+fn remove_retired_lease(
+    kernel: Option<&Kernel>,
+    state: &Arc<StorageMountLeaseState>,
+    drained: crate::runtime_work::DrainedWork<'_>,
+) {
+    assert!(drained.belongs_to(&state.callbacks));
     if let Some(kernel) = kernel {
         // Keep path cleanup ordered against reserving the same mount ID again.
         let _issues = kernel.pending_mount_issues.lock();

@@ -8,6 +8,12 @@ pub(super) struct State {
     active: usize,
 }
 
+/// A successful observation of the sealed, empty gate.
+#[derive(Debug)]
+pub(super) struct DrainObservation {
+    _private: (),
+}
+
 impl State {
     pub(super) closed spec fn parts(&self) -> (bool, usize) {
         (self.closing, self.active)
@@ -65,6 +71,12 @@ impl State {
             !self.parts().0 ==> (result matches Some(value) && poll.ensures((), value)),
     {
         if self.closing { None } else { Some(poll()) }
+    }
+
+    pub(super) fn observe_drain(&self) -> (evidence: Option<DrainObservation>)
+        ensures evidence.is_some() == (self.parts() == (true, 0usize)),
+    {
+        if self.drained() { Some(DrainObservation { _private: () }) } else { None }
     }
 
     pub(super) fn drained(&self) -> (drained: bool)
