@@ -4,6 +4,25 @@ use vstd::prelude::*;
 
 verus! {
 
+/// A registry lookup distinguishes a completed removal from a replacement.
+pub(crate) enum RegistryObservation { Absent, Selected, Replacement }
+
+impl RegistryObservation {
+    pub(crate) fn select<E>(self, replaced: E) -> (result: Result<bool, E>)
+        ensures result == match self {
+            Self::Absent => Ok(false),
+            Self::Selected => Ok(true),
+            Self::Replacement => Err(replaced),
+        },
+    {
+        match self {
+            Self::Absent => Ok(false),
+            Self::Selected => Ok(true),
+            Self::Replacement => Err(replaced),
+        }
+    }
+}
+
 /// Clean the selected lease before releasing its registry slot. A failed
 /// cleanup preserves the slot so another retirement attempt can retry it.
 pub(crate) fn cleanup_before_removal<I, L, Select, Cleanup, Remove>(

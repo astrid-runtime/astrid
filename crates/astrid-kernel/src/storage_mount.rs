@@ -49,6 +49,7 @@ use lease_authority::callback::{
     prepare_worker,
 };
 use lease_authority::destination::Backend;
+use lease_authority::retirement::RegistryObservation;
 use lease_authority::worker::Worker;
 use lease_authority::{
     LeaseAuthority, LeaseTarget, resolve_owner,
@@ -698,17 +699,20 @@ fn remove_retired_lease(
     let (id, state) = drained.acknowledge(state);
     // Keep path cleanup ordered against reserving the same mount ID again.
     let _issues = kernel.map(|kernel| kernel.pending_mount_issues.lock());
+    let observation = match kernel {
+        None => RegistryObservation::Selected,
+        Some(kernel) => match kernel.storage_mounts.get(&id) {
+            None => RegistryObservation::Absent,
+            Some(current) if Arc::ptr_eq(current.value(), state) => RegistryObservation::Selected,
+            Some(_) => RegistryObservation::Replacement,
+        },
+    };
+    let selected =
+        observation.select(format!("storage mount {id} was replaced during retirement"))?;
     lease_authority::retirement::cleanup_before_removal(
         &id,
         state,
-        |id, retired| {
-            kernel.is_none_or(|kernel| {
-                kernel
-                    .storage_mounts
-                    .get(id)
-                    .is_some_and(|current| Arc::ptr_eq(current.value(), retired))
-            })
-        },
+        |_, _| selected,
         |retired| {
             remove_mount_resources(&retired.resource_path, &retired.callback_path)
                 .map_err(|error| format!("clean up storage mount {id}: {error}"))
