@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount recovery removes staging that is still catalogued as durable content",
+            Path("crates/astrid-storage/src/principal_state/runtime_tree/file_edit/decision.rs"),
+            lambda text: replace_once(
+                text,
+                "    if catalogued { None } else { Some(operand) }",
+                "    Some(operand)",
+            ),
+        ),
+        (
             "directory recovery releases a replacement operand for removal",
             Path("crates/astrid-storage/src/principal_state/runtime_tree/file_edit/decision.rs"),
             lambda text: replace_once(

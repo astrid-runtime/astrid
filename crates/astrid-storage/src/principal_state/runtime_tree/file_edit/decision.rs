@@ -3,6 +3,14 @@ use vstd::prelude::*;
 
 verus! {
 
+/// A catalogued staging name is still durable content and cannot be removed.
+pub(super) fn staging_cleanup_operand<T>(operand: T, catalogued: bool)
+    -> (selected: Option<T>)
+    ensures selected == if catalogued { None } else { Some(operand) },
+{
+    if catalogued { None } else { Some(operand) }
+}
+
 /// Only a matching native identity releases an operand for directory removal.
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(super) fn directory_operand<T>(operand: T, matches_record: bool) -> (selected: Option<T>)

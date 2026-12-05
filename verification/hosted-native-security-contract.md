@@ -520,6 +520,10 @@ Directory removal recovery uses a checked selector for the observed native
 operand. A mismatch with the recorded directory identity withholds that
 operand. Unix pathname stability until removal and Windows captured-handle
 deletion semantics remain native obligations.
+Recovery staging cleanup uses a checked decision that withholds any operand
+still catalogued as durable content and preserves the exact uncatalogued
+operand supplied by the native enumeration. Staging scope enforcement and
+catalog stability across removal remain adapter obligations.
 Rename recovery invokes the host move only after the checked catalog
 classifier observes the committed source and destination identities. The
 checked host handoff reports success only after the adapter succeeds for

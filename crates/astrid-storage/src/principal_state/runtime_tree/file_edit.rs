@@ -210,17 +210,14 @@ fn remove_scoped_leaves(
             .ok_or_else(|| tree_error(home.root(), "invalid system mount staged name"))?;
         let staged_name =
             ContentName::new(staged_name).map_err(|error| tree_error(home.root(), error))?;
-        if store
+        let catalogued = store
             .content
             .describe(&StateOwner::System, &staged_name)
             .map_err(|error| tree_error(home.root(), error))?
-            .is_some()
-        {
-            return Err(tree_error(
-                home.root(),
-                "system mount staged name is durable content",
-            ));
-        }
+            .is_some();
+        let staged = decision::staging_cleanup_operand(staged, catalogued).ok_or_else(|| {
+            tree_error(home.root(), "system mount staged name is durable content")
+        })?;
         writer
             .remove_staging(&staged, scope)
             .map_err(|error| tree_error(home.root(), error))?;
