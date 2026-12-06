@@ -458,7 +458,8 @@ pub enum IpcPayload {
         capsule_id: String,
     },
     /// Kernel acknowledgement emitted only after a grant-on-use decision has
-    /// finished applying (or definitively failed).
+    /// finished applying (or definitively failed). None is emitted when the
+    /// durable principal has no live binding at decision time.
     GrantResult {
         /// Correlation id from the originating [`GrantRequired`](Self::GrantRequired).
         request_id: String,
