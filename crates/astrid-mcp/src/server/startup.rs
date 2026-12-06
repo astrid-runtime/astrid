@@ -13,7 +13,7 @@ use crate::process_transport::{OwnedProcessTransport, ProcessTermination};
 use crate::server_process::{
     build_unsandboxed_command, mcp_client_lifecycle, today_date_string, wrap_process_tree,
 };
-use crate::types::{ServerInfo, ToolDefinition};
+use crate::types::ServerInfo;
 
 impl ServerManager {
     /// Connect to a stdio server via `TokioChildProcess`.
@@ -102,21 +102,18 @@ impl ServerManager {
             .as_deref()
             .map(|info| ServerInfo::from_rmcp(info, name));
 
-        // Fetch available tools
-        let rmcp_tools = match service.list_all_tools().await {
+        // Fetch available tools through the shared bounded catalog. An
+        // unbounded list would drop the page budget on this initial path.
+        let tools = match crate::catalog_fetch::fetch_catalog(service.peer(), name).await {
             Ok(tools) => tools,
             Err(error) => {
                 if let Err(close_error) = service.close().await {
                     tracing::warn!(server = name, error = %close_error, "MCP startup close task failed");
                 }
                 drop(service);
-                return Err(startup_failure(name, McpError::from(error), &termination).await);
+                return Err(startup_failure(name, error, &termination).await);
             },
         };
-        let tools: Vec<ToolDefinition> = rmcp_tools
-            .iter()
-            .map(|t| ToolDefinition::from_rmcp(t, name))
-            .collect();
 
         info!(
             server = name,
