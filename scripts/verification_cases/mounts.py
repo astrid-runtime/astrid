@@ -20,6 +20,11 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount shutdown omits an observed retirement outcome",
+            Path("verification/hosted_shutdown_collection.rs"),
+            lambda text: replace_once(text, "        crate::mount_shutdown::record_retirement(&mut failures, result);\n", ""),
+        ),
+        (
             "storage close success masks a pack failure",
             Path("crates/astrid-storage/src/principal_state/lifecycle/outcome.rs"),
             lambda text: replace_once(

@@ -869,6 +869,7 @@ mod invocation;
 #[path = "../crates/astrid-kernel/src/runtime_work/state.rs"]
 mod runtime_work_state;
 mod hosted_runtime_work;
+mod hosted_shutdown_collection;
 
 #[path = "../crates/astrid-kernel/src/kernel_router/install/env_edit.rs"]
 mod install_env_edit;
