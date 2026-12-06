@@ -2,6 +2,15 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn shutdown_snapshot_includes_a_mount_whose_publication_was_pending() {
+    shutdown_waits_for_mount_publication(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn shutdown_waits_for_refused_mount_publication_to_roll_back() {
+    shutdown_waits_for_mount_publication(true).await;
+}
+
+async fn shutdown_waits_for_mount_publication(retire: bool) {
     let temporary = tempfile::tempdir().unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
     let kernel = crate::test_kernel_with_home(home).await;
@@ -28,6 +37,11 @@ async fn shutdown_snapshot_includes_a_mount_whose_publication_was_pending() {
         .unwrap();
     let unpublished = kernel.storage_mounts.is_empty();
     let prepared_endpoint = local_transport::endpoint_is_present(&endpoint).unwrap();
+    if retire {
+        let requester = PrincipalId::default();
+        let uid = kernel.principal_directory.uid_for(&requester).unwrap();
+        retire_requester(&kernel, &requester, Some(uid)).await;
+    }
 
     let mut shutdown = std::pin::pin!(kernel.shutdown(None));
     let pending = std::future::poll_fn(|cx| {
@@ -37,12 +51,17 @@ async fn shutdown_snapshot_includes_a_mount_whose_publication_was_pending() {
     let sealed = kernel.runtime_work.admit().is_none();
     publish.send(()).unwrap();
     assert!(unpublished && prepared_endpoint && pending && sealed);
-    let lease = tokio::time::timeout(deadline, issue)
+    let result = tokio::time::timeout(deadline, issue)
         .await
         .unwrap()
-        .unwrap()
         .unwrap();
-    assert_eq!(lease.callback_path, endpoint);
+    if retire {
+        assert!(matches!(result, Err(error) if error.contains("requester retired")));
+        assert!(!local_transport::endpoint_is_present(&endpoint).unwrap());
+        assert!(!resource.exists());
+    } else {
+        assert_eq!(result.unwrap().callback_path, endpoint);
+    }
     tokio::time::timeout(deadline, shutdown).await.unwrap();
     assert!(kernel.storage_mounts.is_empty());
     assert!(!local_transport::endpoint_is_present(&endpoint).unwrap());
