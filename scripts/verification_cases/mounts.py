@@ -137,8 +137,8 @@ def defects():
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
             lambda text: replace_once(
                 text,
-                "    if I::eq(&subject(&value), expected) { Ok(()) } else { Err(mismatch()) }\n",
-                "    Ok(())\n",
+                "    if I::eq(&subject(&value), expected) { Ok(value) } else { Err(mismatch()) }\n",
+                "    Ok(value)\n",
             ),
         ),
         (

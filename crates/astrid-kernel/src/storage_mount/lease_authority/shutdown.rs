@@ -6,7 +6,7 @@ verus! {
 /// Refuse a receipt for a different subject before counting retirement as done.
 pub(crate) fn check_retirement<I: Eq, R, E, Subject: FnOnce(&R) -> I, Mismatch: FnOnce() -> E>(
     expected: &I, receipt: Result<R,E>, subject: Subject, mismatch: Mismatch,
-) -> (result: Result<(),E>)
+) -> (result: Result<R,E>)
     requires vstd::laws_eq::obeys_concrete_eq::<I>(),
         receipt matches Ok(ref value) ==> subject.requires((value,)),
         receipt matches Ok(ref value) ==> forall|id: I| subject.ensures((value,), id)
@@ -14,13 +14,13 @@ pub(crate) fn check_retirement<I: Eq, R, E, Subject: FnOnce(&R) -> I, Mismatch: 
     ensures match receipt {
         Err(error) => result == Err(error),
         Ok(value) => exists|id: I| subject.ensures((&value,), id)
-            && if id == *expected { result == Ok(()) }
+            && if id == *expected { result == Ok(value) }
                else { result matches Err(error) && mismatch.ensures((), error) },
     },
 {
     proof { reveal(vstd::laws_eq::obeys_concrete_eq); }
     let value = receipt?;
-    if I::eq(&subject(&value), expected) { Ok(()) } else { Err(mismatch()) }
+    if I::eq(&subject(&value), expected) { Ok(value) } else { Err(mismatch()) }
 }
 
 /// Retain the errors in retirement order while successful receipts add nothing.

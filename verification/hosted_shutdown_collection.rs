@@ -2,6 +2,19 @@
 use vstd::prelude::*;
 
 verus! {
+
+// Preserve the entire receipt only when it names the requested mount.
+fn accept_explicit_revocation_receipt<E>(
+    requested: u64, receipt: (u64, u64), mismatch: E,
+) -> (result: Result<(u64, u64), E>)
+    ensures result == if receipt.0 == requested { Ok(receipt) } else { Err(mismatch) },
+{
+    crate::mount_shutdown::check_retirement(
+        &requested, Ok(receipt),
+        |value: &(u64, u64)| -> (subject: u64) ensures subject == value.0 { value.0 },
+        || -> (error: E) ensures error == mismatch { mismatch },
+    )
+}
 // An identity mismatch is a retirement failure even if the callback
 // returned a success receipt. A later exact receipt leaves it reportable.
 fn report_mismatched_mount_receipt<E, Report: FnOnce(Vec<E>) -> String>(
@@ -25,7 +38,7 @@ fn report_mismatched_mount_receipt<E, Report: FnOnce(Vec<E>) -> String>(
         |id: &u64| -> (subject: u64) ensures subject == *id { *id },
         || -> (error: E) ensures error == unexpected { unexpected },
     );
-    assert(exact == Ok(()));
+    assert(exact == Ok(other));
     crate::mount_shutdown::record_retirement(&mut failures, exact);
     crate::mount_shutdown::finish_retirement(failures, report)
 }

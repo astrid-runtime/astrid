@@ -525,7 +525,12 @@ pub(crate) async fn revoke_lease(
         lookup_lease(kernel, caller, allow_cross_owner, mount_id),
         || format!("storage mount lease {mount_id} was not found"),
     )?;
-    retire_lease(Some(kernel), &state).await
+    lease_authority::shutdown::check_retirement(
+        &mount_id,
+        retire_lease(Some(kernel), &state).await,
+        |receipt| receipt.mount_id,
+        || format!("storage mount {mount_id} retirement returned a different identity"),
+    )
 }
 
 /// Revoke a projection lease if it is still recorded.

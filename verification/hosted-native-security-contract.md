@@ -710,6 +710,10 @@ Explicit revocation passes the exact authorized registry entry into
 retirement even when the lease is stale. A missing entry or an
 authorization error prevents retirement. The checked selection is
 separate from the subsequent drain and cleanup acknowledgement.
+After retirement completes, explicit revocation uses the same checked
+receipt validator as shutdown. A match preserves the entire receipt
+for the management response. A receipt naming a different mount returns
+an error.
 The boot theorem composes that lookup with the emptiness gate. On a
 successful boot, a lookup of a previous ID before the first mount
 publication returns no lease, provided the native lookup agrees with
