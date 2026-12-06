@@ -14,6 +14,56 @@ fn complete_mount_sync<I, L, E, Complete>(id: I, lease: &L, complete: Complete)
     crate::worker::sync_receipt(id, lease, Ok(()), complete)
 }
 
+// The same lease reaches the backend and completion callback, and only
+// after the worker's final gate accepts the retained effect.
+fn admitted_mount_sync<G, P, L, I: Copy, E, Compare, Sync, Complete>(
+    guard: G, permit: Option<P>, lease: &L, id: I,
+    compare: Compare, sync: Sync, complete: Complete,
+) -> (result: Option<Result<I, E>>)
+    where Compare: FnOnce(&P, &&L) -> bool,
+        Sync: FnOnce(&P, &G, &L) -> Result<(), E>, Complete: FnOnce(&L),
+    requires
+        permit matches Some(ref admitted) ==> compare.requires((admitted, &lease)),
+        permit matches Some(ref admitted) ==> sync.requires((admitted, &guard, lease)),
+        complete.requires((lease,)),
+    ensures
+        permit.is_none() ==> result.is_none(),
+        forall|admitted: P| permit == Some(admitted) && compare.ensures((&admitted, &lease), false)
+            && !compare.ensures((&admitted, &lease), true) ==> result.is_none(),
+        result matches Some(Ok(receipt)) ==> receipt == id && complete.ensures((lease,), ())
+            && exists|admitted: P| permit == Some(admitted)
+                && sync.ensures((&admitted, &guard, lease), Ok(())),
+        result matches Some(Err(error)) ==> exists|admitted: P| permit == Some(admitted)
+            && sync.ensures((&admitted, &guard, lease), Err(error)),
+{
+    let run = |admitted: &P, held: &G, selected: &L| -> (receipt: Result<I, E>)
+        requires permit == Some(*admitted), *held == guard, selected == lease,
+        ensures match receipt {
+            Ok(value) => value == id && sync.ensures((admitted, held, selected), Ok(()))
+                && complete.ensures((selected,), ()),
+            Err(error) => sync.ensures((admitted, held, selected), Err(error)),
+        },
+    {
+        let completion = sync(admitted, held, selected);
+        let ghost observed = completion;
+        let receipt = crate::worker::sync_receipt(id, selected, completion, complete);
+        proof {
+            match observed {
+                Ok(value) => {
+                    assert(observed == Ok(value));
+                    assert(sync.ensures((admitted, held, selected), observed));
+                },
+                Err(error) => {
+                    assert(observed == Err(error));
+                    assert(sync.ensures((admitted, held, selected), observed));
+                },
+            }
+        }
+        receipt
+    };
+    crate::worker::Worker::new(guard, lease).run_matching(permit, compare, run)
+}
+
 // A bit per failing stage gives the report a distinguishable error value
 // for every combination of successful and failed shutdown operations.
 fn shutdown_failure_coverage(mount: bool, mcp: bool, pack: bool, close: bool)

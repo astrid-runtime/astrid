@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount sync treats a missing worker permit as a successful flush",
+            Path("verification/hosted_runtime_work.rs"),
+            lambda text: replace_once(
+                text,
+                "    crate::worker::Worker::new(guard, lease).run_matching(permit, compare, run)",
+                "    Some(Ok(id))",
+            ),
+        ),
+        (
             "mount sync acknowledges success without completing the selected lease",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
             lambda text: replace_once(text, "            complete(lease);\n", ""),
