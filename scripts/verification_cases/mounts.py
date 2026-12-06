@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "storage close success masks a pack failure",
+            Path("crates/astrid-storage/src/principal_state/lifecycle/outcome.rs"),
+            lambda text: replace_once(
+                text,
+                "        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),\n",
+                "        (Err(_), Ok(())) => Ok(()),\n        (Ok(()), Err(error)) => Err(error),\n",
+            ),
+        ),
+        (
             "failed storage packing hides the close failure",
             Path("crates/astrid-storage/src/principal_state/lifecycle/outcome.rs"),
             lambda text: replace_once(text, "        (Err(pack), Err(close)) => Err(both(pack,close)),\n", "        (Err(pack), Err(_)) => Err(pack),\n"),

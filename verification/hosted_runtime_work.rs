@@ -4,6 +4,36 @@ use vstd::prelude::*;
 
 verus! {
 
+// A bit per failing stage gives the report a distinguishable error value
+// for every combination of successful and failed shutdown operations.
+fn shutdown_failure_coverage(mount: bool, mcp: bool, pack: bool, close: bool)
+    -> (result: Result<(),u8>)
+    ensures result == if !mount && !mcp && !pack && !close {
+        Ok(())
+    } else {
+        Err(((if mount { 1u8 } else { 0u8 }) + (if mcp { 2u8 } else { 0u8 })
+            + (if pack { 4u8 } else { 0u8 }) + (if close { 8u8 } else { 0u8 })) as u8)
+    },
+{
+    let producers = crate::mount_shutdown::combine_producer_results(
+        if mount { Err(1u8) } else { Ok(()) },
+        if mcp { Err(2u8) } else { Ok(()) },
+        |a: u8,b: u8| -> (combined: u8) requires a == 1 && b == 2, ensures combined == 3 { a + b },
+    );
+    let storage = crate::retained_shutdown_outcome::pack_and_close(
+        if pack { Err(4u8) } else { Ok(()) },
+        if close { Err(8u8) } else { Ok(()) },
+        |a: u8,b: u8| -> (combined: u8) requires a == 4 && b == 8, ensures combined == 12 { a + b },
+    );
+    crate::retained_shutdown_outcome::finish(
+        storage, producers.err(),
+        |durable: u8,producer: u8| -> (combined: u8)
+            requires durable <= 12 && producer <= 3, ensures combined == durable + producer
+        { durable + producer },
+        |earlier: u8| -> (reported: u8) ensures reported == earlier { earlier },
+    )
+}
+
 // If all four shutdown operations fail, each reaches the final report
 // through the same functions used by native shutdown and finalization.
 fn report_all_shutdown_failures<
