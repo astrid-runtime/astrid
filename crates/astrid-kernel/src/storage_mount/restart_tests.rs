@@ -522,19 +522,7 @@ async fn check_replacement_mount_authority(
 ) {
     if revoked {
         assert_stale_mount_management(kernel, old.mount_id, fresh.mount_id).await;
-        assert!(matches!(
-            callback(
-                fresh,
-                &old.lease_token,
-                StorageFilesystemOperationV1::Write {
-                    path: FILE.to_owned(),
-                    offset: 0,
-                    data: b"old authority must not write".to_vec(),
-                },
-            )
-            .await,
-            StorageFilesystemOutcomeV1::Failure(ref error) if error.code == "unauthorized"
-        ));
+        assert_old_credential_refuses_callback_effects(old, fresh).await;
     }
     assert!(
         matches!(callback(fresh, &old.lease_token, StorageFilesystemOperationV1::Sync).await,
@@ -549,6 +537,83 @@ async fn check_replacement_mount_authority(
         .await,
         StorageFilesystemOutcomeV1::Success(_)
     ));
+}
+
+async fn assert_old_credential_refuses_callback_effects(
+    old: &StorageMountLeaseV1,
+    fresh: &StorageMountLeaseV1,
+) {
+    use StorageFilesystemOperationV1 as Operation;
+
+    let mut legacy = local_transport::connect(&fresh.callback_path)
+        .await
+        .unwrap();
+    for (kind, operation) in [
+        ("volume-info", Operation::VolumeInfo),
+        (
+            "stat",
+            Operation::Stat {
+                path: FILE.to_owned(),
+            },
+        ),
+        (
+            "read-directory",
+            Operation::ReadDirectory {
+                path: String::new(),
+            },
+        ),
+        (
+            "read",
+            Operation::Read {
+                path: FILE.to_owned(),
+                offset: 0,
+                length: 1,
+            },
+        ),
+        (
+            "write",
+            Operation::Write {
+                path: FILE.to_owned(),
+                offset: 0,
+                data: vec![0xff],
+            },
+        ),
+        (
+            "set-length",
+            Operation::SetLength {
+                path: FILE.to_owned(),
+                length: 0,
+            },
+        ),
+        ("create", create("old-credential.txt")),
+        (
+            "remove",
+            Operation::Remove {
+                path: FILE.to_owned(),
+            },
+        ),
+        (
+            "rename",
+            Operation::Rename {
+                from: FILE.to_owned(),
+                to: "old-credential.txt".to_owned(),
+                replace: false,
+            },
+        ),
+        ("sync", Operation::Sync),
+    ] {
+        let v1 = request_v1(&mut legacy, &old.lease_token, operation.clone()).await;
+        let v2 = callback(fresh, &old.lease_token, operation).await;
+        for (version, outcome) in [(1, v1), (2, v2)] {
+            assert!(
+                matches!(
+                    outcome,
+                    StorageFilesystemOutcomeV1::Failure(ref error) if error.code == "unauthorized"
+                ),
+                "v{version} {kind} with the old credential returned {outcome:?}"
+            );
+        }
+    }
 }
 
 fn run_mount_subprocess(

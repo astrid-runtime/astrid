@@ -698,6 +698,10 @@ With a new mount already published, the restart regression sends status,
 sync and revoke for the old ID through the management router. Each returns
 the correlated missing-mount error, and a status request for the new ID
 still succeeds.
+The same regression sends all ten supported callback operations using
+the old credential against the replacement listener over both wire
+versions. Each request returns an unauthorized outcome. The replacement
+credential still permits sync, and the original stored bytes survive.
 The production management lookup passes the exact requested mount ID to
 the live registry adapter. A miss returns no lease before requester
 authorization can run. If the adapter returns an entry, the checked
