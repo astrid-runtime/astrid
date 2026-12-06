@@ -4,6 +4,16 @@ use vstd::prelude::*;
 
 verus! {
 
+// The exact mount receives the completion update after a successful sync.
+fn complete_mount_sync<I, L, E, Complete>(id: I, lease: &L, complete: Complete)
+    -> (result: Result<I, E>)
+    where Complete: FnOnce(&L),
+    requires complete.requires((lease,)),
+    ensures result == Ok(id), complete.ensures((lease,), ()),
+{
+    crate::worker::sync_receipt(id, lease, Ok(()), complete)
+}
+
 // A bit per failing stage gives the report a distinguishable error value
 // for every combination of successful and failed shutdown operations.
 fn shutdown_failure_coverage(mount: bool, mcp: bool, pack: bool, close: bool)

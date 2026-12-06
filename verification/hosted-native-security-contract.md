@@ -641,6 +641,11 @@ success response takes its mount ID from the completed revocation receipt.
 Administrative sync takes its success ID from the selected lease only after
 the backend reports success. The checked receipt constructor propagates a
 backend error without issuing an acknowledgement.
+The checked completion step passes the exact worker lease to the update
+callback only after successful sync. The native callback clears that
+lease's dirty flag and renews it while the worker still owns admission
+and serialization. Native storage completion and atomic updates supply
+those observations.
 Resource cleanup checks that the entry still points to the drained
 allocation while holding the issue lock. A delayed retirement skips both
 path cleanup and registry removal when another allocation occupies the key.

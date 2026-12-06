@@ -20,6 +20,11 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount sync acknowledges success without completing the selected lease",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+            lambda text: replace_once(text, "            complete(lease);\n", ""),
+        ),
+        (
             "mount management skips liveness on an authorized entry",
             LEASE_REQUESTER,
             lambda text: replace_once(

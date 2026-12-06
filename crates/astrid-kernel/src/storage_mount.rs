@@ -476,11 +476,15 @@ pub(crate) async fn sync_lease(
                             filesystem.sync().map_err(|error| error.to_string())
                         },
                     };
-                    let receipt =
-                        lease_authority::worker::sync_receipt(state.issued.scope.id, completion)?;
-                    state.dirty.store(false, Ordering::Release);
-                    state.renew();
-                    Ok(receipt)
+                    lease_authority::worker::sync_receipt(
+                        state.issued.scope.id,
+                        state.as_ref(),
+                        completion,
+                        |lease: &StorageMountLeaseState| {
+                            lease.dirty.store(false, Ordering::Release);
+                            lease.renew();
+                        },
+                    )
                 },
             )
             .unwrap_or_else(|| Err(STALE_LEASE.to_owned()))

@@ -4,11 +4,19 @@ use vstd::prelude::*;
 verus! {
 
 /// Only a successful backend completion produces a receipt for this mount.
-pub(crate) fn sync_receipt<I, E>(id: I, completion: Result<(), E>) -> (receipt: Result<I, E>)
+pub(crate) fn sync_receipt<I, E, Lease, Complete>(
+    id: I, lease: &Lease, completion: Result<(), E>, complete: Complete,
+) -> (receipt: Result<I, E>)
+    where Complete: FnOnce(&Lease),
+    requires completion.is_ok() ==> complete.requires((lease,)),
     ensures receipt == match completion { Ok(()) => Ok(id), Err(error) => Err(error) },
+        completion.is_ok() ==> complete.ensures((lease,), ()),
 {
     match completion {
-        Ok(()) => Ok(id),
+        Ok(()) => {
+            complete(lease);
+            Ok(id)
+        },
         Err(error) => Err(error),
     }
 }
