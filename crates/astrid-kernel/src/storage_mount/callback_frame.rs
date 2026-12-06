@@ -42,13 +42,15 @@ pub(super) async fn read_request(
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(error) => return Err(error),
     }
-    let length = u32::from_be_bytes(length) as usize;
-    if length > MAX_CALLBACK_FRAME_BYTES {
+    let Some(length) = super::lease_authority::callback::request_frame_length(
+        u32::from_be_bytes(length),
+        MAX_CALLBACK_FRAME_BYTES,
+    ) else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "mount callback frame exceeds limit",
         ));
-    }
+    };
     let mut bytes = vec![0_u8; length];
     stream.read_exact(&mut bytes).await?;
     let protocol = serde_json::from_slice::<ProtocolProbe>(&bytes)

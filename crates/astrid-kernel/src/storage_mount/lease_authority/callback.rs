@@ -5,6 +5,15 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Return the frame length only when it fits the configured request limit.
+pub(crate) fn request_frame_length(declared: u32, limit: usize) -> (length: Option<usize>)
+    ensures
+        declared as int <= limit as int ==> length == Some(declared as usize),
+        declared as int > limit as int ==> length.is_none(),
+{
+    if u64::from(declared) <= limit as u64 { Some(declared as usize) } else { None }
+}
+
 /// Carry the original correlation and credential through operation decoding.
 pub(crate) fn decode_envelope<I, T, Wire, Decoded, E, Decode>(
     request_id: I, token: T, operation: Wire, decode: Decode,

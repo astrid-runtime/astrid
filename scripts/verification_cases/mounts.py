@@ -34,6 +34,13 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount callback admits a declared frame above its limit",
+            LEASE_CALLBACK,
+            lambda text: replace_once(
+                text, "if u64::from(declared) <= limit as u64", "if true",
+            ),
+        ),
+        (
             "explicit mount revocation reply substitutes a different receipt",
             Path("verification/hosted_shutdown_collection.rs"),
             lambda text: replace_once(

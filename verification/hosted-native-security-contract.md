@@ -287,7 +287,10 @@ lifecycle.
 
 
 Native mount callbacks decode a V1 operation directly or translate a V2 request
-to that operation. For V2, checked code carries the original request ID and
+to that operation. The request reader allocates a body buffer only after a
+checked comparison accepts the exact declared length at or below the limit.
+The native adapter reads and interprets the four-byte big-endian prefix.
+For V2, checked code carries the original request ID and
 lease token through successful decoding and propagates decoder errors. The
 checked callback gate consumes the decoded operation.
 A revoked lease or an observation after expiry yields a stale response. A live
