@@ -113,8 +113,19 @@ pub(super) fn admit_untrusted_linux_sandbox(
 
 #[cfg(test)]
 mod tests {
-    use super::{NativeStdioLaunch, native_stdio_launch};
+    use super::{NativeStdioLaunch, admit_untrusted_linux_sandbox, native_stdio_launch};
     use crate::config::ServerConfig;
+
+    #[test]
+    fn untrusted_linux_stdio_requires_the_sandbox_policy() {
+        use astrid_workspace::SandboxPolicy;
+
+        assert!(admit_untrusted_linux_sandbox(SandboxPolicy::Required).is_ok());
+        assert!(matches!(
+            admit_untrusted_linux_sandbox(SandboxPolicy::Off),
+            Err(crate::error::McpError::AuthorizationFailed { .. })
+        ));
+    }
 
     #[test]
     fn admission_follows_host_custody() {
