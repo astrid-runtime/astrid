@@ -67,6 +67,7 @@ struct BatchProbe {
     target: PrincipalId,
     owner: RequestOwnerId,
     device_key_id: String,
+    device_registration_id: Option<uuid::Uuid>,
 }
 
 fn seed_profile(kernel: &Arc<crate::Kernel>, principal: &PrincipalId, profile: &PrincipalProfile) {
@@ -92,6 +93,7 @@ async fn open_install_router(
     let target = PrincipalId::new("install_owner_target").expect("target principal");
     let device = DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0);
     let device_key_id = device.key_id.clone();
+    let device_registration_id = device.registration_id.map(Into::into);
     let mut profile = PrincipalProfile {
         grants: vec!["capsule:install".to_string()],
         ..PrincipalProfile::default()
@@ -109,6 +111,7 @@ async fn open_install_router(
         target,
         owner: RequestOwnerId::generate(),
         device_key_id,
+        device_registration_id,
     };
     (dir, kernel, probe)
 }
@@ -134,6 +137,7 @@ async fn batch_error_frame(
     .with_principal(probe.caller.as_str())
     .with_request_owner(probe.owner);
     message.device_key_id = Some(probe.device_key_id.clone());
+    message.device_registration_id = probe.device_registration_id;
     let _ = kernel.event_bus.publish(astrid_events::AstridEvent::Ipc {
         metadata: astrid_events::EventMetadata::new("test"),
         message,
@@ -166,6 +170,7 @@ fn assert_bound_identity_error(
         message.device_key_id.as_deref(),
         Some(probe.device_key_id.as_str())
     );
+    assert_eq!(message.device_registration_id, probe.device_registration_id);
     let KernelResponse::Error(reason) = response else {
         panic!("expected install-owner error, got {response:?}");
     };
@@ -211,6 +216,7 @@ async fn install_owner_error_keeps_request_owner_when_identity_changes() {
     .with_principal(probe.caller.as_str())
     .with_request_owner(probe.owner);
     message.device_key_id = Some(probe.device_key_id.clone());
+    message.device_registration_id = probe.device_registration_id;
     let _ = kernel.event_bus.publish(astrid_events::AstridEvent::Ipc {
         metadata: astrid_events::EventMetadata::new("test"),
         message,

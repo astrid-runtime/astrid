@@ -42,6 +42,7 @@ pub(crate) async fn record_grant_change(
     (granted, revoked): (Vec<String>, Vec<String>),
     via: &str,
     reason: &str,
+    uid: Option<astrid_core::PrincipalUid>,
 ) {
     if granted.is_empty() && revoked.is_empty() {
         return;
@@ -53,7 +54,7 @@ pub(crate) async fn record_grant_change(
         revoked,
         via: via.to_owned(),
     };
-    append(kernel, Some(target), action, reason).await;
+    append(kernel, Some(target), action, reason, uid).await;
 }
 
 /// Record a minted capability token.
@@ -67,7 +68,14 @@ pub(crate) async fn record_token_created(kernel: &crate::Kernel, token: &Capabil
             astrid_capabilities::TokenScope::Persistent => ApprovalScope::Always,
         },
     };
-    append(kernel, Some(&token.principal), action, ADMIN_REQUEST_REASON).await;
+    append(
+        kernel,
+        Some(&token.principal),
+        action,
+        ADMIN_REQUEST_REASON,
+        None,
+    )
+    .await;
 }
 
 /// Record a revoked capability token. `principal` is the token's subject
@@ -82,7 +90,7 @@ pub(crate) async fn record_token_revoked(
         token_id: token_id.clone(),
         reason: reason.to_owned(),
     };
-    append(kernel, principal, action, ADMIN_REQUEST_REASON).await;
+    append(kernel, principal, action, ADMIN_REQUEST_REASON, None).await;
 }
 
 /// Append a successful authority-change entry. A failed append is logged and
@@ -93,6 +101,7 @@ async fn append(
     principal: Option<&PrincipalId>,
     action: AuditAction,
     reason: &str,
+    uid: Option<astrid_core::PrincipalUid>,
 ) {
     let authorization = AuthorizationProof::System {
         reason: reason.to_owned(),
@@ -100,8 +109,19 @@ async fn append(
     let session = kernel.session_id.clone();
     // Boxed so the admin handlers that await this do not carry the append's
     // state machine inline.
-    let result = match principal {
-        Some(principal) => {
+    let result = match (principal, uid) {
+        (Some(principal), Some(uid)) => {
+            Box::pin(kernel.audit_log.append_with_captured_principal(
+                session,
+                principal.clone(),
+                uid,
+                action,
+                authorization,
+                AuditOutcome::success(),
+            ))
+            .await
+        },
+        (Some(principal), None) => {
             Box::pin(kernel.audit_log.append_with_principal(
                 session,
                 principal.clone(),
@@ -111,7 +131,7 @@ async fn append(
             ))
             .await
         },
-        None => {
+        (None, _) => {
             Box::pin(kernel.audit_log.append(
                 session,
                 action,

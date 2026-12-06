@@ -1,0 +1,157 @@
+//! Bind a root released by a checked Commit to its byte position and replay decision.
+use super::*;
+use crate::{hosted_decoded_wal_root::{resolve_and_fold, Replay}, root_wire::Scheme,
+    wal_root_history::Decision, RootState};
+use std::collections::BTreeMap;
+use vstd::std_specs::btree::btree_map_inv;
+
+verus! {
+
+// Filtering by kind retains the selected record from the original sequence.
+proof fn selected_row(rows:Seq<Record>, i:int)
+    requires 0 <= i < selected(rows,WalRecordKind::Root).len(),
+    ensures rows.contains(selected(rows,WalRecordKind::Root)[i]),
+        selected(rows,WalRecordKind::Root)[i].kind is Root,
+    decreases rows.len(),
+{
+    reveal_with_fuel(selected,2);
+    if i < selected(rows.drop_last(),WalRecordKind::Root).len() {
+        selected_row(rows.drop_last(),i);
+        let r = selected(rows,WalRecordKind::Root)[i];
+        let j = choose|j:int| 0<=j<rows.drop_last().len() && rows.drop_last()[j]==r;
+        assert(rows[j]==r);
+    } else {assert(rows[rows.len()-1]==selected(rows,WalRecordKind::Root)[i]);}
+}
+
+proof fn position(stream:Seq<u8>,start:usize,rows:Seq<Record>,limit:u64,
+    checksum:spec_fn(Seq<u8>)->[u8;32],r:Record)
+    requires data_chain(stream,start,rows,limit,checksum), rows.contains(r), r.kind is Root,
+    ensures 0 < r.ordinal < rows.len(), rows[r.ordinal as int]==r,
+        at_record(stream,rows[r.ordinal as int-1].next as int,r,limit,checksum),
+    decreases rows.len(),
+{
+    reveal(data_chain);
+    if r != rows.last() {
+        let j = choose|j:int| 0<=j<rows.len() && rows[j]==r;
+        assert(rows.drop_last()[j]==r);
+        position(stream,start,rows.drop_last(),limit,checksum,r);
+        assert(rows[r.ordinal as int]==rows.drop_last()[r.ordinal as int]);
+        assert(rows[r.ordinal as int-1]==rows.drop_last()[r.ordinal as int-1]);
+    } else {
+        assert(rows.len()>1); // The first record is Begin.
+        assert(r.ordinal==rows.drop_last().len());
+        assert(rows[r.ordinal as int]==r);
+        assert(rows[r.ordinal as int-1]==rows.drop_last().last());
+        assert(at_record(stream,rows.drop_last().last().next as int,r,limit,checksum));
+    }
+}
+
+/// A Scan with this receipt is returned by scan_transaction on the stable image.
+/// The executable path selects by index in the released batch and derives the
+/// record start from its verified end and body width.
+fn replay_member(history:&mut BTreeMap<u64,(RootState,u64)>, scan:&Scan, index:usize,
+    Ghost(stream):Ghost<Seq<u8>>,start:usize,limit:u64,
+    Ghost(checksum):Ghost<spec_fn(Seq<u8>)->[u8;32]>,Ghost(digest):Ghost<spec_fn(Seq<u8>)->[u8;32]>,
+    scheme:Scheme,name:&[u8],prior:Option<RootState>,next:RootState,decoded:Option<u64>,encoded:Vec<u8>)
+    -> (out:Option<Replay>)
+    requires btree_map_inv(old(history)), released(*scan,start),
+        receipt(stream,start,limit,checksum,digest,scan.end,scan.marker,scan.trace@.0,scan.trace@.1),
+    ensures btree_map_inv(final(history)), out.is_some()==(index<scan.batch.contents().roots.len()),
+        index < scan.batch.contents().roots.len() ==> ({
+            let body=scan.batch.contents().roots[index as int].body@;
+            let successor=match prior {None=>0int,Some(old)=>old.generation.value() as int+1};
+            let accepted=next.generation.value()==successor && name.len()<u64::MAX &&
+                body==crate::journal_transition::wire(name@,scheme,prior,next) &&
+                decoded.is_some() && encoded@==name@;
+            let actual=match decoded {Some(owner) if old(history)@.contains_key(owner)=>Some(old(history)@[owner].0), _=>None};
+            &&& (out matches Some(Replay::Decided(_))) == accepted
+            &&& (out matches Some(Replay::Decided(Decision::Applied(_)))) ==
+                (accepted && actual==prior && actual!=Some(next))
+        }),
+        match out {
+            Some(Replay::Decided(Decision::Applied(bytes)))=>{
+                let r=scan.batch.contents().roots[index as int];
+                let offset=scan.trace@.0[r.ordinal as int-1].next;
+                &&& decoded.is_some() && encoded@==name@
+                &&& bytes@==stream.subrange(offset as int+physical::WIDTH+logical::HEADER_LEN,r.next as int)
+                &&& bytes@==crate::journal_transition::wire(name@,scheme,prior,next)
+                &&& final(history)@==old(history)@.insert(decoded.unwrap(),(next,offset as u64))
+            },
+            _=> final(history)@==old(history)@,
+        },
+{
+    let roots=scan.batch.roots();
+    if index>=roots.len() {return None;}
+    let r=&roots[index];
+    let ghost rows=scan.trace@.0;
+    proof {
+        reveal(receipt);
+        assert(*r==selected(rows,WalRecordKind::Root)[index as int]);
+        selected_row(rows,index as int);
+        position(stream,start,rows,limit,checksum,*r);
+        reveal(at_record);
+        let at=rows[r.ordinal as int-1].next as int;
+        assert(r.flags==0);
+        assert(r.next as int==at+physical::WIDTH+logical::HEADER_LEN+r.body.len());
+        let data=seq![tag(r.kind),r.flags,0u8,0u8] + vstd::bytes::spec_u64_to_le_bytes(r.sequence)
+            + vstd::bytes::spec_u64_to_le_bytes(r.ordinal) + r.body@;
+        vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+        let frame=physical::Envelope {version:1,size:data.len() as u64,checksum:checksum(data)};
+        assert(frame.wire().len()==physical::WIDTH);
+        assert(stream.subrange(at,r.next as int)==frame.wire()+data);
+        assert((frame.wire()+data).skip((physical::WIDTH+logical::HEADER_LEN) as int) =~= r.body@);
+        assert(stream.subrange(at+physical::WIDTH+logical::HEADER_LEN,r.next as int) =~= r.body@);
+    }
+    let offset=r.next-r.body.len()-logical::HEADER_LEN-physical::WIDTH;
+    assert(offset==rows[r.ordinal as int-1].next);
+    Some(resolve_and_fold(history,r.body,scheme,name,prior,next,offset as u64,decoded,encoded))
+}
+
+/// Starting at the transaction cursor, read through Commit before exposing a
+/// root to replay. The caller supplies neither a batch nor a commit receipt.
+fn scan_and_replay<'a,H,F>(stream:&'a [u8],start:usize,limit:u64,chunk_size:usize,hash:H,
+    checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,finish:F,digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
+    history:&mut BTreeMap<u64,(RootState,u64)>,index:usize,scheme:Scheme,name:&[u8],
+    prior:Option<RootState>,next:RootState,decoded:Option<u64>,encoded:Vec<u8>,witness:Ghost<Option<Layout<'a>>>)
+    -> (out:Option<Replay>)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,F:FnOnce(&[u8])->[u8;32],
+    requires btree_map_inv(old(history)),
+        forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] hash.ensures((physical::MAGIC,p.len() as u64,p),v) ==> v==(checksum@)(p@),
+        forall|p:&[u8]| #[trigger] finish.requires((p,)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
+        witness@ matches Some(w) ==> complete(w,stream@,start,limit,checksum@,digest@),
+    ensures btree_map_inv(final(history)),
+        witness@ matches Some(w) ==> ({
+            let roots=selected(w.rows,WalRecordKind::Root);
+            let successor=match prior {None=>0int,Some(old)=>old.generation.value() as int+1};
+            let actual=match decoded {Some(owner) if old(history)@.contains_key(owner)=>Some(old(history)@[owner].0), _=>None};
+            &&& out.is_some()==(index<roots.len())
+            &&& (out matches Some(Replay::Decided(Decision::Applied(_)))) ==
+                (index<roots.len() && next.generation.value()==successor && name.len()<u64::MAX &&
+                 roots[index as int].body@==crate::journal_transition::wire(name@,scheme,prior,next) &&
+                 decoded.is_some() && encoded@==name@ && actual==prior && actual!=Some(next))
+        }),
+        match out {
+            Some(Replay::Decided(Decision::Applied(bytes)))=>{
+                &&& decoded.is_some() && encoded@==name@
+                &&& bytes@==crate::journal_transition::wire(name@,scheme,prior,next)
+                &&& exists|s:Scan| #[trigger] receipt(stream@,start,limit,checksum@,digest@,s.end,
+                    s.marker,s.trace@.0,s.trace@.1) && released(s,start) && index<s.batch.contents().roots.len() && ({
+                    let r=s.batch.contents().roots[index as int];
+                    let at=s.trace@.0[r.ordinal as int-1].next;
+                    &&& final(history)@==old(history)@.insert(decoded.unwrap(),(next,at as u64))
+                    &&& bytes@==stream@.subrange(at as int+physical::WIDTH+logical::HEADER_LEN,r.next as int)
+                })
+            },
+            _=>final(history)@==old(history)@,
+        },
+{
+    let scan=scan_transaction(stream,start,limit,chunk_size,hash,checksum,finish,digest,witness)?;
+    let result=replay_member(history,&scan,index,Ghost(stream@),start,limit,checksum,digest,scheme,
+        name,prior,next,decoded,encoded);
+    assert(receipt(stream@,start,limit,checksum@,digest@,scan.end,scan.marker,scan.trace@.0,scan.trace@.1));
+    result
+}
+
+}

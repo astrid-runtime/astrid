@@ -2,9 +2,13 @@
 
 use astrid_capsule_types::CapsuleId;
 use astrid_core::PrincipalId;
-use astrid_storage::CapsuleInstallExpectation;
 
-use crate::{CapsuleViewGuard, Kernel};
+use std::sync::Arc;
+
+use crate::{
+    CapsuleViewGuard, Kernel,
+    capsule_retirement::{RetirementAdmission, RetirementTarget, fence, unload_exclusive},
+};
 
 impl Kernel {
     /// Unload a single capsule by id without a daemon restart.
@@ -15,29 +19,30 @@ impl Kernel {
     ///
     /// # Errors
     ///
-    /// Returns an error only if the registry fails to unregister a capsule it
-    /// reported as present.
+    /// Returns an error if shutdown has closed admission, the registry
+    /// rejects the operation or the owned cleanup task fails to join.
     pub(crate) async fn unload_one_capsule(
-        &self,
+        self: &Arc<Self>,
         id: &CapsuleId,
         principal: &PrincipalId,
     ) -> Result<bool, anyhow::Error> {
-        let view_guard = self.lock_capsule_view(principal, id).await;
+        let view_guard = Arc::new(self.lock_capsule_view(principal, id).await);
         self.unload_one_capsule_with_view_guard(id, principal, &view_guard)
             .await
     }
 
     /// Unload one capsule while the caller retains its keyed lifecycle fence.
     async fn unload_one_capsule_with_view_guard(
-        &self,
+        self: &Arc<Self>,
         id: &CapsuleId,
         principal: &PrincipalId,
-        _view_guard: &CapsuleViewGuard,
+        view_guard: &Arc<CapsuleViewGuard>,
     ) -> Result<bool, anyhow::Error> {
+        let retirement = RetirementAdmission::reserve(&self.runtime_work, ())?;
         let load_guard = self.capsule_load_lock.lock().await;
-        let removed = {
+        let (target, affected_views) = {
             let mut registry = self.capsules.write().await;
-            match registry.unregister_for(principal, id) {
+            let removed = match registry.unregister_for(principal, id) {
                 Ok(removed) => removed,
                 Err(astrid_capsule_types::error::CapsuleError::NotFound(_)) => return Ok(false),
                 Err(error) => {
@@ -45,59 +50,34 @@ impl Kernel {
                         "failed to unregister capsule '{id}': {error}"
                     ));
                 },
-            }
+            };
+            let target = fence(removed.capsule, removed.torn_down, |capsule| {
+                capsule.retire();
+                capsule.request_cancel();
+            });
+            (target, removed.removed_principals)
         };
-
-        let removed_principals = removed.removed_principals;
-        if removed.torn_down {
-            removed.capsule.retire();
-            removed.capsule.request_cancel();
-        }
         drop(load_guard);
-        removed.capsule.quiesce_for(principal).await;
 
-        if removed.torn_down {
-            let mut old = removed.capsule;
-            let mut unloaded = false;
-            for retry in 0..20_u32 {
-                if let Some(capsule) = std::sync::Arc::get_mut(&mut old) {
-                    if let Err(error) = capsule.unload().await {
-                        tracing::warn!(
-                            capsule_id = %id,
-                            %error,
-                            "Capsule unload failed during unload request"
-                        );
+        let kernel = Arc::clone(self);
+        let id = id.clone();
+        let principal = principal.clone();
+        let view_guard = Arc::clone(view_guard);
+        retirement.spawn(async move {
+            let _view_guard = view_guard;
+            match target {
+                RetirementTarget::View(runtime) => runtime.quiesce_for(&principal).await,
+                RetirementTarget::Runtime(runtime) => {
+                    runtime.quiesce_for(&principal).await;
+                    if let Err(error) = unload_exclusive(runtime, || {}).await {
+                        tracing::warn!(capsule_id = %id, %error, "Capsule unload failed during unload request");
                     }
-                    unloaded = true;
-                    break;
-                }
-                if retry < 19 {
-                    astrid_runtime::time::sleep(std::time::Duration::from_millis(50)).await;
-                }
+                },
             }
-            if !unloaded {
-                tracing::warn!(
-                    capsule_id = %id,
-                    strong_count = std::sync::Arc::strong_count(&old),
-                    "Cannot call unload - Arc still held by in-flight task"
-                );
+            for affected in affected_views {
+                kernel.publish_capsules_loaded_for(&affected).await;
             }
-        } else {
-            tracing::debug!(
-                capsule_id = %id,
-                principal = %principal,
-                "Unloaded one view of a SystemResident runtime; other principals still \
-                 reference it, so the runtime is left running and only the \
-                 departing principal's in-flight host calls were cancelled"
-            );
-        }
-
-        // The registry reports the exact views detached under its write lock,
-        // including dependent views when a System runtime's owner departed.
-        // Empty inventories clear those views without re-describing fleet peers.
-        for affected in removed_principals {
-            self.publish_capsules_loaded_for(&affected).await;
-        }
+        }).await?;
         Ok(true)
     }
 
@@ -116,7 +96,7 @@ impl Kernel {
     /// selected capsule's KV namespace cannot be reclaimed.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) async fn remove_one_capsule(
-        &self,
+        self: &Arc<Self>,
         id: &CapsuleId,
         principal: &PrincipalId,
         purge: bool,
@@ -125,7 +105,7 @@ impl Kernel {
         // bound to one immutable UID until every alias-addressed state
         // mutation below has committed.
         let _identity_guard = self.admin_write_lock.lock().await;
-        let view_guard = self.lock_capsule_view(principal, id).await;
+        let view_guard = Arc::new(self.lock_capsule_view(principal, id).await);
         let store = self
             .principal_store
             .clone()
@@ -156,7 +136,7 @@ impl Kernel {
         let removed = match store.capsules().remove_checked(
             &owner,
             id.as_str(),
-            CapsuleInstallExpectation::Generation(snapshot.generation()),
+            snapshot.publication_expectation(),
         ) {
             Ok(removed) => removed,
             Err(error) => {
@@ -208,21 +188,4 @@ async fn purge_capsule_state(
         .await
         .map(|_| ())
         .map_err(|error| anyhow::anyhow!("purge capsule state for '{id}': {error}"))
-}
-
-/// Join a candidate's workers before releasing the enclosing load admission.
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-pub(super) async fn unload_rejected_runtime(
-    mut capsule: Box<dyn astrid_capsule::capsule::Capsule>,
-    id: &CapsuleId,
-) {
-    capsule.request_cancel();
-    let cleanup = capsule.unload().await;
-    #[cfg(test)]
-    if cleanup.is_ok() {
-        crate::ingress_readiness::tests::record_cleanup(id.as_str());
-    }
-    if let Err(cleanup) = cleanup {
-        tracing::warn!(capsule_id = %id, error = %cleanup, "Failed to unload rejected runtime candidate");
-    }
 }

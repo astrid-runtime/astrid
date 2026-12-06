@@ -1,0 +1,107 @@
+//! Error ordering for the completed mount retirements.
+use vstd::prelude::*;
+
+verus! {
+
+// Preserve the entire receipt only when it names the requested mount.
+fn accept_explicit_revocation_receipt<E>(
+    requested: u64, receipt: (u64, u64), mismatch: E,
+) -> (result: Result<(u64, u64), E>)
+    ensures result == if receipt.0 == requested { Ok(receipt) } else { Err(mismatch) },
+{
+    crate::mount_shutdown::check_retirement(
+        &requested, Ok(receipt),
+        |value: &(u64, u64)| -> (subject: u64) ensures subject == value.0 { value.0 },
+        || -> (error: E) ensures error == mismatch { mismatch },
+    )
+}
+// An identity mismatch is a retirement failure even if the callback
+// returned a success receipt. A later exact receipt leaves it reportable.
+fn report_mismatched_mount_receipt<E, Report: FnOnce(Vec<E>) -> String>(
+    selected: u64, received: u64, other: u64, mismatch: E, unexpected: E, report: Report,
+) -> (outcome: Result<(),String>)
+    requires selected != received,
+        forall|errors: Vec<E>| errors@ == seq![mismatch] ==> report.requires((errors,)),
+    ensures outcome matches Err(message) && exists|errors: Vec<E>|
+        errors@ == seq![mismatch] && report.ensures((errors,), message),
+{
+    let mut failures = Vec::<E>::new();
+    let wrong = crate::mount_shutdown::check_retirement(
+        &selected, Ok(received),
+        |id: &u64| -> (subject: u64) ensures subject == *id { *id },
+        || -> (error: E) ensures error == mismatch { mismatch },
+    );
+    assert(wrong == Err(mismatch));
+    crate::mount_shutdown::record_retirement(&mut failures, wrong);
+    let exact = crate::mount_shutdown::check_retirement(
+        &other, Ok(other),
+        |id: &u64| -> (subject: u64) ensures subject == *id { *id },
+        || -> (error: E) ensures error == unexpected { unexpected },
+    );
+    assert(exact == Ok(other));
+    crate::mount_shutdown::record_retirement(&mut failures, exact);
+    crate::mount_shutdown::finish_retirement(failures, report)
+}
+
+// The renderer receives the confirmed receipt or the exact mismatch error.
+fn render_explicit_revocation<E: Copy>(
+    requested: u64, receipt: (u64, u64), mismatch: E,
+) -> (reply: Result<(u64, u64), E>)
+    ensures reply == if receipt.0 == requested { Ok(receipt) } else { Err(mismatch) },
+{
+    let outcome = accept_explicit_revocation_receipt(requested, receipt, mismatch);
+    crate::mount_retirement::render_revocation(
+        outcome,
+        |confirmed: (u64, u64)| -> (output: Result<(u64, u64), E>)
+            ensures output == Ok(confirmed),
+        { Ok(confirmed) },
+        |error: E| -> (output: Result<(u64, u64), E>)
+            ensures output == Err(error),
+        { Err(error) },
+    )
+}
+
+// Model an arbitrary sequence of completed retirements. Later successes
+// cannot erase failures, which reach the shutdown reporter in input order.
+fn mount_retirement_failure_order<E: Copy, Report: FnOnce(Vec<E>) -> String>(
+    results: &[Option<E>], report: Report,
+) -> (outcome: Result<(),String>)
+    requires forall|errors: Vec<E>| errors@.len() > 0
+        && errors@ == results@.filter(|r: Option<E>| r.is_some()).map_values(|r: Option<E>| r.unwrap())
+        ==> report.requires((errors,)),
+    ensures if results@.filter(|r: Option<E>| r.is_some()).len() == 0 {
+        outcome == Ok(())
+    } else {
+        outcome matches Err(message) && exists|errors: Vec<E>|
+            errors@ == results@.filter(|r: Option<E>| r.is_some()).map_values(|r: Option<E>| r.unwrap())
+            && report.ensures((errors,), message)
+    },
+{
+    let mut failures = Vec::<E>::new();
+    let mut i = 0;
+    while i < results.len()
+        invariant 0 <= i <= results@.len(),
+            failures@ == results@.take(i as int).filter(|r: Option<E>| r.is_some())
+                .map_values(|r: Option<E>| r.unwrap()),
+        decreases results@.len() - i,
+    {
+        let ghost prefix = results@.take(i as int);
+        let observed = results[i];
+        let result = match observed {
+            Some(error) => Err(error),
+            None => Ok(()),
+        };
+        crate::mount_shutdown::record_retirement(&mut failures, result);
+        proof {
+            assert(results@.take(i as int + 1) =~= prefix.push(observed));
+            prefix.lemma_filter_push(observed, |r: Option<E>| r.is_some());
+            assert(failures@ =~= results@.take(i as int + 1).filter(|r: Option<E>| r.is_some())
+                .map_values(|r: Option<E>| r.unwrap()));
+        }
+        i += 1;
+    }
+    assert(results@.take(i as int) =~= results@);
+    crate::mount_shutdown::finish_retirement(failures, report)
+}
+
+}

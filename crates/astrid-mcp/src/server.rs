@@ -4,34 +4,63 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 use tokio::sync::RwLock;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 use astrid_core::retry::RetryConfig;
 
 use rmcp::service::{Peer, RoleClient, RunningService};
 
+use crate::capabilities::AstridClientHandler;
 use crate::capabilities::CapabilitiesHandler;
-use crate::capabilities::{AstridClientHandler, ServerNotice};
-use crate::config::{RestartPolicy, ServerConfig, ServersConfig, Transport};
+use crate::config::{RestartPolicy, ServerConfig, ServersConfig};
 use crate::error::{McpError, McpResult};
-mod startup;
+mod command;
+#[cfg(target_os = "linux")]
+mod linux_launch;
+mod native_stdio;
+#[cfg(target_os = "linux")]
+pub use crate::process_transport::launch_release_policy::{
+    LINUX_LAUNCH_READY, LINUX_LAUNCH_RELEASE,
+};
+#[cfg(target_os = "linux")]
+pub use linux_launch::{LINUX_LAUNCH_GATE_ARGUMENT, LINUX_SEALED_LAUNCH_GATE_ARGUMENT};
+#[cfg(target_os = "linux")]
+mod launch_lifetime;
+#[cfg(target_os = "linux")]
+mod parked_launch;
+#[cfg(target_os = "linux")]
+pub use launch_lifetime::NativeLaunchLifetime;
+#[cfg(all(test, unix))]
+mod pipe_tests;
+mod receipt_slot;
 mod stdio;
+mod stdio_policy;
+mod supervision;
+mod supervision_policy;
+use crate::server_process::build_unsandboxed_command;
 use crate::types::{ServerInfo, ToolDefinition};
-
-use tokio::sync::mpsc;
+pub(crate) use stdio::start_stdio;
+pub use stdio::{StartedStdio, StdioStart};
 
 mod catalog;
+mod catalog_update;
+mod peer_selection;
+pub(crate) mod tool_call;
 
 /// Type alias for a running MCP client service.
 type McpService = RunningService<RoleClient, AstridClientHandler>;
 
+#[path = "server_registration.rs"]
+mod registration;
+
+pub(crate) use registration::Registration;
+
 /// A running MCP server instance.
 pub(crate) struct RunningServer {
-    /// Server configuration.
-    pub config: ServerConfig,
+    registration: Arc<Registration>,
     /// Running rmcp service (handles child process lifecycle).
     service: Option<McpService>,
     /// Server info after initialization.
@@ -44,19 +73,39 @@ pub(crate) struct RunningServer {
     pub restart_count: u32,
     /// When the last restart attempt was made (for backoff calculations).
     pub last_restart_attempt: Option<Instant>,
+    /// Test-only publication token. Production handshakes leave this at zero.
+    #[cfg(test)]
+    pub(crate) marker: u64,
 }
 
 impl RunningServer {
     /// Create a new (not-yet-connected) running server.
+    ///
+    /// Test helpers use this when the registry key and `config.name` match.
+    #[cfg(test)]
     fn new(config: ServerConfig) -> Self {
+        let key = config.name.clone();
+        Self::with_key(key, config)
+    }
+
+    /// `key` is the registry name. Static configuration uses the map key even
+    /// when `config.name` differs, and this does not rewrite the stored record.
+    #[cfg(test)]
+    fn with_key(key: impl Into<String>, config: ServerConfig) -> Self {
+        Self::from_registration(Registration::new(key, config))
+    }
+
+    fn from_registration(registration: Registration) -> Self {
         Self {
-            config,
+            registration: Arc::new(registration),
             service: None,
             info: None,
             tools: Vec::new(),
             ready: false,
             restart_count: 0,
             last_restart_attempt: None,
+            #[cfg(test)]
+            marker: 0,
         }
     }
 
@@ -80,6 +129,9 @@ pub struct ServerManager {
     configs: ServersConfig,
     /// Running servers.
     running: Arc<RwLock<HashMap<String, RunningServer>>>,
+    supervision: std::sync::Mutex<supervision::Supervision>,
+    #[cfg(target_os = "linux")]
+    linux_launch: std::sync::OnceLock<linux_launch::LinuxLaunch>,
     /// Warning threshold for a graceful shutdown that remains owned until done.
     shutdown_timeout: std::time::Duration,
     /// Workspace root for sandbox writable directory.
@@ -99,6 +151,9 @@ pub struct ServerManager {
     /// [`SandboxPolicy::Off`] so they don't depend on host `bwrap` /
     /// `AppArmor` state.
     sandbox_policy_override: Option<astrid_workspace::SandboxPolicy>,
+    /// Test-only pause after a restart detaches the old registration.
+    #[cfg(test)]
+    restart_gap: std::sync::Mutex<Option<registration::PauseGate>>,
 }
 
 impl ServerManager {
@@ -109,10 +164,15 @@ impl ServerManager {
         Self {
             configs,
             running: Arc::new(RwLock::new(HashMap::new())),
+            supervision: std::sync::Mutex::default(),
+            #[cfg(target_os = "linux")]
+            linux_launch: std::sync::OnceLock::new(),
             shutdown_timeout,
             workspace_root: None,
             capsule_log_dir: None,
             sandbox_policy_override: None,
+            #[cfg(test)]
+            restart_gap: std::sync::Mutex::new(None),
         }
     }
 
@@ -129,10 +189,9 @@ impl ServerManager {
 
     /// Set the workspace root directory for sandbox writable access.
     ///
-    /// When the Linux sandbox builder runs, the sandboxed process can write
-    /// this directory. Untrusted non-Linux launches are refused before this
-    /// is used. If not set, the builder falls back to the server's `cwd` or
-    /// a system temp directory.
+    /// When sandboxing is active (`trusted: false`), the sandboxed process
+    /// will have write access to this directory. If not set, falls back
+    /// to the server's `cwd` or a system temp directory.
     #[must_use]
     pub fn with_workspace_root(mut self, root: PathBuf) -> Self {
         self.workspace_root = Some(root);
@@ -181,42 +240,34 @@ impl ServerManager {
     /// - The server configuration is not found
     /// - Binary verification fails
     pub async fn start(&self, name: &str) -> McpResult<()> {
+        self.start_registration(name).await.map(drop)
+    }
+
+    pub(crate) async fn start_registration(&self, name: &str) -> McpResult<Arc<Registration>> {
         crate::config::validate_server_name(name)?;
-
-        // Check if already running
-        {
-            let running = self.running.read().await;
-            if running.contains_key(name) {
-                return Err(McpError::ServerAlreadyRunning {
-                    name: name.to_string(),
-                });
-            }
+        if self.is_running(name).await {
+            return Err(McpError::ServerAlreadyRunning {
+                name: name.to_owned(),
+            });
         }
-
-        // Get configuration
+        // Clone the static record. The map key is the registry identity and
+        // may differ from `config.name`; loading must not rewrite either.
         let config = self
             .configs
             .get(name)
             .ok_or_else(|| McpError::ServerNotFound {
-                name: name.to_string(),
+                name: name.to_owned(),
             })?
             .clone();
 
         info!(server = name, "Registering MCP server");
-
-        // Verify binary hash if configured
-        if let Err(e) = config.verify_binary() {
-            error!(server = name, error = %e, "Binary verification failed");
-            return Err(e);
-        }
-
-        // Store in running map (not yet connected)
-        {
-            let mut running = self.running.write().await;
-            running.insert(name.to_string(), RunningServer::new(config));
-        }
-
-        Ok(())
+        self.insert_registration(
+            name,
+            config,
+            #[cfg(target_os = "linux")]
+            None,
+        )
+        .await
     }
 
     /// Add a server configuration dynamically and register it.
@@ -224,101 +275,67 @@ impl ServerManager {
     /// # Errors
     /// Returns an error if the server is already running.
     pub async fn add_server(&self, name: &str, config: ServerConfig) -> McpResult<()> {
-        crate::config::validate_server_name(name)?;
-        if name != config.name {
-            return Err(McpError::ConfigError(format!(
-                "server name mismatch: key '{name}' does not match config name '{}'",
-                config.name
-            )));
-        }
-
-        let mut running = self.running.write().await;
-        if running.contains_key(name) {
-            return Err(McpError::ServerAlreadyRunning {
-                name: name.to_string(),
-            });
-        }
-
-        info!(server = name, "Dynamically registering MCP server");
-
-        if let Err(e) = config.verify_binary() {
-            error!(server = name, error = %e, "Binary verification failed");
-            return Err(e);
-        }
-
-        running.insert(name.to_string(), RunningServer::new(config));
-        Ok(())
+        self.register(name, config).await.map(drop)
     }
 
-    /// Establish the actual MCP connection for a registered server.
-    ///
-    /// Spawns the child process, performs the MCP handshake, and fetches
-    /// the tool list from the server.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    /// - The server is not registered
-    /// - The transport cannot be created
-    /// - The MCP handshake fails
-    pub(crate) async fn connect_server(
+    pub(crate) async fn register(
         &self,
         name: &str,
-        handler: Arc<CapabilitiesHandler>,
-        notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
-    ) -> McpResult<()> {
-        let config = {
-            let running = self.running.read().await;
-            let server = running
-                .get(name)
-                .ok_or_else(|| McpError::ServerNotRunning {
-                    name: name.to_string(),
-                })?;
-            server.config.clone()
-        };
-
-        let connected = match config.transport {
-            Transport::Stdio => {
-                self.connect_stdio_server(name, &config, handler, notice_tx)
-                    .await
-            },
-            Transport::Sse => Err(McpError::ConfigError(
-                "SSE transport not yet supported; enable `transport-streamable-http-client` \
-                     feature in rmcp"
-                    .to_string(),
-            )),
-        };
-
-        if let Err(error) = connected {
-            if let Err(cleanup_error) = self.stop(name).await {
-                error!(
-                    server = name,
-                    connection_error = %error,
-                    cleanup_error = %cleanup_error,
-                    "Failed to clean up partially connected MCP server"
-                );
-            }
-            return Err(error);
-        }
-
-        Ok(())
+        config: ServerConfig,
+    ) -> McpResult<Arc<Registration>> {
+        self.register_with_package(
+            name,
+            config,
+            #[cfg(target_os = "linux")]
+            None,
+        )
+        .await
     }
 
-    /// Build the command for an untrusted Linux launch.
+    pub(crate) async fn registration(&self, name: &str) -> Option<Arc<Registration>> {
+        self.running
+            .read()
+            .await
+            .get(name)
+            .map(|server| Arc::clone(&server.registration))
+    }
+
+    /// Finish the MCP handshake for one registration.
+    pub(crate) async fn connect_server(
+        &self,
+        registration: &Arc<Registration>,
+        handler: Arc<CapabilitiesHandler>,
+        catalog: Option<Weak<ServerManager>>,
+    ) -> McpResult<()> {
+        self.connect_server_with_stdio_start(registration, handler, catalog, start_stdio)
+            .await
+    }
+
+    pub(crate) async fn connect_server_with_stdio_start(
+        &self,
+        target: &Arc<Registration>,
+        handler: Arc<CapabilitiesHandler>,
+        catalog: Option<Weak<ServerManager>>,
+        start: impl FnOnce(StdioStart<'_>) -> McpResult<StartedStdio> + Send,
+    ) -> McpResult<()> {
+        registration::connect_registered(self, target, handler, catalog, start).await
+    }
+
+    /// Build a sandboxed `tokio::process::Command` for an untrusted server.
     ///
-    /// Required policy wraps with bubblewrap, scrubs the environment, and
-    /// hides `~/.astrid/`. `SandboxPolicy::Off` returns the resolved binary
-    /// directly and is not confinement. Non-Linux admission refuses an
-    /// untrusted launch before this builder runs, so `off` does not admit it.
-    /// A direct call on macOS under required policy can still build a
-    /// Seatbelt prefix; production admission does not use that path.
+    /// Applies OS-level sandboxing (bwrap on Linux, sandbox-exec on macOS),
+    /// scrubs inherited environment variables, and hides `~/.astrid/`.
     #[allow(clippy::too_many_lines)]
     fn build_sandboxed_command(
         &self,
         name: &str,
         command: &str,
         config: &ServerConfig,
-    ) -> McpResult<tokio::process::Command> {
+        allow_network: bool,
+        #[cfg(target_os = "linux")] package: Option<
+            &astrid_core::native_executable::PackageExecutable,
+        >,
+    ) -> McpResult<command::PreparedStdio> {
         use astrid_workspace::ProcessSandboxConfig;
 
         // config.cwd doubles as both the sandbox writable root and the process CWD.
@@ -344,14 +361,27 @@ impl ServerManager {
             ),
         })?;
 
-        // Resolve ~/.astrid/ path - this is mandatory for untrusted servers.
+        // Hosted Linux supplies the exact lifecycle-selected home.
+        #[cfg(target_os = "linux")]
+        let launch = self.linux_launch.get();
+        #[cfg(target_os = "linux")]
+        let astrid_home = match launch {
+            Some(launch) => launch.home.root().to_owned(),
+            None => Self::resolve_astrid_home()?,
+        };
+        #[cfg(not(target_os = "linux"))]
         let astrid_home = Self::resolve_astrid_home()?;
         Self::validate_sandbox_path(&astrid_home, "astrid_home")?;
 
         // Build sandbox config
         let mut sandbox_config = ProcessSandboxConfig::new(&writable_root)
-            .with_network(config.allow_network)
+            .with_network(allow_network)
             .with_protected_runtime_home(astrid_home);
+        #[cfg(target_os = "linux")]
+        if let Some(launch) = launch {
+            sandbox_config =
+                sandbox_config.with_protected_lifecycle_control(launch.control.clone());
+        }
         if let Some(policy) = self.sandbox_policy_override {
             sandbox_config = sandbox_config.with_policy(policy);
         }
@@ -386,10 +416,19 @@ impl ServerManager {
         // The sandbox uses a fixed, minimal PATH that won't include nvm/pyenv/etc.
         // Resolution happens before sandbox_prefix() so we can add the binary's
         // parent directory to the sandbox read allowlist.
-        let resolved_command = which::which(command).map_err(|e| McpError::ServerStartFailed {
-            name: name.to_string(),
-            reason: format!("Cannot resolve binary '{command}': {e}"),
-        })?;
+        let lookup = || {
+            which::which(command).map_err(|e| McpError::ServerStartFailed {
+                name: name.to_string(),
+                reason: format!("Cannot resolve binary '{command}': {e}"),
+            })
+        };
+        #[cfg(target_os = "linux")]
+        let resolved_command = match package {
+            Some(pin) => pin.path().to_owned(),
+            None => lookup()?,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let resolved_command = lookup()?;
         Self::validate_sandbox_path(&resolved_command, "resolved binary")?;
 
         // Ensure the binary's parent directory is readable inside the sandbox.
@@ -420,62 +459,38 @@ impl ServerManager {
         // Get sandbox prefix (bwrap/sandbox-exec args).
         //
         // Under the default `SandboxPolicy::Required` policy this errors
-        // out when the OS sandbox is unavailable. The workspace error still
-        // tells other capsules to set `ASTRID_SANDBOX_POLICY=off`. Untrusted
-        // Linux MCP refuses that policy before this builder, so the reason
-        // keeps the diagnostic and drops that escape.
+        // out when the OS sandbox is unavailable — the error carries the
+        // operator-facing remediation hint (sysctl command on Ubuntu
+        // 24.04+, package-install on other distros, or explicit policy
+        // override). We surface that message verbatim instead of wrapping
+        // it in a misleading "path validation failed" label.
         //
-        // `Off` returns `Ok(None)`. Linux untrusted MCP startup refuses
-        // that policy before calling this builder, so this is not
-        // permission to spawn. Non-MCP capsules still use the helper.
+        // Under `Off` the call returns `Ok(None)` silently. Either
+        // way we don't double-log here.
         let sandbox_prefix =
             sandbox_config
                 .sandbox_prefix()
-                .map_err(|error| McpError::ServerStartFailed {
+                .map_err(|e| McpError::ServerStartFailed {
                     name: name.to_string(),
-                    reason: startup::sandbox_unavailable_without_off_escape(&error.to_string()),
-                })?;
+                    reason: native_stdio::sandbox_unavailable_without_off_escape(&e.to_string()),
+                });
 
-        // Build the command
-        let mut cmd = if let Some(prefix) = sandbox_prefix {
-            let mut cmd = tokio::process::Command::from(prefix.into_command());
-            cmd.arg(&resolved_command);
-            cmd.args(&config.args);
-            cmd
-        } else {
-            // Constructor arm for `SandboxPolicy::Off`. Tests inspect this
-            // command without spawning. Linux untrusted startup refuses
-            // `Off` before calling this builder.
-            let mut cmd = tokio::process::Command::new(&resolved_command);
-            cmd.args(&config.args);
-            cmd
-        };
+        let mut prepared = command::assemble_child(
+            sandbox_prefix,
+            &resolved_command,
+            &config.args,
+            #[cfg(target_os = "linux")]
+            launch,
+            #[cfg(target_os = "linux")]
+            package,
+        )?;
+        let cmd = &mut prepared.command;
 
-        // Environment scrubbing: clear inherited env, re-add safe vars.
-        cmd.env_clear();
-
-        // Use a fixed PATH so the parent process can't influence binary
-        // resolution inside the sandbox. HOME/USER/SHELL/TERM/LANG are
-        // identity/locale vars that are safe to forward from the parent.
-        cmd.env("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
-        for var in &["HOME", "USER", "SHELL", "TERM", "LANG"] {
-            if let Ok(val) = std::env::var(var) {
-                cmd.env(var, val);
-            }
-        }
-
-        // Apply config env vars (filtered through blocklist)
-        for (key, value) in &config.env {
-            if astrid_core::env_policy::is_blocked_spawn_env(key) {
-                warn!(
-                    server = %name,
-                    key = %key,
-                    "Ignoring blocked env var from server config"
-                );
-                continue;
-            }
-            cmd.env(key, value);
-        }
+        #[cfg(target_os = "linux")]
+        let gated = prepared.gated.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let gated = false;
+        crate::launch_environment::configure(cmd, name, &config.env, gated)?;
 
         // Always set CWD to the writable_root. If config.cwd was set, it was
         // used as writable_root (highest priority). Otherwise, the fallback
@@ -486,11 +501,11 @@ impl ServerManager {
         info!(
             server = name,
             writable_root = %writable_root.display(),
-            allow_network = config.allow_network,
+            allow_network,
             "Spawning sandboxed MCP server"
         );
 
-        Ok(cmd)
+        Ok(prepared)
     }
 
     /// Validate a path for use in sandbox configuration.
@@ -540,15 +555,46 @@ impl ServerManager {
     /// Returns an error if the server is not running or not connected.
     pub async fn get_peer(&self, name: &str) -> McpResult<Peer<RoleClient>> {
         let running = self.running.read().await;
-        let server = running
-            .get(name)
-            .ok_or_else(|| McpError::ServerNotRunning {
-                name: name.to_string(),
-            })?;
+        peer_selection::select(&running, name, RunningServer::peer)
+            .map_err(|error| Self::lookup_error(name, &error))
+    }
 
-        server.peer().ok_or_else(|| {
-            McpError::ConnectionFailed(format!("Server {name} is registered but not connected"))
+    pub(crate) async fn bind_call<'a>(
+        &self,
+        name: &str,
+        call: tool_call::ToolCall<'a, serde_json::Value>,
+    ) -> McpResult<tool_call::RoutedCall<'a, Peer<RoleClient>, serde_json::Value>> {
+        let running = self.running.read().await;
+        tool_call::bind(&running, name, call, RunningServer::peer)
+            .map_err(|error| Self::lookup_error(name, &error))
+    }
+
+    pub(crate) async fn bind_registered_call<'a>(
+        &self,
+        registration: &Arc<Registration>,
+        call: tool_call::ToolCall<'a, serde_json::Value>,
+    ) -> McpResult<tool_call::RoutedCall<'a, Peer<RoleClient>, serde_json::Value>> {
+        let running = self.running.read().await;
+        let name = registration.key();
+        tool_call::bind(&running, name, call, |row| {
+            tool_call::current_peer(
+                row,
+                Arc::ptr_eq(&row.registration, registration),
+                RunningServer::peer,
+            )
         })
+        .map_err(|error| Self::lookup_error(name, &error))
+    }
+
+    fn lookup_error(name: &str, error: &peer_selection::LookupError) -> McpError {
+        match error {
+            peer_selection::LookupError::Missing => McpError::ServerNotRunning {
+                name: name.to_owned(),
+            },
+            peer_selection::LookupError::Disconnected => {
+                McpError::ConnectionFailed(format!("Server {name} is registered but not connected"))
+            },
+        }
     }
 
     /// Stop a server.
@@ -564,22 +610,47 @@ impl ServerManager {
     pub async fn stop(&self, name: &str) -> McpResult<()> {
         let server = {
             let mut running = self.running.write().await;
-            running
+            let server = running
                 .remove(name)
                 .ok_or_else(|| McpError::ServerNotRunning {
                     name: name.to_string(),
-                })?
+                })?;
+            server.registration.cancel_negotiation();
+            server
         };
 
         self.stop_owned(name, server).await
+    }
+
+    pub(crate) async fn stop_registration(&self, target: &Arc<Registration>) -> McpResult<()> {
+        let owned = {
+            let mut running = self.running.write().await;
+            target.cancel_negotiation();
+            registration::take_matching(&mut running, target)
+        };
+        if let Some(server) = owned {
+            self.stop_owned(target.key(), server).await
+        } else {
+            target.wait_for_termination().await
+        }
     }
 
     /// Close a server already removed from the running map.
     ///
     /// The map entry is removed before close so a slow process-tree teardown
     /// cannot make the old generation appear available for restart.
-    async fn stop_owned(&self, name: &str, mut server: RunningServer) -> McpResult<()> {
+    async fn stop_owned(&self, name: &str, server: RunningServer) -> McpResult<()> {
+        Self::stop_owned_with_timeout(name, server, self.shutdown_timeout).await
+    }
+
+    async fn stop_owned_with_timeout(
+        name: &str,
+        mut server: RunningServer,
+        shutdown_timeout: std::time::Duration,
+    ) -> McpResult<()> {
         info!(server = name, "Stopping MCP server");
+        server.registration.cancel_negotiation();
+        let mut failure = None;
 
         // Gracefully close the MCP session before dropping. Never abandon this
         // future on a timeout: rmcp closes the transport here, and its child
@@ -587,15 +658,15 @@ impl ServerManager {
         if let Some(ref mut service) = server.service {
             let close = service.close();
             tokio::pin!(close);
-            let result = if self.shutdown_timeout.is_zero() {
+            let result = if shutdown_timeout.is_zero() {
                 close.await
             } else {
                 tokio::select! {
                     result = &mut close => result,
-                    () = tokio::time::sleep(self.shutdown_timeout) => {
+                    () = tokio::time::sleep(shutdown_timeout) => {
                         warn!(
                             server = name,
-                            threshold_secs = self.shutdown_timeout.as_secs(),
+                            threshold_secs = shutdown_timeout.as_secs(),
                             "MCP session close exceeded warning threshold; continuing to await owned cleanup"
                         );
                         close.await
@@ -605,16 +676,17 @@ impl ServerManager {
             match result {
                 Ok(reason) => info!(server = name, ?reason, "MCP session closed gracefully"),
                 Err(error) => {
-                    return Err(McpError::ConnectionFailed(format!(
+                    failure = Some(McpError::ConnectionFailed(format!(
                         "MCP session close task failed for {name}: {error}"
                     )));
                 },
             }
         }
 
+        let registration = Arc::clone(&server.registration);
         drop(server);
-
-        Ok(())
+        registration.wait_for_termination().await?;
+        failure.map_or(Ok(()), Err)
     }
 
     /// Restart a server: stop → start → connect.
@@ -628,31 +700,28 @@ impl ServerManager {
         &self,
         name: &str,
         handler: Arc<CapabilitiesHandler>,
-        notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
+        catalog: Option<Weak<ServerManager>>,
     ) -> McpResult<()> {
-        // Remember the previous restart count.
-        let prev_count = {
-            let running = self.running.read().await;
-            running.get(name).map_or(0, |s| s.restart_count)
-        };
-
-        // Stop if running.
-        if self.is_running(name).await {
-            self.stop(name).await?;
-        }
-
-        // Register + connect.
-        self.start(name).await?;
-        self.connect_server(name, handler, notice_tx).await?;
-
-        // Restore and increment restart count.
-        let new_count = prev_count.saturating_add(1);
-        {
+        let previous = {
             let mut running = self.running.write().await;
-            if let Some(server) = running.get_mut(name) {
-                server.restart_count = new_count;
+            #[cfg(target_os = "linux")]
+            if running
+                .get(name)
+                .is_some_and(|server| server.registration.package().is_some())
+            {
+                return Err(McpError::AuthorizationFailed {
+                    reason: "native MCP package restart requires its capsule owner".to_owned(),
+                });
             }
+            running.remove(name)
+        };
+        let prev_count = previous.as_ref().map_or(0, |server| server.restart_count);
+        if let Some(server) = previous {
+            self.stop_owned(name, server).await?;
         }
+        let registration = registration::reregister(self, name, handler, catalog).await?;
+        let new_count = prev_count.saturating_add(1);
+        registration::note_restart(self, &registration, new_count, None).await;
 
         info!(server = name, restart_count = new_count, "Server restarted");
         Ok(())
@@ -784,7 +853,7 @@ impl ServerManager {
         &self,
         name: &str,
         handler: Arc<CapabilitiesHandler>,
-        notice_tx: Option<mpsc::UnboundedSender<ServerNotice>>,
+        catalog: Option<Weak<ServerManager>>,
     ) -> McpResult<bool> {
         let Some(config) = self.configs.get(name) else {
             return Ok(false);
@@ -798,6 +867,10 @@ impl ServerManager {
             let Some(server) = running.get(name) else {
                 return Ok(false);
             };
+            #[cfg(target_os = "linux")]
+            if server.registration.package().is_some() {
+                return Ok(false);
+            }
             let count = server.restart_count;
             let last_attempt = server.last_restart_attempt;
 
@@ -829,29 +902,12 @@ impl ServerManager {
             (count, server)
         };
         self.stop_owned(name, previous_server).await?;
-        // Write lock released. The server entry is gone, so any concurrent
-        // caller will see restart_count = 0 (map_or default) but the server
-        // is absent, and `start()` will re-register it fresh.
-
-        // Re-register (validates config, verifies binary hash).
-        self.start(name).await?;
-
-        // Establish MCP connection (process spawn + handshake).
-        if let Err(e) = self.connect_server(name, handler, notice_tx).await {
-            // Clean up the registered-but-not-connected entry.
-            let _ = self.stop(name).await;
-            return Err(e);
-        }
-
-        // Set the incremented restart count and record the attempt timestamp.
+        // The removed registration is no longer the map entry. A replacement
+        // inserted before re-registration keeps the name; this attempt then
+        // stops without publishing over it or removing it.
+        let registration = registration::reregister(self, name, handler, catalog).await?;
         let new_count = prev_count.saturating_add(1);
-        {
-            let mut running = self.running.write().await;
-            if let Some(server) = running.get_mut(name) {
-                server.restart_count = new_count;
-                server.last_restart_attempt = Some(Instant::now());
-            }
-        }
+        registration::note_restart(self, &registration, new_count, Some(Instant::now())).await;
 
         info!(
             server = name,
@@ -881,6 +937,11 @@ impl ServerManager {
     pub fn configured_count(&self) -> usize {
         self.configs.servers.len()
     }
+
+    #[cfg(test)]
+    pub(crate) fn arm_restart_pause(&self) -> registration::PausePermit {
+        registration::arm_pause(&self.restart_gap)
+    }
 }
 
 impl std::fmt::Debug for ServerManager {
@@ -898,3 +959,7 @@ mod tests;
 #[cfg(test)]
 #[path = "server_security_tests.rs"]
 mod security_tests;
+
+#[cfg(test)]
+#[path = "server_registration_tests.rs"]
+mod registration_tests;

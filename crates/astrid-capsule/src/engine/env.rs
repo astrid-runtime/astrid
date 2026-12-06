@@ -12,6 +12,8 @@ use crate::error::CapsuleResult;
 use crate::manifest::{CapsuleManifest, EnvDef};
 use crate::registry::RuntimeScope;
 
+use super::env_owner::ActivationOwner;
+
 /// Build an [`OnboardingField`] from a manifest [`EnvDef`].
 ///
 /// Shared between `WasmEngine` and `McpHostEngine` so both resolve
@@ -140,18 +142,25 @@ pub(crate) async fn resolve_env(
         Some(RuntimeScope::Principal(uid)) => Some(uid),
         Some(RuntimeScope::SystemResident) | None => None,
     };
-    let assert_owner = |uid| match ctx
-        .principal_directory
-        .with_live_uid_binding(uid, |alias| Ok(alias == &ctx.principal))
-    {
-        Ok(Some(true)) => Ok(uid),
-        _ => Err(crate::error::CapsuleError::ExecutionFailed(format!(
+    let still_owns_alias = |uid| {
+        matches!(
+            ctx.principal_directory
+                .with_live_uid_binding(uid, |alias| Ok(alias == &ctx.principal)),
+            Ok(Some(true)),
+        )
+    };
+    let owner_changed = || {
+        crate::error::CapsuleError::ExecutionFailed(format!(
             "cannot resolve capsule '{}' environment: principal '{}' changed owners or is unavailable",
             manifest.package.name, ctx.principal,
-        ))),
+        ))
     };
-    let owner = match expected_owner {
-        Some(uid) => Some(assert_owner(uid)?),
+    let pinned = match expected_owner {
+        Some(uid) => Some(ActivationOwner::admit(uid, still_owns_alias).ok_or_else(owner_changed)?),
+        None => None,
+    };
+    let owner = match &pinned {
+        Some(owner) => Some(owner.uid()),
         None => ctx.principal_directory.uid_for(&ctx.principal).ok(),
     };
     let mut resolved = HashMap::new();
@@ -188,9 +197,13 @@ pub(crate) async fn resolve_env(
         }
     }
 
-    if let Some(uid) = expected_owner {
-        assert_owner(uid)?;
-    }
+    let configuration = (resolved, onboarding_fields);
+    let (resolved, onboarding_fields) = match pinned {
+        Some(owner) => owner
+            .finish(configuration, still_owns_alias)
+            .ok_or_else(owner_changed)?,
+        None => configuration,
+    };
     if !onboarding_fields.is_empty() {
         let missing_display: String = onboarding_fields
             .iter()
@@ -230,6 +243,8 @@ pub(crate) async fn resolve_env(
 
 #[cfg(test)]
 mod tests {
+    mod rebind;
+
     use std::sync::Arc;
 
     use super::*;

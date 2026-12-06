@@ -1,3 +1,10 @@
+mod command_grant;
+mod command_path;
+#[cfg(target_os = "linux")]
+pub use command_path::NativePackageEntries;
+mod launch_scope;
+mod network;
+
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,20 +17,25 @@ use crate::context::CapsuleContext;
 use crate::error::{CapsuleError, CapsuleResult};
 use crate::manifest::{CapsuleManifest, McpServerDef};
 
-use astrid_mcp::SecureMcpClient;
+use astrid_core::{PrincipalId, PrincipalUid};
+use astrid_mcp::{McpError, SecureMcpClient, StdioStart};
 
-pub(super) fn runtime_server_id(
-    capsule: &str,
-    server: &str,
-    runtime_id: &crate::registry::RuntimeId,
-) -> String {
-    let scope = match runtime_id.key().scope() {
-        crate::registry::RuntimeScope::Principal(uid) => format!("principal-{uid}"),
-        crate::registry::RuntimeScope::SystemResident => "system".to_string(),
-    };
-    format!(
-        "capsule:{capsule}:server-{server}:{scope}:generation-{}",
-        runtime_id.generation()
+use crate::registry::RuntimeScope;
+
+use crate::registry::generation::RuntimeId as RegistryId;
+
+#[path = "mcp_registration.rs"]
+mod registration;
+
+pub(super) fn runtime_server_id(server: &str, runtime_id: &crate::registry::RuntimeId) -> String {
+    registration::runtime_name(
+        runtime_id,
+        server,
+        crate::capsule::CapsuleId::as_str,
+        |scope| match scope {
+            crate::registry::RuntimeScope::Principal(uid) => Some(uid.to_string()),
+            crate::registry::RuntimeScope::SystemResident => None,
+        },
     )
 }
 
@@ -41,14 +53,27 @@ pub struct McpHostEngine {
     manifest: Arc<CapsuleManifest>,
     server_def: McpServerDef,
     capsule_dir: PathBuf,
+    #[cfg(target_os = "linux")]
+    archive: Option<Arc<NativePackageEntries>>,
     mcp_client: SecureMcpClient,
     /// Unique to one authority-scoped runtime incarnation. Never keyed by
     /// capsule name alone, which would let one principal replace another's
     /// process in the global MCP manager.
     teardown: McpTeardown,
-    pending_config: Option<astrid_mcp::ServerConfig>,
+    pending: Option<PreparedMcpStart>,
     cancelled: CancellationToken,
+    #[cfg(target_os = "linux")]
+    native_lifetime: astrid_mcp::NativeLaunchLifetime,
     runtime_id: Option<crate::registry::RuntimeId>,
+}
+
+struct PreparedMcpStart {
+    config: astrid_mcp::ServerConfig,
+    #[cfg(target_os = "linux")]
+    package: Option<astrid_core::native_executable::PackageExecutable>,
+    scope: RuntimeScope,
+    principal: PrincipalId,
+    directory: astrid_storage::PrincipalDirectory,
 }
 
 impl McpHostEngine {
@@ -72,12 +97,39 @@ impl McpHostEngine {
             manifest,
             server_def,
             capsule_dir,
-            teardown: McpTeardown::new(mcp_client.clone()),
+            #[cfg(target_os = "linux")]
+            archive: None,
+            teardown: McpTeardown::new(),
             mcp_client,
-            pending_config: None,
+            pending: None,
             cancelled: CancellationToken::new(),
+            #[cfg(target_os = "linux")]
+            native_lifetime: astrid_mcp::NativeLaunchLifetime::default(),
             runtime_id: None,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_native_package_entries(
+        mut self,
+        archive: Option<Arc<NativePackageEntries>>,
+    ) -> Self {
+        if let Some(package) = archive.as_deref() {
+            self.native_lifetime = self.native_lifetime.with_publication(package.publication());
+        }
+        self.archive = archive;
+        self
+    }
+
+    fn close_lifetime(&self) {
+        #[cfg(target_os = "linux")]
+        self.native_lifetime.cancel();
+        self.cancelled.cancel();
+    }
+
+    #[cfg(test)]
+    pub(super) fn prepared_config(&self) -> Option<&astrid_mcp::ServerConfig> {
+        self.pending.as_ref().map(|pending| &pending.config)
     }
 
     #[must_use]
@@ -88,38 +140,16 @@ impl McpHostEngine {
         self.runtime_id = runtime_id;
         self
     }
-
-    /// Network switch stored by a successful `load`.
-    ///
-    /// `None` means preparation did not finish, so activation has no server
-    /// to start. Supported native stdio manifests store `false`.
-    #[cfg(test)]
-    pub(crate) fn prepared_allow_network(&self) -> Option<bool> {
-        self.pending_config
-            .as_ref()
-            .map(|config| config.allow_network)
-    }
-
-    /// Resolved stdio command stored by a successful `load`.
-    ///
-    /// `None` means preparation did not finish. Reading it does not spawn.
-    /// Only unix tests call this. Windows clippy builds the test crate and
-    /// rejects an unused accessor.
     #[cfg(all(test, unix))]
     pub(crate) fn prepared_command(&self) -> Option<&str> {
-        self.pending_config
+        self.pending
             .as_ref()
-            .and_then(|config| config.command.as_deref())
+            .and_then(|pending| pending.config.command.as_deref())
     }
 
-    /// Trust bit stored by a successful `load`.
-    ///
-    /// Capsule manifests have no trust field. A prepared host engine is
-    /// always untrusted. Only unix tests call this. Windows clippy builds
-    /// the test crate and rejects an unused accessor.
     #[cfg(all(test, unix))]
     pub(crate) fn prepared_trusted(&self) -> Option<bool> {
-        self.pending_config.as_ref().map(|config| config.trusted)
+        self.pending.as_ref().map(|pending| pending.config.trusted)
     }
 }
 
@@ -135,95 +165,47 @@ impl ExecutionEngine for McpHostEngine {
             })?
             .clone();
 
-        // 1. Explicitly verify if the host_process capability was granted in the manifest.
-        // We check against the *original* command name *before* any path resolution occurs.
-        // This prevents malicious capsules from bypassing checks by naming directories
-        // with substrings of allowed commands (e.g., `./bin/npx-compat/`).
-        let is_granted = self.manifest.capabilities.host_process.iter().any(|cmd| {
-            original_command_str == *cmd || original_command_str.starts_with(&format!("{cmd} "))
-        });
-
-        if !is_granted {
+        // The manifest supplies process arguments separately from the executable.
+        if !command_grant::allows(
+            &original_command_str,
+            &self.manifest.capabilities.host_process,
+        ) {
             return Err(CapsuleError::UnsupportedEntryPoint(format!(
                 "Security Check Failed: host_process capability for '{}' was not declared in the manifest.",
                 original_command_str
             )));
         }
 
-        // Native process sandboxes expose only an on/off network switch.
-        // Domain, bind, and outbound TCP grants name destinations this
-        // switch cannot enforce, so they are refused before any process
-        // configuration is stored. Uplink is not a destination grant: a
-        // supported manifest still prepares, with the switch left off.
-        if !self.manifest.capabilities.net.is_empty()
-            || !self.manifest.capabilities.net_bind.is_empty()
-            || !self.manifest.capabilities.net_connect.is_empty()
-        {
+        // Native process sandboxes expose an on/off network switch. A
+        // destination grant must never be widened to that switch.
+        let Some(settings) = network::admit(
+            &self.manifest.capabilities.net,
+            &self.manifest.capabilities.net_bind,
+            &self.manifest.capabilities.net_connect,
+        ) else {
             return Err(CapsuleError::UnsupportedEntryPoint(
                 "native stdio MCP cannot enforce destination-scoped network access; use an Astrid WASM component for network requests".into(),
             ));
-        }
+        };
 
-        let mut command_str = original_command_str.clone();
-
-        // 2. Fat Binary Resolution:
-        // If the command is a relative path (e.g. "./bin/my-tool") that exists locally within
-        // the capsule directory, check if it's a directory. If it is, append the host's target triple.
-        //
-        // Absolute paths to system binaries (e.g. "/opt/homebrew/opt/node@22/bin/node")
-        // are allowed if they were explicitly declared in the host_process capability.
-        // These are already validated in step 1 and don't need path traversal checks.
-        let is_absolute_system_binary = std::path::Path::new(&command_str).is_absolute();
-
-        let local_cmd_path = self.capsule_dir.join(&command_str);
-
-        // Prevent path traversal outside the capsule directory (skip for system binaries)
-        if !is_absolute_system_binary
-            && let Ok(canonical_cmd) = local_cmd_path.canonicalize()
-            && let Ok(canonical_capsule_dir) = self.capsule_dir.canonicalize()
-        {
-            if !canonical_cmd.starts_with(&canonical_capsule_dir) {
-                return Err(CapsuleError::UnsupportedEntryPoint(format!(
-                    "Path traversal detected: command '{}' escapes the capsule directory.",
-                    command_str
-                )));
+        #[cfg(target_os = "linux")]
+        let (command_str, package) = if self.mcp_client.server_manager().has_hosted_linux_launch() {
+            match self.archive.as_deref() {
+                Some(archive) => command_path::resolve_archived(
+                    &original_command_str,
+                    &self.capsule_dir,
+                    &archive.inventory,
+                )?,
+                None => command_path::resolve_hosted(&original_command_str, &self.capsule_dir)?,
             }
-
-            if canonical_cmd.is_dir() {
-                let host_triple = env!("TARGET"); // Injected by cargo at build time
-                let arch_slice = canonical_cmd.join(host_triple);
-
-                // Ensure it is a regular file and canonicalize to check symlinks don't escape
-                if arch_slice.is_file() {
-                    if let Ok(canon_slice) = arch_slice.canonicalize() {
-                        if !canon_slice.starts_with(&canonical_capsule_dir) {
-                            return Err(CapsuleError::UnsupportedEntryPoint(format!(
-                                "Fat binary slice '{}' resolves outside the capsule boundary.",
-                                host_triple
-                            )));
-                        }
-                        info!(
-                            "Fat binary resolved: using {} slice for {}",
-                            host_triple, command_str
-                        );
-                        command_str = canon_slice.to_string_lossy().to_string();
-                    } else {
-                        return Err(CapsuleError::UnsupportedEntryPoint(format!(
-                            "Failed to resolve fat binary slice for the current architecture: {}",
-                            host_triple
-                        )));
-                    }
-                } else {
-                    return Err(CapsuleError::UnsupportedEntryPoint(format!(
-                        "Fat binary directory '{}' does not contain a valid slice for the current architecture: {}",
-                        command_str, host_triple
-                    )));
-                }
-            } else if canonical_cmd.is_file() {
-                // It's a local file, just use the absolute path directly to be safe
-                command_str = canonical_cmd.to_string_lossy().to_string();
-            }
-        }
+        } else {
+            (
+                command_path::resolve(&original_command_str, &self.capsule_dir)?,
+                None,
+            )
+        };
+        #[cfg(not(target_os = "linux"))]
+        let command_str = command_path::resolve(&original_command_str, &self.capsule_dir)?;
 
         info!(
             capsule = %self.manifest.package.name,
@@ -237,7 +219,6 @@ impl ExecutionEngine for McpHostEngine {
                 "MCP host engine requires a preallocated runtime generation".to_string(),
             )
         })?;
-        // Resolve [env] for the admitted runtime before preparing the process.
         let resolved_env = super::resolve_env(
             &self.manifest,
             ctx,
@@ -246,8 +227,7 @@ impl ExecutionEngine for McpHostEngine {
             Some(runtime_id.key().scope()),
         )
         .await?;
-        let server_id =
-            runtime_server_id(&self.manifest.package.name, &self.server_def.id, runtime_id);
+        let server_id = runtime_server_id(&self.server_def.id, runtime_id);
 
         // `trusted` stays at its default of false. A capsule manifest has no
         // trust bit, so a host engine cannot opt out of the native stdio gate.
@@ -258,41 +238,113 @@ impl ExecutionEngine for McpHostEngine {
             env: resolved_env,
             cwd: Some(self.capsule_dir.clone()),
             restart_policy: astrid_mcp::RestartPolicy::Always, // Host engines should restart on crash
-            allow_network: false,
+            transport: astrid_mcp::Transport::Stdio,
+            trusted: settings.trusted,
+            allow_network: settings.allow_network,
             ..Default::default()
         };
 
         // Loading validates and prepares the process definition. The process is
         // started only when the candidate generation is activated, so a failed
         // replacement never runs alongside the current generation.
-        self.pending_config = Some(config);
+        self.pending = Some(PreparedMcpStart {
+            config,
+            #[cfg(target_os = "linux")]
+            package,
+            scope: runtime_id.key().scope(),
+            principal: ctx.principal.clone(),
+            directory: ctx.principal_directory.clone(),
+        });
 
         Ok(())
     }
 
     async fn activate(&mut self) -> CapsuleResult<()> {
-        let config = self.pending_config.take().ok_or_else(|| {
+        let PreparedMcpStart {
+            config,
+            #[cfg(target_os = "linux")]
+            package,
+            scope,
+            principal,
+            directory,
+        } = self.pending.take().ok_or_else(|| {
             CapsuleError::ExecutionFailed("MCP server has not been prepared".to_string())
         })?;
         let server_id = config.name.clone();
         // Record ownership before the first await. If activation is cancelled
         // or times out halfway through process startup, request_cancel/unload
         // can still synchronously find and reclaim the manager entry.
-        if !self.teardown.register(server_id.clone()) {
+        let Some(mut activation) = self.teardown.register(server_id.clone()) else {
             return Err(CapsuleError::ExecutionFailed(
                 "MCP runtime generation was retired before activation".to_string(),
             ));
+        };
+        let start = |start: StdioStart<'_>| {
+            let start_principal = |uid, start: StdioStart<'_>| {
+                directory
+                    .with_bound_input(&principal, uid, start, |start| {
+                        cfg_select! {
+                            target_os = "linux" => start.park_principal(
+                                &directory, &principal, uid, self.native_lifetime.clone()
+                            ),
+                            _ => start.run(),
+                        }
+                    })
+                    .map_err(|_| McpError::AuthorizationFailed {
+                        reason: format!(
+                            "MCP process owner for {principal} changed before native start"
+                        ),
+                    })?
+            };
+            #[cfg(target_os = "linux")]
+            let system_start = |start: StdioStart<'_>| {
+                let lifetime = self.native_lifetime.clone();
+                match lifetime.package_owner() {
+                    Some(uid) => start_principal(uid, start),
+                    None => start.park_system(lifetime),
+                }
+            };
+            #[cfg(not(target_os = "linux"))]
+            let system_start = StdioStart::run;
+            launch_scope::dispatch(scope, start, system_start, start_principal)
+        };
+        let registered = |handle| activation.record_registration(self.mcp_client.clone(), handle);
+        #[cfg(target_os = "linux")]
+        let result = match package {
+            Some(package) => {
+                self.mcp_client
+                    .connect_package_observed(&server_id, config, package, start, registered)
+                    .await
+            },
+            None => {
+                self.mcp_client
+                    .connect_dynamic_observed(&server_id, config, start, registered)
+                    .await
+            },
+        };
+        #[cfg(not(target_os = "linux"))]
+        let result = self
+            .mcp_client
+            .connect_dynamic_observed(&server_id, config, start, registered)
+            .await;
+        if result.is_ok() {
+            activation.publish_registration();
         }
-        self.mcp_client
-            .connect_dynamic(&server_id, config)
-            .await
-            .map_err(|e| {
-                CapsuleError::UnsupportedEntryPoint(format!(
-                    "Failed to connect MCP host engine: {e}"
-                ))
-            })?;
-
-        Ok(())
+        drop(activation);
+        if self.teardown.retirement_started() {
+            self.teardown
+                .wait()
+                .await
+                .map_err(CapsuleError::ExecutionFailed)?;
+            return Err(CapsuleError::ExecutionFailed(
+                "MCP runtime generation was retired during activation".to_string(),
+            ));
+        }
+        result.map_err(|error| {
+            CapsuleError::UnsupportedEntryPoint(format!(
+                "Failed to connect MCP host engine: {error}"
+            ))
+        })
     }
 
     async fn unload(&mut self) -> CapsuleResult<()> {
@@ -300,15 +352,18 @@ impl ExecutionEngine for McpHostEngine {
             capsule = %self.manifest.package.name,
             "Shutting down MCP host process"
         );
-        self.cancelled.cancel();
-        self.teardown.wait().await;
+        self.close_lifetime();
+        self.teardown
+            .wait()
+            .await
+            .map_err(CapsuleError::ExecutionFailed)?;
 
         // Let astrid-mcp drop the Child process and `Stdio` streams.
         Ok(())
     }
 
     fn request_cancel(&self) {
-        self.cancelled.cancel();
+        self.close_lifetime();
         self.teardown.start();
     }
 
@@ -360,7 +415,7 @@ impl ExecutionEngine for McpHostEngine {
                 "MCP runtime generation is retired".to_string(),
             ));
         }
-        let server_id = self.teardown.server_id().ok_or_else(|| {
+        let registration = self.teardown.hook_registration().ok_or_else(|| {
             CapsuleError::ExecutionFailed("MCP server has not been loaded".to_string())
         })?;
 
@@ -368,19 +423,8 @@ impl ExecutionEngine for McpHostEngine {
             CapsuleError::ExecutionFailed(format!("failed to deserialize interceptor payload: {e}"))
         })?;
 
-        // Use call_tool with the `astrid_hook_intercept` tool so we get
-        // a response back (request-response interceptor pattern).
-        let tool_args = serde_json::json!({
-            "hook": action,
-            "payload": params,
-        });
-
-        // Interceptor hooks are kernel-internal infrastructure, not
-        // user-facing tool calls. Use the bare inner McpClient directly -
-        // no capability check needed for the kernel invoking its own hooks.
-        let client = self.mcp_client.inner().clone();
-
-        let result = client.call_tool(&server_id, "astrid_hook_intercept", tool_args);
+        // The activation handle limits this internal hook to its own insertion.
+        let result = registration.call_hook(action, params);
         let result = tokio::select! {
             () = self.cancelled.cancelled() => {
                 return Err(CapsuleError::ExecutionFailed(

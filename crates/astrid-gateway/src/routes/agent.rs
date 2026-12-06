@@ -50,9 +50,10 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
+use astrid_core::PrincipalUid;
 use astrid_core::kernel_api::AgentLoopReadiness;
 use astrid_events::AstridEvent;
-use astrid_events::ipc::{IpcMessage, IpcPayload, RequestOwnerId, Topic};
+use astrid_events::ipc::{IpcMessage, IpcPayload, Topic};
 use astrid_types::ipc::IpcPayload as TypesIpcPayload;
 use axum::extract::State;
 use axum::http::{Request, StatusCode};
@@ -200,6 +201,7 @@ pub struct PromptReady {
     responses(
         (status = 200, description = "Server-Sent Events stream of agent output. `event: ready` first, then `event: delta` chunks and/or `event: response` for the final reply. Stream closes on `response` or client disconnect.", content_type = "text/event-stream"),
         (status = 401, body = ErrorBody, description = "Missing / invalid bearer."),
+        (status = 404, body = ErrorBody, description = "No matching hosted waiter accepted the answer."),
         (status = 500, body = ErrorBody, description = "Gateway not wired to a live event bus."),
     )
 )]
@@ -286,6 +288,7 @@ pub async fn post_prompt(
     });
 
     let principal_str = caller.principal.to_string();
+    let principal_uid = caller.principal_uid;
     let session_id_for_stream = session_id.clone();
 
     let stream = async_stream::stream! {
@@ -346,13 +349,7 @@ pub async fn post_prompt(
                 }
                 event = elicit_rx.recv(None) => {
                     let Some(event) = event else { break };
-                    // Elicit events don't carry session_id in the same
-                    // shape, so forwarding is principal-only here. The
-                    // caller replies out-of-band by POSTing the answer
-                    // (carrying the forwarded request_id) to
-                    // /api/agent/elicit-response; the agent's continuation
-                    // then streams back over this same connection.
-                    if let Some(ev) = forward_event(&event, &principal_str, "", "elicit") {
+                    if let Some(ev) = forward_elicit_request(&event, &principal_str, principal_uid) {
                         yield Ok(ev);
                     }
                 }
@@ -398,6 +395,7 @@ pub async fn get_requests(
     let conn_route_uuid = Uuid::new_v4();
     let principal = caller.principal.to_string();
     let request_owner = caller.request_owner;
+    let principal_uid = caller.principal_uid;
     let mut approval_rx = bus.subscribe_topic_routed_for_request_owner(
         conn_route_uuid,
         "astrid.v1.approval",
@@ -427,8 +425,7 @@ pub async fn get_requests(
                     let Some(event) = event else { break };
                     if let Some(ev) = forward_control_request(
                         &event,
-                        &principal,
-                        request_owner,
+                        &caller,
                         "approval",
                     ) {
                         yield Ok(ev);
@@ -436,12 +433,7 @@ pub async fn get_requests(
                 }
                 event = elicit_rx.recv(None) => {
                     let Some(event) = event else { break };
-                    if let Some(ev) = forward_control_request(
-                        &event,
-                        &principal,
-                        request_owner,
-                        "elicit",
-                    ) {
+                    if let Some(ev) = forward_elicit_request(&event, &principal, principal_uid) {
                         yield Ok(ev);
                     }
                 }
@@ -454,24 +446,24 @@ pub async fn get_requests(
 
 /// `POST /api/agent/elicit-response` — answer an in-flight `elicit`.
 ///
-/// Fire-and-forget: the gateway publishes the answer onto the per-request reply
-/// topic (`astrid.v1.elicit.response.{request_id}`) that the host lifecycle
-/// waiter is blocked on, then returns `202 Accepted` immediately. The agent's
+/// Deliver the answer to the matching hosted waiter and return
+/// `202 Accepted`. A standalone gateway uses the standalone reply topic.
+/// The agent's
 /// continuation (deltas + final `response`) streams back over the still-open
 /// `POST /api/agent/prompt` SSE connection — NOT this request.
 ///
-/// The reply is stamped with the authenticated caller, device, request owner
-/// and gateway origin. The host waiter enforces same-principal: a reply whose
-/// principal differs from the one the elicit is being collected for is
-/// rejected, so a caller who merely observed another principal's forwarded
-/// `request_id` cannot answer or cancel it.
+/// The gateway stamps the reply with the authenticated principal, request owner,
+/// gateway origin and any authenticated device identity. The host waiter
+/// enforces same-principal: a reply whose principal differs from the one the
+/// elicit is being collected for is rejected, so a caller who merely observed
+/// another principal's forwarded `request_id` cannot answer or cancel it.
 #[utoipa::path(
     post,
     path = "/api/agent/elicit-response",
     tag = "agent",
     request_body = ElicitResponseRequest,
     responses(
-        (status = 202, description = "Answer accepted and published onto the elicit reply topic. The agent's continuation streams over the open prompt SSE connection."),
+        (status = 202, description = "Answer accepted by the runtime. The agent's continuation streams over the open prompt SSE connection."),
         (status = 400, body = ErrorBody, description = "Ambiguous body: `value` and `values` are mutually exclusive."),
         (status = 401, body = ErrorBody, description = "Missing / invalid bearer."),
         (status = 500, body = ErrorBody, description = "Gateway not wired to a live event bus."),
@@ -482,6 +474,9 @@ pub async fn post_elicit_response(
     req: Request<axum::body::Body>,
 ) -> GatewayResult<impl IntoResponse> {
     let caller = caller_from(&req)?.clone();
+    if state.principal_directory.is_some() && caller.principal_uid.is_none() {
+        return Err(GatewayError::Unauthorized);
+    }
 
     let Some(bus) = state.event_bus.clone() else {
         return Err(GatewayError::Internal(anyhow::anyhow!(
@@ -493,7 +488,36 @@ pub async fn post_elicit_response(
     body.validate()
         .map_err(|m| GatewayError::BadRequest(m.to_string()))?;
 
-    publish_elicit_response(&bus, &caller, body);
+    let request_id = body.request_id;
+    let event = elicit_reply_event(&caller, body);
+    if bus.has_hosted_elicitation() {
+        let owner = caller.principal_uid.ok_or(GatewayError::Unauthorized)?;
+        let credential = caller.clone();
+        let state = Arc::downgrade(&state);
+        let authority = astrid_events::HostedElicitAuthority::gateway(
+            request_id,
+            caller.principal.clone(),
+            owner,
+            caller.device_stamp(),
+            caller.expires_at_epoch,
+            move |operation| {
+                if let Some(state) = state.upgrade() {
+                    let _ = credential.release_response(&state, None, operation);
+                }
+            },
+        );
+        bus.deliver_hosted_elicit(event, &authority)
+            .map_err(|error| match error {
+                astrid_events::HostedElicitRejection::Unauthorized => GatewayError::Unauthorized,
+                astrid_events::HostedElicitRejection::Unavailable => GatewayError::NotFound,
+            })?;
+    } else if state.principal_directory.is_none() {
+        bus.publish(event);
+    } else {
+        return Err(GatewayError::Internal(anyhow::anyhow!(
+            "hosted elicitation handoff unavailable"
+        )));
+    }
 
     Ok(StatusCode::ACCEPTED)
 }
@@ -534,26 +558,13 @@ pub async fn post_approval_response(
     body.validate()
         .map_err(|m| GatewayError::BadRequest(m.to_string()))?;
 
-    publish_approval_response(&bus, &caller, body);
+    publish_approval_response(&bus, &caller, body, &state);
 
     Ok(StatusCode::ACCEPTED)
 }
 
-/// Publish an elicit answer onto the per-request reply topic the host lifecycle
-/// waiter is blocked on (`astrid.v1.elicit.response.{request_id}`), stamped with
-/// the caller's verified `principal`.
-///
-/// Split out of [`post_elicit_response`] so the message construction +
-/// publish — the load-bearing part — is unit-testable without standing up an
-/// authenticated axum request. The host's same-principal check (see the elicit
-/// host fn) accepts the reply only when this stamped principal matches the one
-/// the elicit is being collected for; that is why the verified principal, not a
-/// client-supplied field, is what gets stamped here.
-fn publish_elicit_response(
-    bus: &astrid_events::EventBus,
-    caller: &CallerContext,
-    body: ElicitResponseRequest,
-) {
+/// Build the reply from the authenticated caller, independently of its delivery lane.
+fn elicit_reply_event(caller: &CallerContext, body: ElicitResponseRequest) -> AstridEvent {
     let payload = IpcPayload::ElicitResponse {
         request_id: body.request_id,
         value: body.value,
@@ -564,16 +575,19 @@ fn publish_elicit_response(
         payload,
         Uuid::nil(),
     ));
-    bus.publish(AstridEvent::Ipc {
-        metadata: astrid_events::EventMetadata::new("gateway::agent.elicit_response"),
+    AstridEvent::Ipc {
+        metadata: astrid_events::EventMetadata::new(
+            astrid_events::ipc::GATEWAY_ELICIT_REPLY_SOURCE,
+        ),
         message: msg,
-    });
+    }
 }
 
 fn publish_approval_response(
     bus: &astrid_events::EventBus,
     caller: &CallerContext,
     body: ApprovalResponseRequest,
+    state: &Arc<GatewayState>,
 ) {
     let request_id = body.request_id;
     let payload = IpcPayload::ApprovalResponse {
@@ -581,13 +595,13 @@ fn publish_approval_response(
         decision: body.decision,
         reason: body.reason,
     };
-    let msg = caller.stamp_ipc(IpcMessage::new(
-        Topic::approval_response(&request_id),
-        payload,
-        Uuid::nil(),
-    ));
+    let (msg, authority) = caller.stamp_grant_reply(
+        state,
+        IpcMessage::new(Topic::approval_response(&request_id), payload, Uuid::nil()),
+    );
     bus.publish(AstridEvent::Ipc {
-        metadata: astrid_events::EventMetadata::new("gateway::agent.approval_response"),
+        metadata: astrid_events::EventMetadata::new("gateway::agent.approval_response")
+            .with_gateway_grant_reply(&msg, authority),
         message: msg,
     });
 }
@@ -687,15 +701,36 @@ fn forward_event(
     Some(Event::default().event(sse_name).data(body))
 }
 
+fn forward_elicit_request(
+    event: &AstridEvent,
+    principal: &str,
+    uid: Option<PrincipalUid>,
+) -> Option<Event> {
+    let AstridEvent::Ipc { message, .. } = event else {
+        return None;
+    };
+    if message.source_id != Uuid::nil()
+        || message.topic != Topic::elicit_request()
+        || message.principal.as_deref() != Some(principal)
+        || message.transport_principal_uid != uid.map(|uid| *uid.as_bytes())
+        || !matches!(message.payload, IpcPayload::ElicitRequest { .. })
+    {
+        return None;
+    }
+    let body = serde_json::to_string(&message.payload).ok()?;
+    Some(Event::default().event("elicit").data(body))
+}
+
 fn forward_control_request(
     event: &Arc<AstridEvent>,
-    principal: &str,
-    request_owner: RequestOwnerId,
+    caller: &CallerContext,
     sse_name: &'static str,
 ) -> Option<Event> {
     let AstridEvent::Ipc { message, .. } = &**event else {
         return None;
     };
+    let principal = caller.principal.as_str();
+    let request_owner = caller.request_owner;
     if message.principal.as_deref() != Some(principal) {
         return None;
     }
@@ -713,21 +748,31 @@ fn forward_control_request(
             }
             serde_json::to_value(&message.payload).ok()?
         },
-        IpcPayload::ElicitRequest { .. } => {
-            if message.principal.as_deref() != Some(principal) {
-                return None;
-            }
-            serde_json::to_value(&message.payload).ok()?
-        },
         IpcPayload::GrantRequired {
             request_owner: payload_owner,
             principal: request_principal,
             ..
         } => {
+            let offered = message.device_stamp();
+            let responder = caller.device_stamp();
             if message.source_id != Uuid::nil()
                 || request_principal != principal
                 || message.request_owner != Some(request_owner)
                 || payload_owner != &request_owner.to_string()
+                || !astrid_events::grant_response_authority::matches(
+                    message.origin == astrid_events::ipc::MessageOrigin::RemoteGateway,
+                    true,
+                    caller.principal_uid?.as_bytes(),
+                    message.transport_principal_uid.as_ref(),
+                    (
+                        responder.fingerprint,
+                        responder.registration.map(|id| id.as_u128()),
+                    ),
+                    (
+                        offered.fingerprint,
+                        offered.registration.map(|id| id.as_u128()),
+                    ),
+                )
             {
                 return None;
             }

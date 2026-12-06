@@ -7,6 +7,8 @@
 //! need to dispatch hooks now publish `hook.trigger.v1` and aggregate
 //! responses via subscriptions.
 
+use crate::engine::wasm::native_logs::dispatch as log_dispatch;
+
 use crate::engine::wasm::bindings::astrid::sys::host::{
     self as sys, CallerContext, CapabilityCheckRequest, CapabilityCheckResponse, ErrorCode,
     LogLevel,
@@ -14,22 +16,22 @@ use crate::engine::wasm::bindings::astrid::sys::host::{
 use crate::engine::wasm::host::util;
 use crate::engine::wasm::host_state::HostState;
 
-/// Cap on a single `random-bytes` request, per the WIT contract.
-const RANDOM_BYTES_CAP: u64 = 4096;
-
 /// Cap on a single `sleep-ns` request (60 seconds in nanoseconds).
 const SLEEP_NS_CAP: u64 = 60_000_000_000;
 
 #[cfg(test)]
 std::thread_local! {
-    static CAPABILITY_LOOKUP_ADMITTED: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> =
-        const { std::cell::RefCell::new(None) };
+    static LOG_ADMITTED: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
+    static CAPABILITY_LOOKUP_ADMITTED: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
 }
 
 impl sys::Host for HostState {
     fn get_config(&mut self, key: String) -> Result<Option<String>, ErrorCode> {
         let _operation = self
             .begin_host_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
+        let _device = self
+            .begin_device_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
         // Manifest-declared secrets route through the host-only SecretStore
         // projections at invocation time, never through `self.config` or the
@@ -86,69 +88,33 @@ impl sys::Host for HostState {
         let Ok(operation) = self.begin_host_operation() else {
             return;
         };
+        let Ok(_device) = self.begin_device_operation() else {
+            return;
+        };
+        #[cfg(test)]
+        LOG_ADMITTED.with(|hook| {
+            if let Some(entered) = hook.borrow_mut().take() {
+                entered.send(()).expect("log admission observer is alive");
+            }
+        });
         let capsule_id = self.capsule_id.as_str().to_owned();
         let resolved = crate::engine::wasm::native_logs::resolve(self, operation.as_ref());
-        let log_file = resolved.file.as_ref();
-
-        let level_str = match level {
-            LogLevel::Trace => "TRACE",
-            LogLevel::Debug => "DEBUG",
-            LogLevel::Info => "INFO",
-            LogLevel::Warn => "WARN",
-            LogLevel::Error => "ERROR",
-        };
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or_else(|_| "0".to_string(), |d| format!("{:.3}", d.as_secs_f64()));
 
-        let wrote_to_file = if let Some(log_file) = log_file {
-            use std::io::Write;
-            match log_file.lock() {
-                Ok(mut f) => {
-                    match writeln!(f, "{timestamp} {level_str} [{capsule_id}] {message}") {
-                        Ok(()) => true,
-                        Err(e) => {
-                            // Write failed (e.g. disk full). Fall through to the
-                            // tracing subscriber rather than dropping the line.
-                            tracing::warn!(
-                                capsule = %capsule_id,
-                                error = %e,
-                                "capsule log write failed; falling back to tracing subscriber"
-                            );
-                            false
-                        },
-                    }
-                },
-                Err(e) => {
-                    tracing::warn!(
-                        capsule = %capsule_id,
-                        error = %e,
-                        "capsule log mutex poisoned; falling back to tracing subscriber"
-                    );
-                    false
-                },
-            }
-        } else {
-            false
+        let record = GuestLogRecord {
+            timestamp: &timestamp,
+            capsule_id: &capsule_id,
+            message: &message,
+            level,
         };
-
-        // ERROR-level guest logs ALWAYS surface to the daemon's tracing
-        // subscriber, even when also written to a per-capsule file. The SDK
-        // `#[astrid::run]` macro logs a run loop's failure via `log::error`
-        // before returning; without this, that reason lands ONLY in the
-        // per-capsule file and the daemon log shows just a contextless
-        // "Capsule run loop exited before signaling ready" — the silent crash
-        // that is painful to diagnose. Lower levels stay file-only when a
-        // capsule log captured them, to preserve the daemon log's signal.
-        if should_emit_to_daemon_log(wrote_to_file, level) {
-            match level {
-                LogLevel::Trace => tracing::trace!(plugin = %capsule_id, "{message}"),
-                LogLevel::Debug => tracing::debug!(plugin = %capsule_id, "{message}"),
-                LogLevel::Info => tracing::info!(plugin = %capsule_id, "{message}"),
-                LogLevel::Warn => tracing::warn!(plugin = %capsule_id, "{message}"),
-                LogLevel::Error => tracing::error!(plugin = %capsule_id, "{message}"),
-            }
-        }
+        log_dispatch::dispatch(
+            &mut GuestLogOutput,
+            &resolved,
+            &record,
+            daemon_policy(level),
+        );
     }
 
     fn signal_ready(&mut self) {
@@ -186,16 +152,31 @@ impl sys::Host for HostState {
             return Err(ErrorCode::TooLarge);
         }
         let cancel = self.effective_cancel_token();
-        let rt = self.runtime_handle.clone();
-        let sem = self.blocking_semaphore.clone();
-        let duration = std::time::Duration::from_nanos(duration_ns);
-        let cancelled = util::bounded_block_on(&rt, &sem, async move {
-            tokio::select! {
-                () = tokio::time::sleep(duration) => false,
-                () = cancel.cancelled() => true,
+        if cancel.is_cancelled() {
+            return Err(ErrorCode::Cancelled);
+        }
+        let _operation = self.begin_host_operation().map_err(|()| {
+            if cancel.is_cancelled() {
+                ErrorCode::Cancelled
+            } else {
+                ErrorCode::CapabilityDenied
             }
-        });
-        if cancelled {
+        })?;
+        let device = self.begin_device_operation().map_err(|()| {
+            if cancel.is_cancelled() {
+                ErrorCode::Cancelled
+            } else {
+                ErrorCode::CapabilityDenied
+            }
+        })?;
+        let duration = std::time::Duration::from_nanos(duration_ns);
+        if !sleep::wait(
+            &self.runtime_handle,
+            &self.blocking_semaphore,
+            &cancel,
+            device.as_ref(),
+            duration,
+        ) {
             Err(ErrorCode::Cancelled)
         } else {
             if duration_ns > 0 {
@@ -206,10 +187,7 @@ impl sys::Host for HostState {
     }
 
     fn random_bytes(&mut self, length: u64) -> Result<Vec<u8>, ErrorCode> {
-        if length > RANDOM_BYTES_CAP {
-            return Err(ErrorCode::TooLarge);
-        }
-        let len = usize::try_from(length).map_err(|_| ErrorCode::TooLarge)?;
+        let len = entropy_admission::random_length(length).ok_or(ErrorCode::TooLarge)?;
         // Pull straight from the OS CSPRNG so the bytes match the WIT
         // contract's "OS-level CSPRNG" guarantee. `try_fill_bytes` (not
         // `fill_bytes`) so a practically-impossible entropy-source failure
@@ -297,6 +275,20 @@ mod caller_device_tests;
 #[path = "sys/ready_device_tests.rs"]
 mod ready_device_tests;
 
+#[path = "sys/sleep.rs"]
+mod sleep;
+
+#[path = "sys/entropy_admission.rs"]
+mod entropy_admission;
+
+#[cfg(test)]
+#[path = "sys/entropy_tests.rs"]
+mod entropy_tests;
+
+#[cfg(test)]
+#[path = "sys/sleep_device_tests.rs"]
+mod sleep_device_tests;
+
 /// Resolve a secret-typed env value through host-only KV SecretStore scopes.
 ///
 /// Precedence (operator-controlled at `astrid secret set --scope` time;
@@ -348,14 +340,90 @@ pub(crate) fn resolve_secret(state: &HostState, key: &str) -> String {
     }
 }
 
-/// Whether a guest log line should ALSO be emitted to the daemon's tracing
-/// subscriber. Lines written to a per-capsule file are normally kept out of
-/// the daemon log to preserve its signal-to-noise; ERROR-level lines are the
-/// exception — they always surface, so a run-loop capsule's `run()` exiting
-/// via `log::error` (the SDK macro logs it before returning) is visible in the
-/// daemon log, not only the per-capsule file.
-fn should_emit_to_daemon_log(wrote_to_file: bool, level: LogLevel) -> bool {
-    !wrote_to_file || matches!(level, LogLevel::Error)
+struct GuestLogRecord<'a> {
+    timestamp: &'a str,
+    capsule_id: &'a str,
+    message: &'a str,
+    level: LogLevel,
+}
+
+struct GuestLogOutput;
+
+/// Surface run-loop failures to daemon operators even when a file captured the record.
+fn daemon_policy(level: LogLevel) -> log_dispatch::DaemonPolicy {
+    match level {
+        LogLevel::Error => log_dispatch::DaemonPolicy::Always,
+        LogLevel::Trace | LogLevel::Debug | LogLevel::Info | LogLevel::Warn => {
+            log_dispatch::DaemonPolicy::OnFailure
+        },
+    }
+}
+
+impl<G> log_dispatch::Output<std::sync::Arc<std::sync::Mutex<std::fs::File>>, G, GuestLogRecord<'_>>
+    for GuestLogOutput
+{
+    fn write(
+        &mut self,
+        log_file: &std::sync::Arc<std::sync::Mutex<std::fs::File>>,
+        _guard: Option<&G>,
+        record: &GuestLogRecord<'_>,
+    ) -> bool {
+        let GuestLogRecord {
+            timestamp,
+            capsule_id,
+            message,
+            level,
+        } = record;
+        let level_str = match level {
+            LogLevel::Trace => "TRACE",
+            LogLevel::Debug => "DEBUG",
+            LogLevel::Info => "INFO",
+            LogLevel::Warn => "WARN",
+            LogLevel::Error => "ERROR",
+        };
+        use std::io::Write;
+        match log_file.lock() {
+            Ok(mut f) => {
+                match writeln!(f, "{timestamp} {level_str} [{capsule_id}] {message}") {
+                    Ok(()) => true,
+                    Err(e) => {
+                        // Write failed (e.g. disk full). Fall through to the
+                        // tracing subscriber rather than dropping the line.
+                        tracing::warn!(
+                            capsule = %capsule_id,
+                            error = %e,
+                            "capsule log write failed; falling back to tracing subscriber"
+                        );
+                        false
+                    },
+                }
+            },
+            Err(e) => {
+                tracing::warn!(
+                    capsule = %capsule_id,
+                    error = %e,
+                    "capsule log mutex poisoned; falling back to tracing subscriber"
+                );
+                false
+            },
+        }
+    }
+
+    fn daemon(&mut self, record: &GuestLogRecord<'_>) {
+        let GuestLogRecord {
+            capsule_id,
+            message,
+            level,
+            ..
+        } = record;
+        match level {
+            LogLevel::Trace => tracing::trace!(plugin = %capsule_id, "{message}"),
+            LogLevel::Debug => tracing::debug!(plugin = %capsule_id, "{message}"),
+            LogLevel::Info => tracing::info!(plugin = %capsule_id, "{message}"),
+            LogLevel::Warn => tracing::warn!(plugin = %capsule_id, "{message}"),
+            LogLevel::Error => tracing::error!(plugin = %capsule_id, "{message}"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -453,51 +521,64 @@ mod retirement_secret_tests {
             Err(ErrorCode::CapabilityDenied)
         ));
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn device_retirement_waits_for_secret_config_read_and_rejects_late_read() {
+        let home = tempfile::tempdir().unwrap();
+        let principal = astrid_core::PrincipalId::new("device-secret-reader").unwrap();
+        let mut state = minimal_host_state(tokio::runtime::Handle::current());
+        state.principal = principal.clone();
+        let key =
+            crate::engine::wasm::test_fixtures::register_stream_caller(&mut state, home.path());
+        let sessions = state.device_sessions.clone();
+        let cache = state.profile_cache.clone().unwrap();
+        state.secret_env.insert("API_KEY".to_string());
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        state.secret_store = Arc::new(BlockingSecretStore {
+            entered: entered_tx,
+            release: std::sync::Mutex::new(release_rx),
+        });
+        state.invocation_secret_store = Some(Arc::clone(&state.secret_store));
+        let reader = std::thread::spawn(move || {
+            let result = sys::Host::get_config(&mut state, "API_KEY".to_string());
+            (state, result)
+        });
+        entered_rx.recv().unwrap();
+
+        assert!(matches!(
+            cache.remove_paired_device(&principal, &key).unwrap(),
+            crate::profile_cache::DeviceRemoval::Removed(_)
+        ));
+
+        let mut retirement = tokio::spawn(async move { sessions.retire(&principal, &key).await });
+        let completed_before_read =
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut retirement)
+                .await
+                .ok();
+        release_tx.send(()).unwrap();
+        let (mut state, result) = reader.join().unwrap();
+        assert_eq!(result.unwrap().as_deref(), Some("secret-value"));
+        if completed_before_read.is_none() {
+            retirement.await.unwrap().unwrap();
+        }
+        assert!(
+            completed_before_read.is_none(),
+            "device retirement acknowledged while the secret read was active"
+        );
+
+        state.secret_env.clear();
+        assert!(matches!(
+            sys::Host::get_config(&mut state, "API_KEY".to_string()),
+            Err(ErrorCode::CapabilityDenied)
+        ));
+    }
 }
 
 #[cfg(test)]
-mod sleep_watchdog_tests {
-    use super::*;
-    use crate::engine::wasm::test_fixtures::minimal_host_state;
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn completed_sleep_marks_progress() {
-        let mut state = minimal_host_state(tokio::runtime::Handle::current());
-        assert!(sys::Host::sleep_ns(&mut state, 1_000_000).is_ok());
-        assert!(state.recv_yielded);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn zero_sleep_does_not_mark_or_erase_progress() {
-        let mut state = minimal_host_state(tokio::runtime::Handle::current());
-        assert!(sys::Host::sleep_ns(&mut state, 0).is_ok());
-        assert!(!state.recv_yielded);
-        state.recv_yielded = true;
-        assert!(sys::Host::sleep_ns(&mut state, 0).is_ok());
-        assert!(state.recv_yielded);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn rejected_sleep_does_not_mark_progress() {
-        let mut state = minimal_host_state(tokio::runtime::Handle::current());
-        assert!(matches!(
-            sys::Host::sleep_ns(&mut state, SLEEP_NS_CAP + 1),
-            Err(ErrorCode::TooLarge)
-        ));
-        assert!(!state.recv_yielded);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cancelled_sleep_does_not_mark_progress() {
-        let mut state = minimal_host_state(tokio::runtime::Handle::current());
-        state.cancel_token.cancel();
-        assert!(matches!(
-            sys::Host::sleep_ns(&mut state, SLEEP_NS_CAP),
-            Err(ErrorCode::Cancelled)
-        ));
-        assert!(!state.recv_yielded);
-    }
-}
+#[path = "sys/sleep_watchdog_tests.rs"]
+mod sleep_watchdog_tests;
 
 #[cfg(test)]
 mod ready_signal_tests {
@@ -621,19 +702,89 @@ mod log_chain_tests {
         state.log(LogLevel::Error, "post-poison line".into());
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn device_retirement_waits_for_guest_log_write() {
+        use std::sync::Arc;
+
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("device.log");
+        let file = open_log(&path);
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let locked_file = Arc::clone(&file);
+        let holder = std::thread::spawn(move || {
+            let _held = locked_file.lock().unwrap();
+            held_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        held_rx.recv().unwrap();
+
+        let principal = astrid_core::PrincipalId::new("device-logger").unwrap();
+        let mut state = make_host_state();
+        state.principal = principal.clone();
+        let key =
+            crate::engine::wasm::test_fixtures::register_stream_caller(&mut state, home.path());
+        let sessions = state.device_sessions.clone();
+        let cache = state.profile_cache.clone().unwrap();
+        state.invocation_capsule_log = Some(file);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let logger = std::thread::spawn(move || {
+            LOG_ADMITTED.with(|hook| *hook.borrow_mut() = Some(entered_tx));
+            state.log(LogLevel::Info, "admitted device log".into());
+            state
+        });
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("guest log reaches the file write");
+        assert!(
+            !logger.is_finished(),
+            "log write must wait for the held file"
+        );
+        assert!(matches!(
+            cache.remove_paired_device(&principal, &key).unwrap(),
+            crate::profile_cache::DeviceRemoval::Removed(_)
+        ));
+        let mut retirement = tokio::spawn(async move { sessions.retire(&principal, &key).await });
+        let completed_before_log =
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut retirement)
+                .await
+                .ok();
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        let mut state = logger.join().unwrap();
+        if completed_before_log.is_none() {
+            retirement.await.unwrap().unwrap();
+        }
+        assert!(
+            completed_before_log.is_none(),
+            "device retirement acknowledged before the log write"
+        );
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("admitted device log")
+        );
+        state.log(LogLevel::Info, "retired device log".into());
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("retired device log")
+        );
+    }
+
     #[test]
     fn error_logs_always_surface_to_daemon_log() {
         // The silent-run-loop-crash fix: an ERROR line surfaces to the daemon
         // log even when also captured by a per-capsule file, so a run loop
         // exiting via `log::error` is visible where operators look.
-        assert!(should_emit_to_daemon_log(true, LogLevel::Error));
-        assert!(should_emit_to_daemon_log(false, LogLevel::Error));
+        assert!(daemon_policy(LogLevel::Error).emit(true));
+        assert!(daemon_policy(LogLevel::Error).emit(false));
         // Lower levels stay file-only when a per-capsule file captured them.
-        assert!(!should_emit_to_daemon_log(true, LogLevel::Warn));
-        assert!(!should_emit_to_daemon_log(true, LogLevel::Info));
+        assert!(!daemon_policy(LogLevel::Warn).emit(true));
+        assert!(!daemon_policy(LogLevel::Info).emit(true));
         // With no per-capsule file, everything still goes to the daemon log.
-        assert!(should_emit_to_daemon_log(false, LogLevel::Warn));
-        assert!(should_emit_to_daemon_log(false, LogLevel::Info));
+        assert!(daemon_policy(LogLevel::Warn).emit(false));
+        assert!(daemon_policy(LogLevel::Info).emit(false));
     }
 }
 
@@ -705,16 +856,7 @@ mod capability_introspection_tests {
             })
         });
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            while tracker
-                .state
-                .lock()
-                .expect("principal tracker lock")
-                .active
-                .get(&principal)
-                .copied()
-                .unwrap_or(0)
-                == 0
-            {
+            while tracker.active(&principal) == 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(1)).await;
             }
         })

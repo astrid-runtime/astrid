@@ -16,11 +16,13 @@ use astrid_core::kernel_api::{
 use axum::Json;
 use axum::extract::{ConnectInfo, State};
 use axum::http::Request;
+use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::auth::{
-    CallerContext, mint_bearer, mint_bearer_registered, mint_bearer_scoped, mint_live_device_bearer,
+    CallerContext, mint_bound_device_bearer, mint_live_bound_device_bearer, mint_principal_bearer,
+    protect_issued_bearer,
 };
 use crate::error::{ErrorBody, GatewayError, GatewayResult};
 use crate::state::GatewayState;
@@ -84,6 +86,7 @@ pub struct MeResponse {
     responses(
         (status = 200, body = RedeemResponse, description = "New principal minted; session bearer attached."),
         (status = 400, body = ErrorBody, description = "Malformed token / public key."),
+        (status = 401, body = ErrorBody, description = "The redeemed identity lost authority before the credential could be delivered."),
         (status = 429, body = ErrorBody, description = "Per-IP rate limit hit; respect `retry_after_secs`."),
         (status = 500, body = ErrorBody, description = "Upstream daemon unreachable or an unexpected response shape."),
         (status = 502, body = ErrorBody, description = "Kernel rejected the redeem (e.g. invalid / expired / consumed token)."),
@@ -94,7 +97,7 @@ pub async fn post_redeem(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: axum::http::HeaderMap,
     Json(body): Json<RedeemRequest>,
-) -> GatewayResult<Json<RedeemResponse>> {
+) -> GatewayResult<Response> {
     // Rate-limit per source IP. Defends the redeem path against
     // brute-force token enumeration — even at 1 attempt per second,
     // a 192-bit token space is unreachable.
@@ -147,9 +150,19 @@ pub async fn post_redeem(
         },
     };
 
-    let session_token = mint_bearer(
+    let principal_uid = if state.principal_directory.is_some() {
+        Some(redeemed.principal_uid.ok_or_else(|| {
+            GatewayError::Internal(anyhow::anyhow!(
+                "invite response omitted the enrolled principal identity"
+            ))
+        })?)
+    } else {
+        None
+    };
+    let session_token = mint_principal_bearer(
         &state.signing.signer,
         &redeemed.principal,
+        principal_uid,
         state.config.session_lifetime_secs,
     );
     let session_expires_at_epoch = std::time::SystemTime::now()
@@ -157,13 +170,14 @@ pub async fn post_redeem(
         .map_or(0, |d| d.as_secs())
         .saturating_add(state.config.session_lifetime_secs);
 
-    Ok(Json(RedeemResponse {
+    let reply = Json(RedeemResponse {
         principal: redeemed.principal,
         group: redeemed.group,
         public_key_fingerprint: redeemed.public_key_fingerprint,
-        session_token,
+        session_token: session_token.clone(),
         session_expires_at_epoch,
-    }))
+    });
+    protect_issued_bearer(&state, &session_token, reply.into_response())
 }
 
 /// Handler: reflect the verified caller back to the dashboard.
@@ -354,7 +368,7 @@ pub async fn post_pair_device_issue(
     responses(
         (status = 200, body = PairDeviceRedeemResponse, description = "Device's key registered; session bearer attached."),
         (status = 400, body = ErrorBody, description = "Malformed token / public key."),
-        (status = 401, body = ErrorBody, description = "New session lost authority before issuance."),
+        (status = 401, body = ErrorBody, description = "The redeemed identity lost authority before the credential could be delivered."),
         (status = 429, body = ErrorBody, description = "Per-IP rate limit hit; respect `retry_after_secs`."),
         (status = 500, body = ErrorBody, description = "Upstream daemon unreachable or an unexpected response shape."),
         (status = 502, body = ErrorBody, description = "Kernel rejected the redeem (e.g. invalid / expired / consumed token)."),
@@ -365,7 +379,7 @@ pub async fn post_pair_device_redeem(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: axum::http::HeaderMap,
     Json(body): Json<PairDeviceRedeemRequest>,
-) -> GatewayResult<Json<PairDeviceRedeemResponse>> {
+) -> GatewayResult<Response> {
     // Rate-limit per source IP, exactly like `post_redeem`. This is
     // the ONLY brute-force fence in front of the kernel's
     // constant-time pair-token scan: the route is public/unauthenticated
@@ -409,7 +423,7 @@ pub async fn post_pair_device_redeem(
         .await
         .map_err(|e| GatewayError::Internal(anyhow::anyhow!("daemon request: {e}")))?;
     let redeemed: PairTokenRedeemed = match resp {
-        AdminResponseBody::PairTokenRedeemed(r) => r,
+        AdminResponseBody::PairTokenRedeemed(r) => *r,
         AdminResponseBody::Error(msg) => return Err(GatewayError::Kernel(msg)),
         other => {
             return Err(GatewayError::Internal(anyhow::anyhow!(
@@ -421,21 +435,31 @@ pub async fn post_pair_device_redeem(
     // The new device's bearer is scoped to ITS key_id (returned by the kernel
     // redeem), so the device authenticates as — and is attenuated to — its own
     // registered key at the cap-gate, not the principal's full authority.
-    let issued = mint_live_device_bearer(
+    let principal_uid = if let Some(directory) = state.principal_directory.as_ref() {
+        let uid = redeemed.principal_uid.ok_or(GatewayError::Unauthorized)?;
+        directory
+            .bound_uid(&redeemed.principal, Some(uid))
+            .map_err(|_| GatewayError::Unauthorized)?;
+        Some(uid)
+    } else {
+        None
+    };
+    let issued = mint_live_bound_device_bearer(
         &state,
         &redeemed.principal,
         &redeemed.key_id,
-        redeemed.registration_id.map(uuid::Uuid::from),
+        redeemed.registration_id,
+        principal_uid,
     )
     .await?;
-
-    Ok(Json(PairDeviceRedeemResponse {
+    let reply = Json(PairDeviceRedeemResponse {
         principal: redeemed.principal,
         public_key_fingerprint: redeemed.public_key_fingerprint,
         key_id: redeemed.key_id,
-        session_token: issued.token,
+        session_token: issued.token.clone(),
         session_expires_at_epoch: issued.expires_at_epoch,
-    }))
+    });
+    protect_issued_bearer(&state, &issued.token, reply.into_response())
 }
 
 /// Handler: `POST /api/auth/refresh`. Issues a new bearer for the
@@ -469,23 +493,19 @@ pub async fn post_refresh(
     // scoped bearer re-mints scoped to the SAME key_id, a legacy bearer
     // re-mints as legacy. Otherwise a scoped device could shed its
     // attenuation simply by refreshing.
-    let session_token = match (&caller.device_key_id, caller.device_registration_id) {
-        (Some(key_id), Some(registration)) => mint_bearer_registered(
+    let session_token = match &caller.device_key_id {
+        Some(key_id) => mint_bound_device_bearer(
             &state.signing.signer,
             &caller.principal,
             key_id,
-            registration,
+            caller.registration_id,
+            caller.principal_uid,
             state.config.session_lifetime_secs,
         ),
-        (Some(key_id), None) => mint_bearer_scoped(
+        None => mint_principal_bearer(
             &state.signing.signer,
             &caller.principal,
-            key_id,
-            state.config.session_lifetime_secs,
-        ),
-        (None, _) => mint_bearer(
-            &state.signing.signer,
-            &caller.principal,
+            caller.principal_uid,
             state.config.session_lifetime_secs,
         ),
     };

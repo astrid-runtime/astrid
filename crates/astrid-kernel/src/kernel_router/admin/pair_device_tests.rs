@@ -32,6 +32,9 @@ use super::handlers;
 use crate::Kernel;
 use crate::pair_token::DurablePairTokenStore;
 
+mod gateway_fence;
+mod profile_binding;
+
 async fn fixture() -> (TempDir, Arc<Kernel>) {
     let dir = tempfile::tempdir().expect("tempdir");
     let home = AstridHome::from_path(dir.path());
@@ -505,7 +508,7 @@ async fn valid_explicit_allow_and_deny_survive_issue_and_redeem() {
     )
     .await;
     match response {
-        AdminResponseBody::PairDeviceRevoked { key_id } => {
+        AdminResponseBody::PairDeviceRevoked { key_id, .. } => {
             assert_eq!(key_id, redeemed_key_id);
         },
         other => panic!("redeemed BLAKE3 device identity must revoke, got: {other:?}"),
@@ -545,13 +548,23 @@ async fn pairing_preserves_a_live_registration_and_rotates_after_revocation() {
             },
         )
         .await;
-        assert!(matches!(response, AdminResponseBody::PairTokenRedeemed(_)));
-        load(&kernel, &caller)
+        let AdminResponseBody::PairTokenRedeemed(paired) = response else {
+            panic!("pair token redeem failed: {response:?}");
+        };
+        assert_eq!(paired.principal, caller);
+        assert_eq!(
+            paired.principal_uid,
+            Some(kernel.principal_directory.uid_for(&caller).unwrap())
+        );
+        assert_eq!(paired.key_id, key_id);
+        let saved = load(&kernel, &caller)
             .auth
             .device_by_key_id(&key_id)
             .expect("device on disk")
             .registration_id
-            .expect("fresh registration")
+            .expect("fresh registration");
+        assert_eq!(paired.registration_id, Some(saved));
+        saved
     };
     let original = redeem().await;
     assert_eq!(redeem().await, original);
@@ -660,12 +673,13 @@ async fn scoped_issuer_child_inherits_issuer_denies() {
             .expect("authorize pair issuance");
     // An updated policy relaxes one restriction and introduces another.
     // Neither snapshot alone describes the scope that may be minted.
-    seed(
-        &kernel,
-        &caller,
-        &["self:*"],
-        vec![scoped_device('a', &["self:*"], &["self:capsule:remove"])],
-    );
+    let mut updated = load(&kernel, &caller);
+    updated.auth.public_keys[0].scope = DeviceScope::Scoped {
+        allow: vec!["self:*".into()],
+        deny: vec!["self:capsule:remove".into()],
+    };
+    updated.save(&kernel.astrid_home, &caller).unwrap();
+    kernel.profile_cache.invalidate(&caller);
     // The issuer requests a broad child: allow self:*. The stored child scope
     // must inherit the issuer's deny (self:capsule:install) so the child can
     // never exceed the parent on that cap.
@@ -738,6 +752,21 @@ async fn queued_pair_issue_cannot_mint_after_scope_narrows() {
     .await;
 }
 
+#[tokio::test]
+async fn queued_pair_issue_cannot_mint_after_the_same_key_is_repaired() {
+    queued_pair_denial(
+        |profile| {
+            let replacement = scoped_device('a', &["self:*"], &[]);
+            let previous = &mut profile.auth.public_keys[0];
+            assert_eq!(previous.key_id, replacement.key_id);
+            assert_ne!(previous.registration_id, replacement.registration_id);
+            *previous = replacement;
+        },
+        "outside the authenticating device",
+    )
+    .await;
+}
+
 async fn queued_pair_denial(update: impl FnOnce(&mut PrincipalProfile), reason: &str) {
     let (_dir, kernel) = fixture().await;
     let caller = pid("queued_issuer");
@@ -753,10 +782,10 @@ async fn queued_pair_denial(update: impl FnOnce(&mut PrincipalProfile), reason: 
         allow: vec!["self:*".into()],
         deny: vec![],
     });
-    let mut queued = std::pin::pin!(handlers::dispatch_authorized(
+    let mut queued = Box::pin(handlers::dispatch_authorized(
         &kernel,
         &authorization,
-        request
+        request,
     ));
     tokio::select! {
         biased;
@@ -827,6 +856,7 @@ async fn post_rename_sync_error_withholds_ack_and_invalidates_the_live_profile()
     let (_dir, kernel) = fixture().await;
     let caller = pid("device_owner");
     let key = full_device('a');
+    let registration = key.registration_id;
     let id = key.key_id.clone();
     seed(&kernel, &caller, &["self:*"], vec![key]);
     assert!(
@@ -838,8 +868,25 @@ async fn post_rename_sync_error_withholds_ack_and_invalidates_the_live_profile()
             .device_by_key_id(&id)
             .is_some()
     );
-    let response =
-        super::pair_device_handlers::revoke_with_failed_directory_sync(&kernel, &caller, &id).await;
+    let mut session = kernel
+        .device_sessions()
+        .challenge(caller.clone())
+        .unwrap()
+        .bind(
+            astrid_core::profile::DeviceKeyId::new(id.clone()).unwrap(),
+            registration,
+        )
+        .unwrap();
+    let mut revoke = std::pin::pin!(
+        super::pair_device_handlers::revoke_with_failed_directory_sync(&kernel, &caller, &id)
+    );
+    tokio::select! {
+        biased;
+        _ = &mut revoke => panic!("retirement returned before the live socket drained"),
+        () = session.retired() => {}
+    }
+    drop(session);
+    let response = revoke.await;
     assert!(load(&kernel, &caller).auth.device_by_key_id(&id).is_none());
     assert!(
         matches!(response, AdminResponseBody::Error(message) if message.contains("persistence is unconfirmed"))
@@ -864,6 +911,7 @@ async fn list_and_revoke_round_trip_and_fail_closed() {
     let full = full_device('a');
     let scoped = scoped_device('b', &["self:*"], &["self:auth:pair"]);
     let full_id = full.key_id.clone();
+    let registration = scoped.registration_id;
     let scoped_id = scoped.key_id.clone();
     seed(&kernel, &caller, &["self:*"], vec![full, scoped]);
 
@@ -893,7 +941,10 @@ async fn list_and_revoke_round_trip_and_fail_closed() {
         .device_sessions()
         .challenge(caller.clone())
         .unwrap()
-        .bind(astrid_core::profile::DeviceKeyId::new(scoped_id.clone()).unwrap())
+        .bind(
+            astrid_core::profile::DeviceKeyId::new(scoped_id.clone()).unwrap(),
+            registration,
+        )
         .unwrap();
     let mut revoke = std::pin::pin!(handlers::dispatch(
         &kernel,
@@ -911,7 +962,7 @@ async fn list_and_revoke_round_trip_and_fail_closed() {
     drop(live);
     let resp = revoke.await;
     match resp {
-        AdminResponseBody::PairDeviceRevoked { key_id } => assert_eq!(key_id, scoped_id),
+        AdminResponseBody::PairDeviceRevoked { key_id, .. } => assert_eq!(key_id, scoped_id),
         other => panic!("revoke must return PairDeviceRevoked: {other:?}"),
     }
 
@@ -1059,3 +1110,6 @@ fn legacy_bare_public_keys_load_as_full_devices() {
         );
     }
 }
+
+#[cfg(unix)]
+mod restart;

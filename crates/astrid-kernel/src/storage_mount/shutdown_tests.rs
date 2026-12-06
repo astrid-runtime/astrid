@@ -1,0 +1,486 @@
+use super::*;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_seals_all_mounts_before_waiting_for_multiple_workers() {
+    let root = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(root.path().join(".astrid"));
+    let kernel = Arc::new(crate::test_kernel_with_home(home).await);
+    let caller = PrincipalId::default();
+    let mut workers = Vec::new();
+    let mut endpoints = Vec::new();
+    for name in ["mount-a", "mount-b"] {
+        let lease = issue_lease(
+            &kernel,
+            caller.clone(),
+            true,
+            StorageProviderViewV1::Admin,
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadWrite,
+            "test-provider".to_owned(),
+            root.path().join(name),
+        )
+        .await
+        .unwrap();
+        endpoints.push(lease.callback_path.clone());
+        let filename = format!("{name}.txt");
+        assert_eq!(
+            callback(&lease, &lease.lease_token, create(&filename)).await,
+            StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+        );
+        let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+        let gate = Arc::new(WorkerTestGate {
+            entered: tokio::sync::Semaphore::new(0),
+            release: tokio::sync::Semaphore::new(0),
+        });
+        *state.effect_test_gate.lock().unwrap() = Some(Arc::clone(&gate));
+        let closing = state.shutdown_tx.subscribe();
+        let worker = tokio::spawn(async move {
+            dispatch_v1_operation(
+                &state,
+                &lease.lease_token,
+                StorageFilesystemOperationV1::Read {
+                    path: filename,
+                    offset: 0,
+                    length: 1,
+                },
+            )
+            .await
+        });
+        workers.push((gate, closing, worker));
+    }
+    let deadline = std::time::Duration::from_secs(5);
+    for (gate, _, _) in &workers {
+        tokio::time::timeout(deadline, gate.entered.acquire())
+            .await
+            .expect("worker reached the effect gate")
+            .unwrap()
+            .forget();
+    }
+    let closing = Arc::clone(&kernel);
+    let shutdown = tokio::spawn(async move { closing.shutdown(None).await });
+    let sealed = tokio::time::timeout(deadline, async {
+        for (_, closing, _) in &mut workers {
+            drop(closing.wait_for(|closed| *closed).await.unwrap());
+        }
+    })
+    .await;
+    let storage_open = kernel.kv.exists("shutdown-order", "probe").await.is_ok();
+    let drained_early = shutdown.is_finished();
+    for (gate, _, _) in &workers {
+        gate.release.add_permits(1);
+    }
+    assert!(sealed.is_ok() && storage_open && !drained_early);
+    for (_, _, worker) in workers {
+        let outcome = tokio::time::timeout(deadline, worker)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(_))
+        ));
+    }
+    tokio::time::timeout(deadline, shutdown)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(kernel.storage_mounts.is_empty());
+    for endpoint in endpoints {
+        assert!(!local_transport::endpoint_is_present(&endpoint).unwrap());
+    }
+    assert!(matches!(
+        issue_lease(
+            &kernel,
+            caller,
+            true,
+            StorageProviderViewV1::Admin,
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadOnly,
+            "test-provider".to_owned(),
+            root.path().join("late"),
+        )
+        .await,
+        Err(error) if error.contains("shutting down")
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn shutdown_snapshot_includes_a_mount_whose_publication_was_pending() {
+    shutdown_waits_for_mount_publication(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn shutdown_waits_for_refused_mount_publication_to_roll_back() {
+    shutdown_waits_for_mount_publication(true).await;
+}
+
+async fn shutdown_waits_for_mount_publication(retire: bool) {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let (prepared, publish) = kernel.pending_mount_issues.hold_next_publication();
+    let issuing = Arc::clone(&kernel);
+    let mountpoint = temporary.path().join("pending");
+    let issue = tokio::spawn(async move {
+        issue_lease(
+            &issuing,
+            PrincipalId::default(),
+            true,
+            StorageProviderViewV1::Admin,
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadOnly,
+            "test-provider".to_owned(),
+            mountpoint,
+        )
+        .await
+    });
+    let deadline = std::time::Duration::from_secs(5);
+    let (resource, endpoint) = tokio::time::timeout(deadline, prepared)
+        .await
+        .expect("mount preparation reached publication")
+        .unwrap();
+    let unpublished = kernel.storage_mounts.is_empty();
+    let prepared_endpoint = local_transport::endpoint_is_present(&endpoint).unwrap();
+    if retire {
+        let requester = PrincipalId::default();
+        let uid = kernel.principal_directory.uid_for(&requester).unwrap();
+        retire_requester(&kernel, &requester, Some(uid)).await;
+    }
+
+    let mut shutdown = std::pin::pin!(kernel.shutdown(None));
+    let pending = std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(std::future::Future::poll(shutdown.as_mut(), cx).is_pending())
+    })
+    .await;
+    let sealed = kernel.runtime_work.admit().is_none();
+    publish.send(()).unwrap();
+    assert!(unpublished && prepared_endpoint && pending && sealed);
+    let result = tokio::time::timeout(deadline, issue)
+        .await
+        .unwrap()
+        .unwrap();
+    if retire {
+        assert!(matches!(result, Err(error) if error.contains("requester retired")));
+        assert!(!local_transport::endpoint_is_present(&endpoint).unwrap());
+        assert!(!resource.exists());
+    } else {
+        assert_eq!(result.unwrap().callback_path, endpoint);
+    }
+    tokio::time::timeout(deadline, shutdown).await.unwrap();
+    assert!(kernel.storage_mounts.is_empty());
+    assert!(!local_transport::endpoint_is_present(&endpoint).unwrap());
+    assert!(!resource.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn orderly_shutdown_joins_a_mount_worker_after_its_waiter_is_cancelled() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = Arc::new(crate::test_kernel_with_home(home).await);
+    let caller = PrincipalId::default();
+    let mount = |path: &'static str| {
+        issue_lease(
+            &kernel,
+            caller.clone(),
+            true,
+            StorageProviderViewV1::Admin,
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadWrite,
+            "test-provider".to_owned(),
+            temporary.path().join(path),
+        )
+    };
+    let first = mount("first").await.unwrap();
+    let second = mount("second").await.unwrap();
+    assert_eq!(
+        callback(&first, &first.lease_token, create("in-flight.bin")).await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+    );
+    let state = Arc::clone(kernel.storage_mounts.get(&first.mount_id).unwrap().value());
+    let peer = Arc::clone(kernel.storage_mounts.get(&second.mount_id).unwrap().value());
+    let gate = hold_worker(&state);
+    let wait = start_worker(
+        WorkerCase::CancelledWrite,
+        Arc::clone(&kernel),
+        Arc::clone(&state),
+        caller.clone(),
+        first.lease_token.clone(),
+    );
+    let deadline = std::time::Duration::from_secs(5);
+    tokio::time::timeout(deadline, gate.entered.acquire())
+        .await
+        .expect("mount worker entered")
+        .unwrap()
+        .forget();
+    wait.abort();
+    assert!(wait.await.unwrap_err().is_cancelled());
+
+    let closing = Arc::clone(&kernel);
+    let shutdown = tokio::spawn(async move { closing.shutdown(None).await });
+    let mut peer_closed = peer.shutdown_tx.subscribe();
+    let sealed = tokio::time::timeout(deadline, peer_closed.wait_for(|closed| *closed))
+        .await
+        .is_ok_and(|result| result.is_ok());
+    let worker_still_running = state.in_flight_mutations.load(Ordering::Acquire) == 1;
+    let finished = shutdown.is_finished();
+    gate.release.add_permits(1);
+    assert!(
+        sealed,
+        "the peer lease must be sealed before the held worker drains"
+    );
+    assert!(worker_still_running && !finished);
+    tokio::time::timeout(deadline, shutdown)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(kernel.storage_mounts.is_empty());
+    assert!(!local_transport::endpoint_is_present(&first.callback_path).unwrap());
+    assert!(!local_transport::endpoint_is_present(&second.callback_path).unwrap());
+    assert!(matches!(mount("late").await, Err(reason) if reason.contains("shutting down")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revocation_acknowledges_after_the_native_listener_exits() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = Arc::new(crate::test_kernel_with_home(home).await);
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        true,
+        StorageProviderViewV1::Admin,
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    let gate = Arc::new(WorkerTestGate {
+        entered: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    *state.listener_exit_test_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let deadline = std::time::Duration::from_secs(5);
+    let mut revoke = std::pin::pin!(revoke_lease(&kernel, &caller, true, lease.mount_id));
+    let before_exit = tokio::select! {
+        result = &mut revoke => Some(result),
+        reached = tokio::time::timeout(deadline, gate.entered.acquire()) => {
+            reached.expect("native listener reached exit").unwrap().forget();
+            None
+        },
+    };
+    let endpoint_before_exit = local_transport::endpoint_is_present(&lease.callback_path).unwrap();
+    gate.release.add_permits(1);
+    assert!(
+        before_exit.is_none(),
+        "revoke completed while the listener was still held"
+    );
+    assert!(endpoint_before_exit);
+    let receipt = tokio::time::timeout(deadline, revoke)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.mount_id(), lease.mount_id);
+    assert!(!local_transport::endpoint_is_present(&lease.callback_path).unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revocation_joins_an_accepted_connection_before_acknowledging() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    let gate = Arc::new(WorkerTestGate {
+        entered: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    *state.connection_exit_test_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let mut stream = local_transport::connect(&lease.callback_path)
+        .await
+        .unwrap();
+    assert!(matches!(
+        request_v1(
+            &mut stream,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Sync
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(_)
+    ));
+
+    let deadline = std::time::Duration::from_secs(5);
+    let mut revoke = std::pin::pin!(revoke_lease(&kernel, &caller, false, lease.mount_id));
+    let early = tokio::select! {
+        result = &mut revoke => Some(result),
+        reached = tokio::time::timeout(deadline, gate.entered.acquire()) => {
+            reached.expect("accepted connection reached exit").unwrap().forget();
+            None
+        },
+    };
+    gate.release.add_permits(1);
+    assert!(
+        early.is_none(),
+        "revocation returned before its accepted connection exited"
+    );
+    let receipt = tokio::time::timeout(deadline, revoke)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.mount_id(), lease.mount_id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_mount_cleanup_retains_the_sealed_lease_for_retry() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+
+    // A real nonempty directory error makes the earlier resource removals
+    // succeed and leaves just the final directory cleanup to retry.
+    let retained = lease.resource_path.join("retained");
+    std::fs::write(&retained, b"leave untouched").unwrap();
+    let error = revoke_lease(&kernel, &caller, false, lease.mount_id)
+        .await
+        .unwrap_err();
+    assert!(error.contains("clean up storage mount"), "{error}");
+    assert!(Arc::ptr_eq(
+        kernel.storage_mounts.get(&lease.mount_id).unwrap().value(),
+        &state
+    ));
+    assert!(!local_transport::endpoint_is_present(&lease.callback_path).unwrap());
+    assert!(!lease.resource_path.join(LEASE_MANIFEST_NAME).exists());
+    assert!(!state.is_live());
+    assert!(state.accept_callback().is_none());
+    assert_eq!(std::fs::read(&retained).unwrap(), b"leave untouched");
+
+    std::fs::remove_file(retained).unwrap();
+    let receipt = revoke_lease(&kernel, &caller, false, lease.mount_id)
+        .await
+        .unwrap();
+    assert_eq!(receipt.mount_id(), lease.mount_id);
+    assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
+    assert!(!lease.resource_path.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retained_shutdown_reports_mount_cleanup_error_and_drains_other_leases() {
+    use astrid_storage::principal_state::RuntimeLifecycleGuard;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let finalizer = RuntimeLifecycleGuard::acquire(&home).unwrap();
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let mount = |path: &'static str| {
+        issue_lease(
+            &kernel,
+            caller.clone(),
+            false,
+            StorageProviderViewV1::Principal(caller.clone()),
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadOnly,
+            "test-provider".to_owned(),
+            temporary.path().join(path),
+        )
+    };
+    let blocked = mount("blocked").await.unwrap();
+    let peer = mount("peer").await.unwrap();
+    let retained = blocked.resource_path.join("retained");
+    std::fs::write(&retained, b"keep").unwrap();
+    let pending = kernel.shutdown_retain_pending(None).await.unwrap();
+    assert!(
+        !kernel
+            .storage_mounts
+            .get(&blocked.mount_id)
+            .unwrap()
+            .is_live()
+    );
+    assert!(!kernel.storage_mounts.contains_key(&peer.mount_id));
+    assert!(!peer.resource_path.exists());
+
+    let receipt = pending.handoff_for_finalization().unwrap();
+    let error = finalizer.finish_retained(receipt).unwrap_err().to_string();
+    assert!(
+        error.contains(&format!("clean up storage mount {}", blocked.mount_id)),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&retained).unwrap(), b"keep");
+    std::fs::remove_file(retained).unwrap();
+    revoke_lease(&kernel, &caller, false, blocked.mount_id)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn requester_disable_reports_failed_cleanup_and_preserves_the_sealed_lease() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let uid = kernel.principal_directory.uid_for(&caller).unwrap();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let retained = lease.resource_path.join("retained");
+    std::fs::write(&retained, b"keep").unwrap();
+
+    let error = retire_disabled_alias(&kernel, &caller, Some(uid))
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains(&format!("clean up storage mount {}", lease.mount_id)),
+        "{error}"
+    );
+    assert!(
+        !kernel
+            .storage_mounts
+            .get(&lease.mount_id)
+            .unwrap()
+            .is_live()
+    );
+
+    std::fs::remove_file(retained).unwrap();
+    retire_disabled_alias(&kernel, &caller, Some(uid))
+        .await
+        .unwrap();
+    assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
+}

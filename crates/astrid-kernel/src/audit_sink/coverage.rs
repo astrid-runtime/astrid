@@ -257,9 +257,10 @@ impl KernelAuditSink {
     /// A failed append does not fail the host call: it is logged and reported
     /// as a receipt without an entry id. The sequence number stays consumed,
     /// so the lost entry shows as a gap.
-    pub(super) async fn commit_direct(
+    pub(crate) async fn commit_direct(
         &self,
         principal: &PrincipalId,
+        principal_uid: Option<astrid_core::PrincipalUid>,
         event: HostAuditEvent<'_>,
         outcome: HostAuditOutcome<'_>,
     ) -> HostAuditReceipt {
@@ -267,16 +268,31 @@ impl KernelAuditSink {
         let sequence = self.stamp_http_sequence(principal, &mut action);
         let (authorization, outcome) = Self::to_proof_outcome(outcome);
         let authorization = self::authorization(&action, authorization);
-        let result = self
-            .audit_log
-            .append_with_principal(
-                self.session_id.clone(),
-                principal.clone(),
-                action,
-                authorization,
-                outcome,
-            )
-            .await;
+        let result = match principal_uid {
+            Some(uid) => {
+                self.audit_log
+                    .append_with_captured_principal(
+                        self.session_id.clone(),
+                        principal.clone(),
+                        uid,
+                        action,
+                        authorization,
+                        outcome,
+                    )
+                    .await
+            },
+            None => {
+                self.audit_log
+                    .append_with_principal(
+                        self.session_id.clone(),
+                        principal.clone(),
+                        action,
+                        authorization,
+                        outcome,
+                    )
+                    .await
+            },
+        };
         let entry_id = match result {
             Ok(id) => Some(id),
             Err(error) => {

@@ -7,13 +7,50 @@ use serde_json::Value;
 use std::sync::Arc;
 use tracing::{debug, info, warn};
 
-use crate::capabilities::{CapabilitiesHandler, ServerNotice};
+use crate::capabilities::CapabilitiesHandler;
 use crate::config::{ServerConfig, ServersConfig};
 use crate::error::{McpError, McpResult};
-use crate::server::ServerManager;
+use crate::server::tool_call::{RoutedCall, ToolCall};
+use crate::server::{Registration, ServerManager, StartedStdio, StdioStart, start_stdio};
 use crate::types::{ToolDefinition, ToolResult};
 
-use tokio::sync::mpsc;
+/// Opaque ownership of one manager registration.
+#[derive(Clone)]
+pub struct McpRegistration {
+    manager: Arc<ServerManager>,
+    registration: Arc<crate::server::Registration>,
+}
+
+impl McpRegistration {
+    pub(crate) fn name(&self) -> &str {
+        self.registration.key()
+    }
+
+    /// Refuse further native protocol writes for this exact registration.
+    ///
+    /// The owner still needs to disconnect and await the process receipt.
+    pub fn begin_retirement(&self) {
+        self.registration.cancel_negotiation();
+    }
+
+    /// Invoke a native capsule interceptor on this exact registration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this insertion is no longer connected or the hook fails.
+    pub async fn call_hook(&self, action: &str, payload: Value) -> McpResult<ToolResult> {
+        let call = ToolCall::hook(
+            action,
+            payload,
+            |hook, payload| serde_json::json!({ "hook": hook, "payload": payload }),
+        );
+        let bound = self
+            .manager
+            .bind_registered_call(&self.registration, call)
+            .await?;
+        McpClient::send_bound(self.name(), bound).await
+    }
+}
 
 /// MCP client for interacting with MCP servers.
 pub struct McpClient {
@@ -21,31 +58,23 @@ pub struct McpClient {
     servers: Arc<ServerManager>,
     /// Capabilities handler for server-initiated requests.
     capabilities: Arc<CapabilitiesHandler>,
-    /// Sender for server notifications (tools changed, etc.).
-    ///
-    /// Cloned into every `AstridClientHandler` so that `on_tool_list_changed`
-    /// can push refreshed tools back here.
-    notice_tx: mpsc::UnboundedSender<ServerNotice>,
 }
 
 impl McpClient {
+    pub(crate) fn registration_handle(&self, registration: Arc<Registration>) -> McpRegistration {
+        McpRegistration {
+            manager: Arc::clone(&self.servers),
+            registration,
+        }
+    }
+
     /// Create a new MCP client.
     #[must_use]
     pub fn new(servers: ServerManager) -> Self {
-        let servers = Arc::new(servers);
-
-        let (notice_tx, notice_rx) = mpsc::unbounded_channel();
-
-        let client = Self {
-            servers: Arc::clone(&servers),
+        Self {
+            servers: Arc::new(servers),
             capabilities: Arc::new(CapabilitiesHandler::new()),
-            notice_tx,
-        };
-
-        // Spawn the background listener that processes server notifications.
-        Self::spawn_notice_listener(notice_rx, Arc::clone(&servers));
-
-        client
+        }
     }
 
     /// Create from default configuration.
@@ -65,57 +94,23 @@ impl McpClient {
         Self::new(servers)
     }
 
-    /// Spawn a background task that listens for `ServerNotice` messages and
-    /// updates the tool list of the notifying connection.
-    fn spawn_notice_listener(
-        mut rx: mpsc::UnboundedReceiver<ServerNotice>,
-        servers: Arc<ServerManager>,
-    ) {
-        tokio::spawn(async move {
-            while let Some(notice) = rx.recv().await {
-                match notice {
-                    ServerNotice::ToolsRefreshed {
-                        server_name,
-                        connection,
-                        tools,
-                    } => {
-                        if servers
-                            .apply_tool_notice(&server_name, &connection, tools)
-                            .await
-                        {
-                            info!(server = %server_name, "Refreshed tools for the installed connection");
-                        }
-                    },
-                    ServerNotice::UplinksRegistered { server_name, .. } => {
-                        // Uplink registrations are handled by McpPlugin
-                        // via its own notice channel. Log and move on.
-                        tracing::debug!(
-                            server = %server_name,
-                            "Ignoring UplinksRegistered in McpClient listener"
-                        );
-                    },
-                }
-            }
-        });
-    }
-
     /// Start a server and connect via the MCP protocol.
     ///
     /// # Errors
     ///
     /// Returns an error if the server cannot be started or connected.
     pub async fn connect(&self, server_name: &str) -> McpResult<()> {
-        // Register the server if not already running
-        if !self.servers.is_running(server_name).await {
-            self.servers.start(server_name).await?;
-        }
+        let registration = match self.servers.registration(server_name).await {
+            Some(registration) => registration,
+            None => self.servers.start_registration(server_name).await?,
+        };
 
         // Establish the actual MCP connection
         self.servers
             .connect_server(
-                server_name,
+                &registration,
                 self.capabilities.clone(),
-                Some(self.notice_tx.clone()),
+                Some(Arc::downgrade(&self.servers)),
             )
             .await?;
 
@@ -129,19 +124,69 @@ impl McpClient {
     /// # Errors
     /// Returns an error if the server is already running or cannot be started.
     pub async fn connect_dynamic(&self, name: &str, config: ServerConfig) -> McpResult<()> {
-        self.servers.add_server(name, config).await?;
+        self.connect_dynamic_with_stdio_start(name, config, start_stdio)
+            .await
+    }
 
-        self.servers
-            .connect_server(
+    pub(crate) async fn connect_dynamic_with_stdio_start(
+        &self,
+        name: &str,
+        config: ServerConfig,
+        start_stdio: impl FnOnce(StdioStart<'_>) -> McpResult<StartedStdio> + Send,
+    ) -> McpResult<()> {
+        self.connect_dynamic_observed(
+            name,
+            config,
+            #[cfg(target_os = "linux")]
+            None,
+            start_stdio,
+            |_| {},
+        )
+        .await
+    }
+
+    pub(crate) async fn connect_dynamic_observed(
+        &self,
+        name: &str,
+        config: ServerConfig,
+        #[cfg(target_os = "linux")] package: Option<
+            astrid_core::native_executable::PackageExecutable,
+        >,
+        start_stdio: impl FnOnce(StdioStart<'_>) -> McpResult<StartedStdio> + Send,
+        registered: impl FnOnce(McpRegistration) + Send,
+    ) -> McpResult<()> {
+        let registration = self
+            .servers
+            .register_with_package(
                 name,
+                config,
+                #[cfg(target_os = "linux")]
+                package,
+            )
+            .await?;
+        // Publish the exact insertion to its owner before the next suspension.
+        registered(self.registration_handle(Arc::clone(&registration)));
+        self.servers
+            .connect_server_with_stdio_start(
+                &registration,
                 self.capabilities.clone(),
-                Some(self.notice_tx.clone()),
+                Some(Arc::downgrade(&self.servers)),
+                start_stdio,
             )
             .await?;
 
         info!(server = name, "Dynamic MCP connection established");
 
         Ok(())
+    }
+
+    pub(crate) async fn stop_registration(&self, handle: &McpRegistration) -> McpResult<()> {
+        if !Arc::ptr_eq(&self.servers, &handle.manager) {
+            return Err(McpError::AuthorizationFailed {
+                reason: "MCP registration belongs to a different manager".to_owned(),
+            });
+        }
+        self.servers.stop_registration(&handle.registration).await
     }
 
     /// Disconnect from a server.
@@ -158,11 +203,11 @@ impl McpClient {
     ///
     /// Returns the number of servers successfully connected.
     ///
+    /// Logs connection failures and continues with each remaining server.
+    ///
     /// # Errors
     ///
-    /// Returns an error only if refreshing the tools cache fails.
-    /// Individual server connection failures are logged but do not abort
-    /// the remaining servers.
+    /// The result is always a successful connection count.
     pub async fn connect_auto_servers(&self) -> McpResult<usize> {
         let names = self.servers.list_auto_start_names();
         let mut connected: usize = 0;
@@ -188,13 +233,13 @@ impl McpClient {
         self.servers.stop_all().await
     }
 
-    /// Shut down the client, disconnecting from all servers.
+    /// Seal this client against new registrations and drain its native children.
     ///
     /// # Errors
     ///
     /// Returns an error if disconnection fails.
     pub async fn shutdown(&self) -> McpResult<()> {
-        self.disconnect_all().await
+        self.servers.shutdown().await
     }
 
     /// List all available tools.
@@ -224,34 +269,38 @@ impl McpClient {
     ///
     /// Returns an error if the server is not running or the tool call fails.
     pub async fn call_tool(&self, server: &str, tool: &str, args: Value) -> McpResult<ToolResult> {
-        // Verify server is running
-        if !self.servers.is_running(server).await {
-            return Err(McpError::ServerNotRunning {
-                name: server.to_string(),
-            });
-        }
+        self.call_request(server, ToolCall::new(tool, args)).await
+    }
 
+    async fn call_request(&self, server: &str, call: ToolCall<'_, Value>) -> McpResult<ToolResult> {
+        let bound = self.servers.bind_call(server, call).await?;
+        Self::send_bound(server, bound).await
+    }
+
+    async fn send_bound(
+        server: &str,
+        bound: RoutedCall<'_, rmcp::service::Peer<rmcp::service::RoleClient>, Value>,
+    ) -> McpResult<ToolResult> {
+        let tool = bound.tool();
         debug!(server = server, tool = tool, "Calling MCP tool");
+        let result = bound
+            .send(|peer, tool, args| async move {
+                let arguments = match args {
+                    Value::Object(map) => Some(map),
+                    Value::Null => None,
+                    other => {
+                        // Wrap non-object values
+                        let mut map = serde_json::Map::new();
+                        map.insert("value".to_string(), other);
+                        Some(map)
+                    },
+                };
 
-        // Get the peer and make the call
-        let peer = self.servers.get_peer(server).await?;
+                let mut params = CallToolRequestParams::new(tool.to_string());
+                params.arguments = arguments;
 
-        let arguments = match args {
-            Value::Object(map) => Some(map),
-            Value::Null => None,
-            other => {
-                // Wrap non-object values
-                let mut map = serde_json::Map::new();
-                map.insert("value".to_string(), other);
-                Some(map)
-            },
-        };
-
-        let mut params = CallToolRequestParams::new(tool.to_string());
-        params.arguments = arguments;
-
-        let result = peer
-            .call_tool(params)
+                peer.call_tool(params).await
+            })
             .await
             .map_err(|e| McpError::ToolCallFailed {
                 server: server.to_string(),
@@ -290,7 +339,7 @@ impl McpClient {
             .restart(
                 name,
                 self.capabilities.clone(),
-                Some(self.notice_tx.clone()),
+                Some(Arc::downgrade(&self.servers)),
             )
             .await?;
         Ok(())
@@ -313,7 +362,7 @@ impl McpClient {
             .restart_if_allowed(
                 name,
                 self.capabilities.clone(),
-                Some(self.notice_tx.clone()),
+                Some(Arc::downgrade(&self.servers)),
             )
             .await?;
         Ok(restarted)
@@ -356,15 +405,12 @@ impl McpClient {
     }
 }
 
-/// `McpClient` is cheaply cloneable — all fields are `Arc`-wrapped (or
-/// cloneable senders), so clones share the same underlying `ServerManager`,
-/// capabilities handler, and notice channel.
+/// Clones share their server manager and capabilities handler.
 impl Clone for McpClient {
     fn clone(&self) -> Self {
         Self {
             servers: Arc::clone(&self.servers),
             capabilities: Arc::clone(&self.capabilities),
-            notice_tx: self.notice_tx.clone(),
         }
     }
 }

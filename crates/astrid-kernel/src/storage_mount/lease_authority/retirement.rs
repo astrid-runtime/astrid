@@ -1,0 +1,133 @@
+//! Bind registry removal and cleanup to the drained lease.
+
+use vstd::prelude::*;
+
+verus! {
+
+/// Invoke the success renderer only with a confirmed retirement receipt.
+pub(crate) fn render_revocation<R, E, Reply, Render, Refuse>(
+    outcome: Result<R, E>, render: Render, refuse: Refuse,
+) -> (reply: Reply)
+    where Render: FnOnce(R) -> Reply, Refuse: FnOnce(E) -> Reply,
+    requires match outcome {
+        Ok(receipt) => render.requires((receipt,)),
+        Err(error) => refuse.requires((error,)),
+    },
+    ensures match outcome {
+        Ok(receipt) => render.ensures((receipt,), reply),
+        Err(error) => refuse.ensures((error,), reply),
+    },
+{
+    match outcome {
+        Ok(receipt) => render(receipt),
+        Err(error) => refuse(error),
+    }
+}
+
+/// Retain the exact authorized allocation for retirement, including stale entries.
+pub(crate) fn retirement_target<L, E, Missing>(
+    selected: Result<Option<L>, E>, missing: Missing,
+) -> (target: Result<L, E>)
+    where Missing: FnOnce() -> E,
+    requires selected == Ok(None) ==> missing.requires(()),
+    ensures match selected {
+        Ok(Some(lease)) => target == Ok(lease),
+        Ok(None) => target matches Err(error) && missing.ensures((), error),
+        Err(error) => target == Err(error),
+    },
+{
+    match selected {
+        Ok(Some(lease)) => Ok(lease),
+        Ok(None) => Err(missing()),
+        Err(error) => Err(error),
+    }
+}
+
+/// A registry lookup distinguishes a completed removal from a replacement.
+pub(crate) enum RegistryObservation { Absent, Selected, Replacement }
+
+impl RegistryObservation {
+    pub(crate) fn select<E>(self, replaced: E) -> (result: Result<bool, E>)
+        ensures result == match self {
+            Self::Absent => Ok(false),
+            Self::Selected => Ok(true),
+            Self::Replacement => Err(replaced),
+        },
+    {
+        match self {
+            Self::Absent => Ok(false),
+            Self::Selected => Ok(true),
+            Self::Replacement => Err(replaced),
+        }
+    }
+}
+
+/// Clean the selected lease before releasing its registry slot. A failed
+/// cleanup preserves the slot so another retirement attempt can retry it.
+pub(crate) fn cleanup_before_removal<I, L, Cleanup, Remove>(
+    id: &I,
+    lease: &L,
+    observation: RegistryObservation,
+    replaced: String,
+    cleanup: Cleanup,
+    remove: Remove,
+) -> (result: Result<bool, String>)
+    where Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L) -> Result<(), String>,
+    requires
+        observation is Selected ==> cleanup.requires((lease,)),
+        observation is Selected && cleanup.ensures((lease,), Ok(()))
+            ==> remove.requires((id, lease)),
+    ensures match observation {
+        RegistryObservation::Absent => result == Ok(false),
+        RegistryObservation::Replacement => result == Err(replaced),
+        RegistryObservation::Selected => match result {
+            Ok(false) => false,
+            Ok(true) => cleanup.ensures((lease,), Ok(())) && remove.ensures((id, lease), Ok(())),
+            Err(error) => cleanup.ensures((lease,), Err(error))
+                || cleanup.ensures((lease,), Ok(())) && remove.ensures((id, lease), Err(error)),
+        },
+    },
+{
+    if !observation.select(replaced)? {
+        return Ok(false);
+    }
+    cleanup(lease)?;
+    remove(id, lease)?;
+    Ok(true)
+}
+
+/// Proceed with the next removal only when the preceding adapter succeeded.
+pub(crate) fn remove_after<E, Remove: FnOnce() -> Result<(), E>>(
+    previous: Result<(), E>, remove: Remove,
+) -> (result: Result<(), E>)
+    requires previous.is_ok() ==> remove.requires(()),
+    ensures match previous {
+        Err(error) => result == Err(error),
+        Ok(()) => remove.ensures((), result),
+    },
+{
+    match previous {
+        Err(error) => Err(error),
+        Ok(()) => remove(),
+    }
+}
+
+/// Consume the native listener before making exit observable to waiters.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn close_listener<L, E, Close, Signal>(
+    listener: L,
+    exit: E,
+    close: Close,
+    signal: Signal,
+)
+    where Close: FnOnce(L), Signal: FnOnce(E),
+    requires
+        close.requires((listener,)),
+        close.ensures((listener,), ()) ==> signal.requires((exit,)),
+    ensures close.ensures((listener,), ()), signal.ensures((exit,), ()),
+{
+    close(listener);
+    signal(exit);
+}
+
+}

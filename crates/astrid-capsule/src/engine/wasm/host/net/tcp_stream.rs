@@ -92,14 +92,12 @@ impl HostTcpStream for HostState {
             // Closed terminates the read loop cleanly.
             None => Ok(NetReadStatus::Closed),
         };
-        let binding = if authority.is_some() {
-            authority
-                .as_ref()
-                .map(|item| item.identity.as_ref().clone())
-        } else {
-            self.connection_principals
+        let binding = match &authority {
+            Some(socket) => Some(socket.identity.as_ref().clone()),
+            None => self
+                .connection_principals
                 .get(&self_.rep())
-                .map(|entry| entry.clone())
+                .map(|entry| entry.clone()),
         };
         if let Some(identity) = super::ingress_frame::select(
             self.has_uplink_capability,
@@ -125,14 +123,9 @@ impl HostTcpStream for HostState {
                 self.ingress_publication =
                     crate::engine::wasm::host_state::IngressPublication::from_frame(frame);
             }
-            // Signed retirement tracks the socket that produced this frame.
-            // `clear_ingress_frame` already dropped any previous authority.
-            // A signed socket carries the identity that authenticated it.
-            // Unsigned streams keep the registry binding selected above.
             self.ingress_socket = authority;
             self.ingress_principal = Some(identity.principal);
             self.ingress_device_key_id = identity.device_key_id;
-            self.ingress_device_registration_id = identity.registration_id;
             self.ingress_request_owner = Some(identity.request_owner);
             // A data frame off a kernel-BOUND (handshake-verified)
             // connection is the positive local-operator signal: stamp

@@ -1,0 +1,119 @@
+//! Seal the complete mount snapshot before handing it to async retirement.
+use vstd::prelude::*;
+
+verus! {
+
+/// Refuse a receipt for a different subject before counting retirement as done.
+pub(crate) fn check_retirement<I: Eq, R, E, Subject: FnOnce(&R) -> I, Mismatch: FnOnce() -> E>(
+    expected: &I, receipt: Result<R,E>, subject: Subject, mismatch: Mismatch,
+) -> (result: Result<R,E>)
+    requires vstd::laws_eq::obeys_concrete_eq::<I>(),
+        receipt matches Ok(ref value) ==> subject.requires((value,)),
+        receipt matches Ok(ref value) ==> forall|id: I| subject.ensures((value,), id)
+            && id != *expected ==> mismatch.requires(()),
+    ensures match receipt {
+        Err(error) => result == Err(error),
+        Ok(value) => exists|id: I| subject.ensures((&value,), id)
+            && if id == *expected { result == Ok(value) }
+               else { result matches Err(error) && mismatch.ensures((), error) },
+    },
+{
+    proof { reveal(vstd::laws_eq::obeys_concrete_eq); }
+    let value = receipt?;
+    if I::eq(&subject(&value), expected) { Ok(value) } else { Err(mismatch()) }
+}
+
+/// Retain the errors in retirement order while successful receipts add nothing.
+pub(crate) fn record_retirement<R, E>(failures: &mut Vec<E>, result: Result<R,E>)
+    ensures final(failures)@ == match result {
+        Ok(_) => old(failures)@,
+        Err(error) => old(failures)@.push(error),
+    },
+{
+    if let Err(error) = result {
+        failures.push(error);
+    }
+}
+
+/// Report success only when every retirement completed successfully.
+pub(crate) fn finish_retirement<E, Report: FnOnce(Vec<E>) -> String>(
+    failures: Vec<E>, report: Report,
+) -> (result: Result<(),String>)
+    requires failures@.len() > 0 ==> report.requires((failures,)),
+    ensures if failures@.len() == 0 { result == Ok(()) }
+        else { result matches Err(error) && report.ensures((failures,), error) },
+{
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(report(failures))
+    }
+}
+
+/// Preserve a single producer error and report both when both fail.
+pub(crate) fn combine_producer_results<E, Both: FnOnce(E,E) -> E>(
+    mounts: Result<(),E>, mcp: Result<(),E>, both: Both,
+) -> (result: Result<(),E>)
+    requires match (mounts, mcp) {
+        (Err(first), Err(second)) => both.requires((first,second)),
+        _ => true,
+    },
+    ensures match (mounts, mcp) {
+        (Err(first), Err(second)) => result matches Err(error) && both.ensures((first,second), error),
+        (Err(error), Ok(())) | (Ok(()), Err(error)) => result == Err(error),
+        (Ok(()), Ok(())) => result == Ok(()),
+    },
+{
+    match (mounts, mcp) {
+        (Err(first), Err(second)) => Err(both(first, second)),
+        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+        (Ok(()), Ok(())) => Ok(()),
+    }
+}
+
+/// Seal exactly the mounts returned by the kernel's snapshot adapter.
+pub(crate) fn select_and_seal<K, L, Snapshot: FnOnce(K) -> Vec<L>, Seal: Fn(&L)>(
+    kernel: K,
+    snapshot: Snapshot,
+    seal: Seal,
+) -> (sealed: Vec<L>)
+    requires
+        snapshot.requires((kernel,)),
+        forall|leases: Vec<L>, i: int| snapshot.ensures((kernel,), leases)
+            && 0 <= i < leases@.len() ==> seal.requires((&leases[i],)),
+    ensures
+        exists|leases: Vec<L>| snapshot.ensures((kernel,), leases) && sealed@ == leases@,
+        forall|i: int| 0 <= i < sealed@.len() ==> seal.ensures((&sealed[i],), ()),
+{
+    let leases = snapshot(kernel);
+    let ghost selected = leases;
+    let sealed = seal_snapshot(leases, seal);
+    assert(snapshot.ensures((kernel,), selected) && sealed@ == selected@);
+    sealed
+}
+
+#[expect(clippy::arithmetic_side_effects, reason = "Verus checks the cursor remains below the snapshot length")]
+pub(crate) fn seal_snapshot<L, Seal: Fn(&L)>(
+    leases: Vec<L>,
+    seal: Seal,
+) -> (sealed: Vec<L>)
+    requires forall|i: int| 0 <= i < leases@.len() ==> seal.requires((&leases[i],)),
+    ensures
+        sealed@ == leases@,
+        forall|i: int| 0 <= i < sealed@.len() ==> seal.ensures((&sealed[i],), ()),
+{
+    let mut i = 0;
+    while i < leases.len()
+        invariant
+            0 <= i <= leases@.len(),
+            forall|j: int| 0 <= j < leases@.len() ==> seal.requires((&leases[j],)),
+            forall|j: int| 0 <= j < i ==> seal.ensures((&leases[j],), ()),
+        decreases leases@.len() - i,
+    {
+        seal(&leases[i]);
+        i += 1;
+    }
+    leases
+}
+
+}

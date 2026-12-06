@@ -1,10 +1,8 @@
-//! `ServerNotice` — in-process notifications from an MCP server connection.
+//! Identity and limits for an MCP server connection.
 
 use std::sync::Arc;
 
-use crate::types::ToolDefinition;
-
-use super::bridge::BridgeChannelInfo;
+use super::refresh::{RefreshSlot, ToolRefresh};
 
 /// Maximum payload size for custom notifications (1 MB).
 ///
@@ -23,46 +21,13 @@ pub(super) const MAX_CONTEXT_BYTES: usize = 64 * 1024;
 
 /// Identity of one live or negotiating MCP connection.
 #[derive(Clone, Default)]
-pub(crate) struct ConnectionIdentity(Arc<()>);
+pub(crate) struct ConnectionIdentity(Arc<RefreshSlot>);
 
 impl ConnectionIdentity {
     pub(crate) fn matches(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
-}
-
-/// Notification from a running MCP server about a state change.
-///
-/// Sent over an internal channel from `AstridClientHandler` to `McpClient`
-/// so that the installed tool list and other state can be updated without polling.
-///
-/// # Trust boundary
-///
-/// The [`UplinksRegistered`](Self::UplinksRegistered) variant carries
-/// data deserialized from an untrusted plugin subprocess. Consumers must
-/// validate channel names, capabilities, and counts before using the data
-/// for access-control decisions.
-pub(crate) enum ServerNotice {
-    /// The server pushed `notifications/tools/list_changed`; the handler has
-    /// already re-fetched the tool list and attached it here.
-    ToolsRefreshed {
-        /// Name of the server whose tools changed.
-        server_name: String,
-        /// Connection that received the list from the peer.
-        connection: ConnectionIdentity,
-        /// Updated tool list (already converted to `ToolDefinition`).
-        tools: Vec<ToolDefinition>,
-    },
-    /// The bridge sent `notifications/astrid.uplinkRegistered` with a batch
-    /// of channel registrations after the MCP handshake completed.
-    UplinksRegistered {
-        /// Name of the MCP server (e.g. `"capsule:my-capsule"`).
-        server_name: String,
-        /// Channels registered by the capsule.
-        #[expect(
-            dead_code,
-            reason = "constructed in rmcp_impl, not yet consumed by listeners"
-        )]
-        channels: Vec<BridgeChannelInfo>,
-    },
+    pub(crate) fn offer_refresh(&self) -> Option<ToolRefresh<'_>> {
+        self.0.offer()
+    }
 }

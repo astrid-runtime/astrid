@@ -20,6 +20,7 @@ fn coverage_records_stay_individual_and_overflow_commits_to_their_payload() {
         actor: None,
     };
     let call = |id: &str| Call {
+        attribution: PrincipalAttribution::Resolve,
         action: action(id),
         outcome: HostCallOutcome::Ok,
         detail: String::new(),
@@ -33,13 +34,17 @@ fn coverage_records_stay_individual_and_overflow_commits_to_their_payload() {
     assert_eq!(slots.len(), 3);
     let session = SessionId::from_uuid(uuid::Uuid::from_u128(1));
     for slot in &slots[..2] {
-        let (_, _, action, authorization, _) = slot.request(&session);
+        let PrincipalAuditEntry {
+            action,
+            authorization,
+            ..
+        } = slot.request(&session);
         assert!(matches!(action, AuditAction::ApprovalRequested { .. }));
         assert!(
             matches!(authorization, AuthorizationProof::System { reason } if reason == "approval gate")
         );
     }
-    let (_, _, AuditAction::HostCallLoss { calls, .. }, _, _) = slots[2].request(&session) else {
+    let AuditAction::HostCallLoss { calls, .. } = slots[2].request(&session).action else {
         panic!("overflow must be a signed loss record");
     };
     let lost = action("lost");
@@ -57,8 +62,77 @@ fn coverage_records_stay_individual_and_overflow_commits_to_their_payload() {
     }]));
 }
 
+#[test]
+fn mixed_generation_loss_keeps_one_slot_and_commits_to_both_uids() {
+    let now = Instant::now();
+    let at = Timestamp::now();
+    let principal = alice();
+    let original = astrid_core::PrincipalUid::from_bytes([1; 32]);
+    let replacement = astrid_core::PrincipalUid::from_bytes([2; 32]);
+    let action = AuditAction::ApprovalDenied {
+        action: "capsule_grant".into(),
+        reason: Some("user".into()),
+        request_id: Some("grant".into()),
+        request_entry_id: None,
+        actor: None,
+    };
+    let call = |uid| Call {
+        attribution: PrincipalAttribution::Pinned(Some(uid)),
+        action: action.clone(),
+        outcome: HostCallOutcome::Denied,
+        detail: "denied".into(),
+        at,
+    };
+    let mut lanes = Lanes::new(1, false);
+    assert_eq!(
+        lanes.push_call(&principal, call(original), now),
+        Pushed::Queued
+    );
+    assert_eq!(
+        lanes.push_call(&principal, call(original), now),
+        Pushed::Lost
+    );
+    assert_eq!(
+        lanes.push_call(&principal, call(replacement), now),
+        Pushed::Lost
+    );
+    assert_eq!(
+        lanes.push_call(&principal, call(original), now),
+        Pushed::Lost
+    );
+    let slots = lanes.take(4, now);
+    assert_eq!(slots.len(), 2);
+    let session = SessionId::from_uuid(uuid::Uuid::from_u128(8));
+    assert_eq!(
+        slots[0].request(&session).attribution,
+        PrincipalAttribution::Pinned(Some(original))
+    );
+    let loss = slots[1].request(&session);
+    assert_eq!(loss.attribution, PrincipalAttribution::Pinned(None));
+    let AuditAction::HostCallLoss { calls, .. } = loss.action else {
+        panic!("expected a bounded loss summary");
+    };
+    let leaf = HostCallRef {
+        action: &action,
+        outcome: HostCallOutcome::Denied,
+        detail: "denied",
+        at: &at,
+    };
+    assert!(
+        calls.matches_attributed_calls(
+            [original, replacement, original].map(|uid| (leaf, Some(uid)))
+        )
+    );
+    assert!(
+        !calls.matches_attributed_calls(
+            [original, original, replacement].map(|uid| (leaf, Some(uid)))
+        )
+    );
+}
+
 fn read(path: &str, outcome: HostCallOutcome) -> Call {
     Call {
+        attribution: PrincipalAttribution::Resolve,
         action: AuditAction::FileRead {
             actor: None,
             path: path.to_owned(),
@@ -218,7 +292,13 @@ fn loss_slot_becomes_a_signed_loss_entry() {
     lanes.push_call(&a, read("/3", HostCallOutcome::Ok), now);
     let slots = lanes.take(8, now);
     let session = SessionId::from_uuid(uuid::Uuid::from_u128(7));
-    let (_, principal, action, authorization, outcome) = slots[1].request(&session);
+    let PrincipalAuditEntry {
+        principal,
+        action,
+        authorization,
+        outcome,
+        ..
+    } = slots[1].request(&session);
     assert_eq!(principal, a);
     let AuditAction::HostCallLoss { calls, reason } = action else {
         panic!("expected a loss entry");

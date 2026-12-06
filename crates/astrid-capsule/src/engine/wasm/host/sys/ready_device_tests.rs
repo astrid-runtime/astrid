@@ -19,7 +19,7 @@ async fn device_retirement_denies_readiness_publication() {
     let cache = state.profile_cache.as_ref().expect("live profile cache");
     assert!(matches!(
         cache.remove_paired_device(&principal, &key).unwrap(),
-        crate::profile_cache::DeviceRemoval::Removed
+        crate::profile_cache::DeviceRemoval::Removed(_)
     ));
     state
         .device_sessions

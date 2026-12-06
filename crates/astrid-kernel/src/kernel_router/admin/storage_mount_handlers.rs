@@ -7,29 +7,27 @@ use astrid_events::kernel_api::{AdminRequestKind, AdminResponseBody};
 
 use crate::kernel_router::AuthorizedRequest;
 
+mod authority;
+use authority::MountGrants;
+
 pub(super) async fn dispatch(
     kernel: &Arc<crate::Kernel>,
     caller: &PrincipalId,
     authorization: Option<&AuthorizedRequest>,
     request: AdminRequestKind,
 ) -> AdminResponseBody {
-    let has_mount_authority = authorization.is_some_and(|authorization| {
-        let check = authorization.capability_check();
-        check.has("storage:mount")
-    });
-    let has_read_authority = authorization.is_some_and(|authorization| {
-        let check = authorization.capability_check();
-        check.has("storage:mount:read")
-            || check.has("storage:mount:system:read")
-            || check.has("storage:mount:write")
-            || check.has("storage:mount:system:write")
-    });
-    let has_write_authority = authorization.is_some_and(|authorization| {
-        let check = authorization.capability_check();
-        check.has("storage:mount:write") || check.has("storage:mount:system:write")
-    });
-    let allow_cross_owner_read = has_mount_authority || has_read_authority;
-    let allow_cross_owner_write = has_mount_authority || has_write_authority;
+    let check = authorization.map(AuthorizedRequest::capability_check);
+    let grants = MountGrants {
+        full: check
+            .as_ref()
+            .is_some_and(|check| check.has("storage:mount")),
+        read: check.as_ref().is_some_and(|check| {
+            check.has("storage:mount:read") || check.has("storage:mount:system:read")
+        }),
+        write: check.as_ref().is_some_and(|check| {
+            check.has("storage:mount:write") || check.has("storage:mount:system:write")
+        }),
+    };
     match request {
         AdminRequestKind::StorageMountIssue {
             view,
@@ -39,11 +37,9 @@ pub(super) async fn dispatch(
         } => match crate::storage_mount::issue_lease(
             kernel,
             caller.clone(),
-            if access == astrid_core::storage_provider::StorageProviderAccessV1::ReadWrite {
-                allow_cross_owner_write
-            } else {
-                allow_cross_owner_read
-            },
+            grants.allows_cross_owner(
+                access == astrid_core::storage_provider::StorageProviderAccessV1::ReadWrite,
+            ),
             view,
             astrid_core::storage_filesystem::StorageFilesystemTargetV1::OwnerRoot,
             access,
@@ -59,7 +55,7 @@ pub(super) async fn dispatch(
             match crate::storage_mount::lease_status(
                 kernel,
                 caller,
-                allow_cross_owner_read,
+                grants.allows_cross_owner(false),
                 mount_id,
             ) {
                 Ok(status) => AdminResponseBody::Success(status),
@@ -70,27 +66,32 @@ pub(super) async fn dispatch(
             match crate::storage_mount::sync_lease(
                 kernel,
                 caller,
-                allow_cross_owner_write,
+                grants.allows_cross_owner(true),
                 mount_id,
             )
             .await
             {
-                Ok(()) => AdminResponseBody::Success(serde_json::json!({ "mount_id": mount_id })),
+                Ok(synced) => AdminResponseBody::Success(serde_json::json!({ "mount_id": synced })),
                 Err(error) => AdminResponseBody::Error(error),
             }
         },
         AdminRequestKind::StorageMountRevoke { mount_id } => {
-            match crate::storage_mount::revoke_lease(
+            let result = crate::storage_mount::revoke_lease(
                 kernel,
                 caller,
-                allow_cross_owner_write,
+                grants.allows_cross_owner(true),
                 mount_id,
             )
-            .await
-            {
-                Ok(()) => AdminResponseBody::Success(serde_json::json!({ "mount_id": mount_id })),
-                Err(error) => AdminResponseBody::Error(error),
-            }
+            .await;
+            crate::storage_mount::render_revocation(
+                result,
+                |receipt: crate::storage_mount::MountRevocation| {
+                    AdminResponseBody::Success(
+                        serde_json::json!({ "mount_id": receipt.mount_id() }),
+                    )
+                },
+                AdminResponseBody::Error,
+            )
         },
         _ => AdminResponseBody::Error("not a storage mount request".to_owned()),
     }
@@ -132,6 +133,11 @@ mod tests {
         let reader = PrincipalId::new("reader").unwrap();
         let authorization = AuthorizedRequest {
             principal: reader.clone(),
+            expected_uid: None,
+            effect_target: None,
+            device_revocation: None,
+            profile_state_target: None,
+            profile_modify_target: None,
             profile: std::sync::Arc::new(PrincipalProfile {
                 grants: vec!["storage:mount:read".to_owned()],
                 ..PrincipalProfile::default()
@@ -139,8 +145,8 @@ mod tests {
             groups: std::sync::Arc::new(GroupConfig::builtin_only()),
             device_scope: None,
             device_key_id: None,
+            device_registration: None,
             authenticated_public_key: None,
-            profile_state_target: None,
         };
         let status = dispatch(
             &kernel,

@@ -1,6 +1,12 @@
 use super::*;
 use crate::native::{egress, input::PendingInput};
-use astrid_core::PrincipalId;
+use astrid_core::{
+    PrincipalId,
+    profile::{
+        DeviceKeyId,
+        device_sessions::{DeviceSession, DeviceSessions},
+    },
+};
 use astrid_events::{AstridEvent, EventBus};
 use astrid_types::{
     Topic,
@@ -9,13 +15,24 @@ use astrid_types::{
 use std::time::Duration;
 use uuid::Uuid;
 
-fn identity() -> AuthenticatedIdentity {
-    AuthenticatedIdentity {
-        principal: PrincipalId::new("alice").unwrap(),
-        device_key_id: Some("verified-key".into()),
-        registration: None,
+fn authenticated_session() -> (AuthenticatedIdentity, DeviceSession, DeviceSessions) {
+    let principal = PrincipalId::new("alice").unwrap();
+    let key = DeviceKeyId::new("a".repeat(16)).unwrap();
+    let registration = Uuid::new_v4().to_string().parse().unwrap();
+    let sessions = DeviceSessions::default();
+    let session = sessions
+        .challenge(principal.clone())
+        .unwrap()
+        .bind(key.clone(), Some(registration))
+        .unwrap();
+    let identity = AuthenticatedIdentity {
+        principal_uid: None,
+        principal,
+        device_key_id: Some(key.as_str().to_owned()),
+        registration: Some(registration),
         request_owner: RequestOwnerId::generate(),
-    }
+    };
+    (identity, session, sessions)
 }
 
 #[tokio::test]
@@ -36,10 +53,10 @@ async fn cold_mcp_broker_requests_wait_before_publication() {
 async fn assert_cold_request_gated(topic: &'static str) {
     let bus = Arc::new(EventBus::new());
     let registry = egress::Registry::install(&bus);
-    let identity = identity();
+    let (identity, device_session, _sessions) = authenticated_session();
     let receiver = registry.subscribe(
         "alice".into(),
-        identity.device_key_id.clone(),
+        identity.device_stamp(),
         identity.request_owner,
     );
     let mut deliveries = bus.subscribe_topic(topic);
@@ -63,8 +80,14 @@ async fn assert_cold_request_gated(topic: &'static str) {
         Uuid::nil(),
     )
     .with_principal("spoofed");
-    let mut pending =
-        PendingInput::with_readiness(&bus, &identity, &receiver, message, Some(&probe));
+    let mut pending = PendingInput::with_device_session(
+        &bus,
+        &identity,
+        &receiver,
+        message,
+        Some(&probe),
+        Some(&device_session),
+    );
     assert!(
         tokio::time::timeout(Duration::from_millis(20), pending.future.as_mut())
             .await
@@ -82,16 +105,20 @@ async fn assert_cold_request_gated(topic: &'static str) {
     };
     assert_eq!(message.principal.as_deref(), Some("alice"));
     assert_eq!(message.device_key_id, identity.device_key_id);
+    assert_eq!(
+        message.device_registration_id,
+        identity.registration.map(Into::into)
+    );
 }
 
 #[tokio::test]
 async fn unavailable_provider_refuses_without_publishing() {
     let bus = Arc::new(EventBus::new());
     let registry = egress::Registry::install(&bus);
-    let identity = identity();
+    let (identity, device_session, _sessions) = authenticated_session();
     let receiver = registry.subscribe(
         "alice".into(),
-        identity.device_key_id.clone(),
+        identity.device_stamp(),
         identity.request_owner,
     );
     let mut deliveries = bus.subscribe_topic("cli.v1.command.run.fixture");
@@ -101,14 +128,21 @@ async fn unavailable_provider_refuses_without_publishing() {
         IpcPayload::RawJson(serde_json::json!({})),
         Uuid::nil(),
     );
-    let pending = PendingInput::with_readiness(&bus, &identity, &receiver, message, Some(&probe));
+    let pending = PendingInput::with_device_session(
+        &bus,
+        &identity,
+        &receiver,
+        message,
+        Some(&probe),
+        Some(&device_session),
+    );
     assert!(pending.future.await.is_err());
     assert!(deliveries.try_recv().is_none());
 }
 
 #[tokio::test]
 async fn management_human_reply_and_cancellation_do_not_wait_for_capsules() {
-    let identity = identity();
+    let (identity, _device_session, _sessions) = authenticated_session();
     let probe = CapsuleTopicProbe::new(|_| panic!("control must not invoke capsule readiness"));
     for topic in [
         "astrid.v1.request.status.req",
@@ -146,10 +180,10 @@ async fn cancellation_drops_pending_readiness_without_publishing_the_prompt() {
     };
     let bus = Arc::new(EventBus::new());
     let registry = egress::Registry::install(&bus);
-    let identity = identity();
+    let (identity, device_session, _sessions) = authenticated_session();
     let receiver = registry.subscribe(
         "alice".into(),
-        identity.device_key_id.clone(),
+        identity.device_stamp(),
         identity.request_owner,
     );
     let mut deliveries = bus.subscribe_topic(routing::CHAT_REQUEST_TOPIC);
@@ -168,12 +202,13 @@ async fn cancellation_drops_pending_readiness_without_publishing_the_prompt() {
             Uuid::nil(),
         )
     };
-    let mut pending = Some(PendingInput::with_readiness(
+    let mut pending = Some(PendingInput::with_device_session(
         &bus,
         &identity,
         &receiver,
         prompt(None),
         Some(&probe),
+        Some(&device_session),
     ));
     assert!(
         tokio::time::timeout(
@@ -215,10 +250,10 @@ async fn pending_input_validates_ingress_payload_once_before_readiness() {
     reset_validate_ingress_serializations();
     let bus = Arc::new(EventBus::new());
     let registry = egress::Registry::install(&bus);
-    let identity = identity();
+    let (identity, device_session, _sessions) = authenticated_session();
     let receiver = registry.subscribe(
         "alice".into(),
-        identity.device_key_id.clone(),
+        identity.device_stamp(),
         identity.request_owner,
     );
     let mut deliveries = bus.subscribe_topic("cli.v1.command.run.fixture");
@@ -231,7 +266,14 @@ async fn pending_input_validates_ingress_payload_once_before_readiness() {
         IpcPayload::RawJson(serde_json::json!({"req_id":"once"})),
         Uuid::nil(),
     );
-    let pending = PendingInput::with_readiness(&bus, &identity, &receiver, message, Some(&probe));
+    let pending = PendingInput::with_device_session(
+        &bus,
+        &identity,
+        &receiver,
+        message,
+        Some(&probe),
+        Some(&device_session),
+    );
     pending.future.await.unwrap();
     assert_eq!(
         validate_ingress_serializations(),
@@ -250,10 +292,10 @@ async fn oversize_ingress_is_refused_before_readiness_or_publication() {
     reset_validate_ingress_serializations();
     let bus = Arc::new(EventBus::new());
     let registry = egress::Registry::install(&bus);
-    let identity = identity();
+    let (identity, device_session, _sessions) = authenticated_session();
     let receiver = registry.subscribe(
         "alice".into(),
-        identity.device_key_id.clone(),
+        identity.device_stamp(),
         identity.request_owner,
     );
     let mut deliveries = bus.subscribe_topic("cli.v1.command.run.fixture");
@@ -264,7 +306,14 @@ async fn oversize_ingress_is_refused_before_readiness_or_publication() {
         IpcPayload::RawJson(serde_json::json!({ "blob": oversized })),
         Uuid::nil(),
     );
-    let pending = PendingInput::with_readiness(&bus, &identity, &receiver, message, Some(&probe));
+    let pending = PendingInput::with_device_session(
+        &bus,
+        &identity,
+        &receiver,
+        message,
+        Some(&probe),
+        Some(&device_session),
+    );
     let err = pending.future.await.expect_err("oversize must fail");
     assert_eq!(err, "payload exceeds IPC limit");
     assert_eq!(
@@ -282,10 +331,10 @@ async fn malformed_topic_is_refused_before_readiness_without_serialization() {
     reset_validate_ingress_serializations();
     let bus = Arc::new(EventBus::new());
     let registry = egress::Registry::install(&bus);
-    let identity = identity();
+    let (identity, device_session, _sessions) = authenticated_session();
     let receiver = registry.subscribe(
         "alice".into(),
-        identity.device_key_id.clone(),
+        identity.device_stamp(),
         identity.request_owner,
     );
     let probe = CapsuleTopicProbe::new(|_| panic!("readiness must not run for malformed topic"));
@@ -294,7 +343,14 @@ async fn malformed_topic_is_refused_before_readiness_without_serialization() {
         IpcPayload::RawJson(serde_json::json!({})),
         Uuid::nil(),
     );
-    let pending = PendingInput::with_readiness(&bus, &identity, &receiver, message, Some(&probe));
+    let pending = PendingInput::with_device_session(
+        &bus,
+        &identity,
+        &receiver,
+        message,
+        Some(&probe),
+        Some(&device_session),
+    );
     let err = pending.future.await.expect_err("empty topic must fail");
     assert_eq!(err, "invalid topic shape");
     assert_eq!(
@@ -314,10 +370,10 @@ async fn raw_process_inbound_wrapper_still_refuses_oversize() {
     reset_validate_ingress_serializations();
     let bus = Arc::new(EventBus::new());
     let registry = egress::Registry::install(&bus);
-    let identity = identity();
+    let (identity, _device_session, _sessions) = authenticated_session();
     let receiver = registry.subscribe(
         "alice".into(),
-        identity.device_key_id.clone(),
+        identity.device_stamp(),
         identity.request_owner,
     );
     let oversized = "x".repeat(MAX_PAYLOAD_BYTES + 1);

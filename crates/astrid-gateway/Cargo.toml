@@ -60,6 +60,7 @@ chrono = { workspace = true, features = ["clock"] }
 ed25519-dalek = { workspace = true }
 futures = { workspace = true }
 hex = { workspace = true }
+http-body = "1.0"
 metrics = { workspace = true }
 metrics-exporter-prometheus = { workspace = true }
 metrics-process = { workspace = true }
@@ -86,8 +87,10 @@ tracing = { workspace = true }
 url = { workspace = true }
 utoipa = { workspace = true }
 uuid = { workspace = true }
+vstd = { workspace = true }
 
 [dev-dependencies]
+syn = { workspace = true }
 async-trait = { workspace = true }
 astrid-crypto = { workspace = true }
 tempfile = { workspace = true }

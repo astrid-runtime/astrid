@@ -99,6 +99,7 @@ impl HostState {
             kv,
             event_bus,
             secret_elicits: None,
+            private_reply: Default::default(),
             route_admission_gate: astrid_events::RouteAdmissionGate::default(),
             ipc_limiter: Arc::new(astrid_events::ipc::IpcRateLimiter::new()),
             config: HashMap::new(),
@@ -121,6 +122,7 @@ impl HostState {
             // Transient hook execution never subscribes to the audit feed;
             // fail-secure to scoped.
             audit_firehose: false,
+            audit_groups: None,
             inbound_tx: None,
             registered_uplinks: Vec::new(),
             cli_socket_listener: None,
@@ -169,7 +171,6 @@ impl HostState {
             ingress_publication: None,
             ingress_principal: None,
             ingress_device_key_id: None,
-            ingress_device_registration_id: None,
             ingress_request_owner: None,
             ingress_origin: None,
             ingress_socket: None,

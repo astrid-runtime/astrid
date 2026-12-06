@@ -64,11 +64,13 @@ fn tls_state(bind_addr: SocketAddr, cert_path: PathBuf, key_path: PathBuf) -> Ar
         revoked_key_ids: std::sync::Arc::new(std::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
-        revoked_owner_devices: std::sync::Arc::new(std::sync::RwLock::new(
-            std::collections::HashMap::new(),
-        )),
         audit_log: None,
         session_id: None,
+        kernel_principal_fences: false,
+        kernel_device_fences: false,
+        active_registration: None,
+        response_authority: None,
+        principal_directory: None,
         gateway_route_uuid: uuid::Uuid::new_v4(),
         readiness_probe: None,
         topic_probe: None,
@@ -214,11 +216,13 @@ async fn check_live_revocations(state: &GatewayState, client: &reqwest::Client, 
         loop {
             let principal_epoch = state.revoked_at.read().unwrap().get(&alice).copied();
             let device_epoch = state
-                .revoked_owner_devices
+                .revoked_key_ids
                 .read()
                 .unwrap()
-                .get(&bob)
-                .and_then(|devices| devices.get(key))
+                .get(&astrid_storage::gateway_fences::device_address(
+                    bob.as_str(),
+                    key,
+                ))
                 .copied();
             if principal_epoch.is_some_and(|epoch| epoch >= issued)
                 && device_epoch.is_some_and(|epoch| epoch >= paired)
@@ -375,7 +379,11 @@ async fn stream_stays_open(body: &mut IdleEventBody, deadline: tokio::time::Inst
     }
 }
 
-fn http_gateway_state(addr: SocketAddr, session: astrid_core::SessionId) -> Arc<GatewayState> {
+fn http_gateway_state(
+    addr: SocketAddr,
+    session: astrid_core::SessionId,
+    bus: Arc<astrid_events::EventBus>,
+) -> Arc<GatewayState> {
     let cfg = GatewayConfig {
         enabled: true,
         listen: addr.to_string(),
@@ -390,17 +398,19 @@ fn http_gateway_state(addr: SocketAddr, session: astrid_core::SessionId) -> Arc<
         onboarding: Arc::new(OnboardingFields::default()),
         redeem_limiter: tokio::sync::Mutex::default(),
         metrics_handle: astrid_gateway::metrics::install_recorder().expect("recorder"),
-        event_bus: Some(Arc::new(astrid_events::EventBus::new())),
+        event_bus: Some(bus),
         storage_kv: None,
         revoked_at: std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         revoked_key_ids: std::sync::Arc::new(std::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
-        revoked_owner_devices: std::sync::Arc::new(std::sync::RwLock::new(
-            std::collections::HashMap::new(),
-        )),
         audit_log: None,
         session_id: Some(session),
+        kernel_principal_fences: false,
+        kernel_device_fences: true,
+        active_registration: None,
+        response_authority: None,
+        principal_directory: None,
         gateway_route_uuid: uuid::Uuid::new_v4(),
         readiness_probe: None,
         topic_probe: None,
@@ -408,14 +418,19 @@ fn http_gateway_state(addr: SocketAddr, session: astrid_core::SessionId) -> Arc<
     })
 }
 
-fn spawn_device_revoke_responder(bus: Arc<astrid_events::EventBus>, source: uuid::Uuid) {
+fn spawn_device_revoke_responder(
+    bus: Arc<astrid_events::EventBus>,
+    publisher: astrid_events::KernelReplyPublisher,
+    source: uuid::Uuid,
+    live_fences: astrid_storage::gateway_fences::DeviceFences,
+) {
     use astrid_core::kernel_api::{AdminKernelResponse, AdminRequestKind, AdminResponseBody};
     use astrid_events::ipc::{IpcMessage, IpcPayload};
     use astrid_events::{AstridEvent, EventMetadata};
 
     let probe = AdminRequestKind::PairDeviceRevoke {
         principal: astrid_core::PrincipalId::new("bob").expect("principal"),
-        key_id: "cafecafe".to_owned(),
+        key_id: "cafecafecafecafe".to_owned(),
     };
     let request_topic = astrid_uplink::request_topic(&probe);
     let response_topic = astrid_uplink::response_topic(&probe);
@@ -434,18 +449,29 @@ fn spawn_device_revoke_responder(bus: Arc<astrid_events::EventBus>, source: uuid
             .and_then(serde_json::Value::as_str)
             .expect("request id")
             .to_owned();
+        live_fences
+            .write()
+            .expect("kernel owned device fence")
+            .insert(
+                astrid_storage::gateway_fences::device_address("bob", "cafecafecafecafe"),
+                u64::MAX,
+            );
         let body = AdminKernelResponse::for_request(
             Some(request_id),
             AdminResponseBody::PairDeviceRevoked {
-                key_id: "cafecafe".to_owned(),
+                key_id: "cafecafecafecafe".to_owned(),
+                retired_calling_device: false,
             },
         );
         let payload = serde_json::to_value(body).expect("response payload");
         let message = IpcMessage::new(response_topic, IpcPayload::RawJson(payload), source);
-        bus.publish(AstridEvent::Ipc {
-            metadata: EventMetadata::new("gateway-tls-test"),
-            message,
-        });
+        let _ = publisher.publish(
+            &bus,
+            AstridEvent::Ipc {
+                metadata: EventMetadata::new("gateway-tls-test"),
+                message,
+            },
+        );
     });
 }
 
@@ -470,8 +496,14 @@ async fn idle_event_stream_closes_after_device_delete() {
 
     let session = astrid_core::SessionId::new();
     let source = session.0;
-    let state = http_gateway_state(addr, session);
-    spawn_device_revoke_responder(state.event_bus.clone().expect("event bus"), source);
+    let (bus, publisher) = astrid_events::EventBus::new_kernel();
+    let state = http_gateway_state(addr, session, Arc::new(bus));
+    spawn_device_revoke_responder(
+        state.event_bus.clone().expect("event bus"),
+        publisher,
+        source,
+        Arc::clone(&state.revoked_key_ids),
+    );
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let serving = Arc::clone(&state);
@@ -491,20 +523,29 @@ async fn idle_event_stream_closes_after_device_delete() {
 
     let bob = astrid_core::PrincipalId::new("bob").expect("bob");
     let alice = astrid_core::PrincipalId::new("alice").expect("alice");
-    let device =
-        astrid_gateway::auth::mint_bearer_scoped(&state.signing.signer, &bob, "cafecafe", 3600);
+    let device = astrid_gateway::auth::mint_bearer_scoped(
+        &state.signing.signer,
+        &bob,
+        "cafecafecafecafe",
+        3600,
+    );
+    let administrator = astrid_gateway::auth::mint_bearer(&state.signing.signer, &bob, 3600);
     let peer = astrid_gateway::auth::mint_bearer(&state.signing.signer, &alice, 3600);
     let events = format!("{root}/api/events");
     let mut device_events = open_idle_event_stream(&client, &events, &device).await;
     let mut peer_events = open_idle_event_stream(&client, &events, &peer).await;
 
     let deleted = client
-        .delete(format!("{root}/api/sys/principals/bob/devices/cafecafe"))
-        .bearer_auth(&device)
+        .delete(format!(
+            "{root}/api/sys/principals/bob/devices/cafecafecafecafe"
+        ))
+        .bearer_auth(&administrator)
         .send()
         .await
         .expect("delete device");
-    assert_eq!(deleted.status(), reqwest::StatusCode::NO_CONTENT);
+    let status = deleted.status();
+    let body = deleted.text().await.expect("delete response body");
+    assert_eq!(status, reqwest::StatusCode::NO_CONTENT, "{body}");
     assert_streams_after_revocation(&mut [&mut device_events], &mut peer_events).await;
     // The surviving stream is still open. Drop both clients before shutdown
     // so graceful stop is not held by the idle peer connection.
@@ -568,11 +609,13 @@ async fn plain_http_path_still_works_when_no_tls_block() {
         revoked_key_ids: std::sync::Arc::new(std::sync::RwLock::new(
             std::collections::HashMap::new(),
         )),
-        revoked_owner_devices: std::sync::Arc::new(std::sync::RwLock::new(
-            std::collections::HashMap::new(),
-        )),
         audit_log: None,
         session_id: None,
+        kernel_principal_fences: false,
+        kernel_device_fences: false,
+        active_registration: None,
+        response_authority: None,
+        principal_directory: None,
         gateway_route_uuid: uuid::Uuid::new_v4(),
         readiness_probe: None,
         topic_probe: None,

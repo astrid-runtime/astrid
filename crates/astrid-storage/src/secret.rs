@@ -48,6 +48,9 @@ pub enum SecretStoreError {
 // Trait
 // ---------------------------------------------------------------------------
 
+/// A worker-side admission that returns the lifetime retained through the write.
+pub type SecretWriteAdmission = crate::kv::KvWriteAdmission;
+
 /// Secure secret storage for capsule credentials.
 ///
 /// Implementations must be `Send + Sync` for use in WASM host function
@@ -62,6 +65,20 @@ pub trait SecretStore: Send + Sync + fmt::Debug {
     /// Returns an error if the key is empty, the backend rejects the value,
     /// or a platform error occurs.
     fn set(&self, key: &str, value: &str) -> Result<(), SecretStoreError>;
+
+    /// Recheck authority on the storage worker before starting this write.
+    /// Returns false for denied admission or a backend without this handoff.
+    ///
+    /// # Errors
+    /// Returns an error if an admitted write cannot complete.
+    fn set_with_admission(
+        &self,
+        _key: &str,
+        _value: &str,
+        _admit: SecretWriteAdmission,
+    ) -> Result<bool, SecretStoreError> {
+        Ok(false)
+    }
 
     /// Check whether a secret exists for the given key.
     ///
@@ -358,6 +375,21 @@ impl SecretStore for KvSecretStore {
         let value = value.as_bytes().to_vec();
         let kv = self.kv.clone();
         self.run_sync(async move { kv.set(&prefixed, value).await })
+            .map_err(|e| SecretStoreError::Internal(format!("KV set failed: {e}")))
+    }
+
+    fn set_with_admission(
+        &self,
+        key: &str,
+        value: &str,
+        admit: SecretWriteAdmission,
+    ) -> Result<bool, SecretStoreError> {
+        validate_key(key)?;
+        validate_value(value)?;
+        let prefixed = Self::prefixed_key(key);
+        let value = value.as_bytes().to_vec();
+        let kv = self.kv.clone();
+        self.run_sync(async move { kv.set_with_admission(&prefixed, value, admit).await })
             .map_err(|e| SecretStoreError::Internal(format!("KV set failed: {e}")))
     }
 

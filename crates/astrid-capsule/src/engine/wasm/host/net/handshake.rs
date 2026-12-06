@@ -29,14 +29,15 @@
 //! signature FAILS the handshake. A bad signature is an attack, not a
 //! fallback to unauthenticated.
 
+use astrid_core::PrincipalUid;
 use astrid_core::local_transport::{self, LocalStream};
 use astrid_core::principal::PrincipalId;
 use astrid_core::profile::device_sessions::{DeviceSession, DeviceSessions};
 use astrid_core::profile::{DeviceKey, DeviceKeyId, DeviceRegistrationId};
 use astrid_core::session_token::{
     HandshakeRequest, HandshakeResponse, PRINCIPAL_AUTH_NONCE_LEN, PROTOCOL_VERSION, SessionToken,
-    principal_auth_challenge_message,
 };
+use astrid_storage::PrincipalDirectory;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Timeout for individual handshake read/write operations (server-side).
@@ -44,6 +45,15 @@ pub(super) const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::f
 
 /// Maximum allowed size of a handshake request payload (bytes).
 const MAX_HANDSHAKE_SIZE: usize = 4096;
+
+/// Device authority captured by the signed challenge.
+#[derive(Debug)]
+pub(crate) struct VerifiedHandshake {
+    pub(crate) principal: PrincipalId,
+    pub(crate) uid: PrincipalUid,
+    pub(crate) key_id: String,
+    pub(crate) session: DeviceSession,
+}
 
 /// Validate the client handshake: read the [`HandshakeRequest`], verify the
 /// token and protocol version, optionally run the principal
@@ -54,7 +64,7 @@ const MAX_HANDSHAKE_SIZE: usize = 4096;
 /// challenge path is unit-testable against a tempdir-backed home (the crate
 /// is `#![deny(unsafe_code)]`, so env mutation in tests is impossible).
 ///
-/// Returns `Ok(Some((principal, key_id, session)))` when the client signed a valid
+/// Returns `Ok(Some(verified))` when the client signed a valid
 /// challenge for a registered key (`key_id` is the matched [`DeviceKey`]'s
 /// fingerprint, carried forward so the cap-gate can apply that device's
 /// scope, and `session` carries the retirement signal), `Ok(None)` for a legacy/unauthenticated handshake, or
@@ -64,15 +74,8 @@ pub(crate) async fn validate_handshake<S>(
     expected_token: &SessionToken,
     home: &astrid_core::dirs::AstridHome,
     sessions: &DeviceSessions,
-) -> Result<
-    Option<(
-        PrincipalId,
-        String,
-        Option<DeviceRegistrationId>,
-        DeviceSession,
-    )>,
-    String,
->
+    directory: &PrincipalDirectory,
+) -> Result<Option<VerifiedHandshake>, String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -115,7 +118,9 @@ where
     // principal restructures the flow into two frames; absence keeps the
     // legacy single round trip.
     let verified_principal = match request.claimed_principal.clone() {
-        Some(claimed) => Some(run_principal_challenge(stream, &claimed, home, sessions).await?),
+        Some(claimed) => {
+            Some(run_principal_challenge(stream, &claimed, home, sessions, directory).await?)
+        },
         None => None,
     };
 
@@ -177,15 +182,8 @@ async fn run_principal_challenge<S>(
     claimed: &str,
     home: &astrid_core::dirs::AstridHome,
     sessions: &DeviceSessions,
-) -> Result<
-    (
-        PrincipalId,
-        String,
-        Option<DeviceRegistrationId>,
-        DeviceSession,
-    ),
-    String,
->
+    directory: &PrincipalDirectory,
+) -> Result<VerifiedHandshake, String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -202,6 +200,10 @@ where
     let admission = sessions
         .challenge(principal.clone())
         .map_err(|e| e.to_string())?;
+    let Ok(uid) = directory.uid_for(&principal) else {
+        send_auth_failed(stream).await;
+        return Err("principal has no live identity binding".to_owned());
+    };
     // Issue the challenge nonce. Source straight from the OS CSPRNG, matching
     // `sys::random_bytes` and `SessionToken::generate`.
     let nonce_hex = match generate_nonce_hex() {
@@ -227,21 +229,35 @@ where
     // can be scoped to that device at the cap-gate.
     let (key_id, registration) =
         match verify_principal_signature(&principal, &nonce_hex, &signature_hex, home) {
-            Ok(verified) => verified,
+            Ok(binding) => binding,
             Err(reason) => {
                 send_auth_failed(stream).await;
                 return Err(reason);
             },
         };
 
-    let session = match admission.bind(DeviceKeyId::new(key_id.clone())?) {
+    let device = DeviceKeyId::new(key_id.clone())?;
+    let bound = directory
+        .try_guard_binding(&principal, uid)
+        .ok_or_else(|| "principal identity changed during handshake".to_owned())
+        .and_then(|_binding| {
+            admission
+                .bind(device, registration)
+                .map_err(|error| error.to_string())
+        });
+    let session = match bound {
         Ok(session) => session,
-        Err(error) => {
+        Err(reason) => {
             send_auth_failed(stream).await;
-            return Err(error.to_string());
+            return Err(reason);
         },
     };
-    Ok((principal, key_id, registration, session))
+    Ok(VerifiedHandshake {
+        principal,
+        uid,
+        key_id,
+        session,
+    })
 }
 
 /// Verify `signature_hex` over the challenge message for `principal` against
@@ -250,9 +266,7 @@ where
 /// Loads the principal's profile from the resolved [`AstridHome`] and
 /// delegates the pure check to [`verify_signature_against_keys`].
 ///
-/// Returns `Ok(key_id)` — the matched [`DeviceKey`]'s fingerprint — if any
-/// registered `ed25519:<hex>` key verifies the signature, `Err(reason)`
-/// otherwise. Fail-closed: an unreadable profile, a disabled principal, a
+/// Returns the fingerprint and persisted registration ID of the signing key. Fail-closed: an unreadable profile, a disabled principal, a
 /// principal with no registered keys, or a malformed signature all reject.
 fn verify_principal_signature(
     principal: &PrincipalId,
@@ -272,7 +286,7 @@ fn verify_principal_signature(
 /// Pure signature check: does `signature_hex` verify the challenge message for
 /// `principal` against any registered [`DeviceKey`] in `public_keys`?
 ///
-/// Returns the matched [`DeviceKey::key_id`] on success so the caller can bind
+/// Returns both identity fields of the signing registration so the caller can bind
 /// the connection to that specific device for scope attenuation at the
 /// cap-gate. Separated from profile/disk loading so it is unit-testable
 /// without an `AstridHome` or environment. We do NOT short-circuit on the
@@ -289,32 +303,14 @@ fn verify_signature_against_keys(
     let signature = astrid_crypto::Signature::from_hex(signature_hex)
         .map_err(|e| format!("malformed signature: {e}"))?;
 
-    let message = principal_auth_challenge_message(principal.as_str(), nonce_hex);
-    let message_bytes = message.as_bytes();
-
-    let mut saw_key = false;
-    for key in public_keys {
-        saw_key = true;
-        let Ok(pubkey) = key.typed_pubkey() else {
-            continue;
-        };
-        let Ok(public_key) = astrid_crypto::PublicKey::from_hex(pubkey.as_str()) else {
-            continue;
-        };
-        if public_key.verify(message_bytes, &signature).is_ok() {
-            return Ok((key.key_id.clone(), key.registration_id));
-        }
-    }
-
-    if saw_key {
-        Err(format!(
-            "signature did not verify against any registered key for {principal}"
-        ))
-    } else {
-        Err(format!(
-            "principal {principal} has no registered ed25519 key"
-        ))
-    }
+    DeviceKey::identify_signer(
+        public_keys,
+        principal,
+        nonce_hex,
+        &signature,
+        astrid_crypto::Signature::verifies_with_hex_key,
+    )
+    .map(|device| (device.key_id.clone(), device.registration_id))
 }
 
 /// Generate a fresh hex-encoded challenge nonce from the OS CSPRNG.

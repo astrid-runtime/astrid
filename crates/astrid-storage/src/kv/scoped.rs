@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use super::{KvStore, validate_key, validate_namespace};
+use super::{KvStore, KvWriteAdmission, validate_key, validate_namespace};
 use crate::error::{StorageError, StorageResult};
 
 /// A namespace-scoped view into a [`KvStore`].
@@ -110,6 +110,18 @@ impl ScopedKvStore {
     pub async fn set(&self, key: &str, value: Vec<u8>) -> StorageResult<()> {
         validate_key(key)?;
         self.inner.set(&self.namespace, key, value).await
+    }
+
+    pub(crate) async fn set_with_admission(
+        &self,
+        key: &str,
+        value: Vec<u8>,
+        admit: KvWriteAdmission,
+    ) -> StorageResult<bool> {
+        validate_key(key)?;
+        self.inner
+            .set_with_admission(&self.namespace, key, value, admit)
+            .await
     }
 
     /// Delete a key.

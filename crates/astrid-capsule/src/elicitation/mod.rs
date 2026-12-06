@@ -22,8 +22,11 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use astrid_core::principal::PrincipalId;
 use astrid_core::profile::DeviceKeyId;
+use astrid_core::{PrincipalId, PrincipalUid};
+use astrid_events::ipc::DeviceStamp;
+
+mod responder;
 
 use crate::capsule::CapsuleId;
 
@@ -92,6 +95,7 @@ impl SecretElicitKey {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SecretElicitIdentity {
     principal: PrincipalId,
+    owner_uid: Option<PrincipalUid>,
     capsule: CapsuleId,
     key: SecretElicitKey,
 }
@@ -102,9 +106,23 @@ impl SecretElicitIdentity {
     pub fn new(principal: PrincipalId, capsule: CapsuleId, key: SecretElicitKey) -> Self {
         Self {
             principal,
+            owner_uid: None,
             capsule,
             key,
         }
+    }
+
+    /// Bind this slot to the immutable owner of the hosted invocation.
+    #[must_use]
+    pub fn with_owner_uid(mut self, uid: PrincipalUid) -> Self {
+        self.owner_uid = Some(uid);
+        self
+    }
+
+    /// Immutable owner bound to this slot when hosted.
+    #[must_use]
+    pub fn owner_uid(&self) -> Option<PrincipalUid> {
+        self.owner_uid
     }
 
     /// Principal that must complete or cancel this slot.
@@ -218,15 +236,23 @@ pub enum SecretElicitError {
     InvalidAnswer,
 }
 
+type ResultScope = dyn Fn(&PrincipalId, PrincipalUid, DeviceStamp<'_>, DeviceStamp<'_>, &mut dyn FnMut())
+    + Send
+    + Sync;
+
 /// Private in-flight secret elicit slots.
 pub struct PendingSecretElicits {
     slots: Mutex<HashMap<SecretElicitId, Slot>>,
     capacity: usize,
     principals: Option<HashSet<PrincipalId>>,
     devices: HashMap<PrincipalId, DeviceKeyId>,
+    require_owner_uid: bool,
+    hosted_result_scope: Option<Box<ResultScope>>,
 }
 
 struct Slot {
+    prompt: astrid_events::NativePromptLifetime,
+    responder: Option<(DeviceKeyId, Option<Uuid>)>,
     identity: SecretElicitIdentity,
     expected: ElicitAnswerKind,
     tx: oneshot::Sender<SecretElicitReply>,
@@ -236,6 +262,7 @@ struct Slot {
 /// release the slot.
 #[must_use = "dropping the wait cancels the pending secret elicit"]
 pub struct SecretElicitWait {
+    prompt: astrid_events::NativePromptLease,
     id: SecretElicitId,
     identity: SecretElicitIdentity,
     registry: Arc<PendingSecretElicits>,
@@ -251,6 +278,8 @@ impl PendingSecretElicits {
             capacity: capacity.get(),
             principals: None,
             devices: HashMap::new(),
+            require_owner_uid: false,
+            hosted_result_scope: None,
         }
     }
 
@@ -274,6 +303,58 @@ impl PendingSecretElicits {
             devices: bindings,
             ..Self::new(capacity)
         }
+    }
+
+    /// Restrict hosted routing to bindings and require an immutable owner for every slot.
+    #[must_use]
+    pub fn for_hosted_bindings(
+        capacity: NonZeroUsize,
+        bindings: HashMap<PrincipalId, DeviceKeyId>,
+    ) -> Self {
+        Self {
+            require_owner_uid: true,
+            ..Self::for_bindings(capacity, bindings)
+        }
+    }
+
+    /// Require the kernel's current owner and device scope when a hosted
+    /// invocation selects the answer to return or persist.
+    #[must_use]
+    pub fn with_hosted_result_scope(
+        mut self,
+        scope: impl Fn(&PrincipalId, PrincipalUid, DeviceStamp<'_>, DeviceStamp<'_>, &mut dyn FnMut())
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.hosted_result_scope = Some(Box::new(scope));
+        self
+    }
+
+    pub(crate) fn requires_hosted_result_scope(&self) -> bool {
+        self.require_owner_uid
+    }
+
+    pub(crate) fn with_result_authority<T>(
+        &self,
+        principal: &PrincipalId,
+        uid: Option<PrincipalUid>,
+        caller: DeviceStamp<'_>,
+        responder: DeviceStamp<'_>,
+        operation: impl FnOnce() -> T,
+    ) -> Option<T> {
+        if !self.require_owner_uid {
+            return Some(operation());
+        }
+        let (scope, uid) = (self.hosted_result_scope.as_ref()?, uid?);
+        let mut operation = Some(operation);
+        let mut result = None;
+        scope(principal, uid, caller, responder, &mut || {
+            if let Some(select) = operation.take() {
+                result = Some(select());
+            }
+        });
+        result
     }
 
     /// Whether this principal uses the private path. Other principals retain
@@ -313,11 +394,43 @@ impl PendingSecretElicits {
         identity: SecretElicitIdentity,
         expected: ElicitAnswerKind,
     ) -> Result<SecretElicitWait, SecretElicitError> {
-        if !self.routes_principal(identity.principal()) {
+        self.insert_slot(identity, expected, None)
+    }
+
+    pub(crate) fn register_for_device(
+        self: &Arc<Self>,
+        identity: SecretElicitIdentity,
+        expected: ElicitAnswerKind,
+        responder: DeviceStamp<'_>,
+    ) -> Result<SecretElicitWait, SecretElicitError> {
+        let Some(bound) = self.bound_device(identity.principal()) else {
+            return Err(SecretElicitError::IdentityMismatch);
+        };
+        if responder.fingerprint != Some(bound.as_str()) {
+            return Err(SecretElicitError::IdentityMismatch);
+        }
+        self.insert_slot(
+            identity,
+            expected,
+            Some((bound.clone(), responder.registration)),
+        )
+    }
+
+    fn insert_slot(
+        self: &Arc<Self>,
+        identity: SecretElicitIdentity,
+        expected: ElicitAnswerKind,
+        responder: Option<(DeviceKeyId, Option<Uuid>)>,
+    ) -> Result<SecretElicitWait, SecretElicitError> {
+        if !self.routes_principal(identity.principal())
+            || (self.require_owner_uid && identity.owner_uid.is_none())
+        {
             return Err(SecretElicitError::IdentityMismatch);
         }
         let (tx, rx) = oneshot::channel();
         let id = SecretElicitId::generate();
+        let prompt = astrid_events::NativePromptLifetime::new(id.as_uuid());
+        let prompt_lease = prompt.lease();
         let wait_identity = identity.clone();
         {
             let mut slots = self.slots.lock();
@@ -327,6 +440,8 @@ impl PendingSecretElicits {
             slots.insert(
                 id,
                 Slot {
+                    prompt,
+                    responder,
                     identity,
                     expected,
                     tx,
@@ -334,6 +449,7 @@ impl PendingSecretElicits {
             );
         }
         Ok(SecretElicitWait {
+            prompt: prompt_lease,
             id,
             identity: wait_identity,
             registry: Arc::clone(self),
@@ -364,22 +480,21 @@ impl PendingSecretElicits {
         let secret = Zeroizing::new(secret);
         let slot = {
             let mut slots = self.slots.lock();
-            let Some(slot) = slots.remove(&id) else {
+            let std::collections::hash_map::Entry::Occupied(entry) = slots.entry(id) else {
                 return Err(SecretElicitError::UnknownRequest);
             };
+            let slot = entry.get();
             if &slot.identity != identity {
-                slots.insert(id, slot);
                 return Err(SecretElicitError::IdentityMismatch);
             }
             if !matches!(slot.expected, ElicitAnswerKind::Secret) {
-                slots.insert(id, slot);
                 return Err(SecretElicitError::InvalidAnswer);
             }
             if secret.is_empty() {
-                slots.insert(id, slot);
                 return Err(SecretElicitError::EmptySecret);
             }
-            slot
+            slot.prompt.retire();
+            entry.remove()
         };
         send_or_unknown(slot, SecretElicitReply::Provided(SecretValue(secret)))
     }
@@ -408,6 +523,9 @@ impl PendingSecretElicits {
     pub fn cancel_all(&self) {
         let slots: HashMap<SecretElicitId, Slot> = {
             let mut guard = self.slots.lock();
+            for slot in guard.values() {
+                slot.prompt.retire();
+            }
             std::mem::take(&mut *guard)
         };
         for slot in slots.into_values() {
@@ -433,16 +551,65 @@ impl PendingSecretElicits {
         value: Option<String>,
         values: Option<Vec<String>>,
     ) -> Result<(), SecretElicitError> {
+        self.reply_for_device(id, principal, DeviceStamp::default(), value, values)
+    }
+
+    /// Resolve the original device-bound request under the same lock that consumes it.
+    ///
+    /// # Errors
+    /// A different principal, device or registration cannot consume the request.
+    /// The answer must satisfy the kind recorded by the waiter.
+    pub fn reply_for_device(
+        &self,
+        id: SecretElicitId,
+        principal: &PrincipalId,
+        device: DeviceStamp<'_>,
+        value: Option<String>,
+        values: Option<Vec<String>>,
+    ) -> Result<(), SecretElicitError> {
+        self.reply_for_owner(id, principal, None, device, value, values)
+    }
+
+    /// Consume the original request after authentication by a scoped transport.
+    ///
+    /// # Errors
+    /// Rejects an owner, device, registration, or answer that differs from the slot.
+    pub fn reply_for_owner(
+        &self,
+        id: SecretElicitId,
+        principal: &PrincipalId,
+        uid: Option<PrincipalUid>,
+        device: DeviceStamp<'_>,
+        value: Option<String>,
+        values: Option<Vec<String>>,
+    ) -> Result<(), SecretElicitError> {
+        let presented = device
+            .fingerprint
+            .map(|key| (key, device.registration.map(|id| id.as_u128())));
         let value = value.map(Zeroizing::new);
         let (slot, reply) = {
             let mut slots = self.slots.lock();
-            let slot = slots.get(&id).ok_or(SecretElicitError::UnknownRequest)?;
-            if slot.identity.principal() != principal {
+            let std::collections::hash_map::Entry::Occupied(entry) = slots.entry(id) else {
+                return Err(SecretElicitError::UnknownRequest);
+            };
+            let slot = entry.get();
+            let expected = slot
+                .responder
+                .as_ref()
+                .map(|(key, generation)| (key.as_str(), generation.map(|id| id.as_u128())));
+            if !responder::admits(
+                slot.identity.principal().as_str(),
+                principal.as_str(),
+                slot.identity.owner_uid.map(|owner| *owner.as_bytes()),
+                uid.map(|caller| *caller.as_bytes()),
+                expected,
+                presented,
+            ) {
                 return Err(SecretElicitError::IdentityMismatch);
             }
             let reply = classify_answer(&slot.expected, value, values)?;
-            let slot = slots.remove(&id).ok_or(SecretElicitError::UnknownRequest)?;
-            (slot, reply)
+            slot.prompt.retire();
+            (entry.remove(), reply)
         };
         send_or_unknown(slot, reply)
     }
@@ -453,18 +620,22 @@ impl PendingSecretElicits {
         identity: &SecretElicitIdentity,
     ) -> Result<Slot, SecretElicitError> {
         let mut slots = self.slots.lock();
-        let Some(slot) = slots.remove(&id) else {
+        let std::collections::hash_map::Entry::Occupied(entry) = slots.entry(id) else {
             return Err(SecretElicitError::UnknownRequest);
         };
-        if &slot.identity != identity {
-            slots.insert(id, slot);
+        if &entry.get().identity != identity {
             return Err(SecretElicitError::IdentityMismatch);
         }
-        Ok(slot)
+        entry.get().prompt.retire();
+        Ok(entry.remove())
     }
 
     fn abandon(&self, id: SecretElicitId) {
-        drop(self.slots.lock().remove(&id));
+        let mut slots = self.slots.lock();
+        if let std::collections::hash_map::Entry::Occupied(entry) = slots.entry(id) {
+            entry.get().prompt.retire();
+            entry.remove();
+        }
     }
 
     #[cfg(test)]
@@ -517,6 +688,12 @@ impl SecretElicitWait {
     #[must_use]
     pub fn identity(&self) -> &SecretElicitIdentity {
         &self.identity
+    }
+
+    /// Lifetime to carry with this waiter's notification to the native socket.
+    #[must_use]
+    pub fn prompt_lease(&self) -> &astrid_events::NativePromptLease {
+        &self.prompt
     }
 
     /// Block until complete, cancel, or this waiter is dropped.

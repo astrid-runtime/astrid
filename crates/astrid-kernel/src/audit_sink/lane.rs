@@ -20,10 +20,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use astrid_audit::host_call::{
-    HostCallFold, HostCallOutcome, HostCallRef, HostCallSummary, HostCallTally, host_call_class,
-    host_call_digest,
+    HostCallFold, HostCallOutcome, HostCallRef, HostCallSummary, HostCallTally,
+    attributed_host_call_digest, host_call_class,
 };
-use astrid_audit::{AuditAction, AuditOutcome, AuthorizationProof, CapsuleActor};
+use astrid_audit::{
+    AuditAction, AuditOutcome, AuthorizationProof, CapsuleActor, PrincipalAttribution,
+    PrincipalAuditEntry,
+};
 use astrid_core::{PrincipalId, SessionId, Timestamp};
 use astrid_crypto::ContentHash;
 
@@ -38,6 +41,7 @@ pub(super) const QUEUE_FULL: &str = "queue_full";
 
 /// One host call, as a single-call entry would record it.
 pub(super) struct Call {
+    pub(super) attribution: PrincipalAttribution,
     pub(super) action: AuditAction,
     pub(super) outcome: HostCallOutcome,
     /// Error (failed) or denial reason (denied); empty for ok.
@@ -47,12 +51,19 @@ pub(super) struct Call {
 
 impl Call {
     fn digest(&self) -> ContentHash {
-        host_call_digest(&HostCallRef {
-            action: &self.action,
-            outcome: self.outcome,
-            detail: &self.detail,
-            at: &self.at,
-        })
+        let uid = match self.attribution {
+            PrincipalAttribution::Pinned(uid) => uid,
+            PrincipalAttribution::Resolve => None,
+        };
+        attributed_host_call_digest(
+            &HostCallRef {
+                action: &self.action,
+                outcome: self.outcome,
+                detail: &self.detail,
+                at: &self.at,
+            },
+            uid,
+        )
         .unwrap_or_else(ContentHash::zero)
     }
 
@@ -291,17 +302,9 @@ pub(super) enum SlotKind {
 pub(super) struct Slot {
     order: u64,
     pub(super) principal: PrincipalId,
+    attribution: PrincipalAttribution,
     pub(super) kind: SlotKind,
 }
-
-/// Entry fields the batch append API takes.
-pub(super) type AppendRequest = (
-    SessionId,
-    PrincipalId,
-    AuditAction,
-    AuthorizationProof,
-    AuditOutcome,
-);
 
 impl Slot {
     fn is_admission(&self) -> bool {
@@ -317,7 +320,7 @@ impl Slot {
     }
 
     /// The signed entry this slot becomes.
-    pub(super) fn request(&self, session: &SessionId) -> AppendRequest {
+    pub(super) fn request(&self, session: &SessionId) -> PrincipalAuditEntry {
         let (action, authorization, outcome) = match &self.kind {
             SlotKind::Run { key, calls } => run_entry(key, calls),
             SlotKind::Loss { calls } => (
@@ -344,13 +347,14 @@ impl Slot {
                 reason,
             } => gap_entry(epoch, *opened_at, reason),
         };
-        (
-            session.clone(),
-            self.principal.clone(),
+        PrincipalAuditEntry {
+            session: session.clone(),
+            principal: self.principal.clone(),
+            attribution: self.attribution,
             action,
             authorization,
             outcome,
-        )
+        }
     }
 }
 
@@ -504,7 +508,13 @@ impl Lanes {
         lane
     }
 
-    fn push_back(&mut self, principal: &PrincipalId, kind: SlotKind, now: Instant) {
+    fn push_back(
+        &mut self,
+        principal: &PrincipalId,
+        attribution: PrincipalAttribution,
+        kind: SlotKind,
+        now: Instant,
+    ) {
         let order = self.next_order;
         self.next_order = self.next_order.saturating_add(1);
         self.queued_slots = self.queued_slots.saturating_add(1);
@@ -512,6 +522,7 @@ impl Lanes {
         self.lane_mut(principal).fifo.push_back(Slot {
             order,
             principal: principal.clone(),
+            attribution,
             kind,
         });
     }
@@ -530,20 +541,33 @@ impl Lanes {
         self.queued_calls = self.queued_calls.saturating_add(1);
         let full = self.queued_slots >= self.capacity;
         let key = call.run_key();
+        let attribution = call.attribution;
         match self
             .chains
             .get_mut(principal)
             .and_then(|lane| lane.fifo.back_mut())
-            .map(|slot| &mut slot.kind)
         {
-            Some(SlotKind::Run {
-                key: tail_key,
-                calls,
-            }) if key != RunKey::Individual && *tail_key == key => {
+            Some(Slot {
+                attribution: tail_attribution,
+                kind:
+                    SlotKind::Run {
+                        key: tail_key,
+                        calls,
+                    },
+                ..
+            }) if key != RunKey::Individual
+                && *tail_key == key
+                && *tail_attribution == attribution =>
+            {
                 calls.push(call);
                 return Pushed::Folded;
             },
-            Some(SlotKind::Loss { calls }) if full => {
+            Some(Slot {
+                attribution: tail_attribution,
+                kind: SlotKind::Loss { calls },
+                ..
+            }) if full => {
+                *tail_attribution = tail_attribution.merge_loss(attribution);
                 calls.push(call);
                 self.queue_full = self.queue_full.saturating_add(1);
                 return Pushed::Lost;
@@ -553,10 +577,10 @@ impl Lanes {
         let calls = Summary::new(call);
         if full {
             self.queue_full = self.queue_full.saturating_add(1);
-            self.push_back(principal, SlotKind::Loss { calls }, now);
+            self.push_back(principal, attribution, SlotKind::Loss { calls }, now);
             Pushed::Lost
         } else {
-            self.push_back(principal, SlotKind::Run { key, calls }, now);
+            self.push_back(principal, attribution, SlotKind::Run { key, calls }, now);
             Pushed::Queued
         }
     }
@@ -574,7 +598,12 @@ impl Lanes {
             return false;
         }
         self.admissions = self.admissions.saturating_add(1);
-        self.push_back(principal, SlotKind::Admit { action, ticket }, now);
+        self.push_back(
+            principal,
+            PrincipalAttribution::Resolve,
+            SlotKind::Admit { action, ticket },
+            now,
+        );
         true
     }
 
@@ -585,6 +614,7 @@ impl Lanes {
         self.lane_mut(principal).fifo.push_front(Slot {
             order: 0,
             principal: principal.clone(),
+            attribution: PrincipalAttribution::Resolve,
             kind: SlotKind::Gap {
                 epoch: duty.epoch.clone(),
                 opened_at: duty.opened_at,

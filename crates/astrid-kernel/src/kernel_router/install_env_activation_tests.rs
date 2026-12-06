@@ -135,7 +135,13 @@ async fn terminal_install_response_skips_queued_keepalives() {
         KernelResponse::Working,
         KernelResponse::Error("expected terminal refusal".into()),
     ] {
-        super::publish_response(&kernel, topic.clone(), "default", None, response);
+        super::publish_response(
+            &kernel,
+            topic.clone(),
+            "default",
+            astrid_events::ipc::DeviceStamp::default(),
+            response,
+        );
     }
     assert!(matches!(
         terminal_install_response(&mut responses).await,
@@ -219,13 +225,10 @@ async fn check_install_authority(grants: &[&str], allowed: bool, secret: Option<
         &kernel,
         &mut super::ManagementRateLimiter::new(),
         &mut super::install_batch::InstallBatchRegistry::default(),
-        super::ManagementRequest {
-            topic,
-            caller,
-            device_key_id: None,
-            recipient: super::ResponseRecipient::default(),
-            req: request,
-        },
+        topic,
+        caller.into(),
+        astrid_events::ipc::DeviceStamp::default(),
+        request,
     )
     .await;
     let response = terminal_install_response(&mut responses).await;
@@ -337,6 +340,8 @@ async fn install_applies_complete_env_before_one_activation() {
         InstallCapsuleRequest {
             caller: &caller,
             requested_target: None,
+            captured_target_uid: kernel.principal_directory.uid_for(&caller).unwrap(),
+            admission: None,
             source: &source,
             workspace: false,
             provenance: None,
@@ -451,6 +456,8 @@ async fn failed_unsigned_install_rolls_back_staged_env_without_activation() {
         InstallCapsuleRequest {
             caller: &caller,
             requested_target: None,
+            captured_target_uid: kernel.principal_directory.uid_for(&caller).unwrap(),
+            admission: None,
             source: &source,
             workspace: false,
             provenance: None,

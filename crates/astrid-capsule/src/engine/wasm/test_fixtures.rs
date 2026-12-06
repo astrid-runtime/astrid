@@ -158,6 +158,7 @@ pub(crate) fn minimal_host_state(rt: tokio::runtime::Handle) -> HostState {
         local_egress: Vec::new(),
         http_limits: super::limits::HttpLimits::default(),
         audit_firehose: false,
+        audit_groups: None,
         inbound_tx: None,
         registered_uplinks: Vec::new(),
         cli_socket_listener: None,
@@ -168,6 +169,7 @@ pub(crate) fn minimal_host_state(rt: tokio::runtime::Handle) -> HostState {
         ready_tx: None,
         blocking_semaphore: Arc::new(Semaphore::new(2)),
         secret_elicits: None,
+        private_reply: Default::default(),
         io_semaphore: Arc::new(Semaphore::new(2)),
         cancel_token: CancellationToken::new(),
         principal_cancel_tokens: HostState::new_principal_cancel_tokens(),
@@ -195,7 +197,6 @@ pub(crate) fn minimal_host_state(rt: tokio::runtime::Handle) -> HostState {
         ingress_publication: None,
         ingress_principal: None,
         ingress_device_key_id: None,
-        ingress_device_registration_id: None,
         ingress_request_owner: None,
         ingress_origin: None,
         ingress_socket: None,
@@ -205,7 +206,7 @@ pub(crate) fn minimal_host_state(rt: tokio::runtime::Handle) -> HostState {
     }
 }
 
-/// Persist one signed device and install it as the current caller.
+/// Install a real device stamp and matching on-disk profile for stream tests.
 pub(crate) fn register_stream_caller(
     state: &mut HostState,
     path: &std::path::Path,
@@ -216,14 +217,12 @@ pub(crate) fn register_stream_caller(
     let principal = state.effective_principal();
     let home = AstridHome::from_path(path);
     let key = DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0);
-    let key_id = DeviceKeyId::new(key.key_id.clone()).expect("derived key id");
+    let key_id = DeviceKeyId::new(key.key_id.clone()).unwrap();
     let mut profile = PrincipalProfile::default();
     profile.auth.methods.push(AuthMethod::Keypair);
     profile.add_device(key.clone());
-    profile
-        .save(&home, &principal)
-        .expect("save signed profile");
-    state.profile_cache = Some(std::sync::Arc::new(
+    profile.save(&home, &principal).unwrap();
+    state.profile_cache = Some(Arc::new(
         crate::profile_cache::PrincipalProfileCache::with_home(home),
     ));
     let mut message = IpcMessage::new(
@@ -233,7 +232,8 @@ pub(crate) fn register_stream_caller(
     )
     .with_principal(principal.to_string());
     message.device_key_id = Some(key.key_id);
-    message.device_registration_id = key.registration_id.map(uuid::Uuid::from);
+    message.device_registration_id = key.registration_id.map(Into::into);
     state.caller_context = Some(message);
+
     key_id
 }

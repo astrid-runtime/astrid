@@ -1,0 +1,778 @@
+//! Exercise lease authority and synced file recovery across an abrupt process exit.
+use crate::kernel_router::admin::seed_operator;
+use astrid_events::kernel_api::{AdminRequestKind, AdminResponseBody};
+
+use super::*;
+
+const CHILD_HOME: &str = "ASTRID_MOUNT_RESTART_TEST_HOME";
+const CHILD_SYSTEM_MOUNT: &str = "ASTRID_MOUNT_RESTART_TEST_SYSTEM";
+const CHILD_REVOKE: &str = "ASTRID_MOUNT_RESTART_TEST_REVOKE";
+const ISSUED: i32 = 75;
+const UNRELATED: &str = "unrelated-host-edit.txt";
+const FILE: &str = "synced-before-process-exit.txt";
+const RENAME_FROM: &str = "source-parent/entry";
+const RENAME_TO: &str = "target-parent/moved";
+const RENAME_FROM_CHILD: &str = "source-parent/entry/child";
+const RENAME_TO_CHILD: &str = "target-parent/moved/child";
+const RENAME_FROM_EARLY_CHILD: &str = "source-parent/entry/a-first";
+const RENAME_TO_EARLY_CHILD: &str = "target-parent/moved/a-first";
+const PREVIOUS_TARGET: &[u8] = b"previous target";
+const BYTES: &[u8] = b"native mount sync survived process exit";
+
+async fn issue(
+    kernel: &Arc<Kernel>,
+    root: &Path,
+    system: bool,
+    access: StorageProviderAccessV1,
+) -> StorageMountLeaseV1 {
+    let principal = PrincipalId::default();
+    let view = if system {
+        StorageProviderViewV1::Admin
+    } else {
+        StorageProviderViewV1::Principal(principal.clone())
+    };
+    issue_lease(
+        kernel,
+        principal,
+        system,
+        view,
+        StorageFilesystemTargetV1::OwnerRoot,
+        access,
+        "test-provider".to_owned(),
+        root.join("mount"),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "internal subprocess for the mount restart regression"]
+async fn exit_with_a_published_mount() {
+    let root = PathBuf::from(std::env::var_os(CHILD_HOME).unwrap());
+    let system = std::env::var_os(CHILD_SYSTEM_MOUNT).is_some_and(|value| value == "yes");
+    let home = astrid_core::dirs::AstridHome::from_path(root.join("runtime"));
+    let kernel = crate::test_kernel_with_home(home.clone()).await;
+    let lease = issue(&kernel, &root, system, StorageProviderAccessV1::ReadWrite).await;
+    std::fs::write(root.join("issued-id"), lease.mount_id.to_string()).unwrap();
+    let interrupt = std::env::var(admin_projection::INTERRUPT_AFTER_LOGICAL_EDIT).unwrap();
+    if !interrupt.is_empty() {
+        std::fs::write(home.root().join(UNRELATED), b"keep the unrelated host edit").unwrap();
+    }
+    if interrupt.starts_with("rename-") {
+        interrupt_rename(&lease, interrupt == "rename-dir").await;
+    }
+    if matches!(interrupt.as_str(), "mkdir" | "rmdir") {
+        let outcome = callback(
+            &lease,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Create {
+                path: FILE.to_owned(),
+                kind: StorageFilesystemEntryKindV1::Directory,
+            },
+        )
+        .await;
+        if interrupt == "rmdir" {
+            assert_eq!(
+                outcome,
+                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+            );
+            let outcome = callback(
+                &lease,
+                &lease.lease_token,
+                StorageFilesystemOperationV1::Remove {
+                    path: FILE.to_owned(),
+                },
+            )
+            .await;
+            panic!("expected rmdir subprocess exit, received {outcome:?}");
+        }
+        panic!("expected mkdir subprocess exit, received {outcome:?}");
+    }
+    assert_eq!(
+        callback(&lease, &lease.lease_token, create(FILE)).await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+    );
+    assert_eq!(
+        callback(
+            &lease,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Write {
+                path: FILE.to_owned(),
+                offset: 0,
+                data: BYTES.to_vec(),
+            },
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(
+            u64::try_from(BYTES.len()).unwrap()
+        ))
+    );
+    if interrupt == "unlink" {
+        let outcome = callback(
+            &lease,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Remove {
+                path: FILE.to_owned(),
+            },
+        )
+        .await;
+        panic!("expected unlink subprocess exit, received {outcome:?}");
+    }
+    assert_eq!(
+        lease_status(&kernel, &PrincipalId::default(), system, lease.mount_id).unwrap()["dirty"],
+        true
+    );
+    assert!(matches!(
+        callback(
+            &lease,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Sync
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(_)
+    ));
+    assert_eq!(
+        lease_status(&kernel, &PrincipalId::default(), system, lease.mount_id).unwrap()["dirty"],
+        false
+    );
+    if system {
+        assert_eq!(std::fs::read(home.root().join(FILE)).unwrap(), BYTES);
+    }
+    if std::env::var_os(CHILD_REVOKE).is_some_and(|value| value == "yes") {
+        save_and_revoke_mount(&kernel, &root, system, &lease).await;
+    }
+    std::process::exit(ISSUED);
+}
+
+async fn save_and_revoke_mount(
+    kernel: &Arc<Kernel>,
+    root: &Path,
+    system: bool,
+    lease: &StorageMountLeaseV1,
+) {
+    std::fs::copy(
+        lease.resource_path.join(LEASE_MANIFEST_NAME),
+        root.join("revoked-lease.json"),
+    )
+    .unwrap();
+
+    seed_operator(kernel).await;
+    let router = crate::kernel_router::spawn_kernel_router(Arc::clone(kernel));
+    let reply = mount_request_through_router(
+        kernel,
+        AdminRequestKind::StorageMountRevoke {
+            mount_id: lease.mount_id,
+        },
+    )
+    .await;
+    router.abort();
+    assert!(
+        matches!(
+            reply,
+            AdminResponseBody::Success(ref value)
+                if value["mount_id"] == serde_json::json!(lease.mount_id)
+        ),
+        "expected acknowledgement for the revoked mount, got {reply:?}"
+    );
+    assert!(lease_status(kernel, &PrincipalId::default(), system, lease.mount_id).is_err());
+}
+
+async fn mount_request_through_router(
+    kernel: &Kernel,
+    request: AdminRequestKind,
+) -> AdminResponseBody {
+    use astrid_core::kernel_api::{AdminKernelRequest, AdminKernelResponse, admin_topic_suffix};
+    use astrid_core::profile::PrincipalProfile;
+    use astrid_events::ipc::{IpcMessage, IpcPayload, MessageOrigin, RequestOwnerId, Topic};
+    use astrid_events::{AstridEvent, EventMetadata};
+
+    let caller = PrincipalId::default();
+    let profile =
+        PrincipalProfile::load_from_path(&PrincipalProfile::path_for(&kernel.astrid_home, &caller))
+            .unwrap();
+    let device = profile.auth.device_by_pubkey(&"ab".repeat(32)).unwrap();
+    let registration = device.registration_id.map(Into::into);
+    let owner = RequestOwnerId::generate();
+    let suffix = admin_topic_suffix(&request);
+    let request_id = format!("restart-test-{suffix}");
+    let response_topic = Topic::admin_response(suffix);
+    let mut replies = kernel.event_bus.subscribe_topic(response_topic.as_str());
+    let payload = serde_json::to_value(AdminKernelRequest {
+        request_id: Some(request_id.clone()),
+        kind: request,
+    })
+    .unwrap();
+    let mut message = IpcMessage::new(
+        Topic::admin_request(suffix),
+        IpcPayload::RawJson(payload),
+        kernel.session_id.0,
+    )
+    .with_principal(caller.as_str())
+    .with_request_owner(owner)
+    .with_origin(MessageOrigin::LocalSocket);
+    message.device_key_id = Some(device.key_id.clone());
+    message.device_registration_id = registration;
+    let _ = kernel.event_bus.publish(AstridEvent::Ipc {
+        message,
+        metadata: EventMetadata::new("mount-restart-test"),
+    });
+    let event = tokio::time::timeout(std::time::Duration::from_secs(5), replies.recv())
+        .await
+        .expect("mount management reply within five seconds")
+        .expect("mount management reply event");
+    assert!(kernel.event_bus.is_kernel_reply(&event));
+    let AstridEvent::Ipc { message, .. } = event.as_ref() else {
+        panic!("expected IPC revocation response");
+    };
+    assert_eq!(message.request_owner, Some(owner));
+    assert_eq!(message.principal.as_deref(), Some(caller.as_str()));
+    assert_eq!(
+        message.device_key_id.as_deref(),
+        Some(device.key_id.as_str())
+    );
+    assert_eq!(message.device_registration_id, registration);
+    let IpcPayload::RawJson(value) = &message.payload else {
+        panic!("expected JSON revocation response");
+    };
+    let reply: AdminKernelResponse = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(reply.request_id.as_deref(), Some(request_id.as_str()));
+    reply.body
+}
+
+async fn assert_stale_mount_management(
+    kernel: &Arc<Kernel>,
+    old_id: StorageMountId,
+    live_id: StorageMountId,
+) {
+    let router = crate::kernel_router::spawn_kernel_router(Arc::clone(kernel));
+    let missing = format!("storage mount lease {old_id} was not found");
+    for request in [
+        AdminRequestKind::StorageMountStatus { mount_id: old_id },
+        AdminRequestKind::StorageMountSync { mount_id: old_id },
+        AdminRequestKind::StorageMountRevoke { mount_id: old_id },
+    ] {
+        let reply = mount_request_through_router(kernel, request).await;
+        assert!(
+            matches!(reply, AdminResponseBody::Error(ref error) if error == &missing),
+            "{reply:?}"
+        );
+    }
+    let reply = mount_request_through_router(
+        kernel,
+        AdminRequestKind::StorageMountStatus { mount_id: live_id },
+    )
+    .await;
+    assert!(
+        matches!(reply, AdminResponseBody::Success(ref value)
+        if value["mount_id"] == serde_json::json!(live_id)),
+        "{reply:?}"
+    );
+    router.abort();
+}
+
+async fn interrupt_rename(lease: &StorageMountLeaseV1, directory: bool) -> ! {
+    for parent in ["source-parent", "target-parent"] {
+        create_directory(lease, parent).await;
+    }
+    let payload = if directory {
+        create_directory(lease, RENAME_FROM).await;
+        RENAME_FROM_CHILD
+    } else {
+        write_test_file(lease, RENAME_TO, PREVIOUS_TARGET).await;
+        RENAME_FROM
+    };
+    write_test_file(lease, payload, BYTES).await;
+    if directory {
+        write_test_file(lease, RENAME_FROM_EARLY_CHILD, PREVIOUS_TARGET).await;
+    }
+    let outcome = callback(
+        lease,
+        &lease.lease_token,
+        StorageFilesystemOperationV1::Rename {
+            from: RENAME_FROM.to_owned(),
+            to: RENAME_TO.to_owned(),
+            replace: !directory,
+        },
+    )
+    .await;
+    panic!("expected rename subprocess exit, received {outcome:?}");
+}
+
+async fn create_directory(lease: &StorageMountLeaseV1, path: &str) {
+    assert_eq!(
+        callback(
+            lease,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Create {
+                path: path.to_owned(),
+                kind: StorageFilesystemEntryKindV1::Directory,
+            }
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+    );
+}
+
+async fn write_test_file(lease: &StorageMountLeaseV1, path: &str, bytes: &[u8]) {
+    assert_eq!(
+        callback(lease, &lease.lease_token, create(path)).await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+    );
+    assert_eq!(
+        callback(
+            lease,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Write {
+                path: path.to_owned(),
+                offset: 0,
+                data: bytes.to_vec(),
+            }
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(
+            u64::try_from(bytes.len()).unwrap()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn reopening_the_same_home_recovers_synced_bytes_and_requires_a_new_credential() {
+    check_mount_restart(false, "").await;
+}
+
+#[tokio::test]
+async fn reopening_an_acknowledged_system_projection_preserves_host_and_volume_bytes() {
+    check_mount_restart(true, "").await;
+}
+
+#[tokio::test]
+async fn system_mount_recovers_logical_write_before_host_publication() {
+    check_mount_restart(true, "write").await;
+}
+
+#[tokio::test]
+async fn system_mount_recovers_directory_creation_before_host_publication() {
+    check_mount_restart(true, "mkdir").await;
+}
+
+#[tokio::test]
+async fn system_mount_recovers_file_removal_before_host_publication() {
+    check_mount_restart(true, "unlink").await;
+}
+
+#[tokio::test]
+async fn system_mount_recovers_empty_directory_removal_before_host_publication() {
+    check_mount_restart(true, "rmdir").await;
+}
+
+#[tokio::test]
+async fn system_mount_recovers_file_rename_before_host_publication() {
+    check_mount_restart(true, "rename-file").await;
+}
+
+#[tokio::test]
+async fn system_mount_recovers_directory_rename_before_host_publication() {
+    check_mount_restart(true, "rename-dir").await;
+}
+
+#[tokio::test]
+async fn system_mount_recovers_rename_after_host_move_before_receipt() {
+    check_mount_restart(true, "rename-file-host").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reopening_after_acknowledged_revocation_rejects_the_old_credential() {
+    check_mount_restart_with_revocation(false, "", true).await;
+    check_mount_restart_with_revocation(true, "", true).await;
+}
+
+#[tokio::test]
+async fn delayed_retirement_preserves_a_replaced_registry_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(root.path().join("runtime"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let access = StorageProviderAccessV1::ReadWrite;
+    let old = issue(&kernel, root.path(), false, access).await;
+    let replacement = issue(&kernel, root.path(), false, access).await;
+    let state = Arc::clone(kernel.storage_mounts.get(&old.mount_id).unwrap().value());
+    let successor = Arc::clone(
+        kernel
+            .storage_mounts
+            .get(&replacement.mount_id)
+            .unwrap()
+            .value(),
+    );
+
+    let issues = kernel.pending_mount_issues.lock();
+    // Substitute another instance at the key to exercise the stale
+    // retirement path without depending on UUID allocation.
+    kernel
+        .storage_mounts
+        .insert(old.mount_id, Arc::clone(&successor));
+    drop(issues);
+    let result = retire_lease(Some(&kernel), &state).await;
+    assert!(matches!(result, Err(error) if error.contains("was replaced during retirement")));
+    assert!(Arc::ptr_eq(
+        kernel.storage_mounts.get(&old.mount_id).unwrap().value(),
+        &successor,
+    ));
+    assert!(old.resource_path.join(LEASE_MANIFEST_NAME).is_file());
+    assert!(successor.is_live());
+
+    kernel
+        .storage_mounts
+        .insert(old.mount_id, Arc::clone(&state));
+    let receipt = retire_lease(Some(&kernel), &state).await.unwrap();
+    assert_eq!(receipt.mount_id(), old.mount_id);
+    let repeated = retire_lease(Some(&kernel), &state).await.unwrap();
+    assert_eq!(repeated.mount_id(), old.mount_id);
+    revoke_lease(
+        &kernel,
+        &PrincipalId::default(),
+        false,
+        replacement.mount_id,
+    )
+    .await
+    .unwrap();
+}
+
+async fn check_mount_restart(system: bool, interrupt: &str) {
+    check_mount_restart_with_revocation(system, interrupt, false).await;
+}
+
+async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, revoke: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let old = run_mount_subprocess(root.path(), system, interrupt, revoke);
+    let home = astrid_core::dirs::AstridHome::from_path(root.path().join("runtime"));
+    let file = home.root().join(FILE);
+    check_host_before_restart(home.root(), &file, interrupt);
+    let kernel = if revoke {
+        Kernel::boot_configured_in_home(
+            home.clone(),
+            astrid_core::SessionId::new(),
+            root.path().to_owned(),
+            std::collections::HashMap::new(),
+            astrid_core::dirs::WorkspaceLayout::default(),
+            |_| Ok(Default::default()),
+        )
+        .await
+        .unwrap()
+        .0
+    } else {
+        crate::test_kernel_with_home(home.clone()).await
+    };
+    assert!(kernel.storage_mounts.is_empty());
+    assert!(kernel.pending_mount_issues.lock().is_empty());
+    if system {
+        let marker =
+            astrid_storage::ContentName::new("run/.system-mount-file-edit-v1.json").unwrap();
+        assert!(
+            kernel
+                .principal_store
+                .as_ref()
+                .unwrap()
+                .content()
+                .describe(&StateOwner::System, &marker)
+                .unwrap()
+                .is_none(),
+            "the recovered ACTIVE root must not retain the system mount intent"
+        );
+    }
+    assert!(lease_status(&kernel, &PrincipalId::default(), system, old.mount_id).is_err());
+    assert!(
+        astrid_core::local_transport::connect(&old.callback_path)
+            .await
+            .is_err()
+    );
+    let fresh = issue(
+        &kernel,
+        root.path(),
+        system,
+        if revoke {
+            StorageProviderAccessV1::ReadWrite
+        } else {
+            StorageProviderAccessV1::ReadOnly
+        },
+    )
+    .await;
+    assert_ne!(fresh.mount_id, old.mount_id);
+    check_replacement_mount_authority(&kernel, &old, &fresh, revoke).await;
+    if interrupt.starts_with("rename-") {
+        check_reopened_rename(&fresh, home.root(), interrupt == "rename-dir").await;
+    } else {
+        check_reopened_entry(&fresh, &file, system, interrupt).await;
+    }
+    if !interrupt.is_empty() {
+        assert_eq!(
+            std::fs::read(home.root().join(UNRELATED)).unwrap(),
+            b"keep the unrelated host edit"
+        );
+    }
+    revoke_lease(&kernel, &PrincipalId::default(), system, fresh.mount_id)
+        .await
+        .unwrap();
+    cleanup_resource(&old.resource_path, &old.callback_path);
+}
+
+async fn check_replacement_mount_authority(
+    kernel: &Arc<Kernel>,
+    old: &StorageMountLeaseV1,
+    fresh: &StorageMountLeaseV1,
+    revoked: bool,
+) {
+    if revoked {
+        assert_stale_mount_management(kernel, old.mount_id, fresh.mount_id).await;
+        assert_old_credential_refuses_callback_effects(old, fresh).await;
+    }
+    assert!(
+        matches!(callback(fresh, &old.lease_token, StorageFilesystemOperationV1::Sync).await,
+        StorageFilesystemOutcomeV1::Failure(ref error) if error.code == "unauthorized")
+    );
+    assert!(matches!(
+        callback(
+            fresh,
+            &fresh.lease_token,
+            StorageFilesystemOperationV1::Sync
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(_)
+    ));
+}
+
+async fn assert_old_credential_refuses_callback_effects(
+    old: &StorageMountLeaseV1,
+    fresh: &StorageMountLeaseV1,
+) {
+    use StorageFilesystemOperationV1 as Operation;
+
+    let mut legacy = local_transport::connect(&fresh.callback_path)
+        .await
+        .unwrap();
+    for (kind, operation) in [
+        ("volume-info", Operation::VolumeInfo),
+        (
+            "stat",
+            Operation::Stat {
+                path: FILE.to_owned(),
+            },
+        ),
+        (
+            "read-directory",
+            Operation::ReadDirectory {
+                path: String::new(),
+            },
+        ),
+        (
+            "read",
+            Operation::Read {
+                path: FILE.to_owned(),
+                offset: 0,
+                length: 1,
+            },
+        ),
+        (
+            "write",
+            Operation::Write {
+                path: FILE.to_owned(),
+                offset: 0,
+                data: vec![0xff],
+            },
+        ),
+        (
+            "set-length",
+            Operation::SetLength {
+                path: FILE.to_owned(),
+                length: 0,
+            },
+        ),
+        ("create", create("old-credential.txt")),
+        (
+            "remove",
+            Operation::Remove {
+                path: FILE.to_owned(),
+            },
+        ),
+        (
+            "rename",
+            Operation::Rename {
+                from: FILE.to_owned(),
+                to: "old-credential.txt".to_owned(),
+                replace: false,
+            },
+        ),
+        ("sync", Operation::Sync),
+    ] {
+        let v1 = request_v1(&mut legacy, &old.lease_token, operation.clone()).await;
+        let v2 = callback(fresh, &old.lease_token, operation).await;
+        for (version, outcome) in [(1, v1), (2, v2)] {
+            assert!(
+                matches!(
+                    outcome,
+                    StorageFilesystemOutcomeV1::Failure(ref error) if error.code == "unauthorized"
+                ),
+                "v{version} {kind} with the old credential returned {outcome:?}"
+            );
+        }
+    }
+}
+
+fn run_mount_subprocess(
+    root: &Path,
+    system: bool,
+    interrupt: &str,
+    revoke: bool,
+) -> StorageMountLeaseV1 {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "storage_mount::tests::restart_tests::exit_with_a_published_mount",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(CHILD_HOME, root)
+        .env(CHILD_REVOKE, if revoke { "yes" } else { "no" })
+        .env(CHILD_SYSTEM_MOUNT, if system { "yes" } else { "no" })
+        .env(admin_projection::INTERRUPT_AFTER_LOGICAL_EDIT, interrupt)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(if interrupt.is_empty() {
+            ISSUED
+        } else {
+            admin_projection::INTERRUPTED
+        }),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let id = std::fs::read_to_string(root.join("issued-id")).unwrap();
+    let id: StorageMountId = id.parse().unwrap();
+    let resource = private_mount_resource_path(id).unwrap();
+    let manifest = if revoke {
+        root.join("revoked-lease.json")
+    } else {
+        resource.join(LEASE_MANIFEST_NAME)
+    };
+    let old: StorageMountLeaseV1 =
+        serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+    if revoke {
+        // Recreate only the persisted description, as if cleanup had left
+        // it behind. No live callback endpoint or registry entry survives.
+        astrid_core::platform_fs::ensure_private_directory(&resource).unwrap();
+        write_private_manifest(&resource.join(LEASE_MANIFEST_NAME), &old).unwrap();
+    }
+    old
+}
+
+fn check_host_before_restart(root: &Path, file: &Path, interrupt: &str) {
+    match interrupt {
+        "write" => assert_eq!(std::fs::read(file).unwrap(), b""),
+        "mkdir" => assert!(!file.exists()),
+        "unlink" => assert_eq!(std::fs::read(file).unwrap(), BYTES),
+        "rmdir" => assert!(file.is_dir()),
+        "rename-file" => {
+            assert_eq!(std::fs::read(root.join(RENAME_FROM)).unwrap(), BYTES);
+            assert_eq!(
+                std::fs::read(root.join(RENAME_TO)).unwrap(),
+                PREVIOUS_TARGET
+            );
+        },
+        "rename-dir" => {
+            assert_eq!(std::fs::read(root.join(RENAME_FROM_CHILD)).unwrap(), BYTES);
+            assert!(!root.join(RENAME_TO).exists());
+        },
+        "rename-file-host" => {
+            assert!(!root.join(RENAME_FROM).exists());
+            assert_eq!(std::fs::read(root.join(RENAME_TO)).unwrap(), BYTES);
+        },
+        _ => {},
+    }
+}
+
+async fn check_reopened_entry(
+    fresh: &StorageMountLeaseV1,
+    file: &Path,
+    system: bool,
+    interrupt: &str,
+) {
+    if matches!(interrupt, "mkdir" | "unlink" | "rmdir") {
+        let result = callback(
+            fresh,
+            &fresh.lease_token,
+            StorageFilesystemOperationV1::Stat {
+                path: FILE.to_owned(),
+            },
+        )
+        .await;
+        if interrupt == "mkdir" {
+            assert!(matches!(result, StorageFilesystemOutcomeV1::Success(
+                StorageFilesystemSuccessV1::Entry(entry)
+            ) if entry.kind == StorageFilesystemEntryKindV1::Directory));
+            assert!(file.is_dir());
+        } else {
+            assert!(
+                matches!(result, StorageFilesystemOutcomeV1::Failure(error) if error.code == "not-found")
+            );
+            assert!(!file.exists());
+        }
+        return;
+    }
+    assert_eq!(
+        callback(
+            fresh,
+            &fresh.lease_token,
+            StorageFilesystemOperationV1::Read {
+                path: FILE.to_owned(),
+                offset: 0,
+                length: u64::try_from(BYTES.len()).unwrap(),
+            },
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(BYTES.to_vec()))
+    );
+    if system {
+        assert_eq!(std::fs::read(file).unwrap(), BYTES);
+    }
+}
+
+async fn check_reopened_rename(fresh: &StorageMountLeaseV1, root: &Path, directory: bool) {
+    assert!(!root.join(RENAME_FROM).exists());
+    let former = callback(
+        fresh,
+        &fresh.lease_token,
+        StorageFilesystemOperationV1::Stat {
+            path: RENAME_FROM.to_owned(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(former, StorageFilesystemOutcomeV1::Failure(error) if error.code == "not-found")
+    );
+    let destination = if directory {
+        RENAME_TO_CHILD
+    } else {
+        RENAME_TO
+    };
+    check_rename_payload(fresh, root, destination, BYTES).await;
+    if directory {
+        check_rename_payload(fresh, root, RENAME_TO_EARLY_CHILD, PREVIOUS_TARGET).await;
+    }
+}
+
+async fn check_rename_payload(fresh: &StorageMountLeaseV1, root: &Path, name: &str, bytes: &[u8]) {
+    assert_eq!(std::fs::read(root.join(name)).unwrap(), bytes);
+    let restored = callback(
+        fresh,
+        &fresh.lease_token,
+        StorageFilesystemOperationV1::Read {
+            path: name.to_owned(),
+            offset: 0,
+            length: u64::try_from(bytes.len()).unwrap(),
+        },
+    )
+    .await;
+    assert_eq!(
+        restored,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(bytes.to_vec()))
+    );
+}

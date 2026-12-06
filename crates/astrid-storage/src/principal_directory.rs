@@ -9,6 +9,9 @@ use parking_lot::{RwLock, RwLockReadGuard};
 
 use crate::error::{StorageError, StorageResult};
 
+mod binding;
+pub(crate) use binding::recovery_aliases;
+
 /// Live, capability-bound mapping between mutable principal aliases and
 /// stable durable UIDs.
 ///
@@ -37,6 +40,40 @@ impl AdmittedPrincipals<'_> {
     pub(crate) fn contains_uid(&mut self, uid: PrincipalUid) -> bool {
         RwLockReadGuard::bump(&mut self.state);
         self.state.principals.contains_key(&uid)
+    }
+}
+
+impl PrincipalDirectoryState {
+    fn observe<'a>(
+        &'a self,
+        alias: &'a PrincipalId,
+        uid: &'a PrincipalUid,
+    ) -> binding::BindingView<'a> {
+        let (forward, reverse) = binding::observations(&self.aliases, &self.principals, alias, uid);
+        binding::BindingView {
+            alias: alias.as_str().as_bytes(),
+            uid: uid.as_bytes(),
+            forward: forward.map(PrincipalUid::as_bytes),
+            reverse: reverse.map(|id| id.as_str().as_bytes()),
+        }
+    }
+
+    fn with_observed_pair<T, R>(
+        &self,
+        alias: &PrincipalId,
+        uid: PrincipalUid,
+        input: T,
+        operation: impl FnOnce(T) -> R,
+    ) -> Result<R, T> {
+        let observed = self.observe(alias, &uid);
+        binding::with_pair(
+            observed.alias,
+            observed.uid,
+            observed.forward,
+            observed.reverse,
+            input,
+            operation,
+        )
     }
 }
 
@@ -113,6 +150,22 @@ impl PrincipalDirectory {
             })
     }
 
+    /// Resolve the alias and keep a previously admitted owner when supplied.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the alias is missing or has changed owners.
+    pub fn bound_uid(
+        &self,
+        alias: &PrincipalId,
+        expected: Option<PrincipalUid>,
+    ) -> StorageResult<PrincipalUid> {
+        let observed = self.uid_for(alias)?;
+        binding::select(expected.map(|uid| *uid.as_bytes()), *observed.as_bytes())
+            .map(PrincipalUid::from_bytes)
+            .ok_or_else(|| StorageError::InvalidKey(format!("principal {alias} changed owners")))
+    }
+
     /// Sample this alias and run `operation` before a rename or replacement
     /// can publish a different binding.
     ///
@@ -128,6 +181,36 @@ impl PrincipalDirectory {
         let result = operation(uid);
         drop(state);
         result
+    }
+
+    /// Check a captured caller binding and hold it while observing the target
+    /// alias and executing a synchronous operation on that observation.
+    /// The callback must not re-enter this directory or wait for its write lock.
+    pub fn with_alias_binding_for<T>(
+        &self,
+        caller: Option<(&PrincipalId, Option<PrincipalUid>)>,
+        target: &PrincipalId,
+        operation: impl FnOnce(Option<PrincipalUid>) -> T,
+    ) -> Option<T> {
+        let state = self.inner.read();
+        if let Some((alias, expected)) = caller {
+            let matches = match expected {
+                Some(uid) => state.observe(alias, &uid).matches(),
+                None => !state.aliases.contains_key(alias),
+            };
+            if !matches {
+                return None;
+            }
+        }
+        let observed = state.aliases.get(target).copied();
+        if let Some(uid) = observed
+            && state.principals.get(&uid) != Some(target)
+        {
+            return None;
+        }
+        let result = operation(observed);
+        drop(state);
+        Some(result)
     }
 
     /// Run a synchronous native operation while this UID remains registered.
@@ -150,15 +233,121 @@ impl PrincipalDirectory {
         operation: impl FnOnce(&PrincipalId) -> std::io::Result<T>,
     ) -> std::io::Result<Option<T>> {
         let state = self.inner.read();
-        let Some(alias) = state.principals.get(&uid) else {
-            return Ok(None);
-        };
-        if state.aliases.get(alias) != Some(&uid) {
-            return Ok(None);
-        }
-        let result = operation(alias);
+        let result = binding::with_live_alias(&state.aliases, &state.principals, &uid, operation);
         drop(state);
-        result.map(Some)
+        result.ok().transpose()
+    }
+
+    /// Retain a matching alias and UID for a nonblocking enqueue.
+    ///
+    /// Refuse when the directory is busy or either mapping is inconsistent.
+    /// The returned token holds a read lock. Release it before callbacks or
+    /// operations that could wait for this directory.
+    #[must_use]
+    pub fn try_guard_binding(
+        &self,
+        alias: &PrincipalId,
+        uid: PrincipalUid,
+    ) -> Option<impl Sized + use<'_>> {
+        let state = self.inner.try_read()?;
+        let (forward, reverse) =
+            binding::observations(&state.aliases, &state.principals, alias, &uid);
+        if binding::matches_pair(
+            alias.as_str().as_bytes(),
+            uid.as_bytes(),
+            forward.map(PrincipalUid::as_bytes),
+            reverse.map(|id| id.as_str().as_bytes()),
+        ) {
+            Some(state)
+        } else {
+            None
+        }
+    }
+
+    /// Run a synchronous operation with an owned input while both sides of the
+    /// captured binding match. The callback must not re-enter the directory
+    /// or wait for work requiring its write lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns the original input for cleanup when either binding has changed.
+    pub fn with_bound_input<T, R>(
+        &self,
+        alias: &PrincipalId,
+        uid: PrincipalUid,
+        input: T,
+        operation: impl FnOnce(T) -> R,
+    ) -> Result<R, T> {
+        let state = self.inner.read();
+        state.with_observed_pair(alias, uid, input, operation)
+    }
+
+    // The catalog worker already holds other authority guards. Refuse
+    // contention here instead of blocking while holding those guards.
+    pub(crate) fn try_with_bound_input<T, R>(
+        &self,
+        alias: &PrincipalId,
+        uid: PrincipalUid,
+        input: T,
+        operation: impl FnOnce(T) -> R,
+    ) -> Result<R, T> {
+        let Some(state) = self.inner.try_read() else {
+            return Err(input);
+        };
+        state.with_observed_pair(alias, uid, input, operation)
+    }
+
+    /// Run a synchronous operation through the captured caller and target bindings.
+    ///
+    /// Both bindings stay under one read guard throughout the callback. The
+    /// callback must not re-enter the directory or wait for a directory writer.
+    ///
+    /// # Errors
+    ///
+    /// Returns the original input if either supplied binding has changed.
+    pub fn with_bound_access<T, R>(
+        &self,
+        caller: Option<(&PrincipalId, PrincipalUid)>,
+        target: (&PrincipalId, PrincipalUid),
+        input: T,
+        operation: impl FnOnce(T) -> R,
+    ) -> Result<R, T> {
+        let state = self.inner.read();
+        let caller = caller
+            .as_ref()
+            .map(|(alias, uid)| state.observe(alias, uid));
+        let result = binding::with_access(
+            caller,
+            &state.observe(target.0, &target.1),
+            input,
+            operation,
+        );
+        drop(state);
+        result
+    }
+
+    /// Hold both install bindings for synchronous admission, refusing contention.
+    /// The callback must not re-enter the directory or wait for a writer.
+    /// # Errors
+    /// Returns the original input if the directory is busy or either binding changed.
+    pub fn try_with_bound_access<T, R>(
+        &self,
+        caller: (&PrincipalId, PrincipalUid),
+        target: (&PrincipalId, PrincipalUid),
+        input: T,
+        operation: impl FnOnce(T) -> R,
+    ) -> Result<R, T> {
+        let Some(state) = self.inner.try_read() else {
+            return Err(input);
+        };
+        let result = binding::with_access(
+            Some(state.observe(caller.0, &caller.1)),
+            &state.observe(target.0, &target.1),
+            input,
+            operation,
+        );
+        drop(state);
+        result
     }
 
     /// Resolve a durable UID to its current alias.
@@ -179,42 +368,18 @@ impl PrincipalDirectory {
             })
     }
 
-    /// Replay durable retirement while one directory read guard stays held.
-    ///
-    /// The callback runs synchronously and must not re-enter this directory.
-    /// For each deletion, it receives the retained alias and the distinct live
-    /// alias. Equal names are delivered once. An empty retained alias yields
-    /// only the live alias. A deletion with neither name fails closed and does
-    /// not visit later deletions. Collecting the names and then dropping the
-    /// guard would let a rename land between observation and the store updates.
+    /// Replay the ownership snapshot under one stable principal-directory read guard.
+    /// The sink runs synchronously and must not re-enter the directory.
     ///
     /// # Errors
     ///
-    /// Returns [`RetirementReplayError::Unresolved`] when a deletion has no
-    /// retained or live alias. Returns the first callback error and does not
-    /// visit later aliases.
-    pub fn replay_retirements<E, F>(
+    /// Returns the first error from the sink and stops recovery.
+    pub fn replay_retirements<S: crate::RetirementSink<PrincipalId>>(
         &self,
         ownership: &crate::OwnershipSnapshot,
-        mut restore: F,
-    ) -> Result<(), RetirementReplayError<E>>
-    where
-        F: FnMut(PrincipalId) -> Result<(), E>,
-    {
-        let state = self.inner.read();
-        for (uid, retained) in ownership.pending_retirement_targets() {
-            let mut aliases = recovery_aliases(&state.principals, &uid, retained.cloned())
-                .into_iter()
-                .flatten();
-            let Some(first) = aliases.next() else {
-                return Err(RetirementReplayError::Unresolved(uid));
-            };
-            restore(first).map_err(RetirementReplayError::Callback)?;
-            if let Some(second) = aliases.next() {
-                restore(second).map_err(RetirementReplayError::Callback)?;
-            }
-        }
-        Ok(())
+        sink: &mut S,
+    ) -> Result<(), S::Error> {
+        ownership.replay_retirements(&self.inner.read().principals, sink)
     }
 
     /// Whether a durable UID currently names an admitted live principal.
@@ -292,48 +457,6 @@ impl PrincipalDirectory {
         state.principals.insert(uid, new_alias);
         Ok(())
     }
-}
-
-/// Failure while replaying durable retirement under one directory read.
-#[derive(Debug)]
-#[must_use]
-pub enum RetirementReplayError<E> {
-    /// The deletion recorded no alias and the UID is absent from the live directory.
-    Unresolved(PrincipalUid),
-    /// A fence callback failed. Earlier deletions in this pass were already visited.
-    Callback(E),
-}
-
-impl<E: std::fmt::Display> std::fmt::Display for RetirementReplayError<E> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unresolved(uid) => write!(
-                formatter,
-                "principal deletion {uid} has no retained or live alias"
-            ),
-            Self::Callback(error) => write!(formatter, "{error}"),
-        }
-    }
-}
-
-impl<E: std::fmt::Debug + std::fmt::Display> std::error::Error for RetirementReplayError<E> {}
-
-/// Retained name, then a distinct live name. Matching names are returned once.
-///
-/// Both slots are empty only when the UID is absent and the reservation retained
-/// no alias. Callers fail closed on that selection instead of skipping it.
-fn recovery_aliases(
-    directory: &HashMap<PrincipalUid, PrincipalId>,
-    uid: &PrincipalUid,
-    retained: Option<PrincipalId>,
-) -> [Option<PrincipalId>; 2] {
-    let Some(current) = directory.get(uid) else {
-        return [retained, None];
-    };
-    if retained.as_ref().is_some_and(|prior| prior == current) {
-        return [retained, None];
-    }
-    [retained, Some(current.clone())]
 }
 
 #[cfg(test)]

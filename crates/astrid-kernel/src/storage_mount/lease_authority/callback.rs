@@ -1,0 +1,264 @@
+//! Admission of a decoded operation on a private storage mount callback.
+use super::worker::Worker;
+use astrid_core::storage_filesystem::StorageFilesystemOperationV1 as Operation;
+use vstd::prelude::*;
+
+verus! {
+
+/// Carry the original correlation and credential through operation decoding.
+pub(crate) fn decode_envelope<I, T, Wire, Decoded, E, Decode>(
+    request_id: I, token: T, operation: Wire, decode: Decode,
+) -> (result: Result<(I, T, Decoded), E>)
+    where Decode: FnOnce(Wire) -> Result<Decoded, E>,
+    requires decode.requires((operation,)),
+    ensures match result {
+        Ok((id, credential, effect)) => id == request_id && credential == token
+            && decode.ensures((operation,), Ok(effect)),
+        Err(error) => decode.ensures((operation,), Err(error)),
+    },
+{
+    match decode(operation) {
+        Ok(effect) => Ok((request_id, token, effect)),
+        Err(error) => Err(error),
+    }
+}
+
+/// Retain the generated credential together with its own digest.
+pub(crate) fn bind_issued_credential<T, Hash>(token: T, hash: Hash)
+    -> (issued: (T, [u8; 32]))
+    where Hash: FnOnce(&T) -> [u8; 32],
+    requires hash.requires((&token,)),
+    ensures issued.0 == token, hash.ensures((&token,), issued.1),
+{
+    let digest = hash(&token);
+    (token, digest)
+}
+
+/// Compare the issued digest with the digest of the supplied credential.
+pub(crate) fn compare_credential<S: ?Sized, Hash, Compare>(
+    issued: &[u8; 32],
+    supplied: &S,
+    hash: Hash,
+    compare: Compare,
+) -> (accepted: bool)
+    where Hash: FnOnce(&S) -> [u8; 32], Compare: FnOnce(&[u8; 32], &[u8; 32]) -> bool,
+    requires
+        hash.requires((supplied,)),
+        forall|digest: [u8; 32]| hash.ensures((supplied,), digest)
+            ==> compare.requires((issued, &digest)),
+    ensures
+        exists|digest: [u8; 32]| hash.ensures((supplied,), digest)
+            && compare.ensures((issued, &digest), accepted),
+{
+    let digest = hash(supplied);
+    compare(issued, &digest)
+}
+
+/// Only the fixed stale notice can bypass the idle deadline. The work gate
+/// still fences its transport polls after revocation.
+pub(crate) fn is_stale_notice(code: &str, message: &str, stale_message: &str) -> (stale: bool)
+    ensures stale == (code@ == "stale-lease"@ && message@ == stale_message@),
+{
+    code == "stale-lease" && message == stale_message
+}
+
+/// Route a result-bearing reply through expiry. A fixed stale notice needs
+/// only the surrounding lease gate because it carries no backend result.
+pub(crate) fn poll_reply<T, P, L>(
+    requires_live: bool, poll: P, while_live: L,
+) -> (result: Option<T>)
+    where P: FnOnce() -> T, L: FnOnce(P) -> Option<T>,
+    requires
+        requires_live ==> while_live.requires((poll,)),
+        !requires_live ==> poll.requires(()),
+    ensures
+        requires_live ==> while_live.ensures((poll,), result),
+        !requires_live ==> (result matches Some(value) && poll.ensures((), value)),
+{
+    if requires_live { while_live(poll) } else { Some(poll()) }
+}
+
+pub(crate) struct ClockObservation {
+    pub(crate) within_idle: bool,
+    pub(crate) now: Option<u64>,
+    pub(crate) expires: u64,
+}
+
+impl ClockObservation {
+    pub(crate) open spec fn valid(self) -> bool {
+        self.within_idle && (self.now matches Some(sec) && sec <= self.expires)
+    }
+
+    pub(crate) fn permits(&self) -> (accepted: bool)
+        ensures accepted == self.valid(),
+    {
+        match self.now {
+            Some(sec) => self.within_idle && sec <= self.expires,
+            None => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OperationClass { Read, Write, Sync }
+
+pub(crate) open spec fn access_class(operation: Operation) -> OperationClass {
+    match operation {
+        Operation::Write { .. } | Operation::SetLength { .. } | Operation::Create { .. }
+            | Operation::Remove { .. } | Operation::Rename { .. } => OperationClass::Write,
+        Operation::VolumeInfo | Operation::Stat { .. } | Operation::ReadDirectory { .. }
+            | Operation::Read { .. } => OperationClass::Read,
+        Operation::Sync => OperationClass::Sync,
+    }
+}
+
+pub(super) fn operation_class(operation: &Operation) -> (class: OperationClass)
+    ensures class == access_class(*operation),
+{
+    match operation {
+        Operation::VolumeInfo | Operation::Stat { .. } | Operation::ReadDirectory { .. }
+            | Operation::Read { .. } => OperationClass::Read,
+        Operation::Write { .. }
+        | Operation::SetLength { .. }
+        | Operation::Create { .. }
+        | Operation::Remove { .. }
+        | Operation::Rename { .. } => OperationClass::Write,
+        Operation::Sync => OperationClass::Sync,
+    }
+}
+
+impl OperationClass {
+    pub(crate) fn permits(self, writable: bool) -> (accepted: bool)
+        ensures accepted == (self != Self::Write || writable),
+    {
+        match self { Self::Read | Self::Sync => true, Self::Write => writable }
+    }
+    pub(crate) fn requires_serialization(self) -> (serialized: bool)
+        ensures serialized == (self == Self::Write || self == Self::Sync),
+    {
+        match self { Self::Read => false, Self::Write | Self::Sync => true }
+    }
+}
+
+/// Queue a filesystem worker only with the fence required by this operation.
+pub(crate) fn prepare_worker<G,T>(guard: Option<G>, live_after_wait: bool,
+    target: T, operation: Operation) -> (work: Option<Worker<Option<G>, (T, Operation, OperationClass)>>)
+    ensures
+        work.is_some() == (if access_class(operation) == OperationClass::Read {
+            guard.is_none()
+        } else { guard.is_some() && live_after_wait }),
+        work matches Some(worker) ==> worker.binding() == (guard, (target, operation, access_class(operation))),
+{
+    let class = operation_class(&operation);
+    if class.requires_serialization() {
+        if guard.is_none() || !live_after_wait { return None; }
+    } else if guard.is_some() { return None; }
+    Some(Worker::new(guard, (target, operation, class)))
+}
+
+/// Interpret the credential match for the lease that owns this listener.
+pub(crate) fn authenticates_live_lease<F: FnOnce() -> bool>(
+    live: bool, credential_matches: F,
+) -> (accepted: bool)
+    requires live ==> credential_matches.requires(()),
+    ensures !live ==> !accepted, live ==> credential_matches.ensures((), accepted),
+{
+    live && credential_matches()
+}
+
+/// One-use evidence for the effect executor. Only admission can construct it.
+pub(crate) struct Admitted<L, O> {
+    lease: L,
+    operation: O,
+    class: OperationClass,
+}
+
+impl<L, O> Admitted<L, O> {
+    pub(crate) closed spec fn binding(self) -> (L, O, OperationClass) {
+        (self.lease, self.operation, self.class)
+    }
+}
+
+/// Immutable scope and backing selected when the lease is issued.
+pub(crate) struct Issued<T, B> {
+    pub(crate) scope: T,
+    pub(crate) backing: B,
+}
+
+impl<T, B> Issued<T, B> {
+    pub(crate) fn bind<L>(&self, lease: L) -> (bound: Destinations<L, &T, &B>)
+        ensures bound.parts().0 == lease, *bound.parts().1 == self.scope, *bound.parts().2 == self.backing,
+    {
+        Destinations { lease, mount: &self.scope, backing: &self.backing }
+    }
+}
+
+pub(crate) struct Destinations<L, T, H> {
+    lease: L,
+    mount: T,
+    backing: H,
+}
+
+impl<L, T, H> Destinations<L, T, H> {
+    pub(crate) closed spec fn parts(self) -> (L, T, H) {
+        (self.lease, self.mount, self.backing)
+    }
+}
+
+pub(crate) enum Effect<L, T, H> {
+    Volume(L, T, H),
+    Filesystem(L, T, H, Operation, OperationClass),
+}
+
+impl<L, T, H> Admitted<Destinations<L, T, H>, Operation> {
+    pub(crate) fn into_effect(self) -> (effect: Effect<L, T, H>)
+        ensures
+            (effect is Volume) == (self.binding().1 is VolumeInfo),
+            effect matches Effect::Volume(lease, scope, backing) ==> lease == self.binding().0.parts().0 &&
+                scope == self.binding().0.parts().1 && backing == self.binding().0.parts().2,
+            effect matches Effect::Filesystem(lease, target, home, op, class) ==>
+                lease == self.binding().0.parts().0 && target == self.binding().0.parts().1 &&
+                home == self.binding().0.parts().2 && op == self.binding().1 && class == self.binding().2,
+    {
+        let destinations = self.lease;
+        match self.operation {
+            Operation::VolumeInfo => Effect::Volume(destinations.lease, destinations.mount, destinations.backing),
+            operation => Effect::Filesystem(destinations.lease, destinations.mount,
+                destinations.backing, operation, self.class),
+        }
+    }
+}
+
+pub(crate) enum Admission<L, O> { Stale, Unauthorized, ReadOnly, Accepted(Admitted<L, O>) }
+
+/// Keep the wire correlation identity with the decision for this operation.
+pub(crate) fn admit_request<I, L>(
+    id: I, lease: L, live: bool, authenticated: bool, writable: bool, operation: Operation,
+) -> (request: (I, Admission<L, Operation>))
+    ensures
+        request.0 == id,
+        (request.1 is Accepted) == (live && authenticated && (access_class(operation) != OperationClass::Write || writable)),
+        request.1 matches Admission::Accepted(actual) ==>
+            actual.binding() == (lease, operation, access_class(operation)),
+{
+    (id, admit(lease, live, authenticated, writable, operation))
+}
+
+pub(crate) fn admit<L>(
+    lease: L, live: bool, authenticated: bool, writable: bool, operation: Operation,
+) -> (outcome: Admission<L, Operation>)
+    ensures
+        (outcome is Stale) == !live,
+        (outcome is Unauthorized) == (live && !authenticated),
+        (outcome is ReadOnly) == (live && authenticated && access_class(operation) == OperationClass::Write && !writable),
+        (outcome is Accepted) == (live && authenticated && (access_class(operation) != OperationClass::Write || writable)),
+        outcome matches Admission::Accepted(actual) ==> actual.binding() == (lease, operation, access_class(operation)),
+{
+    let class = operation_class(&operation);
+    if !live { Admission::Stale }
+    else if !authenticated { Admission::Unauthorized }
+    else if !class.permits(writable) { Admission::ReadOnly }
+    else { Admission::Accepted(Admitted { lease, operation, class }) }
+}
+
+}

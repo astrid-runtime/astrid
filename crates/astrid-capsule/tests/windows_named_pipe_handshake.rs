@@ -5,7 +5,8 @@ use astrid_core::local_transport;
 use astrid_core::profile::device_sessions::DeviceSessions;
 use astrid_core::profile::{AuthMethod, DeviceKey, DeviceScope};
 use astrid_core::session_token::SessionToken;
-use astrid_core::{PrincipalId, PrincipalProfile};
+use astrid_core::{PrincipalId, PrincipalProfile, PrincipalUid};
+use astrid_storage::PrincipalDirectory;
 
 #[tokio::test]
 async fn native_windows_preread_replays_full_signed_handshake() {
@@ -25,6 +26,7 @@ async fn native_windows_preread_replays_full_signed_handshake() {
         0,
     );
     let expected_key_id = device.key_id.clone();
+    let expected_registration = device.registration_id;
 
     let mut profile = PrincipalProfile::default();
     profile.auth.methods.push(AuthMethod::Keypair);
@@ -52,6 +54,9 @@ async fn native_windows_preread_replays_full_signed_handshake() {
     );
     let server_listener = std::sync::Arc::clone(&listener);
     let server_home = home.clone();
+    let principals = PrincipalDirectory::default();
+    let uid = PrincipalUid::from_bytes([5; 32]);
+    principals.register(principal.clone(), uid).unwrap();
     let server = tokio::spawn(async move {
         let mut stream = local_transport::accept(&server_listener)
             .await
@@ -62,6 +67,7 @@ async fn native_windows_preread_replays_full_signed_handshake() {
             &token,
             &server_home,
             &sessions,
+            &principals,
         )
         .await
     });
@@ -79,17 +85,15 @@ async fn native_windows_preread_replays_full_signed_handshake() {
         .await
         .expect("server task")
         .expect("production handshake validator");
-    let (verified_principal, verified_key, registration, session) =
+    let (verified_principal, verified_uid, verified_key, session) =
         verified.expect("server must bind the principal and exact registered device key");
-    assert!(
-        registration.is_some(),
-        "registered device must carry its generation"
-    );
     assert_eq!(verified_principal, principal);
+    assert_eq!(verified_uid, uid);
     assert_eq!(
         verified_key, expected_key_id,
         "server must bind the exact registered device key"
     );
+    assert_eq!(session.registration(), expected_registration);
     assert!(
         !session.is_retired(),
         "accepted device session must remain live"
