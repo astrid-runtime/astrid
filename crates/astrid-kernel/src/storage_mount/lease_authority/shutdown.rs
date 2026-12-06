@@ -3,6 +3,33 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Retain the errors in retirement order while successful receipts add nothing.
+pub(crate) fn record_retirement<R, E>(failures: &mut Vec<E>, result: Result<R,E>)
+    ensures final(failures)@ == match result {
+        Ok(_) => old(failures)@,
+        Err(error) => old(failures)@.push(error),
+    },
+{
+    if let Err(error) = result {
+        failures.push(error);
+    }
+}
+
+/// Report success only when every retirement completed successfully.
+pub(crate) fn finish_retirement<E, Report: FnOnce(Vec<E>) -> String>(
+    failures: Vec<E>, report: Report,
+) -> (result: Result<(),String>)
+    requires failures@.len() > 0 ==> report.requires((failures,)),
+    ensures if failures@.len() == 0 { result == Ok(()) }
+        else { result matches Err(error) && report.ensures((failures,), error) },
+{
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(report(failures))
+    }
+}
+
 /// Seal exactly the mounts returned by the kernel's snapshot adapter.
 pub(crate) fn select_and_seal<K, L, Snapshot: FnOnce(K) -> Vec<L>, Seal: Fn(&L)>(
     kernel: K,

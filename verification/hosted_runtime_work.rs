@@ -4,6 +4,20 @@ use vstd::prelude::*;
 
 verus! {
 
+// A later successful cleanup cannot mask the earlier failure on shutdown.
+fn mount_retirement_preserves_first_failure<R,E,Report: FnOnce(Vec<E>) -> String>(
+    prior: E, receipt: R, report: Report,
+) -> (outcome: Result<(),String>)
+    requires forall|errors: Vec<E>| errors@ == seq![prior] ==> report.requires((errors,)),
+    ensures outcome matches Err(error)
+        && exists|errors: Vec<E>| errors@ == seq![prior] && report.ensures((errors,), error),
+{
+    let mut failures = Vec::<E>::new();
+    crate::mount_shutdown::record_retirement(&mut failures, Err::<R,E>(prior));
+    crate::mount_shutdown::record_retirement(&mut failures, Ok(receipt));
+    crate::mount_shutdown::finish_retirement(failures, report)
+}
+
 fn rename_parent_sync_requires_destination<E, Source: FnOnce() -> Result<(), E>>(
     destination: Result<(), E>, sync_source: Source,
 ) -> (result: Result<(), E>)
