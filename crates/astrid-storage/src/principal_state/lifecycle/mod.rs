@@ -3,6 +3,7 @@
 mod handoff;
 #[cfg(unix)]
 mod native_containment;
+mod outcome;
 #[cfg(unix)]
 pub use native_containment::{NativeContainmentJournal, NativeContainmentRecord};
 pub(in crate::principal_state) mod staging;
@@ -300,15 +301,18 @@ impl RuntimeLifecycleGuard {
             (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
             (Ok(()), Ok(())) => Ok(()),
         };
-        match (finalized, shutdown_error) {
-            (Err(error), Some(earlier)) => Err(StorageError::Connection(format!(
-                "{error}; earlier shutdown failed: {earlier}"
-            ))),
-            (Ok(()), Some(error)) => Err(StorageError::Internal(format!(
-                "durable home packed and closed; earlier shutdown failed: {error}"
-            ))),
-            (result, None) => result,
-        }
+        outcome::finish(
+            finalized,
+            shutdown_error,
+            |error, earlier| {
+                StorageError::Connection(format!("{error}; earlier shutdown failed: {earlier}"))
+            },
+            |error| {
+                StorageError::Internal(format!(
+                    "durable home packed and closed; earlier shutdown failed: {error}"
+                ))
+            },
+        )
     }
 }
 

@@ -150,6 +150,7 @@ INPUTS = [
     Path("crates/astrid-core/src/native_executable/package/content_policy.rs"),
     Path("crates/astrid-core/src/env_policy/native_payload.rs"),
     Path("crates/astrid-storage/src/principal_state/lifecycle/native_containment/policy.rs"),
+    Path("crates/astrid-storage/src/principal_state/lifecycle/outcome.rs"),
     Path("crates/astrid-mcp/src/process_transport/registration_receipt.rs"),
     Path("crates/astrid-mcp/src/process_transport/pipe_policy.rs"),
     Path("crates/astrid-mcp/src/server/receipt_slot.rs"),
