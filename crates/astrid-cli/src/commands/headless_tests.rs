@@ -39,11 +39,14 @@ impl ResponseSource for DeterministicSource {
         match self.steps.pop_front() {
             Some(ReadStep::Message(message)) => ReadOutcome::Message(message),
             Some(ReadStep::MessageAfter(delay, message)) => {
-                if delay > remaining {
-                    tokio::time::advance(remaining).await;
+                let outstanding = delay.saturating_sub(remaining);
+                if !outstanding.is_zero() {
+                    tokio::time::sleep(remaining).await;
+                    self.steps
+                        .push_front(ReadStep::MessageAfter(outstanding, message));
                     return ReadOutcome::Timeout;
                 }
-                tokio::time::advance(delay).await;
+                tokio::time::sleep(delay).await;
                 ReadOutcome::Message(message)
             },
             Some(ReadStep::Timeout) => ReadOutcome::Timeout,
@@ -55,6 +58,28 @@ impl ResponseSource for DeterministicSource {
         self.sent.push(message);
         Ok(())
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn delayed_message_remains_readable_after_a_timeout() {
+    let session_id = SessionId::from_uuid(Uuid::new_v4());
+    let mut source = DeterministicSource::new([ReadStep::MessageAfter(
+        Duration::from_secs(6),
+        Box::new(response("done", true, &session_id)),
+    )]);
+
+    assert!(matches!(
+        source.read_message_before(Duration::from_secs(4)).await,
+        ReadOutcome::Timeout
+    ));
+    assert!(matches!(
+        source.read_message_before(Duration::from_secs(2)).await,
+        ReadOutcome::Message(_)
+    ));
+    assert!(matches!(
+        source.read_message_before(Duration::from_secs(2)).await,
+        ReadOutcome::Closed
+    ));
 }
 
 fn response_on_topic(
