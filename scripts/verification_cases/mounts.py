@@ -20,6 +20,11 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "failed storage handoff discards the earlier shutdown error",
+            Path("crates/astrid-storage/src/principal_state/lifecycle/outcome.rs"),
+            lambda text: replace_once(text, "        Some(prior) => both(handoff, prior),\n", "        Some(_) => handoff,\n"),
+        ),
+        (
             "recording a later shutdown failure drops the earlier failure",
             Path("crates/astrid-storage/src/principal_state/lifecycle/outcome.rs"),
             lambda text: replace_once(text, "        Some(previous) => merge(previous, error),\n", "        Some(_) => error,\n"),

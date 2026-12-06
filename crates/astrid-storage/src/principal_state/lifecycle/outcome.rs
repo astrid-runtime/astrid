@@ -3,6 +3,22 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Report a failed handoff without losing the shutdown failure it carried.
+pub(super) fn failed_handoff<E, Both: FnOnce(E,E) -> E>(
+    handoff: E, shutdown: Option<E>, both: Both,
+) -> (result: E)
+    requires shutdown matches Some(prior) ==> both.requires((handoff,prior)),
+    ensures match shutdown {
+        Some(prior) => both.ensures((handoff,prior), result),
+        None => result == handoff,
+    },
+{
+    match shutdown {
+        Some(prior) => both(handoff, prior),
+        None => handoff,
+    }
+}
+
 /// Record a failure without replacing any error already carried by custody.
 pub(super) fn record<E, Merge: FnOnce(E,E) -> E>(
     pending: &mut Option<E>, error: E, merge: Merge,

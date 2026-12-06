@@ -242,12 +242,15 @@ impl PendingRuntimeFinalization {
             },
             Err(error) => {
                 // Keep store installed so Drop closes the original engine.
-                Err(match self.shutdown_error.take() {
-                    Some(earlier) => StorageError::Connection(format!(
-                        "{error}; earlier shutdown failed: {earlier}"
-                    )),
-                    None => error,
-                })
+                Err(outcome::failed_handoff(
+                    error,
+                    self.shutdown_error.take(),
+                    |error, earlier| {
+                        StorageError::Connection(format!(
+                            "{error}; earlier shutdown failed: {earlier}"
+                        ))
+                    },
+                ))
             },
         }
     }
