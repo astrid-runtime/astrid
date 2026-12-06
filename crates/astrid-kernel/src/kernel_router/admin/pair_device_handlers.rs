@@ -563,7 +563,21 @@ pub(crate) async fn pair_device_revoke(
     let confirm = confirm_profile_publication;
     #[cfg(not(unix))]
     let confirm = |_: &std::path::Path| Ok(());
-    revoke_with_publication_barrier(kernel, principal, key_id, confirm).await
+    revoke_with_publication_barrier(kernel, principal, key_id, confirm, None).await
+}
+
+/// Revoke and publish the terminal audit outcome before releasing the admin lock.
+pub(super) async fn revoke_and_audit(
+    kernel: &Arc<crate::Kernel>,
+    principal: &PrincipalId,
+    key_id: &str,
+    context: &super::request_authorization::AdminAuthorizationContext<'_>,
+) -> AdminResponseBody {
+    #[cfg(unix)]
+    let confirm = confirm_profile_publication;
+    #[cfg(not(unix))]
+    let confirm = |_: &std::path::Path| Ok(());
+    revoke_with_publication_barrier(kernel, principal, key_id, confirm, Some(context)).await
 }
 
 // The replacement file has already been synced. Unix filesystems also
@@ -582,10 +596,16 @@ pub(super) async fn revoke_with_failed_directory_sync(
     principal: &PrincipalId,
     key_id: &str,
 ) -> AdminResponseBody {
-    revoke_with_publication_barrier(kernel, principal, key_id, |path| {
-        assert_eq!(path, kernel.astrid_home.profile_path(principal));
-        Err(std::io::Error::other("test directory sync failure"))
-    })
+    revoke_with_publication_barrier(
+        kernel,
+        principal,
+        key_id,
+        |path| {
+            assert_eq!(path, kernel.astrid_home.profile_path(principal));
+            Err(std::io::Error::other("test directory sync failure"))
+        },
+        None,
+    )
     .await
 }
 
@@ -594,16 +614,41 @@ async fn revoke_with_publication_barrier(
     principal: &PrincipalId,
     key_id: &str,
     confirm: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
+    audit: Option<&super::request_authorization::AdminAuthorizationContext<'_>>,
 ) -> AdminResponseBody {
     let key_id = match DeviceKeyId::new(key_id.to_owned()) {
         Ok(key_id) => key_id,
-        Err(e) => return err_bad_input(e),
+        Err(error) => {
+            return finish_revoke(kernel, audit, err_bad_input(error)).await;
+        },
     };
     let _guard = kernel.admin_write_lock.lock().await;
-    match kernel
-        .profile_cache
-        .remove_paired_device(principal, &key_id)
-    {
+    let body = revoke_locked(kernel, principal, &key_id, confirm).await;
+    if let Some(context) = audit {
+        super::request_authorization::record_pair_revoke_outcome(kernel, context, &body).await;
+    }
+    body
+}
+
+async fn finish_revoke(
+    kernel: &Arc<crate::Kernel>,
+    audit: Option<&super::request_authorization::AdminAuthorizationContext<'_>>,
+    body: AdminResponseBody,
+) -> AdminResponseBody {
+    if let Some(context) = audit {
+        let _guard = kernel.admin_write_lock.lock().await;
+        super::request_authorization::record_pair_revoke_outcome(kernel, context, &body).await;
+    }
+    body
+}
+
+async fn revoke_locked(
+    kernel: &Arc<crate::Kernel>,
+    principal: &PrincipalId,
+    key_id: &DeviceKeyId,
+    confirm: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
+) -> AdminResponseBody {
+    match kernel.profile_cache.remove_paired_device(principal, key_id) {
         Ok(DeviceRemoval::Removed) => {},
         Ok(DeviceRemoval::DeviceMissing) => {
             return err_bad_input(format!(
@@ -621,7 +666,7 @@ async fn revoke_with_publication_barrier(
     let persisted = confirm(&profile_path);
     // The live profile no longer contains the key. Drain signed sessions even
     // when the directory sync is unconfirmed, then report persistence first.
-    let retired = kernel.device_sessions.retire(principal, &key_id).await;
+    let retired = kernel.device_sessions.retire(principal, key_id).await;
     if let Err(error) = persisted {
         let mut message =
             format!("device removed from live profile but persistence is unconfirmed: {error}");

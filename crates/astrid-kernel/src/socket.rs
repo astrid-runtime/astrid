@@ -140,21 +140,11 @@ pub(crate) fn acquire_singleton_lock(
 /// as part of the handshake.
 ///
 /// # Errors
-/// Returns an error if `ASTRID_HOME` cannot be resolved or the token file
-/// cannot be written. Unlike socket/CLI paths, there is no `/tmp` fallback
-/// because writing a secret token under a world-listable directory would
-/// undermine the authentication it provides.
-pub(crate) fn generate_session_token() -> Result<(SessionToken, PathBuf), std::io::Error> {
-    use astrid_core::dirs::AstridHome;
-
+/// Returns an error if the token file cannot be written in the boot home.
+pub(crate) fn generate_session_token(
+    home: &astrid_core::dirs::AstridHome,
+) -> Result<(SessionToken, PathBuf), std::io::Error> {
     let token = SessionToken::generate();
-
-    let home = AstridHome::resolve().map_err(|e| {
-        std::io::Error::other(format!(
-            "Cannot generate session token: failed to resolve ASTRID_HOME: {e}"
-        ))
-    })?;
-
     let path = home.token_path();
     token.write_to_file(&path)?;
     Ok((token, path))
@@ -207,12 +197,31 @@ pub fn write_readiness_file_for_workspace(
     workspace_root: &std::path::Path,
     workspace_layout: &astrid_core::dirs::WorkspaceLayout,
 ) -> Result<(), std::io::Error> {
-    let path = readiness_path();
+    write_workspace_readiness(&readiness_path(), workspace_root, workspace_layout)
+}
+
+/// Write readiness metadata in the home selected before daemon boot.
+///
+/// # Errors
+/// Returns an error if the sentinel cannot be written.
+pub fn write_readiness_file_in(
+    home: &astrid_core::dirs::AstridHome,
+    workspace_root: &std::path::Path,
+    workspace_layout: &astrid_core::dirs::WorkspaceLayout,
+) -> Result<(), std::io::Error> {
+    write_workspace_readiness(&home.ready_path(), workspace_root, workspace_layout)
+}
+
+fn write_workspace_readiness(
+    path: &std::path::Path,
+    workspace_root: &std::path::Path,
+    workspace_layout: &astrid_core::dirs::WorkspaceLayout,
+) -> Result<(), std::io::Error> {
     let fingerprint = astrid_core::dirs::checked_workspace_selection_fingerprint(
         workspace_root,
         workspace_layout,
     )?;
-    publish_readiness_metadata(&path, &format!("v1:{fingerprint}\n"))
+    publish_readiness_metadata(path, &format!("v1:{fingerprint}\n"))
 }
 
 fn publish_readiness_metadata(path: &std::path::Path, metadata: &str) -> std::io::Result<()> {
@@ -295,9 +304,15 @@ pub fn pid_path() -> PathBuf {
 /// file only degrades `stop`/`restart` to socket-only cleanup), so it logs
 /// rather than aborting boot.
 pub fn write_pid_file() -> Result<(), std::io::Error> {
-    use std::io::Write as _;
+    publish_pid(&pid_path())
+}
 
-    let path = pid_path();
+pub(crate) fn write_pid_file_in(home: &astrid_core::dirs::AstridHome) -> std::io::Result<()> {
+    publish_pid(&home.pid_path())
+}
+
+fn publish_pid(path: &std::path::Path) -> std::io::Result<()> {
+    use std::io::Write as _;
 
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -341,7 +356,7 @@ pub fn write_pid_file() -> Result<(), std::io::Error> {
         return Err(e);
     }
 
-    if let Err(e) = std::fs::rename(&tmp, &path) {
+    if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }

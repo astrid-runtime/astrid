@@ -448,6 +448,7 @@ impl AuditLog {
         self.append_inner(EntryRequest {
             session_id,
             principal: None,
+            principal_uid: None,
             actor: None,
             action,
             authorization,
@@ -475,6 +476,7 @@ impl AuditLog {
     ) -> AuditResult<AuditEntryId> {
         self.append_inner(EntryRequest {
             session_id,
+            principal_uid: self.capture_principal_uid(Some(&principal)),
             principal: Some(principal),
             actor: None,
             action,
@@ -504,6 +506,7 @@ impl AuditLog {
     ) -> AuditResult<AuditEntryId> {
         self.append_inner(EntryRequest {
             session_id,
+            principal_uid: self.capture_principal_uid(principal.as_ref()),
             principal,
             actor: Some(actor),
             action,

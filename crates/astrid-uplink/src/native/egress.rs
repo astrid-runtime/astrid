@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
-use astrid_events::ipc::{IpcMessage, RequestOwnerId, Topic};
+use astrid_events::ipc::{IpcMessage, IpcPayload, RequestOwnerId, Topic};
 use astrid_events::{AstridEvent, EventBus};
 
 use super::{CLIENT_EGRESS_CAPACITY, EVENT_SOURCE, MAX_PAYLOAD_BYTES, event_topic, routing};
@@ -16,6 +16,23 @@ struct QueuedEvent {
 }
 
 fn request_owner_allows(message: &IpcMessage, client_owner: RequestOwnerId) -> bool {
+    let grant_result_id = message.topic.grant_result_request_id();
+    if let IpcPayload::GrantResult {
+        request_id,
+        request_owner,
+        principal,
+        ..
+    } = &message.payload
+    {
+        return grant_result_id == Some(request_id.as_str())
+            && message.source_id.is_nil()
+            && message.request_owner == Some(client_owner)
+            && request_owner == &client_owner.to_string()
+            && message.principal.as_deref() == Some(principal.as_str());
+    }
+    if grant_result_id.is_some() {
+        return false;
+    }
     if message.topic == Topic::approval_request() {
         let expected_owner = client_owner.to_string();
         return match &message.payload {
