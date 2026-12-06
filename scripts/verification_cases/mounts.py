@@ -20,6 +20,16 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "fresh boot lookup permits an error despite an empty registry",
+            Path("verification/hosted_lease_model.rs"),
+            lambda text: replace_once(
+                replace_once(text, "    pending: P, live: Table, old_id: &K,",
+                             "    pending: P, live: Table, old_id: &K, error: E,"),
+                "    Some(crate::storage_lease_requester::resolve_live_entry(old_id, first_lookup, authorize))",
+                "    Some(Err(error))",
+            ),
+        ),
+        (
             "fresh mount authority skips checking the live registry",
             LEASE_REQUESTER,
             lambda text: replace_once(

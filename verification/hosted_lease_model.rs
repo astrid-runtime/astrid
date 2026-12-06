@@ -20,6 +20,40 @@ fn missing_mount_registry_entry_refuses_lookup<K, L, E, Authorize>(
     )
 }
 
+// Compose the boot gate with its first management lookup, before publishes.
+// The native lookup adapter must agree with the emptiness observation.
+fn fresh_boot_mount_lookup<P, Table, K, L, E, PendingEmpty, LiveEmpty, Lookup, Authorize>(
+    pending: P, live: Table, old_id: &K,
+    pending_empty: PendingEmpty, live_empty: LiveEmpty, lookup: Lookup, authorize: Authorize,
+) -> (result: Option<Result<Option<L>, E>>)
+    where PendingEmpty: FnOnce(&P) -> bool, LiveEmpty: FnOnce(&Table) -> bool,
+        Lookup: FnOnce(&Table, &K) -> Option<L>, Authorize: FnOnce(L) -> Result<L, E>,
+    requires
+        pending_empty.requires((&pending,)), live_empty.requires((&live,)),
+        live_empty.ensures((&live,), true) ==> lookup.requires((&live, old_id)),
+        live_empty.ensures((&live,), true) ==> forall|entry: L|
+            !lookup.ensures((&live, old_id), Some(entry)),
+    ensures result.is_some() ==> result == Some(Ok(None)),
+{
+    let Some((_, table)) = crate::storage_lease_requester::confirm_fresh_tables(
+        pending, live, pending_empty, live_empty,
+    ) else { return None; };
+    let first_lookup = |id: &K| -> (entry: Option<L>)
+        requires *id == *old_id,
+        ensures entry.is_none(),
+    {
+        let entry = lookup(&table, id);
+        proof {
+            if let Some(ref value) = entry {
+                assert(lookup.ensures((&table, id), Some(*value)));
+                assert(false);
+            }
+        }
+        entry
+    };
+    Some(crate::storage_lease_requester::resolve_live_entry(old_id, first_lookup, authorize))
+}
+
 fn refuse_unbound_mount_management<L>(lease: L, issued: Option<[u8; 32]>)
     -> (selected: Option<L>)
     ensures selected.is_none(),
