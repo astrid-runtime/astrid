@@ -25,29 +25,31 @@ impl RegistryObservation {
 
 /// Clean the selected lease before releasing its registry slot. A failed
 /// cleanup preserves the slot so another retirement attempt can retry it.
-pub(crate) fn cleanup_before_removal<I, L, Select, Cleanup, Remove>(
+pub(crate) fn cleanup_before_removal<I, L, Cleanup, Remove>(
     id: &I,
     lease: &L,
-    select: Select,
+    observation: RegistryObservation,
+    replaced: String,
     cleanup: Cleanup,
     remove: Remove,
 ) -> (result: Result<bool, String>)
-    where Select: FnOnce(&I, &L) -> bool,
-        Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L) -> Result<(), String>,
+    where Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L) -> Result<(), String>,
     requires
-        select.requires((id, lease)),
-        cleanup.requires((lease,)),
-        remove.requires((id, lease)),
-    ensures match result {
-        Ok(false) => select.ensures((id, lease), false),
-        Ok(true) => select.ensures((id, lease), true)
-            && cleanup.ensures((lease,), Ok(())) && remove.ensures((id, lease), Ok(())),
-        Err(error) => select.ensures((id, lease), true)
-            && (cleanup.ensures((lease,), Err(error))
-                || cleanup.ensures((lease,), Ok(())) && remove.ensures((id, lease), Err(error))),
+        observation is Selected ==> cleanup.requires((lease,)),
+        observation is Selected && cleanup.ensures((lease,), Ok(()))
+            ==> remove.requires((id, lease)),
+    ensures match observation {
+        RegistryObservation::Absent => result == Ok(false),
+        RegistryObservation::Replacement => result == Err(replaced),
+        RegistryObservation::Selected => match result {
+            Ok(false) => false,
+            Ok(true) => cleanup.ensures((lease,), Ok(())) && remove.ensures((id, lease), Ok(())),
+            Err(error) => cleanup.ensures((lease,), Err(error))
+                || cleanup.ensures((lease,), Ok(())) && remove.ensures((id, lease), Err(error)),
+        },
     },
 {
-    if !select(id, lease) {
+    if !observation.select(replaced)? {
         return Ok(false);
     }
     cleanup(lease)?;

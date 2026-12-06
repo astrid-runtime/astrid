@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount retirement treats a replaced slot as selected for cleanup",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            lambda text: replace_once(
+                text,
+                "    if !observation.select(replaced)? {\n        return Ok(false);\n    }",
+                "    if matches!(observation, RegistryObservation::Absent) {\n        return Ok(false);\n    }",
+            ),
+        ),
+        (
             "mount shutdown receipt mismatch disappears from the report",
             Path("verification/hosted_shutdown_collection.rs"),
             lambda text: replace_once(text, "    crate::mount_shutdown::record_retirement(&mut failures, wrong);\n", ""),
@@ -108,8 +117,8 @@ def defects():
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(
                 text,
-                "    let (receipt, cleanup) = finish_mount_connections(\n        connections, state, connection_count, peers, revoked_id, revoked, select, cleanup, remove,\n    );",
-                "    let (receipt, cleanup) = finish_drained_mount(state, peers, revoked_id, revoked, select, cleanup, remove);",
+                "    let (receipt, cleanup) = finish_mount_connections(\n        connections, state, connection_count, peers, revoked_id, revoked, observation, replaced, cleanup, remove,\n    );",
+                "    let (receipt, cleanup) = finish_drained_mount(state, peers, revoked_id, revoked, observation, replaced, cleanup, remove);",
             ),
         ),
         (

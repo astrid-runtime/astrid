@@ -709,12 +709,11 @@ fn remove_retired_lease(
             Some(_) => RegistryObservation::Replacement,
         },
     };
-    let selected =
-        observation.select(format!("storage mount {id} was replaced during retirement"))?;
     lease_authority::retirement::cleanup_before_removal(
         &id,
         state,
-        |_, _| selected,
+        observation,
+        format!("storage mount {id} was replaced during retirement"),
         |retired| {
             remove_mount_resources(&retired.resource_path, &retired.callback_path)
                 .map_err(|error| format!("clean up storage mount {id}: {error}"))

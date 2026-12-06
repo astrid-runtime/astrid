@@ -646,6 +646,11 @@ allocation while holding the issue lock. A delayed retirement skips both
 path cleanup and registry removal when another allocation occupies the key.
 The checked transition retains the lease and its mount ID through selection
 and cleanup. It releases the registry slot only after cleanup succeeds.
+The drain and restart proof carries the registry observation through that
+same production function. An absent slot completes idempotently and a
+replacement returns the original refusal. Only the selected allocation
+can require either cleanup or removal, and removal is reached only after
+cleanup succeeds.
 The adapter relies on allocation identity and the issue lock covering both
 path cleanup and registry removal.
 

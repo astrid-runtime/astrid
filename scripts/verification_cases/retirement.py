@@ -106,12 +106,12 @@ def defects():
         )
     mount_retirement = Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs")
     yield (
-        "mount retirement may clean up after registry selection refuses",
+        "mount retirement treats an absent slot as selected for cleanup",
         mount_retirement,
         lambda source: replace_once(
             source,
-            "    if !select(id, lease) {\n        return Ok(false);\n    }",
-            "    let _ = select(id, lease);",
+            "    if !observation.select(replaced)? {\n        return Ok(false);\n    }",
+            "    let _ = observation.select(replaced)?;",
         ),
         mount_retirement,
     )
