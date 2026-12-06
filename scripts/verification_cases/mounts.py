@@ -20,6 +20,11 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "failed storage packing hides the close failure",
+            Path("crates/astrid-storage/src/principal_state/lifecycle/outcome.rs"),
+            lambda text: replace_once(text, "        (Err(pack), Err(close)) => Err(both(pack,close)),\n", "        (Err(pack), Err(_)) => Err(pack),\n"),
+        ),
+        (
             "shutdown producer receipt is lost before successful storage finalization",
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(

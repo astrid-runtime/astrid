@@ -4,6 +4,29 @@ use vstd::prelude::*;
 
 verus! {
 
+// If all four shutdown operations fail, each reaches the final report
+// through the same functions used by native shutdown and finalization.
+fn report_all_shutdown_failures<
+    E,
+    Producers: FnOnce(E,E) -> E,
+    Storage: FnOnce(E,E) -> E,
+    Report: FnOnce(E,E) -> E,
+>(
+    mount: E, mcp: E, pack: E, close: E,
+    producers: Producers, storage: Storage, report: Report,
+) -> (result: Result<(),E>)
+    requires producers.requires((mount,mcp)), storage.requires((pack,close)),
+        forall|producer: E, durable: E| producers.ensures((mount,mcp), producer)
+            && storage.ensures((pack,close), durable) ==> report.requires((durable,producer)),
+    ensures result matches Err(reported) && exists|producer: E, durable: E|
+        producers.ensures((mount,mcp), producer) && storage.ensures((pack,close), durable)
+            && report.ensures((durable,producer), reported),
+{
+    let producer_result = crate::mount_shutdown::combine_producer_results(Err(mount), Err(mcp), producers);
+    let durable_result = crate::retained_shutdown_outcome::pack_and_close(Err(pack), Err(close), storage);
+    crate::retained_shutdown_outcome::finish(durable_result, producer_result.err(), report, |error| error)
+}
+
 // Join both producer results, then carry an ancillary failure through a
 // successful retained pack and close.
 fn successful_pack_reports_producer_failures<E, Both: FnOnce(E,E) -> E, Report: FnOnce(E) -> E>(

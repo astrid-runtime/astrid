@@ -295,13 +295,11 @@ impl RuntimeLifecycleGuard {
         report_finalization_phase(diagnostic, "drop.begin", None);
         drop(finalization);
         report_finalization_phase(diagnostic, "drop.done", None);
-        let finalized = match (packed, closed) {
-            (Err(pack), Err(close)) => Err(StorageError::Connection(format!(
+        let finalized = outcome::pack_and_close(packed, closed, |pack, close| {
+            StorageError::Connection(format!(
                 "{pack}; additionally failed to close retained storage: {close}"
-            ))),
-            (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-            (Ok(()), Ok(())) => Ok(()),
-        };
+            ))
+        });
         outcome::finish(
             finalized,
             shutdown_error,

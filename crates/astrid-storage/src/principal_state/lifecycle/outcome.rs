@@ -3,6 +3,28 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Preserve both failures if packing and closing the volume each fail.
+pub(super) fn pack_and_close<E, Both: FnOnce(E,E) -> E>(
+    packed: Result<(),E>, closed: Result<(),E>, both: Both,
+) -> (result: Result<(),E>)
+    requires match (packed, closed) {
+        (Err(pack), Err(close)) => both.requires((pack,close)),
+        _ => true,
+    },
+    ensures match (packed, closed) {
+        (Err(pack), Err(close)) => result matches Err(reported)
+            && both.ensures((pack,close), reported),
+        (Err(error), Ok(())) | (Ok(()), Err(error)) => result == Err(error),
+        (Ok(()), Ok(())) => result == Ok(()),
+    },
+{
+    match (packed, closed) {
+        (Err(pack), Err(close)) => Err(both(pack,close)),
+        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+        (Ok(()), Ok(())) => Ok(()),
+    }
+}
+
 /// Report a failed handoff without losing the shutdown failure it carried.
 pub(super) fn failed_handoff<E, Both: FnOnce(E,E) -> E>(
     handoff: E, shutdown: Option<E>, both: Both,
