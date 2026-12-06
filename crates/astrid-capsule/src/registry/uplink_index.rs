@@ -99,6 +99,7 @@ pub(super) fn withdraw<K:Eq+Hash+Copy,O:Eq,D>(entries:&mut HashMap<K,(O,D)>, own
 }
 
 /// Replace one package's descriptors after checking their IDs against the index.
+#[expect(clippy::manual_while_let_some, reason = "Verus snapshots the remaining descriptors before removing the next one")]
 pub(super) fn replace_checked<K: Eq+Hash+Copy,O: Eq+Clone,D,F: Fn(&D) -> K>(
     entries: &mut HashMap<K,(O,D)>, owner: &O, descriptors: Vec<D>, id_of: F,
 )
@@ -125,7 +126,7 @@ pub(super) fn replace_checked<K: Eq+Hash+Copy,O: Eq+Clone,D,F: Fn(&D) -> K>(
     withdraw(entries, owner);
     let ghost initial = descriptors@;
     let mut remaining = descriptors;
-    while remaining.len() > 0
+    while !remaining.is_empty()
         invariant hash_map_inv(entries), obeys_key_model::<K>(), obeys_concrete_eq::<K>(),
             obeys_concrete_eq::<O>(), vstd::pervasive::obeys_clone_eq::<O>(),
             before == old(entries)@,
