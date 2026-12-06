@@ -350,7 +350,7 @@ fn publish_mount(
 ) -> Result<StorageMountLeaseV1, String> {
     let resource_path = state.resource_path.as_path();
     let callback_path = state.callback_path.as_path();
-    let (listener, lease) = lease_authority::reservation::prepare_publication(
+    let prepared = lease_authority::reservation::prepare_publication(
         bind_private_listener(resource_path, callback_path),
         (state, token),
         |(state, token): (&Arc<StorageMountLeaseState>, String)| {
@@ -363,22 +363,23 @@ fn publish_mount(
             drop(listener);
             cleanup_resource(resource_path, callback_path);
         },
-    )?;
+    );
 
-    let installation = issue.install(kernel, state, listener, |published, listener| {
-        astrid_runtime::spawn(serve_listener(
-            Arc::downgrade(kernel),
-            published,
-            MountedListener {
-                socket: listener,
-                exit: listener_exit,
-            },
-            shutdown_rx,
-        ));
-    });
-    lease_authority::reservation::finish_install(
-        installation,
-        lease,
+    lease_authority::reservation::publish_prepared(
+        prepared,
+        |listener| {
+            issue.install(kernel, state, listener, |published, listener| {
+                astrid_runtime::spawn(serve_listener(
+                    Arc::downgrade(kernel),
+                    published,
+                    MountedListener {
+                        socket: listener,
+                        exit: listener_exit,
+                    },
+                    shutdown_rx,
+                ));
+            })
+        },
         "storage mount requester retired during issuance".to_owned(),
         |listener| {
             drop(listener);

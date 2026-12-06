@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "prepared mount reports success when installation refuses",
+            LEASE_RESERVATION,
+            lambda text: replace_once(
+                text,
+                "            rollback(handle);\n            Err(rejected)",
+                "            rollback(handle);\n            Ok(receipt)",
+            ),
+        ),
+        (
             "mount issuance detaches the token from its digest",
             LEASE_CALLBACK,
             lambda text: replace_once(text, "    (token, digest)\n", "    (token, [0; 32])\n"),

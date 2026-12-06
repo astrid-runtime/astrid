@@ -687,6 +687,11 @@ produces the same digest and comparison accepts equal digests. Checked
 publication passes the selected state and token together to the manifest
 writer. Success preserves the writer's receipt alongside the exact bound
 listener. A failed write returns its error and rolls back that listener.
+The checked installation step takes that prepared pair. It returns the
+receipt only when installation reports success. The reservation separately
+proves that retirement before the claim refuses installation and returns the
+same listener. The checked publication step passes a refused handle to
+rollback.
 Native code supplies token encoding, state construction, manifest
 serialization and the filesystem operations.
 The checked callback gate runs that comparison only on a live lease.

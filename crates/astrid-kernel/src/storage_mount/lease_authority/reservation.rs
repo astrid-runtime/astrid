@@ -76,20 +76,35 @@ pub(crate) fn install_before_start<L, Insert, Start>(
     start(lease);
 }
 
-/// Complete publication or return the rejected handle to native rollback.
-pub(crate) fn finish_install<L, P, E, Rollback>(
-    installation: Result<(), L>, lease: P, rejected: E, rollback: Rollback,
+/// Install only a prepared listener and release its receipt only on success.
+pub(crate) fn publish_prepared<L, P, E, Install, Rollback>(
+    prepared: Result<(L, P), E>, install: Install, rejected: E, rollback: Rollback,
 ) -> (published: Result<P, E>)
-    where Rollback: FnOnce(L),
-    requires match installation { Ok(()) => true, Err(handle) => rollback.requires((handle,)) },
-    ensures match installation {
-        Ok(()) => published == Ok(lease),
-        Err(handle) => published == Err(rejected) && rollback.ensures((handle,), ()),
+    where Install: FnOnce(L) -> Result<(), L>, Rollback: FnOnce(L),
+    requires
+        prepared matches Ok((listener, _)) ==> install.requires((listener,)),
+        forall|listener: L, receipt: P, refused: L|
+            prepared == Ok((listener, receipt)) && install.ensures((listener,), Err(refused))
+            ==> rollback.requires((refused,)),
+    ensures match prepared {
+        Err(error) => published == Err(error),
+        Ok((listener, receipt)) => if published is Ok {
+            published == Ok(receipt)
+        } else {
+            published == Err(rejected) && exists|refused: L|
+                install.ensures((listener,), Err(refused)) && rollback.ensures((refused,), ())
+        },
     },
+
 {
+    let (listener, receipt) = prepared?;
+    let ghost selected = listener;
+    let installation = install(listener);
     match installation {
-        Ok(()) => Ok(lease),
+        Ok(()) => Ok(receipt),
         Err(handle) => {
+            assert(installation == Err(handle));
+            assert(install.ensures((selected,), installation));
             rollback(handle);
             Err(rejected)
         },
