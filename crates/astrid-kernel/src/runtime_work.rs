@@ -47,7 +47,7 @@ impl DrainedWork<'_> {
         self.observation.select(subject, select)
     }
 
-    #[cfg(not(any(unix, windows)))]
+    #[cfg(any(test, not(any(unix, windows))))]
     pub(crate) fn acknowledge<T>(self, gate: &RuntimeWork, identity: T) -> T {
         assert!(std::ptr::eq(self.gate, gate));
         self.observation.acknowledge(identity)
