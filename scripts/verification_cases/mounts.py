@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount shutdown accepts retirement of a different lease",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+            lambda text: replace_once(
+                text,
+                "    if I::eq(&subject(&value), &expected) { Ok(()) } else { Err(mismatch()) }\n",
+                "    Ok(())\n",
+            ),
+        ),
+        (
             "mount shutdown omits an observed retirement outcome",
             Path("verification/hosted_shutdown_collection.rs"),
             lambda text: replace_once(text, "        crate::mount_shutdown::record_retirement(&mut failures, result);\n", ""),
