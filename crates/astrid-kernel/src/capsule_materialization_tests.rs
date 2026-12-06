@@ -173,8 +173,9 @@ async fn projection_repair_returns_only_the_published_manifest() {
     publish_env_capsule(&kernel, capsule);
     let principal = PrincipalId::default();
     let (target, snapshot, discovery) = published_target(&kernel, &principal, capsule);
+    let uid = kernel.principal_directory.uid_for(&principal).unwrap();
     kernel
-        .repair_published_materialization(&target, &principal, &discovery, &snapshot)
+        .ensure_published_materialization(&target, uid, &discovery, &snapshot)
         .unwrap();
     let path = target.join("Capsule.toml");
     let published = std::fs::read_to_string(&path).unwrap();
@@ -185,7 +186,7 @@ async fn projection_repair_returns_only_the_published_manifest() {
     .unwrap();
 
     let restored = kernel
-        .repair_published_materialization(&target, &principal, &discovery, &snapshot)
+        .ensure_published_materialization(&target, uid, &discovery, &snapshot)
         .unwrap();
     assert!(restored.env.contains_key("temperature"));
     assert!(!restored.env.contains_key("cache_only"));
