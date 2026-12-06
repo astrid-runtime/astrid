@@ -456,7 +456,17 @@ async fn complete_grant(
     let granted = applied.is_some();
     // Await the decision append before publishing the result. The audit sink
     // reports append failures separately from the outcome of the profile write.
-    let principal = PrincipalId::new(&entry.principal).ok();
+    let principal = if granted {
+        PrincipalId::new(&entry.principal).ok()
+    } else {
+        kernel
+            .principal_directory
+            .alias_for(entry.principal_uid)
+            .ok()
+    };
+    if !granted && principal.is_none() {
+        return;
+    }
     if let Some(principal) = &principal {
         let decision = HostAuditEvent::ApprovalDecided(HostApprovalDecision {
             request_id: Some(request_id),
@@ -469,7 +479,7 @@ async fn complete_grant(
         let outcome = if granted {
             HostAuditOutcome::Allowed
         } else {
-            HostAuditOutcome::Failed("grant could not be applied")
+            HostAuditOutcome::Denied("grant could not be applied to the original principal")
         };
         kernel
             .audit_sink

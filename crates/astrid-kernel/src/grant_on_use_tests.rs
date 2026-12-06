@@ -682,15 +682,24 @@ async fn terminal_grant_audit_keeps_the_original_uid_across_alias_reassignment()
         .get_principal_entries(&kernel.session_id, Some(&alias))
         .await
         .unwrap();
-    assert_eq!(entries.len(), 3);
+    assert_eq!(entries.len(), 2);
     assert!(matches!(
         &entries[1].action,
         AuditAction::CapabilityChanged { granted, .. } if granted == &["cap".to_owned()]
     ));
+    let former_alias = PrincipalId::new("former-x").unwrap();
+    let mut denied = kernel
+        .audit_log
+        .get_principal_entries(&kernel.session_id, Some(&former_alias))
+        .await
+        .unwrap();
+    assert_eq!(denied.len(), 1);
     assert!(matches!(
-        &entries[2].action,
-        AuditAction::ApprovalGranted { request_id: Some(id), .. } if id == "reassigned-grant"
+        &denied[0].action,
+        AuditAction::ApprovalDenied { request_id: Some(id), .. } if id == "reassigned-grant"
     ));
+    let mut entries = entries;
+    entries.append(&mut denied);
     for (index, entry) in entries.iter().enumerate() {
         let seal = entry.v2.as_ref().unwrap();
         assert_eq!(seal.principal_uid, Some(original));

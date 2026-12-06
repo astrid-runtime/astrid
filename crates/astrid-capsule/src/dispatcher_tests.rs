@@ -26,6 +26,8 @@ mod consumer_lifecycle_tests;
 mod delivery_tests;
 #[path = "dispatcher/failure_tests.rs"]
 mod failure_tests;
+#[path = "dispatcher_grant_identity_tests.rs"]
+mod grant_identity_tests;
 #[path = "dispatcher/reply_tests.rs"]
 mod reply_tests;
 
@@ -1098,7 +1100,7 @@ mod access_enforcement {
     /// Build a resolver rooted at a fresh tempdir home, plus a handle to
     /// the home so the test can write principal profiles to disk. The
     /// `TempDir` is returned so it outlives the resolver.
-    fn resolver_fixture() -> (tempfile::TempDir, AstridHome, CapsuleAccessResolver) {
+    pub(super) fn resolver_fixture() -> (tempfile::TempDir, AstridHome, CapsuleAccessResolver) {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = AstridHome::from_path(dir.path());
         let cache = Arc::new(PrincipalProfileCache::with_home(home.clone()));
@@ -1117,13 +1119,13 @@ mod access_enforcement {
     }
 
     /// Write a principal profile to `etc/profiles/{principal}.toml`.
-    fn write_profile(home: &AstridHome, principal: &str, profile: &PrincipalProfile) {
+    pub(super) fn write_profile(home: &AstridHome, principal: &str, profile: &PrincipalProfile) {
         let pid = PrincipalId::new(principal).unwrap();
         profile.save(home, &pid).expect("save profile");
     }
 
     /// A non-admin profile granted the given capsule ids.
-    fn agent_with_capsules(capsules: &[&str]) -> PrincipalProfile {
+    pub(super) fn agent_with_capsules(capsules: &[&str]) -> PrincipalProfile {
         PrincipalProfile {
             capsules: capsules.iter().map(|c| (*c).to_string()).collect(),
             ..PrincipalProfile::default()
@@ -1149,7 +1151,7 @@ mod access_enforcement {
         spawn_with_capsule_in_views(resolver, capsule_name, interceptor_event, &["default"])
     }
 
-    fn spawn_with_capsule_in_views(
+    pub(super) fn spawn_with_capsule_in_views(
         resolver: CapsuleAccessResolver,
         capsule_name: &str,
         interceptor_event: &str,
