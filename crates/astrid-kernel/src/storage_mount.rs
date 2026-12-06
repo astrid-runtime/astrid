@@ -334,7 +334,7 @@ async fn issue_bound_lease(
     });
 
     #[cfg(any(unix, windows))]
-    return publish_mount(kernel, issue, &state, token, shutdown_rx, listener_exit);
+    return publish_mount(kernel, &issue, &state, token, shutdown_rx, listener_exit);
     #[cfg(not(any(unix, windows)))]
     Err("native mount callback transport is not implemented on this platform".to_owned())
 }
@@ -342,7 +342,7 @@ async fn issue_bound_lease(
 #[cfg(any(unix, windows))]
 fn publish_mount(
     kernel: &Arc<Kernel>,
-    issue: Issue<'_>,
+    issue: &Issue<'_>,
     state: &Arc<StorageMountLeaseState>,
     token: String,
     shutdown_rx: watch::Receiver<bool>,
@@ -629,7 +629,7 @@ async fn retire_mount_snapshot(
     for lease in leases {
         let id = lease.issued.scope.id;
         let outcome = lease_authority::shutdown::check_retirement(
-            id,
+            &id,
             retire_lease(Some(kernel), &lease).await,
             |receipt| receipt.mount_id,
             || format!("storage mount {id} retirement returned a different identity"),

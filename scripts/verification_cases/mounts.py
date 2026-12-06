@@ -38,7 +38,7 @@ def defects():
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
             lambda text: replace_once(
                 text,
-                "    if I::eq(&subject(&value), &expected) { Ok(()) } else { Err(mismatch()) }\n",
+                "    if I::eq(&subject(&value), expected) { Ok(()) } else { Err(mismatch()) }\n",
                 "    Ok(())\n",
             ),
         ),

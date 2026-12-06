@@ -14,14 +14,14 @@ fn report_mismatched_mount_receipt<E, Report: FnOnce(Vec<E>) -> String>(
 {
     let mut failures = Vec::<E>::new();
     let wrong = crate::mount_shutdown::check_retirement(
-        selected, Ok(received),
+        &selected, Ok(received),
         |id: &u64| -> (subject: u64) ensures subject == *id { *id },
         || -> (error: E) ensures error == mismatch { mismatch },
     );
     assert(wrong == Err(mismatch));
     crate::mount_shutdown::record_retirement(&mut failures, wrong);
     let exact = crate::mount_shutdown::check_retirement(
-        other, Ok(other),
+        &other, Ok(other),
         |id: &u64| -> (subject: u64) ensures subject == *id { *id },
         || -> (error: E) ensures error == unexpected { unexpected },
     );

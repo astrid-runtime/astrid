@@ -47,6 +47,7 @@ impl DrainedWork<'_> {
         self.observation.select(subject, select)
     }
 
+    #[cfg(not(any(unix, windows)))]
     pub(crate) fn acknowledge<T>(self, gate: &RuntimeWork, identity: T) -> T {
         assert!(std::ptr::eq(self.gate, gate));
         self.observation.acknowledge(identity)
@@ -180,7 +181,7 @@ mod tests {
             .close_and_drain()
             .await
             .select(&gate, &gate, |gate| gate);
-        assert!(std::ptr::eq(selected, &gate));
+        assert!(std::ptr::eq(selected, &raw const gate));
     }
 
     #[tokio::test]
