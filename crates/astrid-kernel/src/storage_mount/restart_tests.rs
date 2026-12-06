@@ -496,35 +496,7 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, revo
     )
     .await;
     assert_ne!(fresh.mount_id, old.mount_id);
-    if revoke {
-        assert_stale_mount_management(&kernel, old.mount_id, fresh.mount_id).await;
-        assert!(matches!(
-            callback(
-                &fresh,
-                &old.lease_token,
-                StorageFilesystemOperationV1::Write {
-                    path: FILE.to_owned(),
-                    offset: 0,
-                    data: b"old authority must not write".to_vec(),
-                },
-            )
-            .await,
-            StorageFilesystemOutcomeV1::Failure(ref error) if error.code == "unauthorized"
-        ));
-    }
-    assert!(
-        matches!(callback(&fresh, &old.lease_token, StorageFilesystemOperationV1::Sync).await,
-        StorageFilesystemOutcomeV1::Failure(ref error) if error.code == "unauthorized")
-    );
-    assert!(matches!(
-        callback(
-            &fresh,
-            &fresh.lease_token,
-            StorageFilesystemOperationV1::Sync
-        )
-        .await,
-        StorageFilesystemOutcomeV1::Success(_)
-    ));
+    check_replacement_mount_authority(&kernel, &old, &fresh, revoke).await;
     if interrupt.starts_with("rename-") {
         check_reopened_rename(&fresh, home.root(), interrupt == "rename-dir").await;
     } else {
@@ -540,6 +512,43 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, revo
         .await
         .unwrap();
     cleanup_resource(&old.resource_path, &old.callback_path);
+}
+
+async fn check_replacement_mount_authority(
+    kernel: &Arc<Kernel>,
+    old: &StorageMountLeaseV1,
+    fresh: &StorageMountLeaseV1,
+    revoked: bool,
+) {
+    if revoked {
+        assert_stale_mount_management(kernel, old.mount_id, fresh.mount_id).await;
+        assert!(matches!(
+            callback(
+                fresh,
+                &old.lease_token,
+                StorageFilesystemOperationV1::Write {
+                    path: FILE.to_owned(),
+                    offset: 0,
+                    data: b"old authority must not write".to_vec(),
+                },
+            )
+            .await,
+            StorageFilesystemOutcomeV1::Failure(ref error) if error.code == "unauthorized"
+        ));
+    }
+    assert!(
+        matches!(callback(fresh, &old.lease_token, StorageFilesystemOperationV1::Sync).await,
+        StorageFilesystemOutcomeV1::Failure(ref error) if error.code == "unauthorized")
+    );
+    assert!(matches!(
+        callback(
+            fresh,
+            &fresh.lease_token,
+            StorageFilesystemOperationV1::Sync
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(_)
+    ));
 }
 
 fn run_mount_subprocess(
