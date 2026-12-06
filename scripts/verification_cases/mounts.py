@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "two failing shutdown producers report only the mount error",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+            lambda text: replace_once(
+                text,
+                "        (Err(first), Err(second)) => Err(both(first, second)),\n",
+                "        (Err(first), Err(_)) => Err(first),\n",
+            ),
+        ),
+        (
             "shutdown drops a mount cleanup failure",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
             lambda text: replace_once(text, "        failures.push(error);\n", ""),

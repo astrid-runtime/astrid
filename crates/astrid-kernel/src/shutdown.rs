@@ -177,12 +177,16 @@ impl Kernel {
         // projection only after the host task runtime has stopped.
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         self.audit_sink.shutdown();
-        match (mount_shutdown, mcp_shutdown) {
-            (Err(mount), Err(mcp)) => Err(astrid_storage::StorageError::Internal(format!(
-                "{mount}; additionally: {mcp}"
-            ))),
-            (mount, mcp) => mount.and(mcp),
-        }
+        #[cfg(not(target_family = "wasm"))]
+        return crate::storage_mount::combine_producer_results(
+            mount_shutdown,
+            mcp_shutdown,
+            |mount, mcp| {
+                astrid_storage::StorageError::Internal(format!("{mount}; additionally: {mcp}"))
+            },
+        );
+        #[cfg(target_family = "wasm")]
+        mount_shutdown.and(mcp_shutdown)
     }
 
     #[cfg(unix)]

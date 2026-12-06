@@ -30,6 +30,24 @@ pub(crate) fn finish_retirement<E, Report: FnOnce(Vec<E>) -> String>(
     }
 }
 
+/// Preserve a single producer error and report both when both fail.
+pub(crate) fn combine_producer_results<E, Both: FnOnce(E,E) -> E>(
+    mounts: Result<(),E>, mcp: Result<(),E>, both: Both,
+) -> (result: Result<(),E>)
+    requires mounts matches Err(first) && mcp matches Err(second) ==> both.requires((first,second)),
+    ensures match (mounts, mcp) {
+        (Err(first), Err(second)) => result matches Err(error) && both.ensures((first,second), error),
+        (Err(error), Ok(())) | (Ok(()), Err(error)) => result == Err(error),
+        (Ok(()), Ok(())) => result == Ok(()),
+    },
+{
+    match (mounts, mcp) {
+        (Err(first), Err(second)) => Err(both(first, second)),
+        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+        (Ok(()), Ok(())) => Ok(()),
+    }
+}
+
 /// Seal exactly the mounts returned by the kernel's snapshot adapter.
 pub(crate) fn select_and_seal<K, L, Snapshot: FnOnce(K) -> Vec<L>, Seal: Fn(&L)>(
     kernel: K,

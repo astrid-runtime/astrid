@@ -633,6 +633,9 @@ async fn retire_mount_snapshot(
     lease_authority::shutdown::finish_retirement(failures, |errors| errors.join("; "))
 }
 
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use lease_authority::shutdown::combine_producer_results;
+
 async fn retire_lease(
     kernel: Option<&Kernel>,
     state: &Arc<StorageMountLeaseState>,
