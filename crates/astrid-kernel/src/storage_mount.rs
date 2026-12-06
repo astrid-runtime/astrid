@@ -558,28 +558,31 @@ fn lookup_lease(
     allow_cross_owner: bool,
     mount_id: StorageMountId,
 ) -> Result<Option<Arc<StorageMountLeaseState>>, String> {
-    let Some(state) = kernel
-        .storage_mounts
-        .get(&mount_id)
-        .map(|entry| Arc::clone(entry.value()))
-    else {
-        return Ok(None);
-    };
-    let issued = state
-        .issued
-        .scope
-        .requester
-        .uid()
-        .map(|uid| *uid.as_bytes());
-    lease_authority::select_management_lease(state, issued, allow_cross_owner, || {
-        kernel
-            .principal_directory
-            .uid_for(caller)
-            .ok()
-            .map(|uid| *uid.as_bytes())
-    })
-    .map(Some)
-    .ok_or_else(|| "storage mount lease belongs to another principal".to_owned())
+    lease_authority::resolve_live_entry(
+        &mount_id,
+        |id: &StorageMountId| {
+            kernel
+                .storage_mounts
+                .get(id)
+                .map(|entry| Arc::clone(entry.value()))
+        },
+        |state: Arc<StorageMountLeaseState>| {
+            let issued = state
+                .issued
+                .scope
+                .requester
+                .uid()
+                .map(|uid| *uid.as_bytes());
+            lease_authority::select_management_lease(state, issued, allow_cross_owner, || {
+                kernel
+                    .principal_directory
+                    .uid_for(caller)
+                    .ok()
+                    .map(|uid| *uid.as_bytes())
+            })
+            .ok_or_else(|| "storage mount lease belongs to another principal".to_owned())
+        },
+    )
 }
 
 fn owned_lease(

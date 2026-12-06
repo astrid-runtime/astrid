@@ -3,6 +3,31 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Consult requester authority only for the exact entry found in the live registry.
+pub(crate) fn resolve_live_entry<K, L, E, Lookup, Authorize>(
+    id: &K, lookup: Lookup, authorize: Authorize,
+) -> (result: Result<Option<L>, E>)
+    where Lookup: FnOnce(&K) -> Option<L>, Authorize: FnOnce(L) -> Result<L, E>,
+    requires
+        lookup.requires((id,)),
+        forall|lease: L| lookup.ensures((id,), Some(lease)) ==> authorize.requires((lease,)),
+    ensures
+        (forall|lease: L| !lookup.ensures((id,), Some(lease))) ==> result == Ok(None),
+        result == Ok(None) ==> lookup.ensures((id,), None),
+        result matches Ok(Some(lease)) ==> exists|observed: L|
+            lookup.ensures((id,), Some(observed)) && authorize.ensures((observed,), Ok(lease)),
+        result matches Err(error) ==> exists|observed: L|
+            lookup.ensures((id,), Some(observed)) && authorize.ensures((observed,), Err(error)),
+{
+    match lookup(id) {
+        None => Ok(None),
+        Some(lease) => match authorize(lease) {
+            Ok(allowed) => Ok(Some(allowed)),
+            Err(error) => Err(error),
+        },
+    }
+}
+
 pub(crate) fn same_requester(issued: Option<[u8; 32]>, caller: Option<[u8; 32]>) -> (accepted: bool)
     ensures accepted == (issued matches Some(owner) && caller matches Some(uid) && uid@ == owner@),
 {

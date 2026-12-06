@@ -7,6 +7,19 @@ use crate::storage_filesystem::StorageFilesystemOperationV1;
 
 verus! {
 
+// An old ID is unavailable when the fresh registry has no entry for it.
+// Even cross-owner authority is consulted only for an observed live lease.
+fn missing_mount_registry_entry_refuses_lookup<K, L, E, Authorize>(
+    old_id: &K, authorize: Authorize,
+) -> (result: Result<Option<L>, E>)
+    where Authorize: FnOnce(L) -> Result<L, E>,
+    ensures result == Ok(None),
+{
+    crate::storage_lease_requester::resolve_live_entry(
+        old_id, |_: &K| -> (entry: Option<L>) ensures entry.is_none() { None }, authorize,
+    )
+}
+
 fn refuse_unbound_mount_management<L>(lease: L, issued: Option<[u8; 32]>)
     -> (selected: Option<L>)
     ensures selected.is_none(),

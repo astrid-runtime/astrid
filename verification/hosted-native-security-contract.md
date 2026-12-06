@@ -680,6 +680,11 @@ checks that both tables
 start empty, the old endpoint stays unavailable, and a fresh writable
 lease rejects the old credential. Issuance creates a fresh random token, and callback
 authentication compares its hash against the hash on the issued lease.
+The production management lookup passes the exact requested mount ID to
+the live registry adapter. A miss returns no lease before requester
+authorization can run. If the adapter returns an entry, the checked
+helper passes that exact entry to requester authorization. The proof
+assumes that the native registry adapter reports a miss for an absent ID.
 The checked issuance function returns the original token paired with the
 digest computed from that token. The composition proves successful
 admission on a live writable lease when hashing the returned token again
