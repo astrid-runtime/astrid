@@ -20,6 +20,11 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount issuance detaches the token from its digest",
+            LEASE_CALLBACK,
+            lambda text: replace_once(text, "    (token, digest)\n", "    (token, [0; 32])\n"),
+        ),
+        (
             "mount credential comparison substitutes the issued digest for the supplied digest",
             LEASE_CALLBACK,
             lambda text: replace_once(text, "    compare(issued, &digest)\n", "    compare(issued, issued)\n"),

@@ -10,7 +10,10 @@ pub(super) fn generate_lease_token() -> Result<(String, [u8; 32]), String> {
         .try_fill_bytes(&mut secret)
         .map_err(|error| format!("generate mount lease token: {error}"))?;
     let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(secret);
-    Ok((token.clone(), token_hash(&token)))
+    Ok(super::lease_authority::callback::bind_issued_credential(
+        token,
+        |token: &String| token_hash(token),
+    ))
 }
 
 fn token_hash(token: &str) -> [u8; 32] {

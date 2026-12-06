@@ -5,6 +5,17 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Retain the generated credential together with its own digest.
+pub(crate) fn bind_issued_credential<T, Hash>(token: T, hash: Hash)
+    -> (issued: (T, [u8; 32]))
+    where Hash: FnOnce(&T) -> [u8; 32],
+    requires hash.requires((&token,)),
+    ensures issued.0 == token, hash.ensures((&token,), issued.1),
+{
+    let digest = hash(&token);
+    (token, digest)
+}
+
 /// Compare the issued digest with the digest of the supplied credential.
 pub(crate) fn compare_credential<S: ?Sized, Hash, Compare>(
     issued: &[u8; 32],

@@ -680,6 +680,12 @@ checks that both tables
 start empty, the old endpoint stays unavailable, and a fresh writable
 lease rejects the old credential. Issuance creates a fresh random token, and callback
 authentication compares its hash against the hash on the issued lease.
+The checked issuance function returns the original token paired with the
+digest computed from that token. The composition proves successful
+admission on a live writable lease when hashing the returned token again
+produces the same digest and comparison accepts equal digests. Native code
+still supplies the token encoding and the handoff into the manifest and
+listener state.
 The checked callback gate runs that comparison only on a live lease.
 The callback admission function carries the decoded request ID alongside
 its decision for that exact operation and lease. The native dispatcher

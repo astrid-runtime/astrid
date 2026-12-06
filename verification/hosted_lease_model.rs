@@ -269,6 +269,31 @@ impl<T,B> RuntimeLease<T,B> {
     }
 }
 
+// Compose issuance with the production credential comparison. The digest
+// attached to the issued credential is the digest used for admission.
+fn accept_issued_mount_credential<I, L, T, Hash, Rehash, Compare>(
+    request_id: I, lease: L, token: T, digest: [u8; 32],
+    operation: StorageFilesystemOperationV1, hash: Hash, rehash: Rehash, compare: Compare,
+) -> (result: (I, Admission<L, StorageFilesystemOperationV1>))
+    where Hash: FnOnce(&T) -> [u8; 32], Rehash: FnOnce(&T) -> [u8; 32],
+        Compare: FnOnce(&[u8; 32], &[u8; 32]) -> bool,
+    requires
+        hash.requires((&token,)), rehash.requires((&token,)),
+        forall|value: [u8; 32]| hash.ensures((&token,), value) ==> value == digest,
+        forall|value: [u8; 32]| rehash.ensures((&token,), value) ==> value == digest,
+        compare.requires((&digest, &digest)),
+        !compare.ensures((&digest, &digest), false),
+    ensures result.0 == request_id, result.1 is Accepted,
+{
+    let (issued, issued_digest) = storage_callback::bind_issued_credential(token, hash);
+    let authenticated = storage_callback::authenticates_live_lease(true, || -> (accepted: bool)
+        ensures accepted,
+    {
+        storage_callback::compare_credential(&issued_digest, &issued, rehash, compare)
+    });
+    storage_callback::admit_request(request_id, lease, true, authenticated, true, operation)
+}
+
 // The production check must compare the previous credential's digest
 // against the exact digest installed in the replacement listener.
 pub(super) fn previous_credential_cannot_enter_fresh_listener<I, L, S: ?Sized, Hash, Compare>(
