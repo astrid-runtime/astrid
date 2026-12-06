@@ -521,8 +521,10 @@ pub(crate) async fn revoke_lease(
     allow_cross_owner: bool,
     mount_id: StorageMountId,
 ) -> Result<MountRevocation, String> {
-    let state = lookup_lease(kernel, caller, allow_cross_owner, mount_id)?
-        .ok_or_else(|| format!("storage mount lease {mount_id} was not found"))?;
+    let state = lease_authority::retirement::retirement_target(
+        lookup_lease(kernel, caller, allow_cross_owner, mount_id),
+        || format!("storage mount lease {mount_id} was not found"),
+    )?;
     retire_lease(Some(kernel), &state).await
 }
 

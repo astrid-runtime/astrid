@@ -20,6 +20,19 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount retirement loses the missing-entry error",
+            Path("verification/hosted_lease_model.rs"),
+            lambda text: replace_once(
+                text,
+                "    id: &K, missing: E, authorize: Authorize,",
+                "    id: &K, missing: E, authorize: Authorize, alternate: E,",
+            ).replace(
+                "        selected, || -> (error: E) ensures error == missing { missing },",
+                "        selected, || -> (error: E) ensures error == alternate { alternate },",
+                1,
+            ),
+        ),
+        (
             "mount status ignores a mismatched permit",
             LEASE_REQUESTER,
             lambda text: replace_once(

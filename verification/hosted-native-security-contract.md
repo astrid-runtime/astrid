@@ -706,6 +706,10 @@ Status renews the lease and renders metadata only while the same lease's
 effect permit is held. The checked renderer refuses a missing or
 mismatched permit. JSON construction, native pointer identity and
 transport delivery remain adapter responsibilities.
+Explicit revocation passes the exact authorized registry entry into
+retirement even when the lease is stale. A missing entry or an
+authorization error prevents retirement. The checked selection is
+separate from the subsequent drain and cleanup acknowledgement.
 The boot theorem composes that lookup with the emptiness gate. On a
 successful boot, a lookup of a previous ID before the first mount
 publication returns no lease, provided the native lookup agrees with

@@ -7,6 +7,19 @@ use crate::storage_filesystem::StorageFilesystemOperationV1;
 
 verus! {
 
+// A stale ID missing after restart cannot select a retirement target.
+fn absent_mount_cannot_select_retirement<K, L, E, Authorize>(
+    id: &K, missing: E, authorize: Authorize,
+) -> (result: Result<L, E>)
+    where Authorize: FnOnce(L) -> Result<L, E>,
+    ensures result == Err(missing),
+{
+    let selected = missing_mount_registry_entry_refuses_lookup(id, authorize);
+    crate::mount_retirement::retirement_target(
+        selected, || -> (error: E) ensures error == missing { missing },
+    )
+}
+
 fn sealed_mount_cannot_render_status<L, S, Render>(lease: &L, render: Render)
     -> (status: Option<S>)
     where Render: FnOnce(&(), &L) -> S,

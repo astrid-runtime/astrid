@@ -4,6 +4,25 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Retain the exact authorized allocation for retirement, including stale entries.
+pub(crate) fn retirement_target<L, E, Missing>(
+    selected: Result<Option<L>, E>, missing: Missing,
+) -> (target: Result<L, E>)
+    where Missing: FnOnce() -> E,
+    requires selected == Ok(None) ==> missing.requires(()),
+    ensures match selected {
+        Ok(Some(lease)) => target == Ok(lease),
+        Ok(None) => target matches Err(error) && missing.ensures((), error),
+        Err(error) => target == Err(error),
+    },
+{
+    match selected {
+        Ok(Some(lease)) => Ok(lease),
+        Ok(None) => Err(missing()),
+        Err(error) => Err(error),
+    }
+}
+
 /// A registry lookup distinguishes a completed removal from a replacement.
 pub(crate) enum RegistryObservation { Absent, Selected, Replacement }
 
