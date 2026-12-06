@@ -1,5 +1,109 @@
 use super::*;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_seals_all_mounts_before_waiting_for_multiple_workers() {
+    let root = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(root.path().join(".astrid"));
+    let kernel = Arc::new(crate::test_kernel_with_home(home).await);
+    let caller = PrincipalId::default();
+    let mut workers = Vec::new();
+    let mut endpoints = Vec::new();
+    for name in ["mount-a", "mount-b"] {
+        let lease = issue_lease(
+            &kernel,
+            caller.clone(),
+            true,
+            StorageProviderViewV1::Admin,
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadWrite,
+            "test-provider".to_owned(),
+            root.path().join(name),
+        )
+        .await
+        .unwrap();
+        endpoints.push(lease.callback_path.clone());
+        let filename = format!("{name}.txt");
+        assert_eq!(
+            callback(&lease, &lease.lease_token, create(&filename)).await,
+            StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+        );
+        let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+        let gate = Arc::new(WorkerTestGate {
+            entered: tokio::sync::Semaphore::new(0),
+            release: tokio::sync::Semaphore::new(0),
+        });
+        *state.effect_test_gate.lock().unwrap() = Some(Arc::clone(&gate));
+        let closing = state.shutdown_tx.subscribe();
+        let worker = tokio::spawn(async move {
+            dispatch_v1_operation(
+                &state,
+                &lease.lease_token,
+                StorageFilesystemOperationV1::Read {
+                    path: filename,
+                    offset: 0,
+                    length: 1,
+                },
+            )
+            .await
+        });
+        workers.push((gate, closing, worker));
+    }
+    let deadline = std::time::Duration::from_secs(5);
+    for (gate, _, _) in &workers {
+        tokio::time::timeout(deadline, gate.entered.acquire())
+            .await
+            .expect("worker reached the effect gate")
+            .unwrap()
+            .forget();
+    }
+    let closing = Arc::clone(&kernel);
+    let shutdown = tokio::spawn(async move { closing.shutdown(None).await });
+    let sealed = tokio::time::timeout(deadline, async {
+        for (_, closing, _) in &mut workers {
+            drop(closing.wait_for(|closed| *closed).await.unwrap());
+        }
+    })
+    .await;
+    let storage_open = kernel.kv.exists("shutdown-order", "probe").await.is_ok();
+    let drained_early = shutdown.is_finished();
+    for (gate, _, _) in &workers {
+        gate.release.add_permits(1);
+    }
+    assert!(sealed.is_ok() && storage_open && !drained_early);
+    for (_, _, worker) in workers {
+        let outcome = tokio::time::timeout(deadline, worker)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(_))
+        ));
+    }
+    tokio::time::timeout(deadline, shutdown)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(kernel.storage_mounts.is_empty());
+    for endpoint in endpoints {
+        assert!(!local_transport::endpoint_is_present(&endpoint).unwrap());
+    }
+    assert!(matches!(
+        issue_lease(
+            &kernel,
+            caller,
+            true,
+            StorageProviderViewV1::Admin,
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadOnly,
+            "test-provider".to_owned(),
+            root.path().join("late"),
+        )
+        .await,
+        Err(error) if error.contains("shutting down")
+    ));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn shutdown_snapshot_includes_a_mount_whose_publication_was_pending() {
     shutdown_waits_for_mount_publication(false).await;
