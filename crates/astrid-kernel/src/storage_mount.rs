@@ -631,7 +631,7 @@ async fn retire_mount_snapshot(
         let outcome = lease_authority::shutdown::check_retirement(
             id,
             retire_lease(Some(kernel), &lease).await,
-            |receipt| receipt.mount_id(),
+            |receipt| receipt.mount_id,
             || format!("storage mount {id} retirement returned a different identity"),
         );
         lease_authority::shutdown::record_retirement(&mut failures, outcome);
