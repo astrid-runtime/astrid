@@ -688,7 +688,7 @@ async fn terminal_grant_audit_keeps_the_original_uid_across_alias_reassignment()
         AuditAction::CapabilityChanged { granted, .. } if granted == &["cap".to_owned()]
     ));
     let former_alias = PrincipalId::new("former-x").unwrap();
-    let mut denied = kernel
+    let denied = kernel
         .audit_log
         .get_principal_entries(&kernel.session_id, Some(&former_alias))
         .await
@@ -696,14 +696,16 @@ async fn terminal_grant_audit_keeps_the_original_uid_across_alias_reassignment()
     assert_eq!(denied.len(), 1);
     assert!(matches!(
         &denied[0].action,
-        AuditAction::ApprovalDenied { request_id: Some(id), .. } if id == "reassigned-grant"
+        AuditAction::ApprovalDenied { request_id: Some(id), reason: Some(reason), .. }
+            if id == "reassigned-grant"
+                && reason == "grant could not be applied to the original principal"
     ));
-    let mut entries = entries;
-    entries.append(&mut denied);
-    for (index, entry) in entries.iter().enumerate() {
-        let seal = entry.v2.as_ref().unwrap();
-        assert_eq!(seal.principal_uid, Some(original));
-        assert_eq!(seal.seq, u64::try_from(index).unwrap() + 1);
+    for chain in [&entries, &denied] {
+        for (index, entry) in chain.iter().enumerate() {
+            let seal = entry.v2.as_ref().unwrap();
+            assert_eq!(seal.principal_uid, Some(original));
+            assert_eq!(seal.seq, u64::try_from(index).unwrap() + 1);
+        }
     }
     assert!(
         kernel

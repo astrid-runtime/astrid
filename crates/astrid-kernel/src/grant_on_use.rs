@@ -468,18 +468,19 @@ async fn complete_grant(
         return;
     }
     if let Some(principal) = &principal {
+        const GRANT_REFUSED: &str = "grant could not be applied to the original principal";
         let decision = HostAuditEvent::ApprovalDecided(HostApprovalDecision {
             request_id: Some(request_id),
             request: None,
             action: GRANT_ACTION,
             resource: &entry.capsule_id,
-            scope: Some(HostApprovalScope::Always),
-            via: "user",
+            scope: granted.then_some(HostApprovalScope::Always),
+            via: if granted { "user" } else { GRANT_REFUSED },
         });
         let outcome = if granted {
             HostAuditOutcome::Allowed
         } else {
-            HostAuditOutcome::Denied("grant could not be applied to the original principal")
+            HostAuditOutcome::Denied(GRANT_REFUSED)
         };
         kernel
             .audit_sink
