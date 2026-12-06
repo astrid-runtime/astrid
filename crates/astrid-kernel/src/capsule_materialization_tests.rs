@@ -164,3 +164,30 @@ async fn repair_rejects_another_owners_snapshot_before_cache_mutation() {
     assert_eq!(std::fs::read(sentinel).unwrap(), b"keep");
     assert!(!target.join("Capsule.toml").exists());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn projection_repair_returns_only_the_published_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let kernel = crate::test_kernel_with_home(AstridHome::from_path(dir.path())).await;
+    let capsule = "published-manifest";
+    publish_env_capsule(&kernel, capsule);
+    let principal = PrincipalId::default();
+    let (target, snapshot, discovery) = published_target(&kernel, &principal, capsule);
+    kernel
+        .repair_published_materialization(&target, &principal, &discovery, &snapshot)
+        .unwrap();
+    let path = target.join("Capsule.toml");
+    let published = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        format!("{published}\n[env.cache_only]\ntype = \"string\"\n"),
+    )
+    .unwrap();
+
+    let restored = kernel
+        .repair_published_materialization(&target, &principal, &discovery, &snapshot)
+        .unwrap();
+    assert!(restored.env.contains_key("temperature"));
+    assert!(!restored.env.contains_key("cache_only"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), published);
+}
