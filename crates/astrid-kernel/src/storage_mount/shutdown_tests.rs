@@ -1,5 +1,54 @@
 use super::*;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn shutdown_snapshot_includes_a_mount_whose_publication_was_pending() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let (prepared, publish) = kernel.pending_mount_issues.hold_next_publication();
+    let issuing = Arc::clone(&kernel);
+    let mountpoint = temporary.path().join("pending");
+    let issue = tokio::spawn(async move {
+        issue_lease(
+            &issuing,
+            PrincipalId::default(),
+            true,
+            StorageProviderViewV1::Admin,
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadOnly,
+            "test-provider".to_owned(),
+            mountpoint,
+        )
+        .await
+    });
+    let deadline = std::time::Duration::from_secs(5);
+    let (resource, endpoint) = tokio::time::timeout(deadline, prepared)
+        .await
+        .expect("mount preparation reached publication")
+        .unwrap();
+    let unpublished = kernel.storage_mounts.is_empty();
+    let prepared_endpoint = local_transport::endpoint_is_present(&endpoint).unwrap();
+
+    let mut shutdown = std::pin::pin!(kernel.shutdown(None));
+    let pending = std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(std::future::Future::poll(shutdown.as_mut(), cx).is_pending())
+    })
+    .await;
+    let sealed = kernel.runtime_work.admit().is_none();
+    publish.send(()).unwrap();
+    assert!(unpublished && prepared_endpoint && pending && sealed);
+    let lease = tokio::time::timeout(deadline, issue)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(lease.callback_path, endpoint);
+    tokio::time::timeout(deadline, shutdown).await.unwrap();
+    assert!(kernel.storage_mounts.is_empty());
+    assert!(!local_transport::endpoint_is_present(&endpoint).unwrap());
+    assert!(!resource.exists());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn orderly_shutdown_joins_a_mount_worker_after_its_waiter_is_cancelled() {
     let temporary = tempfile::tempdir().unwrap();
