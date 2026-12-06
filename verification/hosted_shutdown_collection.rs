@@ -2,6 +2,34 @@
 use vstd::prelude::*;
 
 verus! {
+// An identity mismatch is a retirement failure even if the callback
+// returned a success receipt. A later exact receipt leaves it reportable.
+fn report_mismatched_mount_receipt<E, Report: FnOnce(Vec<E>) -> String>(
+    selected: u64, received: u64, other: u64, mismatch: E, unexpected: E, report: Report,
+) -> (outcome: Result<(),String>)
+    requires selected != received,
+        forall|errors: Vec<E>| errors@ == seq![mismatch] ==> report.requires((errors,)),
+    ensures outcome matches Err(message) && exists|errors: Vec<E>|
+        errors@ == seq![mismatch] && report.ensures((errors,), message),
+{
+    let mut failures = Vec::<E>::new();
+    let wrong = crate::mount_shutdown::check_retirement(
+        selected, Ok(received),
+        |id: &u64| -> (subject: u64) ensures subject == *id { *id },
+        || -> (error: E) ensures error == mismatch { mismatch },
+    );
+    assert(wrong == Err(mismatch));
+    crate::mount_shutdown::record_retirement(&mut failures, wrong);
+    let exact = crate::mount_shutdown::check_retirement(
+        other, Ok(other),
+        |id: &u64| -> (subject: u64) ensures subject == *id { *id },
+        || -> (error: E) ensures error == unexpected { unexpected },
+    );
+    assert(exact == Ok(()));
+    crate::mount_shutdown::record_retirement(&mut failures, exact);
+    crate::mount_shutdown::finish_retirement(failures, report)
+}
+
 // Model an arbitrary sequence of completed retirements. Later successes
 // cannot erase failures, which reach the shutdown reporter in input order.
 fn mount_retirement_failure_order<E: Copy, Report: FnOnce(Vec<E>) -> String>(
