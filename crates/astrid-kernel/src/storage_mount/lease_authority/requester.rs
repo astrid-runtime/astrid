@@ -53,6 +53,31 @@ pub(crate) fn same_requester(issued: Option<[u8; 32]>, caller: Option<[u8; 32]>)
     true
 }
 
+/// Require liveness on the exact lease selected by management authorization.
+pub(crate) fn require_live_entry<L, E, Missing, Live>(
+    selected: Result<Option<L>, E>, missing: Missing, stale: E, live: Live,
+) -> (result: Result<L, E>)
+    where Missing: FnOnce() -> E, Live: FnOnce(&L) -> bool,
+    requires selected == Ok(None) ==> missing.requires(()),
+        selected matches Ok(Some(ref lease)) ==> live.requires((lease,)),
+    ensures match selected {
+        Err(error) => result == Err(error),
+        Ok(None) => result matches Err(error) && missing.ensures((), error),
+        Ok(Some(lease)) => if result is Ok {
+            result == Ok(lease) && live.ensures((&lease,), true)
+        } else {
+            result == Err(stale) && live.ensures((&lease,), false)
+        },
+    },
+{
+    match selected {
+        Err(error) => Err(error),
+        Ok(None) => Err(missing()),
+        Ok(Some(lease)) if live(&lease) => Ok(lease),
+        Ok(Some(_)) => Err(stale),
+    }
+}
+
 /// Select the observed lease only for its requester or cross-owner authority.
 pub(crate) fn select_management_lease<L, Resolve: FnOnce() -> Option<[u8; 32]>>(
     lease: L, issued: Option<[u8; 32]>, cross_owner: bool, resolve: Resolve,

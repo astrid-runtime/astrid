@@ -594,12 +594,12 @@ fn owned_lease(
     allow_cross_owner: bool,
     mount_id: StorageMountId,
 ) -> Result<Arc<StorageMountLeaseState>, String> {
-    let state = lookup_lease(kernel, caller, allow_cross_owner, mount_id)?
-        .ok_or_else(|| format!("storage mount lease {mount_id} was not found"))?;
-    if !state.is_live() {
-        return Err(STALE_LEASE.to_owned());
-    }
-    Ok(state)
+    lease_authority::require_live_entry(
+        lookup_lease(kernel, caller, allow_cross_owner, mount_id),
+        || format!("storage mount lease {mount_id} was not found"),
+        STALE_LEASE.to_owned(),
+        |lease: &Arc<StorageMountLeaseState>| lease.is_live(),
+    )
 }
 
 /// Drain native mounts after consuming this kernel's lifecycle drain evidence.

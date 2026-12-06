@@ -64,6 +64,19 @@ fn refuse_unbound_mount_management<L>(lease: L, issued: Option<[u8; 32]>)
     )
 }
 
+// A registry miss survives the production status and sync admission path.
+fn absent_mount_cannot_admit_management<K, L, E, Authorize, Live>(
+    id: &K, missing: E, stale: E, authorize: Authorize, live: Live,
+) -> (result: Result<L, E>)
+    where Authorize: FnOnce(L) -> Result<L, E>, Live: FnOnce(&L) -> bool,
+    ensures result == Err(missing),
+{
+    let selected = missing_mount_registry_entry_refuses_lookup(id, authorize);
+    crate::storage_lease_requester::require_live_entry(
+        selected, || -> (error: E) ensures error == missing { missing }, stale, live,
+    )
+}
+
 fn route_principal_mount_without_system_projection<P, F, W, B>(
     principal: P, backing: B, operation: StorageFilesystemOperationV1,
 ) -> (result: (B, crate::mount_destination::Backend<P,F,W>))

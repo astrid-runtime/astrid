@@ -9,7 +9,9 @@ pub(super) mod retirement;
 pub(super) mod shutdown;
 pub(super) mod subtree;
 pub(super) mod worker;
-pub(super) use requester::{confirm_fresh_tables, resolve_live_entry, select_management_lease};
+pub(super) use requester::{
+    confirm_fresh_tables, require_live_entry, resolve_live_entry, select_management_lease,
+};
 use subtree::{BoundSubtree, Owner, Subtree};
 
 use super::{

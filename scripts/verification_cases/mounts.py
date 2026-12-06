@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount management skips liveness on an authorized entry",
+            LEASE_REQUESTER,
+            lambda text: replace_once(
+                text,
+                "        Ok(Some(lease)) if live(&lease) => Ok(lease),",
+                "        Ok(Some(lease)) => Ok(lease),",
+            ),
+        ),
+        (
             "fresh boot lookup permits an error despite an empty registry",
             Path("verification/hosted_lease_model.rs"),
             lambda text: replace_once(

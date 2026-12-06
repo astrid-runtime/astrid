@@ -689,6 +689,11 @@ the live registry adapter. A miss returns no lease before requester
 authorization can run. If the adapter returns an entry, the checked
 helper passes that exact entry to requester authorization. The proof
 assumes that the native registry adapter reports a miss for an absent ID.
+Status and synchronization then require liveness of that authorized
+entry. The checked decision propagates authorization errors, reports a
+missing entry, and refuses a stale entry. A successful result contains
+the same entry whose liveness was checked. Synchronization still requires
+effect admission at the worker boundary.
 The boot theorem composes that lookup with the emptiness gate. On a
 successful boot, a lookup of a previous ID before the first mount
 publication returns no lease, provided the native lookup agrees with
