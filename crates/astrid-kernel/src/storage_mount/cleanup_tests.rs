@@ -35,7 +35,8 @@ fn failed_mount_manifest_closes_the_prepared_listener_and_cleans_its_socket() {
 
     let candidate: io::Result<(_, ())> = lease_authority::reservation::prepare_publication(
         Ok(listener),
-        || std::fs::write(&manifest, b"mount receipt"),
+        &manifest,
+        |path| std::fs::write(path, b"mount receipt"),
         |listener| {
             drop(listener);
             cleanup_resource(&resource, &endpoint);

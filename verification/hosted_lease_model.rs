@@ -294,6 +294,23 @@ fn accept_issued_mount_credential<I, L, T, Hash, Rehash, Compare>(
     storage_callback::admit_request(request_id, lease, true, authenticated, true, operation)
 }
 
+// Preparing a manifest calls the writer with the selected state and its
+// token, and keeps the exact bound listener beside the returned receipt.
+fn prepare_mount_manifest<L, State, Token, Receipt, E, Write, Rollback>(
+    listener: L, state: State, token: Token, write: Write, rollback: Rollback,
+) -> (result: Result<(L, Receipt), E>)
+    where Write: FnOnce((State, Token)) -> Result<Receipt, E>, Rollback: FnOnce(L),
+    requires write.requires(((state, token),)), rollback.requires((listener,)),
+    ensures match result {
+        Ok((selected, receipt)) => selected == listener
+            && write.ensures(((state, token),), Ok(receipt)),
+        Err(error) => write.ensures(((state, token),), Err(error))
+            && rollback.ensures((listener,), ()),
+    },
+{
+    crate::mount_reservation::prepare_publication(Ok(listener), (state, token), write, rollback)
+}
+
 // The production check must compare the previous credential's digest
 // against the exact digest installed in the replacement listener.
 pub(super) fn previous_credential_cannot_enter_fresh_listener<I, L, S: ?Sized, Hash, Compare>(

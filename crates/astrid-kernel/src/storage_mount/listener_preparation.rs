@@ -13,10 +13,11 @@ pub(super) fn bind_private_listener(
     });
     let (listener, ()) = lease_authority::reservation::prepare_publication(
         bound,
-        || {
+        callback_path,
+        |path: &Path| {
             cfg_select! {
-                unix => validate_private_listener(callback_path),
-                windows => Ok(()),
+                unix => validate_private_listener(path),
+                windows => { let _ = path; Ok(()) },
             }
         },
         |listener| {

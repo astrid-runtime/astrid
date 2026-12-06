@@ -160,8 +160,8 @@ def defects():
             "mount publication skips rollback after its manifest fails",
             LEASE_RESERVATION,
             lambda text: replace_once(
-                text, "    match write() {\n        Ok(manifest) => Ok((listener, manifest)),\n        Err(error) => {\n            rollback(listener);",
-                "    match write() {\n        Ok(manifest) => Ok((listener, manifest)),\n        Err(error) => {",
+                text, "    match write(input) {\n        Ok(manifest) => Ok((listener, manifest)),\n        Err(error) => {\n            rollback(listener);",
+                "    match write(input) {\n        Ok(manifest) => Ok((listener, manifest)),\n        Err(error) => {",
             ),
         ),
         (

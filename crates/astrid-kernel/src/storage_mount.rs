@@ -352,9 +352,10 @@ fn publish_mount(
     let callback_path = state.callback_path.as_path();
     let (listener, lease) = lease_authority::reservation::prepare_publication(
         bind_private_listener(resource_path, callback_path),
-        || {
+        (state, token),
+        |(state, token): (&Arc<StorageMountLeaseState>, String)| {
             let lease = state.public_lease(token);
-            write_private_manifest(&resource_path.join(LEASE_MANIFEST_NAME), &lease)
+            write_private_manifest(&state.resource_path.join(LEASE_MANIFEST_NAME), &lease)
                 .map_err(|error| format!("write private mount manifest: {error}"))?;
             Ok(lease)
         },

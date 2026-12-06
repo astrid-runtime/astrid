@@ -114,24 +114,24 @@ pub(crate) fn finish_endpoint_bind<L, E, Cleanup>(
 
 /// A publication candidate exists only after the private endpoint and its
 /// manifest are prepared. Rollback consumes the exact bound handle.
-pub(crate) fn prepare_publication<L, P, E, Write, Rollback>(
-    bound: Result<L, E>, write: Write, rollback: Rollback,
+pub(crate) fn prepare_publication<L, Input, P, E, Write, Rollback>(
+    bound: Result<L, E>, input: Input, write: Write, rollback: Rollback,
 ) -> (candidate: Result<(L, P), E>)
-    where Write: FnOnce() -> Result<P, E>, Rollback: FnOnce(L),
+    where Write: FnOnce(Input) -> Result<P, E>, Rollback: FnOnce(L),
     requires match bound {
         Err(_) => true,
-        Ok(listener) => write.requires(()) && rollback.requires((listener,)),
+        Ok(listener) => write.requires((input,)) && rollback.requires((listener,)),
     },
     ensures match bound {
         Err(error) => candidate == Err(error),
         Ok(listener) => match candidate {
-            Ok((selected, manifest)) => selected == listener && write.ensures((), Ok(manifest)),
-            Err(error) => write.ensures((), Err(error)) && rollback.ensures((listener,), ()),
+            Ok((selected, manifest)) => selected == listener && write.ensures((input,), Ok(manifest)),
+            Err(error) => write.ensures((input,), Err(error)) && rollback.ensures((listener,), ()),
         },
     },
 {
     let listener = bound?;
-    match write() {
+    match write(input) {
         Ok(manifest) => Ok((listener, manifest)),
         Err(error) => {
             rollback(listener);

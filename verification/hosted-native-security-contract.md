@@ -683,9 +683,12 @@ authentication compares its hash against the hash on the issued lease.
 The checked issuance function returns the original token paired with the
 digest computed from that token. The composition proves successful
 admission on a live writable lease when hashing the returned token again
-produces the same digest and comparison accepts equal digests. Native code
-still supplies the token encoding and the handoff into the manifest and
-listener state.
+produces the same digest and comparison accepts equal digests. Checked
+publication passes the selected state and token together to the manifest
+writer. Success preserves the writer's receipt alongside the exact bound
+listener. A failed write returns its error and rolls back that listener.
+Native code supplies token encoding, state construction, manifest
+serialization and the filesystem operations.
 The checked callback gate runs that comparison only on a live lease.
 The callback admission function carries the decoded request ID alongside
 its decision for that exact operation and lease. The native dispatcher
