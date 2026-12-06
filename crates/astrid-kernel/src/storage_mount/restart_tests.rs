@@ -157,7 +157,15 @@ async fn save_and_revoke_mount(
     .unwrap();
 
     seed_operator(kernel).await;
-    let reply = revoke_through_management_router(kernel, lease.mount_id).await;
+    let router = crate::kernel_router::spawn_kernel_router(Arc::clone(kernel));
+    let reply = mount_request_through_router(
+        kernel,
+        AdminRequestKind::StorageMountRevoke {
+            mount_id: lease.mount_id,
+        },
+    )
+    .await;
+    router.abort();
     assert!(
         matches!(
             reply,
@@ -169,11 +177,11 @@ async fn save_and_revoke_mount(
     assert!(lease_status(kernel, &PrincipalId::default(), system, lease.mount_id).is_err());
 }
 
-async fn revoke_through_management_router(
-    kernel: &Arc<Kernel>,
-    mount_id: StorageMountId,
+async fn mount_request_through_router(
+    kernel: &Kernel,
+    request: AdminRequestKind,
 ) -> AdminResponseBody {
-    use astrid_core::kernel_api::{AdminKernelRequest, AdminKernelResponse};
+    use astrid_core::kernel_api::{AdminKernelRequest, AdminKernelResponse, admin_topic_suffix};
     use astrid_core::profile::PrincipalProfile;
     use astrid_events::ipc::{IpcMessage, IpcPayload, MessageOrigin, RequestOwnerId, Topic};
     use astrid_events::{AstridEvent, EventMetadata};
@@ -185,14 +193,13 @@ async fn revoke_through_management_router(
     let device = profile.auth.device_by_pubkey(&"ab".repeat(32)).unwrap();
     let registration = device.registration_id.map(Into::into);
     let owner = RequestOwnerId::generate();
-    let request_id = "revoke-before-restart";
-    let suffix = "storage.mount.revoke";
+    let suffix = admin_topic_suffix(&request);
+    let request_id = format!("restart-test-{suffix}");
     let response_topic = Topic::admin_response(suffix);
     let mut replies = kernel.event_bus.subscribe_topic(response_topic.as_str());
-    let _router = crate::kernel_router::spawn_kernel_router(Arc::clone(kernel));
     let payload = serde_json::to_value(AdminKernelRequest {
-        request_id: Some(request_id.to_owned()),
-        kind: AdminRequestKind::StorageMountRevoke { mount_id },
+        request_id: Some(request_id.clone()),
+        kind: request,
     })
     .unwrap();
     let mut message = IpcMessage::new(
@@ -211,8 +218,8 @@ async fn revoke_through_management_router(
     });
     let event = tokio::time::timeout(std::time::Duration::from_secs(5), replies.recv())
         .await
-        .expect("management revoke response before process exit")
-        .expect("management revocation event");
+        .expect("mount management reply within five seconds")
+        .expect("mount management reply event");
     assert!(kernel.event_bus.is_kernel_reply(&event));
     let AstridEvent::Ipc { message, .. } = event.as_ref() else {
         panic!("expected IPC revocation response");
@@ -228,8 +235,39 @@ async fn revoke_through_management_router(
         panic!("expected JSON revocation response");
     };
     let reply: AdminKernelResponse = serde_json::from_value(value.clone()).unwrap();
-    assert_eq!(reply.request_id.as_deref(), Some(request_id));
+    assert_eq!(reply.request_id.as_deref(), Some(request_id.as_str()));
     reply.body
+}
+
+async fn assert_stale_mount_management(
+    kernel: &Arc<Kernel>,
+    old_id: StorageMountId,
+    live_id: StorageMountId,
+) {
+    let router = crate::kernel_router::spawn_kernel_router(Arc::clone(kernel));
+    let missing = format!("storage mount lease {old_id} was not found");
+    for request in [
+        AdminRequestKind::StorageMountStatus { mount_id: old_id },
+        AdminRequestKind::StorageMountSync { mount_id: old_id },
+        AdminRequestKind::StorageMountRevoke { mount_id: old_id },
+    ] {
+        let reply = mount_request_through_router(kernel, request).await;
+        assert!(
+            matches!(reply, AdminResponseBody::Error(ref error) if error == &missing),
+            "{reply:?}"
+        );
+    }
+    let reply = mount_request_through_router(
+        kernel,
+        AdminRequestKind::StorageMountStatus { mount_id: live_id },
+    )
+    .await;
+    assert!(
+        matches!(reply, AdminResponseBody::Success(ref value)
+        if value["mount_id"] == serde_json::json!(live_id)),
+        "{reply:?}"
+    );
+    router.abort();
 }
 
 async fn interrupt_rename(lease: &StorageMountLeaseV1, directory: bool) -> ! {
@@ -459,6 +497,7 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, revo
     .await;
     assert_ne!(fresh.mount_id, old.mount_id);
     if revoke {
+        assert_stale_mount_management(&kernel, old.mount_id, fresh.mount_id).await;
         assert!(matches!(
             callback(
                 &fresh,

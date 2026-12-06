@@ -694,6 +694,10 @@ checks that both tables
 start empty, the old endpoint stays unavailable, and a fresh writable
 lease rejects the old credential. Issuance creates a fresh random token, and callback
 authentication compares its hash against the hash on the issued lease.
+With a new mount already published, the restart regression sends status,
+sync and revoke for the old ID through the management router. Each returns
+the correlated missing-mount error, and a status request for the new ID
+still succeeds.
 The production management lookup passes the exact requested mount ID to
 the live registry adapter. A miss returns no lease before requester
 authorization can run. If the adapter returns an entry, the checked
