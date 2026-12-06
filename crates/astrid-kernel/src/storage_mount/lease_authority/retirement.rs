@@ -4,6 +4,26 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Invoke the success renderer only with a confirmed retirement receipt.
+pub(crate) fn render_revocation<R, E, Reply, Render, Refuse>(
+    outcome: Result<R, E>, render: Render, refuse: Refuse,
+) -> (reply: Reply)
+    where Render: FnOnce(R) -> Reply, Refuse: FnOnce(E) -> Reply,
+    requires match outcome {
+        Ok(receipt) => render.requires((receipt,)),
+        Err(error) => refuse.requires((error,)),
+    },
+    ensures match outcome {
+        Ok(receipt) => render.ensures((receipt,), reply),
+        Err(error) => refuse.ensures((error,), reply),
+    },
+{
+    match outcome {
+        Ok(receipt) => render(receipt),
+        Err(error) => refuse(error),
+    }
+}
+
 /// Retain the exact authorized allocation for retirement, including stale entries.
 pub(crate) fn retirement_target<L, E, Missing>(
     selected: Result<Option<L>, E>, missing: Missing,

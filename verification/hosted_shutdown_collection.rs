@@ -43,6 +43,24 @@ fn report_mismatched_mount_receipt<E, Report: FnOnce(Vec<E>) -> String>(
     crate::mount_shutdown::finish_retirement(failures, report)
 }
 
+// The renderer receives the confirmed receipt or the exact mismatch error.
+fn render_explicit_revocation<E: Copy>(
+    requested: u64, receipt: (u64, u64), mismatch: E,
+) -> (reply: Result<(u64, u64), E>)
+    ensures reply == if receipt.0 == requested { Ok(receipt) } else { Err(mismatch) },
+{
+    let outcome = accept_explicit_revocation_receipt(requested, receipt, mismatch);
+    crate::mount_retirement::render_revocation(
+        outcome,
+        |confirmed: (u64, u64)| -> (output: Result<(u64, u64), E>)
+            ensures output == Ok(confirmed),
+        { Ok(confirmed) },
+        |error: E| -> (output: Result<(u64, u64), E>)
+            ensures output == Err(error),
+        { Err(error) },
+    )
+}
+
 // Model an arbitrary sequence of completed retirements. Later successes
 // cannot erase failures, which reach the shutdown reporter in input order.
 fn mount_retirement_failure_order<E: Copy, Report: FnOnce(Vec<E>) -> String>(

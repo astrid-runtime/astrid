@@ -76,19 +76,22 @@ pub(super) async fn dispatch(
             }
         },
         AdminRequestKind::StorageMountRevoke { mount_id } => {
-            match crate::storage_mount::revoke_lease(
+            let result = crate::storage_mount::revoke_lease(
                 kernel,
                 caller,
                 grants.allows_cross_owner(true),
                 mount_id,
             )
-            .await
-            {
-                Ok(receipt) => AdminResponseBody::Success(
-                    serde_json::json!({ "mount_id": receipt.mount_id() }),
-                ),
-                Err(error) => AdminResponseBody::Error(error),
-            }
+            .await;
+            crate::storage_mount::render_revocation(
+                result,
+                |receipt: crate::storage_mount::MountRevocation| {
+                    AdminResponseBody::Success(
+                        serde_json::json!({ "mount_id": receipt.mount_id() }),
+                    )
+                },
+                AdminResponseBody::Error,
+            )
         },
         _ => AdminResponseBody::Error("not a storage mount request".to_owned()),
     }

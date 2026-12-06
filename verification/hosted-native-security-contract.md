@@ -714,6 +714,10 @@ After retirement completes, explicit revocation uses the same checked
 receipt validator as shutdown. A match preserves the entire receipt
 for the management response. A receipt naming a different mount returns
 an error.
+The management reply adapter invokes its success renderer with that
+confirmed receipt, or its error renderer with the original failure.
+Verus composes both decisions. JSON projection and delivery to the
+requester remain native adapter responsibilities.
 The boot theorem composes that lookup with the emptiness gate. On a
 successful boot, a lookup of a previous ID before the first mount
 publication returns no lease, provided the native lookup agrees with

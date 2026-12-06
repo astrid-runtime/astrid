@@ -20,6 +20,13 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "explicit mount revocation reply substitutes a different receipt",
+            Path("verification/hosted_shutdown_collection.rs"),
+            lambda text: replace_once(
+                text, "        { Ok(confirmed) },", "        { Ok((0, 0)) },",
+            ),
+        ),
+        (
             "mount retirement loses the missing-entry error",
             Path("verification/hosted_lease_model.rs"),
             lambda text: replace_once(

@@ -508,6 +508,8 @@ pub(crate) struct MountRevocation {
     mount_id: StorageMountId,
 }
 
+pub(crate) use lease_authority::retirement::render_revocation;
+
 impl MountRevocation {
     pub(crate) fn mount_id(self) -> StorageMountId {
         self.mount_id
