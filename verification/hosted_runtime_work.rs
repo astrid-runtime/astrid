@@ -491,17 +491,22 @@ fn finish_admitted_mount_effect<G, P, E, R, F>(
 
 // Compose the admitted worker, drain acknowledgement, and replacement
 // listener under the replacement credential mismatch assumption.
-fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Q, Cleanup, Remove, C: FnOnce() -> bool>(
+fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Q, Cleanup, Remove, S: ?Sized, Hash, Compare>(
     state: &mut State, connections: &mut State, peers: usize, connection_count: usize,
     guard: G, callback: P, effect: E, sink: F,
     revoked_id: I, revoked: &'a L, observation: crate::mount_retirement::RegistryObservation, replaced: String, cleanup: Cleanup, remove: Remove, replacement: &'a L,
     request_id: Q,
     operation: crate::storage_filesystem::StorageFilesystemOperationV1,
     replacement_live: bool,
-    compare_previous_credential: C,
+    replacement_digest: &[u8; 32],
+    previous_credential: &S,
+    previous_digest: [u8; 32],
+    hash: Hash,
+    compare: Compare,
     old_listener_attempts: usize,
 ) -> (result: (R, I, Result<bool, String>, (Q, crate::storage_callback::Admission<&'a L, crate::storage_filesystem::StorageFilesystemOperationV1>)))
     where F: FnOnce(&(), &(G, P), E) -> R, Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L) -> Result<(), String>,
+        Hash: FnOnce(&S) -> [u8; 32], Compare: FnOnce(&[u8; 32], &[u8; 32]) -> bool,
     requires
         peers as int + 2 <= usize::MAX,
         old(connections).parts().1 == connection_count,
@@ -511,8 +516,13 @@ fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Q, Cleanup, Remove, C: FnO
         observation is Selected ==> cleanup.requires((revoked,)),
         observation is Selected && cleanup.ensures((revoked,), Ok(()))
             ==> remove.requires((&revoked_id, revoked)),
-        replacement_live ==> compare_previous_credential.requires(()),
-        replacement_live ==> !compare_previous_credential.ensures((), true),
+        replacement_live ==> hash.requires((previous_credential,)),
+        replacement_live ==> forall|digest: [u8; 32]| hash.ensures((previous_credential,), digest)
+            ==> digest == previous_digest,
+        replacement_live ==> *replacement_digest != previous_digest,
+        replacement_live ==> compare.requires((replacement_digest, &previous_digest)),
+        replacement_live ==> forall|digest: [u8; 32]|
+            compare.ensures((replacement_digest, &digest), true) ==> *replacement_digest == digest,
     ensures
         final(state).parts() == (true, 0usize),
         final(connections).parts() == (true, 0usize),
@@ -536,7 +546,8 @@ fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Q, Cleanup, Remove, C: FnO
     );
     refuse_after_mount_receipt(state, old_listener_attempts);
     let admission = crate::lease_model::previous_credential_cannot_enter_fresh_listener(
-        request_id, replacement, operation, replacement_live, true, compare_previous_credential,
+        request_id, replacement, operation, replacement_live, true,
+        replacement_digest, previous_credential, previous_digest, hash, compare,
     );
     (completed, receipt, cleanup, admission)
 }

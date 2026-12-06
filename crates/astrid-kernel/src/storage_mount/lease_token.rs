@@ -21,5 +21,10 @@ fn token_hash(token: &str) -> [u8; 32] {
 }
 
 pub(super) fn token_matches(expected: &[u8; 32], supplied: &str) -> bool {
-    bool::from(expected.ct_eq(&token_hash(supplied)))
+    super::lease_authority::callback::compare_credential(
+        expected,
+        supplied,
+        token_hash,
+        |issued, supplied| bool::from(issued.ct_eq(supplied)),
+    )
 }

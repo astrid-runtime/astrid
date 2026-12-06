@@ -695,9 +695,11 @@ both drain observations to the exact retiring mount ID and lease. The
 native adapter also waits for listener exit before observing the connection
 drain. The composition requires cleanup and confirmed removal for that
 lease and rejects the old credential at a replacement listener under
-those assumptions. The comparison is supplied to the proof as an input.
-A live replacement
-requires a callable comparison whose contract rules out a match.
+those assumptions. The production credential check hashes the supplied
+token and passes that digest and the replacement's issued digest to the
+constant-time comparison. The theorem requires distinct digests and a
+comparison that rejects that exact pair. The native hash, fresh-token
+generation and constant-time implementation remain trusted.
 After acknowledgement, the old gate remains sealed and empty for any
 number of later attempts to admit a backend operation or poll a reply.
 Before sealing, the checked reply classifier permits only the exact fixed

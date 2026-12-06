@@ -269,21 +269,37 @@ impl<T,B> RuntimeLease<T,B> {
     }
 }
 
-// The replacement listener uses its own issued credential. This theorem
-// assumes the cryptographic comparison rejects the previous credential.
-pub(super) fn previous_credential_cannot_enter_fresh_listener<I, L, C: FnOnce() -> bool>(
+// The production check must compare the previous credential's digest
+// against the exact digest installed in the replacement listener.
+pub(super) fn previous_credential_cannot_enter_fresh_listener<I, L, S: ?Sized, Hash, Compare>(
     request_id: I,
     lease: L,
     operation: StorageFilesystemOperationV1,
     live: bool,
     writable: bool,
-    compare: C,
+    issued: &[u8; 32],
+    previous: &S,
+    previous_digest: [u8; 32],
+    hash: Hash,
+    compare: Compare,
 ) -> (result: (I, Admission<L, StorageFilesystemOperationV1>))
-    requires live ==> compare.requires(()),
-        live ==> !compare.ensures((), true),
+    where Hash: FnOnce(&S) -> [u8; 32], Compare: FnOnce(&[u8; 32], &[u8; 32]) -> bool,
+    requires
+        live ==> hash.requires((previous,)),
+        live ==> forall|digest: [u8; 32]| hash.ensures((previous,), digest) ==> digest == previous_digest,
+        live ==> *issued != previous_digest,
+        live ==> compare.requires((issued, &previous_digest)),
+        live ==> forall|digest: [u8; 32]| compare.ensures((issued, &digest), true)
+            ==> *issued == digest,
     ensures result.0 == request_id, !(result.1 is Accepted),
 {
-    let authenticated = storage_callback::authenticates_live_lease(live, compare);
+    let authenticate = || -> (accepted: bool)
+        requires live,
+        ensures !accepted,
+    {
+        storage_callback::compare_credential(issued, previous, hash, compare)
+    };
+    let authenticated = storage_callback::authenticates_live_lease(live, authenticate);
     storage_callback::admit_request(request_id, lease, live, authenticated, writable, operation)
 }
 

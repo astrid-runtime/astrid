@@ -5,6 +5,26 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Compare the issued digest with the digest of the supplied credential.
+pub(crate) fn compare_credential<S: ?Sized, Hash, Compare>(
+    issued: &[u8; 32],
+    supplied: &S,
+    hash: Hash,
+    compare: Compare,
+) -> (accepted: bool)
+    where Hash: FnOnce(&S) -> [u8; 32], Compare: FnOnce(&[u8; 32], &[u8; 32]) -> bool,
+    requires
+        hash.requires((supplied,)),
+        forall|digest: [u8; 32]| hash.ensures((supplied,), digest)
+            ==> compare.requires((issued, &digest)),
+    ensures
+        exists|digest: [u8; 32]| hash.ensures((supplied,), digest)
+            && compare.ensures((issued, &digest), accepted),
+{
+    let digest = hash(supplied);
+    compare(issued, &digest)
+}
+
 /// Only the fixed stale notice can bypass the idle deadline. The work gate
 /// still fences its transport polls after revocation.
 pub(crate) fn is_stale_notice(code: &str, message: &str, stale_message: &str) -> (stale: bool)
