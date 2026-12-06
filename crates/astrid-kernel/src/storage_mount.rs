@@ -84,11 +84,14 @@ pub(crate) type LiveMounts = Arc<dashmap::DashMap<StorageMountId, Arc<StorageMou
 
 /// Mount authority begins empty on every kernel boot. Files left by a
 /// previous process are provider metadata and cannot populate these tables.
-pub(crate) fn new_mount_authority() -> (PendingMountIssues, LiveMounts) {
-    (
+pub(crate) fn new_mount_authority() -> io::Result<(PendingMountIssues, LiveMounts)> {
+    lease_authority::confirm_fresh_tables(
         PendingMountIssues::default(),
         Arc::new(dashmap::DashMap::new()),
+        |pending: &PendingMountIssues| pending.lock().is_empty(),
+        |live: &LiveMounts| live.is_empty(),
     )
+    .ok_or_else(|| io::Error::other("fresh mount authority is not empty"))
 }
 
 const LEASE_MANIFEST_NAME: &str = "lease.json";

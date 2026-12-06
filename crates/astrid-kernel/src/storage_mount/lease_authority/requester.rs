@@ -3,6 +3,22 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Publish fresh mount tables only after both are observed empty.
+pub(crate) fn confirm_fresh_tables<P, L, PendingEmpty, LiveEmpty>(
+    pending: P, live: L, pending_empty: PendingEmpty, live_empty: LiveEmpty,
+) -> (result: Option<(P, L)>)
+    where PendingEmpty: FnOnce(&P) -> bool, LiveEmpty: FnOnce(&L) -> bool,
+    requires pending_empty.requires((&pending,)), live_empty.requires((&live,)),
+    ensures result.is_some() ==> result == Some((pending, live))
+        && pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), true),
+{
+    if pending_empty(&pending) && live_empty(&live) {
+        Some((pending, live))
+    } else {
+        None
+    }
+}
+
 /// Consult requester authority only for the exact entry found in the live registry.
 pub(crate) fn resolve_live_entry<K, L, E, Lookup, Authorize>(
     id: &K, lookup: Lookup, authorize: Authorize,

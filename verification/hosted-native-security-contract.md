@@ -670,8 +670,12 @@ observations and filesystem operations remain native adapters.
 
 The replacement kernel and the restart test fixture use the same
 `new_mount_authority` constructor for empty lease and pending issue tables.
-The constructor accepts no persisted mount data. The restart test checks
-the successful management revoke response before exiting the old process.
+The constructor accepts no persisted mount data. The checked constructor
+gate returns the original tables only after both
+emptiness observations succeed. Boot fails if either observation fails.
+The native map and its emptiness checks supply those observations.
+The restart test checks the successful management revoke response before
+exiting the old process.
 Its management fixture starts with an authenticated registered device and
 exercises authorization below signature verification. The replacement
 kernel starts through `Kernel::boot_configured_in_home`, the daemon's

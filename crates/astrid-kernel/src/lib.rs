@@ -1368,7 +1368,7 @@ impl Kernel {
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         let native_log_root = capsule_runtime::capture_native_log_root(&home);
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-        let (pending_mount_issues, storage_mounts) = storage_mount::new_mount_authority();
+        let (pending_mount_issues, storage_mounts) = storage_mount::new_mount_authority()?;
         let kernel = Arc::new(Self {
             session_id: session_id.clone(),
             event_bus,
@@ -3559,7 +3559,8 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
 
     let native_log_root = capsule_runtime::capture_native_log_root(&home);
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    let (pending_mount_issues, storage_mounts) = storage_mount::new_mount_authority();
+    let (pending_mount_issues, storage_mounts) =
+        storage_mount::new_mount_authority().expect("test kernel: fresh mount authority");
     let kernel = Arc::new(Kernel {
         session_id: session_id.clone(),
         event_bus,

@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "fresh mount authority skips checking the live registry",
+            LEASE_REQUESTER,
+            lambda text: replace_once(
+                text,
+                "    if pending_empty(&pending) && live_empty(&live) {",
+                "    if pending_empty(&pending) {",
+            ),
+        ),
+        (
             "mount lookup discards a live registry entry",
             LEASE_REQUESTER,
             lambda text: replace_once(
