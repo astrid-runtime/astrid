@@ -3,6 +3,30 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Render status only with a permit belonging to the selected lease.
+pub(crate) fn render_status<L, P, S, Matches, Render>(
+    lease: &L, permit: Option<P>, matches: Matches, render: Render,
+) -> (status: Option<S>)
+    where Matches: FnOnce(&P, &L) -> bool, Render: FnOnce(&P, &L) -> S,
+    requires permit matches Some(ref admitted) ==> matches.requires((admitted, lease)),
+        permit matches Some(ref admitted) ==> render.requires((admitted, lease)),
+    ensures
+        permit.is_none() ==> status.is_none(),
+        match permit {
+            None => true,
+            Some(admitted) => matches.ensures((&admitted, lease), status.is_some()),
+        },
+        match (permit, status) {
+            (Some(admitted), Some(value)) => render.ensures((&admitted, lease), value),
+            _ => true,
+        },
+{
+    match permit {
+        Some(admitted) if matches(&admitted, lease) => Some(render(&admitted, lease)),
+        _ => None,
+    }
+}
+
 /// Publish fresh mount tables only after both are observed empty.
 pub(crate) fn confirm_fresh_tables<P, L, PendingEmpty, LiveEmpty>(
     pending: P, live: L, pending_empty: PendingEmpty, live_empty: LiveEmpty,

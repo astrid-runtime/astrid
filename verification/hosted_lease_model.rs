@@ -7,6 +7,14 @@ use crate::storage_filesystem::StorageFilesystemOperationV1;
 
 verus! {
 
+fn sealed_mount_cannot_render_status<L, S, Render>(lease: &L, render: Render)
+    -> (status: Option<S>)
+    where Render: FnOnce(&(), &L) -> S,
+    ensures status.is_none(),
+{
+    crate::storage_lease_requester::render_status(lease, None, |_: &(), _: &L| true, render)
+}
+
 // An old ID is unavailable when the fresh registry has no entry for it.
 // Even cross-owner authority is consulted only for an observed live lease.
 fn missing_mount_registry_entry_refuses_lookup<K, L, E, Authorize>(

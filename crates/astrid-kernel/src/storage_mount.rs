@@ -399,21 +399,30 @@ pub(crate) fn lease_status(
     mount_id: StorageMountId,
 ) -> Result<serde_json::Value, String> {
     let state = owned_lease(kernel, caller, allow_cross_owner, mount_id)?;
-    let _permit = state.admit_effect().ok_or_else(|| STALE_LEASE.to_owned())?;
-    state.renew();
-    Ok(json!({
-        "mount_id": state.issued.scope.id,
-        "view": state.view,
-        "target": state.issued.scope.target.wire(),
-        "access": state.access,
-        "provider": state.provider,
-        "mountpoint": state.mountpoint,
-        "resource_path": state.resource_path,
-        "callback_path": state.callback_path,
-        "dirty": state.dirty.load(Ordering::Acquire),
-        "in_flight_mutations": state.in_flight_mutations.load(Ordering::Acquire),
-        "expires_at_epoch_secs": state.expiry.epoch_secs(),
-    }))
+    lease_authority::render_status(
+        state.as_ref(),
+        state.admit_effect(),
+        |permit: &WorkPermit<'_>, state: &StorageMountLeaseState| {
+            permit.belongs_to(&state.callbacks)
+        },
+        |_, state: &StorageMountLeaseState| {
+            state.renew();
+            json!({
+                "mount_id": state.issued.scope.id,
+                "view": state.view,
+                "target": state.issued.scope.target.wire(),
+                "access": state.access,
+                "provider": state.provider,
+                "mountpoint": state.mountpoint,
+                "resource_path": state.resource_path,
+                "callback_path": state.callback_path,
+                "dirty": state.dirty.load(Ordering::Acquire),
+                "in_flight_mutations": state.in_flight_mutations.load(Ordering::Acquire),
+                "expires_at_epoch_secs": state.expiry.epoch_secs(),
+            })
+        },
+    )
+    .ok_or_else(|| STALE_LEASE.to_owned())
 }
 
 /// Flush one lease's authoritative owner store.

@@ -20,6 +20,14 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount status ignores a mismatched permit",
+            LEASE_REQUESTER,
+            lambda text: replace_once(
+                text, "        Some(admitted) if matches(&admitted, lease) => Some(render(&admitted, lease)),",
+                "        Some(admitted) => Some(render(&admitted, lease)),",
+            ),
+        ),
+        (
             "mount sync treats a missing worker permit as a successful flush",
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(

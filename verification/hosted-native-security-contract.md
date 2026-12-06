@@ -702,6 +702,10 @@ entry. The checked decision propagates authorization errors, reports a
 missing entry, and refuses a stale entry. A successful result contains
 the same entry whose liveness was checked. Synchronization still requires
 effect admission at the worker boundary.
+Status renews the lease and renders metadata only while the same lease's
+effect permit is held. The checked renderer refuses a missing or
+mismatched permit. JSON construction, native pointer identity and
+transport delivery remain adapter responsibilities.
 The boot theorem composes that lookup with the emptiness gate. On a
 successful boot, a lookup of a previous ID before the first mount
 publication returns no lease, provided the native lookup agrees with
