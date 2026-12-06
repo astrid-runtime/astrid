@@ -3,6 +3,26 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Record a failure without replacing any error already carried by custody.
+pub(super) fn record<E, Merge: FnOnce(E,E) -> E>(
+    pending: &mut Option<E>, error: E, merge: Merge,
+)
+    requires match *old(pending) {
+        Some(previous) => merge.requires((previous,error)),
+        None => true,
+    },
+    ensures match *old(pending) {
+        Some(previous) => *final(pending) matches Some(combined)
+            && merge.ensures((previous,error), combined),
+        None => *final(pending) == Some(error),
+    },
+{
+    *pending = Some(match pending.take() {
+        Some(previous) => merge(previous, error),
+        None => error,
+    });
+}
+
 pub(super) fn finish<E, Both: FnOnce(E,E) -> E, Earlier: FnOnce(E) -> E>(
     finalized: Result<(),E>, shutdown: Option<E>, both: Both, earlier: Earlier,
 ) -> (result: Result<(),E>)

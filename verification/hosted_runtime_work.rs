@@ -4,6 +4,21 @@ use vstd::prelude::*;
 
 verus! {
 
+// Compose retained custody's error recording with a successful pack and close.
+fn report_retained_shutdown_failures<E, Merge: FnOnce(E,E) -> E, Report: FnOnce(E) -> E>(
+    first: E, second: E, merge: Merge, report: Report,
+) -> (result: Result<(),E>)
+    requires merge.requires((first,second)),
+        forall|error: E| merge.ensures((first,second), error) ==> report.requires((error,)),
+    ensures result matches Err(reported) && exists|error: E|
+        merge.ensures((first,second), error) && report.ensures((error,), reported),
+{
+    let mut pending = None;
+    crate::retained_shutdown_outcome::record(&mut pending, first, |previous, error| previous);
+    crate::retained_shutdown_outcome::record(&mut pending, second, merge);
+    crate::retained_shutdown_outcome::finish(Ok(()), pending, |error, _| error, report)
+}
+
 // A later successful cleanup cannot mask the earlier failure on shutdown.
 fn mount_retirement_preserves_first_failure<R,E,Report: FnOnce(Vec<E>) -> String>(
     prior: E, receipt: R, report: Report,

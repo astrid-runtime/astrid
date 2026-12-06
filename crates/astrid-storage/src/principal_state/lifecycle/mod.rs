@@ -181,9 +181,8 @@ impl RuntimeFinalization {
     /// Custody must survive an old projection's close error. Finalization still
     /// packs late host writes, then reports the earlier failure to its caller.
     pub fn record_shutdown_error(&mut self, error: StorageError) {
-        self.shutdown_error = Some(match self.shutdown_error.take() {
-            Some(previous) => StorageError::Internal(format!("{previous}; additionally: {error}")),
-            None => error,
+        outcome::record(&mut self.shutdown_error, error, |previous, error| {
+            StorageError::Internal(format!("{previous}; additionally: {error}"))
         });
     }
 }
@@ -212,9 +211,8 @@ pub struct PendingRuntimeFinalization {
 impl PendingRuntimeFinalization {
     /// Retain an ancillary shutdown failure until handoff and packing complete.
     pub fn record_shutdown_error(&mut self, error: StorageError) {
-        self.shutdown_error = Some(match self.shutdown_error.take() {
-            Some(previous) => StorageError::Internal(format!("{previous}; additionally: {error}")),
-            None => error,
+        outcome::record(&mut self.shutdown_error, error, |previous, error| {
+            StorageError::Internal(format!("{previous}; additionally: {error}"))
         });
     }
 
