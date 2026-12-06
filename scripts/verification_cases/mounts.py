@@ -20,6 +20,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "shutdown producer receipt is lost before successful storage finalization",
+            Path("verification/hosted_runtime_work.rs"),
+            lambda text: replace_once(
+                text,
+                "        crate::retained_shutdown_outcome::record(&mut pending, error, |previous, _| previous);\n",
+                "",
+            ),
+        ),
+        (
             "failed storage handoff discards the earlier shutdown error",
             Path("crates/astrid-storage/src/principal_state/lifecycle/outcome.rs"),
             lambda text: replace_once(text, "        Some(prior) => both(handoff, prior),\n", "        Some(_) => handoff,\n"),

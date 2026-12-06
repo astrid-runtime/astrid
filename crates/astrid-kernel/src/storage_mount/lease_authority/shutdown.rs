@@ -34,7 +34,10 @@ pub(crate) fn finish_retirement<E, Report: FnOnce(Vec<E>) -> String>(
 pub(crate) fn combine_producer_results<E, Both: FnOnce(E,E) -> E>(
     mounts: Result<(),E>, mcp: Result<(),E>, both: Both,
 ) -> (result: Result<(),E>)
-    requires mounts matches Err(first) && mcp matches Err(second) ==> both.requires((first,second)),
+    requires match (mounts, mcp) {
+        (Err(first), Err(second)) => both.requires((first,second)),
+        _ => true,
+    },
     ensures match (mounts, mcp) {
         (Err(first), Err(second)) => result matches Err(error) && both.ensures((first,second), error),
         (Err(error), Ok(())) | (Ok(()), Err(error)) => result == Err(error),

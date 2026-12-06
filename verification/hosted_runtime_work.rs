@@ -4,6 +4,33 @@ use vstd::prelude::*;
 
 verus! {
 
+// Join both producer results, then carry an ancillary failure through a
+// successful retained pack and close.
+fn successful_pack_reports_producer_failures<E, Both: FnOnce(E,E) -> E, Report: FnOnce(E) -> E>(
+    mounts: Result<(),E>, mcp: Result<(),E>, both: Both, report: Report,
+) -> (result: Result<(),E>)
+    requires match (mounts, mcp) {
+        (Err(first), Err(second)) => both.requires((first,second))
+            && forall|error: E| both.ensures((first,second), error) ==> report.requires((error,)),
+        (Err(error), Ok(())) | (Ok(()), Err(error)) => report.requires((error,)),
+        (Ok(()), Ok(())) => true,
+    },
+    ensures match (mounts, mcp) {
+        (Err(first), Err(second)) => result matches Err(reported) && exists|error: E|
+            both.ensures((first,second), error) && report.ensures((error,), reported),
+        (Err(error), Ok(())) | (Ok(()), Err(error)) =>
+            result matches Err(reported) && report.ensures((error,), reported),
+        (Ok(()), Ok(())) => result == Ok(()),
+    },
+{
+    let producers = crate::mount_shutdown::combine_producer_results(mounts, mcp, both);
+    let mut pending = None;
+    if let Err(error) = producers {
+        crate::retained_shutdown_outcome::record(&mut pending, error, |previous, _| previous);
+    }
+    crate::retained_shutdown_outcome::finish(Ok(()), pending, |error, _| error, report)
+}
+
 // Compose retained custody's error recording with a successful pack and close.
 fn report_retained_shutdown_failures<E, Merge: FnOnce(E,E) -> E, Report: FnOnce(E) -> E>(
     first: E, second: E, merge: Merge, report: Report,
