@@ -16,14 +16,17 @@ from .common import (
 
 
 def consumer_defects():
-    yield (
-        "v2 mount decoding can substitute the supplied credential",
-        LEASE_CALLBACK,
-        lambda text: replace_once(
-            text, "id == request_id && credential == token", "id == request_id",
-        ),
-        Path("verification/hosted_lease_model.rs"),
-    )
+    for name, before, after in [
+        ("can substitute the supplied credential", "id == request_id && credential == token", "id == request_id"),
+        ("can substitute the request ID", "id == request_id && credential == token", "credential == token"),
+        ("can discard the payload error", "Err(error) => decode.ensures((operation,), Err(error)),", "Err(_) => true,"),
+    ]:
+        yield (
+            f"v2 mount decoding {name}",
+            LEASE_CALLBACK,
+            lambda text, before=before, after=after: replace_once(text, before, after),
+            Path("verification/hosted_lease_model.rs"),
+        )
 
 
 def defects():

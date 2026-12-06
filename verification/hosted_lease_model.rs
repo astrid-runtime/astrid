@@ -20,6 +20,19 @@ fn v2_decode_preserves_callback_authority<E>(
     )
 }
 
+fn v2_decode_propagates_payload_error<E: Copy>(
+    request: u64, supplied_token: u64, operation: StorageFilesystemOperationV1, error: E,
+) -> (result: Result<(u64, u64, StorageFilesystemOperationV1), E>)
+    ensures result == Err(error),
+{
+    crate::storage_callback::decode_envelope(
+        request, supplied_token, operation,
+        |_: StorageFilesystemOperationV1| -> (decoded: Result<StorageFilesystemOperationV1, E>)
+            ensures decoded == Err(error),
+        { Err(error) },
+    )
+}
+
 // A stale ID missing after restart cannot select a retirement target.
 fn absent_mount_cannot_select_retirement<K, L, E, Authorize>(
     id: &K, missing: E, authorize: Authorize,
