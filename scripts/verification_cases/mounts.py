@@ -20,6 +20,14 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount rollback contract accepts a substituted listener",
+            LEASE_RESERVATION,
+            lambda text: replace_once(text,
+                "            ==> refused == listener && rollback.requires((listener,)),",
+                "            ==> rollback.requires((refused,)),",
+            ),
+        ),
+        (
             "prepared mount reports success when installation refuses",
             LEASE_RESERVATION,
             lambda text: replace_once(

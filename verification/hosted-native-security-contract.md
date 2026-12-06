@@ -690,8 +690,9 @@ listener. A failed write returns its error and rolls back that listener.
 The checked installation step takes that prepared pair. It returns the
 receipt only when installation reports success. The reservation separately
 proves that retirement before the claim refuses installation and returns the
-same listener. The checked publication step passes a refused handle to
-rollback.
+same listener. The checked publication step requires the installation
+adapter to return that exact handle on refusal, and proves rollback
+receives the selected listener.
 Native code supplies token encoding, state construction, manifest
 serialization and the filesystem operations.
 The checked callback gate runs that comparison only on a live lease.

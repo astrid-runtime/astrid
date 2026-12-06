@@ -311,6 +311,22 @@ fn prepare_mount_manifest<L, State, Token, Receipt, E, Write, Rollback>(
     crate::mount_reservation::prepare_publication(Ok(listener), (state, token), write, rollback)
 }
 
+// A reservation refusal returns the exact listener even when retirement
+// races with publication. The checked publisher can therefore use that
+// same listener as its rollback subject.
+fn refused_publication_rolls_back_selected_listener<L, P, E, Rollback>(
+    listener: L, receipt: P, rejected: E, rollback: Rollback,
+) -> (result: Result<P, E>)
+    where Rollback: FnOnce(L),
+    requires rollback.requires((listener,)),
+    ensures result.is_err() ==> result == Err(rejected) && rollback.ensures((listener,), ()),
+{
+    let refuse = |candidate: L| -> (result: Result<(), L>)
+        ensures result == Err(candidate),
+    { Err(candidate) };
+    crate::mount_reservation::publish_prepared(Ok((listener, receipt)), refuse, rejected, rollback)
+}
+
 // The production check must compare the previous credential's digest
 // against the exact digest installed in the replacement listener.
 pub(super) fn previous_credential_cannot_enter_fresh_listener<I, L, S: ?Sized, Hash, Compare>(
