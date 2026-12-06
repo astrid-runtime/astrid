@@ -287,7 +287,9 @@ lifecycle.
 
 
 Native mount callbacks decode a V1 operation directly or translate a V2 request
-to that operation. The checked callback gate consumes the decoded operation.
+to that operation. For V2, checked code carries the original request ID and
+lease token through successful decoding and propagates decoder errors. The
+checked callback gate consumes the decoded operation.
 A revoked lease or an observation after expiry yields a stale response. A live
 lease with a failed token comparison yields an unauthorized response. A write on a read-only lease yields a read-only response. On success, the gate
 issues a single-use value. Its checked destination binding borrows the target
@@ -300,7 +302,8 @@ gate requires both deadlines and a valid epoch reading. The deadline mutex
 latches an observed expiry. Sampling clocks, binding the deadline to issuance
 and ordering the revocation read with those samples are runtime obligations.
 The proof still needs the correspondence to a coherent concurrent observation,
-the V2 decoder, token hashing, backend execution and durable completion.
+JSON and V2 payload decoding, token hashing, backend execution and durable
+completion.
 
 
 The native backend dispatcher exhaustively classifies all V1 operations.

@@ -5,6 +5,24 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Carry the original correlation and credential through operation decoding.
+pub(crate) fn decode_envelope<I, T, Wire, Decoded, E, Decode>(
+    request_id: I, token: T, operation: Wire, decode: Decode,
+) -> (result: Result<(I, T, Decoded), E>)
+    where Decode: FnOnce(Wire) -> Result<Decoded, E>,
+    requires decode.requires((operation,)),
+    ensures match result {
+        Ok((id, credential, effect)) => id == request_id && credential == token
+            && decode.ensures((operation,), Ok(effect)),
+        Err(error) => decode.ensures((operation,), Err(error)),
+    },
+{
+    match decode(operation) {
+        Ok(effect) => Ok((request_id, token, effect)),
+        Err(error) => Err(error),
+    }
+}
+
 /// Retain the generated credential together with its own digest.
 pub(crate) fn bind_issued_credential<T, Hash>(token: T, hash: Hash)
     -> (issued: (T, [u8; 32]))

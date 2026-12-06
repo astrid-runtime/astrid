@@ -15,6 +15,17 @@ from .common import (
 )
 
 
+def consumer_defects():
+    yield (
+        "v2 mount decoding can substitute the supplied credential",
+        LEASE_CALLBACK,
+        lambda text: replace_once(
+            text, "id == request_id && credential == token", "id == request_id",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+
+
 def defects():
     operation = Path("crates/astrid-core/src/storage_filesystem/operation.rs")
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")

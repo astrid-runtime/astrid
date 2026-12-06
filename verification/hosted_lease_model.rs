@@ -7,6 +7,19 @@ use crate::storage_filesystem::StorageFilesystemOperationV1;
 
 verus! {
 
+fn v2_decode_preserves_callback_authority<E>(
+    request: u64, supplied_token: u64, operation: StorageFilesystemOperationV1,
+) -> (result: Result<(u64, u64, StorageFilesystemOperationV1), E>)
+    ensures result == Ok((request, supplied_token, operation)),
+{
+    crate::storage_callback::decode_envelope(
+        request, supplied_token, operation,
+        |wire: StorageFilesystemOperationV1| -> (decoded: Result<StorageFilesystemOperationV1, E>)
+            ensures decoded == Ok(wire),
+        { Ok(wire) },
+    )
+}
+
 // A stale ID missing after restart cannot select a retirement target.
 fn absent_mount_cannot_select_retirement<K, L, E, Authorize>(
     id: &K, missing: E, authorize: Authorize,

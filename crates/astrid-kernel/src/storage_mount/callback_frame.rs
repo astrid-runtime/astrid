@@ -57,12 +57,18 @@ pub(super) async fn read_request(
     if protocol == STORAGE_FILESYSTEM_PROTOCOL_V2 {
         let request = serde_json::from_slice::<StorageFilesystemRequestV2>(&bytes)
             .map_err(io::Error::other)?;
-        let operation = decode_operation_v2(request.operation)?;
+        let (request_id, lease_token, operation) =
+            super::lease_authority::callback::decode_envelope(
+                request.request_id,
+                request.lease_token,
+                request.operation,
+                decode_operation_v2,
+            )?;
         Ok(Some(CallbackRequest {
             request: StorageFilesystemRequestV1 {
                 protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
-                request_id: request.request_id,
-                lease_token: request.lease_token,
+                request_id,
+                lease_token,
                 operation,
             },
             response_version: STORAGE_FILESYSTEM_PROTOCOL_V2,
