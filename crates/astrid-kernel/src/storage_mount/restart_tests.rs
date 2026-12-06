@@ -1,5 +1,5 @@
 //! Exercise lease authority and synced file recovery across an abrupt process exit.
-use crate::kernel_router::admin::{dispatch_as_operator, seed_operator};
+use crate::kernel_router::admin::seed_operator;
 use astrid_events::kernel_api::{AdminRequestKind, AdminResponseBody};
 
 use super::*;
@@ -157,14 +157,7 @@ async fn save_and_revoke_mount(
     .unwrap();
 
     seed_operator(kernel).await;
-    let reply = dispatch_as_operator(
-        kernel,
-        &PrincipalId::default(),
-        AdminRequestKind::StorageMountRevoke {
-            mount_id: lease.mount_id,
-        },
-    )
-    .await;
+    let reply = revoke_through_management_router(kernel, lease.mount_id).await;
     assert!(
         matches!(
             reply,
@@ -174,6 +167,69 @@ async fn save_and_revoke_mount(
         "expected acknowledgement for the revoked mount, got {reply:?}"
     );
     assert!(lease_status(kernel, &PrincipalId::default(), system, lease.mount_id).is_err());
+}
+
+async fn revoke_through_management_router(
+    kernel: &Arc<Kernel>,
+    mount_id: StorageMountId,
+) -> AdminResponseBody {
+    use astrid_core::kernel_api::{AdminKernelRequest, AdminKernelResponse};
+    use astrid_core::profile::PrincipalProfile;
+    use astrid_events::ipc::{IpcMessage, IpcPayload, MessageOrigin, RequestOwnerId, Topic};
+    use astrid_events::{AstridEvent, EventMetadata};
+
+    let caller = PrincipalId::default();
+    let profile =
+        PrincipalProfile::load_from_path(&PrincipalProfile::path_for(&kernel.astrid_home, &caller))
+            .unwrap();
+    let device = profile.auth.device_by_pubkey(&"ab".repeat(32)).unwrap();
+    let registration = device.registration_id.map(Into::into);
+    let owner = RequestOwnerId::generate();
+    let request_id = "revoke-before-restart";
+    let suffix = "storage.mount.revoke";
+    let response_topic = Topic::admin_response(suffix);
+    let mut replies = kernel.event_bus.subscribe_topic(response_topic.as_str());
+    let _router = crate::kernel_router::spawn_kernel_router(Arc::clone(kernel));
+    let payload = serde_json::to_value(AdminKernelRequest {
+        request_id: Some(request_id.to_owned()),
+        kind: AdminRequestKind::StorageMountRevoke { mount_id },
+    })
+    .unwrap();
+    let mut message = IpcMessage::new(
+        Topic::admin_request(suffix),
+        IpcPayload::RawJson(payload),
+        kernel.session_id.0,
+    )
+    .with_principal(caller.as_str())
+    .with_request_owner(owner)
+    .with_origin(MessageOrigin::LocalSocket);
+    message.device_key_id = Some(device.key_id.clone());
+    message.device_registration_id = registration;
+    let _ = kernel.event_bus.publish(AstridEvent::Ipc {
+        message,
+        metadata: EventMetadata::new("mount-restart-test"),
+    });
+    let event = tokio::time::timeout(std::time::Duration::from_secs(5), replies.recv())
+        .await
+        .expect("management revoke response before process exit")
+        .expect("management revocation event");
+    assert!(kernel.event_bus.is_kernel_reply(&event));
+    let AstridEvent::Ipc { message, .. } = event.as_ref() else {
+        panic!("expected IPC revocation response");
+    };
+    assert_eq!(message.request_owner, Some(owner));
+    assert_eq!(message.principal.as_deref(), Some(caller.as_str()));
+    assert_eq!(
+        message.device_key_id.as_deref(),
+        Some(device.key_id.as_str())
+    );
+    assert_eq!(message.device_registration_id, registration);
+    let IpcPayload::RawJson(value) = &message.payload else {
+        panic!("expected JSON revocation response");
+    };
+    let reply: AdminKernelResponse = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(reply.request_id.as_deref(), Some(request_id));
+    reply.body
 }
 
 async fn interrupt_rename(lease: &StorageMountLeaseV1, directory: bool) -> ! {

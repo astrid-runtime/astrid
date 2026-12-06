@@ -684,8 +684,10 @@ emptiness observations succeed. Boot fails if either observation fails.
 The native map and its emptiness checks supply those observations.
 The restart test checks the successful management revoke response before
 exiting the old process.
-Its management fixture starts with an authenticated registered device and
-exercises authorization below signature verification. The replacement
+Its management fixture injects a registered device stamp at the management
+router boundary and checks the reply's request ID, request owner, principal,
+and device registration. The signed-wire handshake remains outside this
+fixture. The replacement
 kernel starts through `Kernel::boot_configured_in_home`, the daemon's
 kernel boot entry point. The test leaves an old manifest on disk and
 checks that both tables
