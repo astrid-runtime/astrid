@@ -113,6 +113,15 @@ def defects():
     replacement = Path("crates/astrid-capsule/src/registry/generation_replacement.rs")
     uplinks = Path("crates/astrid-capsule/src/registry/uplink_index.rs")
     yield (
+        "replacement lookup loses approved descriptor coverage",
+        Path("verification/hosted_registry_lookup.rs"),
+        lambda s: replace_once(
+            s,
+            "    &&& (forall|d: (u64,D)| #[trigger] descriptors.contains(d) ==>\n        after.contains_key(d.0) && after[d.0] == (owner,d))\n",
+            "",
+        ),
+    )
+    yield (
         "uplink writer loses provenance for foreign rows", uplinks,
         lambda s: replace_once(
             s,

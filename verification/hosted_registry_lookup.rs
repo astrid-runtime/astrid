@@ -107,19 +107,29 @@ fn lookup_after_uplink_replacement<'a,D>(
         receipt.0.is_none() && old(entries)@.contains_key(key) && old(entries)@[key].0 == owner
             && (forall|d: (u64,D)| #[trigger] descriptors@.contains(d) ==> d.0 != key) ==>
             receipt.1.is_none(),
+        receipt.0.is_none() && !old(entries)@.contains_key(key)
+            && (forall|d: (u64,D)| #[trigger] descriptors@.contains(d) ==> d.0 != key) ==>
+            receipt.1.is_none(),
+        receipt.0.is_none() && old(entries)@.contains_key(key) && old(entries)@[key].0 != owner ==>
+            receipt.1 == Some(&old(entries)@[key].1),
+        receipt.0.is_none() ==> forall|d: (u64,D)| #[trigger] descriptors@.contains(d)
+            && d.0 == key ==> receipt.1 == Some(&d),
 {
     let ghost before = entries@;
     let ghost requested = descriptors@;
     let conflict = publish_approved_uplinks(entries, owner, descriptors);
     proof {
-        if conflict.is_none() && before.contains_key(key) && before[key].0 == owner
-            && (forall|d: (u64,D)| #[trigger] requested.contains(d) ==> d.0 != key)
-            && entries@.contains_key(key)
-        {
+        if conflict.is_none() {
             reveal(uplinks_published);
-            assert(entries@[key].0 == owner);
-            assert(requested.contains(entries@[key].1));
-            assert(false);
+            if (!before.contains_key(key) || before[key].0 == owner)
+                && (forall|d: (u64,D)| #[trigger] requested.contains(d) ==> d.0 != key)
+                && entries@.contains_key(key)
+            {
+                assert(entries@[key].0 == owner);
+                assert(requested.contains(entries@[key].1));
+                assert(entries@[key].1.0 == key);
+                assert(false);
+            }
         }
     }
     let descriptor = crate::uplink_index::descriptor(entries, &key);
