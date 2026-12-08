@@ -94,6 +94,37 @@ fn source_bytes_equal(value: &[u8], expected: &[u8]) -> (equal: bool)
     true
 }
 
+/// Compare the exact row identity with the ID read from an opened descriptor.
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+pub(super) fn confirm_linux_mount_id<E, Open>(
+    expected: Option<core::num::NonZeroU64>, open: Open,
+) -> (result: Result<bool, E>)
+    where Open: FnOnce() -> Result<core::num::NonZeroU64, E>,
+    requires expected.is_some() ==> open.requires(()),
+    ensures match expected {
+        None => result == Ok(false),
+        Some(id) => match result {
+            Ok(matches) => exists|out: Result<core::num::NonZeroU64, E>|
+                open.ensures((), out) && (out matches Ok(observed)
+                && matches == (observed.get() == id.get())),
+            Err(error) => open.ensures((), Err(error)),
+        },
+    },
+{
+    let Some(id) = expected else { return Ok(false) };
+    let read = open();
+    assert(open.ensures((), read));
+    let ghost evidence = read;
+    match read {
+        Ok(observed) => {
+            let matches = observed.get() == id.get();
+            assert(evidence matches Ok(value) && value == observed);
+            Ok(matches)
+        },
+        Err(error) => Err(error),
+    }
+}
+
 /// An unrelated row is harmless. Every row inside the tree needs an exact owner.
 #[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
 pub(super) fn may_keep_mount_row(in_subtree: bool, exact_owner: bool) -> (accepted: bool)

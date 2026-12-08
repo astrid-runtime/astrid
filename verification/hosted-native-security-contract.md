@@ -415,7 +415,10 @@ OS operations, mounted-provider detachment, and Unix retirement remain open.
 Unix startup also compares the whole observed projection subtree to the
 unstacked provider sources identified by the exited processes' receipts. The
 checked row predicate accepts an in-tree row only for an exact owned path.
-The traversal and native source evidence remain adapter obligations. This
+On Linux the checked descriptor confirmation requires the mount ID read from
+the opened directory to equal the ID selected from the exact FUSE row.
+An unavailable descriptor observation leaves the path unowned. The
+traversal and native source evidence remain adapter obligations. This
 classification is diagnostic pending a mount-identity-bound detach operation.
 
 Native mount callbacks decode a V1 operation directly or translate a V2 request

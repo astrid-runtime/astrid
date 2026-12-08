@@ -52,6 +52,8 @@ pub(super) fn mount_rows() -> io::Result<Vec<MountRow>> {
             Ok(MountRow {
                 path,
                 #[cfg(test)]
+                linux_id: None,
+                #[cfg(test)]
                 fuse_source: None,
                 fskit_source: (filesystem == b"astridfs" && source.starts_with(b"/"))
                     .then_some(source),
