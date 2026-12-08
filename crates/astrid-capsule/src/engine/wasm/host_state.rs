@@ -824,6 +824,8 @@ pub struct HostState {
     /// Distinct from [`connection_principals`](Self::connection_principals),
     /// which stores only authenticated principals (absence ⇒ `publish-as`
     /// anonymous fallback). The owning Store pairs accept with teardown.
+    /// Discarding the Store releases unsigned entries still in this map; a
+    /// reused Store sweeps them when its table is reset.
     pub client_connections: dashmap::DashMap<u32, astrid_core::principal::PrincipalId>,
     /// Bound loopback TCP listeners shared across a run-loop capsule's worker
     /// Stores, keyed by `(host, port)`. When `bind_workers > 1`, each of the N

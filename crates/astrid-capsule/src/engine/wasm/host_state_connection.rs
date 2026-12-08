@@ -124,3 +124,13 @@ impl HostState {
         self.connection_principals.remove(&rep);
     }
 }
+
+impl Drop for HostState {
+    fn drop(&mut self) {
+        // `ResourceTable` drops raw values and does not run the host `drop`
+        // that emits disconnect. Idle eviction and capsule unload discard the
+        // Store on those paths, so release unsigned adapter connections here.
+        // A reused Store is not dropped; `clear_on_return` still sweeps it.
+        crate::engine::wasm::host::net::disconnect_remaining_clients(self);
+    }
+}
