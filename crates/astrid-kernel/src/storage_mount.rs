@@ -819,7 +819,10 @@ async fn serve_listener(
                         let Some(kernel) = kernel.upgrade() else { break };
                         let Some(permit) = state.connections.admit_owned() else { break };
                         let state = Arc::clone(&state);
-                        connections.spawn(handle_connection(kernel, state, permit, stream));
+                        connections.spawn(handle_connection(kernel, state, MountedConnection {
+                            stream,
+                            permit,
+                        }));
                     },
                     Err(error)
                         if matches!(
@@ -845,10 +848,17 @@ async fn serve_listener(
         }
     }
     let MountedListener { socket, exit } = listener;
-    lease_authority::retirement::close_listener(socket, exit, drop, drop);
+    lease_authority::retirement::close_before_release(socket, exit, drop, drop);
     if let Err(error) = retire_lease(kernel.upgrade().as_deref(), &state).await {
         tracing::warn!(mount_id = %state.issued.scope.id, %error, "Mount listener could not finish cleanup");
     }
+}
+
+/// Cancellation drops the socket before releasing its connection permit.
+#[cfg(any(unix, windows))]
+struct MountedConnection {
+    stream: LocalStream,
+    permit: OwnedWorkPermit,
 }
 
 #[cfg(any(unix, windows))]
@@ -856,8 +866,7 @@ async fn handle_connection(
     // Keep the issuing kernel alive for this connection.
     _kernel: Arc<Kernel>,
     state: Arc<StorageMountLeaseState>,
-    _connection: OwnedWorkPermit,
-    mut stream: LocalStream,
+    mut connection: MountedConnection,
 ) {
     let mut shutdown = state.shutdown_tx.subscribe();
     tokio::select! {
@@ -865,11 +874,11 @@ async fn handle_connection(
         _ = shutdown.wait_for(|closed| *closed) => {},
         () = async {
             loop {
-                let Ok(Some(request)) = read_request(&mut stream).await else {
+                let Ok(Some(request)) = read_request(&mut connection.stream).await else {
                     return;
                 };
                 let response = dispatch_request(&state, request).await;
-                if write_response(&mut stream, &state, response).await.is_err() {
+                if write_response(&mut connection.stream, &state, response).await.is_err() {
                     return;
                 }
             }
@@ -877,6 +886,8 @@ async fn handle_connection(
     }
     #[cfg(test)]
     pause_worker_for_test(&state.connection_exit_test_gate).await;
+    let MountedConnection { stream, permit } = connection;
+    lease_authority::retirement::close_before_release(stream, permit, drop, drop);
 }
 
 async fn dispatch_request(

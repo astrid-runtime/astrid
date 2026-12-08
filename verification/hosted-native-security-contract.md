@@ -541,7 +541,9 @@ that same sequence to async retirement. The listener task owns the native
 handle and the only completion sender. It drops the pending accept future,
 seals admission, and joins all connection tasks before dropping the handle
 and releasing the sender. Every accepted connection also carries a
-permit on its own lease's connection gate. Revocation waits for drained
+permit on its own lease's connection gate. A connection owns its socket ahead
+of that permit in Rust drop order and calls the checked close sequence on
+orderly exit. Revocation waits for drained
 callbacks, listener completion and all connection permits before removing
 the registry entry. The cleanup transition consumes both drain observations
 and checks their gate identities against the same lease allocation. The

@@ -112,9 +112,9 @@ pub(crate) fn remove_after<E, Remove: FnOnce() -> Result<(), E>>(
     }
 }
 
-/// Consume the native listener before making exit observable to waiters.
+/// Close the native transport before making exit observable to waiters.
 #[cfg(any(unix, windows, verus_keep_ghost))]
-pub(crate) fn close_listener<L, E, Close, Signal>(
+pub(crate) fn close_before_release<L, E, Close, Signal>(
     listener: L,
     exit: E,
     close: Close,

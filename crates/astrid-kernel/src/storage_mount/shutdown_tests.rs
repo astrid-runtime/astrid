@@ -343,6 +343,15 @@ async fn revocation_joins_an_accepted_connection_before_acknowledging() {
         .unwrap()
         .unwrap();
     assert_eq!(receipt.mount_id(), lease.mount_id);
+    #[cfg(unix)]
+    {
+        let mut trailing = [0_u8; 1];
+        let read = tokio::time::timeout(deadline, stream.read(&mut trailing))
+            .await
+            .expect("acknowledged revocation closes the accepted socket")
+            .unwrap();
+        assert_eq!(read, 0, "the closed callback has no trailing reply");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
