@@ -216,14 +216,6 @@ pub(crate) fn compare_credential<S: ?Sized, Hash, Compare>(
     compare(issued, &digest)
 }
 
-/// Only the fixed stale notice can bypass the idle deadline. The work gate
-/// still fences its transport polls after revocation.
-pub(crate) fn is_stale_notice(code: &str, message: &str, stale_message: &str) -> (stale: bool)
-    ensures stale == (code@ == "stale-lease"@ && message@ == stale_message@),
-{
-    code == "stale-lease" && message == stale_message
-}
-
 /// Route a result-bearing reply through expiry. A fixed stale notice needs
 /// only the surrounding lease gate because it carries no backend result.
 pub(crate) fn poll_reply<T, P, L>(

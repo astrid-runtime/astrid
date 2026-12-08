@@ -938,7 +938,7 @@ fn expire_mount_reply_before_poll<T, P, L>(
 // A failure with the stale code but any other message still goes through
 // expiry. It cannot disclose the extra message after the deadline.
 fn expire_nonconstant_mount_failure<T, P, L>(
-    code: &str, message: &str, stale_message: &str, poll: P, expired: L,
+    code: String, message: String, stale_message: &str, poll: P, expired: L,
 ) -> (result: Option<T>)
     where P: FnOnce() -> T, L: FnOnce(P) -> Option<T>,
     requires
@@ -947,7 +947,10 @@ fn expire_nonconstant_mount_failure<T, P, L>(
         forall|out: Option<T>| expired.ensures((poll,), out) ==> out.is_none(),
     ensures result.is_none(),
 {
-    let requires_live = !crate::storage_callback::is_stale_notice(code, message, stale_message);
+    let outcome = crate::mount_wire_reply::StorageFilesystemOutcomeV2::Failure(
+        crate::mount_wire_reply::StorageFilesystemFailureV1 { code, message },
+    );
+    let requires_live = outcome.requires_live_lease(stale_message);
     assert(requires_live);
     crate::storage_callback::poll_reply(requires_live, poll, expired)
 }

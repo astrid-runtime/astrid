@@ -108,7 +108,43 @@ pub struct StorageFilesystemResponseV2 {
     pub outcome: StorageFilesystemOutcomeV2,
 }
 
+impl StorageFilesystemFailureV1 {
+    /// The fixed stale notice contains no backend result and may outlive idle expiry.
+    #[must_use]
+    pub fn is_stale_notice(&self, stale_message: &str) -> (stale: bool)
+        ensures stale == (self.code@ == "stale-lease"@ && self.message@ == stale_message@),
+    {
+        self.code.as_str() == "stale-lease" && self.message.as_str() == stale_message
+    }
+}
+
+impl StorageFilesystemOutcomeV2 {
+    /// All outcomes except the fixed stale notice require a live lease.
+    #[must_use]
+    pub fn requires_live_lease(&self, stale_message: &str) -> (live: bool)
+        ensures live == !(*self matches Self::Failure(error)
+            && error.code@ == "stale-lease"@ && error.message@ == stale_message@),
+    {
+        match self {
+            Self::Success(_) => true,
+            Self::Failure(error) => !error.is_stale_notice(stale_message),
+        }
+    }
+}
+
 impl StorageFilesystemOutcomeV1 {
+    /// All outcomes except the fixed stale notice require a live lease.
+    #[must_use]
+    pub fn requires_live_lease(&self, stale_message: &str) -> (live: bool)
+        ensures live == !(*self matches Self::Failure(error)
+            && error.code@ == "stale-lease"@ && error.message@ == stale_message@),
+    {
+        match self {
+            Self::Success(_) => true,
+            Self::Failure(error) => !error.is_stale_notice(stale_message),
+        }
+    }
+
     /// Convert the wire variant and encode only the original read bytes.
     pub fn into_v2<Encode>(self, encode: Encode) -> (out: StorageFilesystemOutcomeV2)
         where Encode: FnOnce(Vec<u8>) -> String,

@@ -189,6 +189,18 @@ fn mount_reply_retains_request_and_backend_error<E>(
     )
 }
 
+fn v1_v2_mount_reply_expiry_policy_agrees(
+    outcome: crate::mount_wire_reply::StorageFilesystemOutcomeV1, stale: &str,
+) -> (requires_live: bool)
+    ensures requires_live == !(outcome matches crate::mount_wire_reply::StorageFilesystemOutcomeV1::Failure(error)
+        && error.code@ == "stale-lease"@ && error.message@ == stale@),
+{
+    let original = outcome.requires_live_lease(stale);
+    let converted = outcome.into_v2(|_| String::new()).requires_live_lease(stale);
+    assert(converted == original);
+    converted
+}
+
 fn v2_mount_reply_preserves_written_length(request: u64, length: u64)
     -> (reply: (u64, crate::mount_wire_reply::StorageFilesystemOutcomeV2))
     ensures reply.0 == request,

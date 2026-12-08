@@ -7,10 +7,9 @@ use std::task::Poll;
 use astrid_core::local_transport::LocalStream;
 use astrid_core::storage_filesystem::{
     STORAGE_FILESYSTEM_MAX_IO_BYTES, STORAGE_FILESYSTEM_PROTOCOL_V1,
-    STORAGE_FILESYSTEM_PROTOCOL_V2, StorageFilesystemFailureV1, StorageFilesystemOperationV1,
-    StorageFilesystemOperationV2, StorageFilesystemOutcomeV1, StorageFilesystemOutcomeV2,
-    StorageFilesystemRequestV1, StorageFilesystemRequestV2, StorageFilesystemResponseV1,
-    StorageFilesystemResponseV2,
+    STORAGE_FILESYSTEM_PROTOCOL_V2, StorageFilesystemOperationV1, StorageFilesystemOperationV2,
+    StorageFilesystemOutcomeV1, StorageFilesystemRequestV1, StorageFilesystemRequestV2,
+    StorageFilesystemResponseV1, StorageFilesystemResponseV2,
 };
 use base64::Engine as _;
 use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
@@ -154,11 +153,11 @@ pub(super) async fn write_response<W: AsyncWrite + Unpin>(
 ) -> Result<(), io::Error> {
     let (requires_live, encoded) = match response {
         CallbackResponse::V1(response) => (
-            !matches!(&response.outcome, StorageFilesystemOutcomeV1::Failure(error) if is_stale_notice(error)),
+            response.outcome.requires_live_lease(STALE_LEASE),
             serde_json::to_vec(&response),
         ),
         CallbackResponse::V2(response) => (
-            !matches!(&response.outcome, StorageFilesystemOutcomeV2::Failure(error) if is_stale_notice(error)),
+            response.outcome.requires_live_lease(STALE_LEASE),
             serde_json::to_vec(&response),
         ),
     };
@@ -185,10 +184,6 @@ pub(super) async fn write_response<W: AsyncWrite + Unpin>(
         cursor = advanced;
     }
     poll_reply(lease, requires_live, stream.flush()).await
-}
-
-fn is_stale_notice(error: &StorageFilesystemFailureV1) -> bool {
-    super::lease_authority::callback::is_stale_notice(&error.code, &error.message, STALE_LEASE)
 }
 
 async fn poll_reply<T>(
@@ -227,6 +222,7 @@ pub(super) fn response_v2(response: StorageFilesystemResponseV1) -> StorageFiles
 #[cfg(test)]
 mod tests {
     use super::*;
+    use astrid_core::storage_filesystem::StorageFilesystemFailureV1;
     use astrid_core::storage_filesystem::{
         StorageFilesystemEntryKindV1, StorageFilesystemEntryV1, StorageFilesystemSuccessV1,
     };

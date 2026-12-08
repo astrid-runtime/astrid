@@ -387,7 +387,9 @@ The lifecycle fence is the single revocation state for backend and
 transport admission. The transport uses the lease that handled the request
 for every response write and flush poll. A synchronous fence observation holds the lease
 admission mutex through one raw poll. Polls of a backend response also hold
-the lease's deadline mutex. After expiry only the fixed stale code and diagnostic, with the supplied
+the lease's deadline mutex. Both wire versions classify their actual outcome
+through the checked expiry decision. Conversion preserves that decision.
+After expiry only the fixed stale code and diagnostic, with the supplied
 request identifier, can be written. That frame is also refused after sealing.
 Explicit revocation and requester retirement signal the connection and cancel
 a pending read or write. The idle listener tick does the same after it

@@ -569,11 +569,11 @@ def defects():
         ),
         (
             "a mount failure bypasses expiry on the stale code alone",
-            LEASE_CALLBACK,
+            Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
             lambda text: replace_once(
                 text,
-                'code == "stale-lease" && message == stale_message',
-                'code == "stale-lease"',
+                'self.code.as_str() == "stale-lease" && self.message.as_str() == stale_message',
+                'self.code.as_str() == "stale-lease"',
             ),
         ),
         (
