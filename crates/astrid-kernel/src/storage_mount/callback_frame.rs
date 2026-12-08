@@ -178,10 +178,17 @@ pub(super) async fn write_response<W: AsyncWrite + Unpin>(
     for mut remaining in [prefix.as_slice(), bytes.as_slice()] {
         while !remaining.is_empty() {
             let written = poll_reply(lease, requires_live, stream.write(remaining)).await?;
-            if written == 0 {
+            let Some(rest) = super::lease_authority::callback::reply_remainder(remaining, written)
+            else {
+                if written > remaining.len() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "mount callback writer reported writing past the supplied buffer",
+                    ));
+                }
                 return Err(io::ErrorKind::WriteZero.into());
-            }
-            remaining = &remaining[written..];
+            };
+            remaining = rest;
         }
     }
     poll_reply(lease, requires_live, stream.flush()).await

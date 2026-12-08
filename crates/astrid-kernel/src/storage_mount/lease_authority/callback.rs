@@ -5,15 +5,31 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Advance only over the bytes reported written by a successful poll.
+pub(crate) fn reply_remainder(bytes: &[u8], written: usize) -> (out: Option<&[u8]>)
+    ensures
+        out.is_some() == (0 < written <= bytes.len()),
+        out matches Some(rest) ==> rest@ == bytes@.skip(written as int)
+            && rest.len() < bytes.len(),
+{
+    if written == 0 || written > bytes.len() { None } else { Some(bytes.split_at(written).1) }
+}
+
 pub(crate) open spec fn frame_prefix(value: u32) -> Seq<u8> {
-    seq![(value >> 24) as u8, (value >> 16) as u8, (value >> 8) as u8, value as u8]
+    seq![(value >> 24) as u8, ((value >> 16) & 0xff) as u8,
+        ((value >> 8) & 0xff) as u8, (value & 0xff) as u8]
 }
 
 /// Encode the length of the exact body selected by the reply writer.
 pub(crate) fn encode_frame_prefix(value: u32) -> (bytes: [u8; 4])
     ensures bytes@ == frame_prefix(value),
 {
-    [(value >> 24) as u8, (value >> 16) as u8, (value >> 8) as u8, value as u8]
+    [
+        (value >> 24) as u8,
+        ((value >> 16) & 0xff) as u8,
+        ((value >> 8) & 0xff) as u8,
+        (value & 0xff) as u8,
+    ]
 }
 
 /// Decode the four wire bytes in network order.
@@ -24,8 +40,8 @@ pub(crate) fn decode_frame_prefix(bytes: [u8; 4]) -> (value: u32)
     let value = (u32::from(first) << 24) | (u32::from(second) << 16)
         | (u32::from(third) << 8) | u32::from(fourth);
     assert(frame_prefix(value) =~= bytes@) by {
-        assert((value >> 24) as u8 == first && (value >> 16) as u8 == second
-            && (value >> 8) as u8 == third && value as u8 == fourth)
+        assert((value >> 24) as u8 == first && ((value >> 16) & 0xff) as u8 == second
+            && ((value >> 8) & 0xff) as u8 == third && (value & 0xff) as u8 == fourth)
             by (bit_vector) requires value == ((first as u32) << 24 | (second as u32) << 16
                 | (third as u32) << 8 | fourth as u32);
     }
@@ -45,9 +61,9 @@ pub(crate) fn request_frame_length(bytes: [u8; 4], limit: usize) -> (length: Opt
         assert forall|other: u32| #[trigger] frame_prefix(other) == bytes@ implies other == declared by {
             assert(other == declared) by (bit_vector) requires
                 (other >> 24) as u8 == (declared >> 24) as u8,
-                (other >> 16) as u8 == (declared >> 16) as u8,
-                (other >> 8) as u8 == (declared >> 8) as u8,
-                other as u8 == declared as u8;
+                ((other >> 16) & 0xff) as u8 == ((declared >> 16) & 0xff) as u8,
+                ((other >> 8) & 0xff) as u8 == ((declared >> 8) & 0xff) as u8,
+                (other & 0xff) as u8 == (declared & 0xff) as u8;
         }
     }
     if u64::from(declared) <= limit as u64 { Some(declared as usize) } else { None }

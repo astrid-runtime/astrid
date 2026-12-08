@@ -293,6 +293,10 @@ the limit. The reply writer uses the matching checked prefix encoder after
 bounding the serialized body length. The verifier composes both functions
 for every representable length and receiver limit. The native adapter
 supplies the four bytes read from the socket and writes the framed response.
+After each successful write poll, checked code advances by exactly the
+reported count and retains the original unsent suffix. A zero count or a
+count beyond the buffer stops the write. The transport remains responsible
+for reporting how many bytes it actually accepted.
 For V2, checked code carries the original request ID and
 lease token through successful decoding and propagates decoder errors. The
 checked callback gate consumes the decoded operation.
