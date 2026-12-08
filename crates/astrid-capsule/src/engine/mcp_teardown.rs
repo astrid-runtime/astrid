@@ -70,9 +70,9 @@ pub(super) struct McpTeardown {
 ///
 /// Dropping the guard releases a cleanup worker that was already elected.
 /// It does not elect one. The worker parks until this guard settles. The
-/// only bound on that wait is the kernel's activation timeout of 30 seconds
-/// (`activate_and_wait_ready` in `astrid-kernel`). A
-/// forgotten activation future parks cleanup until that timeout.
+/// only bound on that wait is the activation timeout fixed in
+/// `activate_and_wait_ready` (`crates/astrid-kernel/src/lib.rs`). A forgotten
+/// activation future parks cleanup until that timeout.
 ///
 /// The guarded interleaving is component hardening. `activate` takes
 /// `&mut self` and engines are owned values, so the kernel's cancel and
@@ -145,13 +145,13 @@ impl McpTeardown {
             // Subscribe before testing the hold so the worker wakes even if
             // activation releases it before the worker polls the notification.
             // The worker then parks until the activation guard settles. This
-            // loop does not time that park out. The only bound is the kernel's
-            // 30-second activation timeout (`activate_and_wait_ready` in
-            // `astrid-kernel`). A forgotten activation
-            // future parks cleanup until that timeout. The wait is component
-            // hardening: `activate` takes `&mut self` and engines are owned
-            // values, so the kernel's cancel and unload paths cannot overlap
-            // a live activation today.
+            // loop does not time that park out. The only bound is the
+            // activation timeout fixed in `activate_and_wait_ready`
+            // (`crates/astrid-kernel/src/lib.rs`). A forgotten activation
+            // future parks cleanup until that function's timeout. The wait is
+            // component hardening: `activate` takes `&mut self` and engines
+            // are owned values, so the kernel's cancel and unload paths
+            // cannot overlap a live activation today.
             loop {
                 let released = state.activation_released.notified();
                 if !state.lock_lifecycle().activation_held {
