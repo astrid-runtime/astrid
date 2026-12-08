@@ -31,7 +31,7 @@ impl MountTable {
     }
 
     #[cfg(any(target_os = "linux", test))]
-    fn parse(bytes: &[u8]) -> io::Result<Self> {
+    pub(super) fn parse(bytes: &[u8]) -> io::Result<Self> {
         let mut paths = Vec::new();
         let complete = bytes.strip_suffix(b"\n").ok_or_else(invalid_table)?;
         for line in complete.split(|byte| *byte == b'\n') {
