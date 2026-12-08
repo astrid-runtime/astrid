@@ -463,8 +463,8 @@ pub struct HostState {
     /// System Event Bus for IPC publish/subscribe.
     pub event_bus: astrid_events::EventBus,
     /// Listener lifecycle authority. Absent publishers record no connection.
-    /// Across crates only `Kernel::client_lifecycle_publisher` reaches this publisher; the daemon
-    /// uses it at `astrid-daemon/src/lib.rs:391` to build `NativeUplink`, and nothing else does.
+    /// Engine load in `engine/wasm/mod.rs` copies the context field here: it
+    /// reads the context, then places that publisher in the host-state literal.
     pub(crate) client_lifecycle: Option<Arc<astrid_events::ClientLifecyclePublisher>>,
     /// Private secret replies; unset until an authenticated responder is bound.
     pub secret_elicits: Option<Arc<crate::elicitation::PendingSecretElicits>>,

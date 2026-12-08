@@ -726,8 +726,8 @@ pub struct CapsuleContext {
     pub process_storage_mount_broker: Option<Arc<dyn ProcessStorageMountBroker>>,
     pub kv: ScopedKvStore,
     pub event_bus: Arc<EventBus>,
-    /// Across crates only `Kernel::client_lifecycle_publisher` reaches this publisher; the daemon
-    /// uses it at `astrid-daemon/src/lib.rs:391` to build `NativeUplink`, and nothing else does.
+    /// Written by the kernel capsule runtime in `capsule_runtime.rs`.
+    /// Engine load copies it into host state in `engine/wasm/mod.rs`.
     pub(crate) client_lifecycle: Option<Arc<ClientLifecyclePublisher>>,
     /// Private secret replies. Enable only with an authenticated responder.
     /// Unset contexts retain the existing CLI/TUI elicitation transport.

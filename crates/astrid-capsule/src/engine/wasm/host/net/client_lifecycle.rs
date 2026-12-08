@@ -173,6 +173,13 @@ impl Drop for SignedLifecycle {
 /// host-verified `principal`. The host is trusted, so this bypasses the
 /// guest-facing publish capability/quota gates — but the principal is never
 /// guest-controlled, so the anti-forge boundary is preserved.
+///
+/// Return value of [`ClientLifecyclePublisher::publish`].
+///
+/// `true` means the bus accepted the publisher and `publish_authorized` ran.
+/// The lifecycle observer is notified only for lifecycle topics, which are the
+/// only topics production callers send. A private-prompt or audit-topic event
+/// can still return `true` without notifying that observer.
 #[must_use]
 pub(crate) fn publish_lifecycle(
     publisher: &ClientLifecyclePublisher,

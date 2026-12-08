@@ -22,9 +22,11 @@ impl ClientLifecyclePublisher {
     /// Publish one lifecycle transition.
     ///
     /// Returns `false` when this bus did not issue the publisher. Nothing is
-    /// broadcast in that case. A matching publisher returns `true` after the
-    /// lifecycle registry and the ordinary broadcast both run, even when no
-    /// broadcast receiver is waiting.
+    /// broadcast in that case. `true` means this bus accepted the publisher and
+    /// `publish_authorized` ran. The lifecycle observer is notified only for
+    /// lifecycle topics, which are the only topics production callers send. A
+    /// private-prompt or audit-topic event is dropped inside that call while
+    /// `true` is still returned.
     #[must_use]
     pub fn publish(&self, bus: &EventBus, metadata: EventMetadata, message: IpcMessage) -> bool {
         if !bus

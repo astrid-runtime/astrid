@@ -207,6 +207,8 @@ pub struct NativeUplink {
     /// Kernel event bus.
     pub event_bus: Arc<EventBus>,
     /// Authority to publish listener lifecycle on [`Self::event_bus`].
+    /// The daemon builds this from `Kernel::client_lifecycle_publisher`.
+    /// It is not the capsule context field or the host-state copy.
     pub client_lifecycle: Arc<ClientLifecyclePublisher>,
     /// Daemon shutdown signal.
     pub shutdown: tokio::sync::watch::Receiver<bool>,
@@ -927,6 +929,12 @@ fn publish_listener_transition(
     }
 }
 
+/// Return value of [`ClientLifecyclePublisher::publish`].
+///
+/// `true` means the bus accepted the publisher and `publish_authorized` ran.
+/// The lifecycle observer is notified only for lifecycle topics, which are the
+/// only topics production callers send. A private-prompt or audit-topic event
+/// can still return `true` without notifying that observer.
 #[must_use]
 pub(crate) fn publish_lifecycle(
     publisher: &ClientLifecyclePublisher,
