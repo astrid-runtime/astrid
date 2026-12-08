@@ -156,3 +156,14 @@ pub mod test_support {
         )
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+impl context::CapsuleContext {
+    /// Listener lifecycle publisher installed on this context, if any.
+    #[must_use]
+    pub fn client_lifecycle_publisher(
+        &self,
+    ) -> Option<&std::sync::Arc<astrid_events::ClientLifecyclePublisher>> {
+        self.client_lifecycle.as_ref()
+    }
+}
