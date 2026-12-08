@@ -301,21 +301,9 @@ fn inspect_provider_receipt(
     root: &Path,
     record: &LaunchRecord,
     role: ProviderRole,
-    #[cfg(any(target_os = "linux", target_os = "macos"))] mounts: &MountTable,
-    #[cfg(any(target_os = "linux", target_os = "macos"))] canonical_root: &Path,
-) -> Option<ProcessObservation> {
+) -> Option<(ProviderReceipt, ProcessObservation)> {
     match read_provider_receipt(root, record, role) {
         Ok(receipt) => {
-            #[cfg(target_os = "linux")]
-            let source_matches = mounts.matches_process_projection(
-                &canonical_root.join(role.mountpoint_name()),
-                astrid_core::storage_provider::StorageMountId::from_uuid(receipt.mount_id),
-            );
-            #[cfg(target_os = "macos")]
-            let source_matches = mounts.matches_fskit_resource(
-                &canonical_root.join(role.mountpoint_name()),
-                &super::super::private_mount_resource_root().join(receipt.mount_id.to_string()),
-            );
             let observation = observe_process(receipt.pid, &receipt.start);
             tracing::warn!(
                 projection = %receipt.projection, ?role,
@@ -323,12 +311,7 @@ fn inspect_provider_receipt(
                 provider_observation = ?observation,
                 "Found a retained projection provider receipt"
             );
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            tracing::debug!(
-                projection = %receipt.projection, ?role, source_matches,
-                "Compared the native mount source with the retained lease"
-            );
-            Some(observation)
+            Some((receipt, observation))
         },
         Err(error) => {
             tracing::warn!(
@@ -397,6 +380,37 @@ pub(super) fn record_provider(
     )
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn observe_mounted_provider_ownership(
+    canonical_root: &Path,
+    mounts: &MountTable,
+    providers: &[&ProviderReceipt],
+) {
+    let owned: Vec<_> = providers
+        .iter()
+        .filter_map(|receipt| {
+            let path = canonical_root.join(receipt.role.mountpoint_name());
+            #[cfg(target_os = "linux")]
+            let matches = mounts.matches_process_projection(
+                &path,
+                astrid_core::storage_provider::StorageMountId::from_uuid(receipt.mount_id),
+            );
+            #[cfg(target_os = "macos")]
+            let matches = mounts.matches_fskit_resource(
+                &path,
+                &super::super::private_mount_resource_root().join(receipt.mount_id.to_string()),
+            );
+            matches.then_some(path)
+        })
+        .collect();
+    let paths: Vec<_> = owned.iter().map(std::path::PathBuf::as_path).collect();
+    let fully_owned = mounts.subtree_has_only_owned_mounts(canonical_root, &paths);
+    tracing::debug!(
+        root = %canonical_root.display(), ?owned, fully_owned,
+        "Compared retained mount sources with recorded provider roles"
+    );
+}
+
 fn report_process_lifetime(
     root: &Path,
     record: &LaunchRecord,
@@ -408,29 +422,34 @@ fn report_process_lifetime(
         if mounts.at(&canonical_root.join(role.receipt_name())) != MountObservation::Absent {
             return None;
         }
-        inspect_provider_receipt(
-            root,
-            record,
-            role,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            mounts,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            canonical_root,
-        )
+        inspect_provider_receipt(root, record, role)
     };
     let daemon = record.observe_parent();
     let has_shared = record.mountpoints.fleet_shared.is_some();
+    let workspace = observe_provider(ProviderRole::Workspace);
+    let owner = observe_provider(ProviderRole::Owner);
+    let shared = has_shared
+        .then(|| observe_provider(ProviderRole::Shared))
+        .flatten();
     let all_processes_gone = all_recorded_processes_gone(
         &daemon,
-        observe_provider(ProviderRole::Workspace),
-        observe_provider(ProviderRole::Owner),
-        if has_shared {
-            observe_provider(ProviderRole::Shared)
-        } else {
-            None
-        },
+        workspace
+            .as_ref()
+            .map(|(_, observation)| observation.clone()),
+        owner.as_ref().map(|(_, observation)| observation.clone()),
+        shared.as_ref().map(|(_, observation)| observation.clone()),
         has_shared,
     );
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if all_processes_gone {
+        let providers = [workspace.as_ref(), owner.as_ref(), shared.as_ref()];
+        let providers: Vec<_> = providers
+            .into_iter()
+            .flatten()
+            .map(|(receipt, _)| receipt)
+            .collect();
+        observe_mounted_provider_ownership(canonical_root, mounts, &providers);
+    }
     tracing::debug!(
         projection = %record.projection,
         parent_observation = ?daemon, all_processes_gone,

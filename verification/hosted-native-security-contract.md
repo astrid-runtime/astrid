@@ -412,6 +412,12 @@ between record removals, checkpoint-only replay requires both
 root names to be absent. Native Windows execution and crash durability of the
 OS operations, mounted-provider detachment, and Unix retirement remain open.
 
+Unix startup also compares the whole observed projection subtree to the
+unstacked provider sources identified by the exited processes' receipts. The
+checked row predicate accepts an in-tree row only for an exact owned path.
+The traversal and native source evidence remain adapter obligations. This
+classification is diagnostic pending a mount-identity-bound detach operation.
+
 Native mount callbacks decode a V1 operation directly or translate a V2 request
 to that operation. The request reader allocates a body buffer only after a
 checked decoder and comparison accept the exact big-endian length at or below

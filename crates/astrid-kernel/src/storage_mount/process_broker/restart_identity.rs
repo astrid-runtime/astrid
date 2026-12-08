@@ -94,6 +94,14 @@ fn source_bytes_equal(value: &[u8], expected: &[u8]) -> (equal: bool)
     true
 }
 
+/// An unrelated row is harmless. Every row inside the tree needs an exact owner.
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+pub(super) fn may_keep_mount_row(in_subtree: bool, exact_owner: bool) -> (accepted: bool)
+    ensures accepted == (!in_subtree || exact_owner),
+{
+    !in_subtree || exact_owner
+}
+
 /// Attach identities in the same order as the prepared mountpoints.
 pub(super) fn mountpoint_identities<I>(
     workspace: I, owner: I, shared: Option<I>,
@@ -176,7 +184,7 @@ pub(super) fn confirm_directory<I, E, Confirm: FnOnce(&I) -> Result<bool, E>>(
     if record_matches { confirm(held_identity) } else { Ok(false) }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ProcessObservation {
     SameInstance,
     DifferentInstance,

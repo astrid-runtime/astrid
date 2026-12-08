@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart classifies an unowned descendant mount as owned",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "    !in_subtree || exact_owner\n}", "    true\n}"),
+        ),
+        (
             "restart deletes recovery records without observing root absence",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(text, "let observed = observe_absence();", "let observed = Ok(true);"),

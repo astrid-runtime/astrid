@@ -93,6 +93,18 @@ impl MountTable {
             .any(|row| Path::new(OsStr::from_bytes(&row.path)).starts_with(root))
     }
 
+    /// Return whether every mounted path under the root has an exact owner.
+    /// An empty owned set permits only a fully unmounted subtree.
+    pub(super) fn subtree_has_only_owned_mounts(&self, root: &Path, owned: &[&Path]) -> bool {
+        self.rows.iter().all(|row| {
+            let path = Path::new(OsStr::from_bytes(&row.path));
+            super::restart_identity::may_keep_mount_row(
+                path.starts_with(root),
+                owned.contains(&path),
+            )
+        })
+    }
+
     fn at_rows(&self, path: &Path) -> impl Iterator<Item = &MountRow> {
         let bytes = path.as_os_str().as_bytes();
         self.rows.iter().filter(move |row| row.path == bytes)
@@ -257,6 +269,25 @@ mod tests {
         assert!(table.has_mount_in_subtree(Path::new("/projections/other-root")));
         assert!(!table.has_mount_in_subtree(Path::new("/projections/other")));
         assert!(!table.has_mount_in_subtree(Path::new("/projections/retained/owner")));
+    }
+
+    #[test]
+    fn subtree_ownership_refuses_unrecorded_nested_and_sibling_role_mounts() {
+        let root = Path::new("/projection");
+        let workspace = Path::new("/projection/workspace");
+        let rows = "24 1 0:2 / / rw - ext4 /dev/root rw\n25 24 0:3 / /projection/workspace rw - fuse.astrid source rw\n";
+        let table = MountTable::parse(rows.as_bytes()).unwrap();
+        assert!(table.subtree_has_only_owned_mounts(root, &[workspace]));
+        assert!(!table.subtree_has_only_owned_mounts(root, &[]));
+        for other in [
+            "/projection",
+            "/projection/workspace/nested",
+            "/projection/owner",
+        ] {
+            let rows = format!("{rows}26 25 0:4 / {other} rw - tmpfs tmpfs rw\n");
+            let table = MountTable::parse(rows.as_bytes()).unwrap();
+            assert!(!table.subtree_has_only_owned_mounts(root, &[workspace]));
+        }
     }
 
     #[test]
