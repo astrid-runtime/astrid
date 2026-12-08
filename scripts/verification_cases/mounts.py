@@ -18,6 +18,16 @@ from .common import (
 def consumer_defects():
     retirement = Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs")
     yield (
+        "mount cleanup loses the identity confirmed by retirement",
+        retirement,
+        lambda text: replace_once(
+            text,
+            "Ok(confirmed) => confirmed == id && cleanup.ensures((lease,), Ok(()))",
+            "Ok(confirmed) => cleanup.ensures((lease,), Ok(()))",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "mount listener may wait on an unrelated exit receiver",
         retirement,
         lambda text: replace_once(

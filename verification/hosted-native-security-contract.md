@@ -557,8 +557,10 @@ step between endpoint, manifest and directory cleanup. Both later stages receive
 the preceding error unchanged and does not call the next adapter after a
 failure. The checked retry step treats a path classified as missing as
 already cleaned. The composed proof preserves the first other error from
-endpoint, manifest or directory removal. The acknowledgement identifies
-the drained lease. Registry exclusion, filesystem cleanup and the platform's
+endpoint, manifest or directory removal. The cleanup and acknowledgement
+use the same checked subject. A successful acknowledgement identifies the
+drained lease, and the selected registry entry requires both native cleanup
+and exact removal to succeed. Registry exclusion, filesystem cleanup and the platform's
 error classification remain native adapter obligations.
 The orderly shutdown proof consumer drains the issuance gate, then seals
 the callback and connection gates of every lease in the snapshot before

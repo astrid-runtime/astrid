@@ -190,6 +190,31 @@ pub(crate) fn cleanup_before_removal<I, L, Cleanup, Remove>(
     Ok(true)
 }
 
+/// Bind the retirement receipt to the same subject passed to cleanup and removal.
+pub(crate) fn cleanup_and_acknowledge<I, L, Cleanup, Remove>(
+    id: I, lease: &L, observation: RegistryObservation, replaced: String,
+    cleanup: Cleanup, remove: Remove,
+) -> (receipt: Result<I, String>)
+    where Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L) -> Result<(), String>,
+    requires
+        observation is Selected ==> cleanup.requires((lease,)),
+        observation is Selected && cleanup.ensures((lease,), Ok(()))
+            ==> remove.requires((&id, lease)),
+    ensures match observation {
+        RegistryObservation::Absent => receipt == Ok(id),
+        RegistryObservation::Replacement => receipt == Err(replaced),
+        RegistryObservation::Selected => match receipt {
+            Ok(confirmed) => confirmed == id && cleanup.ensures((lease,), Ok(()))
+                && remove.ensures((&id, lease), Ok(())),
+            Err(error) => cleanup.ensures((lease,), Err(error))
+                || cleanup.ensures((lease,), Ok(())) && remove.ensures((&id, lease), Err(error)),
+        },
+    },
+{
+    let outcome = cleanup_before_removal(&id, lease, observation, replaced, cleanup, remove);
+    retirement_receipt(id, outcome)
+}
+
 /// Retry may treat a missing resource as completed. Preserve all other errors.
 pub(crate) fn absent_is_removed<E>(removal: Result<(), E>, absent: bool)
     -> (result: Result<(), E>)

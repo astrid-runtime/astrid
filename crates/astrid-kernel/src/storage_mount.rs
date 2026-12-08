@@ -827,8 +827,8 @@ fn remove_retired_lease(
             )
         },
     };
-    let result = lease_authority::retirement::cleanup_before_removal(
-        &id,
+    lease_authority::retirement::cleanup_and_acknowledge(
+        id,
         state,
         observation,
         format!("storage mount {id} was replaced during retirement"),
@@ -847,9 +847,8 @@ fn remove_retired_lease(
             }
             Ok(())
         },
-    );
-    lease_authority::retirement::retirement_receipt(id, result)
-        .map(|mount_id| MountRevocation { mount_id })
+    )
+    .map(|mount_id| MountRevocation { mount_id })
 }
 
 #[cfg(unix)]

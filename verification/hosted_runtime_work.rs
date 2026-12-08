@@ -468,9 +468,8 @@ fn finish_selected_mount_receipt<I, L, Cleanup, Remove>(id: I, lease: &L,
             || cleanup.ensures((lease,), Ok(())) && remove.ensures((&id, lease), Err(error)),
     },
 {
-    let outcome = crate::mount_retirement::cleanup_before_removal(&id, lease,
-        crate::mount_retirement::RegistryObservation::Selected, String::new(), cleanup, remove);
-    crate::mount_retirement::retirement_receipt(id, outcome)
+    crate::mount_retirement::cleanup_and_acknowledge(id, lease,
+        crate::mount_retirement::RegistryObservation::Selected, String::new(), cleanup, remove)
 }
 
 fn finish_drained_mount<I, L, Cleanup, Remove>(
@@ -585,7 +584,7 @@ fn native_mount_revocation_receipt(
         }
     },
 {
-    use crate::mount_retirement::{RegistryObservation, cleanup_before_removal, retirement_receipt};
+    use crate::mount_retirement::{RegistryObservation, cleanup_and_acknowledge};
     let Some((confirmed, retired)) = crate::mount_retirement::acknowledge_listener_drain(
         listener == Some(lease), (id, lease),
         |subject: (u64, u64)| -> (result: Option<(u64, u64)>)
@@ -601,7 +600,7 @@ fn native_mount_revocation_receipt(
     let observation = RegistryObservation::observe(current, &retired,
         |left: &u64, right: &u64| -> (matches: bool) ensures matches == (*left == *right)
         { *left == *right });
-    let outcome = cleanup_before_removal(&confirmed, &retired, observation, replaced,
+    cleanup_and_acknowledge(confirmed, &retired, observation, replaced,
         |selected: &u64| -> (out: Result<(), String>) requires *selected == lease
             ensures out == cleanup
         { cleanup },
@@ -609,8 +608,7 @@ fn native_mount_revocation_receipt(
             requires *receipt_id == id, *selected == lease
             ensures out == removal
         { removal },
-    );
-    retirement_receipt(confirmed, outcome)
+    )
 }
 
 // A mount callback has separate permits for its lifetime and its backend entry.
