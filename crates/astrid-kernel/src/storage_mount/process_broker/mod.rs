@@ -19,6 +19,8 @@ mod process_cleanup;
 #[cfg(any(unix, windows))]
 mod process_stop;
 #[cfg(any(unix, windows))]
+mod restart_record;
+#[cfg(any(unix, windows))]
 use process_cleanup::{ProjectionCleanupState, RunningProvider, cleanup_projection_state};
 #[cfg(all(test, any(unix, windows)))]
 mod process_cache_tests;
@@ -209,7 +211,8 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
         let process_root = kernel.astrid_home.run_dir().join("process-storage");
         astrid_core::platform_fs::ensure_private_directory(&process_root)
             .map_err(|error| format!("create process storage root: {error}"))?;
-        let mount_root = process_root.join(uuid::Uuid::new_v4().simple().to_string());
+        let projection_id = uuid::Uuid::new_v4();
+        let mount_root = process_root.join(projection_id.simple().to_string());
         astrid_core::platform_fs::ensure_private_directory(&mount_root)
             .map_err(|error| format!("validate process storage mount root: {error}"))?;
         // Armed until the branch lease exists. Pre-lease returns drop the
@@ -229,6 +232,15 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
                 "resolve process creation identity for provider lifetime".to_owned(),
             );
         };
+
+        if let Err(error) =
+            restart_record::record_launch(&mount_root, projection_id, parent_pid, &parent_start)
+        {
+            return pre_lease_failure(
+                projections,
+                format!("record process storage projection launch: {error}"),
+            );
+        }
 
         let provider = self.projection_provider_name();
         let paths = process_launch::ProjectionPaths {

@@ -140,6 +140,20 @@ async fn check_mount_for_launch_failure(fail_at: usize, fleet: bool) {
         "fail_at={fail_at} fleet={fleet}: fenced retry must not launch a provider"
     );
     assert_cleanup_fence_held(&fixture.broker, fail_at, fleet).await;
+    let root = fixture.kernel.astrid_home.run_dir().join("process-storage");
+    let projection = std::fs::read_dir(root).unwrap().next().unwrap().unwrap();
+    let record = projection.path().join(super::restart_record::RECORD_NAME);
+    astrid_core::platform_fs::validate_private_file(&record).unwrap();
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
+    let directory_id = uuid::Uuid::parse_str(projection.file_name().to_str().unwrap()).unwrap();
+    assert_eq!(record["projection"], serde_json::json!(directory_id));
+    assert_eq!(record["parent_pid"], std::process::id());
+    assert_eq!(
+        record["parent_start"],
+        serde_json::json!(parent_start_identity(std::process::id()).unwrap())
+    );
+
     let expected_leases = if fleet { 3 } else { 2 };
     assert_eq!(
         fixture.kernel.storage_mounts.len(),
