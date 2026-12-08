@@ -18,9 +18,12 @@ use async_trait::async_trait;
 use wasmtime::component::Resource;
 use wasmtime_wasi::p2::{DynPollable, Pollable, subscribe};
 
+use astrid_core::profile::device_sessions::DeviceSession;
+
+use super::tcp_listener_device::admit_listener_device;
 use super::{
     HostState, MAX_ACTIVE_STREAMS, PendingTcpAccepted, PendingTcpConnection, TcpListenerBinding,
-    TcpListenerSlot, audit_net_accept, map_io_err, record_net_denied,
+    TcpListenerSlot, audit_net_accept, map_io_err,
 };
 use crate::audit_sink::{HostAuditEvent, HostAuditOutcome, HostAuditSink};
 use crate::engine::wasm::bindings::astrid::net::host::{
@@ -123,7 +126,8 @@ impl TcpListenerBinding {
             &self.poll_caller,
             &self.principal,
             self.generation,
-        ) && !self.bound_principal_retired()
+        ) && crate::engine::wasm::host_state::PollCallerStamp::device_admitted(&self.poll_caller)
+            && !self.bound_principal_retired()
     }
 
     /// A missing map entry is not retirement. Only a cancelled token for the
@@ -345,23 +349,15 @@ impl HostState {
         ))
     }
 
-    fn admitted_tcp_listener(&self, rep: u32) -> Result<TcpListenerParts, ErrorCode> {
+    fn admitted_tcp_listener(
+        &self,
+        rep: u32,
+    ) -> Result<(TcpListenerParts, Option<DeviceSession>), ErrorCode> {
         let parts = self.tcp_listener_slot(rep)?;
         let (listener, _, _, binding) = &parts;
-        if let Some(reason) = binding.refusal(&self.effective_principal(), self.runtime_generation)
-        {
-            let local_addr = listener_endpoint(listener);
-            record_net_denied(
-                self,
-                HostAuditEvent::NetAccept {
-                    local_addr: &local_addr,
-                    peer_addr: UNACCEPTED_PEER,
-                },
-                reason,
-            );
-            return Err(ErrorCode::CapabilityDenied);
-        }
-        Ok(parts)
+        let device =
+            admit_listener_device(self, binding, &listener_endpoint(listener), UNACCEPTED_PEER)?;
+        Ok((parts, device))
     }
 
     fn register_accepted(
@@ -427,19 +423,16 @@ impl HostState {
         if accepted.reserved {
             self.pause_reserved_delivery(binding);
         }
-        if let Some(reason) = binding.refusal(&self.effective_principal(), self.runtime_generation)
-        {
-            record_net_denied(
-                self,
-                HostAuditEvent::NetAccept {
-                    local_addr: &accepted.local_addr,
-                    peer_addr: &accepted.peer_addr,
+        // Checked again after accept. The pre-accept session is still held by
+        // the caller, so retirement cannot finish in the gap this recheck closes.
+        let _rechecked =
+            match admit_listener_device(self, binding, &accepted.local_addr, &accepted.peer_addr) {
+                Ok(device) => device,
+                Err(error) => {
+                    self.discard_unadmitted_tcp(accepted);
+                    return Err(error);
                 },
-                reason,
-            );
-            self.discard_unadmitted_tcp(accepted);
-            return Err(ErrorCode::CapabilityDenied);
-        }
+            };
         let reserved = accepted.reserved;
         let local_addr = accepted.local_addr;
         let peer_addr = accepted.peer_addr;
@@ -556,7 +549,7 @@ fn allocate_tcp_readiness(
 impl HostTcpListener for HostState {
     fn accept(&mut self, self_: Resource<TcpListener>) -> Result<Resource<TcpStream>, ErrorCode> {
         self.rearm_resumed_invocation_token();
-        let (listener, pending, _, binding) = self.admitted_tcp_listener(self_.rep())?;
+        let ((listener, pending, _, binding), _device) = self.admitted_tcp_listener(self_.rep())?;
         let accepted = match self.admit_tcp_accept(pending)? {
             TcpAcceptAdmission::Full => return Err(ErrorCode::Quota),
             TcpAcceptAdmission::Reserved(connection) => {
@@ -574,7 +567,7 @@ impl HostTcpListener for HostState {
         timeout_ms: u64,
     ) -> Result<Option<Resource<TcpStream>>, ErrorCode> {
         self.rearm_resumed_invocation_token();
-        let (listener, pending, _, binding) = self.admitted_tcp_listener(self_.rep())?;
+        let ((listener, pending, _, binding), _device) = self.admitted_tcp_listener(self_.rep())?;
         match self.admit_tcp_accept(pending)? {
             TcpAcceptAdmission::Full => return Err(ErrorCode::Quota),
             TcpAcceptAdmission::Reserved(connection) => {
@@ -605,19 +598,15 @@ impl HostTcpListener for HostState {
         let (listener, pending, cancel_token, binding) = self
             .tcp_listener_slot(self_.rep())
             .expect("component model supplied a valid TCP listener resource");
-        if let Some(reason) = binding.refusal(&self.effective_principal(), self.runtime_generation)
-        {
-            let local_addr = listener_endpoint(&listener);
-            record_net_denied(
-                self,
-                HostAuditEvent::NetAccept {
-                    local_addr: &local_addr,
-                    peer_addr: UNACCEPTED_PEER,
-                },
-                reason,
-            );
-            return Err(wasmtime::Error::msg("TCP listener readiness denied"));
-        }
+        // Held until this subscription returns. The later accept is admitted
+        // from the session `astrid:io/poll` stores on the poll stamp.
+        let _device = admit_listener_device(
+            self,
+            &binding,
+            &listener_endpoint(&listener),
+            UNACCEPTED_PEER,
+        )
+        .map_err(|_| wasmtime::Error::msg("TCP listener readiness denied"))?;
         // Capture these before the table borrow. A method argument cannot
         // mutably borrow the table and immutably borrow the host together.
         let audit_sink = self.audit_sink.clone();

@@ -51,6 +51,9 @@ mod stream;
 mod tcp_listener;
 #[cfg(test)]
 mod tcp_listener_admission_tests;
+mod tcp_listener_device;
+#[cfg(test)]
+mod tcp_listener_device_tests;
 mod tcp_stream;
 mod udp_socket;
 mod unix_listener;

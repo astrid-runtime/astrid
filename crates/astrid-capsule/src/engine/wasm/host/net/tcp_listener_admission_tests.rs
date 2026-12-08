@@ -554,6 +554,7 @@ async fn list_poll_uses_the_published_caller() {
         &prepared.state.poll_caller,
         alice,
         prepared.state.runtime_generation,
+        Ok(None),
     );
     let listener_pollable = HostTcpListener::subscribe_readiness(
         &mut prepared.state,

@@ -31,12 +31,32 @@ use crate::engine::wasm::host_state::HostState;
 /// capsules but never raise it above this hard ceiling.
 const MAX_POLL_LIST: usize = 256;
 
-fn publish_poll_caller(state: &HostState) {
+fn publish_poll_caller(state: &HostState) -> PollDeviceHold {
+    // Take the session before the pollable future runs. `Pollable::ready`
+    // cannot see `HostState`. The hold keeps that session until this call
+    // returns, so device retirement cannot finish during accept and does not
+    // outlive the poll. `Ok(None)` stays admitted.
+    let device = state.begin_device_operation();
+    let stamp = std::sync::Arc::clone(&state.poll_caller);
     crate::engine::wasm::host_state::PollCallerStamp::publish(
-        &state.poll_caller,
+        &stamp,
         state.effective_principal(),
         state.runtime_generation,
+        device,
     );
+    PollDeviceHold { stamp }
+}
+
+/// Releases the device session when the poll call that published it returns.
+#[must_use = "dropping the hold releases the device session before the pollable runs"]
+struct PollDeviceHold {
+    stamp: std::sync::Arc<std::sync::Mutex<crate::engine::wasm::host_state::PollCallerStamp>>,
+}
+
+impl Drop for PollDeviceHold {
+    fn drop(&mut self) {
+        crate::engine::wasm::host_state::PollCallerStamp::release_device(&self.stamp);
+    }
 }
 
 /// Map a wasmtime error from the underlying wasmtime-wasi-io machinery
@@ -47,7 +67,7 @@ fn map_inner_err(err: wasmtime::Error) -> ErrorCode {
 
 impl astrid_poll::Host for HostState {
     fn poll(&mut self, pollables: Vec<Resource<Pollable>>) -> Result<Vec<u32>, ErrorCode> {
-        publish_poll_caller(self);
+        let _hold = publish_poll_caller(self);
         if pollables.is_empty() {
             return Err(ErrorCode::InvalidInput);
         }
@@ -114,7 +134,7 @@ impl astrid_poll::Host for HostState {
 impl astrid_poll::HostPollable for HostState {
     fn ready(&mut self, self_: Resource<Pollable>) -> bool {
         // The readiness future reads this stamp, so publish before it runs.
-        publish_poll_caller(self);
+        let _hold = publish_poll_caller(self);
         // Non-blocking and not audit-recorded. The sync shim calls
         // `in_tokio`, which panics on this entered worker. The async
         // future is `poll_immediate`, so the bridge returns without
@@ -130,7 +150,7 @@ impl astrid_poll::HostPollable for HostState {
     }
 
     fn block(&mut self, self_: Resource<Pollable>) -> Result<(), ErrorCode> {
-        publish_poll_caller(self);
+        let _hold = publish_poll_caller(self);
         let capsule_id = self.capsule_id.as_str().to_owned();
         let principal = self.effective_principal();
         let started = Instant::now();
