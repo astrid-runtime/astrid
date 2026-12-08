@@ -432,6 +432,8 @@ fn observe_mounted_provider_ownership(
     mounts: &MountTable,
     providers: &[&ProviderReceipt],
 ) {
+    #[cfg(target_os = "linux")]
+    let mut nonshared_attachments = true;
     let owned: Vec<_> = providers
         .iter()
         .filter_map(|receipt| {
@@ -443,7 +445,11 @@ fn observe_mounted_provider_ownership(
                     astrid_core::storage_provider::StorageMountId::from_uuid(receipt.mount_id),
                 )
                 .is_some_and(|expected| {
-                    opened_mount_id(&path).is_ok_and(|observed| observed == expected)
+                    let matches = opened_mount_id(&path).is_ok_and(|observed| observed == expected);
+                    if matches {
+                        nonshared_attachments &= mounts.mount_has_nonshared_parent(expected);
+                    }
+                    matches
                 });
             #[cfg(target_os = "macos")]
             let matches = mounts.matches_fskit_resource(
@@ -455,6 +461,11 @@ fn observe_mounted_provider_ownership(
         .collect();
     let paths: Vec<_> = owned.iter().map(std::path::PathBuf::as_path).collect();
     let fully_owned = mounts.subtree_has_only_owned_mounts(canonical_root, &paths);
+    #[cfg(target_os = "linux")]
+    tracing::debug!(
+        root = %canonical_root.display(), nonshared_attachments,
+        "Observed whether retained mounts have nonshared attachment parents"
+    );
     tracing::debug!(
         root = %canonical_root.display(), ?owned, fully_owned,
         "Compared retained mount sources with recorded provider roles"

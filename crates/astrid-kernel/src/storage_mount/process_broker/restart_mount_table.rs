@@ -12,12 +12,19 @@ pub(super) struct MountTable {
 
 struct MountRow {
     #[cfg(any(target_os = "linux", test))]
-    linux_id: Option<std::num::NonZeroU64>,
+    linux_attachment: Option<LinuxAttachment>,
     path: Vec<u8>,
     #[cfg(any(target_os = "linux", test))]
     fuse_source: Option<Vec<u8>>,
     #[cfg(target_os = "macos")]
     fskit_source: Option<Vec<u8>>,
+}
+
+#[cfg(any(target_os = "linux", test))]
+struct LinuxAttachment {
+    id: std::num::NonZeroU64,
+    parent: std::num::NonZeroU64,
+    shared: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -53,13 +60,22 @@ impl MountTable {
             let path = fields.next().ok_or_else(invalid_table)?;
             let options = fields.next().ok_or_else(invalid_table)?;
             let id = parse_mount_id(id)?;
-            if !decimal(parent) || !device_number(device) || options.is_empty() {
+            let parent = parse_mount_id(parent)?;
+            if !device_number(device) || options.is_empty() {
                 return Err(invalid_table());
             }
             let root = decode_path(root)?;
+            let mut shared = false;
             loop {
                 match fields.next() {
                     Some(b"-") => break,
+                    Some(field) if field.starts_with(b"shared:") => {
+                        if shared {
+                            return Err(invalid_table());
+                        }
+                        parse_mount_id(&field[b"shared:".len()..])?;
+                        shared = true;
+                    },
                     Some(field) if !field.is_empty() => {},
                     _ => return Err(invalid_table()),
                 }
@@ -76,7 +92,7 @@ impl MountTable {
                 return Err(invalid_table());
             }
             rows.push(MountRow {
-                linux_id: Some(id),
+                linux_attachment: Some(LinuxAttachment { id, parent, shared }),
                 path: decode_path(path)?,
                 // Direct kernel and fusermount paths can report different type strings.
                 fuse_source: (root == b"/" && matches!(filesystem, b"fuse" | b"fuse.astrid"))
@@ -139,11 +155,34 @@ impl MountTable {
         let expected = astrid_core::storage_filesystem::process_projection_fuse_source(mount);
         let mut rows = self.at_rows(path);
         match (rows.next(), rows.next()) {
-            (Some(row), None) if row.fuse_source.as_deref() == Some(expected.as_bytes()) => {
-                row.linux_id
-            },
+            (Some(row), None) if row.fuse_source.as_deref() == Some(expected.as_bytes()) => row
+                .linux_attachment
+                .as_ref()
+                .map(|attachment| attachment.id),
             _ => None,
         }
+    }
+
+    /// A shared attachment parent can propagate an unmount to its peers.
+    /// Require unambiguous child and parent rows in this snapshot.
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn mount_has_nonshared_parent(&self, mount: std::num::NonZeroU64) -> bool {
+        let mut attachments = self
+            .rows
+            .iter()
+            .filter_map(|row| row.linux_attachment.as_ref());
+        let Some(attachment) = attachments.find(|row| row.id == mount) else {
+            return false;
+        };
+        if attachment.parent == attachment.id || attachments.any(|row| row.id == mount) {
+            return false;
+        }
+        let mut parents = self
+            .rows
+            .iter()
+            .filter_map(|row| row.linux_attachment.as_ref())
+            .filter(|row| row.id == attachment.parent);
+        matches!((parents.next(), parents.next()), (Some(parent), None) if !parent.shared)
     }
 
     #[cfg(target_os = "macos")]
@@ -261,6 +300,30 @@ mod tests {
     }
 
     #[test]
+    fn detachment_parent_must_be_present_unique_and_nonshared() {
+        let id = std::num::NonZeroU64::new(25).unwrap();
+        let target = "25 24 0:3 / /projection/workspace rw - fuse.astrid source rw\n";
+        for (parent, allowed) in [
+            ("24 1 0:2 / / rw - ext4 /dev/root rw\n", true),
+            ("24 1 0:2 / / rw shared:7 - ext4 /dev/root rw\n", false),
+            ("24 1 0:2 / / rw master:7 - ext4 /dev/root rw\n", true),
+            (
+                "24 1 0:2 / / rw master:7 shared:9 - ext4 /dev/root rw\n",
+                false,
+            ),
+            ("", false),
+        ] {
+            let table = MountTable::parse(format!("{parent}{target}").as_bytes()).unwrap();
+            assert_eq!(table.mount_has_nonshared_parent(id), allowed);
+        }
+        let parent = "24 1 0:2 / / rw - ext4 /dev/root rw\n";
+        let duplicate = MountTable::parse(format!("{parent}{target}{parent}").as_bytes()).unwrap();
+        assert!(!duplicate.mount_has_nonshared_parent(id));
+        let malformed = format!("24 1 0:2 / / rw shared:no - ext4 /dev/root rw\n{target}");
+        assert!(MountTable::parse(malformed.as_bytes()).is_err());
+    }
+
+    #[test]
     fn same_projection_source_at_same_path_can_have_distinct_mount_ids() {
         let mount = astrid_core::storage_provider::StorageMountId::new();
         let path = Path::new("/projection/workspace");
@@ -342,7 +405,7 @@ mod tests {
         let workspace = Path::new("/projection/workspace");
         let row = || MountRow {
             path: workspace.as_os_str().as_bytes().to_vec(),
-            linux_id: None,
+            linux_attachment: None,
             fuse_source: None,
             fskit_source: Some(resource.as_os_str().as_bytes().to_vec()),
         };
