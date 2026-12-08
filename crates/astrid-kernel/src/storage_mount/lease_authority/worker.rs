@@ -3,6 +3,15 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Transfer owned work to the scheduler and return its waiting handle.
+pub(crate) fn handoff<P, H, Spawn>(payload: P, spawn: Spawn) -> (handle: H)
+    where Spawn: FnOnce(P) -> H,
+    requires spawn.requires((payload,)),
+    ensures spawn.ensures((payload,), handle),
+{
+    spawn(payload)
+}
+
 /// Only a successful backend completion produces a receipt for this mount.
 pub(crate) fn sync_receipt<I, E, Lease, Complete>(
     id: I, lease: &Lease, completion: Result<(), E>, complete: Complete,

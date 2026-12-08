@@ -528,6 +528,23 @@ fn refuse_queued_mount_effect<G, P, E, R, F>(
         .run_matching(permit, |_, _| true, sink)
 }
 
+// The scheduling adapter puts authority in the queued task and gives the
+// caller only the waiter. Cancelling that waiter cannot drain a sealed gate.
+fn cancelled_mount_waiter_keeps_queued_admission<P, W>(
+    state: &mut State, payload: P, waiter: W,
+) -> (queued: P)
+    requires old(state).parts() == (false, 1usize),
+    ensures queued == payload, final(state).parts() == (true, 1usize),
+{
+    let (_cancelled_waiter, queued) = crate::worker::handoff(payload,
+        |work: P| -> (scheduled: (W, P)) ensures scheduled == (waiter, work)
+        { (waiter, work) });
+    state.close();
+    let drain = state.observe_drain();
+    assert(drain.is_none());
+    queued
+}
+
 // A permit is present, but the gate identity comparator refuses it.
 fn refuse_wrong_mount_gate<G, E, P, R, F, M>(
     guard: G, effect: E, permit: P, compare: M, sink: F,

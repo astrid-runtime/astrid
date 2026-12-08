@@ -946,6 +946,12 @@ def consumer_defects():
         )
     consumer = Path("verification/hosted_lease_model.rs")
     yield (
+        "mount task handoff loses the original owned payload",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(source, "ensures spawn.ensures((payload,), handle),", "ensures true,"),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "queued mount worker loses the sealed permit refusal guarantee",
         Path("crates/astrid-kernel/src/runtime_work/state.rs"),
         lambda source: replace_once(
