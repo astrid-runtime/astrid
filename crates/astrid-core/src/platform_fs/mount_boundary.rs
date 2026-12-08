@@ -58,6 +58,11 @@ impl MountId {
     }
 
     #[cfg(target_os = "linux")]
+    pub(crate) const fn get(self) -> std::num::NonZeroU64 {
+        self.0
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) fn require_same(self, file: &File, path: &std::path::Path) -> io::Result<()> {
         if Self::of(file)? != self {
             return Err(io::Error::new(

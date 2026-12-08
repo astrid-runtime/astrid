@@ -25,6 +25,15 @@ mod staging_scope;
 
 #[cfg(unix)]
 use mount_boundary::MountBoundary;
+/// Read the Linux mount ID attached to this live filesystem descriptor.
+///
+/// # Errors
+/// Returns an error when procfs cannot supply an unambiguous mount ID.
+#[cfg(target_os = "linux")]
+pub fn linux_mount_id(file: &std::fs::File) -> io::Result<std::num::NonZeroU64> {
+    MountId::of(file).map(MountId::get)
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) use mount_boundary::MountId;
 #[cfg(all(test, target_os = "linux"))]

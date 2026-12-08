@@ -11,6 +11,8 @@ pub(super) struct MountTable {
 }
 
 struct MountRow {
+    #[cfg(any(target_os = "linux", test))]
+    linux_id: Option<std::num::NonZeroU64>,
     path: Vec<u8>,
     #[cfg(any(target_os = "linux", test))]
     fuse_source: Option<Vec<u8>>,
@@ -50,7 +52,8 @@ impl MountTable {
             let root = fields.next().ok_or_else(invalid_table)?;
             let path = fields.next().ok_or_else(invalid_table)?;
             let options = fields.next().ok_or_else(invalid_table)?;
-            if !decimal(id) || !decimal(parent) || !device_number(device) || options.is_empty() {
+            let id = parse_mount_id(id)?;
+            if !decimal(parent) || !device_number(device) || options.is_empty() {
                 return Err(invalid_table());
             }
             let root = decode_path(root)?;
@@ -73,6 +76,7 @@ impl MountTable {
                 return Err(invalid_table());
             }
             rows.push(MountRow {
+                linux_id: Some(id),
                 path: decode_path(path)?,
                 // Direct kernel and fusermount paths can report different type strings.
                 fuse_source: (root == b"/" && matches!(filesystem, b"fuse" | b"fuse.astrid"))
@@ -116,17 +120,30 @@ impl MountTable {
         }
     }
 
-    /// Compare the source of a single exact FUSE row with the retained lease.
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(test)]
     pub(super) fn matches_process_projection(
         &self,
         path: &Path,
         mount: astrid_core::storage_provider::StorageMountId,
     ) -> bool {
+        self.process_projection_mount_id(path, mount).is_some()
+    }
+
+    /// Identify one unstacked FUSE mount that matches the exact retained lease.
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn process_projection_mount_id(
+        &self,
+        path: &Path,
+        mount: astrid_core::storage_provider::StorageMountId,
+    ) -> Option<std::num::NonZeroU64> {
         let expected = astrid_core::storage_filesystem::process_projection_fuse_source(mount);
         let mut rows = self.at_rows(path);
-        matches!((rows.next(), rows.next()), (Some(row), None)
-            if row.fuse_source.as_deref() == Some(expected.as_bytes()))
+        match (rows.next(), rows.next()) {
+            (Some(row), None) if row.fuse_source.as_deref() == Some(expected.as_bytes()) => {
+                row.linux_id
+            },
+            _ => None,
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -135,6 +152,17 @@ impl MountTable {
         matches!((rows.next(), rows.next()), (Some(row), None)
             if row.fskit_source.as_deref() == Some(resource.as_os_str().as_bytes()))
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_mount_id(bytes: &[u8]) -> io::Result<std::num::NonZeroU64> {
+    if !decimal(bytes) {
+        return Err(invalid_table());
+    }
+    std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(invalid_table)
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -233,6 +261,26 @@ mod tests {
     }
 
     #[test]
+    fn same_projection_source_at_same_path_can_have_distinct_mount_ids() {
+        let mount = astrid_core::storage_provider::StorageMountId::new();
+        let path = Path::new("/projection/workspace");
+        let snapshot = |id| {
+            MountTable::parse(format!(
+            "24 1 0:2 / / rw - ext4 /dev/root rw\n{id} 24 0:3 / /projection/workspace rw - fuse.astrid astrid-projection:{mount} rw\n"
+        ).as_bytes())
+        };
+        for id in [25, 26] {
+            assert_eq!(
+                snapshot(id)
+                    .unwrap()
+                    .process_projection_mount_id(path, mount),
+                std::num::NonZeroU64::new(id),
+            );
+        }
+        assert!(snapshot(0).is_err());
+    }
+
+    #[test]
     fn subtree_ownership_refuses_unrecorded_nested_and_sibling_role_mounts() {
         let root = Path::new("/projection");
         let workspace = Path::new("/projection/workspace");
@@ -294,6 +342,7 @@ mod tests {
         let workspace = Path::new("/projection/workspace");
         let row = || MountRow {
             path: workspace.as_os_str().as_bytes().to_vec(),
+            linux_id: None,
             fuse_source: None,
             fskit_source: Some(resource.as_os_str().as_bytes().to_vec()),
         };

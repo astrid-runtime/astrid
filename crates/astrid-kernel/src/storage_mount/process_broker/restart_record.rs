@@ -411,6 +411,21 @@ pub(super) fn record_provider(
     )
 }
 
+#[cfg(target_os = "linux")]
+fn opened_mount_id(path: &Path) -> io::Result<std::num::NonZeroU64> {
+    use nix::fcntl::{OFlag, open};
+    use nix::sys::stat::Mode;
+
+    let file = open(
+        path,
+        OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )
+    .map(std::fs::File::from)
+    .map_err(|error| io::Error::from_raw_os_error(error as i32))?;
+    astrid_core::platform_fs::linux_mount_id(&file)
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn observe_mounted_provider_ownership(
     canonical_root: &Path,
@@ -422,10 +437,14 @@ fn observe_mounted_provider_ownership(
         .filter_map(|receipt| {
             let path = canonical_root.join(receipt.role.mountpoint_name());
             #[cfg(target_os = "linux")]
-            let matches = mounts.matches_process_projection(
-                &path,
-                astrid_core::storage_provider::StorageMountId::from_uuid(receipt.mount_id),
-            );
+            let matches = mounts
+                .process_projection_mount_id(
+                    &path,
+                    astrid_core::storage_provider::StorageMountId::from_uuid(receipt.mount_id),
+                )
+                .is_some_and(|expected| {
+                    opened_mount_id(&path).is_ok_and(|observed| observed == expected)
+                });
             #[cfg(target_os = "macos")]
             let matches = mounts.matches_fskit_resource(
                 &path,
