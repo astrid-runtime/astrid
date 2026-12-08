@@ -49,7 +49,7 @@ struct LaunchRecord {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum ParentObservation {
+enum ProcessObservation {
     SameInstance,
     DifferentInstance,
     #[cfg(unix)]
@@ -118,26 +118,30 @@ impl LaunchRecord {
             && fleet_shared.is_none_or(|status| status == Some(MountObservation::Absent))
     }
 
-    #[cfg(unix)]
-    fn observe_parent(&self) -> ParentObservation {
-        match parent_start_identity(self.parent_pid).as_deref() {
-            Some(start) if start == self.parent_start => ParentObservation::SameInstance,
-            Some(_) => ParentObservation::DifferentInstance,
-            #[cfg(unix)]
-            None if super::process_identity::parent_pid_is_absent(self.parent_pid) => {
-                ParentObservation::AbsentAtObservation
-            },
-            None => ParentObservation::Unavailable,
-        }
+    fn observe_parent(&self) -> ProcessObservation {
+        observe_process(self.parent_pid, &self.parent_start)
     }
-    #[cfg(windows)]
-    fn observe_parent(&self) -> ParentObservation {
-        match super::process_identity::parent_start_and_exit(self.parent_pid) {
-            Some((start, _)) if start != self.parent_start => ParentObservation::DifferentInstance,
-            Some((_, true)) => ParentObservation::ExitedInstance,
-            Some((_, false)) => ParentObservation::SameInstance,
-            None => ParentObservation::Unavailable,
-        }
+}
+
+#[cfg(unix)]
+fn observe_process(pid: u32, expected_start: &str) -> ProcessObservation {
+    match parent_start_identity(pid).as_deref() {
+        Some(start) if start == expected_start => ProcessObservation::SameInstance,
+        Some(_) => ProcessObservation::DifferentInstance,
+        None if super::process_identity::parent_pid_is_absent(pid) => {
+            ProcessObservation::AbsentAtObservation
+        },
+        None => ProcessObservation::Unavailable,
+    }
+}
+
+#[cfg(windows)]
+fn observe_process(pid: u32, expected_start: &str) -> ProcessObservation {
+    match super::process_identity::parent_start_and_exit(pid) {
+        Some((start, _)) if start != expected_start => ProcessObservation::DifferentInstance,
+        Some((_, true)) => ProcessObservation::ExitedInstance,
+        Some((_, false)) => ProcessObservation::SameInstance,
+        None => ProcessObservation::Unavailable,
     }
 }
 
@@ -227,6 +231,7 @@ fn inspect_provider_receipt(root: &Path, record: &LaunchRecord, role: ProviderRo
         Ok(receipt) => tracing::warn!(
             projection = %receipt.projection, ?role,
             mount_id = %receipt.mount_id, provider_pid = receipt.pid,
+            provider_observation = ?observe_process(receipt.pid, &receipt.start),
             "Found a retained projection provider receipt"
         ),
         Err(error) => tracing::warn!(
@@ -479,8 +484,22 @@ mod tests {
             )
             .unwrap();
         };
+        receipt.pid = std::process::id();
+        receipt.start = parent_start_identity(receipt.pid).unwrap();
         write(ProviderRole::Workspace.receipt_name(), &receipt);
-        assert!(read_provider_receipt(&root, &launch, ProviderRole::Workspace).is_ok());
+        let reopened = read_provider_receipt(&root, &launch, ProviderRole::Workspace).unwrap();
+        assert_eq!(
+            observe_process(reopened.pid, &reopened.start),
+            ProcessObservation::SameInstance
+        );
+
+        receipt.start.push('0');
+        write(ProviderRole::Workspace.receipt_name(), &receipt);
+        let reopened = read_provider_receipt(&root, &launch, ProviderRole::Workspace).unwrap();
+        assert_eq!(
+            observe_process(reopened.pid, &reopened.start),
+            ProcessObservation::DifferentInstance
+        );
         write(ProviderRole::Owner.receipt_name(), &receipt);
         assert!(read_provider_receipt(&root, &launch, ProviderRole::Owner).is_err());
 
@@ -627,7 +646,7 @@ mod tests {
             .unwrap();
             let observation = read_launch(&root).unwrap().observe_parent();
             // PID reuse between the two native observations remains possible.
-            assert_ne!(observation, ParentObservation::SameInstance);
+            assert_ne!(observation, ProcessObservation::SameInstance);
         }
     }
 
@@ -644,11 +663,11 @@ mod tests {
             let start = parent_start_identity(pid).unwrap();
             record_launch(&root, projection, pid, &start, &prepare_test_layout(&root)).unwrap();
             let mut record = read_launch(&root).unwrap();
-            assert_eq!(record.observe_parent(), ParentObservation::SameInstance);
+            assert_eq!(record.observe_parent(), ProcessObservation::SameInstance);
             record.parent_start.push('0');
             assert_eq!(
                 record.observe_parent(),
-                ParentObservation::DifferentInstance
+                ProcessObservation::DifferentInstance
             );
             std::process::exit(EXIT_WITH_RECORD);
         }
@@ -683,16 +702,16 @@ mod tests {
         #[cfg(unix)]
         assert!(matches!(
             record.observe_parent(),
-            ParentObservation::AbsentAtObservation
-                | ParentObservation::Unavailable
-                | ParentObservation::DifferentInstance
+            ProcessObservation::AbsentAtObservation
+                | ProcessObservation::Unavailable
+                | ProcessObservation::DifferentInstance
         ));
         #[cfg(windows)]
         assert!(matches!(
             record.observe_parent(),
-            ParentObservation::ExitedInstance
-                | ParentObservation::Unavailable
-                | ParentObservation::DifferentInstance
+            ProcessObservation::ExitedInstance
+                | ProcessObservation::Unavailable
+                | ProcessObservation::DifferentInstance
         ));
         assert!(root.join(RECORD_NAME).is_file());
     }
