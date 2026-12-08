@@ -589,8 +589,8 @@ relation under concurrency is a production refinement obligation.
 The callback refinement uses the production liveness
 and operation admission functions and preserves the supplied lease and operation.
 The callback executor consumes a checked destination choice from the issued
-lease. The scope fixes the mount ID, requester identity and logical target at
-issuance. The backing captures the principal store,
+lease and derives the store from the backing returned with that choice.
+The scope fixes the mount ID, requester identity and logical target at issuance. The backing captures the principal store,
 runtime home and mutation lock at issue. Volume queries use that home.
 Filesystem operations preserve the issued target, lease, operation and access
 class. The checked backend selector routes only writes on the system owner root to

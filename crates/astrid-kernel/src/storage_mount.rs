@@ -1094,9 +1094,9 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
             else {
                 return failure("stale-lease", STALE_LEASE);
             };
-            let Some(store) = &backing.store else {
+            if backing.store.is_none() {
                 return failure("unavailable", "native principal store is unavailable");
-            };
+            }
             #[cfg(test)]
             if is_mutation {
                 tokio::runtime::Handle::current()
@@ -1114,7 +1114,7 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
                     state.admit_effect(),
                     |permit, (destination, _, _)| permit.belongs_to(&destination.lease.callbacks),
                     |_, _, (destination, operation, class)| {
-                        execute_prepared_filesystem(&destination, store, operation, class)
+                        execute_prepared_filesystem(&destination, operation, class)
                     },
                 )
                 .unwrap_or_else(|| failure("stale-lease", STALE_LEASE))
@@ -1126,7 +1126,6 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
 
 fn execute_prepared_filesystem(
     destination: &MountWorkerDestination<'_>,
-    store: &astrid_storage::RuntimePrincipalStore,
     operation: StorageFilesystemOperationV1,
     class: OperationClass,
 ) -> StorageFilesystemOutcomeV1 {
@@ -1136,6 +1135,9 @@ fn execute_prepared_filesystem(
         backing,
     } = destination;
     let (backing, backend) = target.backend_on(*backing, operation);
+    let Some(store) = &backing.store else {
+        return failure("unavailable", "native principal store is unavailable");
+    };
     #[cfg(test)]
     tokio::runtime::Handle::current().block_on(pause_worker_for_test(&state.effect_test_gate));
     let result = match backend {
