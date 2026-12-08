@@ -110,20 +110,23 @@ pub(super) enum ParentObservation {
     SameInstance,
     DifferentInstance,
     AbsentAtObservation,
+    ExitedInstance,
     Unavailable,
 }
 
 /// Keep an unavailable lookup distinct from a positive observation of PID reuse.
 pub(super) fn classify_parent(
-    expected: &str, observed: Option<&str>, pid_absent: bool,
+    expected: &str, observed: Option<&str>, pid_absent: bool, exited: bool,
 ) -> (result: ParentObservation)
     ensures
         result is Unavailable <==> (observed.is_none() && !pid_absent),
         result is AbsentAtObservation <==> (observed.is_none() && pid_absent),
-        result is SameInstance <==> (observed matches Some(start) && start@ == expected@),
+        result is SameInstance <==> (observed matches Some(start) && start@ == expected@ && !exited),
+        result is ExitedInstance <==> (observed matches Some(start) && start@ == expected@ && exited),
         result is DifferentInstance <==> (observed matches Some(start) && start@ != expected@),
 {
     match observed {
+        Some(start) if start == expected && exited => ParentObservation::ExitedInstance,
         Some(start) if start == expected => ParentObservation::SameInstance,
         Some(_) => ParentObservation::DifferentInstance,
         None if pid_absent => ParentObservation::AbsentAtObservation,

@@ -323,11 +323,13 @@ the record matches, the checked confirmation passes that exact identity to
 the native recheck and preserves its result. The recheck reopens the named
 root and compares it to the identity from the held read. The checked boot decision classifies the host observation as
 an exact start-identity match, a different identity, an observed absent PID,
-or an unavailable lookup. An absent PID requires both a missing start
+an exited original process, or an unavailable lookup. An absent PID requires both a missing start
 identity and a positive absence observation for that PID. On Unix the
 adapter accepts only an explicit kernel no-process response to signal zero.
-This is a point-in-time observation. The
-checked mountpoint observation calls the native adapter with the recorded
+Windows supplies the creation identity and the signaled state of the same
+process handle. The checked decision attributes exit to the original daemon
+only when that identity matches. Both platforms supply point-in-time
+observations. The checked mountpoint observation calls the native adapter with the recorded
 root, relative name, and exact child identity. It distinguishes a positive
 match, a mismatch, and an unavailable lookup. The Unix adapter opens the
 child relative to the verified root and checks the mount boundary. The

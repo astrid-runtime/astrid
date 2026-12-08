@@ -5,6 +5,7 @@ use std::{io, path::Path};
 use astrid_core::platform_fs::{DirectoryIdentity, private_directory_identity};
 
 use super::PreparedProcessMount;
+#[cfg(unix)]
 use super::process_identity::parent_start_identity;
 use super::restart_identity::{
     MountpointObservation, ParentObservation, RECORD_VERSION, classify_parent,
@@ -118,21 +119,20 @@ impl LaunchRecord {
     #[cfg(unix)]
     fn observe_parent(&self) -> ParentObservation {
         let observed = parent_start_identity(self.parent_pid);
-        #[cfg(unix)]
         let pid_absent =
             observed.is_none() && super::process_identity::parent_pid_is_absent(self.parent_pid);
-        #[cfg(windows)]
-        let pid_absent = false;
-        classify_parent(&self.parent_start, observed.as_deref(), pid_absent)
+        classify_parent(&self.parent_start, observed.as_deref(), pid_absent, false)
     }
+
     #[cfg(windows)]
     fn observe_parent(&self) -> ParentObservation {
-        match super::process_identity::parent_start_and_exit(self.parent_pid) {
-            Some((start, _)) if start != self.parent_start => ParentObservation::DifferentInstance,
-            Some((_, true)) => ParentObservation::ExitedInstance,
-            Some((_, false)) => ParentObservation::SameInstance,
-            None => ParentObservation::Unavailable,
-        }
+        let observed = super::process_identity::parent_start_and_exit(self.parent_pid);
+        classify_parent(
+            &self.parent_start,
+            observed.as_ref().map(|(start, _)| start.as_str()),
+            false,
+            observed.is_some_and(|(_, exited)| exited),
+        )
     }
 }
 
@@ -414,19 +414,35 @@ mod tests {
     #[test]
     fn unavailable_parent_lookup_does_not_classify_a_replacement() {
         assert_eq!(
-            classify_parent("start-instance", None, false),
+            classify_parent("start-instance", None, false, false),
             ParentObservation::Unavailable
+        );
+    }
+
+    #[test]
+    fn an_exit_observation_must_match_the_recorded_process() {
+        assert_eq!(
+            classify_parent("recorded", Some("recorded"), false, true),
+            ParentObservation::ExitedInstance,
+        );
+        assert_eq!(
+            classify_parent("recorded", Some("replacement"), false, true),
+            ParentObservation::DifferentInstance,
+        );
+        assert_eq!(
+            classify_parent("recorded", None, false, true),
+            ParentObservation::Unavailable,
         );
     }
 
     #[test]
     fn observed_pid_absence_does_not_override_creation_identity_evidence() {
         assert_eq!(
-            classify_parent("recorded", None, true),
+            classify_parent("recorded", None, true, false),
             ParentObservation::AbsentAtObservation,
         );
         assert_eq!(
-            classify_parent("recorded", Some("replacement"), true),
+            classify_parent("recorded", Some("replacement"), true, false),
             ParentObservation::DifferentInstance,
         );
     }

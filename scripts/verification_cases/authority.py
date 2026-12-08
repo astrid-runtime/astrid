@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart attributes a replacement process exit to the recorded daemon",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "Some(start) if start == expected && exited => ParentObservation::ExitedInstance,", "Some(_) if exited => ParentObservation::ExitedInstance,"),
+        ),
+        (
             "restart treats missing identity as daemon absence without kernel evidence",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(text, "None => ParentObservation::Unavailable,", "None => ParentObservation::AbsentAtObservation,"),
