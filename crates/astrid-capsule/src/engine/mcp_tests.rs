@@ -246,6 +246,7 @@ mod tests {
             #[cfg(not(target_family = "wasm"))]
             process_storage_mount_broker: None,
             event_bus: bus,
+            client_lifecycle: None,
             secret_elicits: None,
             kv,
             cli_socket_listener: None,
@@ -486,6 +487,7 @@ mod tests {
             #[cfg(not(target_family = "wasm"))]
             process_storage_mount_broker: None,
             event_bus: bus,
+            client_lifecycle: None,
             secret_elicits: None,
             kv,
             cli_socket_listener: None,

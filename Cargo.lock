@@ -809,6 +809,7 @@ dependencies = [
  "astrid-mcp",
  "astrid-runtime",
  "astrid-storage",
+ "astrid-uplink",
  "astrid-vfs",
  "async-trait",
  "base64 0.23.1",

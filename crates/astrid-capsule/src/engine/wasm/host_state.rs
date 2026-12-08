@@ -462,6 +462,8 @@ pub struct HostState {
     pub invocation_env_overlay: Option<HashMap<String, String>>,
     /// System Event Bus for IPC publish/subscribe.
     pub event_bus: astrid_events::EventBus,
+    /// Listener lifecycle authority. Absent publishers record no connection.
+    pub client_lifecycle: Option<Arc<astrid_events::ClientLifecyclePublisher>>,
     /// Private secret replies; unset until an authenticated responder is bound.
     pub secret_elicits: Option<Arc<crate::elicitation::PendingSecretElicits>>,
     /// Shared generation-publication fence for every routed subscription this
@@ -822,6 +824,8 @@ pub struct HostState {
     /// Distinct from [`connection_principals`](Self::connection_principals),
     /// which stores only authenticated principals (absence ⇒ `publish-as`
     /// anonymous fallback). The owning Store pairs accept with teardown.
+    /// Discarding the Store releases unsigned entries still in this map; a
+    /// reused Store sweeps them when its table is reset.
     pub client_connections: dashmap::DashMap<u32, astrid_core::principal::PrincipalId>,
     /// Bound loopback TCP listeners shared across a run-loop capsule's worker
     /// Stores, keyed by `(host, port)`. When `bind_workers > 1`, each of the N
