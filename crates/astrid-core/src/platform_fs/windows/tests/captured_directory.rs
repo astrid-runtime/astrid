@@ -81,7 +81,7 @@ fn removal_preserves_a_changed_private_receipt_and_accepts_an_absent_retry() {
 }
 
 #[test]
-fn sibling_absence_requires_the_captured_private_parent() {
+fn retired_open_checks_both_names_under_the_exact_private_parent() {
     use crate::platform_fs::{create_private_directory, private_directory_identity};
 
     let temporary = tempfile::tempdir().unwrap();
@@ -91,13 +91,21 @@ fn sibling_absence_requires_the_captured_private_parent() {
     create_private_directory(&parent).unwrap();
     create_private_directory(&retired).unwrap();
     let parent_identity = private_directory_identity(&parent).unwrap();
-    let root = CapturedDirectory::open(&retired).unwrap();
-    let leaf = OsStr::new("original");
-    assert!(root.require_absent_sibling(leaf, root.identity()).is_err());
-    root.require_absent_sibling(leaf, parent_identity).unwrap();
+    let retired_identity = private_directory_identity(&retired).unwrap();
+    let open = |id| {
+        CapturedDirectory::open_retired(&parent, id, OsStr::new("original"), OsStr::new("retired"))
+    };
+    assert!(open(retired_identity).is_err());
+    assert_eq!(
+        open(parent_identity).unwrap().unwrap().identity(),
+        retired_identity
+    );
     create_private_directory(&original).unwrap();
-    assert!(root.require_absent_sibling(leaf, parent_identity).is_err());
+    assert!(open(parent_identity).is_err());
     assert!(original.is_dir());
+    std::fs::remove_dir(original).unwrap();
+    std::fs::remove_dir(retired).unwrap();
+    assert!(open(parent_identity).unwrap().is_none());
 }
 
 fn write_child(dir: &Path, name: &str, bytes: &[u8]) {

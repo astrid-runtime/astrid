@@ -158,7 +158,7 @@ pub(super) enum ReclaimProgress {
     #[cfg(windows)]
     MountpointsRemoved,
     #[cfg(windows)]
-    ReceiptsRemoved,
+    RootRemoved,
 }
 
 pub(super) fn observe(directory: &Path, projection: uuid::Uuid) -> io::Result<ReclaimProgress> {
@@ -278,14 +278,30 @@ fn resume_receipt_removal(
             "reclaim parent changed during sync",
         ));
     }
-    let root = platform_fs::CapturedDirectory::open(&directory.join(moved_name(projection)))?;
+    let original = projection.simple().to_string();
+    let retired = moved_name(projection);
+    let open_retired = || {
+        platform_fs::CapturedDirectory::open_retired(
+            directory,
+            parent,
+            OsStr::new(&original),
+            OsStr::new(&retired),
+        )
+    };
+    let Some(root) = open_retired()? else {
+        // A prior attempt may have unlinked the root before its parent fence.
+        inspection.open_writer()?.sync()?;
+        if open_retired()?.is_none() {
+            return Ok(Some(ReclaimProgress::RootRemoved));
+        }
+        return Err(io::Error::other("retired name appeared during parent sync"));
+    };
     if root.identity() != record.root_identity {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "retired projection identity changed",
         ));
     }
-    root.require_absent_sibling(OsStr::new(&projection.simple().to_string()), parent)?;
     let fence = root.open_paired_flush()?;
     for (name, bytes) in [
         (
@@ -317,7 +333,13 @@ fn resume_receipt_removal(
             "unexpected retained entry after receipt removal",
         ));
     }
-    Ok(Some(ReclaimProgress::ReceiptsRemoved))
+    drop(fence);
+    root.remove_empty()?;
+    inspection.open_writer()?.sync()?;
+    if open_retired()?.is_some() {
+        return Err(io::Error::other("retired name appeared after removal"));
+    }
+    Ok(Some(ReclaimProgress::RootRemoved))
 }
 
 #[cfg(windows)]
@@ -646,9 +668,26 @@ mod tests {
             [],
         )
         .unwrap();
-        assert_eq!(resume().unwrap(), Some(ReclaimProgress::ReceiptsRemoved));
-        assert_eq!(resume().unwrap(), Some(ReclaimProgress::ReceiptsRemoved));
-        assert_eq!(std::fs::read_dir(destination).unwrap().count(), 0);
+        assert_eq!(resume().unwrap(), Some(ReclaimProgress::RootRemoved));
+        assert_eq!(resume().unwrap(), Some(ReclaimProgress::RootRemoved));
+        assert!(!destination.exists());
+
+        // A different directory at either name must survive replay.
+        let original = directory.join(projection.simple().to_string());
+        platform_fs::ensure_private_directory(&original).unwrap();
+        assert!(resume().is_err());
+        assert!(original.is_dir());
+        std::fs::remove_dir(original).unwrap();
+        platform_fs::ensure_private_directory(destination).unwrap();
+        std::fs::write(destination.join("unrecorded"), b"preserve").unwrap();
+        assert!(resume().is_err());
+        assert_eq!(
+            std::fs::read(destination.join("unrecorded")).unwrap(),
+            b"preserve"
+        );
+
+        assert!(directory.join(name(projection)).is_file());
+        assert!(directory.join(drained_name(projection)).is_file());
     }
 
     #[test]
