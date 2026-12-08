@@ -174,7 +174,7 @@ async fn shutdown_seals_all_mounts_before_waiting_for_multiple_workers() {
             release: tokio::sync::Semaphore::new(0),
         });
         *state.effect_test_gate.lock().unwrap() = Some(Arc::clone(&gate));
-        let closing = state.shutdown_tx.subscribe();
+        let closure = (state.shutdown_tx.subscribe(), Arc::clone(&state));
         let worker = tokio::spawn(async move {
             dispatch_v1_operation(
                 &state,
@@ -187,7 +187,7 @@ async fn shutdown_seals_all_mounts_before_waiting_for_multiple_workers() {
             )
             .await
         });
-        workers.push((gate, closing, worker));
+        workers.push((gate, closure, worker));
     }
     let deadline = std::time::Duration::from_secs(5);
     for (gate, _, _) in &workers {
@@ -200,8 +200,8 @@ async fn shutdown_seals_all_mounts_before_waiting_for_multiple_workers() {
     let closing = Arc::clone(&kernel);
     let shutdown = tokio::spawn(async move { closing.shutdown(None).await });
     let sealed = tokio::time::timeout(deadline, async {
-        for (_, closing, _) in &mut workers {
-            drop(closing.wait_for(|closed| *closed).await.unwrap());
+        for (_, (closing, lease), _) in &mut workers {
+            assert_mount_admission_sealed_on_signal(closing, lease).await;
         }
     })
     .await;
@@ -243,6 +243,16 @@ async fn shutdown_seals_all_mounts_before_waiting_for_multiple_workers() {
         .await,
         Err(error) if error.contains("shutting down")
     ));
+}
+
+async fn assert_mount_admission_sealed_on_signal(
+    closing: &mut watch::Receiver<bool>,
+    lease: &StorageMountLeaseState,
+) {
+    drop(closing.wait_for(|closed| *closed).await.unwrap());
+    assert!(lease.accept_callback().is_none());
+    assert!(lease.admit_effect().is_none());
+    assert!(lease.connections.admit_owned().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
