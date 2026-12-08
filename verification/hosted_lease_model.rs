@@ -130,6 +130,34 @@ fn decoded_mount_path_runs_with_its_own_permit(
     )
 }
 
+fn decoded_volume_query_uses_its_own_backing(
+    request: u64, token: u64, expected: u64,
+    lease: Destinations<u64, u64, u64>, live: bool,
+    callback: Option<u64>, fresh: Option<u64>,
+) -> (result: Option<(u64, u64, u64)>)
+    ensures
+        result.is_some() ==> live && token == expected && callback.is_some()
+            && fresh == Some(lease.parts().0),
+        result matches Some((admitted, retained, backing)) ==>
+            admitted == lease.parts().0 && callback == Some(retained) && backing == lease.parts().2,
+{
+    let (_, effect) = decoded_mount_effect_uses_issued_destination(
+        request, token, StorageFilesystemOperationV1::VolumeInfo, lease, live, false,
+        |supplied: u64| -> (matches: bool) ensures matches == (supplied == expected)
+        { supplied == expected },
+    );
+    let Some(Effect::Volume(gate, _, backing)) = effect else { return None; };
+    let callback = callback?;
+    crate::worker::Worker::new(callback, (gate, backing)).run_matching(
+        fresh,
+        |permit: &u64, selected: &(u64, u64)| -> (matches: bool) ensures matches == (*permit == selected.0)
+        { *permit == selected.0 },
+        |permit: &u64, held: &u64, selected: (u64, u64)| -> (receipt: (u64, u64, u64))
+            ensures receipt == (*permit, *held, selected.1)
+        { (*permit, *held, selected.1) },
+    )
+}
+
 fn accepted_connection_keeps_kernel_stream_and_permit(
     kernel: u64, stream: u64, permit: Option<u64>,
 ) -> (result: Result<(u64, u64, u64), u64>)

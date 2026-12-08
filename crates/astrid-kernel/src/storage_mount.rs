@@ -971,19 +971,22 @@ type CallbackAdmission<'a> = Admitted<
     StorageFilesystemOperationV1,
 >;
 
-async fn execute_volume(state: &Arc<StorageMountLeaseState>) -> StorageFilesystemOutcomeV1 {
+async fn execute_volume(
+    state: &Arc<StorageMountLeaseState>,
+    backing: &Arc<MountBacking>,
+) -> StorageFilesystemOutcomeV1 {
     let Some(callback) = state.accept_callback() else {
         return failure("stale-lease", STALE_LEASE);
     };
     state.renew();
     let state = Arc::clone(state);
+    let backing = Arc::clone(backing);
     tokio::task::spawn_blocking(move || {
-        // Both admission and the backing query borrow the lease owned here.
-        Worker::new(callback, &state)
+        Worker::new(callback, (&state, &backing))
             .run_matching(
                 state.admit_effect(),
-                |permit, state| permit.belongs_to(&state.callbacks),
-                |_, _, state| volume_info::read(&state.issued.backing.home),
+                |permit, (state, _)| permit.belongs_to(&state.callbacks),
+                |_, _, (_, backing)| volume_info::read(&backing.home),
             )
             .unwrap_or_else(|| failure("stale-lease", STALE_LEASE))
     })
@@ -993,7 +996,7 @@ async fn execute_volume(state: &Arc<StorageMountLeaseState>) -> StorageFilesyste
 
 async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesystemOutcomeV1 {
     let (state, target, backing, operation, class) = match admission.into_effect() {
-        Effect::Volume(state, _scope, _) => return execute_volume(state).await,
+        Effect::Volume(state, _, backing) => return execute_volume(state, backing).await,
         Effect::Filesystem(state, scope, backing, operation, class) => {
             (state, scope.target, backing, operation, class)
         },
