@@ -65,10 +65,15 @@ pub(super) async fn cleanup_projection_state(
     else {
         return false;
     };
-    let removed = std::fs::remove_dir_all(&state.mount_root).map_err(|error| {
+    let removed =
+        cleanup_progress::remove_root(&revoked, state.mount_root.as_path(), |root: &Path| {
+            std::fs::remove_dir_all(root)
+        });
+    if let Err(error) = removed {
         tracing::error!(%error, "failed to remove process storage projection root");
-    });
-    state.cleaned = cleanup_progress::complete(&revoked, removed.is_ok());
+        return false;
+    }
+    state.cleaned = true;
     state.cleaned
 }
 

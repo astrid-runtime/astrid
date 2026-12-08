@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "projection root cleanup loses the exact root operand",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
+            lambda text: replace_once(text, "ensures remove.ensures((root,), result),", "ensures true,"),
+        ),
+        (
             "projection unmount accepts a still-mounted path at the deadline",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
             lambda text: replace_once(text, "else if deadline_elapsed { UnmountPoll::Expired }", "else if deadline_elapsed { UnmountPoll::Complete }"),

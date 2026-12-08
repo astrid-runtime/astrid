@@ -889,3 +889,9 @@ visible. If a successful command leaves the mount visible, the decision keeps
 polling until the deadline and then fails closed. The Windows inspection
 currently checks path metadata after provider exit. Relating that observation
 to WinFsp detachment remains a separate obligation.
+
+
+The root-removal step runs only with the completed lease-retirement stage
+and dispatches the projection's exact stored path. The native callback
+supplies the filesystem result. Path-to-directory identity across host
+renames and the durability of physical cleanup remain native obligations.

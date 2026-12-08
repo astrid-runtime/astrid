@@ -29,10 +29,13 @@ pub(super) fn revoked(
     if observed { Some(RevokedProjection { _private: () }) } else { None }
 }
 
-pub(super) fn complete(_previous: &RevokedProjection, root_removed: bool) -> (cleaned: bool)
-    ensures cleaned == root_removed,
+pub(super) fn remove_root<P: ?Sized, E, Remove: FnOnce(&P) -> Result<(),E>>(
+    _previous: &RevokedProjection, root: &P, remove: Remove,
+) -> (result: Result<(),E>)
+    requires remove.requires((root,)),
+    ensures remove.ensures((root,), result),
 {
-    root_removed
+    remove(root)
 }
 
 /// An unmount command error can be benign only when a fresh probe sees absence.
@@ -64,7 +67,19 @@ fn cleanup_requires_each_native_observation(
     let Some(step) = stopped(providers) else { return false; };
     let Some(step) = unmounted(&step, mounts) else { return false; };
     let Some(step) = revoked(&step, leases) else { return false; };
-    complete(&step, root)
+    remove_root(&step, &root, |observed: &bool| -> (out: Result<(),()>)
+        ensures out.is_ok() == *observed
+    { if *observed { Ok(()) } else { Err(()) } }).is_ok()
+}
+
+#[cfg(verus_keep_ghost)]
+fn cleanup_removes_the_exact_root(lease_stage: &RevokedProjection, root: u64)
+    -> (result: Result<(),u64>)
+    ensures result == Err(root),
+{
+    remove_root(lease_stage, &root, |selected: &u64| -> (out: Result<(),u64>)
+        ensures out == Err(*selected)
+    { Err(*selected) })
 }
 
 }
