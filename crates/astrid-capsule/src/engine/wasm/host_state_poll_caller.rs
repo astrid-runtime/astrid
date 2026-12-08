@@ -17,22 +17,32 @@ use std::sync::{Arc, Mutex};
 
 use astrid_core::profile::device_sessions::DeviceSession;
 
+/// Endpoint paired with the peer that listener discarded, when it took one.
+struct ListenerReadinessNote {
+    endpoint: String,
+    discarded_peer: Option<String>,
+}
+
+#[cfg(test)]
+type PostAcceptHook = std::sync::Arc<dyn Fn() + Send + Sync>;
+
 /// Caller identity last published by one store's poll entry points.
 pub(crate) struct PollCallerStamp {
     principal: astrid_core::principal::PrincipalId,
     generation: Option<u64>,
     device: PollDevice,
-    /// Local endpoint of a listener readiness this poll has entered.
+    /// One note per listener this poll entered, in visit order.
     ///
-    /// The poll entry records a retirement denial and cannot see the
-    /// listener. Cleared on the next publish so a later poll does not
-    /// inherit it. `None` for every poll that is not a listener readiness.
-    listener_endpoint: Option<String>,
-    /// Peer of a socket readiness took off the queue and then discarded.
-    ///
-    /// Cleared on the next publish. `None` when the stop happened before a
-    /// socket was taken, so the denial records an unaccepted peer.
-    discarded_peer: Option<String>,
+    /// The note is the endpoint together with the peer that listener dropped,
+    /// if it had already taken a socket. A later listener appends its own
+    /// note and does not replace an earlier discard. Cleared on the next
+    /// publish. Empty when the poll entered no listener readiness.
+    listener_notes: Vec<ListenerReadinessNote>,
+    /// Runs once after a readiness accept takes a socket and before the stop
+    /// check. Tests only. It must not yield: the poll entry selects
+    /// retirement first and would drop the future before the peer is paired.
+    #[cfg(test)]
+    post_accept: Option<PostAcceptHook>,
     /// Fires when a listener poll reaches the pre-accept park. Armed by tests
     /// that must observe the park even if the session release is missing.
     #[cfg(test)]
@@ -97,8 +107,9 @@ impl PollCallerStamp {
             principal,
             generation,
             device: PollDevice::Absent,
-            listener_endpoint: None,
-            discarded_peer: None,
+            listener_notes: Vec::new(),
+            #[cfg(test)]
+            post_accept: None,
             #[cfg(test)]
             parked: None,
             #[cfg(test)]
@@ -130,8 +141,7 @@ impl PollCallerStamp {
         guard.principal = principal;
         guard.generation = generation;
         guard.device = device;
-        guard.listener_endpoint = None;
-        guard.discarded_peer = None;
+        guard.listener_notes.clear();
     }
 
     /// Compare under the lock. Read `principal` and `generation` only through
@@ -276,36 +286,81 @@ impl PollCallerStamp {
         matches!(guard.device, PollDevice::Retired)
     }
 
-    /// Remember the listener a readiness future is about to wait on.
+    /// Append the listener a readiness future is about to wait on.
+    ///
+    /// Does not touch a note already recorded for another listener.
     pub(crate) fn note_listener_endpoint(stamp: &Mutex<Self>, endpoint: String) {
         let mut guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.listener_endpoint = Some(endpoint);
+        guard.listener_notes.push(ListenerReadinessNote {
+            endpoint,
+            discarded_peer: None,
+        });
     }
 
-    /// Take the listener address noted for this poll.
-    pub(crate) fn take_listener_endpoint(stamp: &Mutex<Self>) -> Option<String> {
+    /// Pair `peer` with the note for `endpoint` that does not yet have one.
+    ///
+    /// A discard already recorded for that listener stays. A peer with no
+    /// matching note is dropped: the readiness path notes the endpoint first.
+    pub(crate) fn note_discarded_peer(stamp: &Mutex<Self>, endpoint: &str, peer: String) {
         let mut guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.listener_endpoint.take()
+        if let Some(note) = guard
+            .listener_notes
+            .iter_mut()
+            .rev()
+            .find(|note| note.endpoint == endpoint && note.discarded_peer.is_none())
+        {
+            note.discarded_peer = Some(peer);
+        }
     }
 
-    /// Remember a peer readiness took off the queue and will not deliver.
-    pub(crate) fn note_discarded_peer(stamp: &Mutex<Self>, peer: String) {
+    /// Take every listener note this poll recorded, in visit order.
+    ///
+    /// The stamp forgets them. Emitting the returned notes is once.
+    pub(crate) fn take_listener_notes(stamp: &Mutex<Self>) -> Vec<(String, Option<String>)> {
         let mut guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.discarded_peer = Some(peer);
+        std::mem::take(&mut guard.listener_notes)
+            .into_iter()
+            .map(|note| (note.endpoint, note.discarded_peer))
+            .collect()
     }
 
-    /// Take the discarded peer noted for this poll.
-    pub(crate) fn take_discarded_peer(stamp: &Mutex<Self>) -> Option<String> {
+    /// Arm [`Self::run_post_accept`] for the next readiness accept.
+    #[cfg(test)]
+    pub(crate) fn arm_post_accept(stamp: &Mutex<Self>, hook: impl Fn() + Send + Sync + 'static) {
         let mut guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.discarded_peer.take()
+        guard.post_accept = Some(std::sync::Arc::new(hook));
+    }
+
+    /// Run the test hook after the kernel accept, if one was armed.
+    ///
+    /// The hook is taken first, so it cannot re-enter this stamp lock. It is
+    /// synchronous on purpose: awaiting here lets the poll entry's retirement
+    /// select drop the readiness future before the discarded peer is paired.
+    pub(crate) fn run_post_accept(stamp: &Mutex<Self>) {
+        #[cfg(test)]
+        {
+            let hook = {
+                let mut guard = stamp
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.post_accept.take()
+            };
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        #[cfg(not(test))]
+        {
+            let _ = stamp;
+        }
     }
 
     /// Drop the session once the poll that published it has returned.

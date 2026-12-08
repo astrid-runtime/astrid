@@ -168,20 +168,20 @@ async fn wait_until_ready_or_retired<T>(
     }
 }
 
-/// Record one listener denial when retirement ended a readiness this poll entered.
+/// Record one listener denial per readiness this poll entered, when retirement ended it.
 ///
 /// Returns whether the published session was dropped because retirement won.
-/// A poll that never noted a listener records nothing.
+/// A poll that never noted a listener records nothing. Each note is emitted
+/// once, and the endpoint stays with the peer that listener discarded.
 fn ended_listener_retirement(state: &HostState) -> bool {
     let ended =
         crate::engine::wasm::host_state::PollCallerStamp::ended_by_retirement(&state.poll_caller);
-    let discarded =
-        crate::engine::wasm::host_state::PollCallerStamp::take_discarded_peer(&state.poll_caller);
-    if let Some(local) =
-        crate::engine::wasm::host_state::PollCallerStamp::take_listener_endpoint(&state.poll_caller)
-        && ended
-    {
-        super::net::record_listener_readiness_denial(state, &local, discarded.as_deref());
+    let notes =
+        crate::engine::wasm::host_state::PollCallerStamp::take_listener_notes(&state.poll_caller);
+    if ended {
+        for (endpoint, discarded) in notes {
+            super::net::record_listener_readiness_denial(state, &endpoint, discarded.as_deref());
+        }
     }
     ended
 }
@@ -190,8 +190,8 @@ fn ended_listener_retirement(state: &HostState) -> bool {
 ///
 /// The outer select can return the retirement error before the listener
 /// future records anything, and the listener future can complete `Ok` after
-/// it has already dropped the session. Either result is one denial, and only
-/// when this poll entered a listener readiness.
+/// it has already dropped the session. Either result records one denial per
+/// listener this poll entered, and only when it entered one.
 fn device_retirement_denial<T>(
     state: &HostState,
     result: Result<T, ErrorCode>,

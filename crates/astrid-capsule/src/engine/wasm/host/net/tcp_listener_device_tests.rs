@@ -24,7 +24,8 @@ use crate::engine::wasm::test_fixtures::{minimal_host_state, register_stream_cal
 #[derive(Default)]
 pub(super) struct AcceptAudit {
     allowed: Mutex<usize>,
-    refusals: Mutex<Vec<(String, String)>>,
+    /// Local endpoint, peer, and reason.
+    refusals: Mutex<Vec<(String, String, String)>>,
 }
 
 impl HostAuditSink for AcceptAudit {
@@ -34,7 +35,11 @@ impl HostAuditSink for AcceptAudit {
         event: HostAuditEvent<'_>,
         outcome: HostAuditOutcome<'_>,
     ) {
-        let HostAuditEvent::NetAccept { peer_addr, .. } = event else {
+        let HostAuditEvent::NetAccept {
+            local_addr,
+            peer_addr,
+        } = event
+        else {
             return;
         };
         match outcome {
@@ -48,7 +53,11 @@ impl HostAuditSink for AcceptAudit {
                 .refusals
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push((peer_addr.to_owned(), reason.to_owned())),
+                .push((
+                    local_addr.to_owned(),
+                    peer_addr.to_owned(),
+                    reason.to_owned(),
+                )),
             _ => {},
         }
     }
@@ -68,12 +77,20 @@ impl AcceptAudit {
         )
     }
 
-    /// Peer and reason of each `NetAccept` denial, in record order.
-    pub(super) fn denials(&self) -> Vec<(String, String)> {
+    /// Local endpoint, peer, and reason of each `NetAccept` denial, in record order.
+    pub(super) fn endpoint_denials(&self) -> Vec<(String, String, String)> {
         self.refusals
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Peer and reason of each `NetAccept` denial, in record order.
+    pub(super) fn denials(&self) -> Vec<(String, String)> {
+        self.endpoint_denials()
+            .into_iter()
+            .map(|(_, peer, reason)| (peer, reason))
+            .collect()
     }
 }
 

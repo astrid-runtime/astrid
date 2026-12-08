@@ -595,3 +595,121 @@ async fn listener_effect_retired_before_the_race_is_denied() {
     connection_still_queued(&mut prepared).await;
     let _ = prepared.listener;
 }
+
+/// Signal device retirement without waiting for the held session to drop.
+///
+/// `retire` sends the signal before its first await. Polling once leaves the
+/// session marked retired while the poll that holds it can still finish.
+fn signal_device_retirement(
+    sessions: astrid_core::profile::device_sessions::DeviceSessions,
+    principal: astrid_core::PrincipalId,
+    key: astrid_core::profile::DeviceKeyId,
+) {
+    let mut retire = std::pin::pin!(sessions.retire(&principal, &key));
+    let waker = std::task::Waker::noop();
+    let mut context = std::task::Context::from_waker(waker);
+    match std::future::Future::poll(retire.as_mut(), &mut context) {
+        std::task::Poll::Ready(result) => result.expect("retire device"),
+        std::task::Poll::Pending => {},
+    }
+}
+
+/// The lower listener takes a socket and drops it. The higher listener is
+/// then refused because that retirement already ended the session. Each
+/// denial keeps the endpoint of the listener the poll entered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_listener_poll_pairs_the_discarded_peer_with_its_endpoint() {
+    let mut prepared = prepare().await;
+    let lower_endpoint = prepared
+        .raw
+        .local_addr()
+        .expect("lower listener")
+        .to_string();
+    let peer = prepared
+        .client
+        .as_ref()
+        .expect("queued client")
+        .local_addr()
+        .expect("queued client address")
+        .to_string();
+    let upper = prepared
+        .state
+        .bind_tcp("127.0.0.1".into(), 0)
+        .expect("second listener");
+    let upper_rep = upper.rep();
+    let upper_endpoint = {
+        let slot = prepared
+            .state
+            .resource_table
+            .get::<super::TcpListenerSlot>(&Resource::new_borrow(upper_rep))
+            .expect("upper slot");
+        slot.listener
+            .local_addr()
+            .expect("upper listener")
+            .to_string()
+    };
+    let lower_pollable = HostTcpListener::subscribe_readiness(
+        &mut prepared.state,
+        Resource::new_borrow(prepared.rep),
+    )
+    .expect("lower readiness");
+    let upper_pollable =
+        HostTcpListener::subscribe_readiness(&mut prepared.state, Resource::new_borrow(upper_rep))
+            .expect("upper readiness");
+    assert!(
+        lower_pollable.rep() < upper_pollable.rep(),
+        "lower listener is not visited first"
+    );
+    let sessions = prepared.state.device_sessions.clone();
+    let principal = prepared.principal.clone();
+    let key = prepared.key.clone();
+    PollCallerStamp::arm_post_accept(&prepared.state.poll_caller, move || {
+        signal_device_retirement(sessions.clone(), principal.clone(), key.clone());
+    });
+    let lower_poll = lower_pollable.rep();
+    let upper_poll = upper_pollable.rep();
+    let lower_listener = prepared.rep;
+    let mut state = prepared.state;
+    let call = tokio::spawn(async move {
+        let result = tokio::task::block_in_place(|| {
+            PollHost::poll(
+                &mut state,
+                vec![
+                    Resource::new_borrow(lower_poll),
+                    Resource::new_borrow(upper_poll),
+                ],
+            )
+        });
+        (state, result)
+    });
+    let (state, result) = tokio::time::timeout(PARK_BOUND, call)
+        .await
+        .expect("two-listener poll did not finish")
+        .expect("poll task");
+    assert!(
+        matches!(result, Err(PollErrorCode::Unknown(ref message)) if message == "caller device is not current"),
+        "retired two-listener poll returned {result:?}"
+    );
+    assert!(
+        !pending_published(&state, lower_listener),
+        "the dropped socket was published"
+    );
+    let reason = "listener caller device is not current";
+    assert_eq!(
+        prepared.audit.endpoint_denials(),
+        vec![
+            (lower_endpoint, peer, reason.to_string()),
+            (upper_endpoint, "unaccepted".to_string(), reason.to_string(),),
+        ]
+    );
+    tokio::time::timeout(
+        PARK_BOUND,
+        state
+            .device_sessions
+            .retire(&prepared.principal, &prepared.key),
+    )
+    .await
+    .expect("retire did not finish after the poll dropped the session")
+    .expect("retire device");
+    let _ = (prepared.listener, upper, lower_pollable, upper_pollable);
+}

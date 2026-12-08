@@ -1,13 +1,5 @@
 //! `HostTcpListener` impl — inbound TCP server hosting.
 
-/// Host-observed local endpoint of a listener, for an audit record.
-fn listener_endpoint(listener: &tokio::net::TcpListener) -> String {
-    listener.local_addr().map_or_else(
-        |error| format!("unknown ({error})"),
-        |addr| addr.to_string(),
-    )
-}
-
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -19,8 +11,9 @@ use astrid_core::profile::device_sessions::DeviceSession;
 
 use super::tcp_listener_device::{
     RacedListenerAccept, RacedPollAccept, ReadinessAccept, UNACCEPTED_PEER, accept_for_readiness,
-    admit_bound_listener, admit_listener_device, race_listener_accept, race_poll_accept,
-    record_listener_device_denial, retirement_stopped_unadmitted_poll, take_blocking_permit,
+    admit_bound_listener, admit_listener_device, listener_endpoint, race_listener_accept,
+    race_poll_accept, record_listener_device_denial, retirement_stopped_unadmitted_poll,
+    take_blocking_permit,
 };
 use super::{
     HostState, MAX_ACTIVE_STREAMS, PendingTcpAccepted, PendingTcpConnection, TcpListenerBinding,
@@ -263,6 +256,7 @@ impl Pollable for TcpListenerReadiness {
                 if let Some(peer) = peer {
                     crate::engine::wasm::host_state::PollCallerStamp::note_discarded_peer(
                         &self.binding.poll_caller,
+                        &listener_endpoint(listener.as_ref()),
                         peer.to_string(),
                     );
                 }

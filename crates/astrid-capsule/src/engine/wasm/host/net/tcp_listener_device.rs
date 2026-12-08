@@ -21,6 +21,14 @@ use crate::engine::wasm::host_state::{LISTENER_CALLER_DEVICE_NOT_CURRENT, PollCa
 /// Peer endpoint recorded for a refusal that happened before an accept.
 pub(super) const UNACCEPTED_PEER: &str = "unaccepted";
 
+/// Host-observed local endpoint of a listener, for an audit record.
+pub(super) fn listener_endpoint(listener: &tokio::net::TcpListener) -> String {
+    listener.local_addr().map_or_else(
+        |error| format!("unknown ({error})"),
+        |addr| addr.to_string(),
+    )
+}
+
 /// Test handshake that stops after admission and before the kernel accept.
 ///
 /// Parallel tests each arm their own gate. Production builds do not construct
@@ -272,13 +280,7 @@ pub(super) async fn accept_for_readiness(
     // Note the endpoint before the pause. A retire during the wait can win
     // the poll entry's select before this future records anything, and that
     // entry cannot see the listener.
-    PollCallerStamp::note_listener_endpoint(
-        &binding.poll_caller,
-        listener.local_addr().map_or_else(
-            |error| format!("unknown ({error})"),
-            |addr| addr.to_string(),
-        ),
-    );
+    PollCallerStamp::note_listener_endpoint(&binding.poll_caller, listener_endpoint(listener));
     pause_for_test(binding).await;
     let retirement = PollCallerStamp::watch_retirement(&binding.poll_caller);
     tokio::select! {
@@ -288,18 +290,23 @@ pub(super) async fn accept_for_readiness(
             PollCallerStamp::retire_live(&binding.poll_caller);
             ReadinessAccept::Stop { peer: None }
         },
-        result = parked_accept(binding, listener) => match result {
-            // This connection is already off the kernel queue. Completing the
-            // watch tells the guest; parking here would wait for instance
-            // teardown after the socket was dropped. The pre-accept branch stays
-            // pending so a later admitted poll can still take a queued socket.
-            Ok((stream, peer)) if cancel.is_cancelled() || !binding.admits_poll() => {
-                drop(stream);
-                PollCallerStamp::retire_live(&binding.poll_caller);
-                ReadinessAccept::Stop { peer: Some(peer) }
-            },
-            Ok((stream, peer)) => ReadinessAccept::Stream(stream, peer),
-            Err(_error) => ReadinessAccept::Stop { peer: None },
+        result = parked_accept(binding, listener) => {
+            // Accept has returned. Synchronous so the poll entry cannot drop
+            // this future before a discarded peer is paired with this listener.
+            PollCallerStamp::run_post_accept(&binding.poll_caller);
+            match result {
+                // This connection is already off the kernel queue. Completing the
+                // watch tells the guest; parking here would wait for instance
+                // teardown after the socket was dropped. The pre-accept branch stays
+                // pending so a later admitted poll can still take a queued socket.
+                Ok((stream, peer)) if cancel.is_cancelled() || !binding.admits_poll() => {
+                    drop(stream);
+                    PollCallerStamp::retire_live(&binding.poll_caller);
+                    ReadinessAccept::Stop { peer: Some(peer) }
+                },
+                Ok((stream, peer)) => ReadinessAccept::Stream(stream, peer),
+                Err(_error) => ReadinessAccept::Stop { peer: None },
+            }
         },
     }
 }
@@ -321,13 +328,7 @@ pub(super) fn retirement_stopped_unadmitted_poll(
         PollCallerStamp::note_listener_park(&binding.poll_caller);
         return false;
     }
-    PollCallerStamp::note_listener_endpoint(
-        &binding.poll_caller,
-        listener.local_addr().map_or_else(
-            |error| format!("unknown ({error})"),
-            |addr| addr.to_string(),
-        ),
-    );
+    PollCallerStamp::note_listener_endpoint(&binding.poll_caller, listener_endpoint(listener));
     true
 }
 
