@@ -1,7 +1,7 @@
 #[path = "mcp_cleanup.rs"]
 mod cleanup;
 use cleanup::Phase;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -43,6 +43,20 @@ struct Lifecycle {
     activation_held: bool,
 }
 
+impl TeardownState {
+    /// Recover the lifecycle lock when a holder has panicked.
+    ///
+    /// `Drop` still has to clear the activation hold, and the cleanup worker
+    /// still has to disconnect the registration and signal completion.
+    /// Leaving the poison in place kills that worker, so `unload` waits
+    /// forever on a completion signal that never arrives.
+    fn lock_lifecycle(&self) -> MutexGuard<'_, Lifecycle> {
+        self.lifecycle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
 /// Durable, shared ownership of one MCP server's teardown.
 ///
 /// The cleanup task owns this state, rather than borrowing the capsule engine,
@@ -56,9 +70,9 @@ pub(super) struct McpTeardown {
 ///
 /// Dropping the guard releases a cleanup worker that was already elected.
 /// It does not elect one. The worker parks until this guard settles. The
-/// only bound on that wait is the kernel's activation timeout of 30 seconds
-/// (`activate_and_wait_ready` in `astrid-kernel`). A
-/// forgotten activation future parks cleanup until that timeout.
+/// only bound on that wait is the activation timeout fixed in
+/// `activate_and_wait_ready` (`crates/astrid-kernel/src/lib.rs`). A forgotten
+/// activation future parks cleanup until that timeout.
 ///
 /// The guarded interleaving is component hardening. `activate` takes
 /// `&mut self` and engines are owned values, so the kernel's cancel and
@@ -70,13 +84,7 @@ pub(super) struct ActivationGuard {
 
 impl Drop for ActivationGuard {
     fn drop(&mut self) {
-        // A panicked holder poisons the lifecycle lock. Drop must not panic,
-        // and cleanup still has to observe that the hold is gone.
-        self.state
-            .lifecycle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .activation_held = false;
+        self.state.lock_lifecycle().activation_held = false;
         self.state.activation_released.notify_waiters();
     }
 }
@@ -110,11 +118,7 @@ impl McpTeardown {
     pub(super) fn register(&self, server_id: String) -> Option<ActivationGuard> {
         // Keep the hold and registration under the same lock as cleanup
         // election. An elected worker sees the complete registered attempt.
-        let mut lifecycle = self
-            .state
-            .lifecycle
-            .lock()
-            .expect("MCP teardown lock poisoned");
+        let mut lifecycle = self.state.lock_lifecycle();
         if lifecycle.activation_held || !lifecycle.phase.register(server_id) {
             return None;
         }
@@ -125,34 +129,15 @@ impl McpTeardown {
     }
 
     pub(super) fn server_id(&self) -> Option<String> {
-        self.state
-            .lifecycle
-            .lock()
-            .expect("MCP teardown lock poisoned")
-            .phase
-            .target()
+        self.state.lock_lifecycle().phase.target()
     }
 
     pub(super) fn retirement_started(&self) -> bool {
-        !matches!(
-            self.state
-                .lifecycle
-                .lock()
-                .expect("MCP teardown lock poisoned")
-                .phase,
-            Phase::Open(_)
-        )
+        !matches!(self.state.lock_lifecycle().phase, Phase::Open(_))
     }
 
     pub(super) fn start(&self) {
-        let Some(work) = self
-            .state
-            .lifecycle
-            .lock()
-            .expect("MCP teardown lock poisoned")
-            .phase
-            .begin()
-        else {
+        let Some(work) = self.state.lock_lifecycle().phase.begin() else {
             return;
         };
         let state = Arc::clone(&self.state);
@@ -160,21 +145,16 @@ impl McpTeardown {
             // Subscribe before testing the hold so the worker wakes even if
             // activation releases it before the worker polls the notification.
             // The worker then parks until the activation guard settles. This
-            // loop does not time that park out. The only bound is the kernel's
-            // 30-second activation timeout (`activate_and_wait_ready` in
-            // `astrid-kernel`). A forgotten activation
-            // future parks cleanup until that timeout. The wait is component
-            // hardening: `activate` takes `&mut self` and engines are owned
-            // values, so the kernel's cancel and unload paths cannot overlap
-            // a live activation today.
+            // loop does not time that park out. The only bound is the
+            // activation timeout fixed in `activate_and_wait_ready`
+            // (`crates/astrid-kernel/src/lib.rs`). A forgotten activation
+            // future parks cleanup until that function's timeout. The wait is
+            // component hardening: `activate` takes `&mut self` and engines
+            // are owned values, so the kernel's cancel and unload paths
+            // cannot overlap a live activation today.
             loop {
                 let released = state.activation_released.notified();
-                if !state
-                    .lifecycle
-                    .lock()
-                    .expect("MCP teardown lock poisoned")
-                    .activation_held
-                {
+                if !state.lock_lifecycle().activation_held {
                     break;
                 }
                 #[cfg(test)]
@@ -202,13 +182,7 @@ impl McpTeardown {
                     }
                 }
             }
-            if state
-                .lifecycle
-                .lock()
-                .expect("MCP teardown lock poisoned")
-                .phase
-                .finish(work)
-            {
+            if state.lock_lifecycle().phase.finish(work) {
                 state.completed.notify_waiters();
             }
         });
@@ -223,14 +197,7 @@ impl McpTeardown {
         self.start();
         loop {
             let completed = self.state.completed.notified();
-            if matches!(
-                self.state
-                    .lifecycle
-                    .lock()
-                    .expect("MCP teardown lock poisoned")
-                    .phase,
-                Phase::Done
-            ) {
+            if matches!(self.state.lock_lifecycle().phase, Phase::Done) {
                 return;
             }
             completed.await;
@@ -405,5 +372,39 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         assert!(!lifecycle.activation_held);
+    }
+
+    #[tokio::test]
+    async fn unload_returns_after_a_poisoned_lifecycle_lock() {
+        let ops = Arc::new(LatePublication {
+            attempts: AtomicUsize::new(0),
+            running: AtomicBool::new(true),
+        });
+        let teardown = McpTeardown::with_ops(ops.clone());
+        let activation = teardown
+            .register("capsule:held".to_string())
+            .expect("open phase accepts the registration");
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = teardown.state.lifecycle.lock().expect("lock before poison");
+            panic!("poison the teardown lock");
+        }));
+        assert!(
+            panicked.is_err(),
+            "the holder must panic to poison the lock"
+        );
+        drop(activation);
+        assert!(
+            teardown.state.lifecycle.lock().is_err(),
+            "cleanup must observe a lock that is still poisoned"
+        );
+
+        // `unload` returns only after this wait. A worker that panics on the
+        // poisoned lock never signals completion, and this call would hang.
+        tokio::time::timeout(Duration::from_secs(1), teardown.wait())
+            .await
+            .expect("unload's wait must return after a poisoned lifecycle lock");
+        assert_eq!(ops.attempts.load(Ordering::Acquire), 1);
+        assert!(!ops.running.load(Ordering::Acquire));
+        assert_eq!(teardown.server_id(), None);
     }
 }
