@@ -420,9 +420,9 @@ impl HostState {
         if accepted.reserved {
             self.pause_reserved_delivery(binding);
         }
-        // Checked again after accept. A fresh accept has already dropped its
-        // session; this recheck binds a new one. Reserved delivery still holds
-        // the pre-accept session across this short recheck.
+        // The recheck binds its own session. Reserved accept and poll-accept
+        // also keep the pre-accept session until this returns. A fresh accept
+        // has already dropped that session inside the race.
         let _rechecked =
             match admit_listener_device(self, binding, &accepted.local_addr, &accepted.peer_addr) {
                 Ok(device) => device,
@@ -553,17 +553,22 @@ fn allocate_tcp_readiness(
 impl HostTcpListener for HostState {
     fn accept(&mut self, self_: Resource<TcpListener>) -> Result<Resource<TcpStream>, ErrorCode> {
         self.rearm_resumed_invocation_token();
-        let ((listener, pending, _, binding), device) = self.admitted_tcp_listener(self_.rep())?;
+        let ((listener, pending, _, binding), mut device) =
+            self.admitted_tcp_listener(self_.rep())?;
         let accepted = match self.admit_tcp_accept(pending)? {
             TcpAcceptAdmission::Full => return Err(ErrorCode::Quota),
             TcpAcceptAdmission::Reserved(connection) => {
-                // Delivery does not wait. Hold the session across that recheck.
-                let _device = device;
                 self.recv_yielded = true;
                 DeliveredTcp::reserved(connection)
             },
-            TcpAcceptAdmission::Fresh => self.accept_fresh_tcp(listener, &binding, device)?,
+            TcpAcceptAdmission::Fresh => {
+                self.accept_fresh_tcp(listener, &binding, device.take())?
+            },
         };
+        // Delivery does not wait. This hold is the pre-accept session on the
+        // reserved path; the recheck binds another. Fresh delivery already
+        // dropped it.
+        let _device = device;
         self.deliver_tcp_accept(&binding, accepted)
     }
 
@@ -573,19 +578,21 @@ impl HostTcpListener for HostState {
         timeout_ms: u64,
     ) -> Result<Option<Resource<TcpStream>>, ErrorCode> {
         self.rearm_resumed_invocation_token();
-        let ((listener, pending, _, binding), device) = self.admitted_tcp_listener(self_.rep())?;
-        match self.admit_tcp_accept(pending)? {
+        let ((listener, pending, _, binding), mut device) =
+            self.admitted_tcp_listener(self_.rep())?;
+        let accepted = match self.admit_tcp_accept(pending)? {
             TcpAcceptAdmission::Full => return Err(ErrorCode::Quota),
             TcpAcceptAdmission::Reserved(connection) => {
-                let _device = device;
                 self.recv_yielded = true;
-                return self
-                    .deliver_tcp_accept(&binding, DeliveredTcp::reserved(connection))
-                    .map(Some);
+                Some(DeliveredTcp::reserved(connection))
             },
-            TcpAcceptAdmission::Fresh => {},
-        }
-        self.poll_fresh_tcp(listener, &binding, device, timeout_ms)?
+            TcpAcceptAdmission::Fresh => {
+                self.poll_fresh_tcp(listener, &binding, device.take(), timeout_ms)?
+            },
+        };
+        // Same pre-accept hold as `accept`. Only the reserved path still has it.
+        let _device = device;
+        accepted
             .map(|accepted| self.deliver_tcp_accept(&binding, accepted))
             .transpose()
     }
