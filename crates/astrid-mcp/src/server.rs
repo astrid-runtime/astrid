@@ -12,6 +12,7 @@ use tracing::{info, warn};
 use astrid_core::retry::RetryConfig;
 
 use rmcp::service::{Peer, RoleClient, RunningService};
+use rmcp::{ClientCacheConfig, ClientServiceExt};
 
 use crate::capabilities::AstridClientHandler;
 use crate::capabilities::CapabilitiesHandler;

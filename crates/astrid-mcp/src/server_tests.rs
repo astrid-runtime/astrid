@@ -294,6 +294,7 @@ async fn modern_tool_call_drives_mrtr_through_astrid_elicitation() {
         .expect("server task should not panic");
 }
 
+/// Environment variable that selects the reluctant MCP subprocess fixture.
 async fn live_catalog_connection(name: &str) -> (McpService, tokio::task::JoinHandle<()>) {
     let (server_transport, client_transport) = tokio::io::duplex(8192);
     let server_task = tokio::spawn(async move {

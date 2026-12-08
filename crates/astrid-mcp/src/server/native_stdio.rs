@@ -142,4 +142,86 @@ mod tests {
             },
         }
     }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[tokio::test]
+    async fn untrusted_connect_does_not_spawn() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use astrid_workspace::SandboxPolicy;
+
+        use crate::capabilities::CapabilitiesHandler;
+        use crate::config::ServersConfig;
+        use crate::server::ServerManager;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let script = root.path().join("spawn.sh");
+        std::fs::write(&script, "#!/bin/sh\ntouch \"$1\"\n").expect("script");
+        let mut permissions = std::fs::metadata(&script).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("executable");
+
+        for (name, policy) in [("required", None), ("off", Some(SandboxPolicy::Off))] {
+            let marker = root.path().join(name);
+            let mut manager = ServerManager::new(ServersConfig::default());
+            if let Some(policy) = policy {
+                manager = manager.with_sandbox_policy(policy);
+            }
+            let mut config = ServerConfig::stdio(name, script.display().to_string());
+            config.args = vec![marker.display().to_string()];
+            assert!(!config.trusted);
+            let registration = manager.register(name, config).await.expect("register");
+
+            let connected = tokio::time::timeout(
+                Duration::from_secs(5),
+                manager.connect_server(&registration, Arc::new(CapabilitiesHandler::new()), None),
+            )
+            .await
+            .expect("untrusted connect hung after the admission gate");
+            match connected.expect_err("untrusted connect must fail") {
+                McpError::AuthorizationFailed { reason } => {
+                    assert!(reason.contains("no durable process custody"));
+                },
+                other => panic!("expected admission failure, got {other:?}"),
+            }
+            assert!(
+                !marker.exists(),
+                "untrusted server spawned under policy {name}"
+            );
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[tokio::test]
+    async fn trusted_connect_passes_the_admission_gate() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use crate::capabilities::CapabilitiesHandler;
+        use crate::config::ServersConfig;
+        use crate::server::ServerManager;
+
+        let manager = ServerManager::new(ServersConfig::default());
+        let registration = manager
+            .register(
+                "trusted-exclusion",
+                ServerConfig::stdio("trusted-exclusion", "/usr/bin/true").trusted(),
+            )
+            .await
+            .expect("register");
+
+        let connected = tokio::time::timeout(
+            Duration::from_secs(5),
+            manager.connect_server(&registration, Arc::new(CapabilitiesHandler::new()), None),
+        )
+        .await
+        .expect("trusted connect hung");
+        let error = connected.expect_err("true is not an MCP server");
+        assert!(
+            !matches!(error, McpError::AuthorizationFailed { .. }),
+            "trusted exclusion was refused: {error}"
+        );
+    }
 }
