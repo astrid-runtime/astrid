@@ -33,6 +33,19 @@ fn complete_mount_sync<I, L, E, Complete>(id: I, lease: &L, complete: Complete)
     crate::worker::sync_receipt(id, lease, Ok(()), complete)
 }
 
+// The native flush callback must receive the target paired with this backing.
+fn mount_sync_selects_backing(id: u64, lease: &u64, target: u64, backing: u64, observed: bool)
+    -> (receipt: Result<u64, (u64, u64)>)
+    ensures receipt == if observed { Ok(id) } else { Err((target, backing)) },
+{
+    crate::worker::sync_selected(id, lease, target, backing,
+        |selected: u64, store: u64| -> (result: Result<(), (u64, u64)>)
+            ensures result == if observed { Ok(()) } else { Err((selected, store)) }
+        { if observed { Ok(()) } else { Err((selected, store)) } },
+        |_| (),
+    )
+}
+
 // Administrative sync checks the backing lock, then obtains a fresh permit
 // for the same lease before it can produce a completion receipt.
 fn administrative_sync_receipt<E>(

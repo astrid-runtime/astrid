@@ -476,88 +476,85 @@ pub(crate) async fn sync_lease(
     if !state.is_live() {
         return Err(STALE_LEASE.to_owned());
     }
-    let store = state
-        .issued
-        .backing
-        .store
-        .clone()
-        .ok_or_else(|| "native principal store is unavailable".to_owned())?;
-    spawn_mount_worker(
-        (state, guard, store),
-        callback,
-        |(state, guard, store), callback| {
-            #[cfg(test)]
-            tokio::runtime::Handle::current()
-                .block_on(pause_worker_for_test(&state.mutation_test_gate));
-            let destination = MountWorkerDestination {
-                lease: &state,
-                target: state.issued.scope.target,
-                backing: &state.issued.backing,
-            };
-            let worker = prepare_worker(
-                Some(guard),
-                state.is_live(),
-                destination,
-                StorageFilesystemOperationV1::Sync,
-                MountWorkerDestination::matches_guard,
-            )
+    if state.issued.backing.store.is_none() {
+        return Err("native principal store is unavailable".to_owned());
+    }
+    spawn_mount_worker((state, guard), callback, |(state, guard), callback| {
+        #[cfg(test)]
+        tokio::runtime::Handle::current()
+            .block_on(pause_worker_for_test(&state.mutation_test_gate));
+        let destination = MountWorkerDestination {
+            lease: &state,
+            target: state.issued.scope.target,
+            backing: &state.issued.backing,
+        };
+        let worker = prepare_worker(
+            Some(guard),
+            state.is_live(),
+            destination,
+            StorageFilesystemOperationV1::Sync,
+            MountWorkerDestination::matches_guard,
+        )
+        .ok_or_else(|| STALE_LEASE.to_owned())?;
+        let worker = worker
+            .retain_matching(callback, |permit, (destination, _, _)| {
+                permit.belongs_to(&destination.lease.callbacks)
+            })
             .ok_or_else(|| STALE_LEASE.to_owned())?;
-            let worker = worker
-                .retain_matching(callback, |permit, (destination, _, _)| {
-                    permit.belongs_to(&destination.lease.callbacks)
-                })
-                .ok_or_else(|| STALE_LEASE.to_owned())?;
-            worker
-                .run_matching(
-                    state.admit_effect(),
-                    |permit, (destination, _, _)| permit.belongs_to(&destination.lease.callbacks),
-                    |_, _, (destination, _, _)| {
-                        let lease = destination.lease;
-                        let completion = match destination.target {
-                            LeaseTarget::OwnerRoot(owner) => {
-                                AstridFilesystem::new(store.content(), owner.into())
-                                    .sync()
-                                    .map_err(|error| error.to_string())
-                            },
-                            LeaseTarget::WorkspaceBranch(owner, workspace) => {
-                                WorkspaceBranchStore::new(store.content())
-                                    .filesystem(owner.into(), workspace)
-                                    .sync()
-                                    .map_err(|error| error.to_string())
-                            },
-                            LeaseTarget::Subtree(BoundSubtree::FleetShared(uid)) => {
-                                AstridFilesystem::new_fleet_shared(
-                                    store.content(),
-                                    StateOwner::Fleet(uid),
-                                )
-                                .sync()
-                                .map_err(|error| error.to_string())
-                            },
-                            LeaseTarget::Subtree(BoundSubtree::PrincipalHome(uid)) => {
-                                let filesystem =
-                                    PrefixedFilesystem::principal_home(AstridFilesystem::new(
-                                        store.content(),
-                                        StateOwner::Principal(uid),
-                                    ));
-                                filesystem.sync().map_err(|error| error.to_string())
-                            },
-                        };
-                        lease_authority::worker::sync_receipt(
-                            lease.issued.scope.id,
-                            lease,
-                            completion,
-                            |lease: &StorageMountLeaseState| {
-                                lease.dirty.store(false, Ordering::Release);
-                                lease.renew();
-                            },
-                        )
-                    },
-                )
-                .unwrap_or_else(|| Err(STALE_LEASE.to_owned()))
-        },
-    )
+        worker
+            .run_matching(
+                state.admit_effect(),
+                |permit, (destination, _, _)| permit.belongs_to(&destination.lease.callbacks),
+                |_, _, (destination, _, _)| {
+                    let lease = destination.lease;
+                    lease_authority::worker::sync_selected(
+                        lease.issued.scope.id,
+                        lease,
+                        destination.target,
+                        destination.backing,
+                        sync_selected_backing,
+                        |lease: &StorageMountLeaseState| {
+                            lease.dirty.store(false, Ordering::Release);
+                            lease.renew();
+                        },
+                    )
+                },
+            )
+            .unwrap_or_else(|| Err(STALE_LEASE.to_owned()))
+    })
     .await
     .map_err(|error| format!("mount sync worker failed: {error}"))?
+}
+
+fn sync_selected_backing(target: LeaseTarget, backing: &MountBacking) -> Result<(), String> {
+    let store = backing
+        .store
+        .as_ref()
+        .ok_or_else(|| "native principal store is unavailable".to_owned())?;
+    match target {
+        LeaseTarget::OwnerRoot(owner) => AstridFilesystem::new(store.content(), owner.into())
+            .sync()
+            .map_err(|error| error.to_string()),
+        LeaseTarget::WorkspaceBranch(owner, workspace) => {
+            WorkspaceBranchStore::new(store.content())
+                .filesystem(owner.into(), workspace)
+                .sync()
+                .map_err(|error| error.to_string())
+        },
+        LeaseTarget::Subtree(BoundSubtree::FleetShared(uid)) => {
+            AstridFilesystem::new_fleet_shared(store.content(), StateOwner::Fleet(uid))
+                .sync()
+                .map_err(|error| error.to_string())
+        },
+        LeaseTarget::Subtree(BoundSubtree::PrincipalHome(uid)) => {
+            PrefixedFilesystem::principal_home(AstridFilesystem::new(
+                store.content(),
+                StateOwner::Principal(uid),
+            ))
+            .sync()
+            .map_err(|error| error.to_string())
+        },
+    }
 }
 
 /// The mount selected by a completed explicit revocation.

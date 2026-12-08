@@ -52,6 +52,39 @@ pub(crate) fn sync_receipt<I, E, Lease, Complete>(
     }
 }
 
+/// Flush the exact target and backing selected for this lease.
+pub(crate) fn sync_selected<I, E, Lease, Target, Backing, Flush, Complete>(
+    id: I, lease: &Lease, target: Target, backing: Backing, flush: Flush, complete: Complete,
+) -> (receipt: Result<I, E>)
+    where Flush: FnOnce(Target, Backing) -> Result<(), E>, Complete: FnOnce(&Lease),
+    requires
+        flush.requires((target, backing)),
+        forall|out: Result<(), E>| flush.ensures((target, backing), out)
+            && out.is_ok() ==> complete.requires((lease,)),
+    ensures
+        receipt matches Ok(value) ==> value == id
+            && (exists|out: Result<(), E>| out.is_ok() && flush.ensures((target, backing), out))
+            && complete.ensures((lease,), ()),
+        receipt matches Err(error) ==> flush.ensures((target, backing), Err(error)),
+{
+    let completion = flush(target, backing);
+    let ghost observed = completion;
+    let receipt = sync_receipt(id, lease, completion, complete);
+    proof {
+        assert(flush.ensures((target, backing), observed));
+        match observed {
+            Ok(()) => {
+                assert(observed.is_ok());
+                assert(complete.ensures((lease,), ()));
+            },
+            Err(error) => {
+                assert(observed == Err(error));
+            },
+        }
+    }
+    receipt
+}
+
 /// The blocking worker owns the guard. The sink can borrow it during execution.
 pub(crate) struct Worker<G, E> {
     guard: G,

@@ -18,6 +18,16 @@ from .common import (
 def consumer_defects():
     retirement = Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs")
     yield (
+        "mount sync loses its selected backing on flush failure",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda text: replace_once(
+            text,
+            "receipt matches Err(error) ==> flush.ensures((target, backing), Err(error)),",
+            "receipt matches Err(error) ==> true,",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "mount dispatch loses the identity of the decoded request",
         LEASE_CALLBACK,
         lambda text: replace_once(

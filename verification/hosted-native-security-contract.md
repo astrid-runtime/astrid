@@ -367,6 +367,12 @@ after the second admission. The regressions exercise cancellation of a
 blocking worker's waiter and cancellation of a revocation that is draining
 an admitted read.
 
+Administrative sync now takes the backing directly from the worker destination
+whose serialization guard was checked. The checked flush handoff passes that
+backing and the selected filesystem target to the native adapter. A failed
+flush returns its error before dirty-state clearing or lease renewal.
+The storage adapter's selection and durability remain native obligations.
+
 The lifecycle fence is the single revocation state for backend and
 transport admission. The transport uses the lease that handled the request
 for every response write and flush poll. A synchronous fence observation holds the lease
