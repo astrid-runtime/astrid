@@ -186,13 +186,12 @@ impl StorageMountLeaseState {
     }
 
     fn with_reply_poll<T>(&self, requires_live: bool, poll: impl FnOnce() -> T) -> Option<T> {
-        self.callbacks
-            .while_open(|| {
-                lease_authority::callback::poll_reply(requires_live, poll, |poll| {
-                    self.expiry.while_live(poll)
-                })
+        let observed = self.callbacks.while_open(|| {
+            lease_authority::callback::poll_reply(requires_live, poll, |poll| {
+                self.expiry.while_live(poll)
             })
-            .flatten()
+        });
+        lease_authority::callback::finish_reply_poll(observed)
     }
 
     #[cfg(test)]

@@ -632,13 +632,30 @@ fn refuse_after_mount_receipt(state: &mut State, mut attempts: usize)
     }
 }
 
-fn refuse_closed_mount_reply(state: &State, requires_live: bool) -> (result: Option<Option<()>>)
+fn refuse_closed_mount_reply(state: &State, requires_live: bool) -> (result: Option<()>)
     requires state.parts().0,
     ensures result.is_none(),
 {
-    state.while_open(|| {
+    let observed = state.while_open(|| {
         crate::storage_callback::poll_reply(requires_live, || (), |_| None)
-    })
+    });
+    crate::storage_callback::finish_reply_poll(observed)
+}
+
+// The fixed stale response may survive expiry only while this gate is open.
+fn expired_mount_reply_result(state: &State, requires_live: bool, marker: u64)
+    -> (result: Option<u64>)
+    ensures result == if state.parts().0 || requires_live { None } else { Some(marker) },
+{
+    let observed = state.while_open(|| -> (out: Option<u64>)
+        ensures out == if requires_live { None } else { Some(marker) }
+    {
+        crate::storage_callback::poll_reply(
+            requires_live, || -> (value: u64) ensures value == marker { marker },
+            |_| -> (expired: Option<u64>) ensures expired.is_none() { None },
+        )
+    });
+    crate::storage_callback::finish_reply_poll(observed)
 }
 
 fn expire_mount_reply_before_poll<T, P, L>(

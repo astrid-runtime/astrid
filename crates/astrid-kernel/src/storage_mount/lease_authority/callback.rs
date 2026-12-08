@@ -211,6 +211,16 @@ pub(crate) fn poll_reply<T, P, L>(
     if requires_live { while_live(poll) } else { Some(poll()) }
 }
 
+/// Preserve the exact poll result across the work and expiry gates.
+pub(crate) fn finish_reply_poll<T>(observed: Option<Option<T>>) -> (result: Option<T>)
+    ensures result == match observed {
+        Some(value) => value,
+        None => None,
+    },
+{
+    observed.unwrap_or(None)
+}
+
 pub(crate) struct ClockObservation {
     pub(crate) within_idle: bool,
     pub(crate) now: Option<u64>,
