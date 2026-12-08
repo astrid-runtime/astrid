@@ -17,7 +17,7 @@ use crate::engine::wasm::bindings::astrid::io::poll::{
     ErrorCode as PollErrorCode, Host as PollHost, HostPollable, Pollable,
 };
 use crate::engine::wasm::bindings::astrid::net::host::{ErrorCode, Host as _, HostTcpListener};
-use crate::engine::wasm::host_state::PollCallerStamp;
+use crate::engine::wasm::host_state::{HostState, PollCallerStamp};
 
 async fn refused_caller_keeps_reserved_socket(poll: bool) {
     let mut prepared = prepare().await;
@@ -310,12 +310,118 @@ impl wasmtime_wasi::p2::Pollable for ReadyNow {
     async fn ready(&mut self) {}
 }
 
-/// A device poll queued on the blocking semaphore must not publish its session
-/// first. `retire` finishes inside [`PARK_BOUND`] while that permit is still
-/// held; the poll completes once the permit is released.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn permit_wait_does_not_hold_the_device_session() {
-    let mut prepared = prepare_idle().await;
+/// Where a listener entry waits for its blocking permit before binding.
+#[derive(Clone, Copy, Debug)]
+enum PermitEntry {
+    Poll,
+    Block,
+    Ready,
+    Accept,
+    PollAccept,
+    DeliveryRecheck,
+}
+
+const PERMIT_ENTRIES: [PermitEntry; 6] = [
+    PermitEntry::Poll,
+    PermitEntry::Block,
+    PermitEntry::Ready,
+    PermitEntry::Accept,
+    PermitEntry::PollAccept,
+    PermitEntry::DeliveryRecheck,
+];
+
+impl PermitEntry {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Poll => "poll",
+            Self::Block => "block",
+            Self::Ready => "ready",
+            Self::Accept => "accept",
+            Self::PollAccept => "poll-accept",
+            Self::DeliveryRecheck => "delivery recheck",
+        }
+    }
+
+    fn needs_queued_peer(self) -> bool {
+        matches!(
+            self,
+            Self::Accept | Self::PollAccept | Self::DeliveryRecheck
+        )
+    }
+}
+
+async fn prepare_permit_entry(entry: PermitEntry) -> super::tcp_listener_device_tests::Prepared {
+    let mut prepared = if entry.needs_queued_peer() {
+        prepare().await
+    } else {
+        prepare_idle().await
+    };
+    if matches!(entry, PermitEntry::DeliveryRecheck) {
+        reserve_queued(&mut prepared.state, prepared.rep);
+    }
+    prepared
+}
+
+fn subscribe_ready_now(state: &mut HostState) -> u32 {
+    let ready_resource = state.resource_table.push(ReadyNow).expect("ready pollable");
+    wasmtime_wasi::p2::subscribe(&mut state.resource_table, ready_resource)
+        .expect("ready subscription")
+        .rep()
+}
+
+fn finish_permit_entry(
+    state: &mut HostState,
+    entry: PermitEntry,
+    listener_rep: u32,
+    poll_rep: Option<u32>,
+) -> Result<(), String> {
+    match entry {
+        PermitEntry::Poll => {
+            let indices = PollHost::poll(
+                state,
+                vec![Resource::new_borrow(poll_rep.expect("pollable"))],
+            )
+            .map_err(|error| format!("poll returned {error:?}"))?;
+            if indices != vec![0] {
+                return Err(format!("poll indices {indices:?}"));
+            }
+        },
+        PermitEntry::Block => {
+            HostPollable::block(state, Resource::new_borrow(poll_rep.expect("pollable")))
+                .map_err(|error| format!("block returned {error:?}"))?;
+        },
+        PermitEntry::Ready => {
+            if !HostPollable::ready(state, Resource::new_borrow(poll_rep.expect("pollable"))) {
+                return Err("ready returned false".to_string());
+            }
+        },
+        PermitEntry::Accept | PermitEntry::DeliveryRecheck => {
+            HostTcpListener::accept(state, Resource::new_borrow(listener_rep))
+                .map_err(|error| format!("{} returned {error:?}", entry.name()))?;
+        },
+        PermitEntry::PollAccept => {
+            let accepted =
+                HostTcpListener::poll_accept(state, Resource::new_borrow(listener_rep), 5_000)
+                    .map_err(|error| format!("poll-accept returned {error:?}"))?;
+            if accepted.is_none() {
+                return Err("poll-accept timed out".to_string());
+            }
+        },
+    }
+    Ok(())
+}
+
+/// Each listener entry queues for its blocking permit before it binds a device
+/// session. `retire` finishes inside [`PARK_BOUND`] while that permit is still
+/// held; the call completes once the permit is released.
+async fn retire_finishes_during_permit_wait(entry: PermitEntry) {
+    let mut prepared = prepare_permit_entry(entry).await;
+    let poll_rep = match entry {
+        PermitEntry::Poll | PermitEntry::Block | PermitEntry::Ready => {
+            Some(subscribe_ready_now(&mut prepared.state))
+        },
+        PermitEntry::Accept | PermitEntry::PollAccept | PermitEntry::DeliveryRecheck => None,
+    };
     prepared.state.blocking_semaphore = Arc::new(tokio::sync::Semaphore::new(1));
     let held = prepared
         .state
@@ -323,41 +429,44 @@ async fn permit_wait_does_not_hold_the_device_session() {
         .clone()
         .try_acquire_owned()
         .expect("the only blocking permit");
-    let ready_resource = prepared
-        .state
-        .resource_table
-        .push(ReadyNow)
-        .expect("ready pollable");
-    let ready_pollable =
-        wasmtime_wasi::p2::subscribe(&mut prepared.state.resource_table, ready_resource)
-            .expect("ready subscription");
-    let poll_rep = ready_pollable.rep();
     let notice = Arc::new(tokio::sync::Notify::new());
     PollCallerStamp::arm_permit_wait(&prepared.state.poll_caller, Arc::clone(&notice));
     let sessions = prepared.state.device_sessions.clone();
     let principal = prepared.principal.clone();
     let key = prepared.key.clone();
+    let listener_rep = prepared.rep;
+    let site = entry.name();
     let mut state = prepared.state;
     let call = tokio::spawn(async move {
         tokio::task::block_in_place(|| {
-            PollHost::poll(&mut state, vec![Resource::new_borrow(poll_rep)])
+            finish_permit_entry(&mut state, entry, listener_rep, poll_rep)
         })
     });
     tokio::time::timeout(PARK_BOUND, notice.notified())
         .await
-        .expect("poll did not reach the permit wait");
+        .unwrap_or_else(|_| panic!("{site} did not reach the permit wait"));
     let retired = tokio::time::timeout(PARK_BOUND, sessions.retire(&principal, &key)).await;
-    // Release before asserting. A session published ahead of the permit keeps
+    // Release before asserting. A session bound ahead of the permit keeps
     // `retire` blocked inside `block_in_place`, and dropping the task does not
     // unblock that worker.
     drop(held);
-    let ended = call.await.expect("poll task");
-    let retired =
-        retired.expect("retire did not finish while the poll waited for a blocking permit");
-    retired.expect("retire device");
-    let indices = ended.expect("poll");
-    assert_eq!(indices, vec![0]);
-    let _ = (prepared.listener, ready_pollable);
+    let ended = call
+        .await
+        .unwrap_or_else(|error| panic!("{site} task: {error}"));
+    ended.unwrap_or_else(|error| panic!("{site} did not finish after the permit: {error}"));
+    retired
+        .unwrap_or_else(|_| {
+            panic!("retire did not finish while {site} waited for a blocking permit")
+        })
+        .expect("retire device");
+    let _ = prepared.listener;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn permit_wait_does_not_hold_the_device_session() {
+    for entry in PERMIT_ENTRIES {
+        retire_finishes_during_permit_wait(entry).await;
+    }
 }
 
 /// Poll `retire` once, with this task's waker, so the signal is sent while

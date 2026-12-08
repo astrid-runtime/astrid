@@ -342,6 +342,7 @@ pub(super) fn take_blocking_permit(
     let runtime = state.runtime_handle.clone();
     let semaphore = Arc::clone(&state.blocking_semaphore);
     let cancel = state.effective_cancel_token();
+    PollCallerStamp::note_permit_wait(&state.poll_caller);
     crate::engine::wasm::host::util::blocking_permit_cancellable(&runtime, &semaphore, &cancel)
 }
 

@@ -212,6 +212,7 @@ impl astrid_poll::HostPollable for HostState {
         // that publish and the poll; production leaves it disarmed.
         let runtime_handle = self.runtime_handle.clone();
         let blocking_semaphore = std::sync::Arc::clone(&self.blocking_semaphore);
+        crate::engine::wasm::host_state::PollCallerStamp::note_permit_wait(&self.poll_caller);
         let permit = util::blocking_permit(&runtime_handle, &blocking_semaphore);
         // The readiness future reads this stamp, so publish before it runs.
         let _hold = publish_poll_caller(self);
