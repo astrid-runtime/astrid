@@ -30,6 +30,27 @@ fn connection_without_issuing_kernel_is_closed(stream: u64, permit: u64)
     )
 }
 
+// The transport and permit used at orderly exit come from the same admission.
+fn admitted_connection_closes_its_stream_before_releasing_its_permit(
+    kernel: u64, stream: u64, permit: u64,
+) -> (result: bool)
+    ensures result,
+{
+    let admitted = crate::mount_retirement::handoff_connection(
+        Some(kernel), stream,
+        || -> (out: Option<u64>) ensures out == Some(permit) { Some(permit) },
+        |_unused: u64| {},
+    );
+    let Some((owner, socket, drain_permit)) = admitted else { return false; };
+    assert(owner == kernel);
+    crate::mount_retirement::close_before_release(
+        socket, drain_permit,
+        |socket: u64| requires socket == stream {},
+        |released: u64| requires released == permit {},
+    );
+    true
+}
+
 // An accepted count consumes the leading bytes of the slice offered to the
 // transport. Resume from the checked suffix on each subsequent write.
 fn mount_reply_write_trace(prefix: &[u8; 4], body: &[u8], counts: &[usize])
