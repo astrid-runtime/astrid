@@ -44,8 +44,8 @@ fn typed_disconnect_without_reason_closes() {
 
 #[test]
 fn connected_topic_with_json_payload_opens() {
-    // The capsule path: the CLI proxy can only publish JSON, so the typed
-    // variant is never present — the topic is the sole signal.
+    // The host socket adapter publishes JSON, so the typed payload is absent
+    // and the topic is the open signal.
     let payload = IpcPayload::RawJson(serde_json::json!({ "principal": "alice" }));
     assert_eq!(
         connection_signal("client.v1.connect", &payload),
@@ -76,8 +76,8 @@ fn disconnect_topic_with_json_payload_without_reason_closes() {
 
 #[test]
 fn unrelated_client_topic_is_ignored() {
-    // Other `client.v1.*` traffic (the tracker subscribes to the whole prefix)
-    // must not move the connection counter.
+    // Ordinary `client.v1.*` traffic is classified but never delivered to the
+    // tracker. These topics are not connection signals.
     let payload = IpcPayload::RawJson(serde_json::json!({ "hello": "world" }));
     assert_eq!(connection_signal("client.v1.heartbeat", &payload), None);
     assert_eq!(connection_signal("client.v1.prompt", &payload), None);
