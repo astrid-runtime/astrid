@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "provider continues after a failed callback probe",
+            Path("crates/astrid-core/src/storage_filesystem/parent_lifetime.rs"),
+            lambda text: replace_once(text, "    parent_current && callback_healthy", "    parent_current"),
+        ),
+        (
             "provider accepts a reused parent PID with a different start identity",
             Path("crates/astrid-core/src/storage_filesystem/parent_lifetime.rs"),
             lambda text: replace_once(text, "=> expected == observed,", "=> true,"),

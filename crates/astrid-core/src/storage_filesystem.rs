@@ -200,7 +200,7 @@ fn canonical_challenge_path(path: &Path) -> Result<String, String> {
 
 mod operation;
 mod parent_lifetime;
-pub use parent_lifetime::provider_parent_is_current;
+pub use parent_lifetime::{provider_may_serve, provider_parent_is_current};
 mod reply;
 pub use operation::{
     CAPSULE_PUBLICATIONS_PREFIX, CAPSULES_PREFIX, StorageFilesystemEntryKindV1,

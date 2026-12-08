@@ -411,7 +411,11 @@ async fn private_service_loop(
                 if stop { return Ok(()); }
             },
             _ = poll.tick() => {
-                if !parent_is_alive(&launch.parent) || probe_callback(launch).await.is_err() {
+                let callback_healthy = parent_is_alive(&launch.parent) && probe_callback(launch).await.is_ok();
+                if !astrid_core::storage_filesystem::provider_may_serve(
+                    parent_is_alive(&launch.parent),
+                    callback_healthy,
+                ) {
                     if let Some(filesystem) = filesystem.take() { filesystem.stop(); }
                     return Ok(());
                 }

@@ -20,4 +20,12 @@ pub fn provider_parent_is_current(
     }
 }
 
+/// Continue serving only if the parent observation and callback both succeeded.
+#[must_use]
+pub fn provider_may_serve(parent_current: bool, callback_healthy: bool) -> (serve: bool)
+    ensures serve == (parent_current && callback_healthy),
+{
+    parent_current && callback_healthy
+}
+
 }

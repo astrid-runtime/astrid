@@ -285,8 +285,10 @@ restart argument for old endpoints, mounted paths and private-root remnants.
 The Linux FUSE, macOS FSKit and Windows WinFsp providers call the checked
 parent decision at startup and during periodic health checks. A live PID alone
 cannot authorize a provider to continue after the process start identity
-changes or becomes unavailable. OS process-identity telemetry, provider exit
-after a refused poll, and cleanup of surviving roots remain separate
+changes or becomes unavailable. Health checks skip the callback if the
+first parent observation refuses it. They require a healthy callback and a
+fresh parent observation before continuing after the await. OS telemetry,
+physical provider exit and cleanup of surviving roots remain native
 obligations.
 
 
