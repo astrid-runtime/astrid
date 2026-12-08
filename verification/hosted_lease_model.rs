@@ -781,4 +781,23 @@ fn decoded_previous_mount_credential_is_refused<L>(
     ))
 }
 
+// Bind the replacement token at issuance before considering the decoded old
+// credential. The boundary assumes the two native digests are distinct.
+fn issued_replacement_rejects_previous_mount_credential<L>(
+    request: u64, lease: L, operation: StorageFilesystemOperationV1,
+    replacement: u64, replacement_digest: [u8; 32], previous: u64, previous_digest: [u8; 32],
+) -> (result: Option<(u64, Admission<L, StorageFilesystemOperationV1>)>)
+    requires replacement_digest@ != previous_digest@,
+    ensures result matches Some((received, admission)) && received == request
+        && admission is Unauthorized,
+{
+    let (_, installed_digest) = storage_callback::bind_issued_credential(replacement,
+        |supplied: &u64| -> (digest: [u8; 32]) requires *supplied == replacement
+            ensures digest == replacement_digest
+        { replacement_digest });
+    decoded_previous_mount_credential_is_refused(
+        request, lease, operation, true, installed_digest, previous, previous_digest,
+    )
+}
+
 }

@@ -946,6 +946,16 @@ def consumer_defects():
         )
     consumer = Path("verification/hosted_lease_model.rs")
     yield (
+        "mount replacement issuance loses the installed digest binding",
+        LEASE_CALLBACK,
+        lambda source: replace_once(
+            source,
+            "ensures issued.0 == token, hash.ensures((&token,), issued.1),",
+            "ensures issued.0 == token,",
+        ),
+        consumer,
+    )
+    yield (
         "mount credential rejection loses the exact live refusal",
         consumer,
         lambda source: replace_once(
