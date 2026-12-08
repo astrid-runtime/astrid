@@ -256,6 +256,15 @@ fn decoded_volume_query_uses_its_own_backing(
     )
 }
 
+fn listener_exit_selects_the_receiver_for_the_same_lease<L, R, Select>(lease: &L, select: Select)
+    -> (selected: (&L, R))
+    where Select: FnOnce(&L) -> R,
+    requires select.requires((lease,)),
+    ensures selected.0 == lease, select.ensures((lease,), selected.1),
+{
+    crate::mount_retirement::select_listener_exit(lease, select)
+}
+
 fn listener_exit_evidence_names_the_closed_lease(lease: u64, wait: Result<(), ()>)
     -> (observed: Option<u64>)
     ensures observed.is_some() == wait.is_err(), observed matches Some(id) ==> id == lease,

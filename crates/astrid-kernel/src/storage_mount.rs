@@ -739,8 +739,7 @@ async fn retire_lease(
     let callbacks = state.callbacks.close_and_drain().await;
     #[cfg(any(unix, windows))]
     let (listener, connections) = {
-        let listener =
-            observe_mount_listener_exit(state.as_ref(), state.listener_exit.clone()).await;
+        let listener = wait_for_mount_listener_exit(state.as_ref()).await;
         (listener, state.connections.close_and_drain().await)
     };
     remove_retired_lease(
@@ -754,6 +753,15 @@ async fn retire_lease(
             connections,
         },
     )
+}
+
+#[cfg(any(unix, windows))]
+async fn wait_for_mount_listener_exit(state: &StorageMountLeaseState) -> &StorageMountLeaseState {
+    let (state, receiver) = lease_authority::retirement::select_listener_exit(
+        state,
+        |lease: &StorageMountLeaseState| lease.listener_exit.clone(),
+    );
+    observe_mount_listener_exit(state, receiver).await
 }
 
 #[cfg(any(unix, windows))]

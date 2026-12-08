@@ -117,8 +117,7 @@ async fn a_different_listener_exit_cannot_authorize_mount_cleanup() {
     revoke_lease(&kernel, &caller, true, peer.mount_id)
         .await
         .unwrap();
-    let peer_exit =
-        observe_mount_listener_exit(peer_state.as_ref(), peer_state.listener_exit.clone()).await;
+    let peer_exit = wait_for_mount_listener_exit(peer_state.as_ref()).await;
     let drain = MountDrain {
         callbacks: target_state.callbacks.close_and_drain().await,
         listener: peer_exit,

@@ -34,6 +34,17 @@ pub(crate) fn expiry_ends_listener<L, Live>(lease: &L, live: Live) -> (expired: 
     !live(lease)
 }
 
+/// Observe only the receiver selected for the lease carried into the wait.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn select_listener_exit<L, R, Select>(lease: &L, select: Select)
+    -> (selected: (&L, R))
+    where Select: FnOnce(&L) -> R,
+    requires select.requires((lease,)),
+    ensures selected.0 == lease, select.ensures((lease,), selected.1),
+{
+    (lease, select(lease))
+}
+
 /// Values delivered by the channel do not witness listener exit.
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) fn observe_listener_exit<L, V>(

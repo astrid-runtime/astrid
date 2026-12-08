@@ -18,6 +18,16 @@ from .common import (
 def consumer_defects():
     retirement = Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs")
     yield (
+        "mount listener may wait on an unrelated exit receiver",
+        retirement,
+        lambda text: replace_once(
+            text,
+            "ensures selected.0 == lease, select.ensures((lease,), selected.1),",
+            "ensures selected.0 == lease,",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    yield (
         "mount shutdown can forget its connection fence",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
         lambda text: replace_once(
