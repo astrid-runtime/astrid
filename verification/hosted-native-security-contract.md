@@ -329,7 +329,9 @@ root, relative name, and exact child identity. It distinguishes a positive
 match, a mismatch, and an unavailable lookup. The Unix adapter opens the
 child relative to the verified root and checks the mount boundary. Windows
 supplies an unavailable observation. On Linux and macOS the boot scanner takes a
-mount-table snapshot before opening the recorded children. The checked probe
+mount-table snapshot before opening the retained root or its record. The
+checked read gate invokes the reader on the exact retained root only if
+the snapshot reports both paths absent. The subsequent checked probe
 decision requires observed absence for workspace, owner home, and the
 optional Fleet shared path when present. It also requires a successful
 observation that no mount is rooted anywhere in the retained projection's

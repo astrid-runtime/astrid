@@ -68,6 +68,19 @@ pub(super) fn observe_mountpoint<I, N: ?Sized, Observe: FnOnce(&I, &N, &I) -> Op
     (classify_mountpoint(observation), observation)
 }
 
+/// Read the selected record only when its root and leaf were observed clear.
+#[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
+pub(super) fn read_unmounted_record<P: ?Sized, R, Read: FnOnce(&P) -> R>(
+    root_absent: bool, record_absent: bool, root: &P, read: Read,
+) -> (result: Option<R>)
+    requires root_absent && record_absent ==> read.requires((root,)),
+    ensures
+        result.is_some() == (root_absent && record_absent),
+        result matches Some(value) ==> read.ensures((root,), value),
+{
+    if root_absent && record_absent { Some(read(root)) } else { None }
+}
+
 /// A missing table observation never permits a direct mountpoint probe.
 #[cfg(any(target_os = "linux", target_os = "macos", all(unix, test), verus_keep_ghost))]
 pub(super) fn may_probe_mountpoints(

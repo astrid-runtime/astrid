@@ -179,14 +179,22 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
             let entry = entry?;
             let root = entry.path();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            if !may_read_launch_record(&mounts, &canonical_directory.join(entry.file_name())) {
-                tracing::warn!(
-                    root = %root.display(),
-                    "Deferring retained projection record read across a mount boundary"
-                );
-                continue;
-            }
-            match read_launch(&root) {
+            let result = {
+                let canonical_root = canonical_directory.join(entry.file_name());
+                let Some(result) =
+                    read_retained_record(&mounts, &canonical_root, &root, read_launch)
+                else {
+                    tracing::warn!(
+                        root = %root.display(),
+                        "Deferring retained projection record read across a mount boundary"
+                    );
+                    continue;
+                };
+                result
+            };
+            #[cfg(windows)]
+            let result = read_launch(&root);
+            match result {
                 Ok(record) => {
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     if !record.report_native_mounts(&root, Some(&mounts)) {
@@ -219,9 +227,18 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn may_read_launch_record(mounts: &MountTable, canonical_root: &Path) -> bool {
-    mounts.at(canonical_root) == MountObservation::Absent
-        && mounts.at(&canonical_root.join(RECORD_NAME)) == MountObservation::Absent
+fn read_retained_record<T>(
+    mounts: &MountTable,
+    canonical_root: &Path,
+    root: &Path,
+    read: impl FnOnce(&Path) -> T,
+) -> Option<T> {
+    super::restart_identity::read_unmounted_record(
+        mounts.at(canonical_root) == MountObservation::Absent,
+        mounts.at(&canonical_root.join(RECORD_NAME)) == MountObservation::Absent,
+        root,
+        read,
+    )
 }
 
 fn read_launch(root: &Path) -> io::Result<LaunchRecord> {
@@ -292,15 +309,19 @@ mod tests {
             .as_bytes(),
         )
         .unwrap();
-        assert!(!may_read_launch_record(&table, root));
-        assert!(!may_read_launch_record(
-            &table,
-            Path::new("/projections/other")
-        ));
-        assert!(may_read_launch_record(
-            &table,
-            Path::new("/projections/clear")
-        ));
+        for blocked in [root, Path::new("/projections/other")] {
+            assert_eq!(
+                read_retained_record(&table, blocked, blocked, |_| {
+                    panic!("blocked record must not be opened")
+                }),
+                None::<()>
+            );
+        }
+        let clear = Path::new("/projections/clear");
+        assert_eq!(
+            read_retained_record(&table, clear, clear, Path::to_path_buf),
+            Some(clear.to_path_buf())
+        );
     }
 
     #[test]

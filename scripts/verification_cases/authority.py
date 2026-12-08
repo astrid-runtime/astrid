@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart opens a record whose leaf is mounted",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "if root_absent && record_absent { Some(read(root)) } else { None }", "if root_absent { Some(read(root)) } else { None }"),
+        ),
+        (
             "restart probes a mounted or unobserved projection subtree",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(text, "    subtree_mounted == Some(false) && workspace_absent && owner_absent && shared_absent.unwrap_or(true)", "    workspace_absent && owner_absent && shared_absent.unwrap_or(true)"),
