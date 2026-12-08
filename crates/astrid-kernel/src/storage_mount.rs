@@ -614,23 +614,27 @@ pub(crate) async fn revoke_lease_if_present(
 #[cfg(any(unix, windows))]
 async fn retire_projection_mounts(
     kernel: &Kernel,
-    mount_ids: impl IntoIterator<Item = StorageMountId>,
+    branch: StorageMountId,
+    owner: Option<StorageMountId>,
+    shared: Option<StorageMountId>,
 ) -> Result<(), String> {
-    let snapshot = {
-        let _issues = kernel.pending_mount_issues.lock();
-        mount_ids
-            .into_iter()
-            .filter_map(|id| {
-                kernel
-                    .storage_mounts
-                    .get(&id)
-                    .map(|row| Arc::clone(row.value()))
-            })
-            .collect()
-    };
-    let sealed = lease_authority::shutdown::seal_snapshot(snapshot, |lease| {
-        StorageMountLeaseState::seal_callbacks(lease);
-    });
+    let ids = lease_authority::shutdown::projection_ids(branch, owner, shared);
+    let sealed = lease_authority::shutdown::select_and_seal(
+        ids,
+        |ids| {
+            let _issues = kernel.pending_mount_issues.lock();
+            ids.into_iter()
+                .flatten()
+                .filter_map(|id| {
+                    kernel
+                        .storage_mounts
+                        .get(&id)
+                        .map(|row| Arc::clone(row.value()))
+                })
+                .collect()
+        },
+        |lease| StorageMountLeaseState::seal_callbacks(lease),
+    );
     retire_mount_snapshot(kernel, sealed).await
 }
 

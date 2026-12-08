@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "process projection revocation drops the issued shared lease",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+            lambda text: replace_once(text, "[Some(branch), owner, shared]", "[Some(branch), owner, None]"),
+        ),
+        (
             "provider STOP acknowledgement bypasses child reap",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/stop_confirmation.rs"),
             lambda text: replace_once(text, "if !reaped { Confirmation::Rejected }", "if !reaped && !acknowledged { Confirmation::Rejected }"),

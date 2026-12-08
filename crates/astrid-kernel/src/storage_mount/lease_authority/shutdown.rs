@@ -89,6 +89,14 @@ pub(crate) fn combine_producer_results<E, Both: FnOnce(E,E) -> E>(
     }
 }
 
+/// Supply all issued projection lease IDs to the snapshot in role order.
+pub(crate) fn projection_ids<I: Copy>(branch: I, owner: Option<I>, shared: Option<I>)
+    -> (ids: [Option<I>; 3])
+    ensures ids@[0] == Some(branch), ids@[1] == owner, ids@[2] == shared,
+{
+    [Some(branch), owner, shared]
+}
+
 /// Seal exactly the mounts returned by the kernel's snapshot adapter.
 pub(crate) fn select_and_seal<K, L, Snapshot: FnOnce(K) -> Vec<L>, Seal: Fn(&L)>(
     kernel: K,

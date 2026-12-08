@@ -874,3 +874,9 @@ child before reporting shutdown, even when STOP was acknowledged. A reap
 without an acknowledgement requires the native adapter to confirm the control
 endpoint is absent or stale. The OS wait and endpoint classification remain
 native observations.
+
+
+Projection revocation supplies the exact branch ID and any issued owner and
+shared IDs to the checked snapshot-and-seal boundary. The native catalog
+lookup skips missing entries for idempotence and returns the retained
+instances for sealing before any asynchronous retirement begins.

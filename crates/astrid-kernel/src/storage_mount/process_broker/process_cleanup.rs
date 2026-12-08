@@ -134,8 +134,7 @@ fn projection_mountpoints(state: &ProjectionCleanupState) -> impl Iterator<Item 
 }
 
 async fn revoke_projection_leases(kernel: &Kernel, state: &ProjectionCleanupState) -> bool {
-    let mounts = [Some(state.branch_id), state.owner_id, state.shared_id];
-    match retire_projection_mounts(kernel, mounts.into_iter().flatten()).await {
+    match retire_projection_mounts(kernel, state.branch_id, state.owner_id, state.shared_id).await {
         Ok(()) => true,
         Err(error) => {
             tracing::error!(
