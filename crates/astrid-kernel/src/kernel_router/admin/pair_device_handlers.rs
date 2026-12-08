@@ -561,7 +561,13 @@ async fn recheck_profile_action(
         .map_err(|error| PairIssueError::Unauthorized(error.to_string()))?;
     // Admission refuses a caller whose retirement has already begun. The
     // profile can remain on disk and enabled, so the grant check above is
-    // not this fence.
+    // not this fence. This check is check-then-act, and it holds because the
+    // profile effect keeps `admin_write_lock` and every production call to
+    // `capabilities.begin_principal_retirement` happens while that lock is held.
+    // `agent_delete` takes the lock and then starts the fence;
+    // `create_with_authority` holds the lock across provisioning, including a
+    // failed create's rollback; and `fence_failed_initialization` is the other
+    // call, reached in production only from callers that already hold the lock.
     if kernel.capabilities.is_principal_retiring(caller).await {
         return Err(PairIssueError::Unauthorized(format!(
             "permission denied for principal {caller}: agent is retiring"
