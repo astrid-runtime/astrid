@@ -648,6 +648,19 @@ fn last_mount_worker_release_notifies_retirement<Notify: FnOnce()>(state: &mut S
     assert(receipt.is_some());
 }
 
+fn mount_waiter_is_registered_before_observing_drain(state: &State)
+    -> (result: (bool, Option<crate::runtime_work_state::DrainObservation>))
+    ensures result.0, result.1.is_some() == (state.parts() == (true, 0usize)),
+{
+    crate::runtime_work_state::register_then_observe(state, false,
+        |_: bool| -> (registered: bool) ensures registered { true },
+        |gate: &State, registered: &bool| -> (drained: Option<crate::runtime_work_state::DrainObservation>)
+            requires *registered
+            ensures drained.is_some() == (gate.parts() == (true, 0usize))
+        { gate.observe_drain() },
+    )
+}
+
 // A permit is present, but the gate identity comparator refuses it.
 fn refuse_wrong_mount_gate<G, E, P, R, F, M>(
     guard: G, effect: E, permit: P, compare: M, sink: F,

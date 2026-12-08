@@ -946,6 +946,16 @@ def consumer_defects():
         )
     consumer = Path("verification/hosted_lease_model.rs")
     yield (
+        "mount drain wait loses the registration guarantee",
+        Path("crates/astrid-kernel/src/runtime_work/state.rs"),
+        lambda source: replace_once(
+            source,
+            "ensures register.ensures((waiter,), result.0), observe.ensures((gate, &result.0), result.1),",
+            "ensures observe.ensures((gate, &result.0), result.1),",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "mount final permit release loses the drain notification guarantee",
         Path("crates/astrid-kernel/src/runtime_work/state.rs"),
         lambda source: replace_once(

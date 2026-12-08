@@ -130,8 +130,16 @@ impl RuntimeWork {
             // Register before testing the count so the last drop cannot be lost.
             let notified = self.drained.notified();
             tokio::pin!(notified);
-            notified.as_mut().enable();
-            if let Some(observation) = self.state().observe_drain() {
+            let (_, observation) = state::register_then_observe(
+                self,
+                notified.as_mut(),
+                |mut waiter| {
+                    waiter.as_mut().enable();
+                    waiter
+                },
+                |gate, _registered| gate.state().observe_drain(),
+            );
+            if let Some(observation) = observation {
                 return DrainedWork {
                     gate: self,
                     observation,

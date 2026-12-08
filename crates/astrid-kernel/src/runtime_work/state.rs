@@ -3,6 +3,19 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Register the waiter before observing the count for the same gate.
+pub(super) fn register_then_observe<G, W, O, Observe, Register>(gate: &G, waiter: W,
+    register: Register, observe: Observe) -> (result: (W, O))
+    where Register: FnOnce(W) -> W, Observe: FnOnce(&G, &W) -> O,
+    requires register.requires((waiter,)),
+        forall|registered: W| register.ensures((waiter,), registered) ==> observe.requires((gate, &registered)),
+    ensures register.ensures((waiter,), result.0), observe.ensures((gate, &result.0), result.1),
+{
+    let registered = register(waiter);
+    let observation = observe(gate, &registered);
+    (registered, observation)
+}
+
 pub(super) struct State {
     closing: bool,
     active: usize,
