@@ -371,7 +371,12 @@ replaced, nonempty, or cross-mount directories supply no positive evidence.
 On Windows the guarded relative directory open rejects reparse points. The
 adapter checks private ACLs, compares the full file identity and reads the
 directory through the same handle. The checked combination requires every
-applicable role on both platforms. These observations
+applicable role on both platforms. The root inventory comparison uses the same held directory for its native
+identity and its name enumeration. It requires the launch record, the
+workspace and owner mountpoints and their provider receipts, and includes
+the Fleet mountpoint and receipt only for Fleet projections. The native
+adapter compares raw names and checks each expected entry was observed once.
+These observations
 do not authorize deletion and do not retain custody across a later action.
 
 Native mount callbacks decode a V1 operation directly or translate a V2 request

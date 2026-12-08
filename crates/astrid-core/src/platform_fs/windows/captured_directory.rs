@@ -267,7 +267,7 @@ pub(in crate::platform_fs) fn observe_empty_private_child_directory(
             if query_directory_identity(child)? != child_identity {
                 return Ok(false);
             }
-            super::retirement_support::directory_is_empty(child)
+            super::retirement_support::directory_names_match(child, &[])
         },
     )
 }
@@ -299,6 +299,33 @@ fn inspect_private_child_directory(
     let observed = inspect(&child)?;
     guard.verify_contract(super::path::BoundaryContract::ExactPrivateDirectory)?;
     Ok(observed)
+}
+
+pub(in crate::platform_fs) fn observe_private_directory_inventory(
+    path: &Path,
+    expected_identity: DirectoryIdentity,
+    names: &[&str],
+) -> io::Result<bool> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("private directory has no parent"))?;
+    let leaf = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("private directory has no name"))?;
+    let guard = TrustedPathGuard::capture(parent)?;
+    let leaf = super::directory_capability::validate_relative_component(leaf)?;
+    let (handle, _) = open_directory_identity_relative_with_access(
+        guard.authority_handle(),
+        leaf,
+        true,
+        FILE_LIST_DIRECTORY,
+    )?;
+    super::acl::validate_private_acl_handle(handle.0, true, &path.display().to_string())?;
+    let directory = into_std_file(handle);
+    if query_directory_identity(&directory)? != expected_identity {
+        return Ok(false);
+    }
+    super::retirement_support::directory_names_match(&directory, names)
 }
 
 pub(in crate::platform_fs) fn private_directory_identity(

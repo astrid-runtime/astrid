@@ -738,6 +738,31 @@ fn directory_identity_of_unix(directory: &std::fs::File) -> io::Result<Directory
     ))
 }
 
+/// Check that the private directory has exactly the expected entry names.
+/// The directory identity and entries are read from the same native handle.
+/// # Errors
+/// Returns an error if the directory cannot be opened, validated, or read.
+#[cfg(any(unix, windows))]
+pub fn observe_private_directory_inventory(
+    path: &Path,
+    expected_identity: DirectoryIdentity,
+    names: &[&str],
+) -> io::Result<bool> {
+    #[cfg(unix)]
+    {
+        let directory = open_directory_no_follow_unix(path)?;
+        validate_open_private_directory_unix(&directory, path)?;
+        if directory_identity_of_unix(&directory)? != expected_identity {
+            return Ok(false);
+        }
+        unix_directory_names_match(&directory, names)
+    }
+    #[cfg(windows)]
+    {
+        windows::observe_private_directory_inventory(path, expected_identity, names)
+    }
+}
+
 /// Check whether the exact recorded child is empty through the validated handle.
 ///
 /// Missing or replaced directories do not supply positive evidence.
@@ -772,27 +797,41 @@ fn observe_empty_private_child_directory_unix(
     name: &str,
     child_identity: DirectoryIdentity,
 ) -> io::Result<bool> {
-    use nix::fcntl::OFlag;
-    use nix::sys::stat::Mode;
-
     let child = open_private_child_directory_unix(parent, parent_identity, name)?;
     if directory_identity_of_unix(&child)? != child_identity {
         return Ok(false);
     }
+    unix_directory_names_match(&child, &[])
+}
+
+#[cfg(unix)]
+fn unix_directory_names_match(directory: &std::fs::File, names: &[&str]) -> io::Result<bool> {
+    use nix::fcntl::OFlag;
+    use nix::sys::stat::Mode;
+
     let mut entries = nix::dir::Dir::openat(
-        &child,
+        directory,
         ".",
         OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
         Mode::empty(),
     )
     .map_err(nix_io_error)?;
+    let mut missing = names.to_vec();
     for entry in entries.iter() {
         let entry = entry.map_err(nix_io_error)?;
-        if !matches!(entry.file_name().to_bytes(), b"." | b"..") {
-            return Ok(false);
+        let name = entry.file_name().to_bytes();
+        if matches!(name, b"." | b"..") {
+            continue;
         }
+        let Some(index) = missing
+            .iter()
+            .position(|candidate| candidate.as_bytes() == name)
+        else {
+            return Ok(false);
+        };
+        missing.swap_remove(index);
     }
-    Ok(true)
+    Ok(missing.is_empty())
 }
 
 #[cfg(unix)]
