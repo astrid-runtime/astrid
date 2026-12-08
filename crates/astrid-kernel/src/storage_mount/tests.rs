@@ -1746,7 +1746,10 @@ async fn mount_reply_withholds_the_body_after_expiry_or_revocation() {
         // Backpressure parks the writer after accepting part or all of the length.
         let (mut writer, mut reader) = tokio::io::duplex(capacity);
         {
-            let mut write = std::pin::pin!(write_response(&mut writer, &state, response));
+            let mut write = std::pin::pin!(write_response(
+                &mut writer,
+                lease_authority::callback::BoundReply::new(state.as_ref(), response),
+            ));
             std::future::poll_fn(|cx| {
                 assert!(write.as_mut().poll(cx).is_pending());
                 std::task::Poll::Ready(())
@@ -1831,7 +1834,7 @@ async fn dispatch_v1_operation(
         lease_token: token.into(),
         operation,
     };
-    match dispatch_request(
+    let (lease, reply) = dispatch_request(
         state,
         CallbackRequest {
             request,
@@ -1839,7 +1842,9 @@ async fn dispatch_v1_operation(
         },
     )
     .await
-    {
+    .into_parts();
+    assert!(std::ptr::eq(lease, state.as_ref()));
+    match reply {
         CallbackResponse::V1(response) => response.outcome,
         CallbackResponse::V2(_) => panic!("expected v1 response"),
     }

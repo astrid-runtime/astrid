@@ -14,7 +14,9 @@ use astrid_core::storage_filesystem::{
 use base64::Engine as _;
 use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
-use super::lease_authority::callback::{ReplyCursor, ReplyFrameError, reply_frame_prefix};
+use super::lease_authority::callback::{
+    BoundReply, ReplyCursor, ReplyFrameError, reply_frame_prefix,
+};
 use super::{MAX_CALLBACK_FRAME_BYTES, STALE_LEASE, StorageMountLeaseState};
 
 pub(super) struct CallbackRequest {
@@ -148,9 +150,9 @@ fn decode_operation_v2(
 #[cfg(any(unix, windows))]
 pub(super) async fn write_response<W: AsyncWrite + Unpin>(
     stream: &mut W,
-    lease: &StorageMountLeaseState,
-    response: CallbackResponse,
+    response: BoundReply<&StorageMountLeaseState, CallbackResponse>,
 ) -> Result<(), io::Error> {
+    let (lease, response) = response.into_parts();
     let (requires_live, encoded) = match response {
         CallbackResponse::V1(response) => (
             response.outcome.requires_live_lease(STALE_LEASE),

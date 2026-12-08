@@ -34,6 +34,28 @@ pub(crate) fn convert_reply<Id, Input, Output, Convert>(
     (request, convert(outcome))
 }
 
+/// Keep a response attached to the exact lease that dispatched it.
+pub(crate) struct BoundReply<L, R> {
+    lease: L,
+    reply: R,
+}
+
+impl<L, R> BoundReply<L, R> {
+    pub(crate) closed spec fn binding(self) -> (L, R) { (self.lease, self.reply) }
+
+    pub(crate) fn new(lease: L, reply: R) -> (bound: Self)
+        ensures bound.binding() == (lease, reply),
+    {
+        Self { lease, reply }
+    }
+
+    pub(crate) fn into_parts(self) -> (parts: (L, R))
+        ensures parts == self.binding(),
+    {
+        (self.lease, self.reply)
+    }
+}
+
 /// Advance only over the bytes reported written by a successful poll.
 pub(crate) fn reply_remainder(bytes: &[u8], written: usize) -> (out: Option<&[u8]>)
     ensures

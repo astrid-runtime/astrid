@@ -384,8 +384,9 @@ flush returns its error before dirty-state clearing or lease renewal.
 The storage adapter's selection and durability remain native obligations.
 
 The lifecycle fence is the single revocation state for backend and
-transport admission. The transport uses the lease that handled the request
-for every response write and flush poll. A synchronous fence observation holds the lease
+transport admission. Dispatch carries the handling lease together with the
+reply in a checked pair. The writer takes the pair and uses its lease for every
+response write and flush poll. A synchronous fence observation holds the lease
 admission mutex through one raw poll. Polls of a backend response also hold
 the lease's deadline mutex. Both wire versions classify their actual outcome
 through the checked expiry decision. Conversion preserves that decision.

@@ -965,7 +965,7 @@ async fn handle_connection(
                     return;
                 };
                 let response = dispatch_request(&state, request).await;
-                if write_response(&mut connection.stream, &state, response).await.is_err() {
+                if write_response(&mut connection.stream, response).await.is_err() {
                     return;
                 }
             }
@@ -982,7 +982,7 @@ async fn handle_connection(
 async fn dispatch_request(
     state: &Arc<StorageMountLeaseState>,
     callback: CallbackRequest,
-) -> CallbackResponse {
+) -> lease_authority::callback::BoundReply<&StorageMountLeaseState, CallbackResponse> {
     let request = callback.request;
     let live = state.is_live();
     let authenticated = lease_authority::callback::authenticates_live_lease(live, || {
@@ -1014,11 +1014,12 @@ async fn dispatch_request(
         request_id,
         outcome,
     };
-    match callback.response_version {
+    let reply = match callback.response_version {
         STORAGE_FILESYSTEM_PROTOCOL_V1 => CallbackResponse::V1(response),
         STORAGE_FILESYSTEM_PROTOCOL_V2 => CallbackResponse::V2(response_v2(response)),
         _ => unreachable!("read_request validated the callback protocol version"),
-    }
+    };
+    lease_authority::callback::BoundReply::new(state.as_ref(), reply)
 }
 
 type CallbackAdmission<'a> = Admitted<

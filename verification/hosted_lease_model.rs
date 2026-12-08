@@ -189,6 +189,13 @@ fn mount_reply_retains_request_and_backend_error<E>(
     )
 }
 
+fn mount_reply_writer_receives_dispatch_lease<L, R>(lease: L, reply: R)
+    -> (parts: (L, R))
+    ensures parts == (lease, reply),
+{
+    storage_callback::BoundReply::new(lease, reply).into_parts()
+}
+
 fn v1_v2_mount_reply_expiry_policy_agrees(
     outcome: crate::mount_wire_reply::StorageFilesystemOutcomeV1, stale: &str,
 ) -> (requires_live: bool)
