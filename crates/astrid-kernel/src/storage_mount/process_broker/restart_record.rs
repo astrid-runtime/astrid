@@ -115,6 +115,7 @@ impl LaunchRecord {
         )
     }
 
+    #[cfg(unix)]
     fn observe_parent(&self) -> ParentObservation {
         let observed = parent_start_identity(self.parent_pid);
         #[cfg(unix)]
@@ -123,6 +124,15 @@ impl LaunchRecord {
         #[cfg(windows)]
         let pid_absent = false;
         classify_parent(&self.parent_start, observed.as_deref(), pid_absent)
+    }
+    #[cfg(windows)]
+    fn observe_parent(&self) -> ParentObservation {
+        match super::process_identity::parent_start_and_exit(self.parent_pid) {
+            Some((start, _)) if start != self.parent_start => ParentObservation::DifferentInstance,
+            Some((_, true)) => ParentObservation::ExitedInstance,
+            Some((_, false)) => ParentObservation::SameInstance,
+            None => ParentObservation::Unavailable,
+        }
     }
 }
 
@@ -537,7 +547,9 @@ mod tests {
         #[cfg(windows)]
         assert!(matches!(
             record.observe_parent(),
-            ParentObservation::Unavailable | ParentObservation::DifferentInstance
+            ParentObservation::ExitedInstance
+                | ParentObservation::Unavailable
+                | ParentObservation::DifferentInstance
         ));
         assert!(root.join(RECORD_NAME).is_file());
     }
