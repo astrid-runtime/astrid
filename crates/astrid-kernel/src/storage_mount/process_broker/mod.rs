@@ -20,6 +20,8 @@ mod cleanup_progress;
 mod process_cleanup;
 #[cfg(any(unix, windows))]
 mod process_stop;
+#[cfg(any(target_os = "linux", all(unix, test)))]
+mod restart_mount_table;
 #[cfg(any(unix, windows))]
 mod projection_release;
 #[cfg(any(unix, windows))]

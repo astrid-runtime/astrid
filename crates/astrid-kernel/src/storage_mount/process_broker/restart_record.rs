@@ -10,6 +10,8 @@ use super::restart_identity::{
     MountpointObservation, ParentObservation, RECORD_VERSION, classify_parent,
     mountpoint_identities,
 };
+#[cfg(target_os = "linux")]
+use super::restart_mount_table::{MountObservation, MountTable};
 
 pub(super) const RECORD_NAME: &str = "launch-custody.json";
 pub(super) const WORKSPACE_MOUNTPOINT: &str = "workspace";
@@ -89,6 +91,34 @@ impl LaunchRecord {
         .0
     }
 
+    #[cfg(target_os = "linux")]
+    fn report_linux_mounts(&self, root: &Path, table: Option<&MountTable>) -> bool {
+        // Resolve only the recorded root. Looking up a child through the
+        // filesystem can block when its userspace provider has gone away.
+        let canonical = std::fs::canonicalize(root).ok();
+        let observe = |name| {
+            table
+                .zip(canonical.as_ref())
+                .map(|(table, root)| table.at(&root.join(name)))
+        };
+        let workspace = observe(WORKSPACE_MOUNTPOINT);
+        let owner_home = observe(OWNER_MOUNTPOINT);
+        let fleet_shared = self
+            .mountpoints
+            .fleet_shared
+            .map(|_| observe(SHARED_MOUNTPOINT));
+        tracing::warn!(
+            projection = %self.projection,
+            ?workspace,
+            ?owner_home,
+            ?fleet_shared,
+            "Observed retained projection paths in the Linux mount table"
+        );
+        workspace == Some(MountObservation::Absent)
+            && owner_home == Some(MountObservation::Absent)
+            && fleet_shared.is_none_or(|status| status == Some(MountObservation::Absent))
+    }
+
     fn observe_parent(&self) -> ParentObservation {
         classify_parent(
             &self.parent_start,
@@ -126,10 +156,17 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         }
+        #[cfg(target_os = "linux")]
+        let mounts = MountTable::read();
         for entry in std::fs::read_dir(&directory)? {
             let root = entry?.path();
             match read_launch(&root) {
-                Ok(record) => tracing::warn!(
+                Ok(record) => {
+                    #[cfg(target_os = "linux")]
+                    if !record.report_linux_mounts(&root, mounts.as_ref().ok()) {
+                        continue;
+                    }
+                    tracing::warn!(
                     projection = %record.projection,
                     parent_pid = record.parent_pid,
                     workspace = ?record.observe_mountpoint(&root, WORKSPACE_MOUNTPOINT, record.mountpoints.workspace),
@@ -139,7 +176,8 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
                     }),
                     parent_observation = ?record.observe_parent(),
                     "Found a retained process projection launch at startup"
-                ),
+                    );
+                },
                 Err(error) => tracing::warn!(
                     %error,
                     root = %root.display(),
