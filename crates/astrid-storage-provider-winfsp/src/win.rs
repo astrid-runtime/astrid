@@ -197,6 +197,9 @@ async fn run_private_service(
         bail!("WinFsp service parent process is not alive");
     }
     probe_callback(&launch).await?;
+    if !parent_is_alive(&launch.parent) {
+        bail!("WinFsp service parent changed during the callback probe");
+    }
     let listener = local_transport::bind(&launch.control_path).with_context(|| {
         format!(
             "bind WinFsp service control {}",

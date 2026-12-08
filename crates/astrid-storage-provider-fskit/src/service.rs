@@ -72,6 +72,9 @@ pub(crate) async fn run() -> Result<()> {
         bail!("FSKit service parent process is not alive");
     }
     probe_callback(&launch).await?;
+    if !parent_is_alive(&launch.parent) {
+        bail!("FSKit service parent changed during the callback probe");
+    }
     let listener = bind_control(&launch.control_path)?;
     let mut mounted = match crate::native_mount(&launch.lease, &launch.mountpoint).await {
         Ok(()) => true,
@@ -542,6 +545,24 @@ mod tests {
             token: "0123456789abcdef".to_owned(),
         };
         assert!(parent_is_alive(&parent));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_parent_liveness_refuses_a_stale_start_identity_for_a_live_pid() {
+        let pid = std::process::id();
+        let observed = mac_process_start_identity(pid).expect("current process");
+        let mut parent = StorageProviderParentLifetimeV1 {
+            pid,
+            start_identity: Some(observed),
+            token: "0123456789abcdef".to_owned(),
+        };
+        assert!(parent_is_alive(&parent));
+
+        parent.start_identity = Some("0:0".to_owned());
+        assert!(!parent_is_alive(&parent));
+        parent.start_identity = None;
+        assert!(!parent_is_alive(&parent));
     }
 
     #[test]

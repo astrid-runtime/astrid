@@ -61,6 +61,9 @@ async fn run_launch(launch: StorageProviderServiceLaunchV1) -> Result<()> {
         bail!("FUSE service parent process is not alive");
     }
     probe_callback(&launch).await?;
+    if !parent_is_alive(&launch.parent) {
+        bail!("FUSE service parent changed during the callback probe");
+    }
     let listener = bind_control_listener(&launch.control_path)?;
     let mut session = match filesystem::start_session(launch.lease.clone(), &launch.mountpoint) {
         Ok(session) => Some(session),

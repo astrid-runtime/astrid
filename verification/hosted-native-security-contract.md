@@ -287,7 +287,9 @@ parent decision at startup and during periodic health checks. A live PID alone
 cannot authorize a provider to continue after the process start identity
 changes or becomes unavailable. Health checks skip the callback if the
 first parent observation refuses it. They require a healthy callback and a
-fresh parent observation before continuing after the await. OS telemetry,
+fresh parent observation before continuing after the await. Provider startup
+also rechecks the parent after the initial probe and before binding the
+control endpoint or mounting. This is a point-in-time check. OS telemetry,
 physical provider exit and cleanup of surviving roots remain native
 obligations.
 
