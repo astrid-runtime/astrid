@@ -304,7 +304,11 @@ pub(super) async fn accept_for_readiness(
     // Note the endpoint before the pause. A retire during the wait can win
     // the poll entry's select before this future records anything, and that
     // entry cannot see the listener.
-    PollCallerStamp::note_listener_endpoint(&binding.poll_caller, listener_endpoint(listener));
+    PollCallerStamp::note_listener_endpoint(
+        &binding.poll_caller,
+        binding.listener_rep,
+        listener_endpoint(listener),
+    );
     pause_for_test(binding).await;
     // Synchronous, and only a test hook. Yielding here lets the poll entry's
     // retirement select drop this future before a completed accept is observed.
@@ -355,7 +359,11 @@ pub(super) fn retirement_stopped_unadmitted_poll(
         PollCallerStamp::note_listener_park(&binding.poll_caller);
         return false;
     }
-    PollCallerStamp::note_listener_endpoint(&binding.poll_caller, listener_endpoint(listener));
+    PollCallerStamp::note_listener_endpoint(
+        &binding.poll_caller,
+        binding.listener_rep,
+        listener_endpoint(listener),
+    );
     true
 }
 

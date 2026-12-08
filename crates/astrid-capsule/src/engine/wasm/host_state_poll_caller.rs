@@ -17,8 +17,9 @@ use std::sync::{Arc, Mutex};
 
 use astrid_core::profile::device_sessions::DeviceSession;
 
-/// Endpoint paired with the peer that listener discarded, when it took one.
+/// One listener this poll entered. The endpoint is what the record names.
 struct ListenerReadinessNote {
+    listener: u32,
     endpoint: String,
     discarded_peer: Option<String>,
 }
@@ -31,21 +32,23 @@ pub(crate) struct PollCallerStamp {
     principal: astrid_core::principal::PrincipalId,
     generation: Option<u64>,
     device: PollDevice,
-    /// One note per listener endpoint this poll entered, in visit order.
+    /// One note per listener resource this poll entered, in visit order.
     ///
-    /// The note is the endpoint together with the peer that listener dropped,
-    /// if it had already taken a socket. A later listener appends its own
-    /// note and does not replace an earlier discard. A second readiness of
-    /// an endpoint already noted does not append another. Cleared on the next
-    /// publish. Empty when the poll entered no listener readiness.
+    /// The note carries that listener's endpoint and the peer it dropped, if
+    /// it had already taken a socket. A later listener appends its own note
+    /// and does not replace an earlier discard, even when both slots share
+    /// one socket and therefore one endpoint. A second readiness of a listener
+    /// already noted does not append another. Cleared on the next publish.
+    /// Empty when the poll entered no listener readiness.
     listener_notes: Vec<ListenerReadinessNote>,
-    /// Endpoints whose open note was dropped after a completed accept.
+    /// Listeners whose open note was dropped after a completed accept.
     ///
-    /// Cleared on the next publish. A later subscription must not append a
-    /// new open note for one of these: the dedup only sees notes still
-    /// present, and that note would audit a held or quota-closed peer as
-    /// `unaccepted`.
-    dropped_endpoints: Vec<String>,
+    /// Cleared on the next publish. A later subscription of one of these must
+    /// not append a new open note: the dedup only sees notes still present,
+    /// and that note would audit a held or quota-closed peer as `unaccepted`.
+    /// Keyed by the listener, so one slot's reservation does not erase another
+    /// slot that shares its endpoint.
+    dropped_listeners: Vec<u32>,
     /// Runs once after a readiness accept takes a socket and before the stop
     /// check. Tests only. It must not yield: the poll entry selects
     /// retirement first and would drop the future before the peer is paired.
@@ -125,7 +128,7 @@ impl PollCallerStamp {
             generation,
             device: PollDevice::Absent,
             listener_notes: Vec::new(),
-            dropped_endpoints: Vec::new(),
+            dropped_listeners: Vec::new(),
             #[cfg(test)]
             post_accept: None,
             #[cfg(test)]
@@ -164,7 +167,7 @@ impl PollCallerStamp {
         guard.generation = generation;
         guard.device = device;
         guard.listener_notes.clear();
-        guard.dropped_endpoints.clear();
+        guard.dropped_listeners.clear();
     }
 
     /// Compare under the lock. Read `principal` and `generation` only through
@@ -311,55 +314,60 @@ impl PollCallerStamp {
 
     /// Record the listener a readiness future is about to wait on.
     ///
-    /// One note per endpoint. A second subscription does not record another
-    /// denial for a listener this poll already entered. A different listener
-    /// still appends its own note. An endpoint whose open note was dropped
-    /// after a completed accept is not noted again until the next publish.
-    pub(crate) fn note_listener_endpoint(stamp: &Mutex<Self>, endpoint: String) {
+    /// One note per listener resource. A second subscription does not record
+    /// another denial for a listener this poll already entered. A different
+    /// listener still appends its own note, even when the endpoint string
+    /// matches. A listener whose open note was dropped after a completed
+    /// accept is not noted again until the next publish. `endpoint` is carried
+    /// for the audit record.
+    pub(crate) fn note_listener_endpoint(stamp: &Mutex<Self>, listener: u32, endpoint: String) {
         let mut guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.dropped_endpoints.contains(&endpoint)
+        if guard.dropped_listeners.contains(&listener)
             || guard
                 .listener_notes
                 .iter()
-                .any(|note| note.endpoint == endpoint)
+                .any(|note| note.listener == listener)
         {
             return;
         }
         guard.listener_notes.push(ListenerReadinessNote {
+            listener,
             endpoint,
             discarded_peer: None,
         });
     }
 
-    /// Drop the open note for `endpoint`, if this poll still has one.
+    /// Drop the open note for `listener`, if this poll still has one.
     ///
     /// A completed accept is no longer an unnamed stop, whether the socket was
-    /// reserved or closed because the stream quota was full. The endpoint stays
+    /// reserved or closed because the stream quota was full. The listener stays
     /// dropped until the next publish so a later subscription cannot append a
     /// fresh open note. Leaving it would audit that peer as `unaccepted`.
-    pub(crate) fn drop_open_listener_note(stamp: &Mutex<Self>, endpoint: &str) {
+    /// Another slot that shares the endpoint keeps its own note.
+    pub(crate) fn drop_open_listener_note(stamp: &Mutex<Self>, listener: u32) {
         let mut guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(index) = guard
             .listener_notes
             .iter()
-            .rposition(|note| note.endpoint == endpoint && note.discarded_peer.is_none())
+            .rposition(|note| note.listener == listener && note.discarded_peer.is_none())
         {
-            let note = guard.listener_notes.remove(index);
-            if !guard.dropped_endpoints.contains(&note.endpoint) {
-                guard.dropped_endpoints.push(note.endpoint);
+            guard.listener_notes.remove(index);
+            if !guard.dropped_listeners.contains(&listener) {
+                guard.dropped_listeners.push(listener);
             }
         }
     }
 
-    /// Pair `peer` with the note for `endpoint` that does not yet have one.
+    /// Pair `peer` with the note for `listener` that does not yet have one.
     ///
     /// A discard already recorded for that listener stays. A peer with no
-    /// matching note is dropped: the readiness path notes the endpoint first.
-    pub(crate) fn note_discarded_peer(stamp: &Mutex<Self>, endpoint: &str, peer: String) {
+    /// matching note is dropped: the readiness path notes the listener first.
+    /// The endpoint string is not the key: two slots can share one socket.
+    pub(crate) fn note_discarded_peer(stamp: &Mutex<Self>, listener: u32, peer: String) {
         let mut guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -367,7 +375,7 @@ impl PollCallerStamp {
             .listener_notes
             .iter_mut()
             .rev()
-            .find(|note| note.endpoint == endpoint && note.discarded_peer.is_none())
+            .find(|note| note.listener == listener && note.discarded_peer.is_none())
         {
             note.discarded_peer = Some(peer);
         }

@@ -50,6 +50,7 @@ impl TcpListenerBinding {
             generation: state.runtime_generation,
             cancel_tokens: std::sync::Arc::clone(&state.principal_cancel_tokens),
             poll_caller: std::sync::Arc::clone(&state.poll_caller),
+            listener_rep: 0,
             #[cfg(test)]
             accept_gate: None,
             #[cfg(test)]
@@ -135,6 +136,7 @@ impl TcpListenerBinding {
             principal,
             generation,
             cancel_tokens: HostState::new_principal_cancel_tokens(),
+            listener_rep: 0,
             accept_gate: None,
             reserved_delivery_gate: None,
         }
@@ -255,7 +257,7 @@ impl Pollable for TcpListenerReadiness {
                 if let Some(peer) = peer {
                     PollCallerStamp::note_discarded_peer(
                         &self.binding.poll_caller,
-                        &listener_endpoint(listener.as_ref()),
+                        self.binding.listener_rep,
                         peer.to_string(),
                     );
                 }
@@ -267,7 +269,7 @@ impl Pollable for TcpListenerReadiness {
                 // A later retirement must not audit that peer as `unaccepted`.
                 PollCallerStamp::drop_open_listener_note(
                     &self.binding.poll_caller,
-                    &listener_endpoint(listener.as_ref()),
+                    self.binding.listener_rep,
                 );
                 PollCallerStamp::run_after_reserved(&self.binding.poll_caller);
             },
