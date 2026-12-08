@@ -766,6 +766,7 @@ fn journal_publication_failure_cleans_journal_temp_and_prepared_files() {
 
 #[test]
 fn new_private_file_publication_leaves_only_the_live_file() {
+    let _serial = serial_test_guard();
     let root = private_temp();
     let path = root.path().join("lease.json");
     atomic_create_private_file(&path, b"published").unwrap();
