@@ -288,8 +288,13 @@ cannot authorize a provider to continue after the process start identity
 changes or becomes unavailable. Health checks skip the callback if the
 first parent observation refuses it. They require a healthy callback and a
 fresh parent observation before continuing after the await. Provider startup
-also rechecks the parent after the initial probe and before binding the
-control endpoint or mounting. This is a point-in-time check. OS telemetry,
+uses the checked startup gate to invoke control-endpoint binding after the
+initial probe and to invoke mount startup after a separate fresh parent
+observation. On refusal, the Unix services attempt to unlink the new socket
+and WinFsp drops its named-pipe listener. For
+FSKit the gate constructs the native mount future and production awaits it
+immediately. These observations do not pin process liveness during native
+operations. OS telemetry,
 physical provider exit and cleanup of surviving roots remain native
 obligations.
 

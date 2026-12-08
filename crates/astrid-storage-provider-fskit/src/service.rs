@@ -14,7 +14,7 @@ use astrid_core::storage_filesystem::{
     STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1, StorageFilesystemFailureV1,
     StorageFilesystemOperationV2, StorageFilesystemOutcomeV2, StorageFilesystemRequestV2,
     StorageFilesystemResponseV2, StorageProviderServiceLaunchV1, StorageProviderServiceReadyV1,
-    storage_provider_service_ready_challenge,
+    start_for_current_parent, storage_provider_service_ready_challenge,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
@@ -72,11 +72,17 @@ pub(crate) async fn run() -> Result<()> {
         bail!("FSKit service parent process is not alive");
     }
     probe_callback(&launch).await?;
-    if !parent_is_alive(&launch.parent) {
-        bail!("FSKit service parent changed during the callback probe");
-    }
-    let listener = bind_control(&launch.control_path)?;
-    let mut mounted = match crate::native_mount(&launch.lease, &launch.mountpoint).await {
+    let listener = start_for_current_parent(parent_is_alive(&launch.parent), || {
+        bind_control(&launch.control_path)
+    })
+    .context("FSKit service parent changed during the callback probe")??;
+    let Some(start_mount) = start_for_current_parent(parent_is_alive(&launch.parent), || {
+        crate::native_mount(&launch.lease, &launch.mountpoint)
+    }) else {
+        let _ = local_transport::remove_endpoint(&launch.control_path);
+        bail!("FSKit service parent changed before mount startup");
+    };
+    let mut mounted = match start_mount.await {
         Ok(()) => true,
         Err(error) => {
             let _ = local_transport::remove_endpoint(&launch.control_path);

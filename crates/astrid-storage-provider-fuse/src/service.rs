@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
+use astrid_core::storage_filesystem::start_for_current_parent;
 use astrid_core::local_transport::{self, LocalStream};
 use astrid_core::platform_fs;
 use astrid_core::storage_filesystem::{
@@ -61,11 +62,17 @@ async fn run_launch(launch: StorageProviderServiceLaunchV1) -> Result<()> {
         bail!("FUSE service parent process is not alive");
     }
     probe_callback(&launch).await?;
-    if !parent_is_alive(&launch.parent) {
-        bail!("FUSE service parent changed during the callback probe");
-    }
-    let listener = bind_control_listener(&launch.control_path)?;
-    let mut session = match filesystem::start_session(launch.lease.clone(), &launch.mountpoint) {
+    let listener = start_for_current_parent(parent_is_alive(&launch.parent), || {
+        bind_control_listener(&launch.control_path)
+    })
+    .context("FUSE service parent changed during the callback probe")??;
+    let Some(start_mount) = start_for_current_parent(parent_is_alive(&launch.parent), || {
+        filesystem::start_session(launch.lease.clone(), &launch.mountpoint)
+    }) else {
+        let _ = std::fs::remove_file(&launch.control_path);
+        bail!("FUSE service parent changed before mount startup");
+    };
+    let mut session = match start_mount {
         Ok(session) => Some(session),
         Err(error) => {
             let _ = std::fs::remove_file(&launch.control_path);

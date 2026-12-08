@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context as _, Result, bail};
 use astrid_core::local_transport;
 use astrid_core::platform_fs;
+use astrid_core::storage_filesystem::start_for_current_parent;
 use astrid_core::storage_filesystem::{
     STORAGE_FILESYSTEM_PROTOCOL_V2, STORAGE_FILESYSTEM_SERVICE_LAUNCH_SCHEMA_V1,
     STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1, StorageFilesystemFailureV1,
@@ -197,10 +198,11 @@ async fn run_private_service(
         bail!("WinFsp service parent process is not alive");
     }
     probe_callback(&launch).await?;
-    if !parent_is_alive(&launch.parent) {
-        bail!("WinFsp service parent changed during the callback probe");
-    }
-    let listener = local_transport::bind(&launch.control_path).with_context(|| {
+    let listener = start_for_current_parent(parent_is_alive(&launch.parent), || {
+        local_transport::bind(&launch.control_path)
+    })
+    .context("WinFsp service parent changed during the callback probe")?
+    .with_context(|| {
         format!(
             "bind WinFsp service control {}",
             launch.control_path.display()
@@ -211,12 +213,18 @@ async fn run_private_service(
     initialize_winfsp()?;
     let mountpoint = U16CString::from_os_str(launch.mountpoint.as_os_str())
         .map_err(|_| anyhow::anyhow!("WinFsp mountpoint is not valid UTF-16"))?;
-    let filesystem = FileSystem::start(
-        volume_params(launch.lease.access),
-        Some(&mountpoint),
-        callback,
-    )
-    .map_err(|status| anyhow::anyhow!("WinFsp failed to start private mount: {status:#x}"))?;
+    let started = start_for_current_parent(parent_is_alive(&launch.parent), || {
+        FileSystem::start(
+            volume_params(launch.lease.access),
+            Some(&mountpoint),
+            callback,
+        )
+    });
+    let filesystem = match started {
+        Some(Ok(filesystem)) => filesystem,
+        Some(Err(status)) => bail!("WinFsp failed to start private mount: {status:#x}"),
+        None => bail!("WinFsp service parent changed before mount startup"),
+    };
     let ready = StorageProviderServiceReadyV1 {
         schema: STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1,
         provider: crate::PROVIDER_NAME.to_owned(),

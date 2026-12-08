@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "provider startup invokes the operation with a stale parent",
+            Path("crates/astrid-core/src/storage_filesystem/parent_lifetime.rs"),
+            lambda text: replace_once(text, "if parent_current { Some(start()) } else { None }", "Some(start())"),
+        ),
+        (
             "provider continues after a failed callback probe",
             Path("crates/astrid-core/src/storage_filesystem/parent_lifetime.rs"),
             lambda text: replace_once(text, "    parent_current && callback_healthy", "    parent_current"),
