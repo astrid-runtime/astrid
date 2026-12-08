@@ -15,6 +15,16 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart moves a projection without a preceding clear mount snapshot",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "let before_result = before();", "let before_result = Ok(());"),
+        ),
+        (
+            "restart acknowledges relocation without a fresh mount snapshot",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "    after()\n}", "    Ok(())\n}"),
+        ),
+        (
             "restart accepts a descriptor for the wrong Linux mount ID",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(text, "let matches = observed.get() == id.get();", "let matches = true;"),

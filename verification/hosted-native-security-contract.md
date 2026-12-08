@@ -410,7 +410,13 @@ then invokes exact checkpoint removal and the final parent flush. A failed
 removal or flush returns its error and stops the sequence. If interrupted
 between record removals, checkpoint-only replay requires both
 root names to be absent. Native Windows execution and crash durability of the
-OS operations, mounted-provider detachment, and Unix retirement remain open.
+OS operations and mounted-provider detachment remain open. For an already
+unmounted Unix projection, the checked relocation sequence requires a clear
+mount observation before moving the recorded child and another after the
+move. The adapter uses a no-replace sibling rename beneath the held private
+parent and checks the recorded identity before and after. It fences and
+reopens the moved record on replay. Source-name stability within the private
+namespace during rename and Unix terminal removal remain open.
 
 Unix startup also compares the whole observed projection subtree to the
 unstacked provider sources identified by the exited processes' receipts. The

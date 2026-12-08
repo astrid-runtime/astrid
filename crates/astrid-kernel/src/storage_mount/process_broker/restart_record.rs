@@ -504,6 +504,13 @@ fn prepare_reclaim(
     }
     if let Err(error) = persist_reclaim(directory, record) {
         tracing::warn!(%error, projection = %record.projection, "Failed to persist projection reclaim intent");
+    } else {
+        report_reclaim_intent(
+            directory,
+            record.projection,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            canonical_directory,
+        );
     }
 }
 
@@ -637,14 +644,26 @@ fn observe_reclaim_entry(
     if !seen_reclaims.insert(projection) {
         return true;
     }
-    report_reclaim_intent(directory, projection);
+    report_reclaim_intent(
+        directory,
+        projection,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        canonical_directory,
+    );
     true
 }
 
-fn report_reclaim_intent(directory: &Path, projection: uuid::Uuid) {
+fn report_reclaim_intent(
+    directory: &Path,
+    projection: uuid::Uuid,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] canonical_directory: &Path,
+) {
     #[cfg(windows)]
     let progress = reclaim_intent::reclaim_windows(directory, projection);
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let progress =
+        reclaim_intent::reclaim_unmounted_unix(directory, canonical_directory, projection);
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let progress = reclaim_intent::observe(directory, projection);
     match progress {
         Ok(progress) => {

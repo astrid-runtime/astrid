@@ -218,7 +218,7 @@ pub(super) fn observe(directory: &Path, projection: uuid::Uuid) -> io::Result<Re
 }
 
 /// Only a validated moved root needs to commit the parent namespace again.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 fn resume_moved(
     directory: &Path,
     projection: uuid::Uuid,
@@ -241,6 +241,67 @@ fn resume_moved(
 pub(super) fn resume(directory: &Path, projection: uuid::Uuid) -> io::Result<ReclaimProgress> {
     let inspection = PrivateProjectionInspection::try_open(directory)?;
     resume_moved(directory, projection, || inspection.open_writer()?.sync())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn reclaim_unmounted_unix(
+    directory: &Path,
+    canonical_directory: &Path,
+    projection: uuid::Uuid,
+) -> io::Result<ReclaimProgress> {
+    let verify_mount_boundary = || {
+        let mounts = super::MountTable::read()?;
+        if mounts.at(canonical_directory) != super::MountObservation::Absent
+            || !super::reclaim_observation_clear(canonical_directory, &mounts, projection)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "reclaim mount boundary changed",
+            ));
+        }
+        Ok(())
+    };
+    verify_mount_boundary()?;
+    let inspection = PrivateProjectionInspection::try_open(directory)?;
+    let sync = || inspection.open_writer()?.sync();
+    if resume_moved(directory, projection, sync)? == ReclaimProgress::Moved {
+        return Ok(ReclaimProgress::Moved);
+    }
+
+    let source = projection.simple().to_string();
+    let destination = moved_name(projection);
+    let original = directory.join(&source);
+    let record = super::read_launch_at(&original, projection)?;
+    let (parent_id, intent) = platform_fs::read_private_file_with_directory_identity(
+        &directory.join(name(projection)),
+        MAX_INTENT_BYTES,
+    )?;
+    if serde_json::to_vec(&record).map_err(io::Error::other)? != intent
+        || !record.has_original_empty_mountpoints(&original)
+        || !record.root_inventory_matches(&original)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "original projection no longer matches reclaim intent",
+        ));
+    }
+    super::super::restart_identity::move_under_rechecked_boundary(
+        verify_mount_boundary,
+        || {
+            platform_fs::move_private_child_directory(
+                directory,
+                parent_id,
+                &source,
+                &destination,
+                record.root_identity,
+            )
+        },
+        verify_mount_boundary,
+    )?;
+    if resume_moved(directory, projection, sync)? != ReclaimProgress::Moved {
+        return Err(io::Error::other("reclaim move was not observed"));
+    }
+    Ok(ReclaimProgress::Moved)
 }
 
 #[cfg(windows)]
@@ -532,6 +593,38 @@ mod tests {
     };
 
     #[test]
+    fn relocation_completes_only_with_a_clear_boundary_on_both_sides() {
+        use super::super::super::restart_identity::move_under_rechecked_boundary;
+        use std::cell::RefCell;
+
+        let calls = RefCell::new(Vec::new());
+        let replay = |before, movement, after| {
+            move_under_rechecked_boundary(
+                || {
+                    calls.borrow_mut().push("before");
+                    before
+                },
+                || {
+                    calls.borrow_mut().push("move");
+                    movement
+                },
+                || {
+                    calls.borrow_mut().push("after");
+                    after
+                },
+            )
+        };
+        assert_eq!(replay(Err("blocked"), Ok(()), Ok(())), Err("blocked"));
+        assert_eq!(calls.replace(Vec::new()), ["before"]);
+        assert_eq!(replay(Ok(()), Err("occupied"), Ok(())), Err("occupied"));
+        assert_eq!(calls.replace(Vec::new()), ["before", "move"]);
+        assert_eq!(replay(Ok(()), Ok(()), Err("mounted")), Err("mounted"));
+        assert_eq!(calls.replace(Vec::new()), ["before", "move", "after"]);
+        assert_eq!(replay(Ok(()), Ok(()), Ok(())), Ok(()));
+        assert_eq!(calls.into_inner(), ["before", "move", "after"]);
+    }
+
+    #[test]
     fn terminal_replay_preserves_present_root_without_intent() {
         use super::super::super::restart_identity::{ReclaimRootAction, classify_reclaim_root};
 
@@ -748,6 +841,38 @@ mod tests {
             io::ErrorKind::AlreadyExists
         );
         assert_eq!(std::fs::read(root.join(leaf)).unwrap(), snapshot);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn unix_reclaim_relocates_the_recorded_empty_root_and_replays_the_fence() {
+        let temporary = tempfile::tempdir().unwrap();
+        let directory = temporary.path().join("process-storage");
+        let projection = uuid::Uuid::new_v4();
+        let root = directory.join(projection.simple().to_string());
+        platform_fs::ensure_private_directory(&root).unwrap();
+        let canonical = directory.canonicalize().unwrap();
+        record_launch(&root, projection, 42, "daemon", &prepare_test_layout(&root)).unwrap();
+        let record = read_launch(&root).unwrap();
+        write_test_receipt(&root, &record, super::super::ProviderRole::Workspace);
+        write_test_receipt(&root, &record, super::super::ProviderRole::Owner);
+        persist(&directory, &record).unwrap();
+        let payload = root.join(super::super::OWNER_MOUNTPOINT).join("unexpected");
+        std::fs::write(&payload, b"preserve").unwrap();
+        let reclaim = || reclaim_unmounted_unix(&directory, &canonical, projection);
+        assert!(reclaim().is_err());
+        assert_eq!(std::fs::read(&payload).unwrap(), b"preserve");
+        std::fs::remove_file(payload).unwrap();
+        assert_eq!(reclaim().unwrap(), ReclaimProgress::Moved);
+        assert_eq!(reclaim().unwrap(), ReclaimProgress::Moved);
+        let retired = directory.join(moved_name(projection));
+        assert!(!root.exists());
+        assert_eq!(
+            platform_fs::private_directory_identity(&retired).unwrap(),
+            record.root_identity
+        );
+        assert!(retired.join(super::super::RECORD_NAME).is_file());
+        assert!(directory.join(name(projection)).is_file());
     }
 
     #[cfg(windows)]

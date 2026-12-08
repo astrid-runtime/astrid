@@ -285,7 +285,7 @@ pub(super) fn may_prepare_reclaim(gone: bool, empty: bool, inventory: bool) -> (
 }
 
 /// A prepared reclaim has no move to commit. A validated moved root needs the fence.
-#[cfg(any(windows, test, verus_keep_ghost))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
 pub(super) fn must_refence_reclaim(moved: bool) -> (required: bool)
     ensures required == moved,
 {
@@ -311,6 +311,33 @@ pub(super) fn may_record_mountpoints_removed(exact_inventory: bool) -> (permitte
     ensures permitted == exact_inventory,
 {
     exact_inventory
+}
+
+/// Check the mount boundary before relocation and recheck before acknowledgement.
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+pub(super) fn move_under_rechecked_boundary<E, Before, Move, After>(
+    before: Before, move_root: Move, after: After,
+) -> (result: Result<(), E>)
+    where Before: FnOnce() -> Result<(), E>, Move: FnOnce() -> Result<(), E>,
+        After: FnOnce() -> Result<(), E>,
+    requires before.requires(()), move_root.requires(()), after.requires(()),
+    ensures result.is_ok() ==> (
+        (exists|out: Result<(), E>| out.is_ok() && before.ensures((), out))
+        && (exists|out: Result<(), E>| out.is_ok() && move_root.ensures((), out))
+        && after.ensures((), result)
+    ),
+{
+    let before_result = before();
+    assert(before.ensures((), before_result));
+    let ghost observation = before_result;
+    before_result?;
+    assert(observation.is_ok());
+    let move_result = move_root();
+    assert(move_root.ensures((), move_result));
+    let ghost relocation = move_result;
+    move_result?;
+    assert(relocation.is_ok());
+    after()
 }
 
 /// A saved checkpoint alone can retire records, but cannot authorize deleting a root.
