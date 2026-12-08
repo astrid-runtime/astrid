@@ -86,7 +86,7 @@ pub(super) async fn prepare() -> Prepared {
     open_prepared(true).await
 }
 
-async fn prepare_idle() -> Prepared {
+pub(super) async fn prepare_idle() -> Prepared {
     open_prepared(false).await
 }
 
@@ -408,7 +408,7 @@ async fn second_live_device_completes_listener_effects() {
     let _ = (prepared.listener, pollable);
 }
 
-const PARK_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
+pub(super) const PARK_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
 enum ParkedDirect {

@@ -282,7 +282,7 @@ impl Pollable for TcpListenerReadiness {
             // Completing here would wake the guest with nothing to accept.
             // Stay pending until this listener is cancelled. Do not drain a
             // connection that a later admitted poll can still take.
-            crate::engine::wasm::host_state::PollCallerStamp::release_for_park(
+            crate::engine::wasm::host_state::PollCallerStamp::release_before_listener_park(
                 &self.binding.poll_caller,
             );
             self.cancel_token.cancelled().await;

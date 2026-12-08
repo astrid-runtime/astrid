@@ -18,6 +18,10 @@ pub(crate) struct PollCallerStamp {
     principal: astrid_core::principal::PrincipalId,
     generation: Option<u64>,
     device: PollDevice,
+    /// Fires when a listener poll reaches the pre-accept park. Armed by tests
+    /// that must observe the park even if the session release is missing.
+    #[cfg(test)]
+    parked: Option<std::sync::Arc<tokio::sync::Notify>>,
 }
 
 /// Device half of a published poll caller.
@@ -48,6 +52,8 @@ impl PollCallerStamp {
             principal,
             generation,
             device: PollDevice::Absent,
+            #[cfg(test)]
+            parked: None,
         }))
     }
 
@@ -101,6 +107,54 @@ impl PollCallerStamp {
             PollDevice::Denied | PollDevice::Retired => false,
             PollDevice::Live(session) => !session.is_retired(),
         }
+    }
+
+    /// Drop a live session and then mark the pre-accept park.
+    ///
+    /// The mark is independent of the drop. A park that still holds the
+    /// session must not look like one that released it.
+    pub(crate) fn release_before_listener_park(stamp: &Mutex<Self>) {
+        Self::release_for_park(stamp);
+        Self::note_listener_park(stamp);
+    }
+
+    /// Tell a test that this listener poll is parked before accept.
+    pub(crate) fn note_listener_park(stamp: &Mutex<Self>) {
+        #[cfg(test)]
+        {
+            let guard = stamp
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(notice) = &guard.parked {
+                notice.notify_one();
+            }
+        }
+        #[cfg(not(test))]
+        {
+            let _ = stamp;
+        }
+    }
+
+    /// Whether the stamp still holds the session `retire` waits on.
+    #[cfg(test)]
+    pub(crate) fn holds_live_session(stamp: &Mutex<Self>) -> bool {
+        let guard = stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        matches!(guard.device, PollDevice::Live(_))
+    }
+
+    /// Arm the notice [`Self::note_listener_park`] fires. One stamp, so
+    /// parallel tests do not share it.
+    #[cfg(test)]
+    pub(crate) fn arm_park_notice(
+        stamp: &Mutex<Self>,
+        notice: std::sync::Arc<tokio::sync::Notify>,
+    ) {
+        let mut guard = stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.parked = Some(notice);
     }
 
     /// Drop a live session before a park that can outlive the caller.
