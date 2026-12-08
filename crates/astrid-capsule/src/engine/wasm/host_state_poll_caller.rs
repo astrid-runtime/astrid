@@ -28,6 +28,11 @@ pub(crate) struct PollCallerStamp {
     /// listener. Cleared on the next publish so a later poll does not
     /// inherit it. `None` for every poll that is not a listener readiness.
     listener_endpoint: Option<String>,
+    /// Peer of a socket readiness took off the queue and then discarded.
+    ///
+    /// Cleared on the next publish. `None` when the stop happened before a
+    /// socket was taken, so the denial records an unaccepted peer.
+    discarded_peer: Option<String>,
     /// Fires when a listener poll reaches the pre-accept park. Armed by tests
     /// that must observe the park even if the session release is missing.
     #[cfg(test)]
@@ -67,6 +72,7 @@ impl PollCallerStamp {
             generation,
             device: PollDevice::Absent,
             listener_endpoint: None,
+            discarded_peer: None,
             #[cfg(test)]
             parked: None,
             #[cfg(test)]
@@ -97,6 +103,7 @@ impl PollCallerStamp {
         guard.generation = generation;
         guard.device = device;
         guard.listener_endpoint = None;
+        guard.discarded_peer = None;
     }
 
     /// Compare under the lock. Read `principal` and `generation` only through
@@ -255,6 +262,22 @@ impl PollCallerStamp {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.listener_endpoint.take()
+    }
+
+    /// Remember a peer readiness took off the queue and will not deliver.
+    pub(crate) fn note_discarded_peer(stamp: &Mutex<Self>, peer: String) {
+        let mut guard = stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.discarded_peer = Some(peer);
+    }
+
+    /// Take the discarded peer noted for this poll.
+    pub(crate) fn take_discarded_peer(stamp: &Mutex<Self>) -> Option<String> {
+        let mut guard = stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.discarded_peer.take()
     }
 
     /// Drop the session once the poll that published it has returned.

@@ -120,16 +120,26 @@ pub(super) fn admit_bound_listener(
     peer_addr: &str,
     permit: &crate::engine::wasm::host::util::BlockingPermit,
 ) -> Result<Option<DeviceSession>, ErrorCode> {
-    let binding_refusal = binding
+    // A binding refusal belongs to someone else. Leave the reserved socket
+    // queued and keep the passed peer, which has not been accepted.
+    if binding
         .refusal(&state.effective_principal(), state.runtime_generation)
-        .is_some();
-    match admit_listener_device(state, binding, local_addr, peer_addr) {
-        Ok(device) => Ok(device),
-        Err(error) if !binding_refusal => {
-            release_reserved_listener_socket(state, pending, permit);
-            Err(error)
+        .is_some()
+    {
+        return admit_listener_device(state, binding, local_addr, peer_addr);
+    }
+    match state.begin_listener_device() {
+        Ok(session) => Ok(session),
+        Err(reason) => {
+            let released = release_reserved_listener_socket(state, pending, permit);
+            deny(
+                state,
+                local_addr,
+                released.as_deref().unwrap_or(peer_addr),
+                reason,
+            );
+            Err(ErrorCode::CapabilityDenied)
         },
-        Err(error) => Err(error),
     }
 }
 
@@ -140,13 +150,18 @@ pub(super) fn record_listener_device_denial(state: &HostState, local_addr: &str,
 
 /// One denial when a readiness poll ends because the caller's device retired.
 ///
-/// The socket was not accepted. This is the retirement race, so the reason
-/// stays the not-current sentence rather than an infrastructure failure.
-pub(super) fn record_listener_readiness_denial(state: &HostState, local_addr: &str) {
+/// `peer_addr` names a socket the post-accept stop already took off the queue.
+/// A stop before accept passes none, and the record says the peer was not
+/// accepted. The reason stays the not-current sentence.
+pub(super) fn record_listener_readiness_denial(
+    state: &HostState,
+    local_addr: &str,
+    peer_addr: Option<&str>,
+) {
     deny(
         state,
         local_addr,
-        UNACCEPTED_PEER,
+        peer_addr.unwrap_or(UNACCEPTED_PEER),
         STALE_DEVICE_REGISTRATION,
     );
 }
@@ -178,7 +193,10 @@ pub(super) enum RacedPollAccept {
 /// Socket taken by readiness, or a stop that must not be published.
 pub(super) enum ReadinessAccept {
     Stream(tokio::net::TcpStream, std::net::SocketAddr),
-    Stop,
+    /// Set only when this stop already took a socket off the queue.
+    Stop {
+        peer: Option<std::net::SocketAddr>,
+    },
 }
 
 /// Fresh accept.
@@ -260,23 +278,23 @@ pub(super) async fn accept_for_readiness(
     let retirement = PollCallerStamp::watch_retirement(&binding.poll_caller);
     tokio::select! {
         biased;
-        () = cancel.cancelled() => ReadinessAccept::Stop,
+        () = cancel.cancelled() => ReadinessAccept::Stop { peer: None },
         () = retirement => {
             PollCallerStamp::retire_live(&binding.poll_caller);
-            ReadinessAccept::Stop
+            ReadinessAccept::Stop { peer: None }
         },
         result = parked_accept(binding, listener) => match result {
             // This connection is already off the kernel queue. Completing the
             // watch tells the guest; parking here would wait for instance
             // teardown after the socket was dropped. The pre-accept branch stays
             // pending so a later admitted poll can still take a queued socket.
-            Ok((stream, _peer)) if cancel.is_cancelled() || !binding.admits_poll() => {
+            Ok((stream, peer)) if cancel.is_cancelled() || !binding.admits_poll() => {
                 drop(stream);
                 PollCallerStamp::retire_live(&binding.poll_caller);
-                ReadinessAccept::Stop
+                ReadinessAccept::Stop { peer: Some(peer) }
             },
             Ok((stream, peer)) => ReadinessAccept::Stream(stream, peer),
-            Err(_error) => ReadinessAccept::Stop,
+            Err(_error) => ReadinessAccept::Stop { peer: None },
         },
     }
 }
@@ -299,28 +317,26 @@ pub(super) fn take_blocking_permit(
 ///
 /// Admission fails before `accept` claims the pending socket. An empty slot
 /// was not charged. A cancellation that cannot take the lock leaves the
-/// reservation for slot drop; the caller still receives the denial. `permit`
+/// reservation for slot drop; the caller still receives the denial. The
+/// returned peer is the socket that was reserved, when one was taken. `permit`
 /// is the slot the caller already holds: this lock wait must not acquire again.
 pub(super) fn release_reserved_listener_socket(
     state: &mut HostState,
     pending: &Arc<PendingTcpConnection>,
     permit: &crate::engine::wasm::host::util::BlockingPermit,
-) {
+) -> Option<String> {
     let runtime = state.runtime_handle.clone();
     let cancel = state.effective_cancel_token();
     let pending = Arc::clone(pending);
-    let Some(held) = crate::engine::wasm::host::util::block_on_cancellable_with_permit(
+    let held = crate::engine::wasm::host::util::block_on_cancellable_with_permit(
         &runtime,
         permit,
         &cancel,
         async move { pending.connection.lock().await.take() },
-    ) else {
-        return;
-    };
-    if let Some(accepted) = held {
-        drop(accepted);
-        state.release_pending_net_stream();
-    }
+    )?;
+    let super::PendingTcpAccepted { peer_addr, .. } = held?;
+    state.release_pending_net_stream();
+    Some(peer_addr)
 }
 
 async fn pause_for_test(binding: &TcpListenerBinding) {

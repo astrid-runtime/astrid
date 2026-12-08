@@ -180,11 +180,13 @@ fn device_retirement_denial<T>(
 ) -> Result<T, ErrorCode> {
     let ended =
         crate::engine::wasm::host_state::PollCallerStamp::ended_by_retirement(&state.poll_caller);
+    let discarded =
+        crate::engine::wasm::host_state::PollCallerStamp::take_discarded_peer(&state.poll_caller);
     if let Some(local) =
         crate::engine::wasm::host_state::PollCallerStamp::take_listener_endpoint(&state.poll_caller)
         && ended
     {
-        super::net::record_listener_readiness_denial(state, &local);
+        super::net::record_listener_readiness_denial(state, &local, discarded.as_deref());
     }
     if ended && result.is_ok() {
         return Err(ErrorCode::Unknown(CALLER_DEVICE_NOT_CURRENT.to_string()));

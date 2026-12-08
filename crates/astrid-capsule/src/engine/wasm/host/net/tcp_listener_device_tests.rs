@@ -855,6 +855,13 @@ async fn non_listener_poll_releases_device_session() {
 async fn denied_call_releases_reserved_socket(poll: bool) {
     let mut prepared = prepare().await;
     reserve_queued(&mut prepared.state, prepared.rep);
+    let peer = prepared
+        .client
+        .as_ref()
+        .expect("queued client")
+        .local_addr()
+        .expect("queued client address")
+        .to_string();
     replace_registration(&mut prepared.state);
     let rep = prepared.rep;
     let result = tokio::task::block_in_place(|| {
@@ -874,10 +881,9 @@ async fn denied_call_releases_reserved_socket(poll: bool) {
     );
     assert_streams_idle(&prepared.state);
     assert_eq!(
-        prepared.audit.counts().1,
-        1,
-        "device denial must be recorded exactly once: {:?}",
-        prepared.audit.counts()
+        prepared.audit.denials(),
+        vec![(peer, "listener caller device is not current".to_string())],
+        "device denial must name the discarded peer once"
     );
     let _ = prepared.listener;
 }

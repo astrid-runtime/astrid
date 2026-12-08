@@ -267,7 +267,16 @@ impl Pollable for TcpListenerReadiness {
         // Retirement ends the wait and drops the stamp session. A caller
         // change still drops the socket and does not publish it.
         match accept_for_readiness(&self.binding, &self.cancel_token, listener.as_ref()).await {
-            ReadinessAccept::Stop => return,
+            // The post-accept stop names the socket that already left the queue.
+            ReadinessAccept::Stop { peer } => {
+                if let Some(peer) = peer {
+                    crate::engine::wasm::host_state::PollCallerStamp::note_discarded_peer(
+                        &self.binding.poll_caller,
+                        peer.to_string(),
+                    );
+                }
+                return;
+            },
             ReadinessAccept::Stream(stream, peer_addr) => {
                 self.publish_reserved(&pending, &mut slot, stream, peer_addr);
             },
