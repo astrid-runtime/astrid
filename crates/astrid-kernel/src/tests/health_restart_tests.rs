@@ -3,7 +3,9 @@ use super::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn held_health_restart_does_not_block_another_runtime_or_duplicate_itself() {
     let (_d, home) = scratch_home();
-    let kernel = test_kernel_with_home(home).await;
+    let capacity = 2;
+    let limits = astrid_capsule_types::CapsuleRuntimeLimits::resolve(Some(capacity), None, None);
+    let kernel = test_kernel_with_home_and_limits(home, limits).await;
     let principal = PrincipalId::default();
     let uid = kernel.principal_directory.uid_for(&principal).unwrap();
     let held_id = CapsuleId::new("held-health-restart").unwrap();
@@ -55,7 +57,7 @@ async fn held_health_restart_does_not_block_another_runtime_or_duplicate_itself(
     let held_view = kernel.lock_capsule_view(&principal, &held_id).await;
 
     schedule_failed_capsule_restarts(&kernel, &failures, &mut trackers, &mut in_flight);
-    assert_eq!(in_flight.len(), MAX_PARALLEL_HEALTH_RESTARTS);
+    assert_eq!(in_flight.len(), capacity);
     assert!(!in_flight.contains_key(&deferred_key));
     assert_eq!(trackers[&deferred_key].attempts, 0);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -67,7 +69,11 @@ async fn held_health_restart_does_not_block_another_runtime_or_duplicate_itself(
     .expect("peer restart must finish while the first view is held");
     assert!(!in_flight.get(&held_key).unwrap().is_finished());
     schedule_failed_capsule_restarts(&kernel, &failures, &mut trackers, &mut in_flight);
-    assert_eq!(in_flight.len(), 2, "a second tick cannot duplicate work");
+    assert_eq!(
+        in_flight.len(),
+        capacity,
+        "a second tick cannot duplicate work"
+    );
     assert_eq!(trackers.get(&held_key).unwrap().attempts, 1);
     assert_eq!(trackers.get(&peer_key).unwrap().attempts, 1);
     reap_finished_health_restarts(&mut in_flight).await;

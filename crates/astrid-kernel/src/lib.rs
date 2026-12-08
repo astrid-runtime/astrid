@@ -4305,11 +4305,6 @@ async fn reap_finished_health_restarts(
     }
 }
 
-// Allow a peer to recover while one generation drains, and bound the
-// number of overlapping candidate builds during a fleet-wide failure.
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-const MAX_PARALLEL_HEALTH_RESTARTS: usize = 2;
-
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn schedule_failed_capsule_restarts(
     kernel: &Arc<Kernel>,
@@ -4325,8 +4320,11 @@ fn schedule_failed_capsule_restarts(
         astrid_runtime::JoinHandle<()>,
     >,
 ) {
+    // Candidate preparation can compile components. Use the daemon's
+    // resolved blocking capacity to bound overlapping preparations.
+    let capacity = kernel.runtime_limits.blocking_concurrency;
     for (principal, id_str, runtime_id, _) in failures {
-        if in_flight.len() >= MAX_PARALLEL_HEALTH_RESTARTS {
+        if in_flight.len() >= capacity {
             break;
         }
         let key = restart_tracker_key(runtime_id);
