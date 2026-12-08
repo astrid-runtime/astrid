@@ -1,6 +1,10 @@
-//! Read-only Linux mount-table evidence for restart diagnostics.
+//! Read-only native mount-table evidence for restart diagnostics.
 
 use std::{ffi::OsStr, io, os::unix::ffi::OsStrExt as _, path::Path};
+
+#[cfg(target_os = "macos")]
+#[path = "restart_mount_table_macos.rs"]
+mod macos;
 
 pub(super) struct MountTable {
     paths: Vec<Vec<u8>>,
@@ -19,6 +23,14 @@ impl MountTable {
         Self::parse(&std::fs::read("/proc/self/mountinfo")?)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn read() -> io::Result<Self> {
+        Ok(Self {
+            paths: macos::mount_paths()?,
+        })
+    }
+
+    #[cfg(any(target_os = "linux", test))]
     fn parse(bytes: &[u8]) -> io::Result<Self> {
         let mut paths = Vec::new();
         let complete = bytes.strip_suffix(b"\n").ok_or_else(invalid_table)?;
@@ -77,15 +89,18 @@ impl MountTable {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn decimal(field: &[u8]) -> bool {
     !field.is_empty() && field.iter().all(u8::is_ascii_digit)
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn device_number(field: &[u8]) -> bool {
     let mut parts = field.split(|byte| *byte == b':');
     parts.next().is_some_and(decimal) && parts.next().is_some_and(decimal) && parts.next().is_none()
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn decode_path(mut encoded: &[u8]) -> io::Result<Vec<u8>> {
     if !encoded.starts_with(b"/") {
         return Err(invalid_table());
@@ -110,6 +125,7 @@ fn decode_path(mut encoded: &[u8]) -> io::Result<Vec<u8>> {
     Ok(path)
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn invalid_table() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid Linux mount table")
 }
@@ -117,6 +133,13 @@ fn invalid_table() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_snapshot_includes_the_root_mount() {
+        let snapshot = MountTable::read().unwrap();
+        assert_ne!(snapshot.at(Path::new("/")), MountObservation::Absent);
+    }
 
     #[test]
     fn distinguishes_exact_escaped_paths_and_stacked_mounts() {
