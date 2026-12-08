@@ -55,6 +55,31 @@ fn removal_uses_the_recorded_child_and_accepts_an_absent_retry() {
     assert!(!child.exists());
 }
 
+#[test]
+fn removal_preserves_a_changed_private_receipt_and_accepts_an_absent_retry() {
+    use crate::platform_fs::{atomic_write_private_file, create_private_directory};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let parent = temporary.path().join("reclaim");
+    create_private_directory(&parent).unwrap();
+    let receipt = parent.join("receipt.json");
+    atomic_write_private_file(&receipt, b"changed").unwrap();
+
+    let root = CapturedDirectory::open(&parent).unwrap();
+    let leaf = OsStr::new("receipt.json");
+    assert_eq!(
+        root.remove_matching_private_file(leaf, b"initial")
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData,
+    );
+    assert_eq!(std::fs::read(&receipt).unwrap(), b"changed");
+
+    root.remove_matching_private_file(leaf, b"changed").unwrap();
+    root.remove_matching_private_file(leaf, b"changed").unwrap();
+    assert!(!receipt.exists());
+}
+
 fn write_child(dir: &Path, name: &str, bytes: &[u8]) {
     std::fs::write(dir.join(name), bytes).unwrap();
 }

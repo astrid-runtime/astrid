@@ -5,8 +5,11 @@
 //! points. This is not a durable MOVE receipt or resume journal.
 
 use super::error::with_context;
-use super::io::rename_guarded_handle;
-use super::path::{OwnedHandle, TrustedPathGuard, open_directory_identity_relative_with_access};
+use super::io::{open_guarded_child_with_options, rename_guarded_handle};
+use super::path::{
+    OwnedHandle, TrustedPathGuard, mark_handle_for_deletion,
+    open_directory_identity_relative_with_access,
+};
 use super::prelude::*;
 use crate::platform_fs::DirectoryIdentity;
 use std::os::windows::io::BorrowedHandle;
@@ -266,6 +269,53 @@ impl CapturedDirectory {
             ));
         }
         remove_empty_relative(child, &self.file, name)
+    }
+    /// Remove a direct private file only if its contents match the recorded bytes.
+    /// A missing name is accepted for retry.
+    ///
+    /// # Errors
+    /// Returns an error on a content mismatch, a redirect, an unsafe ACL, or
+    /// when removal cannot be proven through the captured directory.
+    pub fn remove_matching_private_file(&self, name: &OsStr, expected: &[u8]) -> io::Result<()> {
+        let name = super::directory_capability::validate_relative_component(name)?;
+        let parent = self.file.as_raw_handle().cast();
+        super::acl::validate_private_acl_handle(parent, true, "reclaim root")?;
+        let handle = match open_guarded_child_with_options(
+            parent,
+            name,
+            DELETE | GENERIC_READ | READ_CONTROL,
+            FILE_SHARE_READ,
+            FILE_OPEN,
+        ) {
+            Ok(handle) => handle,
+            Err(error) if child_name_absent(&error) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        super::acl::validate_private_acl_handle(handle.0, false, "reclaim receipt")?;
+        // The same handle denies write and delete sharing from comparison
+        // through disposition, so replacement cannot change the deletion target.
+        let mut file = into_std_file(handle);
+        if crate::platform_fs::read_private_bounded(&mut file, expected.len() as u64)? != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "reclaim receipt contents changed",
+            ));
+        }
+        mark_handle_for_deletion(file.as_raw_handle().cast())?;
+        drop(file);
+        match open_guarded_child_with_options(
+            parent,
+            name,
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_OPEN,
+        ) {
+            Err(error) if child_name_absent(&error) => Ok(()),
+            Err(error) => Err(with_context(error, "reclaim receipt removal not proven")),
+            Ok(_) => Err(io::Error::other(
+                "reclaim receipt name still exists after removal",
+            )),
+        }
     }
 }
 
