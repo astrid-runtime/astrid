@@ -580,7 +580,9 @@ and releasing the sender. Every accepted connection also carries a
 permit on its own lease's connection gate. The checked admission adapter
 forwards the original accepted stream only with the issuing kernel and the
 permit returned by that gate. The checked start adapter passes those same
-operands to task creation. A refused stream is passed to the close adapter
+operands and the selected lease to task creation after matching the permit
+against that lease's connection gate. The task owns the matched lease through
+its dispatch loop. A refused stream is passed to the close adapter
 before the listener exits its accept loop. A connection owns its socket ahead
 of that permit in Rust drop order and calls the checked close sequence on
 orderly exit. Revocation waits for drained

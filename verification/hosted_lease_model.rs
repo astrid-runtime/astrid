@@ -360,6 +360,24 @@ fn connection_without_issuing_kernel_is_closed(stream: u64, permit: u64)
     )
 }
 
+fn connection_task_requires_exact_lease<T, Start>(
+    kernel: u64, stream: u64, lease: u64, permit: u64, start: Start,
+) -> (task: Option<T>)
+    where Start: FnOnce(u64, u64, u64, u64) -> T,
+    requires start.requires((kernel, lease, stream, permit)),
+    ensures task.is_some() == (permit == lease),
+        task matches Some(value) ==> start.ensures((kernel, lease, stream, permit), value),
+{
+    crate::mount_retirement::start_connection(
+        (kernel, stream, permit), lease,
+        |held: &u64, selected: &u64| -> (matches: bool)
+            ensures matches == (*held == *selected)
+        { *held == *selected },
+        start,
+        |_, _| (),
+    )
+}
+
 // The transport and permit used at orderly exit come from the same admission.
 fn admitted_connection_closes_its_stream_before_releasing_its_permit(
     kernel: u64, stream: u64, permit: u64,
@@ -374,11 +392,14 @@ fn admitted_connection_closes_its_stream_before_releasing_its_permit(
     let Some((owner, socket, drain_permit)) = admitted else { return false; };
     assert(owner == kernel);
     let (socket, drain_permit) = crate::mount_retirement::start_connection(
-        (owner, socket, drain_permit),
-        |_owner: u64, socket: u64, permit: u64| -> (task: (u64, u64))
+        (owner, socket, drain_permit), permit,
+        |held: &u64, lease: &u64| -> (matches: bool) ensures matches == (*held == *lease)
+        { *held == *lease },
+        |_owner: u64, _lease: u64, socket: u64, permit: u64| -> (task: (u64, u64))
             ensures task == (socket, permit)
         { (socket, permit) },
-    );
+        |_, _| (),
+    ).unwrap();
     crate::mount_retirement::close_before_release(
         socket, drain_permit,
         |socket: u64| -> (closed: u64)

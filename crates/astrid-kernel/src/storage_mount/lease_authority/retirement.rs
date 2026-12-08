@@ -244,16 +244,26 @@ pub(crate) fn handoff_connection<K, S, P, Admit, Close>(
     }
 }
 
-/// Pass the admitted kernel, stream and permit unchanged to task creation.
+/// Start a task only with a connection permit for the selected lease.
 #[cfg(any(unix, windows, verus_keep_ghost))]
-pub(crate) fn start_connection<K, S, P, T, Start>(admitted: (K, S, P), start: Start)
-    -> (task: T)
-    where Start: FnOnce(K, S, P) -> T,
-    requires start.requires(admitted),
-    ensures start.ensures(admitted, task),
+pub(crate) fn start_connection<K, L, S, P, T, Match, Start, Refuse>(
+    admitted: (K, S, P), lease: L, matches: Match, start: Start, refuse: Refuse,
+) -> (task: Option<T>)
+    where Match: FnOnce(&P, &L) -> bool, Start: FnOnce(K, L, S, P) -> T, Refuse: FnOnce(S, P),
+    requires matches.requires((&admitted.2, &lease)),
+        start.requires((admitted.0, lease, admitted.1, admitted.2)),
+        refuse.requires((admitted.1, admitted.2)),
+    ensures matches.ensures((&admitted.2, &lease), task.is_some()),
+        task matches Some(value) ==> start.ensures((admitted.0, lease, admitted.1, admitted.2), value),
 {
     let (kernel, stream, permit) = admitted;
-    start(kernel, stream, permit)
+    if matches(&permit, &lease) {
+        Some(start(kernel, lease, stream, permit))
+    } else {
+        // Keep endpoint closure ahead of releasing even a refused permit.
+        refuse(stream, permit);
+        None
+    }
 }
 
 /// Close the native transport before making exit observable to waiters.

@@ -902,13 +902,17 @@ async fn serve_listener(
                         let Some((kernel, stream, permit)) = lease_authority::retirement::handoff_connection(
                             kernel.upgrade(), stream, || state.connections.admit_owned_if(|| true), drop,
                         ) else { break };
-                        let state = Arc::clone(&state);
-                        lease_authority::retirement::start_connection(
+                        if lease_authority::retirement::start_connection(
                             (kernel, stream, permit),
-                            |kernel, stream, permit| connections.spawn(handle_connection(
-                                kernel, state, MountedConnection { stream, permit },
+                            Arc::clone(&state),
+                            |permit: &OwnedWorkPermit, lease: &Arc<StorageMountLeaseState>| {
+                                permit.belongs_to(&lease.connections)
+                            },
+                            |kernel, state, stream, permit| connections.spawn(handle_connection(
+                                kernel, MountedConnection { stream, permit, state },
                             )),
-                        );
+                            |stream, permit| drop((stream, permit)),
+                        ).is_none() { break }
                     },
                     ListenerPoll::Retry => {},
                     ListenerPoll::Retire => break,
@@ -945,15 +949,16 @@ async fn serve_listener(
 struct MountedConnection {
     stream: LocalStream,
     permit: OwnedWorkPermit,
+    state: Arc<StorageMountLeaseState>,
 }
 
 #[cfg(any(unix, windows))]
 async fn handle_connection(
     // Keep the issuing kernel alive for this connection.
     _kernel: Arc<Kernel>,
-    state: Arc<StorageMountLeaseState>,
     mut connection: MountedConnection,
 ) {
+    let state = &connection.state;
     let mut shutdown = state.shutdown_tx.subscribe();
     tokio::select! {
         biased;
@@ -964,7 +969,7 @@ async fn handle_connection(
                 let Some(request) = lease_authority::callback::decoded_request(read) else {
                     return;
                 };
-                let response = dispatch_request(&state, request).await;
+                let response = dispatch_request(state, request).await;
                 if write_response(&mut connection.stream, response).await.is_err() {
                     return;
                 }
@@ -973,7 +978,7 @@ async fn handle_connection(
     }
     #[cfg(test)]
     pause_worker_for_test(&state.connection_exit_test_gate).await;
-    let MountedConnection { stream, permit } = connection;
+    let MountedConnection { stream, permit, .. } = connection;
     lease_authority::retirement::close_before_release(stream, permit, drop, |permit, ()| {
         drop(permit);
     });

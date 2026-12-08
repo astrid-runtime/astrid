@@ -18,6 +18,16 @@ from .common import (
 def consumer_defects():
     retirement = Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs")
     yield (
+        "mount connection can start on another lease's permit",
+        retirement,
+        lambda text: replace_once(
+            text,
+            "ensures matches.ensures((&admitted.2, &lease), task.is_some()),",
+            "ensures true,",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    yield (
         "mount reply writer loses the dispatch lease binding",
         LEASE_CALLBACK,
         lambda text: replace_once(
