@@ -274,6 +274,37 @@ pub(super) fn may_record_mountpoints_removed(exact_inventory: bool) -> (permitte
     exact_inventory
 }
 
+/// A saved checkpoint alone can retire records, but cannot authorize deleting a root.
+#[cfg(any(windows, test, verus_keep_ghost))]
+pub(super) enum ReclaimRootAction {
+    RemoveRecordedRoot,
+    FinishAbsentRoot,
+    Preserve,
+}
+
+#[cfg(any(windows, test, verus_keep_ghost))]
+pub(super) fn classify_reclaim_root(root_present: bool, intent_present: bool)
+    -> (action: ReclaimRootAction)
+    ensures
+        action is RemoveRecordedRoot <==> (root_present && intent_present),
+        action is FinishAbsentRoot <==> !root_present,
+        action is Preserve <==> (root_present && !intent_present),
+{
+    match (root_present, intent_present) {
+        (true, true) => ReclaimRootAction::RemoveRecordedRoot,
+        (false, _) => ReclaimRootAction::FinishAbsentRoot,
+        (true, false) => ReclaimRootAction::Preserve,
+    }
+}
+
+/// Keep the drain checkpoint discoverable until removal of the intent is durable.
+#[cfg(any(windows, test, verus_keep_ghost))]
+pub(super) fn reclaim_record_targets<T>(intent: T, checkpoint: T) -> (ordered: [T; 2])
+    ensures ordered@[0] == intent, ordered@[1] == checkpoint,
+{
+    [intent, checkpoint]
+}
+
 /// Keep an unavailable lookup distinct from a positive observation of PID reuse.
 pub(super) fn classify_process(
     expected: &str, observed: Option<&str>, pid_absent: bool, exited: bool,

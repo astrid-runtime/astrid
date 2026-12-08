@@ -249,11 +249,29 @@ fn read_provider_receipt(
     record: &LaunchRecord,
     role: ProviderRole,
 ) -> io::Result<ProviderReceipt> {
+    read_provider_receipt_bytes(root, record, role).map(|(receipt, _)| receipt)
+}
+
+fn read_provider_receipt_bytes(
+    root: &Path,
+    record: &LaunchRecord,
+    role: ProviderRole,
+) -> io::Result<(ProviderReceipt, Vec<u8>)> {
     let (identity, bytes) = astrid_core::platform_fs::read_private_file_with_directory_identity(
         &root.join(role.receipt_name()),
         MAX_PROVIDER_RECEIPT_BYTES,
     )?;
-    let receipt: ProviderReceipt = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    let receipt = decode_provider_receipt(record, role, identity, &bytes)?;
+    Ok((receipt, bytes))
+}
+
+fn decode_provider_receipt(
+    record: &LaunchRecord,
+    role: ProviderRole,
+    identity: DirectoryIdentity,
+    bytes: &[u8],
+) -> io::Result<ProviderReceipt> {
+    let receipt: ProviderReceipt = serde_json::from_slice(bytes).map_err(io::Error::other)?;
     let expected_role = (role != ProviderRole::Shared || record.mountpoints.fleet_shared.is_some())
         .then_some(role as u8);
     if !matches_provider(
@@ -456,27 +474,21 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
     let directory = run.join("process-storage");
     let inspect = || -> io::Result<()> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let (canonical_directory, mounts) = {
-            let canonical = std::fs::canonicalize(run)?.join("process-storage");
-            let mounts = MountTable::read()?;
-            if mounts.at(&canonical) != MountObservation::Absent {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "projection storage directory is mounted",
-                ));
-            }
-            (canonical, mounts)
-        };
+        let (canonical_directory, mounts) = inspect_mount_table(run)?;
         match astrid_core::platform_fs::validate_private_directory(&directory) {
             Ok(()) => {},
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         }
+        #[cfg(windows)]
+        let mut seen_reclaims = std::collections::HashSet::new();
         for entry in std::fs::read_dir(&directory)? {
             let entry = entry?;
             if observe_reclaim_entry(
                 &directory,
                 &entry.file_name(),
+                #[cfg(windows)]
+                &mut seen_reclaims,
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 &canonical_directory,
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -555,17 +567,35 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn inspect_mount_table(run: &Path) -> io::Result<(std::path::PathBuf, MountTable)> {
+    let canonical = std::fs::canonicalize(run)?.join("process-storage");
+    let mounts = MountTable::read()?;
+    if mounts.at(&canonical) != MountObservation::Absent {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "projection storage directory is mounted",
+        ));
+    }
+    Ok((canonical, mounts))
+}
+
 fn observe_reclaim_entry(
     directory: &Path,
     name: &std::ffi::OsStr,
+    #[cfg(windows)] seen_reclaims: &mut std::collections::HashSet<uuid::Uuid>,
     #[cfg(any(target_os = "linux", target_os = "macos"))] canonical_directory: &Path,
     #[cfg(any(target_os = "linux", target_os = "macos"))] mounts: &MountTable,
 ) -> bool {
-    let Some(projection) = reclaim_intent::projection_from_intent_name(name) else {
+    let Some(projection) = reclaim_intent::projection_from_reclaim_name(name) else {
         return false;
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if !reclaim_observation_clear(canonical_directory, mounts, projection) {
+        return true;
+    }
+    #[cfg(windows)]
+    if !seen_reclaims.insert(projection) {
         return true;
     }
     report_reclaim_intent(directory, projection);
@@ -574,7 +604,7 @@ fn observe_reclaim_entry(
 
 fn report_reclaim_intent(directory: &Path, projection: uuid::Uuid) {
     #[cfg(windows)]
-    let progress = reclaim_intent::reclaim_mountpoints(directory, projection);
+    let progress = reclaim_intent::reclaim_windows(directory, projection);
     #[cfg(not(windows))]
     let progress = reclaim_intent::observe(directory, projection);
     match progress {
@@ -639,8 +669,16 @@ fn read_launch(root: &Path) -> io::Result<LaunchRecord> {
     read_launch_at(root, projection)
 }
 
+const MAX_RECORD_BYTES: u64 = 4096;
+
 fn read_launch_at(root: &Path, projection: uuid::Uuid) -> io::Result<LaunchRecord> {
-    const MAX_RECORD_BYTES: u64 = 4096;
+    read_launch_bytes_at(root, projection).map(|(record, _)| record)
+}
+
+fn read_launch_bytes_at(
+    root: &Path,
+    projection: uuid::Uuid,
+) -> io::Result<(LaunchRecord, Vec<u8>)> {
     let (root_identity, bytes) =
         astrid_core::platform_fs::read_private_file_with_directory_identity(
             &root.join(RECORD_NAME),
@@ -667,7 +705,7 @@ fn read_launch_at(root: &Path, projection: uuid::Uuid) -> io::Result<LaunchRecor
             "projection launch record identity mismatch",
         ));
     }
-    Ok(record)
+    Ok((record, bytes))
 }
 
 #[cfg(test)]

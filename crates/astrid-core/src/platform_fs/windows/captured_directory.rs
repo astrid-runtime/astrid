@@ -5,8 +5,11 @@
 //! points. This is not a durable MOVE receipt or resume journal.
 
 use super::error::with_context;
-use super::io::rename_guarded_handle;
-use super::path::{OwnedHandle, TrustedPathGuard, open_directory_identity_relative_with_access};
+use super::io::{open_guarded_child_with_options, rename_guarded_handle};
+use super::path::{
+    OwnedHandle, TrustedPathGuard, mark_handle_for_deletion,
+    open_directory_identity_relative_with_access,
+};
 use super::prelude::*;
 use crate::platform_fs::DirectoryIdentity;
 use std::os::windows::io::BorrowedHandle;
@@ -59,24 +62,65 @@ impl CapturedDirectory {
         let source_parent = TrustedPathGuard::capture(parent).map_err(|error| {
             with_context(error, format!("capture parent of {}", path.display()))
         })?;
-        let (handle, _) = open_directory_identity_relative_with_access(
-            source_parent.authority_handle(),
+        Self::open_relative(&source_parent, name)
+            .map_err(|error| {
+                with_context(error, format!("open captured directory {}", path.display()))
+            })?
+            .ok_or_else(|| {
+                with_context(
+                    io::Error::from_raw_os_error(ERROR_FILE_NOT_FOUND.cast_signed()),
+                    format!("open captured directory {}", path.display()),
+                )
+            })
+    }
+
+    /// Open a retired directory beneath its exact private parent. An absent
+    /// retired name is reported only after proving the original name absent
+    /// through the same retained parent.
+    ///
+    /// # Errors
+    /// Returns an error on a different parent, an occupied original name,
+    /// an unsafe retired entry, or any failure other than name absence.
+    pub fn open_retired(
+        parent: &Path,
+        expected_parent: DirectoryIdentity,
+        original: &OsStr,
+        retired: &OsStr,
+    ) -> io::Result<Option<Self>> {
+        let guard = TrustedPathGuard::capture(parent)?;
+        guard.verify_contract(super::path::BoundaryContract::ExactPrivateDirectory)?;
+        if guarded_directory_identity(&guard)? != expected_parent {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "captured reclaim parent identity changed",
+            ));
+        }
+        let original = super::directory_capability::validate_relative_component(original)?;
+        let retired = super::directory_capability::validate_relative_component(retired)?;
+        require_absent_child(guard.authority_handle(), original)?;
+        Self::open_relative(&guard, retired)
+    }
+
+    fn open_relative(parent: &TrustedPathGuard, name: &OsStr) -> io::Result<Option<Self>> {
+        let handle = match open_directory_identity_relative_with_access(
+            parent.authority_handle(),
             name,
             true,
             DELETE | FILE_LIST_DIRECTORY,
-        )
-        .map_err(|error| {
-            with_context(error, format!("open captured directory {}", path.display()))
-        })?;
-        let parent = duplicate_directory_handle(source_parent.authority_handle())?;
+        ) {
+            Ok((handle, _)) => handle,
+            Err(error) if child_name_absent(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let parent = duplicate_directory_handle(parent.authority_handle())?;
         let file = into_std_file(handle);
         let identity = query_directory_identity(&file)?;
-        Ok(Self {
+        Ok(Some(Self {
             file,
             identity,
             parent,
             name: name.to_os_string(),
-        })
+        }))
     }
 
     /// Duplicate the captured native directory object.
@@ -266,6 +310,90 @@ impl CapturedDirectory {
             ));
         }
         remove_empty_relative(child, &self.file, name)
+    }
+    /// Remove a direct private file only if its contents match the recorded bytes.
+    /// A missing name is accepted for retry.
+    ///
+    /// # Errors
+    /// Returns an error on a content mismatch, a redirect, an unsafe ACL, or
+    /// when removal cannot be proven through the captured directory.
+    pub fn remove_matching_private_file(&self, name: &OsStr, expected: &[u8]) -> io::Result<()> {
+        let parent = self.file.as_raw_handle().cast();
+        remove_matching_private_child(parent, name, expected)
+    }
+
+    /// Remove a matching private file under the recorded, captured parent.
+    ///
+    /// # Errors
+    /// Returns an error if the parent changed or the file fails exact private
+    /// byte comparison or disposition. Only a missing leaf permits retry.
+    pub fn remove_matching_private_file_under(
+        parent: &Path,
+        expected_parent: DirectoryIdentity,
+        name: &OsStr,
+        expected: &[u8],
+    ) -> io::Result<()> {
+        let guard = TrustedPathGuard::capture(parent)?;
+        guard.verify_contract(super::path::BoundaryContract::ExactPrivateDirectory)?;
+        if guarded_directory_identity(&guard)? != expected_parent {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "captured reclaim parent identity changed",
+            ));
+        }
+        remove_matching_private_child(guard.authority_handle(), name, expected)
+    }
+}
+
+fn remove_matching_private_child(parent: HANDLE, name: &OsStr, expected: &[u8]) -> io::Result<()> {
+    let name = super::directory_capability::validate_relative_component(name)?;
+    super::acl::validate_private_acl_handle(parent, true, "reclaim parent")?;
+    let handle = match open_guarded_child_with_options(
+        parent,
+        name,
+        DELETE | GENERIC_READ | READ_CONTROL,
+        FILE_SHARE_READ,
+        FILE_OPEN,
+    ) {
+        Ok(handle) => handle,
+        Err(error) if child_name_absent(&error) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    super::acl::validate_private_acl_handle(handle.0, false, "reclaim receipt")?;
+    // The same handle denies write and delete sharing from comparison
+    // through disposition, so replacement cannot change the deletion target.
+    let mut file = into_std_file(handle);
+    if crate::platform_fs::read_private_bounded(&mut file, expected.len() as u64)? != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "reclaim receipt contents changed",
+        ));
+    }
+    mark_handle_for_deletion(file.as_raw_handle().cast())?;
+    drop(file);
+    match open_guarded_child_with_options(
+        parent,
+        name,
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        FILE_OPEN,
+    ) {
+        Err(error) if child_name_absent(&error) => Ok(()),
+        Err(error) => Err(with_context(error, "reclaim receipt removal not proven")),
+        Ok(_) => Err(io::Error::other(
+            "reclaim receipt name still exists after removal",
+        )),
+    }
+}
+
+fn require_absent_child(parent: HANDLE, name: &OsStr) -> io::Result<()> {
+    match open_directory_identity_relative_with_access(parent, name, false, 0) {
+        Err(error) if child_name_absent(&error) => Ok(()),
+        Err(error) => Err(with_context(error, "child name absence not proven")),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "child name exists",
+        )),
     }
 }
 
