@@ -1,8 +1,5 @@
 //! `HostTcpListener` impl — inbound TCP server hosting.
 
-/// Peer endpoint recorded for a refusal that happened before an accept.
-const UNACCEPTED_PEER: &str = "unaccepted";
-
 /// Host-observed local endpoint of a listener, for an audit record.
 fn listener_endpoint(listener: &tokio::net::TcpListener) -> String {
     listener.local_addr().map_or_else(
@@ -21,7 +18,7 @@ use wasmtime_wasi::p2::{DynPollable, Pollable, subscribe};
 use astrid_core::profile::device_sessions::DeviceSession;
 
 use super::tcp_listener_device::{
-    RacedListenerAccept, RacedPollAccept, ReadinessAccept, accept_for_readiness,
+    RacedListenerAccept, RacedPollAccept, ReadinessAccept, UNACCEPTED_PEER, accept_for_readiness,
     admit_bound_listener, admit_listener_device, race_listener_accept, race_poll_accept,
     record_listener_device_denial, retirement_stopped_unadmitted_poll, take_blocking_permit,
 };

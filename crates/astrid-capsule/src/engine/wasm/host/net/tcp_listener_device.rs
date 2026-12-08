@@ -16,10 +16,10 @@ use astrid_core::profile::device_sessions::DeviceSession;
 use super::{HostState, PendingTcpConnection, TcpListenerBinding, record_net_denied};
 use crate::audit_sink::HostAuditEvent;
 use crate::engine::wasm::bindings::astrid::net::host::ErrorCode;
-use crate::engine::wasm::host_state::PollCallerStamp;
+use crate::engine::wasm::host_state::{LISTENER_CALLER_DEVICE_NOT_CURRENT, PollCallerStamp};
 
-const STALE_DEVICE_REGISTRATION: &str = "listener caller device is not current";
-const UNACCEPTED_PEER: &str = "unaccepted";
+/// Peer endpoint recorded for a refusal that happened before an accept.
+pub(super) const UNACCEPTED_PEER: &str = "unaccepted";
 
 /// Test handshake that stops after admission and before the kernel accept.
 ///
@@ -145,7 +145,12 @@ pub(super) fn admit_bound_listener(
 
 /// One denial for a fresh accept that retirement ended before a socket was taken.
 pub(super) fn record_listener_device_denial(state: &HostState, local_addr: &str, peer_addr: &str) {
-    deny(state, local_addr, peer_addr, STALE_DEVICE_REGISTRATION);
+    deny(
+        state,
+        local_addr,
+        peer_addr,
+        LISTENER_CALLER_DEVICE_NOT_CURRENT,
+    );
 }
 
 /// One denial when a readiness poll ends because the caller's device retired.
@@ -162,7 +167,7 @@ pub(super) fn record_listener_readiness_denial(
         state,
         local_addr,
         peer_addr.unwrap_or(UNACCEPTED_PEER),
-        STALE_DEVICE_REGISTRATION,
+        LISTENER_CALLER_DEVICE_NOT_CURRENT,
     );
 }
 

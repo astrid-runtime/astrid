@@ -17,10 +17,13 @@ enum ListenerDeviceDeny {
     Malformed,
 }
 
+/// Shared sentence for a listener whose captured registration is not current.
+pub(crate) const LISTENER_CALLER_DEVICE_NOT_CURRENT: &str = "listener caller device is not current";
+
 impl ListenerDeviceDeny {
     const fn sentence(self) -> &'static str {
         match self {
-            Self::NotCurrent => "listener caller device is not current",
+            Self::NotCurrent => LISTENER_CALLER_DEVICE_NOT_CURRENT,
             Self::Unavailable => "listener device registration is unavailable",
             Self::Malformed => "listener caller device identity is malformed",
         }
@@ -65,44 +68,15 @@ impl HostState {
 
     /// Bind an effect to the registration captured by its caller.
     ///
-    /// The pending lookup is registered before the profile is read, so device
-    /// retirement also fences an in-flight lookup. The caller holds the
-    /// returned session until the effect ends. No caller, or a caller with
-    /// neither fingerprint nor registration, is not a device effect. A
-    /// registration without a fingerprint is denied.
+    /// Same classification as a listener effect, without the denial sentence.
+    /// A missing registration is `Retired` there and a registry failure is
+    /// `Unavailable`; callers of this function only see `Err(())`. No caller,
+    /// or a caller with neither fingerprint nor registration, is not a device
+    /// effect.
     pub(crate) fn begin_device_operation(
         &self,
     ) -> Result<Option<astrid_core::profile::device_sessions::DeviceSession>, ()> {
-        let Some(message) = self.caller_context.as_ref() else {
-            return Ok(None);
-        };
-        let registration = message.device_registration_id;
-        let Some(raw) = message.device_key_id.as_deref() else {
-            return if registration.is_none() {
-                Ok(None)
-            } else {
-                Err(())
-            };
-        };
-        let principal = astrid_core::PrincipalId::new(message.principal.as_deref().ok_or(())?)
-            .map_err(|_| ())?;
-        let key = astrid_core::profile::DeviceKeyId::new(raw.to_owned()).map_err(|_| ())?;
-        self.device_sessions
-            .bind_current(&principal, key, |owner, fingerprint| {
-                use astrid_core::profile::device_sessions::DeviceSessionError;
-                let profile = self
-                    .profile_cache
-                    .as_ref()
-                    .ok_or(DeviceSessionError::Unavailable)?
-                    .resolve(owner)
-                    .map_err(|_| DeviceSessionError::Unavailable)?;
-                let record = profile
-                    .active_registration(fingerprint, registration)
-                    .ok_or(DeviceSessionError::Unavailable)?;
-                Ok(record.registration_id)
-            })
-            .map(Some)
-            .map_err(|_| ())
+        self.classify_listener_device().map_err(|_| ())
     }
 
     /// Bind a listener effect, or the sentence a denial should record.

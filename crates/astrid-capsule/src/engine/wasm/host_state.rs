@@ -977,6 +977,7 @@ mod connection;
 pub(crate) use connection::IngressPublication;
 #[path = "host_state_effective.rs"]
 mod effective;
+pub(crate) use effective::LISTENER_CALLER_DEVICE_NOT_CURRENT;
 #[path = "host_state_fallback.rs"]
 mod fallback;
 #[path = "host_state_hook.rs"]
