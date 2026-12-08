@@ -292,12 +292,6 @@ impl ServerManager {
                 return Err(startup_failure(name, error, &termination).await);
             },
         };
-        info!(
-            server = name,
-            tool_count = tools.len(),
-            "MCP connection established"
-        );
-
         Ok((service, server_info, tools))
     }
 }

@@ -8,7 +8,7 @@ use tokio::sync::Notify;
 use astrid_mcp::{McpRegistration, SecureMcpClient};
 
 #[async_trait]
-trait RetirementTarget: Send + Sync {
+pub(super) trait RetirementTarget: Send + Sync {
     fn begin(&self);
     async fn retire(&self) -> Result<(), String>;
 }
@@ -78,7 +78,7 @@ impl ActivationGuard {
         cleanup::publish_hook_registration(phase, hold, active, &mut self.pending);
     }
 
-    fn record(&self, target: Box<dyn RetirementTarget>) {
+    pub(super) fn record(&self, target: Box<dyn RetirementTarget>) {
         let mut lifecycle = self
             .state
             .lifecycle
@@ -98,7 +98,7 @@ impl Drop for ActivationGuard {
                 .state
                 .lifecycle
                 .lock()
-                .expect("MCP teardown lock poisoned");
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             cleanup::release_activation(&mut lifecycle.activation_held, hold);
             drop(lifecycle);
             self.state.activation_released.notify_waiters();
@@ -242,6 +242,11 @@ impl McpTeardown {
         });
     }
 
+    #[cfg(test)]
+    pub(super) async fn wait_until_cleanup_parks(&self) {
+        self.state.waiting_for_activation.notified().await;
+    }
+
     pub(super) async fn wait(&self) -> Result<(), String> {
         self.start();
         loop {
@@ -330,6 +335,26 @@ mod tests {
         assert_eq!(result, Err("native cleanup unconfirmed".to_owned()));
         assert_eq!(waiter.wait().await, result);
         assert!(waiter.register("late-server".to_owned()).is_none());
+    }
+
+    #[test]
+    fn dropping_a_guard_releases_a_poisoned_hold() {
+        let teardown = McpTeardown::new();
+        let activation = teardown
+            .register("capsule:poison".to_owned())
+            .expect("open phase accepts the activation hold");
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = teardown.state.lifecycle.lock().expect("lock before poison");
+            panic!("poison the teardown lock");
+        }));
+        assert!(panicked.is_err());
+        drop(activation);
+        let lifecycle = teardown
+            .state
+            .lifecycle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(!lifecycle.activation_held);
     }
 
     #[tokio::test]

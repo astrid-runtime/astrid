@@ -454,6 +454,12 @@ fn install_session(server: &mut RunningServer, session: DialedSession) {
         },
     }
     server.ready = true;
+    // A completed handshake can lose its registration before publication.
+    tracing::info!(
+        server = server.registration.key(),
+        tool_count = server.tools.len(),
+        "MCP connection established"
+    );
 }
 
 async fn close_orphaned_session(session: DialedSession) -> McpResult<()> {
@@ -512,6 +518,11 @@ impl ServerManager {
                 "server name mismatch: key '{name}' does not match config name '{}'",
                 config.name
             )));
+        }
+        if self.is_running(name).await {
+            return Err(McpError::ServerAlreadyRunning {
+                name: name.to_owned(),
+            });
         }
         info!(server = name, "Dynamically registering MCP server");
         self.insert_registration(

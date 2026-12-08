@@ -1,6 +1,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(unix)]
+use std::sync::Mutex;
+#[cfg(unix)]
+use tracing::field::{Field, Visit};
+#[cfg(unix)]
+use tracing::span::{Attributes, Id, Record};
+#[cfg(unix)]
+use tracing::{Event, Metadata, Subscriber};
+
 use super::*;
 
 #[cfg(unix)]
@@ -913,6 +922,89 @@ fn fixture_cleanup_identifies_only_a_live_fixture_command() {
 }
 
 #[cfg(unix)]
+#[derive(Clone)]
+struct ConnectionLogSubscriber {
+    messages: Arc<Mutex<Vec<String>>>,
+}
+
+#[cfg(unix)]
+struct ConnectionLog {
+    messages: Arc<Mutex<Vec<String>>>,
+    _guard: tracing::subscriber::DefaultGuard,
+}
+
+#[cfg(unix)]
+impl ConnectionLog {
+    fn install() -> Self {
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let guard = tracing::subscriber::set_default(ConnectionLogSubscriber {
+            messages: Arc::clone(&messages),
+        });
+        Self {
+            messages,
+            _guard: guard,
+        }
+    }
+
+    fn established_count(&self) -> usize {
+        self.messages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|message| message.contains("MCP connection established"))
+            .count()
+    }
+}
+
+#[cfg(unix)]
+struct MessageVisitor(Option<String>);
+
+#[cfg(unix)]
+impl Visit for MessageVisitor {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "message" {
+            self.0 = Some(value.to_owned());
+        }
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" && self.0.is_none() {
+            self.0 = Some(format!("{value:?}"));
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Subscriber for ConnectionLogSubscriber {
+    fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _span: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &Id, _values: &Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
+
+    fn event(&self, event: &Event<'_>) {
+        let mut visitor = MessageVisitor(None);
+        event.record(&mut visitor);
+        if let Some(message) = visitor.0 {
+            self.messages
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(message);
+        }
+    }
+
+    fn enter(&self, _span: &Id) {}
+
+    fn exit(&self, _span: &Id) {}
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn lost_race_closes_a_real_orphaned_process_tree() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -924,6 +1016,7 @@ async fn lost_race_closes_a_real_orphaned_process_tree() {
         .register("alias", config)
         .await
         .expect("register the real fixture");
+    let log = ConnectionLog::install();
     let mut pause = registration.arm_publish_pause();
     let mut cleanup = LiveFixtureGuard::new({
         let manager = Arc::clone(&manager);
@@ -956,6 +1049,11 @@ async fn lost_race_closes_a_real_orphaned_process_tree() {
         .expect("connect task")
         .expect_err("the real handshake lost the name");
     assert!(matches!(error, McpError::ServerNotRunning { .. }));
+    assert_eq!(
+        log.established_count(),
+        0,
+        "a handshake that loses its name must not report a connection"
+    );
     assert_process_terminated(descendant);
     assert_static_config_preserved(&manager);
 
@@ -978,3 +1076,140 @@ async fn lost_race_closes_a_real_orphaned_process_tree() {
 #[cfg(target_os = "linux")]
 #[path = "server_registration_tests/package_custody.rs"]
 mod package_custody;
+
+#[tokio::test]
+async fn note_restart_does_not_account_against_a_replacement() {
+    let manager = ServerManager::new(manual_configs());
+    let original = manager.start_registration("alias").await.expect("register");
+    let replacement = replace_alias(&manager).await;
+
+    super::registration::note_restart(&manager, &original, 3, Some(std::time::Instant::now()))
+        .await;
+
+    let running = manager.running.read().await;
+    let server = running.get("alias").expect("replacement");
+    assert!(Arc::ptr_eq(&server.registration, &replacement));
+    assert_eq!(server.restart_count, 0);
+    assert!(server.last_restart_attempt.is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn published_session_logs_the_connection_once() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let pid_file = temp.path().join("descendant.pid");
+    let executable = std::env::current_exe().expect("current test executable");
+    let config = reluctant_fixture_config(&executable, &pid_file);
+    let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+    let registration = manager
+        .register("alias", config)
+        .await
+        .expect("register the real fixture");
+    let log = ConnectionLog::install();
+    let mut cleanup = LiveFixtureGuard::new({
+        let manager = Arc::clone(&manager);
+        let registration = Arc::clone(&registration);
+        tokio::spawn(async move { manager.connect_server(&registration, handler(), None).await })
+    });
+    let descendant = wait_for_descendant_pid(&pid_file).await;
+    cleanup.watch(descendant);
+    let result = tokio::time::timeout(Duration::from_secs(30), cleanup.take_task())
+        .await
+        .expect("handshake finishes")
+        .expect("connect task");
+    assert!(
+        result.is_ok(),
+        "publication should succeed before the connection is logged: {result:?}"
+    );
+    assert_eq!(log.established_count(), 1);
+    manager
+        .stop("alias")
+        .await
+        .expect("stop the published server");
+    assert_process_terminated(descendant);
+}
+
+#[tokio::test]
+async fn occupied_dynamic_name_is_refused_before_verification() {
+    let manager = ServerManager::new(ServersConfig::default());
+    manager
+        .register("alias", ServerConfig::stdio("alias", "echo").trusted())
+        .await
+        .expect("first registration");
+    let _ = crate::config::take_binary_verifications();
+
+    let Err(error) = manager
+        .register(
+            "alias",
+            ServerConfig::stdio("alias", "missing-mcp-binary").with_hash("not-a-blake3-hash"),
+        )
+        .await
+    else {
+        panic!("occupied name was registered");
+    };
+
+    assert_eq!(
+        crate::config::take_binary_verifications(),
+        0,
+        "an occupied dynamic name must be refused before binary verification, got {error}"
+    );
+    assert!(
+        matches!(
+            error,
+            McpError::ServerAlreadyRunning { ref name } if name == "alias"
+        ),
+        "occupied dynamic registration returned {error}"
+    );
+    let current = manager
+        .registration("alias")
+        .await
+        .expect("original remains");
+    assert_eq!(current.config().command.as_deref(), Some("echo"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn startup_handshake_uses_the_bounded_catalog_fetch() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let pid_file = temp.path().join("descendant.pid");
+    let executable = std::env::current_exe().expect("current test executable");
+    let config = reluctant_fixture_config(&executable, &pid_file);
+    let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+    let registration = manager
+        .register("alias", config)
+        .await
+        .expect("register the real fixture");
+    // Two bytes still pay for the retained `[]` and leave a two-byte page
+    // budget. The fixture's empty tools page is larger, so this startup must
+    // fail closed. A one-byte limit never reaches `tools/list`.
+    let mut cleanup = LiveFixtureGuard::new({
+        let manager = Arc::clone(&manager);
+        let registration = Arc::clone(&registration);
+        tokio::spawn(async move {
+            // The limit does not cross `spawn`, and the handshake future is
+            // boxed so this task stays under the large-future lint.
+            Box::pin(crate::catalog_fetch::with_frame_limit(2, async move {
+                manager.connect_server(&registration, handler(), None).await
+            }))
+            .await
+        })
+    });
+    let descendant = wait_for_descendant_pid(&pid_file).await;
+    cleanup.watch(descendant);
+    let result = tokio::time::timeout(Duration::from_secs(30), cleanup.take_task())
+        .await
+        .expect("handshake finishes")
+        .expect("connect task");
+    let error = result.expect_err("the bounded catalog fetch must reject the empty page");
+    assert!(
+        error
+            .to_string()
+            .contains("MCP tool catalog exceeds the aggregate stdio frame budget"),
+        "startup did not apply the frame budget: {error}"
+    );
+    assert!(
+        manager.registration("alias").await.is_none(),
+        "a catalog that exceeds the startup budget must not stay registered"
+    );
+    assert_process_terminated(descendant);
+}

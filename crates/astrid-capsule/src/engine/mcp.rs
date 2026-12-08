@@ -22,6 +22,18 @@ use astrid_mcp::{McpError, SecureMcpClient, StdioStart};
 
 use crate::registry::RuntimeScope;
 
+#[cfg(test)]
+#[async_trait]
+pub(super) trait ActivationConnectOps: Send + Sync {
+    fn retirement_target(&self) -> Box<dyn super::mcp_teardown::RetirementTarget>;
+
+    async fn connect_dynamic(
+        &self,
+        server_id: &str,
+        config: astrid_mcp::ServerConfig,
+    ) -> Result<(), String>;
+}
+
 use crate::registry::generation::RuntimeId as RegistryId;
 
 #[path = "mcp_registration.rs"]
@@ -60,6 +72,8 @@ pub struct McpHostEngine {
     /// capsule name alone, which would let one principal replace another's
     /// process in the global MCP manager.
     teardown: McpTeardown,
+    #[cfg(test)]
+    connect_ops: Option<Arc<dyn ActivationConnectOps>>,
     pending: Option<PreparedMcpStart>,
     cancelled: CancellationToken,
     #[cfg(target_os = "linux")]
@@ -100,6 +114,8 @@ impl McpHostEngine {
             #[cfg(target_os = "linux")]
             archive: None,
             teardown: McpTeardown::new(),
+            #[cfg(test)]
+            connect_ops: None,
             mcp_client,
             pending: None,
             cancelled: CancellationToken::new(),
@@ -119,6 +135,30 @@ impl McpHostEngine {
         }
         self.archive = archive;
         self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_activation_probe(
+        mut self,
+        connect: Arc<dyn ActivationConnectOps>,
+        teardown: McpTeardown,
+    ) -> Self {
+        self.connect_ops = Some(connect);
+        self.teardown = teardown;
+        self
+    }
+
+    async fn finish_activation(&self, result: CapsuleResult<()>) -> CapsuleResult<()> {
+        if self.teardown.retirement_started() {
+            self.teardown
+                .wait()
+                .await
+                .map_err(CapsuleError::ExecutionFailed)?;
+            return Err(CapsuleError::ExecutionFailed(
+                "MCP runtime generation was retired during activation".to_string(),
+            ));
+        }
+        result
     }
 
     fn close_lifetime(&self) {
@@ -279,6 +319,17 @@ impl ExecutionEngine for McpHostEngine {
                 "MCP runtime generation was retired before activation".to_string(),
             ));
         };
+        #[cfg(test)]
+        if let Some(ops) = &self.connect_ops {
+            activation.record(ops.retirement_target());
+            let result = ops
+                .connect_dynamic(&server_id, config)
+                .await
+                .map_err(CapsuleError::ExecutionFailed);
+            drop(activation);
+            return self.finish_activation(result).await;
+        }
+
         let start = |start: StdioStart<'_>| {
             let start_principal = |uid, start: StdioStart<'_>| {
                 directory
@@ -331,20 +382,12 @@ impl ExecutionEngine for McpHostEngine {
             activation.publish_registration();
         }
         drop(activation);
-        if self.teardown.retirement_started() {
-            self.teardown
-                .wait()
-                .await
-                .map_err(CapsuleError::ExecutionFailed)?;
-            return Err(CapsuleError::ExecutionFailed(
-                "MCP runtime generation was retired during activation".to_string(),
-            ));
-        }
-        result.map_err(|error| {
+        self.finish_activation(result.map_err(|error| {
             CapsuleError::UnsupportedEntryPoint(format!(
                 "Failed to connect MCP host engine: {error}"
             ))
-        })
+        }))
+        .await
     }
 
     async fn unload(&mut self) -> CapsuleResult<()> {
