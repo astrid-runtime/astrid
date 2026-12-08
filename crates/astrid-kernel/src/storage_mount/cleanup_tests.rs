@@ -22,3 +22,42 @@ fn cleanup_preserves_parent_opened_by_another_lease() {
     assert!(root.join("arriving").is_dir());
     astrid_core::platform_fs::validate_private_directory(&root).unwrap();
 }
+
+#[tokio::test]
+async fn failed_bind_removes_empty_resource_directory_and_preserves_live_endpoint() {
+    let temporary = tempfile::Builder::new()
+        .prefix("astrid-bind-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let callback = temporary.path().join("active.sock");
+    let existing = std::os::unix::net::UnixListener::bind(&callback).unwrap();
+    let resource = temporary.path().join("mount");
+    astrid_core::platform_fs::ensure_private_directory(&resource).unwrap();
+
+    assert!(bind_private_listener(&resource, &callback).is_err());
+    assert!(!resource.exists());
+    assert!(std::os::unix::net::UnixStream::connect(&callback).is_ok());
+    drop(existing);
+}
+
+#[tokio::test]
+async fn failed_listener_validation_removes_owned_endpoint_and_resource_directory() {
+    let temporary = tempfile::Builder::new()
+        .prefix("astrid-bind-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let shared = temporary.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let callback = shared.join("control.sock");
+    let resource = temporary.path().join("mount");
+    astrid_core::platform_fs::ensure_private_directory(&resource).unwrap();
+
+    let error = bind_private_listener(&resource, &callback).unwrap_err();
+    assert!(
+        error.contains("validate private mount callback parent"),
+        "{error}"
+    );
+    assert!(!callback.exists());
+    assert!(!resource.exists());
+}
