@@ -46,6 +46,50 @@ unless concurrency["cancel-in-progress"] == expected_cancel
   fail("cancel-in-progress must be enabled only for first-attempt pull_request events")
 end
 
+# Every workflow that runs on pull_request carries the same block, so a run
+# on a head that a newer push replaced cannot keep its runner slots (#1837).
+# CI is checked above. The OCI image workflows keep their own per-ref group.
+# The expected list keeps a workflow from leaving the contract by dropping
+# its trigger.
+exceptions = %w[ci.yml oci-amd64.yml oci-arm64.yml]
+expected_pr_workflows = %w[
+  pr-checks.yml
+  codeql.yml
+  changelog.yml
+  dependency-review.yml
+  runtime-e2e.yml
+  macos-v0104-upgrade.yml
+  windows-local-transport.yml
+]
+exceptions.each do |exception|
+  path = File.join(File.dirname(workflow_path), exception)
+  fail("#{exception} is listed as an exception but does not exist") unless File.file?(path)
+end
+pull_request_workflows = []
+Dir.glob(File.join(File.dirname(workflow_path), "*.{yml,yaml}")).sort.each do |path|
+  name = File.basename(path)
+  begin
+    doc = YAML.safe_load(File.read(path), aliases: false)
+  rescue StandardError => error
+    fail("#{name} cannot be read as a workflow: #{error.message}")
+  end
+  triggers = doc.is_a?(Hash) ? (doc["on"] || doc[true]) : nil
+  if !triggers.nil? && !triggers.is_a?(Hash) && !exceptions.include?(name)
+    fail("#{name} declares its triggers in a form this contract cannot read")
+  end
+  next unless triggers.is_a?(Hash) && triggers.key?("pull_request")
+  pull_request_workflows << name
+  next if exceptions.include?(name)
+  block = doc["concurrency"]
+  unless block.is_a?(Hash) && block["group"] == expected_group &&
+         block["cancel-in-progress"] == expected_cancel
+    fail("#{name} runs on pull_request and must carry the pull-request concurrency group and cancel condition")
+  end
+end
+expected_pr_workflows.each do |name|
+  fail("#{name} lost its pull_request trigger") unless pull_request_workflows.include?(name)
+end
+
 # Keep this contract wired to filtered pushes and unconditional PRs. Parse so
 # comments or similarly named text cannot make an absent path entry pass.
 triggers = workflow["on"] || workflow[true]
