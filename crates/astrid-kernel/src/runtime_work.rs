@@ -294,19 +294,51 @@ mod tests {
 
     #[tokio::test]
     async fn final_release_wakes_all_remaining_drain_waiters() {
-        let gate = std::sync::Arc::new(RuntimeWork::default());
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::task::{Context, Wake, Waker};
+
+        #[derive(Default)]
+        struct WakeFlag(AtomicBool);
+        impl Wake for WakeFlag {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        let gate = Arc::new(RuntimeWork::default());
         let permit = gate.admit_owned_if(|| true).unwrap();
         let mut cancelled = Box::pin(gate.close_and_drain());
         let mut first = std::pin::pin!(gate.close_and_drain());
         let mut second = std::pin::pin!(gate.close_and_drain());
-        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-        assert!(cancelled.as_mut().poll(&mut context).is_pending());
-        assert!(first.as_mut().poll(&mut context).is_pending());
-        assert!(second.as_mut().poll(&mut context).is_pending());
+        let first_wake = Arc::new(WakeFlag::default());
+        let second_wake = Arc::new(WakeFlag::default());
+        let first_waker = Waker::from(Arc::clone(&first_wake));
+        let second_waker = Waker::from(Arc::clone(&second_wake));
+        assert!(
+            cancelled
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        assert!(
+            first
+                .as_mut()
+                .poll(&mut Context::from_waker(&first_waker))
+                .is_pending()
+        );
+        assert!(
+            second
+                .as_mut()
+                .poll(&mut Context::from_waker(&second_waker))
+                .is_pending()
+        );
         drop(cancelled);
         assert!(gate.admit_if(|| true).is_none());
 
         drop(permit);
+        assert!(first_wake.0.load(Ordering::Relaxed));
+        assert!(second_wake.0.load(Ordering::Relaxed));
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             tokio::join!(first, second);
         })
