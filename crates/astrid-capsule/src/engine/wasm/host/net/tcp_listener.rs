@@ -24,7 +24,7 @@ use crate::engine::wasm::bindings::astrid::net::host::{
     ErrorCode, HostTcpListener, TcpListener, TcpStream,
 };
 use crate::engine::wasm::host::util;
-use crate::engine::wasm::host_state::{NetStream, TcpStreamSlot};
+use crate::engine::wasm::host_state::{NetStream, PollCallerStamp, TcpStreamSlot};
 
 #[cfg(test)]
 pub(super) use super::tcp_listener_device::AcceptGate;
@@ -86,11 +86,8 @@ impl TcpListenerBinding {
 
     /// Pollable future. The stamp is whatever `astrid:io/poll` last published.
     pub(super) fn admits_poll(&self) -> bool {
-        crate::engine::wasm::host_state::PollCallerStamp::matches(
-            &self.poll_caller,
-            &self.principal,
-            self.generation,
-        ) && crate::engine::wasm::host_state::PollCallerStamp::device_admitted(&self.poll_caller)
+        PollCallerStamp::matches(&self.poll_caller, &self.principal, self.generation)
+            && PollCallerStamp::device_admitted(&self.poll_caller)
             && !self.bound_principal_retired()
     }
 
@@ -134,10 +131,7 @@ impl TcpListenerBinding {
         generation: Option<u64>,
     ) -> Self {
         Self {
-            poll_caller: crate::engine::wasm::host_state::PollCallerStamp::fresh(
-                principal.clone(),
-                generation,
-            ),
+            poll_caller: PollCallerStamp::fresh(principal.clone(), generation),
             principal,
             generation,
             cancel_tokens: HostState::new_principal_cancel_tokens(),
@@ -254,7 +248,7 @@ impl Pollable for TcpListenerReadiness {
             // The post-accept stop names the socket that already left the queue.
             ReadinessAccept::Stop { peer } => {
                 if let Some(peer) = peer {
-                    crate::engine::wasm::host_state::PollCallerStamp::note_discarded_peer(
+                    PollCallerStamp::note_discarded_peer(
                         &self.binding.poll_caller,
                         &listener_endpoint(listener.as_ref()),
                         peer.to_string(),
@@ -483,6 +477,10 @@ impl HostState {
         let runtime = self.runtime_handle.clone();
         let cancel = self.effective_cancel_token();
         util::block_on_cancellable_with_permit(&runtime, permit, &cancel, async move {
+            // The caller still holds the session it bound. Only the invocation
+            // token ends this wait. Unreachable today: `pending` belongs to
+            // this listener slot, and a readiness future cannot outlive its
+            // store's poll.
             let mut slot = pending.connection.lock().await;
             if let Some(connection) = slot.take() {
                 TcpAcceptAdmission::Reserved(connection)

@@ -83,9 +83,9 @@ impl ReadyPause {
 ///
 /// `Absent` is a caller with neither fingerprint nor registration, so it is
 /// not a device effect. `Denied` is a captured registration that is not the
-/// active one, or a session released before a long park. `Live` is the
-/// session `retire` waits on. `Retired` means that session was dropped because
-/// retirement won the wait.
+/// active one. A refused park keeps a `Live` session until the call returns.
+/// `Live` is the session `retire` waits on. `Retired` means that session was
+/// dropped because retirement won the wait.
 enum PollDevice {
     Absent,
     Denied,

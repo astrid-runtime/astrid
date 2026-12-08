@@ -19,7 +19,7 @@ use wasmtime_wasi::p2::bindings::sync::io::poll as wasi_poll;
 
 use crate::engine::wasm::bindings::astrid::io::poll::{self as astrid_poll, ErrorCode, Pollable};
 use crate::engine::wasm::host::util;
-use crate::engine::wasm::host_state::HostState;
+use crate::engine::wasm::host_state::{HostState, PollCallerStamp};
 
 /// Hard cap on the number of pollables in a single `poll` call.
 ///
@@ -32,17 +32,20 @@ use crate::engine::wasm::host_state::HostState;
 const MAX_POLL_LIST: usize = 256;
 
 /// Guest error when the published device session is retired during a wait.
+///
+/// Not the listener audit sentence, which is "listener caller device is not
+/// current". The guest poll error and that audit reason differ on purpose.
 const CALLER_DEVICE_NOT_CURRENT: &str = "caller device is not current";
 
 fn publish_poll_caller(state: &HostState) -> PollDeviceHold {
     // The caller already holds its blocking permit. Take the session only
     // after that queue, and before the pollable future runs. `Pollable::ready`
-    // cannot see `HostState`. A listener drops the session when retirement
-    // wins, or before a cancel park. Any other poll drops it the same way,
-    // and again when this call returns. `Ok(None)` stays admitted.
+    // cannot see `HostState`. Retirement drops a listener's session when it
+    // wins. A refused park keeps that session until this call returns, and
+    // every other poll drops it then too. `Ok(None)` stays admitted.
     let device = state.begin_device_operation();
     let stamp = std::sync::Arc::clone(&state.poll_caller);
-    crate::engine::wasm::host_state::PollCallerStamp::publish(
+    PollCallerStamp::publish(
         &stamp,
         state.effective_principal(),
         state.runtime_generation,
@@ -54,12 +57,12 @@ fn publish_poll_caller(state: &HostState) -> PollDeviceHold {
 /// Releases the device session when the poll call that published it returns.
 #[must_use = "dropping the hold releases the device session before the pollable runs"]
 struct PollDeviceHold {
-    stamp: std::sync::Arc<std::sync::Mutex<crate::engine::wasm::host_state::PollCallerStamp>>,
+    stamp: std::sync::Arc<std::sync::Mutex<PollCallerStamp>>,
 }
 
 impl Drop for PollDeviceHold {
     fn drop(&mut self) {
-        crate::engine::wasm::host_state::PollCallerStamp::release_device(&self.stamp);
+        PollCallerStamp::release_device(&self.stamp);
     }
 }
 
@@ -100,7 +103,7 @@ impl astrid_poll::Host for HostState {
         let runtime_handle = self.runtime_handle.clone();
         let blocking_semaphore = std::sync::Arc::clone(&self.blocking_semaphore);
         let cancel = self.effective_cancel_token();
-        crate::engine::wasm::host_state::PollCallerStamp::note_permit_wait(&self.poll_caller);
+        PollCallerStamp::note_permit_wait(&self.poll_caller);
         let Some(permit) =
             util::blocking_permit_cancellable(&runtime_handle, &blocking_semaphore, &cancel)
         else {
@@ -154,14 +157,14 @@ impl astrid_poll::Host for HostState {
 /// itself stays in the stamp until [`PollCallerStamp::retire_live`] or the
 /// call's [`PollDeviceHold`] drops it.
 async fn wait_until_ready_or_retired<T>(
-    stamp: std::sync::Arc<std::sync::Mutex<crate::engine::wasm::host_state::PollCallerStamp>>,
+    stamp: std::sync::Arc<std::sync::Mutex<PollCallerStamp>>,
     wait: impl std::future::Future<Output = Result<T, wasmtime::Error>>,
 ) -> Result<T, ErrorCode> {
-    let retirement = crate::engine::wasm::host_state::PollCallerStamp::watch_retirement(&stamp);
+    let retirement = PollCallerStamp::watch_retirement(&stamp);
     tokio::select! {
         biased;
         () = retirement => {
-            crate::engine::wasm::host_state::PollCallerStamp::retire_live(&stamp);
+            PollCallerStamp::retire_live(&stamp);
             Err(ErrorCode::Unknown(CALLER_DEVICE_NOT_CURRENT.to_string()))
         }
         result = wait => result.map_err(map_inner_err),
@@ -174,10 +177,8 @@ async fn wait_until_ready_or_retired<T>(
 /// A poll that never noted a listener records nothing. Each note is emitted
 /// once, and the endpoint stays with the peer that listener discarded.
 fn ended_listener_retirement(state: &HostState) -> bool {
-    let ended =
-        crate::engine::wasm::host_state::PollCallerStamp::ended_by_retirement(&state.poll_caller);
-    let notes =
-        crate::engine::wasm::host_state::PollCallerStamp::take_listener_notes(&state.poll_caller);
+    let ended = PollCallerStamp::ended_by_retirement(&state.poll_caller);
+    let notes = PollCallerStamp::take_listener_notes(&state.poll_caller);
     if ended {
         for (endpoint, discarded) in notes {
             super::net::record_listener_readiness_denial(state, &endpoint, discarded.as_deref());
@@ -212,13 +213,13 @@ impl astrid_poll::HostPollable for HostState {
         // that publish and the poll; production leaves it disarmed.
         let runtime_handle = self.runtime_handle.clone();
         let blocking_semaphore = std::sync::Arc::clone(&self.blocking_semaphore);
-        crate::engine::wasm::host_state::PollCallerStamp::note_permit_wait(&self.poll_caller);
+        PollCallerStamp::note_permit_wait(&self.poll_caller);
         let permit = util::blocking_permit(&runtime_handle, &blocking_semaphore);
         // The readiness future reads this stamp, so publish before it runs.
         let _hold = publish_poll_caller(self);
         let stamp = std::sync::Arc::clone(&self.poll_caller);
         let ready = util::block_on_with_permit(&runtime_handle, &permit, async {
-            crate::engine::wasm::host_state::PollCallerStamp::pause_ready_gate(&stamp).await;
+            PollCallerStamp::pause_ready_gate(&stamp).await;
             wasi_async_poll::HostPollable::ready(&mut self.resource_table, self_).await
         })
         .unwrap_or(false);
@@ -243,7 +244,7 @@ impl astrid_poll::HostPollable for HostState {
         let runtime_handle = self.runtime_handle.clone();
         let blocking_semaphore = std::sync::Arc::clone(&self.blocking_semaphore);
         let cancel = self.effective_cancel_token();
-        crate::engine::wasm::host_state::PollCallerStamp::note_permit_wait(&self.poll_caller);
+        PollCallerStamp::note_permit_wait(&self.poll_caller);
         let Some(permit) =
             util::blocking_permit_cancellable(&runtime_handle, &blocking_semaphore, &cancel)
         else {
