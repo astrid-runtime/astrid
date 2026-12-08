@@ -345,7 +345,13 @@ observation that no mount is rooted anywhere in the retained projection's
 subtree. Mounted, stacked, and unavailable observations defer direct probes.
 macOS obtains the snapshot with the nonblocking kernel mount-table API and
 rejects empty and saturated results. Linux parses the process mount table. The snapshot can change after it is
-read and supplies no detachment authority. All retained resources remain in place. Verified provider exit,
+read and supplies no detachment authority. Before the broker releases the provider
+launch envelope, it persists the provider's process identity and lease UUID.
+Boot runs the checked provider receipt decision on the decoded schema, requested
+role, projection UUID, held directory binding, nonzero lease UUID, and process
+identity shape. Only a validated receipt reaches the same checked process
+classifier used for the daemon. The native process lookup supplies point-in-time
+evidence. All retained resources remain in place. Verified provider custody,
 physical detachment and restart-time removal remain open.
 
 Native mount callbacks decode a V1 operation directly or translate a V2 request

@@ -15,14 +15,19 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart accepts a receipt belonging to a different provider role",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "\n    receipt.version == PROVIDER_RECEIPT_VERSION && expected_role == Some(receipt.role)", "\n    receipt.version == PROVIDER_RECEIPT_VERSION"),
+        ),
+        (
             "restart attributes a replacement process exit to the recorded daemon",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
-            lambda text: replace_once(text, "Some(start) if start == expected && exited => ParentObservation::ExitedInstance,", "Some(_) if exited => ParentObservation::ExitedInstance,"),
+            lambda text: replace_once(text, "Some(start) if start == expected && exited => ProcessObservation::ExitedInstance,", "Some(_) if exited => ProcessObservation::ExitedInstance,"),
         ),
         (
             "restart treats missing identity as daemon absence without kernel evidence",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
-            lambda text: replace_once(text, "None => ParentObservation::Unavailable,", "None => ParentObservation::AbsentAtObservation,"),
+            lambda text: replace_once(text, "None => ProcessObservation::Unavailable,", "None => ProcessObservation::AbsentAtObservation,"),
         ),
         (
             "restart opens a record whose leaf is mounted",
@@ -62,7 +67,7 @@ def defects():
         (
             "restart lookup failure is treated as an observed replacement",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
-            lambda text: replace_once(text, "None => ParentObservation::Unavailable,", "None => ParentObservation::DifferentInstance,"),
+            lambda text: replace_once(text, "None => ProcessObservation::Unavailable,", "None => ProcessObservation::DifferentInstance,"),
         ),
         (
             "retained launch record accepts a different projection root",

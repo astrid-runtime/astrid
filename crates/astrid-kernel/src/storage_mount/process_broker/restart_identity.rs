@@ -23,6 +23,36 @@ pub(super) fn matches(
         && recorded_directory_matches
 }
 
+pub(super) const PROVIDER_RECEIPT_VERSION: u8 = 2;
+
+pub(super) struct ProviderReceiptFields {
+    pub(super) version: u8,
+    pub(super) role: u8,
+    pub(super) projection: u128,
+    pub(super) mount: u128,
+    pub(super) pid: u32,
+}
+
+/// Match a decoded provider receipt to the selected launch and held directory.
+pub(super) fn matches_provider(
+    receipt: &ProviderReceiptFields,
+    expected_role: Option<u8>,
+    expected_projection: u128,
+    receipt_root_matches_held: bool,
+    held_root_matches_launch: bool,
+    valid_start: bool,
+) -> (matches: bool)
+    ensures matches == (
+        receipt.version == PROVIDER_RECEIPT_VERSION && expected_role == Some(receipt.role)
+        && receipt.projection == expected_projection && receipt_root_matches_held
+        && held_root_matches_launch && receipt.mount != 0 && receipt.pid > 1 && valid_start
+    ),
+{
+    receipt.version == PROVIDER_RECEIPT_VERSION && expected_role == Some(receipt.role)
+        && receipt.projection == expected_projection && receipt_root_matches_held
+        && held_root_matches_launch && receipt.mount != 0 && receipt.pid > 1 && valid_start
+}
+
 /// Attach identities in the same order as the prepared mountpoints.
 pub(super) fn mountpoint_identities<I>(
     workspace: I, owner: I, shared: Option<I>,
@@ -106,7 +136,7 @@ pub(super) fn confirm_directory<I, E, Confirm: FnOnce(&I) -> Result<bool, E>>(
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum ParentObservation {
+pub(super) enum ProcessObservation {
     SameInstance,
     DifferentInstance,
     AbsentAtObservation,
@@ -115,9 +145,9 @@ pub(super) enum ParentObservation {
 }
 
 /// Keep an unavailable lookup distinct from a positive observation of PID reuse.
-pub(super) fn classify_parent(
+pub(super) fn classify_process(
     expected: &str, observed: Option<&str>, pid_absent: bool, exited: bool,
-) -> (result: ParentObservation)
+) -> (result: ProcessObservation)
     ensures
         result is Unavailable <==> (observed.is_none() && !pid_absent),
         result is AbsentAtObservation <==> (observed.is_none() && pid_absent),
@@ -126,11 +156,11 @@ pub(super) fn classify_parent(
         result is DifferentInstance <==> (observed matches Some(start) && start@ != expected@),
 {
     match observed {
-        Some(start) if start == expected && exited => ParentObservation::ExitedInstance,
-        Some(start) if start == expected => ParentObservation::SameInstance,
-        Some(_) => ParentObservation::DifferentInstance,
-        None if pid_absent => ParentObservation::AbsentAtObservation,
-        None => ParentObservation::Unavailable,
+        Some(start) if start == expected && exited => ProcessObservation::ExitedInstance,
+        Some(start) if start == expected => ProcessObservation::SameInstance,
+        Some(_) => ProcessObservation::DifferentInstance,
+        None if pid_absent => ProcessObservation::AbsentAtObservation,
+        None => ProcessObservation::Unavailable,
     }
 }
 
