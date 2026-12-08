@@ -12,8 +12,8 @@ use astrid_core::profile::device_sessions::DeviceSession;
 use super::tcp_listener_device::{
     RacedListenerAccept, RacedPollAccept, ReadinessAccept, UNACCEPTED_PEER, accept_for_readiness,
     admit_bound_listener, admit_listener_device, listener_endpoint, race_listener_accept,
-    race_poll_accept, record_listener_device_denial, retirement_stopped_unadmitted_poll,
-    take_blocking_permit,
+    race_poll_accept, record_binding_refusal, record_listener_device_denial,
+    retirement_stopped_unadmitted_poll, take_blocking_permit,
 };
 use super::{
     HostState, MAX_ACTIVE_STREAMS, PendingTcpAccepted, PendingTcpConnection, TcpListenerBinding,
@@ -522,9 +522,11 @@ fn allocate_tcp_readiness(
 impl HostTcpListener for HostState {
     fn accept(&mut self, self_: Resource<TcpListener>) -> Result<Resource<TcpStream>, ErrorCode> {
         self.rearm_resumed_invocation_token();
-        // Already cancelled closes before admission, so no device session and
-        // no denial. The permit stays held through the fresh-accept wait; the
-        // semaphore is not reentrant.
+        let (listener, _, _, binding) = self.tcp_listener_slot(self_.rep())?;
+        record_binding_refusal(self, &binding, &listener_endpoint(&listener))?;
+        // A caller the binding admits, already cancelled, closes here with no
+        // session and no denial. The permit stays held through the fresh-accept
+        // wait; the semaphore is not reentrant.
         let Some(permit) = take_blocking_permit(self) else {
             return Err(ErrorCode::Closed);
         };
@@ -553,6 +555,8 @@ impl HostTcpListener for HostState {
         timeout_ms: u64,
     ) -> Result<Option<Resource<TcpStream>>, ErrorCode> {
         self.rearm_resumed_invocation_token();
+        let (listener, _, _, binding) = self.tcp_listener_slot(self_.rep())?;
+        record_binding_refusal(self, &binding, &listener_endpoint(&listener))?;
         let Some(permit) = take_blocking_permit(self) else {
             return Err(ErrorCode::Closed);
         };

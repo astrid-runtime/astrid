@@ -151,6 +151,25 @@ pub(super) fn admit_bound_listener(
     }
 }
 
+/// Record a binding refusal before the caller takes a blocking permit.
+///
+/// The refusal binds no device session and leaves a reserved socket queued,
+/// so an already-cancelled caller still records it. Device admission stays
+/// after the permit: a caller the binding admits, and whose token is already
+/// cancelled, closes there with no session and no denial.
+pub(super) fn record_binding_refusal(
+    state: &HostState,
+    binding: &TcpListenerBinding,
+    local_addr: &str,
+) -> Result<(), ErrorCode> {
+    let Some(reason) = binding.refusal(&state.effective_principal(), state.runtime_generation)
+    else {
+        return Ok(());
+    };
+    deny(state, local_addr, UNACCEPTED_PEER, reason);
+    Err(ErrorCode::CapabilityDenied)
+}
+
 /// One denial for a fresh accept that retirement ended before a socket was taken.
 pub(super) fn record_listener_device_denial(state: &HostState, local_addr: &str, peer_addr: &str) {
     deny(
