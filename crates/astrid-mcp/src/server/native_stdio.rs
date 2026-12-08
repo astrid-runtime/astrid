@@ -181,7 +181,7 @@ mod tests {
             .await
             .expect("untrusted connect hung after the admission gate");
             match connected.expect_err("untrusted connect must fail") {
-                McpError::AuthorizationFailed { reason } => {
+                crate::error::McpError::AuthorizationFailed { reason } => {
                     assert!(reason.contains("no durable process custody"));
                 },
                 other => panic!("expected admission failure, got {other:?}"),
@@ -220,7 +220,7 @@ mod tests {
         .expect("trusted connect hung");
         let error = connected.expect_err("true is not an MCP server");
         assert!(
-            !matches!(error, McpError::AuthorizationFailed { .. }),
+            !matches!(error, crate::error::McpError::AuthorizationFailed { .. }),
             "trusted exclusion was refused: {error}"
         );
     }
