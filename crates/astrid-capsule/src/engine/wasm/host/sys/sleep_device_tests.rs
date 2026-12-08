@@ -1,4 +1,4 @@
-//! Device retirement cancels a pending guest sleep before a host slot opens.
+//! Device retirement cancels guest sleep at the slot and completion boundaries.
 
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -56,4 +56,34 @@ async fn device_retirement_cancels_sleep_waiting_for_host_slot() {
         state.sleep_ns(0),
         Err(ErrorCode::CapabilityDenied)
     ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_retirement_after_timer_denies_sleep_completion() {
+    let home = tempfile::tempdir().expect("device profile home");
+    let principal = astrid_core::PrincipalId::new("sleep-completion-owner").unwrap();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.principal = principal.clone();
+    let key = register_stream_caller(&mut state, home.path());
+    let cache = state.profile_cache.clone().expect("live profile cache");
+    let sessions = state.device_sessions.clone();
+    sleep::TIMER_FINISHED.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            let crate::profile_cache::DeviceRemoval::Removed(published) =
+                cache.remove_paired_device(&principal, &key).unwrap()
+            else {
+                panic!("the current registration must be removed");
+            };
+            let (owner, target) = published.subject();
+            sessions
+                .begin_registration_retirement(owner, target)
+                .expect("signal retirement of the completed timer's registration");
+        }));
+    });
+
+    assert!(matches!(
+        state.sleep_ns(1_000_000),
+        Err(ErrorCode::Cancelled)
+    ));
+    assert!(!state.recv_yielded);
 }

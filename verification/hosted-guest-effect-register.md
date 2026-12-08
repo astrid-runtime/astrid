@@ -226,7 +226,12 @@ caller-device operation through disclosure. `sleep-ns` retains it while waiting
 for a host slot and timer, and cancels promptly when the signed device retires.
 A regression holds every host slot, retires the signed device and confirms the
 pending sleep cancels without acquiring a slot or reporting progress. Another
-denies the copied caller context after signed-device retirement. A third blocks a
+regression retires the exact registration after the timer resolves and before
+the guest result is selected. The completion must return cancelled and retain
+the old progress flag. For a signed caller, native result selection holds the
+admitted session's retirement read guard while sampling invocation cancellation
+and recording progress. A separate regression denies the copied caller context
+after signed-device retirement. A capability-introspection regression blocks a
 `check-capsule-capability` registry read, confirms device retirement waits for
 that admitted lookup, then confirms late lookups are denied. These native
 guards and regressions do not yet prove the correspondence between the admitted

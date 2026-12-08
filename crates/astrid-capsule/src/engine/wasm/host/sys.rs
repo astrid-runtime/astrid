@@ -176,11 +176,12 @@ impl sys::Host for HostState {
             device.as_ref(),
             duration,
         );
-        sleep_admission::complete_sleep(
+        sleep::finish(
             completed,
+            &cancel,
+            device.as_ref(),
             duration_ns,
             &mut self.recv_yielded,
-            ErrorCode::Cancelled,
         )
     }
 

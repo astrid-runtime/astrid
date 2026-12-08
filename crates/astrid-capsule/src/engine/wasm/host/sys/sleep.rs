@@ -6,12 +6,15 @@ use astrid_core::profile::device_sessions::DeviceSession;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
+use super::{ErrorCode, sleep_admission};
+
 #[cfg(test)]
 std::thread_local! {
     pub(super) static SLEEP_ADMITTED: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
+    pub(super) static TIMER_FINISHED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Return true only if the timer completed while both cancellation scopes stayed live.
+/// Wait for the timer or either cancellation scope.
 pub(super) fn wait(
     handle: &tokio::runtime::Handle,
     semaphore: &Semaphore,
@@ -50,4 +53,37 @@ pub(super) fn wait(
             }
         })
     })
+}
+
+/// Select the guest result while retirement of the admitted device is excluded.
+pub(super) fn finish(
+    completed: bool,
+    cancel: &CancellationToken,
+    device: Option<&DeviceSession>,
+    duration_ns: u64,
+    yielded: &mut bool,
+) -> Result<(), ErrorCode> {
+    #[cfg(test)]
+    if completed {
+        TIMER_FINISHED.with(|hook| {
+            if let Some(finished) = hook.borrow_mut().take() {
+                finished();
+            }
+        });
+    }
+
+    let mut finish = || {
+        sleep_admission::complete_sleep(
+            completed && !cancel.is_cancelled(),
+            duration_ns,
+            yielded,
+            ErrorCode::Cancelled,
+        )
+    };
+    match device {
+        Some(device) => device
+            .with_live_poll(finish)
+            .unwrap_or(Err(ErrorCode::Cancelled)),
+        None => finish(),
+    }
 }
