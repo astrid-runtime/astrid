@@ -951,3 +951,6 @@ mod process_projection_release;
 
 #[path = "../crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"]
 mod process_cleanup_progress;
+
+#[path = "../crates/astrid-kernel/src/storage_mount/process_broker/stop_confirmation.rs"]
+mod process_stop_confirmation;

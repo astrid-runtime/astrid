@@ -53,6 +53,7 @@ ROUTE_HANDOFF = Path("crates/astrid-kernel/src/capsule_restart/route_handoff.rs"
 INPUTS = [
     Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs"),
     Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
+    Path("crates/astrid-kernel/src/storage_mount/process_broker/stop_confirmation.rs"),
     Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/sys/entropy_admission.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/guest_effect_admission.rs"),

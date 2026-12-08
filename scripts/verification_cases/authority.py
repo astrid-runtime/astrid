@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "provider STOP acknowledgement bypasses child reap",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/stop_confirmation.rs"),
+            lambda text: replace_once(text, "if !reaped { Confirmation::Rejected }", "if !reaped && !acknowledged { Confirmation::Rejected }"),
+        ),
+        (
             "process projection cleanup proceeds without confirmed unmount",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
             lambda text: replace_once(text, "if observed { Some(UnmountedProjection { _private: () }) } else { None }", "Some(UnmountedProjection { _private: () })"),

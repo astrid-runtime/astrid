@@ -868,3 +868,9 @@ The cache receives success only after those observations succeed. Rust supplies
 the reference count and pointer identity under the cache lock. The native
 adapters still supply the observations, including physical provider exit and
 resource removal.
+
+The checked provider-stop decision requires an observed reap of the owned
+child before reporting shutdown, even when STOP was acknowledged. A reap
+without an acknowledgement requires the native adapter to confirm the control
+endpoint is absent or stale. The OS wait and endpoint classification remain
+native observations.
