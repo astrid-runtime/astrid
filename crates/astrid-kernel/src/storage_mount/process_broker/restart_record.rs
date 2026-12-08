@@ -6,7 +6,7 @@ use astrid_core::platform_fs::{DirectoryIdentity, private_directory_identity};
 
 use super::PreparedProcessMount;
 use super::process_identity::parent_start_identity;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::restart_mount_table::{MountObservation, MountTable};
 
 pub(super) const RECORD_NAME: &str = "launch-custody.json";
@@ -94,8 +94,8 @@ impl LaunchRecord {
         MountpointObservation::Unavailable
     }
 
-    #[cfg(target_os = "linux")]
-    fn report_linux_mounts(&self, root: &Path, table: Option<&MountTable>) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn report_native_mounts(&self, root: &Path, table: Option<&MountTable>) -> bool {
         // Resolve only the recorded root. Looking up a child through the
         // filesystem can block when its userspace provider has gone away.
         let canonical = std::fs::canonicalize(root).ok();
@@ -119,7 +119,7 @@ impl LaunchRecord {
             ?workspace,
             ?owner_home,
             ?fleet_shared,
-            "Observed retained projection paths in the Linux mount table"
+            "Observed retained projection paths in the native mount table"
         );
         subtree_mounted == Some(false)
             && workspace == Some(MountObservation::Absent)
@@ -165,14 +165,14 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let mounts = MountTable::read();
         for entry in std::fs::read_dir(&directory)? {
             let root = entry?.path();
             match read_launch(&root) {
                 Ok(record) => {
-                    #[cfg(target_os = "linux")]
-                    if !record.report_linux_mounts(&root, mounts.as_ref().ok()) {
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    if !record.report_native_mounts(&root, mounts.as_ref().ok()) {
                         continue;
                     }
                     tracing::warn!(
