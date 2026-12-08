@@ -876,7 +876,8 @@ async fn handle_connection(
         _ = shutdown.wait_for(|closed| *closed) => {},
         () = async {
             loop {
-                let Ok(Some(request)) = read_request(&mut connection.stream).await else {
+                let read = read_request(&mut connection.stream).await;
+                let Some(request) = lease_authority::callback::decoded_request(read) else {
                     return;
                 };
                 let response = dispatch_request(&state, request).await;

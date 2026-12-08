@@ -236,6 +236,16 @@ pub(crate) fn transport_poll_result<T, Deny>(observed: Option<T>, deny: Deny) ->
     }
 }
 
+/// Only a fully decoded request may be submitted to the dispatcher.
+pub(crate) fn decoded_request<T, E>(read: Result<Option<T>, E>) -> (request: Option<T>)
+    ensures request == match read {
+        Ok(value) => value,
+        Err(_) => None,
+    },
+{
+    read.unwrap_or(None)
+}
+
 pub(crate) struct ClockObservation {
     pub(crate) within_idle: bool,
     pub(crate) now: Option<u64>,

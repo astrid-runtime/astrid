@@ -7,6 +7,20 @@ use crate::storage_filesystem::StorageFilesystemOperationV1;
 
 verus! {
 
+fn refused_mount_payload_never_reaches_dispatch<E>(
+    request: u64, supplied_token: u64, operation: StorageFilesystemOperationV1, error: E,
+) -> (result: Option<(u64, u64, StorageFilesystemOperationV1)>)
+    where E: Copy,
+    ensures result.is_none(),
+{
+    let decoded = v2_decode_propagates_payload_error(request, supplied_token, operation, error);
+    let read = match decoded {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => Err(error),
+    };
+    storage_callback::decoded_request(read)
+}
+
 fn accepted_connection_keeps_kernel_stream_and_permit(
     kernel: u64, stream: u64, permit: Option<u64>,
 ) -> (result: Result<(u64, u64, u64), u64>)
