@@ -18,6 +18,8 @@ use process_identity::parent_start_identity;
 mod process_cleanup;
 #[cfg(any(unix, windows))]
 mod process_stop;
+#[cfg(any(target_os = "linux", all(unix, test)))]
+mod restart_mount_table;
 #[cfg(any(unix, windows))]
 mod restart_record;
 #[cfg(any(unix, windows))]
