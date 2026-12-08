@@ -155,20 +155,22 @@ pub(crate) fn handoff_connection<K, S, P, Admit, Close>(
 
 /// Close the native transport before making exit observable to waiters.
 #[cfg(any(unix, windows, verus_keep_ghost))]
-pub(crate) fn close_before_release<L, E, Close, Signal>(
+pub(crate) fn close_before_release<L, E, Receipt, Close, Signal>(
     listener: L,
     exit: E,
     close: Close,
     signal: Signal,
 )
-    where Close: FnOnce(L), Signal: FnOnce(E),
+    where Close: FnOnce(L) -> Receipt, Signal: FnOnce(E, Receipt),
     requires
         close.requires((listener,)),
-        close.ensures((listener,), ()) ==> signal.requires((exit,)),
-    ensures close.ensures((listener,), ()), signal.ensures((exit,), ()),
+        forall|receipt: Receipt| close.ensures((listener,), receipt)
+            ==> signal.requires((exit, receipt)),
+    ensures exists|receipt: Receipt| close.ensures((listener,), receipt)
+        && signal.ensures((exit, receipt), ()),
 {
-    close(listener);
-    signal(exit);
+    let receipt = close(listener);
+    signal(exit, receipt);
 }
 
 }

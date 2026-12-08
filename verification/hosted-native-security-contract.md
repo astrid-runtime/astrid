@@ -550,8 +550,8 @@ orderly exit. Revocation waits for drained
 callbacks, listener completion and all connection permits before removing
 the registry entry. The cleanup transition consumes both drain observations
 and checks their gate identities against the same lease allocation. The
-checked close sequence requires the native close
-adapter before the completion adapter. Native lock coverage, OS handle
+checked close sequence passes the close adapter's completion value into
+the permit release or listener exit adapter. Native lock coverage, OS handle
 close semantics, Tokio task-join semantics and eventual completion of
 admitted workers remain adapter obligations.
 The corresponding main-side shutdown fix is #2627.

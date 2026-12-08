@@ -45,8 +45,11 @@ fn admitted_connection_closes_its_stream_before_releasing_its_permit(
     assert(owner == kernel);
     crate::mount_retirement::close_before_release(
         socket, drain_permit,
-        |socket: u64| requires socket == stream {},
-        |released: u64| requires released == permit {},
+        |socket: u64| -> (closed: u64)
+            requires socket == stream
+            ensures closed == stream
+        { socket },
+        |released: u64, closed: u64| requires released == permit && closed == stream {},
     );
     true
 }

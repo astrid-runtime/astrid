@@ -849,7 +849,7 @@ async fn serve_listener(
         }
     }
     let MountedListener { socket, exit } = listener;
-    lease_authority::retirement::close_before_release(socket, exit, drop, drop);
+    lease_authority::retirement::close_before_release(socket, exit, drop, |exit, ()| drop(exit));
     if let Err(error) = retire_lease(kernel.upgrade().as_deref(), &state).await {
         tracing::warn!(mount_id = %state.issued.scope.id, %error, "Mount listener could not finish cleanup");
     }
@@ -888,7 +888,9 @@ async fn handle_connection(
     #[cfg(test)]
     pause_worker_for_test(&state.connection_exit_test_gate).await;
     let MountedConnection { stream, permit } = connection;
-    lease_authority::retirement::close_before_release(stream, permit, drop, drop);
+    lease_authority::retirement::close_before_release(stream, permit, drop, |permit, ()| {
+        drop(permit)
+    });
 }
 
 async fn dispatch_request(
