@@ -110,14 +110,19 @@ impl LaunchRecord {
             .mountpoints
             .fleet_shared
             .map(|_| observe(SHARED_MOUNTPOINT));
+        let subtree_mounted = table
+            .zip(canonical.as_ref())
+            .map(|(table, root)| table.has_mount_in_subtree(root));
         tracing::warn!(
             projection = %self.projection,
+            ?subtree_mounted,
             ?workspace,
             ?owner_home,
             ?fleet_shared,
             "Observed retained projection paths in the Linux mount table"
         );
-        workspace == Some(MountObservation::Absent)
+        subtree_mounted == Some(false)
+            && workspace == Some(MountObservation::Absent)
             && owner_home == Some(MountObservation::Absent)
             && fleet_shared.is_none_or(|status| status == Some(MountObservation::Absent))
     }
