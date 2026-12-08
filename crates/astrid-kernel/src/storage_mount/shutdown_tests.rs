@@ -92,7 +92,7 @@ async fn listener_exit_waiter_ignores_values_until_sender_closure() {
 }
 
 #[tokio::test]
-async fn a_different_listener_exit_cannot_authorize_mount_cleanup() {
+async fn another_leases_drain_evidence_cannot_authorize_mount_cleanup() {
     let temporary = tempfile::tempdir().unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
     let kernel = Arc::new(crate::test_kernel_with_home(home).await);
@@ -139,6 +139,30 @@ async fn a_different_listener_exit_cannot_authorize_mount_cleanup() {
             .contains("drain evidence for another lease")
     );
     assert!(manifest_preserved && target_registered);
+
+    let target_exit = wait_for_mount_listener_exit(target_state.as_ref()).await;
+    let foreign_callback = MountDrain {
+        callbacks: peer_state.callbacks.close_and_drain().await,
+        listener: target_exit,
+        connections: target_state.connections.close_and_drain().await,
+    };
+    assert!(foreign_callback.acknowledge(&target_state).is_none());
+
+    let foreign_connection = MountDrain {
+        callbacks: target_state.callbacks.close_and_drain().await,
+        listener: target_exit,
+        connections: peer_state.connections.close_and_drain().await,
+    };
+    assert!(foreign_connection.acknowledge(&target_state).is_none());
+
+    let matching = MountDrain {
+        callbacks: target_state.callbacks.close_and_drain().await,
+        listener: target_exit,
+        connections: target_state.connections.close_and_drain().await,
+    };
+    let (confirmed_id, confirmed_lease) = matching.acknowledge(&target_state).unwrap();
+    assert_eq!(confirmed_id, target.mount_id);
+    assert!(Arc::ptr_eq(confirmed_lease, &target_state));
 }
 
 #[test]
