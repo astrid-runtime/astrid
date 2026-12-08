@@ -14,13 +14,14 @@ pub(super) fn sleep_duration(requested: u64) -> (admitted: Option<u64>)
 }
 
 pub(super) fn complete_sleep<E>(
-    completed: bool, duration: u64, yielded: &mut bool, cancelled: E,
+    timer_elapsed: bool, invocation_live: bool, device_live: bool,
+    duration: u64, yielded: &mut bool, cancelled: E,
 ) -> (result: Result<(), E>)
     ensures
-        result == if completed { Ok(()) } else { Err(cancelled) },
-        *final(yielded) == (*old(yielded) || completed && duration > 0),
+        result == if timer_elapsed && invocation_live && device_live { Ok(()) } else { Err(cancelled) },
+        *final(yielded) == (*old(yielded) || timer_elapsed && invocation_live && device_live && duration > 0),
 {
-    if !completed {
+    if !timer_elapsed || !invocation_live || !device_live {
         return Err(cancelled);
     }
     if duration > 0 {

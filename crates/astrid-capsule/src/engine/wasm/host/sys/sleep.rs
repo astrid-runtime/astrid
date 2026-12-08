@@ -72,18 +72,16 @@ pub(super) fn finish(
         });
     }
 
-    let mut finish = || {
-        sleep_admission::complete_sleep(
-            completed && !cancel.is_cancelled(),
-            duration_ns,
-            yielded,
-            ErrorCode::Cancelled,
-        )
-    };
-    match device {
-        Some(device) => device
-            .with_live_poll(finish)
-            .unwrap_or(Err(ErrorCode::Cancelled)),
-        None => finish(),
-    }
+    let retirement_guard = device.map(DeviceSession::hold_live);
+    let device_live = !matches!(retirement_guard, Some(None));
+    let result = sleep_admission::complete_sleep(
+        completed,
+        !cancel.is_cancelled(),
+        device_live,
+        duration_ns,
+        yielded,
+        ErrorCode::Cancelled,
+    );
+    drop(retirement_guard);
+    result
 }

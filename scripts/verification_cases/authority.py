@@ -12,11 +12,22 @@ from .common import (
 
 def defects():
     storage = "recovery_observes_acknowledged_markers"
+    sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
             "cancelled guest sleep marks progress",
-            Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs"),
-            lambda text: replace_once(text, "    if !completed {\n        return Err(cancelled);", "    if !completed {\n        *yielded = true;\n        return Err(cancelled);"),
+            sleep,
+            lambda text: replace_once(text, "        return Err(cancelled);", "        *yielded = true;\n        return Err(cancelled);"),
+        ),
+        (
+            "guest sleep succeeds after its device retires",
+            sleep,
+            lambda text: replace_once(text, "if !timer_elapsed || !invocation_live || !device_live {", "if !timer_elapsed || !invocation_live {"),
+        ),
+        (
+            "guest sleep succeeds after its invocation cancels",
+            sleep,
+            lambda text: replace_once(text, "if !timer_elapsed || !invocation_live || !device_live {", "if !timer_elapsed || !device_live {"),
         ),
         (
             "ambient entropy accepts a changed output length",
