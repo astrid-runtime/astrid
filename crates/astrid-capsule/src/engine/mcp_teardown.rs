@@ -215,6 +215,74 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+    /// Counts every WARN event the current subscriber sees.
+    #[derive(Clone)]
+    struct WarningCounter(Arc<AtomicUsize>);
+
+    impl tracing::Subscriber for WarningCounter {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn register_callsite(
+            &self,
+            _: &'static tracing::Metadata<'static>,
+        ) -> tracing::subscriber::Interest {
+            tracing::subscriber::Interest::always()
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if *event.metadata().level() == tracing::Level::WARN {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    #[test]
+    fn lock_recovery_logs_one_warning_per_poisoned_acquisition() {
+        let teardown = McpTeardown::with_ops(Arc::new(LatePublication {
+            attempts: AtomicUsize::new(0),
+            running: AtomicBool::new(true),
+        }));
+        let warnings = Arc::new(AtomicUsize::new(0));
+        tracing::subscriber::with_default(WarningCounter(warnings.clone()), || {
+            // With one live dispatcher, the callsite registry rebuilds
+            // interest from the calling thread's default. Another test thread
+            // registering this callsite would then cache it as never. A second
+            // live dispatcher keeps every rebuild on the registry list, which
+            // includes this subscriber.
+            tracing::subscriber::with_default(WarningCounter(warnings.clone()), || {
+                tracing::callsite::rebuild_interest_cache();
+                let activation = teardown.register("capsule:held".to_string());
+                assert!(activation.is_some());
+                assert_eq!(teardown.server_id().as_deref(), Some("capsule:held"));
+                assert!(!teardown.retirement_started());
+                assert_eq!(
+                    warnings.load(Ordering::SeqCst),
+                    0,
+                    "a healthy lock must not log a recovery"
+                );
+                let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _held = teardown.state.lifecycle.lock().expect("lock before poison");
+                    panic!("poison the teardown lock");
+                }));
+                assert!(panicked.is_err());
+                assert_eq!(teardown.server_id().as_deref(), Some("capsule:held"));
+                assert_eq!(teardown.server_id().as_deref(), Some("capsule:held"));
+                assert_eq!(
+                    warnings.load(Ordering::SeqCst),
+                    2,
+                    "each acquisition after the poison logs one recovery"
+                );
+            });
+        });
+    }
+
     struct FailingOnceDisconnect {
         attempts: AtomicUsize,
         first_attempt: Notify,
