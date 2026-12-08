@@ -108,11 +108,13 @@ impl SignedSocket {
         let Some(live) = self.socket.upgrade() else {
             return false;
         };
-        if live.session.is_retired() {
+        if live.session.is_retired() || state.client_lifecycle.is_none() {
             return false;
         }
         // Holding live across both the event and installation orders the
         // matching disconnect before device retirement can acknowledge.
+        // `client_lifecycle` is checked above so `SignedLifecycle::connect`
+        // is not reached without its publisher.
         live.lifecycle.get_or_init(|| {
             SignedLifecycle::connect(state, self.authority.identity.principal.clone())
         });

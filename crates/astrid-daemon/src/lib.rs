@@ -428,6 +428,7 @@ async fn run_with_args(
         session_token: std::sync::Arc::clone(&kernel.session_token),
         home: astrid_home.clone(),
         event_bus: std::sync::Arc::clone(&kernel.event_bus),
+        client_lifecycle: kernel.client_lifecycle_publisher(),
         shutdown: kernel.shutdown_tx.subscribe(),
     };
     let lookup_directory = kernel.principal_directory().clone();

@@ -9,7 +9,9 @@ use tracing::{debug, trace, warn};
 use astrid_core::PrincipalId;
 
 mod audit_publisher;
+mod client_lifecycle;
 pub use audit_publisher::AuditPublisher;
+pub use client_lifecycle::{ClientLifecyclePublisher, ClientLifecycleRegistration};
 mod dispatch;
 mod guest_route;
 pub use guest_route::{GuestAuditScope, GuestRouteScope};
@@ -27,8 +29,7 @@ mod publication;
 #[cfg(test)]
 use crate::route::MAX_SUBSCRIPTION_BUDGET_BYTES;
 
-use crate::event::{AstridEvent, EventMetadata};
-use crate::ipc::IpcMessage;
+use crate::event::AstridEvent;
 use crate::route::{
     PrincipalKey, RouteAdmissionGate, RouteEntry, RouteKey, RoutedEventReceiver,
     SubscriptionRepAllocator, TopicMatcher,
@@ -104,7 +105,17 @@ pub struct EventBus {
     ordered_delivery: crate::ordered_delivery::OrderedSlot,
     /// Registry for synchronous subscribers.
     registry: Arc<SubscriberRegistry>,
+    /// Synchronous observers for listener-owned connection lifecycle.
+    ///
+    /// Only [`ClientLifecyclePublisher`] reaches this registry. Ordinary
+    /// [`EventBus::publish`] still broadcasts the IPC notification and does
+    /// not move the connection count.
     client_lifecycle: Arc<SubscriberRegistry>,
+    /// Token matched by the publisher minted for `client_lifecycle`.
+    ///
+    /// Clones share this token. Absent authority rejects every lifecycle
+    /// publication, including its broadcast.
+    client_lifecycle_authority: Option<Arc<()>>,
     native_prompts: Arc<native_prompt::NativePromptObservers>,
     native_grant_results: Arc<native_grant_result::NativeGrantResultObservers>,
     hosted_elicits: Option<Arc<hosted_elicit::Waiters>>,
@@ -149,6 +160,7 @@ impl EventBus {
             ordered_delivery: Arc::new(parking_lot::Mutex::new(None)),
             registry: Arc::new(SubscriberRegistry::new()),
             client_lifecycle: Arc::new(SubscriberRegistry::new()),
+            client_lifecycle_authority: None,
             native_prompts: Arc::default(),
             native_grant_results: Arc::default(),
             hosted_elicits: None,
@@ -174,35 +186,6 @@ impl EventBus {
     {
         self.registry
             .register(Arc::new(PermanentObserver { name, callback }));
-    }
-
-    /// Observe host-owned listener lifecycle transitions synchronously.
-    ///
-    /// This observer is called only by the native listener publication path,
-    /// including Wasmtime's host-side socket adapter.
-    /// The callback must return quickly and must not own this event bus.
-    pub fn observe_client_lifecycle<F>(&self, name: &'static str, callback: F)
-    where
-        F: Fn(&AstridEvent) + Send + Sync + 'static,
-    {
-        self.client_lifecycle
-            .register(Arc::new(PermanentObserver { name, callback }));
-    }
-
-    /// Publish a lifecycle transition owned by a native listener.
-    ///
-    /// The usual IPC notification is preserved for diagnostic subscribers.
-    /// The connection accounting observer is selected by this host call.
-    pub fn publish_client_lifecycle(&self, metadata: EventMetadata, message: IpcMessage) {
-        let event = AstridEvent::Ipc { metadata, message };
-        let _ = self.publish_reserved_guarded(
-            (event, None, Some(&self.client_lifecycle)),
-            None,
-            None,
-            Vec::new(),
-            None,
-            || Some(()),
-        );
     }
 
     /// Publish an event to all subscribers.
@@ -864,6 +847,7 @@ impl Clone for EventBus {
             ordered_delivery: Arc::clone(&self.ordered_delivery),
             registry: Arc::clone(&self.registry),
             client_lifecycle: Arc::clone(&self.client_lifecycle),
+            client_lifecycle_authority: self.client_lifecycle_authority.clone(),
             native_prompts: Arc::clone(&self.native_prompts),
             native_grant_results: Arc::clone(&self.native_grant_results),
             hosted_elicits: self.hosted_elicits.clone(),

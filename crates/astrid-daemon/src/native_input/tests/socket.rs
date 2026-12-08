@@ -144,7 +144,8 @@ fn spawn_private(
     Arc<EventBus>,
 ) {
     let token = Arc::new(SessionToken::generate());
-    let bus = Arc::new(EventBus::new());
+    let (event_bus, client_lifecycle, _registration) = EventBus::with_client_lifecycle(1024);
+    let bus = Arc::new(event_bus);
     let (shutdown, rx) = tokio::sync::watch::channel(false);
     let server = NativeUplink {
         listener: Arc::new(tokio::sync::Mutex::new(
@@ -153,6 +154,7 @@ fn spawn_private(
         session_token: token.clone(),
         home: native.home.clone(),
         event_bus: Arc::clone(&bus),
+        client_lifecycle,
         shutdown: rx,
     }
     .spawn_with_private_elicits(Arc::new(handler));
@@ -272,7 +274,8 @@ async fn device_retirement_drains_the_signed_native_socket() {
     let token = Arc::new(SessionToken::generate());
     let (shutdown, rx) = tokio::sync::watch::channel(false);
     let sessions = astrid_core::profile::device_sessions::DeviceSessions::default();
-    let bus = Arc::new(EventBus::new());
+    let (event_bus, client_lifecycle, _registration) = EventBus::with_client_lifecycle(1024);
+    let bus = Arc::new(event_bus);
     let mut connected = bus.subscribe_topic(Topic::client_connect().as_str());
     let mut disconnected = bus.subscribe_topic(Topic::client_disconnect().as_str());
     let server = NativeUplink {
@@ -282,6 +285,7 @@ async fn device_retirement_drains_the_signed_native_socket() {
         session_token: token.clone(),
         home: native.home.clone(),
         event_bus: bus,
+        client_lifecycle,
         shutdown: rx,
     }
     .spawn_with_device_sessions(

@@ -99,6 +99,7 @@ impl HostState {
             kv_backend,
             kv,
             event_bus,
+            client_lifecycle: None,
             secret_elicits: None,
             private_reply: Default::default(),
             route_admission_gate: astrid_events::RouteAdmissionGate::default(),

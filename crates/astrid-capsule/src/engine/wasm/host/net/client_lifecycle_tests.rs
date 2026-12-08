@@ -145,6 +145,7 @@ async fn clearing_a_resource_table_disconnects_only_its_own_clients() {
     let mut first = minimal_host_state(tokio::runtime::Handle::current());
     let mut second = minimal_host_state(tokio::runtime::Handle::current());
     second.event_bus = first.event_bus.clone();
+    second.client_lifecycle.clone_from(&first.client_lifecycle);
     let mut rx = first.event_bus.subscribe_topic_as("client.v1.*", "test");
     let first_rep = first.resource_table.push(()).unwrap().rep();
     let second_rep = second.resource_table.push(()).unwrap().rep();
@@ -180,4 +181,41 @@ async fn clearing_a_resource_table_disconnects_only_its_own_clients() {
         next_client_event(&mut rx),
         ("client.v1.disconnect".into(), Some("bob".into()))
     );
+}
+
+/// Discarding a Store must release an unsigned connection that never went
+/// through a resource-table reset. The synchronous lifecycle observer is the
+/// accounting lane; a broadcast-only check would miss a publisher that no
+/// longer reaches it.
+#[tokio::test]
+async fn dropping_a_store_releases_an_unsigned_adapter_connection() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
+    let (bus, publisher, registration) = astrid_events::EventBus::with_client_lifecycle(128);
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.event_bus = bus;
+    state.client_lifecycle = Some(Arc::clone(&publisher));
+    let net = Arc::new(AtomicIsize::new(0));
+    let seen = Arc::clone(&net);
+    registration.observe("unsigned-store-discard", move |event| {
+        let astrid_events::AstridEvent::Ipc { message, .. } = event else {
+            return;
+        };
+        let delta = match message.topic.as_str() {
+            "client.v1.connect" => 1,
+            "client.v1.disconnect" => -1,
+            _ => 0,
+        };
+        seen.fetch_add(delta, Ordering::Relaxed);
+    });
+
+    register_and_emit_connect(
+        &state,
+        42,
+        PrincipalId::new("claude-code").expect("valid principal"),
+    );
+    assert_eq!(net.load(Ordering::Relaxed), 1);
+    drop(state);
+    assert_eq!(net.load(Ordering::Relaxed), 0);
 }

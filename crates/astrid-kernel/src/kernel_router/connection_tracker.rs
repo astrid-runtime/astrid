@@ -46,51 +46,67 @@ pub(super) fn connection_signal(topic: &str, payload: &IpcPayload) -> Option<Con
     }
 }
 
+impl crate::Kernel {
+    /// Listener lifecycle authority issued with this kernel's event bus.
+    #[must_use]
+    pub fn client_lifecycle_publisher(&self) -> Arc<astrid_events::ClientLifecyclePublisher> {
+        Arc::clone(&self.client_lifecycle)
+    }
+}
+
 /// Register non-lossy client connection lifecycle accounting.
 ///
 /// Connection leases control ephemeral process lifetime, so they cannot ride
 /// the bounded broadcast receiver used for ordinary event consumers. This
 /// synchronous observer performs only atomic bookkeeping and captures a weak
 /// kernel reference to avoid an `EventBus` → `Kernel` → `EventBus` cycle.
+/// The registration is consumed once; a later call does not attach another
+/// observer.
 pub(super) fn register_connection_tracker(kernel: &Arc<crate::Kernel>) {
+    let Some(registration) = kernel
+        .client_lifecycle_registration
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+    else {
+        return;
+    };
     let weak_kernel = Arc::downgrade(kernel);
-    kernel
-        .event_bus
-        .observe_client_lifecycle("connection_tracker", move |event| {
-            let astrid_events::AstridEvent::Ipc { message, .. } = event else {
+    registration.observe("connection_tracker", move |event| {
+        let astrid_events::AstridEvent::Ipc { message, .. } = event else {
+            return;
+        };
+        let Some(signal) = connection_signal(&message.topic, &message.payload) else {
+            return;
+        };
+        // Lifecycle messages without a principal belong to the explicit
+        // no-authority identity. A malformed principal is not a lifecycle
+        // identity at all, so ignore it rather than crediting the bootstrap
+        // `default` principal with a connection it never authenticated.
+        let principal = match resolve_connection_principal(message) {
+            Ok(principal) => principal,
+            Err(error) => {
+                warn!(
+                    security_event = true,
+                    topic = %message.topic,
+                    reason = error.reason(),
+                    "Ignored connection lifecycle event with malformed principal"
+                );
                 return;
-            };
-            let Some(signal) = connection_signal(&message.topic, &message.payload) else {
-                return;
-            };
-            // Lifecycle messages without a principal belong to the explicit
-            // no-authority identity. A malformed principal is not a lifecycle
-            // identity at all, so ignore it rather than crediting the bootstrap
-            // `default` principal with a connection it never authenticated.
-            let principal = match resolve_connection_principal(message) {
-                Ok(principal) => principal,
-                Err(error) => {
-                    warn!(
-                        security_event = true,
-                        topic = %message.topic,
-                        reason = error.reason(),
-                        "Ignored connection lifecycle event with malformed principal"
-                    );
-                    return;
-                },
-            };
-            let Some(kernel) = weak_kernel.upgrade() else {
-                return;
-            };
-            match signal {
-                ConnectionSignal::Closed { reason } => {
-                    kernel.connection_closed(&principal);
-                    debug!(%principal, topic = %message.topic, ?reason, "Client disconnected");
-                },
-                ConnectionSignal::Opened => {
-                    kernel.connection_opened(&principal);
-                    debug!(%principal, topic = %message.topic, "New client connection accepted");
-                },
-            }
-        });
+            },
+        };
+        let Some(kernel) = weak_kernel.upgrade() else {
+            return;
+        };
+        match signal {
+            ConnectionSignal::Closed { reason } => {
+                kernel.connection_closed(&principal);
+                debug!(%principal, topic = %message.topic, ?reason, "Client disconnected");
+            },
+            ConnectionSignal::Opened => {
+                kernel.connection_opened(&principal);
+                debug!(%principal, topic = %message.topic, "New client connection accepted");
+            },
+        }
+    });
 }

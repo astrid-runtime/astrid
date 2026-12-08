@@ -461,6 +461,8 @@ pub struct HostState {
     pub invocation_env_overlay: Option<HashMap<String, String>>,
     /// System Event Bus for IPC publish/subscribe.
     pub event_bus: astrid_events::EventBus,
+    /// Listener lifecycle authority. Absent publishers record no connection.
+    pub client_lifecycle: Option<Arc<astrid_events::ClientLifecyclePublisher>>,
     /// Private secret replies; unset until an authenticated responder is bound.
     pub secret_elicits: Option<Arc<crate::elicitation::PendingSecretElicits>>,
     pub(super) private_reply: super::private_reply::ReplyFrame,
@@ -770,9 +772,29 @@ pub struct HostState {
     pub ingress_origin: Option<astrid_events::ipc::MessageOrigin>,
     /// Authority of the signed resource from which this frame was read.
     pub(crate) ingress_socket: Option<SocketAuthority>,
-    /// Lifecycle bookkeeping for unsigned inbound sockets, keyed by resource
-    /// handle. Signed connections pair their connect and disconnect events
-    /// through a guard held by the live transport until close or retirement.
+    /// Host-verified principal each INBOUND uplink connection was accepted
+    /// under, keyed by stream resource rep (`u32`). The lifecycle registry the
+    /// kernel connection counter rides on: `net.unix-listener.{accept,
+    /// poll-accept}` inserts on accept and emits `client.v1.connect`; the
+    /// stream-resource drop removes and emits `client.v1.disconnect`. Both
+    /// emissions stamp the principal stored here, so the pair always balances
+    /// on the identical identity (the connection-tracker leak fix).
+    ///
+    /// Populated for EVERY unsigned inbound connection — the handshake-verified
+    /// principal, or the reserved `anonymous` for a legacy/unauthenticated peer
+    /// — so connect/disconnect balance even when unauthenticated. OUTBOUND TCP
+    /// (`connect-tcp`) is never inserted, so a capsule-dialed socket never
+    /// moves the client counter. Signed connections pair their connect and
+    /// disconnect events through a guard held by the live transport until
+    /// close or retirement, rather than through this map. The emitted principal
+    /// is ALWAYS the host-verified one (never a guest-supplied name),
+    /// preserving the anti-forge boundary (issues #45/#852).
+    ///
+    /// Distinct from [`connection_principals`](Self::connection_principals),
+    /// which stores only authenticated principals (absence ⇒ `publish-as`
+    /// anonymous fallback). The owning Store pairs accept with teardown.
+    /// Discarding the Store releases unsigned entries still in this map; a
+    /// reused Store sweeps them when its table is reset.
     pub client_connections: dashmap::DashMap<u32, astrid_core::principal::PrincipalId>,
     /// Bound loopback TCP listeners shared across a run-loop capsule's worker
     /// Stores, keyed by `(host, port)`. When `bind_workers > 1`, each of the N

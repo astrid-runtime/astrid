@@ -44,8 +44,8 @@ fn typed_disconnect_without_reason_closes() {
 
 #[test]
 fn connected_topic_with_json_payload_opens() {
-    // The capsule path: the CLI proxy can only publish JSON, so the typed
-    // variant is never present — the topic is the sole signal.
+    // The host socket adapter publishes JSON, so the typed payload is absent
+    // and the topic is the open signal.
     let payload = IpcPayload::RawJson(serde_json::json!({ "principal": "alice" }));
     assert_eq!(
         connection_signal("client.v1.connect", &payload),
@@ -76,8 +76,8 @@ fn disconnect_topic_with_json_payload_without_reason_closes() {
 
 #[test]
 fn unrelated_client_topic_is_ignored() {
-    // Other `client.v1.*` traffic (the tracker subscribes to the whole prefix)
-    // must not move the connection counter.
+    // Ordinary `client.v1.*` traffic is classified but never delivered to the
+    // tracker. These topics are not connection signals.
     let payload = IpcPayload::RawJson(serde_json::json!({ "hello": "world" }));
     assert_eq!(connection_signal("client.v1.heartbeat", &payload), None);
     assert_eq!(connection_signal("client.v1.prompt", &payload), None);
@@ -146,7 +146,8 @@ fn publish_connect(kernel: &crate::Kernel, principal: &str) {
         uuid::Uuid::nil(),
     )
     .with_principal(principal);
-    kernel.event_bus.publish_client_lifecycle(
+    kernel.client_lifecycle_publisher().publish(
+        &kernel.event_bus,
         EventMetadata::new("test").with_session_id(uuid::Uuid::nil()),
         message,
     );
@@ -160,7 +161,8 @@ fn publish_disconnect(kernel: &crate::Kernel, principal: &str) {
         uuid::Uuid::nil(),
     )
     .with_principal(principal);
-    kernel.event_bus.publish_client_lifecycle(
+    kernel.client_lifecycle_publisher().publish(
+        &kernel.event_bus,
         EventMetadata::new("test").with_session_id(uuid::Uuid::nil()),
         message,
     );
@@ -281,7 +283,8 @@ async fn missing_principal_lifecycle_balances_under_anonymous() {
             IpcPayload::RawJson(serde_json::json!({})),
             uuid::Uuid::nil(),
         );
-        kernel.event_bus.publish_client_lifecycle(
+        kernel.client_lifecycle_publisher().publish(
+            &kernel.event_bus,
             EventMetadata::new("test").with_session_id(uuid::Uuid::nil()),
             message,
         );
@@ -383,4 +386,53 @@ async fn ordinary_ipc_never_mutates_the_listener_connection_count() {
     publish_disconnect(&kernel, "alice");
     assert_eq!(kernel.total_connection_count(), 0);
     assert!(*shutdown.borrow());
+}
+
+/// The Wasmtime host socket adapter is a real accounting producer. Replacing
+/// its lifecycle helper with an ordinary bus publish leaves this count at zero.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_socket_adapter_lifecycle_moves_the_live_connection_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(dir.path());
+    let kernel = crate::test_kernel_with_home(home).await;
+    super::register_connection_tracker(&kernel);
+    let principal = astrid_core::PrincipalId::new("claude-code").unwrap();
+
+    assert_eq!(kernel.total_connection_count(), 0);
+    astrid_capsule::test_support::publish_host_adapter_opened(
+        kernel.client_lifecycle_publisher().as_ref(),
+        &kernel.event_bus,
+        &principal,
+    );
+    assert_eq!(kernel.total_connection_count(), 1);
+    astrid_capsule::test_support::publish_host_adapter_closed(
+        kernel.client_lifecycle_publisher().as_ref(),
+        &kernel.event_bus,
+        &principal,
+    );
+    assert_eq!(kernel.total_connection_count(), 0);
+}
+
+/// The native uplink listener is a real accounting producer. Replacing its
+/// lifecycle helper with an ordinary bus publish leaves this count at zero.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_listener_lifecycle_moves_the_live_connection_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(dir.path());
+    let kernel = crate::test_kernel_with_home(home).await;
+    super::register_connection_tracker(&kernel);
+
+    assert_eq!(kernel.total_connection_count(), 0);
+    astrid_uplink::test_support::publish_listener_opened(
+        kernel.client_lifecycle_publisher().as_ref(),
+        &kernel.event_bus,
+        "claude-code",
+    );
+    assert_eq!(kernel.total_connection_count(), 1);
+    astrid_uplink::test_support::publish_listener_closed(
+        kernel.client_lifecycle_publisher().as_ref(),
+        &kernel.event_bus,
+        "claude-code",
+    );
+    assert_eq!(kernel.total_connection_count(), 0);
 }

@@ -245,6 +245,11 @@ pub struct Kernel {
     pub event_bus: Arc<EventBus>,
     reply_publisher: astrid_events::KernelReplyPublisher,
     audit_publisher: astrid_events::AuditPublisher,
+    /// Listener lifecycle authority issued with [`Self::event_bus`].
+    client_lifecycle: Arc<astrid_events::ClientLifecyclePublisher>,
+    /// Consumed once when the connection tracker is registered.
+    client_lifecycle_registration:
+        std::sync::Mutex<Option<astrid_events::ClientLifecycleRegistration>>,
     /// The process manager (loaded WASM capsules).
     pub capsules: Arc<RwLock<CapsuleRegistry>>,
     /// The secure MCP client with capability-based authorization and audit
@@ -1024,13 +1029,25 @@ impl Kernel {
         let workspace_root = workspace_selection.project_root().to_path_buf();
 
         #[cfg(not(target_family = "wasm"))]
-        let (event_bus, reply_publisher, audit_publisher) = if principal_store.is_some() {
-            EventBus::new_hosted_kernel_with_audit()
+        let (
+            event_bus,
+            reply_publisher,
+            audit_publisher,
+            client_lifecycle,
+            client_lifecycle_registration,
+        ) = if principal_store.is_some() {
+            EventBus::new_hosted_kernel_with_lifecycle()
         } else {
-            EventBus::new_kernel_with_audit()
+            EventBus::new_kernel_with_lifecycle()
         };
         #[cfg(target_family = "wasm")]
-        let (event_bus, reply_publisher, audit_publisher) = EventBus::new_kernel_with_audit();
+        let (
+            event_bus,
+            reply_publisher,
+            audit_publisher,
+            client_lifecycle,
+            client_lifecycle_registration,
+        ) = EventBus::new_kernel_with_lifecycle();
         let event_bus = Arc::new(event_bus);
         let capsules = Arc::new(RwLock::new(CapsuleRegistry::new()));
 
@@ -1374,6 +1391,10 @@ impl Kernel {
             event_bus,
             reply_publisher,
             audit_publisher,
+            client_lifecycle,
+            client_lifecycle_registration: std::sync::Mutex::new(Some(
+                client_lifecycle_registration,
+            )),
             capsules,
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             mcp,
@@ -3483,7 +3504,13 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
         .expect("test kernel: ensure astrid home dir tree");
 
     let session_id = SessionId::SYSTEM;
-    let (event_bus, reply_publisher, audit_publisher) = EventBus::new_kernel_with_audit();
+    let (
+        event_bus,
+        reply_publisher,
+        audit_publisher,
+        client_lifecycle,
+        client_lifecycle_registration,
+    ) = EventBus::new_kernel_with_lifecycle();
     let event_bus = Arc::new(event_bus);
     let capsules = Arc::new(RwLock::new(CapsuleRegistry::new()));
 
@@ -3566,6 +3593,8 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
         event_bus,
         reply_publisher,
         audit_publisher,
+        client_lifecycle,
+        client_lifecycle_registration: std::sync::Mutex::new(Some(client_lifecycle_registration)),
         capsules,
         mcp,
         capabilities,

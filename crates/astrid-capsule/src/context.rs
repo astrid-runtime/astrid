@@ -8,7 +8,7 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 use arc_swap::ArcSwap;
 use astrid_core::GroupConfig;
 use astrid_core::principal::PrincipalId;
-use astrid_events::EventBus;
+use astrid_events::{ClientLifecyclePublisher, EventBus};
 use astrid_storage::ScopedKvStore;
 
 use astrid_core::session_token::SessionToken;
@@ -750,6 +750,8 @@ pub struct CapsuleContext {
     pub process_storage_mount_broker: Option<Arc<dyn ProcessStorageMountBroker>>,
     pub kv: ScopedKvStore,
     pub event_bus: Arc<EventBus>,
+    /// Listener lifecycle authority minted with this runtime's bus.
+    pub client_lifecycle: Option<Arc<ClientLifecyclePublisher>>,
     /// Private secret replies. Enable only with an authenticated responder.
     /// Unset contexts retain the existing CLI/TUI elicitation transport.
     pub secret_elicits: Option<Arc<crate::elicitation::PendingSecretElicits>>,
@@ -839,6 +841,7 @@ impl CapsuleContext {
             process_storage_mount_broker: None,
             kv,
             event_bus,
+            client_lifecycle: None,
             secret_elicits: None,
             cli_socket_listener,
             capsule_registry: None,
@@ -961,6 +964,13 @@ impl CapsuleContext {
     #[must_use]
     pub fn with_overlay_registry(mut self, registry: OverlayRegistry) -> Self {
         self.overlay_registry = Some(registry);
+        self
+    }
+
+    /// Attach the listener lifecycle authority minted with this runtime's bus.
+    #[must_use]
+    pub fn with_client_lifecycle(mut self, publisher: Arc<ClientLifecyclePublisher>) -> Self {
+        self.client_lifecycle = Some(publisher);
         self
     }
 }

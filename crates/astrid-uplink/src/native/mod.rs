@@ -37,7 +37,7 @@ use astrid_core::local_transport::LocalWriteHalf;
 use astrid_core::local_transport::{self, LocalListener, LocalStream};
 use astrid_core::profile::device_sessions::{DeviceSession, DeviceSessions};
 use astrid_core::session_token::SessionToken;
-use astrid_events::{AstridEvent, EventBus, EventMetadata};
+use astrid_events::{AstridEvent, ClientLifecyclePublisher, EventBus, EventMetadata};
 use astrid_types::Topic;
 use astrid_types::ipc::{IpcMessage, IpcPayload, MessageOrigin};
 use tokio::io::AsyncWrite;
@@ -117,6 +117,7 @@ struct ConnectionRuntime {
     session_token: Arc<SessionToken>,
     home: AstridHome,
     event_bus: Arc<EventBus>,
+    client_lifecycle: Arc<ClientLifecyclePublisher>,
     egress_registry: Arc<egress::Registry>,
     established_permits: Arc<tokio::sync::Semaphore>,
     reserved_admin_permits: Arc<tokio::sync::Semaphore>,
@@ -206,7 +207,10 @@ impl ConnectionRuntime {
         serve_connection(
             stream,
             identity,
-            Arc::clone(&self.event_bus),
+            LifecycleBus {
+                bus: Arc::clone(&self.event_bus),
+                publisher: Arc::clone(&self.client_lifecycle),
+            },
             egress,
             shutdown,
             admission,
@@ -267,6 +271,8 @@ pub struct NativeUplink {
     pub home: AstridHome,
     /// Kernel event bus.
     pub event_bus: Arc<EventBus>,
+    /// Authority to publish listener lifecycle on [`Self::event_bus`].
+    pub client_lifecycle: Arc<ClientLifecyclePublisher>,
     /// Daemon shutdown signal.
     pub shutdown: tokio::sync::watch::Receiver<bool>,
 }
@@ -351,6 +357,7 @@ impl NativeUplink {
             session_token: Arc::clone(&self.session_token),
             home: self.home.clone(),
             event_bus: Arc::clone(&self.event_bus),
+            client_lifecycle: Arc::clone(&self.client_lifecycle),
             egress_registry,
             established_permits,
             reserved_admin_permits,
@@ -652,14 +659,36 @@ async fn process_inbound(
     process_validated_inbound(event_bus, identity, principal, receiver, validated, None).await
 }
 
+struct LifecycleBus {
+    bus: Arc<EventBus>,
+    publisher: Arc<ClientLifecyclePublisher>,
+}
+
 struct ConnectedClient<'a> {
     bus: &'a EventBus,
+    publisher: &'a ClientLifecyclePublisher,
     principal: &'a str,
+}
+
+impl<'a> ConnectedClient<'a> {
+    fn connect(
+        bus: &'a EventBus,
+        publisher: &'a ClientLifecyclePublisher,
+        principal: &'a str,
+    ) -> Self {
+        publish_lifecycle(publisher, bus, Topic::client_connect(), principal, None);
+        Self {
+            bus,
+            publisher,
+            principal,
+        }
+    }
 }
 
 impl Drop for ConnectedClient<'_> {
     fn drop(&mut self) {
         publish_lifecycle(
+            self.publisher,
             self.bus,
             Topic::client_disconnect(),
             self.principal,
@@ -672,7 +701,10 @@ impl Drop for ConnectedClient<'_> {
 async fn serve_connection(
     stream: LocalStream,
     identity: AuthenticatedIdentity,
-    event_bus: Arc<EventBus>,
+    LifecycleBus {
+        bus: event_bus,
+        publisher,
+    }: LifecycleBus,
     receiver: egress::Subscription,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
     mut admission: ConnectionAdmission<'_>,
@@ -699,11 +731,7 @@ async fn serve_connection(
         .checked_add(RESERVED_ADMIN_LIFETIME)
         .unwrap_or_else(tokio::time::Instant::now);
     // Pending inputs drop before disconnect publication, including on revocation.
-    let _connected = ConnectedClient {
-        bus: &event_bus,
-        principal: &principal,
-    };
-    publish_lifecycle(&event_bus, Topic::client_connect(), &principal, None);
+    let _connected = ConnectedClient::connect(&event_bus, &publisher, &principal);
     let mut pending = admission.take_initial_input(&event_bus, &identity, &receiver);
     // One separately bounded human reply can unblock an admitted request;
     // it must not sit behind the ordinary input whose grant it answers.
@@ -948,7 +976,13 @@ fn message_frame(message: &IpcMessage) -> std::io::Result<serde_json::Value> {
     Ok(frame)
 }
 
-fn publish_lifecycle(event_bus: &EventBus, topic: Topic, principal: &str, reason: Option<&str>) {
+pub(crate) fn publish_lifecycle(
+    publisher: &ClientLifecyclePublisher,
+    event_bus: &EventBus,
+    topic: Topic,
+    principal: &str,
+    reason: Option<&str>,
+) {
     let payload = match reason {
         Some(reason) => IpcPayload::Disconnect {
             reason: Some(reason.to_owned()),
@@ -956,5 +990,11 @@ fn publish_lifecycle(event_bus: &EventBus, topic: Topic, principal: &str, reason
         None => IpcPayload::Connect,
     };
     let message = IpcMessage::new(topic, payload, uuid::Uuid::nil()).with_principal(principal);
-    event_bus.publish_client_lifecycle(EventMetadata::new(EVENT_SOURCE), message);
+    publisher.publish(event_bus, EventMetadata::new(EVENT_SOURCE), message);
+}
+
+#[cfg(all(test, unix))]
+fn test_lifecycle_parts() -> (Arc<EventBus>, Arc<ClientLifecyclePublisher>) {
+    let (bus, publisher, _registration) = EventBus::with_client_lifecycle(1024);
+    (Arc::new(bus), publisher)
 }

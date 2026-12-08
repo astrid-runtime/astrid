@@ -102,4 +102,51 @@ pub mod test_support {
             verified.map(|signed| (signed.principal, signed.uid, signed.key_id, signed.session))
         })
     }
+
+    /// Publish a host socket adapter connect through the production lifecycle helper.
+    pub fn publish_host_adapter_opened(
+        publisher: &astrid_events::ClientLifecyclePublisher,
+        bus: &astrid_events::EventBus,
+        principal: &PrincipalId,
+    ) {
+        publish_host_adapter_lifecycle(publisher, bus, principal, true);
+    }
+
+    /// Publish a host socket adapter disconnect through the production lifecycle helper.
+    pub fn publish_host_adapter_closed(
+        publisher: &astrid_events::ClientLifecyclePublisher,
+        bus: &astrid_events::EventBus,
+        principal: &PrincipalId,
+    ) {
+        publish_host_adapter_lifecycle(publisher, bus, principal, false);
+    }
+
+    fn publish_host_adapter_lifecycle(
+        publisher: &astrid_events::ClientLifecyclePublisher,
+        bus: &astrid_events::EventBus,
+        principal: &PrincipalId,
+        opened: bool,
+    ) {
+        let (topic, payload) = if opened {
+            (
+                astrid_events::ipc::Topic::client_connect(),
+                astrid_events::ipc::IpcPayload::RawJson(serde_json::json!({})),
+            )
+        } else {
+            (
+                astrid_events::ipc::Topic::client_disconnect(),
+                astrid_events::ipc::IpcPayload::RawJson(
+                    serde_json::json!({ "reason": "socket closed" }),
+                ),
+            )
+        };
+        crate::engine::wasm::host::net::client_lifecycle::publish_lifecycle(
+            publisher,
+            bus,
+            uuid::Uuid::nil(),
+            topic,
+            payload,
+            principal,
+        );
+    }
 }

@@ -463,21 +463,31 @@ async fn first_open_holds_directory_binding_against_direct_identity_unregister()
 async fn external_hook_file_fields_remain_eager_and_pure_across_common_clears() {
     use crate::engine::wasm::host_state::HookHostStateParams;
 
-    let base = minimal_host_state(tokio::runtime::Handle::current());
+    let mut base = minimal_host_state(tokio::runtime::Handle::current());
     let mut state = HostState::for_hook(HookHostStateParams {
-        store_meter: base.store_meter,
-        capsule_id: base.capsule_id,
-        workspace_root: base.workspace_root,
-        vfs: base.vfs,
-        vfs_root_handle: base.vfs_root_handle,
-        kv: base.kv,
-        kv_backend: base.kv_backend,
-        secret_store: base.secret_store,
+        // `HostState` releases unsigned connections on drop, so its fields
+        // cannot move. The meter is not `Clone`; the replacement is discarded
+        // with `base` and never limits the hook state under test.
+        store_meter: std::mem::replace(
+            &mut base.store_meter,
+            crate::memory_ledger::StoreMemoryMeter::new(
+                usize::MAX,
+                PrincipalId::default(),
+                crate::MemoryLedger::default(),
+            ),
+        ),
+        capsule_id: base.capsule_id.clone(),
+        workspace_root: base.workspace_root.clone(),
+        vfs: Arc::clone(&base.vfs),
+        vfs_root_handle: base.vfs_root_handle.clone(),
+        kv: base.kv.clone(),
+        kv_backend: Arc::clone(&base.kv_backend),
+        secret_store: Arc::clone(&base.secret_store),
         http_limits: base.http_limits,
-        event_bus: base.event_bus,
-        runtime_handle: base.runtime_handle,
-        process_tracker: base.process_tracker,
-        persistent_processes: base.persistent_processes,
+        event_bus: base.event_bus.clone(),
+        runtime_handle: base.runtime_handle.clone(),
+        process_tracker: Arc::clone(&base.process_tracker),
+        persistent_processes: Arc::clone(&base.persistent_processes),
     });
     assert!(state.deferred_logs.root.is_none());
     assert!(state.effective_capsule_log().is_none());

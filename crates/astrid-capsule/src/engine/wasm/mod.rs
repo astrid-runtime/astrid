@@ -1608,6 +1608,7 @@ impl ExecutionEngine for WasmEngine {
         };
         let kv = ctx.kv.clone();
         let event_bus = astrid_events::EventBus::clone(&ctx.event_bus);
+        let client_lifecycle = ctx.client_lifecycle.clone();
         let manifest = self.manifest.clone();
 
         let mut wasm_config = std::collections::HashMap::new();
@@ -2359,6 +2360,7 @@ impl ExecutionEngine for WasmEngine {
                 kv: st_owner_kv.clone().unwrap_or_else(HostState::neutral_kv),
                 kv_backend: kv_backend_for_state.clone(),
                 event_bus: event_bus.clone(),
+                client_lifecycle: client_lifecycle.clone(),
                 route_admission_gate: st_route_admission_gate.clone(),
                 ipc_limiter: Arc::clone(&ipc_limiter),
                 config: wasm_config.clone(),
@@ -3836,6 +3838,7 @@ async fn build_lifecycle_host_state(
         kv_backend,
         kv,
         event_bus: cfg.event_bus.clone(),
+        client_lifecycle: None,
         route_admission_gate: astrid_events::RouteAdmissionGate::default(),
         ipc_limiter: Arc::new(astrid_events::ipc::IpcRateLimiter::new()),
         config: cfg.config.clone(),
