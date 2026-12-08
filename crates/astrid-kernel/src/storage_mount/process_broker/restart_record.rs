@@ -158,19 +158,38 @@ pub(super) fn record_launch(
 pub(crate) fn inspect_previous_launches(run: &Path) {
     let directory = run.join("process-storage");
     let inspect = || -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let (canonical_directory, mounts) = {
+            let canonical = std::fs::canonicalize(run)?.join("process-storage");
+            let mounts = MountTable::read()?;
+            if mounts.at(&canonical) != MountObservation::Absent {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "projection storage directory is mounted",
+                ));
+            }
+            (canonical, mounts)
+        };
         match astrid_core::platform_fs::validate_private_directory(&directory) {
             Ok(()) => {},
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let mounts = MountTable::read();
         for entry in std::fs::read_dir(&directory)? {
-            let root = entry?.path();
+            let entry = entry?;
+            let root = entry.path();
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if !may_read_launch_record(&mounts, &canonical_directory.join(entry.file_name())) {
+                tracing::warn!(
+                    root = %root.display(),
+                    "Deferring retained projection record read across a mount boundary"
+                );
+                continue;
+            }
             match read_launch(&root) {
                 Ok(record) => {
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    if !record.report_native_mounts(&root, mounts.as_ref().ok()) {
+                    if !record.report_native_mounts(&root, Some(&mounts)) {
                         continue;
                     }
                     tracing::warn!(
@@ -197,6 +216,12 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
     if let Err(error) = inspect() {
         tracing::warn!(%error, "Cannot inspect previous process projection launches");
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn may_read_launch_record(mounts: &MountTable, canonical_root: &Path) -> bool {
+    mounts.at(canonical_root) == MountObservation::Absent
+        && mounts.at(&canonical_root.join(RECORD_NAME)) == MountObservation::Absent
 }
 
 fn read_launch(root: &Path) -> io::Result<LaunchRecord> {
@@ -251,6 +276,31 @@ mod tests {
 
     fn prepare_test_layout(root: &Path) -> PreparedProcessMount {
         super::super::prepare_process_mount_layout(root, super::super::StateOwner::System).unwrap()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn opening_a_record_requires_both_its_root_and_leaf_to_be_unmounted() {
+        let root = Path::new("/projections/retained");
+        let table = MountTable::parse(
+            concat!(
+                "24 1 0:2 / / rw - ext4 /dev/root rw\n",
+                "25 24 0:3 / /projections/retained/launch-custody.json rw - tmpfs tmpfs rw\n",
+                "26 24 0:4 / /projections/other rw - tmpfs tmpfs rw\n",
+                "27 24 0:5 / /projections/clear/workspace rw - fuse.astrid AOS rw\n",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert!(!may_read_launch_record(&table, root));
+        assert!(!may_read_launch_record(
+            &table,
+            Path::new("/projections/other")
+        ));
+        assert!(may_read_launch_record(
+            &table,
+            Path::new("/projections/clear")
+        ));
     }
 
     #[test]
