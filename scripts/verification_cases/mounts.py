@@ -16,6 +16,27 @@ from .common import (
 
 
 def consumer_defects():
+    retirement = Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs")
+    yield (
+        "mount dispatch loses the identity of the decoded request",
+        LEASE_CALLBACK,
+        lambda text: replace_once(
+            text,
+            "ensures request == match read {\n        Ok(value) => value,\n        Err(_) => None,\n    },",
+            "ensures match read {\n        Ok(value) => request.is_some() == value.is_some(),\n        Err(_) => request.is_none(),\n    },",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    yield (
+        "mount close no longer supplies the receipt consumed by release",
+        retirement,
+        lambda text: replace_once(
+            text,
+            "forall|receipt: Receipt| close.ensures((listener,), receipt)\n            ==> signal.requires((exit, receipt)),",
+            "forall|receipt: Receipt| signal.requires((exit, receipt)),",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
     for name, before, after in [
         ("can substitute the supplied credential", "id == request_id && credential == token", "id == request_id"),
         ("can substitute the request ID", "id == request_id && credential == token", "credential == token"),
@@ -309,11 +330,6 @@ def defects():
             lambda text: replace_once(
                 text, "    drain_sealed_mount(connections, connection_count, ());\n", "",
             ),
-        ),
-        (
-            "mount listener exit is signalled without closing the socket",
-            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
-            lambda text: replace_once(text, "    close(listener);\n    signal(exit);", "    signal(exit);"),
         ),
         (
             "production mount shutdown skips a snapshot entry",
