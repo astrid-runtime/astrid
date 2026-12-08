@@ -247,15 +247,27 @@ async fn shutdown_seals_all_mounts_before_waiting_for_multiple_workers() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn shutdown_snapshot_includes_a_mount_whose_publication_was_pending() {
-    shutdown_waits_for_mount_publication(false).await;
+    shutdown_waits_for_mount_publication(PendingPublication::Present).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn shutdown_waits_for_refused_mount_publication_to_roll_back() {
-    shutdown_waits_for_mount_publication(true).await;
+    shutdown_waits_for_mount_publication(PendingPublication::Retired).await;
 }
 
-async fn shutdown_waits_for_mount_publication(retire: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn shutdown_waits_for_a_mount_with_a_missing_reservation_to_roll_back() {
+    shutdown_waits_for_mount_publication(PendingPublication::Missing).await;
+}
+
+#[derive(Clone, Copy)]
+enum PendingPublication {
+    Present,
+    Retired,
+    Missing,
+}
+
+async fn shutdown_waits_for_mount_publication(reservation: PendingPublication) {
     let temporary = tempfile::tempdir().unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
     let kernel = crate::test_kernel_with_home(home).await;
@@ -282,10 +294,18 @@ async fn shutdown_waits_for_mount_publication(retire: bool) {
         .unwrap();
     let unpublished = kernel.storage_mounts.is_empty();
     let prepared_endpoint = local_transport::endpoint_is_present(&endpoint).unwrap();
-    if retire {
-        let requester = PrincipalId::default();
-        let uid = kernel.principal_directory.uid_for(&requester).unwrap();
-        retire_requester(&kernel, &requester, Some(uid)).await;
+    match reservation {
+        PendingPublication::Present => {},
+        PendingPublication::Retired => {
+            let requester = PrincipalId::default();
+            let uid = kernel.principal_directory.uid_for(&requester).unwrap();
+            retire_requester(&kernel, &requester, Some(uid)).await;
+        },
+        PendingPublication::Missing => {
+            let mut pending = kernel.pending_mount_issues.lock();
+            assert_eq!(pending.len(), 1);
+            pending.clear();
+        },
     }
 
     let mut shutdown = std::pin::pin!(kernel.shutdown(None));
@@ -300,7 +320,10 @@ async fn shutdown_waits_for_mount_publication(retire: bool) {
         .await
         .unwrap()
         .unwrap();
-    if retire {
+    if matches!(
+        reservation,
+        PendingPublication::Retired | PendingPublication::Missing
+    ) {
         assert!(matches!(result, Err(error) if error.contains("requester retired")));
         assert!(!local_transport::endpoint_is_present(&endpoint).unwrap());
         assert!(!resource.exists());
