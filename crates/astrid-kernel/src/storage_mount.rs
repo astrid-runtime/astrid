@@ -816,8 +816,8 @@ async fn serve_listener(
                 accepted.set(local_transport::accept(&listener.socket));
                 match result {
                     Ok(stream) => {
-                        let Ok((kernel, stream, permit)) = lease_authority::retirement::admit_connection(
-                            kernel.upgrade(), stream, || state.connections.admit_owned(),
+                        let Some((kernel, stream, permit)) = lease_authority::retirement::handoff_connection(
+                            kernel.upgrade(), stream, || state.connections.admit_owned(), drop,
                         ) else { break };
                         let state = Arc::clone(&state);
                         connections.spawn(handle_connection(kernel, state, MountedConnection {

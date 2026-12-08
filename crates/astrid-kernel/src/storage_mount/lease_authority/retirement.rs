@@ -131,6 +131,28 @@ pub(crate) fn admit_connection<K, S, P, Admit>(kernel: Option<K>, stream: S, adm
     }
 }
 
+/// A refused stream is closed without handing it to a connection task.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn handoff_connection<K, S, P, Admit, Close>(
+    kernel: Option<K>, stream: S, admit: Admit, close: Close,
+) -> (result: Option<(K, S, P)>)
+    where Admit: FnOnce() -> Option<P>, Close: FnOnce(S),
+    requires kernel.is_some() ==> admit.requires(()), close.requires((stream,)),
+    ensures match result {
+        Some((owner, accepted, permit)) => kernel == Some(owner) && accepted == stream
+            && admit.ensures((), Some(permit)),
+        None => close.ensures((stream,), ()) && (kernel.is_none() || admit.ensures((), None)),
+    },
+{
+    match admit_connection(kernel, stream, admit) {
+        Ok(connection) => Some(connection),
+        Err(unused) => {
+            close(unused);
+            None
+        },
+    }
+}
+
 /// Close the native transport before making exit observable to waiters.
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) fn close_before_release<L, E, Close, Signal>(

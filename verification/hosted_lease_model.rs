@@ -20,6 +20,16 @@ fn accepted_connection_keeps_kernel_stream_and_permit(
     )
 }
 
+fn connection_without_issuing_kernel_is_closed(stream: u64, permit: u64)
+    -> (result: Option<(u64, u64, u64)>)
+    ensures result.is_none(),
+{
+    crate::mount_retirement::handoff_connection(
+        None, stream, || -> (out: Option<u64>) ensures out == Some(permit) { Some(permit) },
+        |unused: u64| requires unused == stream {},
+    )
+}
+
 // An accepted count consumes the leading bytes of the slice offered to the
 // transport. Resume from the checked suffix on each subsequent write.
 fn mount_reply_write_trace(prefix: &[u8; 4], body: &[u8], counts: &[usize])
