@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "process projection cleanup removes a different cached projection",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs"),
+            lambda text: replace_once(text, "    cleanup_ok && matches_cache", "    cleanup_ok"),
+        ),
+        (
             "Wasm teardown resets channels but skips its owned process sweep",
             Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
             lambda text: replace_once(text, "        shutdown(processes);", "        let _ = processes;"),

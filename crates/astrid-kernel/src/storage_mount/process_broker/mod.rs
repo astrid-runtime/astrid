@@ -19,6 +19,8 @@ mod process_cleanup;
 #[cfg(any(unix, windows))]
 mod process_stop;
 #[cfg(any(unix, windows))]
+mod projection_release;
+#[cfg(any(unix, windows))]
 use process_cleanup::{ProjectionCleanupState, RunningProvider, cleanup_projection_state};
 #[cfg(all(test, any(unix, windows)))]
 mod process_cache_tests;
@@ -613,14 +615,15 @@ pub(crate) async fn retry_failed_projection(
     >,
     key: ProcessProjectionKey,
 ) -> bool {
-    if !(projection.cleanup)().await {
+    let cleanup_ok = (projection.cleanup)().await;
+    if !cleanup_ok {
         return false;
     }
     let mut projections = projections.lock().await;
-    if projections
+    let matches_cache = projections
         .get(&key)
-        .is_some_and(|current| Arc::ptr_eq(current, projection))
-    {
+        .is_some_and(|current| Arc::ptr_eq(current, projection));
+    if projection_release::remove_closed_projection(cleanup_ok, matches_cache) {
         projections.remove(&key);
         projection.cleanup_failed.store(false, Ordering::Release);
     }
@@ -725,13 +728,11 @@ pub(crate) fn projection_mount(
         Box::pin(async move {
             {
                 let projections = projections.lock().await;
-                if cleanup_projection.refs.fetch_sub(1, Ordering::AcqRel) != 1 {
-                    return;
-                }
-                if !projections
+                let previous_refs = cleanup_projection.refs.fetch_sub(1, Ordering::AcqRel);
+                let matches_cache = projections
                     .get(&key)
-                    .is_some_and(|current| Arc::ptr_eq(current, &cleanup_projection))
-                {
+                    .is_some_and(|current| Arc::ptr_eq(current, &cleanup_projection));
+                if !projection_release::begin_close(previous_refs, matches_cache) {
                     return;
                 }
                 cleanup_projection.closing.store(true, Ordering::Release);
@@ -744,10 +745,10 @@ pub(crate) fn projection_mount(
                 return;
             }
             let mut projections = projections.lock().await;
-            if projections
+            let matches_cache = projections
                 .get(&key)
-                .is_some_and(|current| Arc::ptr_eq(current, &cleanup_projection))
-            {
+                .is_some_and(|current| Arc::ptr_eq(current, &cleanup_projection));
+            if projection_release::remove_closed_projection(cleanup_ok, matches_cache) {
                 projections.remove(&key);
             }
         })

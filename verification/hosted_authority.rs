@@ -944,3 +944,7 @@ mod hosted_ipc_transport_uid;
 
 #[path = "../crates/astrid-audit/src/log/principal_uid.rs"]
 mod audit_principal_uid;
+
+
+#[path = "../crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs"]
+mod process_projection_release;

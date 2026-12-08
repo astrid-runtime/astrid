@@ -857,3 +857,11 @@ The routed IPC delivery inventory and evidence continue in [the hosted routed IP
 ## Native transport and refinement inventory
 
 The native socket, private input, paired-device removal, and runtime/storage refinement inventory continues in [the hosted native transport contract](hosted-native-transport-contract.md).
+
+
+The process projection cache checks that the last released reference still
+belongs to the cached projection before starting final cleanup. Both ordinary
+cleanup and retry check the successful cleanup observation and exact cached
+allocation before removing the row. Rust supplies the reference count and
+pointer identity under the cache lock. Provider completion and physical
+resource cleanup remain native adapter obligations.
