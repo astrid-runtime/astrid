@@ -293,6 +293,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn final_release_wakes_all_remaining_drain_waiters() {
+        let gate = std::sync::Arc::new(RuntimeWork::default());
+        let permit = gate.admit_owned_if(|| true).unwrap();
+        let mut cancelled = Box::pin(gate.close_and_drain());
+        let mut first = std::pin::pin!(gate.close_and_drain());
+        let mut second = std::pin::pin!(gate.close_and_drain());
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(cancelled.as_mut().poll(&mut context).is_pending());
+        assert!(first.as_mut().poll(&mut context).is_pending());
+        assert!(second.as_mut().poll(&mut context).is_pending());
+        drop(cancelled);
+        assert!(gate.admit_if(|| true).is_none());
+
+        drop(permit);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(first, second);
+        })
+        .await
+        .expect("the last permit must release both remaining drain waiters");
+    }
+
+    #[tokio::test]
     async fn cancelling_a_task_releases_its_work_permit_before_drain() {
         use std::sync::Arc;
         use tokio::sync::oneshot;
