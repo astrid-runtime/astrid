@@ -106,13 +106,9 @@ impl RuntimeWork {
     }
 
     fn release(&self) {
-        let mut state = self.state();
-        if state
-            .release_for_drain()
-            .expect("runtime work permit must be counted")
-        {
-            self.drained.notify_waiters();
-        }
+        self.state()
+            .release_and_notify(|| self.drained.notify_waiters())
+            .expect("runtime work permit must be counted");
     }
 
     pub(crate) fn while_open<T>(&self, poll: impl FnOnce() -> T) -> Option<T> {

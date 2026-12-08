@@ -638,6 +638,16 @@ fn discard_queued_mount_callback(state: &mut State, peers: usize) -> (drained: b
     state.drained()
 }
 
+fn last_mount_worker_release_notifies_retirement<Notify: FnOnce()>(state: &mut State, notify: Notify)
+    requires old(state).parts() == (true, 1usize), notify.requires(()),
+    ensures final(state).parts() == (true, 0usize), notify.ensures((), ()),
+{
+    let released = state.release_and_notify(notify);
+    assert(released.is_some());
+    let receipt = state.observe_drain();
+    assert(receipt.is_some());
+}
+
 // A permit is present, but the gate identity comparator refuses it.
 fn refuse_wrong_mount_gate<G, E, P, R, F, M>(
     guard: G, effect: E, permit: P, compare: M, sink: F,

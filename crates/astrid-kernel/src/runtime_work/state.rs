@@ -162,6 +162,21 @@ impl State {
         Some(self.closing && last)
     }
 
+    /// Notify the drain waiters only when the last counted permit is released.
+    pub(super) fn release_and_notify<Notify: FnOnce()>(&mut self, notify: Notify)
+        -> (released: Option<()>)
+        requires old(self).parts() == (true, 1usize) ==> notify.requires(()),
+        ensures
+            released.is_some() == (old(self).parts().1 != 0),
+            released.is_none() ==> final(self).parts() == old(self).parts(),
+            released.is_some() ==> final(self).parts().0 == old(self).parts().0
+                && final(self).parts().1 as int == old(self).parts().1 as int - 1,
+            old(self).parts() == (true, 1usize) ==> notify.ensures((), ()),
+    {
+        if self.release_for_drain()? { notify(); }
+        Some(())
+    }
+
     /// Order one synchronous transport poll against sealing this fence.
     pub(super) fn while_open<T, F: FnOnce() -> T>(&self, poll: F) -> (result: Option<T>)
         requires !self.parts().0 ==> poll.requires(()),

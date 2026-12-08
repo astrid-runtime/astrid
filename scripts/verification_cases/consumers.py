@@ -946,6 +946,16 @@ def consumer_defects():
         )
     consumer = Path("verification/hosted_lease_model.rs")
     yield (
+        "mount final permit release loses the drain notification guarantee",
+        Path("crates/astrid-kernel/src/runtime_work/state.rs"),
+        lambda source: replace_once(
+            source,
+            "            old(self).parts() == (true, 1usize) ==> notify.ensures((), ()),\n",
+            "",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "mount publication loses its missing-reservation refusal",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
         lambda source: replace_once(source, "        None => result == Err(candidate),", "        None => true,"),
