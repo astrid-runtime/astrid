@@ -212,6 +212,7 @@ pub(crate) fn poll_reply<T, P, L>(
 }
 
 /// Preserve the exact poll result across the work and expiry gates.
+#[allow(clippy::option_option)] // The outer option is the work gate's observation.
 pub(crate) fn finish_reply_poll<T>(observed: Option<Option<T>>) -> (result: Option<T>)
     ensures result == match observed {
         Some(value) => value,
@@ -405,6 +406,7 @@ pub(crate) fn admit_request<I, L>(
 ) -> (request: (I, Admission<L, Operation>))
     ensures
         request.0 == id,
+        (request.1 is Stale) == !live,
         (request.1 is Accepted) == (live && authenticated && (access_class(operation) != OperationClass::Write || writable)),
         request.1 matches Admission::Accepted(actual) ==>
             actual.binding() == (lease, operation, access_class(operation)),

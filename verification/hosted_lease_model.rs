@@ -21,6 +21,43 @@ fn refused_mount_payload_never_reaches_dispatch<E>(
     storage_callback::decoded_request(read)
 }
 
+// Connect the decoded envelope to the live lease admission. The comparison
+// adapter may authenticate only the supplied credential.
+fn decoded_mount_request_admits_original_operands<L, Compare>(
+    request: u64, token: u64, operation: StorageFilesystemOperationV1,
+    lease: L, live: bool, writable: bool, compare: Compare,
+) -> (result: Option<(u64, Admission<L, StorageFilesystemOperationV1>)>)
+    where Compare: FnOnce(u64) -> bool,
+    requires live ==> compare.requires((token,)),
+        !(compare.ensures((token,), true) && compare.ensures((token,), false)),
+    ensures result matches Some((received, admission)) && received == request
+        && (admission is Stale) == !live
+        && (admission is Accepted) == (live && compare.ensures((token,), true)
+            && (storage_callback::access_class(operation) != OperationClass::Write || writable))
+        && (admission matches Admission::Accepted(actual) ==> actual.binding()
+            == (lease, operation, storage_callback::access_class(operation))),
+{
+    let decoded = v2_decode_preserves_callback_authority::<()>(request, token, operation);
+    let read = match decoded {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => Err(error),
+    };
+    let (received, credential, effect) = storage_callback::decoded_request(read)?;
+    assert(received == request && credential == token && effect == operation);
+    let authenticated = storage_callback::authenticates_live_lease(live,
+        || -> (accepted: bool)
+            requires live
+            ensures compare.ensures((token,), accepted)
+        { compare(credential) },
+    );
+    assert(authenticated == (live && compare.ensures((token,), true)));
+    let decision = storage_callback::admit_request(received, lease, live, authenticated, writable, effect);
+    assert((decision.1 is Stale) == !live);
+    assert((decision.1 is Accepted) == (live && authenticated
+        && (storage_callback::access_class(operation) != OperationClass::Write || writable)));
+    Some(decision)
+}
+
 fn accepted_connection_keeps_kernel_stream_and_permit(
     kernel: u64, stream: u64, permit: Option<u64>,
 ) -> (result: Result<(u64, u64, u64), u64>)
