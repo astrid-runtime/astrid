@@ -55,7 +55,6 @@ struct LaunchRecord {
 enum ProcessObservation {
     SameInstance,
     DifferentInstance,
-    #[cfg(unix)]
     AbsentAtObservation,
     #[cfg(windows)]
     ExitedInstance,
@@ -67,7 +66,6 @@ impl ProcessObservation {
         match self {
             Self::SameInstance | Self::Unavailable => false,
             Self::DifferentInstance => true,
-            #[cfg(unix)]
             Self::AbsentAtObservation => true,
             #[cfg(windows)]
             Self::ExitedInstance => true,
@@ -215,6 +213,9 @@ fn observe_process(pid: u32, expected_start: &str) -> ProcessObservation {
         Some((start, _)) if start != expected_start => ProcessObservation::DifferentInstance,
         Some((_, true)) => ProcessObservation::ExitedInstance,
         Some((_, false)) => ProcessObservation::SameInstance,
+        None if super::process_identity::parent_pid_is_absent(pid) => {
+            ProcessObservation::AbsentAtObservation
+        },
         None => ProcessObservation::Unavailable,
     }
 }

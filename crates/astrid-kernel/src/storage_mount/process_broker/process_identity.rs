@@ -3,8 +3,8 @@
 
 // Windows has no safe standard-library API for querying another process's
 // creation time. The narrowly-scoped implementation below uses the Win32
-// handles only to read that immutable identity and closes every handle before
-// returning; the rest of the kernel remains `#![deny(unsafe_code)]`.
+// handles to read that immutable identity, check exit and enumerate a process
+// snapshot. Every native handle is owned and closed before returning.
 #![cfg_attr(windows, allow(unsafe_code))]
 
 /// Observe whether a positive Unix PID currently has no process.
@@ -43,6 +43,50 @@ pub(super) fn parent_start_identity(pid: u32) -> Option<String> {
         "{}:{}",
         info.pbi_start_tvsec, info.pbi_start_tvusec
     ))
+}
+
+/// Observe a positive Windows PID absent from a complete process snapshot.
+/// An inaccessible process, failed enumeration, or empty snapshot is inconclusive.
+#[cfg(windows)]
+pub(super) fn parent_pid_is_absent(pid: u32) -> bool {
+    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+    use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+
+    if pid <= 1 {
+        return false;
+    }
+    // SAFETY: this flag requests the system-wide process list; the PID
+    // argument is ignored and zero requests no per-process data.
+    let handle = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        return false;
+    }
+    // SAFETY: a successful snapshot returns a new closeable native handle.
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(handle.cast()) };
+    let handle = snapshot.as_raw_handle().cast();
+    let mut entry = PROCESSENTRY32W {
+        dwSize: u32::try_from(std::mem::size_of::<PROCESSENTRY32W>())
+            .expect("PROCESSENTRY32W fits in u32"),
+        ..PROCESSENTRY32W::default()
+    };
+    // SAFETY: the snapshot remains owned and the writable entry has its size set.
+    if unsafe { Process32FirstW(handle, &raw mut entry) } == 0 {
+        return false;
+    }
+    loop {
+        if entry.th32ProcessID == pid {
+            return false;
+        }
+        // SAFETY: the same owned snapshot and initialized entry remain live.
+        if unsafe { Process32NextW(handle, &raw mut entry) } == 0 {
+            // SAFETY: immediately inspect this thread's last error for traversal.
+            return unsafe { GetLastError() } == ERROR_NO_MORE_FILES;
+        }
+    }
 }
 
 #[cfg(windows)]

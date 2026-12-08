@@ -395,10 +395,38 @@ fn observes_the_live_writer_and_preserves_its_record_after_exit() {
     assert!(matches!(
         record.observe_parent(),
         ProcessObservation::ExitedInstance
+            | ProcessObservation::AbsentAtObservation
             | ProcessObservation::Unavailable
             | ProcessObservation::DifferentInstance
     ));
     assert!(root.join(RECORD_NAME).is_file());
+}
+
+#[cfg(windows)]
+#[test]
+fn observes_windows_pid_absence_after_releasing_the_child_handle() {
+    use super::super::process_identity::parent_pid_is_absent;
+
+    assert!(!parent_pid_is_absent(0));
+    assert!(!parent_pid_is_absent(std::process::id()));
+
+    let mut child = std::process::Command::new("cmd.exe")
+        .args(["/C", "exit", "0"])
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let start = parent_start_identity(pid).unwrap();
+    child.wait().unwrap();
+    assert_eq!(
+        observe_process(pid, &start),
+        ProcessObservation::ExitedInstance
+    );
+    drop(child);
+    // The numeric PID may already belong to a new process.
+    assert!(matches!(
+        observe_process(pid, &start),
+        ProcessObservation::AbsentAtObservation | ProcessObservation::DifferentInstance
+    ));
 }
 
 #[cfg(unix)]
