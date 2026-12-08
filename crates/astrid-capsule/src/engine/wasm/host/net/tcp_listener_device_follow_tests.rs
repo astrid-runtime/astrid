@@ -93,6 +93,67 @@ fn install_foreign_caller(
     (principal, key_id)
 }
 
+fn denied_accept(
+    prepared: &mut super::tcp_listener_device_tests::Prepared,
+) -> Vec<(String, String)> {
+    let rep = prepared.rep;
+    let result = tokio::task::block_in_place(|| {
+        HostTcpListener::accept(&mut prepared.state, Resource::new_borrow(rep))
+    });
+    assert!(
+        matches!(result, Err(ErrorCode::CapabilityDenied)),
+        "device denial returned {result:?}"
+    );
+    prepared.audit.denials()
+}
+
+fn unaccepted(reason: &str) -> (String, String) {
+    ("unaccepted".to_string(), reason.to_string())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nil_registration_denial_cause_is_not_current() {
+    let mut prepared = prepare_idle().await;
+    prepared
+        .state
+        .caller_context
+        .as_mut()
+        .expect("caller")
+        .device_registration_id = None;
+    assert_eq!(
+        denied_accept(&mut prepared),
+        vec![unaccepted("listener caller device is not current")]
+    );
+    let _ = prepared.listener;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_cache_denial_cause_is_unavailable() {
+    let mut prepared = prepare_idle().await;
+    prepared.state.profile_cache = None;
+    assert_eq!(
+        denied_accept(&mut prepared),
+        vec![unaccepted("listener device registration is unavailable")]
+    );
+    let _ = prepared.listener;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn malformed_key_denial_cause_is_malformed() {
+    let mut prepared = prepare_idle().await;
+    prepared
+        .state
+        .caller_context
+        .as_mut()
+        .expect("caller")
+        .device_key_id = Some("not-a-key".to_string());
+    assert_eq!(
+        denied_accept(&mut prepared),
+        vec![unaccepted("listener caller device identity is malformed")]
+    );
+    let _ = prepared.listener;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn foreign_poll_releases_the_session_before_the_park() {
     let mut prepared = prepare_idle().await;

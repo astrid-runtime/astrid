@@ -36,10 +36,10 @@ pub(super) fn admit_listener_device(
         deny(state, local_addr, peer_addr, reason);
         return Err(ErrorCode::CapabilityDenied);
     }
-    match state.begin_device_operation() {
+    match state.begin_listener_device() {
         Ok(session) => Ok(session),
-        Err(()) => {
-            deny(state, local_addr, peer_addr, STALE_DEVICE_REGISTRATION);
+        Err(reason) => {
+            deny(state, local_addr, peer_addr, reason);
             Err(ErrorCode::CapabilityDenied)
         },
     }
