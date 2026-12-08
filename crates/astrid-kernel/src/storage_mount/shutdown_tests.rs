@@ -91,6 +91,57 @@ async fn listener_exit_waiter_ignores_values_until_sender_closure() {
     assert_eq!(lease, 7);
 }
 
+#[tokio::test]
+async fn a_different_listener_exit_cannot_authorize_mount_cleanup() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = Arc::new(crate::test_kernel_with_home(home).await);
+    let caller = PrincipalId::default();
+    let mount = |name| {
+        issue_lease(
+            &kernel,
+            caller.clone(),
+            true,
+            StorageProviderViewV1::Admin,
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadOnly,
+            "test-provider".to_owned(),
+            temporary.path().join(name),
+        )
+    };
+    let target = mount("target").await.unwrap();
+    let peer = mount("peer").await.unwrap();
+    let target_state = Arc::clone(kernel.storage_mounts.get(&target.mount_id).unwrap().value());
+    let peer_state = Arc::clone(kernel.storage_mounts.get(&peer.mount_id).unwrap().value());
+
+    revoke_lease(&kernel, &caller, true, peer.mount_id)
+        .await
+        .unwrap();
+    let peer_exit =
+        observe_mount_listener_exit(peer_state.as_ref(), peer_state.listener_exit.clone()).await;
+    let drain = MountDrain {
+        callbacks: target_state.callbacks.close_and_drain().await,
+        listener: peer_exit,
+        connections: target_state.connections.close_and_drain().await,
+    };
+    let outcome = remove_retired_lease(Some(&kernel), &target_state, drain);
+    let manifest_preserved = target_state
+        .resource_path
+        .join(LEASE_MANIFEST_NAME)
+        .is_file();
+    let target_registered = kernel.storage_mounts.contains_key(&target.mount_id);
+    revoke_lease(&kernel, &caller, true, target.mount_id)
+        .await
+        .unwrap();
+
+    assert!(
+        outcome
+            .unwrap_err()
+            .contains("drain evidence for another lease")
+    );
+    assert!(manifest_preserved && target_registered);
+}
+
 #[test]
 fn aborting_a_queued_mount_worker_releases_its_lock_and_permit() {
     let runtime = tokio::runtime::Builder::new_current_thread()
