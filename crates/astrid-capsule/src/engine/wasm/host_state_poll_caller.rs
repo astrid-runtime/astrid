@@ -4,10 +4,13 @@
 //! `astrid:io/poll` publishes the live principal, runtime generation, and
 //! device session here before the wasmtime future runs. Each store owns a
 //! fresh stamp so a preserved resource table is admitted against the store
-//! that polls it. A listener drops the session when device retirement wins
-//! the accept, and before parking on cancellation. Any other parked poll
-//! drops it when retirement wins that wait. Either way an idle guest cannot
-//! stall device retirement until the call returns.
+//! that polls it. Every listener in that store shares the stamp. A refused
+//! listener parks until its own cancellation and must not demote a session
+//! that is still current, or the caller's other listeners in the same poll
+//! lose admission. A listener drops the session when device retirement wins
+//! the accept. Any other parked poll drops it when retirement wins that
+//! wait. Either way an idle guest cannot stall device retirement until the
+//! call returns.
 
 use std::sync::{Arc, Mutex};
 
@@ -117,15 +120,6 @@ impl PollCallerStamp {
         }
     }
 
-    /// Drop a live session and then mark the pre-accept park.
-    ///
-    /// The mark is independent of the drop. A park that still holds the
-    /// session must not look like one that released it.
-    pub(crate) fn release_before_listener_park(stamp: &Mutex<Self>) {
-        Self::release_for_park(stamp);
-        Self::note_listener_park(stamp);
-    }
-
     /// Tell a test that this listener poll is parked before accept.
     pub(crate) fn note_listener_park(stamp: &Mutex<Self>) {
         #[cfg(test)]
@@ -163,28 +157,6 @@ impl PollCallerStamp {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.parked = Some(notice);
-    }
-
-    /// Drop a live session before a park that can outlive the caller.
-    ///
-    /// Retirement becomes `Retired`. A session that is still current becomes
-    /// `Denied`: `Absent` would look admitted to the next check. Principal
-    /// and generation stay.
-    pub(crate) fn release_for_park(stamp: &Mutex<Self>) {
-        let mut guard = stamp
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let retired = match &guard.device {
-            PollDevice::Live(session) => Some(session.is_retired()),
-            PollDevice::Absent | PollDevice::Denied | PollDevice::Retired => None,
-        };
-        if let Some(retired) = retired {
-            guard.device = if retired {
-                PollDevice::Retired
-            } else {
-                PollDevice::Denied
-            };
-        }
     }
 
     /// Drop the live session after retirement has been signalled.

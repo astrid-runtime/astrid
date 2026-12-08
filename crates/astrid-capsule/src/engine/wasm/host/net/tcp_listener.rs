@@ -247,12 +247,15 @@ impl Pollable for TcpListenerReadiness {
         let mut slot = pending.connection.lock().await;
         if !self.binding.admits_poll() {
             drop(slot);
-            // The stamp's session would otherwise pin device retirement for
-            // as long as this future stays parked on the instance token.
             // Completing here would wake the guest with nothing to accept.
             // Stay pending until this listener is cancelled. Do not drain a
-            // connection that a later admitted poll can still take.
-            crate::engine::wasm::host_state::PollCallerStamp::release_before_listener_park(
+            // connection that a later admitted poll can still take, and do
+            // not demote the store stamp: the caller's other listeners share
+            // it. Retirement is dropped by the poll entry, not by this park.
+            crate::engine::wasm::host_state::PollCallerStamp::retire_live(
+                &self.binding.poll_caller,
+            );
+            crate::engine::wasm::host_state::PollCallerStamp::note_listener_park(
                 &self.binding.poll_caller,
             );
             self.cancel_token.cancelled().await;

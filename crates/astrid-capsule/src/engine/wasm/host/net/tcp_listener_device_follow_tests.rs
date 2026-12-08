@@ -5,15 +5,17 @@
 //! bound caller, who can still take it.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use wasmtime::component::Resource;
 
-use super::TcpListenerSlot;
 use super::tcp_listener_device_tests::{
     PARK_BOUND, pending_published, prepare, prepare_idle, reserve_queued,
 };
-use crate::engine::wasm::bindings::astrid::io::poll::{HostPollable, Pollable};
-use crate::engine::wasm::bindings::astrid::net::host::{ErrorCode, HostTcpListener};
+use crate::engine::wasm::bindings::astrid::io::poll::{
+    ErrorCode as PollErrorCode, Host as PollHost, HostPollable, Pollable,
+};
+use crate::engine::wasm::bindings::astrid::net::host::{ErrorCode, Host as _, HostTcpListener};
 use crate::engine::wasm::host_state::PollCallerStamp;
 
 async fn refused_caller_keeps_reserved_socket(poll: bool) {
@@ -155,7 +157,7 @@ async fn malformed_key_denial_cause_is_malformed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn foreign_poll_releases_the_session_before_the_park() {
+async fn foreign_poll_keeps_the_session_until_retire() {
     let mut prepared = prepare_idle().await;
     let pollable = HostTcpListener::subscribe_readiness(
         &mut prepared.state,
@@ -176,14 +178,6 @@ async fn foreign_poll_releases_the_session_before_the_park() {
     let parked = Arc::new(tokio::sync::Notify::new());
     let stamp = std::sync::Arc::clone(&prepared.state.poll_caller);
     PollCallerStamp::arm_park_notice(&prepared.state.poll_caller, Arc::clone(&parked));
-    let cancel = {
-        let slot = prepared
-            .state
-            .resource_table
-            .get::<TcpListenerSlot>(&Resource::new_borrow(prepared.rep))
-            .expect("listener slot");
-        slot.cancel_token.clone()
-    };
     let sessions = prepared.state.device_sessions.clone();
     let mut state = prepared.state;
     let call = tokio::spawn(async move {
@@ -195,17 +189,115 @@ async fn foreign_poll_releases_the_session_before_the_park() {
         .await
         .expect("foreign poll did not reach the pre-accept park");
     assert!(
-        !PollCallerStamp::holds_live_session(&stamp),
-        "pre-accept park still holds the device session"
+        PollCallerStamp::holds_live_session(&stamp),
+        "pre-accept park dropped a session that was still current"
     );
-    let retired = tokio::time::timeout(PARK_BOUND, sessions.retire(&foreign, &foreign_key)).await;
-    cancel.cancel();
-    let _ended = tokio::time::timeout(PARK_BOUND, call)
+    let retired = tokio::spawn(async move {
+        sessions
+            .retire(&foreign, &foreign_key)
+            .await
+            .expect("retire device");
+    });
+    let (retired, ended) = tokio::time::timeout(PARK_BOUND, async { tokio::join!(retired, call) })
         .await
-        .expect("parked poll did not finish after cancel")
-        .expect("poll task");
-    retired
-        .expect("retire did not finish while a foreign caller was parked on the listener")
-        .expect("retire device");
+        .expect("retire and the parked poll did not both finish");
+    retired.expect("retire task");
+    let result = ended.expect("poll task");
+    assert!(
+        matches!(result, Err(PollErrorCode::Unknown(ref message)) if message == "caller device is not current"),
+        "parked foreign poll returned {result:?}"
+    );
     let _ = (prepared.listener, pollable);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refused_park_leaves_the_live_listener_ready() {
+    let mut prepared = prepare().await;
+    let owner = prepared.state.caller_context.clone().expect("owner caller");
+    let _foreign = install_foreign_caller(&mut prepared.state);
+    let foreign_listener = prepared
+        .state
+        .bind_tcp("127.0.0.1".into(), 0)
+        .expect("foreign listener");
+    let foreign_pollable = HostTcpListener::subscribe_readiness(
+        &mut prepared.state,
+        Resource::new_borrow(foreign_listener.rep()),
+    )
+    .expect("foreign caller subscribes its listener");
+    prepared.state.caller_context = Some(owner);
+    let live_pollable = HostTcpListener::subscribe_readiness(
+        &mut prepared.state,
+        Resource::new_borrow(prepared.rep),
+    )
+    .expect("live caller subscribes its listener");
+    assert!(
+        foreign_pollable.rep() < live_pollable.rep(),
+        "foreign pollable is not visited first: {} then {}",
+        foreign_pollable.rep(),
+        live_pollable.rep()
+    );
+    let foreign_rep = foreign_pollable.rep();
+    let live_rep = live_pollable.rep();
+    let live_listener = prepared.rep;
+    // A refused park that demotes the shared stamp also parks the live
+    // listener. Cancel both after the bound so that failure returns instead
+    // of leaving the runtime blocked inside the poll.
+    let stop = Arc::new(AtomicBool::new(false));
+    let (foreign_cancel, live_cancel) = {
+        let foreign_slot = prepared
+            .state
+            .resource_table
+            .get::<super::TcpListenerSlot>(&Resource::new_borrow(foreign_listener.rep()))
+            .expect("foreign slot");
+        let live_slot = prepared
+            .state
+            .resource_table
+            .get::<super::TcpListenerSlot>(&Resource::new_borrow(live_listener))
+            .expect("live slot");
+        (
+            foreign_slot.cancel_token.clone(),
+            live_slot.cancel_token.clone(),
+        )
+    };
+    let watcher = {
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            while started.elapsed() < PARK_BOUND {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            foreign_cancel.cancel();
+            live_cancel.cancel();
+        })
+    };
+    let indices = tokio::task::block_in_place(|| {
+        PollHost::poll(
+            &mut prepared.state,
+            vec![
+                Resource::new_borrow(foreign_rep),
+                Resource::new_borrow(live_rep),
+            ],
+        )
+    })
+    .expect("poll");
+    stop.store(true, Ordering::Release);
+    watcher.join().expect("cancel watcher");
+    assert_eq!(
+        indices,
+        vec![1],
+        "live listener was not the only ready pollable: {indices:?}"
+    );
+    assert!(
+        pending_published(&prepared.state, live_listener),
+        "live listener did not reserve its queued connection"
+    );
+    let _ = (
+        prepared.listener,
+        foreign_listener,
+        foreign_pollable,
+        live_pollable,
+    );
 }
