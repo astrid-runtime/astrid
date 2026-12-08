@@ -208,11 +208,14 @@ impl<'a> Issue<'a> {
         install: impl FnOnce(L),
     ) -> Result<(), L> {
         let mut pending = self.issues.lock();
-        let Some(reservation) = pending.get_mut(&self.id) else {
-            return Err(lease);
-        };
-        let matches_scope = reservation.requester().is_some_and(matches_scope);
-        reservation.install_or_return(matches_scope, lease, install)
+        super::lease_authority::reservation::publish_reserved(
+            pending.get_mut(&self.id),
+            lease,
+            |reservation: &mut Reservation<Requester>, lease| {
+                let matches_scope = reservation.requester().is_some_and(matches_scope);
+                reservation.install_or_return(matches_scope, lease, install)
+            },
+        )
     }
 }
 

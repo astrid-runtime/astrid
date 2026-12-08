@@ -5,6 +5,22 @@ verus! {
 
 pub(crate) enum Reservation<R> { Preparing(R), Closed }
 
+/// Continue publication only while a reservation for this ID is present.
+pub(crate) fn publish_reserved<L, R, Publish>(reservation: Option<R>, candidate: L, publish: Publish)
+    -> (result: Result<(), L>)
+    where Publish: FnOnce(R, L) -> Result<(), L>,
+    requires reservation matches Some(found) ==> publish.requires((found, candidate)),
+    ensures match reservation {
+        None => result == Err(candidate),
+        Some(found) => publish.ensures((found, candidate), result),
+    },
+{
+    match reservation {
+        None => Err(candidate),
+        Some(found) => publish(found, candidate),
+    }
+}
+
 impl<R> Reservation<R> {
     pub(crate) fn requester(&self) -> (requester: Option<&R>)
         ensures match self {

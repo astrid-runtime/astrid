@@ -946,6 +946,12 @@ def consumer_defects():
         )
     consumer = Path("verification/hosted_lease_model.rs")
     yield (
+        "mount publication loses its missing-reservation refusal",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
+        lambda source: replace_once(source, "        None => result == Err(candidate),", "        None => true,"),
+        consumer,
+    )
+    yield (
         "mount replacement issuance loses the installed digest binding",
         LEASE_CALLBACK,
         lambda source: replace_once(
