@@ -145,6 +145,19 @@ fn mount_operation_completion_updates_dirty_state(operation: StorageFilesystemOp
     storage_callback::operation_class(&operation).dirty_update(succeeded)
 }
 
+fn mount_completion_preserves_backend_result<S, E, Account>(
+    operation: StorageFilesystemOperationV1, result: Result<S, E>, account: Account,
+) -> (outcome: Result<S, E>)
+    where Account: FnOnce(Option<bool>),
+    requires account.requires((storage_callback::access_class(operation).dirty_after(result.is_ok()),)),
+    ensures
+        outcome == result,
+        account.ensures((storage_callback::access_class(operation).dirty_after(result.is_ok()),), ()),
+        result.is_err() ==> account.ensures((None,), ()),
+{
+    storage_callback::operation_class(&operation).finish(result, account)
+}
+
 fn decoded_volume_query_uses_its_own_backing(
     request: u64, token: u64, expected: u64,
     lease: Destinations<u64, u64, u64>, live: bool,

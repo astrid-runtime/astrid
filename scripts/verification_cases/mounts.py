@@ -18,6 +18,16 @@ from .common import (
 def consumer_defects():
     retirement = Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs")
     yield (
+        "mount filesystem completion can omit its dirty update",
+        LEASE_CALLBACK,
+        lambda text: replace_once(
+            text,
+            "ensures outcome == result, account.ensures((self.dirty_after(result.is_ok()),), ()),",
+            "ensures outcome == result,",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    yield (
         "mount sync loses its selected backing on flush failure",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
         lambda text: replace_once(

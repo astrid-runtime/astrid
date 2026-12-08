@@ -372,10 +372,14 @@ impl OperationClass {
         matches!(self, Self::Write)
     }
 
-    pub(crate) fn dirty_update(self, succeeded: bool) -> (update: Option<bool>)
-        ensures update == if !succeeded { None } else {
+    pub(crate) open spec fn dirty_after(self, succeeded: bool) -> Option<bool> {
+        if !succeeded { None } else {
             match self { Self::Read => None, Self::Write => Some(true), Self::Sync => Some(false) }
-        },
+        }
+    }
+
+    pub(crate) fn dirty_update(self, succeeded: bool) -> (update: Option<bool>)
+        ensures update == self.dirty_after(succeeded),
     {
         if !succeeded { return None; }
         match self {
@@ -383,6 +387,18 @@ impl OperationClass {
             Self::Write => Some(true),
             Self::Sync => Some(false),
         }
+    }
+
+    /// Account for the observed backend result without changing its payload.
+    pub(crate) fn finish<S, E, Account>(
+        self, result: Result<S, E>, account: Account,
+    ) -> (outcome: Result<S, E>)
+        where Account: FnOnce(Option<bool>),
+        requires account.requires((self.dirty_after(result.is_ok()),)),
+        ensures outcome == result, account.ensures((self.dirty_after(result.is_ok()),), ()),
+    {
+        account(self.dirty_update(result.is_ok()));
+        result
     }
 
     pub(crate) fn permits(self, writable: bool) -> (accepted: bool)

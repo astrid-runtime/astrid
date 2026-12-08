@@ -1171,9 +1171,11 @@ fn execute_prepared_filesystem(
             execute_home_mount(store.content(), uid, operation)
         },
     };
-    if let Some(dirty) = class.dirty_update(result.is_ok()) {
-        state.dirty.store(dirty, Ordering::Release);
-    }
+    let result = class.finish(result, |update| {
+        if let Some(dirty) = update {
+            state.dirty.store(dirty, Ordering::Release);
+        }
+    });
     match result {
         Ok(success) => StorageFilesystemOutcomeV1::Success(success),
         Err(error) => map_filesystem_error(&error),
