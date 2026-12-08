@@ -14,6 +14,35 @@ fn complete_mount_sync<I, L, E, Complete>(id: I, lease: &L, complete: Complete)
     crate::worker::sync_receipt(id, lease, Ok(()), complete)
 }
 
+// Administrative sync checks the backing lock, then obtains a fresh permit
+// for the same lease before it can produce a completion receipt.
+fn administrative_sync_receipt<E>(
+    lease: u64, backing_lock: u64, guard: u64, live: bool, held_callback: u64,
+    permit: Option<u64>, completion: Result<(), E>,
+) -> (result: Option<Result<u64, E>>)
+    ensures
+        result.is_some() == (live && guard == backing_lock && permit == Some(lease)),
+        result matches Some(receipt) ==> receipt == match completion {
+            Ok(()) => Ok(lease), Err(error) => Err(error),
+        },
+{
+    use crate::storage_callback::{OperationClass, prepare_worker};
+    use crate::storage_filesystem::StorageFilesystemOperationV1 as Op;
+    let worker = prepare_worker(Some(guard), live, (lease, backing_lock), Op::Sync,
+        |held: &u64, destination: &(u64, u64)| -> (matches: bool)
+            ensures matches == (*held == destination.1)
+        { *held == destination.1 })?;
+    worker.retain(held_callback).run_matching(permit,
+        |admitted: &u64, destination: &((u64, u64), Op, OperationClass)| -> (matches: bool)
+            ensures matches == (*admitted == destination.0.0)
+        { *admitted == destination.0.0 },
+        |_: &u64, _: &(Option<u64>, u64), destination: ((u64, u64), Op, OperationClass)|
+            -> (receipt: Result<u64, E>)
+            ensures receipt == match completion { Ok(()) => Ok(destination.0.0), Err(error) => Err(error) },
+        { crate::worker::sync_receipt(destination.0.0, &destination.0.0, completion, |_| ()) },
+    )
+}
+
 // The same lease reaches the backend and completion callback, and only
 // after the worker's final gate accepts the retained effect.
 fn admitted_mount_sync<G, P, L, I: Copy, E, Compare, Sync, Complete>(

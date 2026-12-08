@@ -466,13 +466,27 @@ pub(crate) async fn sync_lease(
         #[cfg(test)]
         tokio::runtime::Handle::current()
             .block_on(pause_worker_for_test(&state.mutation_test_gate));
-        let target = state.issued.scope.target;
-        Worker::new((guard, callback), (&state, target, store))
+        let destination = MountWorkerDestination {
+            lease: &state,
+            target: state.issued.scope.target,
+            backing: &state.issued.backing,
+        };
+        let worker = prepare_worker(
+            Some(guard),
+            state.is_live(),
+            destination,
+            StorageFilesystemOperationV1::Sync,
+            MountWorkerDestination::matches_guard,
+        )
+        .ok_or_else(|| STALE_LEASE.to_owned())?;
+        worker
+            .retain(callback)
             .run_matching(
                 state.admit_effect(),
-                |permit, (state, _, _)| permit.belongs_to(&state.callbacks),
-                |_, _, (state, target, store)| {
-                    let completion = match target {
+                |permit, (destination, _, _)| permit.belongs_to(&destination.lease.callbacks),
+                |_, _, (destination, _, _)| {
+                    let lease = destination.lease;
+                    let completion = match destination.target {
                         LeaseTarget::OwnerRoot(owner) => {
                             AstridFilesystem::new(store.content(), owner.into())
                                 .sync()
@@ -500,8 +514,8 @@ pub(crate) async fn sync_lease(
                         },
                     };
                     lease_authority::worker::sync_receipt(
-                        state.issued.scope.id,
-                        state.as_ref(),
+                        lease.issued.scope.id,
+                        lease,
                         completion,
                         |lease: &StorageMountLeaseState| {
                             lease.dirty.store(false, Ordering::Release);
