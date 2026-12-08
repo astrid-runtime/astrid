@@ -328,7 +328,12 @@ checked mountpoint observation calls the native adapter with the recorded
 root, relative name, and exact child identity. It distinguishes a positive
 match, a mismatch, and an unavailable lookup. The Unix adapter opens the
 child relative to the verified root and checks the mount boundary. Windows
-supplies an unavailable observation. All retained resources remain in place. Verified provider exit,
+supplies an unavailable observation. On Linux the boot scanner takes a
+mount-table snapshot before opening the recorded children. The checked probe
+decision requires observed absence for workspace, owner home, and the
+optional Fleet shared path when present. Mounted, stacked, and unavailable
+paths defer the direct observations. The snapshot can change after it is
+read and supplies no detachment authority. All retained resources remain in place. Verified provider exit,
 physical detachment and restart-time removal remain open.
 
 Native mount callbacks decode a V1 operation directly or translate a V2 request

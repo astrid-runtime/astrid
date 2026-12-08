@@ -68,6 +68,18 @@ pub(super) fn observe_mountpoint<I, N: ?Sized, Observe: FnOnce(&I, &N, &I) -> Op
     (classify_mountpoint(observation), observation)
 }
 
+/// A missing table observation never permits a direct mountpoint probe.
+#[cfg(any(target_os = "linux", all(unix, test), verus_keep_ghost))]
+pub(super) fn may_probe_mountpoints(
+    workspace_absent: bool, owner_absent: bool, shared_absent: Option<bool>,
+) -> (permitted: bool)
+    ensures permitted == (
+        workspace_absent && owner_absent && (shared_absent.is_none() || shared_absent == Some(true))
+    ),
+{
+    workspace_absent && owner_absent && shared_absent.unwrap_or(true)
+}
+
 /// Recheck the identity returned by the held read after the record matches.
 pub(super) fn confirm_directory<I, E, Confirm: FnOnce(&I) -> Result<bool, E>>(
     record_matches: bool, held_identity: &I, confirm: Confirm,

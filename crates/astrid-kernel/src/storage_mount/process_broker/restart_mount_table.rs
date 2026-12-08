@@ -115,6 +115,25 @@ mod tests {
     }
 
     #[test]
+    fn probes_only_when_every_expected_mount_is_absent() {
+        use super::super::restart_identity::may_probe_mountpoints;
+
+        for workspace in [false, true] {
+            for owner in [false, true] {
+                assert_eq!(
+                    may_probe_mountpoints(workspace, owner, None),
+                    workspace && owner
+                );
+                assert_eq!(
+                    may_probe_mountpoints(workspace, owner, Some(true)),
+                    workspace && owner
+                );
+                assert!(!may_probe_mountpoints(workspace, owner, Some(false)));
+            }
+        }
+    }
+
+    #[test]
     fn malformed_rows_cannot_report_absence() {
         assert!(MountTable::parse(b"24 1 0:2 / / rw - ext4 /dev/root rw\ntruncated").is_err());
         assert!(MountTable::parse(br"24 1 0:2 / /unknown\141 rw - ext4 source rw").is_err());
