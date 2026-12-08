@@ -743,8 +743,30 @@ fn directory_identity_of_unix(directory: &std::fs::File) -> io::Result<Directory
 /// Missing or replaced directories do not supply positive evidence.
 /// # Errors
 /// Returns an error if the child cannot be opened, validated, or listed.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn observe_empty_private_child_directory(
+    parent: &Path,
+    parent_identity: DirectoryIdentity,
+    name: &str,
+    child_identity: DirectoryIdentity,
+) -> io::Result<bool> {
+    #[cfg(unix)]
+    {
+        observe_empty_private_child_directory_unix(parent, parent_identity, name, child_identity)
+    }
+    #[cfg(windows)]
+    {
+        windows::observe_empty_private_child_directory(
+            parent,
+            parent_identity,
+            name,
+            child_identity,
+        )
+    }
+}
+
+#[cfg(unix)]
+fn observe_empty_private_child_directory_unix(
     parent: &Path,
     parent_identity: DirectoryIdentity,
     name: &str,

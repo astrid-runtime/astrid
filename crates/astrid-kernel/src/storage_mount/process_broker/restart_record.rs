@@ -140,7 +140,6 @@ impl LaunchRecord {
             && fleet_shared.is_none_or(|status| status == MountObservation::Absent)
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn has_original_empty_mountpoints(&self, root: &Path) -> bool {
         let empty = |name, identity| {
             astrid_core::platform_fs::observe_empty_private_child_directory(
@@ -467,7 +466,6 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
                     if !record.report_native_mounts(&canonical_root, &mounts) {
                         continue;
                     }
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     if all_processes_gone {
                         let original_empty_mountpoints =
                             record.has_original_empty_mountpoints(&root);
@@ -789,7 +787,6 @@ mod tests {
         assert_eq!(check(), MountpointObservation::DifferentDirectory);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn restart_checks_emptiness_on_the_original_mountpoint() {
         let directory = tempfile::tempdir().unwrap();

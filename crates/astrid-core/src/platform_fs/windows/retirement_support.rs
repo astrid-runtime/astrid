@@ -200,6 +200,29 @@ pub(crate) fn list_child_entries(directory: &File) -> io::Result<Vec<ListedEntry
     Ok(names)
 }
 
+/// Check for a first child without walking or allocating the entire directory.
+pub(super) fn directory_is_empty(directory: &File) -> io::Result<bool> {
+    let parent_volume = volume_serial_number(directory)?;
+    let mut restart = true;
+    let mut buffer = ListingBuffer::new();
+    loop {
+        match query_directory(
+            directory.as_raw_handle().cast(),
+            buffer.bytes_mut(),
+            restart,
+        )? {
+            Query::Done => return Ok(true),
+            Query::Grow => buffer.grow()?,
+            Query::Entries(used) => {
+                if !parse_directory_buffer(&buffer.bytes()[..used], parent_volume)?.is_empty() {
+                    return Ok(false);
+                }
+                restart = false;
+            },
+        }
+    }
+}
+
 fn query_directory(parent: HANDLE, buffer: &mut [u8], restart: bool) -> io::Result<Query> {
     let mut status = IO_STATUS_BLOCK::default();
     let length =
