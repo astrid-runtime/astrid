@@ -946,6 +946,16 @@ def consumer_defects():
         )
     consumer = Path("verification/hosted_lease_model.rs")
     yield (
+        "mount credential rejection loses the exact live refusal",
+        consumer,
+        lambda source: replace_once(
+            source,
+            "ensures result.0 == request_id, (result.1 is Unauthorized) == live,\n        (result.1 is Stale) == !live, !(result.1 is Accepted),",
+            "ensures result.0 == request_id, !(result.1 is Accepted),",
+        ),
+        consumer,
+    )
+    yield (
         "mount boot loses the empty table guarantees",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
         lambda source: replace_once(

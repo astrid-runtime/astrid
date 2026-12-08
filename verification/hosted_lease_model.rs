@@ -735,11 +735,12 @@ pub(super) fn previous_credential_cannot_enter_fresh_listener<I, L, S: ?Sized, H
     requires
         live ==> hash.requires((previous,)),
         live ==> forall|digest: [u8; 32]| hash.ensures((previous,), digest) ==> digest == previous_digest,
-        live ==> *issued != previous_digest,
+        live ==> issued@ != previous_digest@,
         live ==> compare.requires((issued, &previous_digest)),
         live ==> forall|digest: [u8; 32]| compare.ensures((issued, &digest), true)
-            ==> *issued == digest,
-    ensures result.0 == request_id, !(result.1 is Accepted),
+            ==> issued@ == digest@,
+    ensures result.0 == request_id, (result.1 is Unauthorized) == live,
+        (result.1 is Stale) == !live, !(result.1 is Accepted),
 {
     let authenticate = || -> (accepted: bool)
         requires live,
@@ -749,6 +750,35 @@ pub(super) fn previous_credential_cannot_enter_fresh_listener<I, L, S: ?Sized, H
     };
     let authenticated = storage_callback::authenticates_live_lease(live, authenticate);
     storage_callback::admit_request(request_id, lease, live, authenticated, writable, operation)
+}
+
+// Follow the prior credential through the V2 envelope used by the restarted
+// listener. A live replacement returns unauthorized before choosing a sink.
+fn decoded_previous_mount_credential_is_refused<L>(
+    request: u64, lease: L, operation: StorageFilesystemOperationV1, live: bool,
+    issued: [u8; 32], previous: u64, previous_digest: [u8; 32],
+) -> (result: Option<(u64, Admission<L, StorageFilesystemOperationV1>)>)
+    requires live ==> issued@ != previous_digest@,
+    ensures result matches Some((received, admission)) && received == request
+        && (admission is Unauthorized) == live && (admission is Stale) == !live,
+{
+    let decoded = v2_decode_preserves_callback_authority::<()>(request, previous, operation);
+    let read = match decoded { Ok(value) => Ok(Some(value)), Err(error) => Err(error) };
+    let (received, credential, action) = storage_callback::decoded_request(read)?;
+    assert(credential == previous);
+    Some(previous_credential_cannot_enter_fresh_listener(
+        received, lease, action, live, true, &issued, &credential, previous_digest,
+        |supplied: &u64| -> (digest: [u8; 32]) requires *supplied == previous
+            ensures digest == previous_digest
+        { previous_digest },
+        |expected: &[u8; 32], actual: &[u8; 32]| -> (equal: bool)
+            ensures equal == (expected@ == actual@)
+        {
+            if expected.as_slice() != actual.as_slice() { return false; }
+            assert(expected@ =~= actual@);
+            true
+        },
+    ))
 }
 
 }

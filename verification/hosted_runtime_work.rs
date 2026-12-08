@@ -716,10 +716,10 @@ fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Q, Cleanup, Remove, S: ?Si
         replacement_live ==> hash.requires((previous_credential,)),
         replacement_live ==> forall|digest: [u8; 32]| hash.ensures((previous_credential,), digest)
             ==> digest == previous_digest,
-        replacement_live ==> *replacement_digest != previous_digest,
+        replacement_live ==> replacement_digest@ != previous_digest@,
         replacement_live ==> compare.requires((replacement_digest, &previous_digest)),
         replacement_live ==> forall|digest: [u8; 32]|
-            compare.ensures((replacement_digest, &digest), true) ==> *replacement_digest == digest,
+            compare.ensures((replacement_digest, &digest), true) ==> replacement_digest@ == digest@,
     ensures
         final(state).parts() == (true, 0usize),
         final(connections).parts() == (true, 0usize),
