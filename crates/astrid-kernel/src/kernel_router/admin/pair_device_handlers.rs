@@ -47,6 +47,37 @@ fn pair_token_store(kernel: &Arc<crate::Kernel>) -> Result<DurablePairTokenStore
     DurablePairTokenStore::new(store.kv()).map_err(|_| unavailable())
 }
 
+fn caller_profile_unavailable(
+    caller: &PrincipalId,
+    required_cap: &str,
+    admitted: bool,
+    error: &ProfileError,
+) -> PairIssueError {
+    if matches!(error, ProfileError::Io(io) if io.kind() == std::io::ErrorKind::NotFound) {
+        let message = format!("caller principal {caller} does not exist (no profile.toml)");
+        return if admitted {
+            PairIssueError::Unauthorized(message)
+        } else {
+            PairIssueError::BadInput(message)
+        };
+    }
+    // A recheck that cannot read the caller profile cannot prove live authority.
+    // Admission already denies this, so the audit row must be a denial too.
+    if admitted {
+        warn!(
+            security_event = true,
+            principal = %caller,
+            required = required_cap,
+            error = %error,
+            "caller profile could not be loaded at recheck; fail-closed deny"
+        );
+        return PairIssueError::Unauthorized(format!(
+            "permission denied for principal {caller}: caller profile could not be loaded"
+        ));
+    }
+    PairIssueError::Internal(format!("pairing caller profile resolution failed: {error}"))
+}
+
 fn current_pair_caller_authority(
     kernel: &Arc<crate::Kernel>,
     caller: &PrincipalId,
@@ -54,21 +85,8 @@ fn current_pair_caller_authority(
     required_cap: &str,
     admitted: bool,
 ) -> Result<PairCallerAuthority, PairIssueError> {
-    let profile =
-        PrincipalProfile::load_required(&kernel.astrid_home, caller).map_err(|error| {
-            if matches!(&error, ProfileError::Io(io) if io.kind() == std::io::ErrorKind::NotFound) {
-                let message = format!("caller principal {caller} does not exist (no profile.toml)");
-                if admitted {
-                    PairIssueError::Unauthorized(message)
-                } else {
-                    PairIssueError::BadInput(message)
-                }
-            } else {
-                PairIssueError::Internal(format!(
-                    "pairing caller profile resolution failed: {error}"
-                ))
-            }
-        })?;
+    let profile = PrincipalProfile::load_required(&kernel.astrid_home, caller)
+        .map_err(|error| caller_profile_unavailable(caller, required_cap, admitted, &error))?;
     if !profile.enabled {
         return Err(PairIssueError::Unauthorized(format!(
             "caller principal {caller} is disabled"

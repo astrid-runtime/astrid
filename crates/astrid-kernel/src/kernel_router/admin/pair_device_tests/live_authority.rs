@@ -26,7 +26,33 @@ async fn approved_device_profile_requests_recheck_a_removed_grant() {
     check_live_policy(|profile| profile.grants.clear(), "auth:pair").await;
 }
 
+#[tokio::test]
+async fn approved_device_profile_requests_deny_an_unreadable_caller_profile() {
+    check_live_denial(
+        async |kernel, caller| {
+            let path = PrincipalProfile::path_for(&kernel.astrid_home, caller);
+            std::fs::write(path, b"not valid profile toml").expect("corrupt caller profile");
+        },
+        "could not be loaded",
+    )
+    .await;
+}
+
 async fn check_live_policy(update: impl FnOnce(&mut PrincipalProfile), reason: &str) {
+    check_live_denial(
+        async move |kernel, caller| {
+            let mut caller_profile = load(kernel, caller);
+            update(&mut caller_profile);
+            caller_profile
+                .save(&kernel.astrid_home, caller)
+                .expect("persist caller policy change");
+        },
+        reason,
+    )
+    .await;
+}
+
+async fn check_live_denial(mutate: impl AsyncFnOnce(&Arc<Kernel>, &PrincipalId), reason: &str) {
     let (_dir, kernel) = fixture().await;
     let caller = pid("device_manager");
     let target = pid("device_target");
@@ -83,10 +109,8 @@ async fn check_live_policy(update: impl FnOnce(&mut PrincipalProfile), reason: &
         () = std::future::ready(()) => {}
     }
 
-    let mut caller_profile = load(&kernel, &caller);
-    update(&mut caller_profile);
-    caller_profile.save(&kernel.astrid_home, &caller).unwrap();
     // Leave the admission profile cached to require a fresh policy observation.
+    mutate(&kernel, &caller).await;
     drop(guard);
 
     let list = Box::pin(pair_device_handlers::pair_device_list(
