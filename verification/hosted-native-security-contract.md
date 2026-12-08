@@ -310,9 +310,13 @@ The Unix restart regression exits after a real callback without shutdown,
 reopens the same home, and checks old and fresh credentials against the
 replacement callback. The test observes kernel and local transport behavior on
 the tested platform. The clock adapter samples both monotonic idle time and wall time. The checked
-gate requires both deadlines and a valid epoch reading. The deadline mutex
-latches an observed expiry. Sampling clocks, binding the deadline to issuance
-and ordering the revocation read with those samples are runtime obligations.
+gate requires both deadlines and a valid epoch reading. The native deadline
+mutex calls the checked state transition to latch an observed expiry. The
+same transition checks the previous deadline before renewal can install both
+new cutoffs. The proof composes expiry with a later renewal that receives
+otherwise valid clock observations and shows that the deadline stays closed.
+Native clock sampling, cutoff calculation, lock behavior and the ordering of
+the revocation read with those samples remain runtime obligations.
 The proof still needs the correspondence to a coherent concurrent observation,
 JSON and V2 payload decoding, token hashing, backend execution and durable
 completion.

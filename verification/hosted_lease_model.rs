@@ -169,6 +169,17 @@ fn decoded_volume_query_uses_its_own_backing(
     )
 }
 
+fn observed_expiry_survives_later_clock_renewal(expires: u64, next: u64)
+    -> (state: storage_callback::IdleDeadline<u64>)
+    ensures state.monotonic.is_none(), state.epoch_secs == expires,
+{
+    let mut state = storage_callback::IdleDeadline { monotonic: Some(0u64), epoch_secs: expires };
+    let live = state.observe(false, Some(0));
+    assert(!live);
+    state.renew(true, Some(0), || Some((next, next)));
+    state
+}
+
 fn expired_listener_releases_its_pending_accept_before_sealing(
     lease: u64, pending: u64, live: bool,
 ) -> (outcome: Option<u64>)

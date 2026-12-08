@@ -268,6 +268,52 @@ impl ClockObservation {
     }
 }
 
+/// A missing cutoff records terminal expiry. Renewal may replace both
+/// cutoffs only after a successful observation of the previous deadline.
+pub(crate) struct IdleDeadline<T> {
+    pub(crate) monotonic: Option<T>,
+    pub(crate) epoch_secs: u64,
+}
+
+impl<T> IdleDeadline<T> {
+    pub(crate) fn observe(&mut self, within_idle: bool, now: Option<u64>) -> (live: bool)
+        ensures
+            live == (old(self).monotonic.is_some() && (ClockObservation {
+                within_idle, now, expires: old(self).epoch_secs,
+            }).valid()),
+            final(self).epoch_secs == old(self).epoch_secs,
+            final(self).monotonic == if live { old(self).monotonic } else { None },
+    {
+        let observation = ClockObservation { within_idle, now, expires: self.epoch_secs };
+        let live = self.monotonic.is_some() && observation.permits();
+        if !live {
+            self.monotonic = None;
+        }
+        live
+    }
+
+    pub(crate) fn renew<Next>(&mut self, within_idle: bool, now: Option<u64>, next: Next)
+        where Next: FnOnce() -> Option<(T, u64)>,
+        requires old(self).monotonic.is_some() && (ClockObservation {
+            within_idle, now, expires: old(self).epoch_secs,
+        }).valid() ==> next.requires(()),
+        ensures
+            final(self).monotonic.is_some() ==> old(self).monotonic.is_some()
+                && (ClockObservation { within_idle, now, expires: old(self).epoch_secs }).valid(),
+            final(self).monotonic.is_none() ==> final(self).epoch_secs == old(self).epoch_secs,
+            final(self).monotonic matches Some(cutoff) ==> next.ensures((), Some((cutoff, final(self).epoch_secs))),
+    {
+        if self.observe(within_idle, now) {
+            if let Some((monotonic, epoch_secs)) = next() {
+                self.monotonic = Some(monotonic);
+                self.epoch_secs = epoch_secs;
+            } else {
+                self.monotonic = None;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OperationClass { Read, Write, Sync }
 
