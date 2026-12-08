@@ -19,7 +19,8 @@ pub mod name_semantics;
 mod private_directory_move;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use private_directory_move::{
-    move_private_child_directory, remove_matching_private_file, remove_recorded_empty_private_child,
+    move_private_child_directory, private_child_names_absent, remove_matching_private_file,
+    remove_recorded_empty_private_child,
 };
 mod private_projection;
 pub use executable::replace_executable_set;

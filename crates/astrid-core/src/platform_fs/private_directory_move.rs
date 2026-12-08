@@ -141,6 +141,36 @@ pub fn remove_recorded_empty_private_child(
     directory.sync_all()
 }
 
+/// Check that every supplied child name is absent under the exact private parent.
+///
+/// # Errors
+/// Returns an error for invalid names, a changed parent, or a failed lookup.
+pub fn private_child_names_absent(
+    parent: &Path,
+    parent_id: DirectoryIdentity,
+    names: &[&str],
+) -> io::Result<bool> {
+    use nix::{errno::Errno, fcntl::AtFlags, sys::stat::fstatat};
+
+    let directory = open_existing_directory_no_follow(parent)?;
+    validate_open_private_directory_unix(&directory, parent)?;
+    if directory_identity_of_unix(&directory)? != parent_id {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "absence parent changed",
+        ));
+    }
+    for name in names {
+        validate_leaf(name)?;
+        match fstatat(&directory, *name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+            Err(Errno::ENOENT) => {},
+            Err(error) => return Err(nix_io_error(error)),
+            Ok(_) => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
 /// Remove a private regular file with exact recorded contents and flush its parent.
 ///
 /// The caller serializes live access to this private namespace. Only an absent

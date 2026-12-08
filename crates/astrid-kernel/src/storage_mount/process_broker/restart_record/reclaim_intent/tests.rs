@@ -240,11 +240,40 @@ fn assert_unix_receipt_replay(
     assert_eq!(std::fs::read(&owner).unwrap(), b"changed");
     assert!(launch.is_file());
     platform_fs::atomic_write_private_file(&owner, &snapshot.owner).unwrap();
-    assert_eq!(resume().unwrap(), Some(ReclaimProgress::ReceiptsRemoved));
-    assert_eq!(resume().unwrap(), Some(ReclaimProgress::ReceiptsRemoved));
-    assert_eq!(std::fs::read_dir(retired).unwrap().count(), 0);
-    assert!(directory.join(name(projection)).is_file());
-    assert!(directory.join(drained_name(projection)).is_file());
+    let checkpoint = directory.join(drained_name(projection));
+    let saved_checkpoint = std::fs::read(&checkpoint).unwrap();
+    let intent = directory.join(name(projection));
+    let supplied_intent = std::fs::read(&intent).unwrap();
+    assert_eq!(resume().unwrap(), Some(ReclaimProgress::RootRemoved));
+    assert!(resume().unwrap().is_none());
+    assert!(!retired.exists());
+    assert!(!intent.exists());
+    assert!(!checkpoint.exists());
+
+    // Replay a committed root removal interrupted between sibling records.
+    platform_fs::atomic_write_private_file(&checkpoint, &saved_checkpoint).unwrap();
+    let original = directory.join(projection.simple().to_string());
+    platform_fs::ensure_private_directory(&original).unwrap();
+    assert!(resume().is_err());
+    assert!(original.is_dir());
+    std::fs::remove_dir(original).unwrap();
+    platform_fs::ensure_private_directory(retired).unwrap();
+    std::fs::write(retired.join("foreign"), b"preserve").unwrap();
+    assert!(resume().is_err());
+    assert_eq!(std::fs::read(retired.join("foreign")).unwrap(), b"preserve");
+    std::fs::remove_file(retired.join("foreign")).unwrap();
+    std::fs::remove_dir(retired).unwrap();
+
+    // An unexpected intent is preserved along with the checkpoint.
+    platform_fs::atomic_write_private_file(&intent, b"foreign").unwrap();
+    assert!(resume().is_err());
+    assert!(checkpoint.is_file());
+    assert_eq!(std::fs::read(&intent).unwrap(), b"foreign");
+    platform_fs::atomic_write_private_file(&intent, &supplied_intent).unwrap();
+    std::fs::remove_file(&intent).unwrap();
+
+    assert_eq!(resume().unwrap(), Some(ReclaimProgress::RootRemoved));
+    assert!(!checkpoint.exists());
 }
 
 #[cfg(windows)]
