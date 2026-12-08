@@ -7,7 +7,13 @@ use std::{ffi::OsStr, io, os::unix::ffi::OsStrExt as _, path::Path};
 mod macos;
 
 pub(super) struct MountTable {
-    paths: Vec<Vec<u8>>,
+    rows: Vec<MountRow>,
+}
+
+struct MountRow {
+    path: Vec<u8>,
+    #[cfg(any(target_os = "linux", test))]
+    fuse_source: Option<Vec<u8>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -26,13 +32,20 @@ impl MountTable {
     #[cfg(target_os = "macos")]
     pub(super) fn read() -> io::Result<Self> {
         Ok(Self {
-            paths: macos::mount_paths()?,
+            rows: macos::mount_paths()?
+                .into_iter()
+                .map(|path| MountRow {
+                    path,
+                    #[cfg(test)]
+                    fuse_source: None,
+                })
+                .collect(),
         })
     }
 
     #[cfg(any(target_os = "linux", test))]
     pub(super) fn parse(bytes: &[u8]) -> io::Result<Self> {
-        let mut paths = Vec::new();
+        let mut rows = Vec::new();
         let complete = bytes.strip_suffix(b"\n").ok_or_else(invalid_table)?;
         for line in complete.split(|byte| *byte == b'\n') {
             let mut fields = line.split(|byte| *byte == b' ');
@@ -45,7 +58,7 @@ impl MountTable {
             if !decimal(id) || !decimal(parent) || !device_number(device) || options.is_empty() {
                 return Err(invalid_table());
             }
-            decode_path(root)?;
+            let root = decode_path(root)?;
             loop {
                 match fields.next() {
                     Some(b"-") => break,
@@ -53,39 +66,61 @@ impl MountTable {
                     _ => return Err(invalid_table()),
                 }
             }
-            for _ in 0..3 {
-                if fields.next().is_none_or(<[u8]>::is_empty) {
-                    return Err(invalid_table());
-                }
-            }
-            if fields.next().is_some() {
+            let filesystem = fields
+                .next()
+                .filter(|f| !f.is_empty())
+                .ok_or_else(invalid_table)?;
+            let source = fields
+                .next()
+                .filter(|f| !f.is_empty())
+                .ok_or_else(invalid_table)?;
+            if fields.next().is_none_or(<[u8]>::is_empty) || fields.next().is_some() {
                 return Err(invalid_table());
             }
-            paths.push(decode_path(path)?);
+            rows.push(MountRow {
+                path: decode_path(path)?,
+                // Direct kernel and fusermount paths can report different type strings.
+                fuse_source: (root == b"/" && matches!(filesystem, b"fuse" | b"fuse.astrid"))
+                    .then(|| source.to_vec()),
+            });
         }
-        if paths.is_empty() {
+        if rows.is_empty() {
             return Err(invalid_table());
         }
-        Ok(Self { paths })
+        Ok(Self { rows })
     }
 
     pub(super) fn has_mount_in_subtree(&self, root: &Path) -> bool {
-        self.paths
+        self.rows
             .iter()
-            .any(|path| Path::new(OsStr::from_bytes(path)).starts_with(root))
+            .any(|row| Path::new(OsStr::from_bytes(&row.path)).starts_with(root))
+    }
+
+    fn at_rows(&self, path: &Path) -> impl Iterator<Item = &MountRow> {
+        let bytes = path.as_os_str().as_bytes();
+        self.rows.iter().filter(move |row| row.path == bytes)
     }
 
     pub(super) fn at(&self, path: &Path) -> MountObservation {
-        let bytes = path.as_os_str().as_bytes();
-        let mut matches = self
-            .paths
-            .iter()
-            .filter(|candidate| candidate.as_slice() == bytes);
+        let mut matches = self.at_rows(path);
         match (matches.next(), matches.next()) {
             (None, _) => MountObservation::Absent,
             (Some(_), None) => MountObservation::Mounted,
             (Some(_), Some(_)) => MountObservation::Stacked,
         }
+    }
+
+    /// Compare the source of a single exact FUSE row with the retained lease.
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn matches_process_projection(
+        &self,
+        path: &Path,
+        mount: astrid_core::storage_provider::StorageMountId,
+    ) -> bool {
+        let expected = astrid_core::storage_filesystem::process_projection_fuse_source(mount);
+        let mut rows = self.at_rows(path);
+        matches!((rows.next(), rows.next()), (Some(row), None)
+            if row.fuse_source.as_deref() == Some(expected.as_bytes()))
     }
 }
 
@@ -182,6 +217,42 @@ mod tests {
         assert!(table.has_mount_in_subtree(Path::new("/projections/other-root")));
         assert!(!table.has_mount_in_subtree(Path::new("/projections/other")));
         assert!(!table.has_mount_in_subtree(Path::new("/projections/retained/owner")));
+    }
+
+    #[test]
+    fn projection_source_requires_one_exact_fuse_row_and_lease() {
+        use astrid_core::storage_provider::StorageMountId;
+        let mount = StorageMountId::new();
+        let source = format!("astrid-projection:{mount}");
+        for (root, filesystem, source, stacked, expected) in [
+            ("/", "fuse.astrid", source.as_str(), false, true),
+            ("/other", "fuse.astrid", source.as_str(), false, false),
+            ("/", "fuse", source.as_str(), false, true),
+            ("/", "fuse.astrid", "AOS", false, false),
+            ("/", "tmpfs", source.as_str(), false, false),
+            ("/", "fuse.astrid", source.as_str(), true, false),
+        ] {
+            let other = if stacked {
+                "27 24 0:4 / /test/workspace rw - tmpfs tmpfs rw\n"
+            } else {
+                ""
+            };
+            let rows = format!(
+                "24 1 0:2 / / rw - ext4 /dev/root rw\n25 24 0:3 {root} /test/workspace rw - {filesystem} {source} rw\n{other}"
+            );
+            let table = MountTable::parse(rows.as_bytes()).unwrap();
+            assert_eq!(
+                table.matches_process_projection(Path::new("/test/workspace"), mount),
+                expected
+            );
+            assert!(
+                !table.matches_process_projection(
+                    Path::new("/test/workspace"),
+                    StorageMountId::new()
+                )
+            );
+            assert!(!table.matches_process_projection(Path::new("/test/owner"), mount));
+        }
     }
 
     #[test]
