@@ -18,7 +18,7 @@ use crate::audit_sink::HostAuditEvent;
 use crate::engine::wasm::bindings::astrid::net::host::ErrorCode;
 use crate::engine::wasm::host_state::PollCallerStamp;
 
-const STALE_DEVICE_REGISTRATION: &str = "listener caller device registration is not active";
+const STALE_DEVICE_REGISTRATION: &str = "listener caller device is not current";
 
 /// Admit one listener effect, or audit a single denial.
 ///
