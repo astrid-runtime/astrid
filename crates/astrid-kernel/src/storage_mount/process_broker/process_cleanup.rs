@@ -200,7 +200,23 @@ fn native_projection_mount_is_active(mountpoint: &Path) -> Result<bool, String> 
         };
         linux_mountinfo_has_path(&canonical)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+        match std::fs::symlink_metadata(mountpoint) {
+            // WinFsp uses a junction. Treat any reparse point as unresolved so
+            // cleanup never confirms detachment while a redirect remains.
+            Ok(metadata) => Ok(metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(format!(
+                "inspect projection mountpoint {}: {error}",
+                mountpoint.display()
+            )),
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         match std::fs::symlink_metadata(mountpoint) {
             Ok(_) => Ok(false),
@@ -374,6 +390,27 @@ mod tests {
             .await
             .expect("ordinary empty directory must not be unmounted");
         assert!(empty.is_dir(), "host directory must remain");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_projection_inspect_detects_a_directory_junction() {
+        let temporary = tempfile::tempdir().expect("projection fixture");
+        let target = temporary.path().join("target");
+        let junction = temporary.path().join("projection");
+        std::fs::create_dir(&target).expect("junction target");
+        let result = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&target)
+            .output()
+            .expect("create directory junction");
+        assert!(result.status.success(), "{result:?}");
+
+        assert!(native_projection_mount_is_active(&junction).expect("inspect junction"));
+        std::fs::remove_dir(&junction).expect("detach junction");
+        assert!(!native_projection_mount_is_active(&junction).expect("inspect detached path"));
+        assert!(target.is_dir());
     }
 
     #[cfg(windows)]
