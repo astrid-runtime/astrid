@@ -948,3 +948,50 @@ async fn reserved_socket_is_not_a_retirement_denial() {
     .expect("retire device");
     let _ = (prepared.listener, pollable);
 }
+
+/// Two readiness subscriptions of one listener record one denial.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_readiness_subscriptions_record_one_denial() {
+    let mut prepared = prepare_idle().await;
+    let rep = prepared.rep;
+    let mut reps = Vec::new();
+    for _ in 0..2 {
+        reps.push(
+            HostTcpListener::subscribe_readiness(&mut prepared.state, Resource::new_borrow(rep))
+                .expect("readiness")
+                .rep(),
+        );
+    }
+    let sessions = prepared.state.device_sessions.clone();
+    let principal = prepared.principal.clone();
+    let key = prepared.key.clone();
+    PollCallerStamp::arm_before_readiness_select(&prepared.state.poll_caller, move || {
+        signal_device_retirement(sessions.clone(), principal.clone(), key.clone());
+    });
+    let mut state = prepared.state;
+    let call = tokio::spawn(async move {
+        let resources = reps.into_iter().map(Resource::new_borrow).collect();
+        let result = tokio::task::block_in_place(|| PollHost::poll(&mut state, resources));
+        (state, result)
+    });
+    let (state, result) = tokio::time::timeout(PARK_BOUND, call)
+        .await
+        .expect("two subscriptions did not finish")
+        .expect("poll task");
+    assert!(
+        matches!(result, Err(PollErrorCode::Unknown(ref message)) if message == "caller device is not current"),
+        "two subscriptions returned {result:?}"
+    );
+    assert_eq!(
+        prepared.audit.denials(),
+        vec![unaccepted("listener caller device is not current")]
+    );
+    let registry = state.device_sessions.clone();
+    tokio::time::timeout(
+        PARK_BOUND,
+        registry.retire(&prepared.principal, &prepared.key),
+    )
+    .await
+    .expect("retire did not finish")
+    .expect("retire device");
+}

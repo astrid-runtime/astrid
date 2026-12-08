@@ -31,11 +31,12 @@ pub(crate) struct PollCallerStamp {
     principal: astrid_core::principal::PrincipalId,
     generation: Option<u64>,
     device: PollDevice,
-    /// One note per listener this poll entered, in visit order.
+    /// One note per listener endpoint this poll entered, in visit order.
     ///
     /// The note is the endpoint together with the peer that listener dropped,
     /// if it had already taken a socket. A later listener appends its own
-    /// note and does not replace an earlier discard. Cleared on the next
+    /// note and does not replace an earlier discard. A second readiness of
+    /// an endpoint already noted does not append another. Cleared on the next
     /// publish. Empty when the poll entered no listener readiness.
     listener_notes: Vec<ListenerReadinessNote>,
     /// Runs once after a readiness accept takes a socket and before the stop
@@ -299,13 +300,22 @@ impl PollCallerStamp {
         matches!(guard.device, PollDevice::Retired)
     }
 
-    /// Append the listener a readiness future is about to wait on.
+    /// Record the listener a readiness future is about to wait on.
     ///
-    /// Does not touch a note already recorded for another listener.
+    /// One note per endpoint. A second subscription does not record another
+    /// denial for a listener this poll already entered. A different listener
+    /// still appends its own note.
     pub(crate) fn note_listener_endpoint(stamp: &Mutex<Self>, endpoint: String) {
         let mut guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard
+            .listener_notes
+            .iter()
+            .any(|note| note.endpoint == endpoint)
+        {
+            return;
+        }
         guard.listener_notes.push(ListenerReadinessNote {
             endpoint,
             discarded_peer: None,
