@@ -391,9 +391,9 @@ impl ServerManager {
             .as_deref()
             .map(|info| ServerInfo::from_rmcp(info, name));
 
-        // Fetch available tools. A catalog failure must close this session and
-        // wait for the native process before the error is returned.
-        let rmcp_tools = match service.list_all_tools().await {
+        // The shared catalog applies the stdio frame budget on this initial
+        // path. Failure closes the session and waits for the native process.
+        let tools = match crate::catalog_fetch::fetch_catalog(service.peer(), name).await {
             Ok(tools) => tools,
             Err(error) => {
                 if let Err(close_error) = service.close().await {
@@ -404,15 +404,9 @@ impl ServerManager {
                     );
                 }
                 drop(service);
-                return Err(
-                    startup::startup_failure(name, McpError::from(error), &termination).await,
-                );
+                return Err(startup::startup_failure(name, error, &termination).await);
             },
         };
-        let tools: Vec<ToolDefinition> = rmcp_tools
-            .iter()
-            .map(|t| ToolDefinition::from_rmcp(t, name))
-            .collect();
 
         info!(
             server = name,
