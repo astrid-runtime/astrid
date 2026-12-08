@@ -155,6 +155,82 @@ pub(super) fn record_launch(
     astrid_core::platform_fs::atomic_write_private_file(&root.join(RECORD_NAME), &bytes)
 }
 
+const PROVIDER_RECEIPT_VERSION: u8 = 2;
+const MAX_PROVIDER_RECEIPT_BYTES: u64 = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ProviderRole {
+    Workspace,
+    Owner,
+    Shared,
+}
+
+impl ProviderRole {
+    fn receipt_name(self) -> &'static str {
+        match self {
+            Self::Workspace => "provider-workspace.json",
+            Self::Owner => "provider-owner.json",
+            Self::Shared => "provider-shared.json",
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderReceipt {
+    version: u8,
+    role: ProviderRole,
+    projection: uuid::Uuid,
+    root_identity: DirectoryIdentity,
+    mount_id: uuid::Uuid,
+    pid: u32,
+    start: String,
+}
+
+fn read_provider_receipt(
+    root: &Path,
+    record: &LaunchRecord,
+    role: ProviderRole,
+) -> io::Result<ProviderReceipt> {
+    let (identity, bytes) = astrid_core::platform_fs::read_private_file_with_directory_identity(
+        &root.join(role.receipt_name()),
+        MAX_PROVIDER_RECEIPT_BYTES,
+    )?;
+    let receipt: ProviderReceipt = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    if receipt.version != PROVIDER_RECEIPT_VERSION
+        || receipt.role != role
+        || receipt.projection != record.projection
+        || receipt.root_identity != identity
+        || identity != record.root_identity
+        || receipt.mount_id.is_nil()
+        || receipt.pid <= 1
+        || receipt.start.is_empty()
+        || receipt.start.chars().any(char::is_control)
+        || (role == ProviderRole::Shared && record.mountpoints.fleet_shared.is_none())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid projection provider receipt identity",
+        ));
+    }
+    Ok(receipt)
+}
+
+fn inspect_provider_receipt(root: &Path, record: &LaunchRecord, role: ProviderRole) {
+    match read_provider_receipt(root, record, role) {
+        Ok(receipt) => tracing::warn!(
+            projection = %receipt.projection, ?role,
+            mount_id = %receipt.mount_id, provider_pid = receipt.pid,
+            "Found a retained projection provider receipt"
+        ),
+        Err(error) => tracing::warn!(
+            projection = %record.projection, ?role, %error,
+            "Retained projection provider receipt is unavailable"
+        ),
+    }
+}
+
 /// Record the child before the broker releases its launch envelope over stdin.
 pub(super) fn record_provider(
     child: &tokio::process::Child,
@@ -167,15 +243,15 @@ pub(super) fn record_provider(
         )
     })?;
     let record = read_launch(root)?;
-    let name = match launch
+    let role = match launch
         .mountpoint
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
     {
-        Some(WORKSPACE_MOUNTPOINT) => "provider-workspace.json",
-        Some(OWNER_MOUNTPOINT) => "provider-owner.json",
+        Some(WORKSPACE_MOUNTPOINT) => ProviderRole::Workspace,
+        Some(OWNER_MOUNTPOINT) => ProviderRole::Owner,
         Some(SHARED_MOUNTPOINT) if record.mountpoints.fleet_shared.is_some() => {
-            "provider-shared.json"
+            ProviderRole::Shared
         },
         _ => {
             return Err(io::Error::new(
@@ -197,16 +273,17 @@ pub(super) fn record_provider(
         .ok_or_else(|| io::Error::other("provider child has no PID"))?;
     let start = parent_start_identity(pid)
         .ok_or_else(|| io::Error::other("provider creation identity is unavailable"))?;
-    let receipt = serde_json::json!({
-        "version": 1,
-        "projection": record.projection,
-        "root_identity": record.root_identity,
-        "mount_id": launch.lease.mount_id.as_uuid(),
-        "pid": pid,
-        "start": start,
-    });
+    let receipt = ProviderReceipt {
+        version: PROVIDER_RECEIPT_VERSION,
+        role,
+        projection: record.projection,
+        root_identity: record.root_identity,
+        mount_id: launch.lease.mount_id.as_uuid(),
+        pid,
+        start,
+    };
     astrid_core::platform_fs::atomic_write_private_file(
-        &root.join(name),
+        &root.join(role.receipt_name()),
         &serde_json::to_vec(&receipt).map_err(io::Error::other)?,
     )
 }
@@ -254,6 +331,25 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
             let result = read_launch(&root);
             match result {
                 Ok(record) => {
+                    for role in [
+                        ProviderRole::Workspace,
+                        ProviderRole::Owner,
+                        ProviderRole::Shared,
+                    ] {
+                        if role == ProviderRole::Shared && record.mountpoints.fleet_shared.is_none()
+                        {
+                            continue;
+                        }
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        if mounts.at(&canonical_directory
+                            .join(entry.file_name())
+                            .join(role.receipt_name()))
+                            != MountObservation::Absent
+                        {
+                            continue;
+                        }
+                        inspect_provider_receipt(&root, &record, role);
+                    }
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     if !record.report_native_mounts(&root, Some(&mounts)) {
                         continue;
@@ -380,6 +476,40 @@ mod tests {
             read_retained_record(&table, clear, clear, Path::to_path_buf),
             Some(clear.to_path_buf())
         );
+    }
+
+    #[test]
+    fn provider_receipt_is_bound_to_the_projection_and_role() {
+        let directory = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4();
+        let root = directory.path().join(id.simple().to_string());
+        astrid_core::platform_fs::ensure_private_directory(&root).unwrap();
+        record_launch(&root, id, 42, "daemon", &prepare_test_layout(&root)).unwrap();
+        let launch = read_launch(&root).unwrap();
+        let mut receipt = ProviderReceipt {
+            version: PROVIDER_RECEIPT_VERSION,
+            role: ProviderRole::Workspace,
+            projection: id,
+            root_identity: launch.root_identity,
+            mount_id: uuid::Uuid::new_v4(),
+            pid: 43,
+            start: "provider".to_owned(),
+        };
+        let write = |name, receipt: &ProviderReceipt| {
+            astrid_core::platform_fs::atomic_write_private_file(
+                &root.join(name),
+                &serde_json::to_vec(receipt).unwrap(),
+            )
+            .unwrap();
+        };
+        write(ProviderRole::Workspace.receipt_name(), &receipt);
+        assert!(read_provider_receipt(&root, &launch, ProviderRole::Workspace).is_ok());
+        write(ProviderRole::Owner.receipt_name(), &receipt);
+        assert!(read_provider_receipt(&root, &launch, ProviderRole::Owner).is_err());
+
+        receipt.projection = uuid::Uuid::new_v4();
+        write(ProviderRole::Workspace.receipt_name(), &receipt);
+        assert!(read_provider_receipt(&root, &launch, ProviderRole::Workspace).is_err());
     }
 
     #[test]
