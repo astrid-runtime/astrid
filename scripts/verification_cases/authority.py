@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "a cancelled Wasm worker polls its guest",
+            Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
+            lambda text: replace_once(text, "if cancelled { None } else { Some(poll(operand)) }", "Some(poll(operand))"),
+        ),
+        (
             "a cancelled Wasm worker passes activation admission",
             Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
             lambda text: replace_once(text, "same_generation(channel, store) && activated && !cancelled", "same_generation(channel, store) && activated"),

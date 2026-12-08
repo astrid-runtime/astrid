@@ -60,6 +60,30 @@ pub(super) fn admit_worker_activation(
     same_generation(channel, store) && activated && !cancelled
 }
 
+pub(super) fn poll_live_worker<A, R, F: FnOnce(A) -> R>(
+    cancelled: bool,
+    operand: A,
+    poll: F,
+) -> (result: Option<R>)
+    requires !cancelled ==> poll.requires((operand,)),
+    ensures
+        result.is_some() == !cancelled,
+        result matches Some(value) ==> poll.ensures((operand,), value),
+{
+    if cancelled { None } else { Some(poll(operand)) }
+}
+
+#[cfg(verus_keep_ghost)]
+fn live_worker_poll_keeps_the_operand(cancelled: bool, guest: u64, context: u64)
+    -> (result: Option<(u64, u64)>)
+    ensures result == if cancelled { None } else { Some((guest, context)) },
+{
+    poll_live_worker(cancelled, (guest, context),
+        |operand: (u64, u64)| -> (result: (u64, u64)) ensures result == operand
+        { operand },
+    )
+}
+
 impl<S> ReadySignal<S> {
     pub(super) closed spec fn binding(&self) -> (Option<u64>, S) {
         (self.generation, self.sender)

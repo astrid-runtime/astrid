@@ -196,6 +196,30 @@ async fn await_runtime_activation(
     !cancel.is_cancelled()
 }
 
+/// Stop polling the guest when cancellation is visible at the poll boundary.
+async fn poll_run_worker<T>(
+    cancel: &tokio_util::sync::CancellationToken,
+    guest: impl Future<Output = T>,
+) -> Option<T> {
+    use std::task::Poll;
+    let mut guest = std::pin::pin!(guest);
+    let guest = std::future::poll_fn(|cx| {
+        match ready_signal::poll_live_worker(
+            cancel.is_cancelled(),
+            (guest.as_mut(), cx),
+            |(future, cx)| Future::poll(future, cx),
+        ) {
+            Some(result) => result.map(Some),
+            None => Poll::Ready(None),
+        }
+    });
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => None,
+        result = guest => result,
+    }
+}
+
 fn runtime_id_is_system(runtime_id: Option<&crate::registry::RuntimeId>) -> bool {
     runtime_id.is_some_and(|runtime_id| {
         runtime_id.key().scope() == crate::registry::RuntimeScope::SystemResident
@@ -2855,25 +2879,19 @@ impl ExecutionEngine for WasmEngine {
                             return;
                         },
                     };
-                    tokio::select! {
-                        biased;
-                        () = run_cancel.cancelled() => {
-                            tracing::info!(
-                                capsule = %capsule_name,
-                                worker = worker_idx,
-                                "WASM background loop stopped (cancellation requested)"
-                            );
-                        }
-                        result = s.call_component(&typed, ()) => {
-                            if let Err(e) = result {
-                                tracing::error!(
-                                    capsule = %capsule_name,
-                                    worker = worker_idx,
-                                    error = %e,
-                                    "WASM background loop failed"
-                                );
-                            }
-                        }
+                    match poll_run_worker(&run_cancel, s.call_component(&typed, ())).await {
+                        None => tracing::info!(
+                            capsule = %capsule_name,
+                            worker = worker_idx,
+                            "WASM background loop stopped (cancellation requested)"
+                        ),
+                        Some(Err(e)) => tracing::error!(
+                            capsule = %capsule_name,
+                            worker = worker_idx,
+                            error = %e,
+                            "WASM background loop failed"
+                        ),
+                        Some(Ok(())) => {},
                     }
                     // This worker owns the only Store handle. A stopped or
                     // failed run ends the worker and disposes of its guest.
@@ -5558,6 +5576,28 @@ mod tests {
         cancel.cancel();
 
         assert!(!await_runtime_activation(activation_rx, &cancel).await);
+    }
+
+    #[tokio::test]
+    async fn cancelled_run_worker_does_not_poll_the_guest_again() {
+        use std::task::Poll;
+
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let mut polls = 0;
+        let guest = std::future::poll_fn(|cx| {
+            polls += 1;
+            assert_eq!(polls, 1);
+            cancel.cancel();
+            cx.waker().wake_by_ref();
+            Poll::<()>::Pending
+        });
+
+        assert_eq!(poll_run_worker(&cancel, guest).await, None);
+        assert_eq!(polls, 1);
+        let guest = std::future::poll_fn(|_| -> Poll<()> {
+            panic!("already-cancelled worker polled its guest");
+        });
+        assert_eq!(poll_run_worker(&cancel, guest).await, None);
     }
 
     // --- wasm_exports_contain_run pre-scan tests ---
