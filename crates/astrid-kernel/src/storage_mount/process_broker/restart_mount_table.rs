@@ -148,17 +148,26 @@ mod tests {
     fn probes_only_when_every_expected_mount_is_absent() {
         use super::super::restart_identity::may_probe_mountpoints;
 
+        for subtree in [None, Some(true)] {
+            assert!(!may_probe_mountpoints(subtree, true, true, None));
+            assert!(!may_probe_mountpoints(subtree, true, true, Some(true)));
+        }
         for workspace in [false, true] {
             for owner in [false, true] {
                 assert_eq!(
-                    may_probe_mountpoints(workspace, owner, None),
+                    may_probe_mountpoints(Some(false), workspace, owner, None),
                     workspace && owner
                 );
                 assert_eq!(
-                    may_probe_mountpoints(workspace, owner, Some(true)),
+                    may_probe_mountpoints(Some(false), workspace, owner, Some(true)),
                     workspace && owner
                 );
-                assert!(!may_probe_mountpoints(workspace, owner, Some(false)));
+                assert!(!may_probe_mountpoints(
+                    Some(false),
+                    workspace,
+                    owner,
+                    Some(false)
+                ));
             }
         }
     }

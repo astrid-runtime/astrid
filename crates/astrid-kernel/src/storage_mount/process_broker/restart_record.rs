@@ -118,12 +118,12 @@ impl LaunchRecord {
             ?fleet_shared,
             "Observed retained projection paths in the Linux mount table"
         );
-        subtree_mounted == Some(false)
-            && super::restart_identity::may_probe_mountpoints(
-                workspace == Some(MountObservation::Absent),
-                owner_home == Some(MountObservation::Absent),
-                fleet_shared.map(|status| status == Some(MountObservation::Absent)),
-            )
+        super::restart_identity::may_probe_mountpoints(
+            subtree_mounted,
+            workspace == Some(MountObservation::Absent),
+            owner_home == Some(MountObservation::Absent),
+            fleet_shared.map(|status| status == Some(MountObservation::Absent)),
+        )
     }
 
     fn observe_parent(&self) -> ParentObservation {

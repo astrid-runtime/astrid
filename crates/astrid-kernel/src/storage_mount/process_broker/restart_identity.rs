@@ -71,13 +71,13 @@ pub(super) fn observe_mountpoint<I, N: ?Sized, Observe: FnOnce(&I, &N, &I) -> Op
 /// A missing table observation never permits a direct mountpoint probe.
 #[cfg(any(target_os = "linux", all(unix, test), verus_keep_ghost))]
 pub(super) fn may_probe_mountpoints(
-    workspace_absent: bool, owner_absent: bool, shared_absent: Option<bool>,
+    subtree_mounted: Option<bool>, workspace_absent: bool, owner_absent: bool, shared_absent: Option<bool>,
 ) -> (permitted: bool)
     ensures permitted == (
-        workspace_absent && owner_absent && (shared_absent.is_none() || shared_absent == Some(true))
+        subtree_mounted == Some(false) && workspace_absent && owner_absent && (shared_absent.is_none() || shared_absent == Some(true))
     ),
 {
-    workspace_absent && owner_absent && shared_absent.unwrap_or(true)
+    subtree_mounted == Some(false) && workspace_absent && owner_absent && shared_absent.unwrap_or(true)
 }
 
 /// Recheck the identity returned by the held read after the record matches.
