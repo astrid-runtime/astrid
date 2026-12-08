@@ -976,4 +976,12 @@ jobs:
         run: cargo install cargo-audit --version 0.22.2 --locked
 
       - name: Audit dependencies
-        run: cargo audit --file Cargo.lock
+        # Every lockfile the repository ships, not only the root one. The e2e
+        # fixtures are separate workspaces with their own resolutions, and a
+        # vulnerable pin in one of them never reaches the root audit.
+        run: |
+          for lock in $(git ls-files | grep -E '(^|/)Cargo\.lock$' | sort); do
+            echo "::group::cargo audit --file $lock"
+            cargo audit --file "$lock"
+            echo "::endgroup::"
+          done
