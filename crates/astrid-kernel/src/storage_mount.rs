@@ -730,10 +730,7 @@ async fn retire_lease(
     let callbacks = state.callbacks.close_and_drain().await;
     #[cfg(any(unix, windows))]
     let connections = {
-        let mut exit = state.listener_exit.clone();
-        // The sender has no messages. Closing the channel means the native
-        // listener has already been dropped.
-        while exit.changed().await.is_ok() {}
+        wait_for_mount_listener_exit(state.listener_exit.clone()).await;
         state.connections.close_and_drain().await
     };
     remove_retired_lease(
@@ -745,6 +742,12 @@ async fn retire_lease(
             connections,
         },
     )
+}
+
+#[cfg(any(unix, windows))]
+async fn wait_for_mount_listener_exit(mut exit: watch::Receiver<()>) {
+    // Only sender closure witnesses listener exit. Values carry no evidence.
+    let _closed = exit.wait_for(|()| false).await;
 }
 
 struct MountDrain<'a> {

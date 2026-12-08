@@ -1,5 +1,22 @@
 use super::*;
 
+#[tokio::test]
+async fn listener_exit_waiter_ignores_values_until_sender_closure() {
+    let (sender, receiver) = watch::channel(());
+    let mut waiter = std::pin::pin!(wait_for_mount_listener_exit(receiver));
+    std::future::poll_fn(|cx| {
+        assert!(waiter.as_mut().poll(cx).is_pending());
+        sender.send(()).unwrap();
+        assert!(waiter.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    drop(sender);
+    tokio::time::timeout(std::time::Duration::from_secs(5), waiter)
+        .await
+        .unwrap();
+}
+
 #[test]
 fn aborting_a_queued_mount_worker_releases_its_lock_and_permit() {
     let runtime = tokio::runtime::Builder::new_current_thread()
