@@ -29,6 +29,21 @@ fn drained_name(projection: uuid::Uuid) -> String {
 }
 
 #[cfg(windows)]
+pub(super) fn with_private_transaction_lock<'a>(
+    root: &Path,
+    expected: &[&'a str],
+) -> Option<Vec<&'a str>> {
+    let name = platform_fs::PRIVATE_FILE_TRANSACTION_LOCK_NAME;
+    let inspection = PrivateProjectionInspection::try_open(root).ok()?;
+    if !inspection.matches_private_file(Path::new(name), &[]).ok()? {
+        return None;
+    }
+    let mut names = expected.to_vec();
+    names.push(name);
+    Some(names)
+}
+
+#[cfg(windows)]
 fn drained_inventory(has_shared: bool) -> &'static [&'static str] {
     const PERSONAL: &[&str] = &[
         super::RECORD_NAME,
@@ -137,6 +152,16 @@ pub(super) fn reclaim_mountpoints(
             "reclaim record changed",
         ));
     }
+    let expected = with_private_transaction_lock(
+        &destination,
+        drained_inventory(record.mountpoints.fleet_shared.is_some()),
+    )
+    .ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected private transaction lock",
+        )
+    })?;
     let root = platform_fs::CapturedDirectory::open(&destination)?;
     if root.identity() != record.root_identity {
         return Err(io::Error::new(
@@ -159,9 +184,7 @@ pub(super) fn reclaim_mountpoints(
         }
     }
     fence.flush()?;
-    if !root
-        .private_inventory_matches(drained_inventory(record.mountpoints.fleet_shared.is_some()))?
-    {
+    if !root.private_inventory_matches(&expected)? {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unexpected retained projection inventory",
@@ -330,6 +353,10 @@ mod tests {
             ReclaimProgress::MountpointsRemoved
         );
         assert!(directory.join(drained_name(projection)).exists());
+        let lock = destination.join(platform_fs::PRIVATE_FILE_TRANSACTION_LOCK_NAME);
+        std::fs::write(&lock, b"unexpected lock data").unwrap();
+        assert!(reclaim_mountpoints(&directory, projection).is_err());
+        assert_eq!(std::fs::read(lock).unwrap(), b"unexpected lock data");
         assert!(!owner.exists());
         assert!(destination.join(super::super::RECORD_NAME).exists());
         assert!(directory.join(name(projection)).exists());
