@@ -15,6 +15,55 @@ pub(crate) fn reply_remainder(bytes: &[u8], written: usize) -> (out: Option<&[u8
     if written == 0 || written > bytes.len() { None } else { Some(bytes.split_at(written).1) }
 }
 
+/// Keep the frame prefix ahead of the body across short writes.
+pub(crate) struct ReplyCursor<'a> {
+    prefix: &'a [u8],
+    body: &'a [u8],
+}
+
+impl<'a> ReplyCursor<'a> {
+    pub(crate) closed spec fn remaining(self) -> Seq<u8> {
+        self.prefix@ + self.body@
+    }
+
+    pub(crate) closed spec fn offered_len(self) -> nat {
+        if self.prefix@.len() > 0 { self.prefix@.len() } else { self.body@.len() }
+    }
+
+    pub(crate) fn new(prefix: &'a [u8; 4], body: &'a [u8]) -> (cursor: Self)
+        ensures cursor.remaining() == prefix@ + body@,
+    {
+        Self { prefix: prefix.as_slice(), body }
+    }
+
+    pub(crate) fn next(&self) -> (part: Option<&'a [u8]>)
+        ensures part.is_none() == (self.remaining().len() == 0),
+            part matches Some(bytes) ==> bytes.len() > 0
+                && bytes.len() == self.offered_len()
+                && bytes@ == self.remaining().take(bytes.len() as int),
+    {
+        if !self.prefix.is_empty() { Some(self.prefix) }
+        else if !self.body.is_empty() { Some(self.body) }
+        else { None }
+    }
+
+    pub(crate) fn advance(self, written: usize) -> (out: Option<Self>)
+        ensures out matches Some(cursor) ==> 0 < written <= self.remaining().len()
+            && cursor.remaining() == self.remaining().skip(written as int),
+            out.is_some() == (0 < written as int <= self.offered_len()),
+    {
+        if self.prefix.is_empty() {
+            let body = reply_remainder(self.body, written)?;
+            assert(self.prefix@ + body@ =~= self.remaining().skip(written as int));
+            Some(Self { prefix: self.prefix, body })
+        } else {
+            let prefix = reply_remainder(self.prefix, written)?;
+            assert(prefix@ + self.body@ =~= self.remaining().skip(written as int));
+            Some(Self { prefix, body: self.body })
+        }
+    }
+}
+
 pub(crate) open spec fn frame_prefix(value: u32) -> Seq<u8> {
     seq![(value >> 24) as u8, ((value >> 16) & 0xff) as u8,
         ((value >> 8) & 0xff) as u8, (value & 0xff) as u8]

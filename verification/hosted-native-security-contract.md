@@ -294,9 +294,10 @@ length exactly when it fits the configured cap and the four-byte wire field.
 The verifier composes the constructor and request decoder for every body
 length and receiver limit. The native adapter
 supplies the four bytes read from the socket and writes the framed response.
-After each successful write poll, checked code advances by exactly the
-reported count and retains the original unsent suffix. A zero count or a
-count beyond the buffer stops the write. The transport remains responsible
+The writer's checked cursor offers the prefix before any body bytes. Each
+successful advance retains the exact unsent suffix, and the cursor permits
+the loop to finish only when both parts are empty. A zero count or a count
+beyond the offered part stops the write. The transport remains responsible
 for reporting how many bytes it actually accepted.
 For V2, checked code carries the original request ID and
 lease token through successful decoding and propagates decoder errors. The
