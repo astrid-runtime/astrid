@@ -292,10 +292,10 @@ async fn wait_for_accept(
 /// Readiness accept.
 ///
 /// A completed accept is observed before cancellation or retirement. Those
-/// arms stop without a socket, so polling them first would drop a peer the
-/// kernel had already returned. The accept arm still stops when this caller
-/// is no longer admitted, and that stop names the peer. Retirement drops the
-/// stamp's session so a parked poll does not hold the registry.
+/// arms stop without a socket, so the old order recorded that socket as
+/// `unaccepted`. The accept arm still stops when this caller is no longer
+/// admitted, and that stop names the peer. Retirement drops the stamp's
+/// session so a parked poll does not hold the registry.
 pub(super) async fn accept_for_readiness(
     binding: &TcpListenerBinding,
     cancel: &tokio_util::sync::CancellationToken,

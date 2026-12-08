@@ -415,11 +415,6 @@ impl PollCallerStamp {
         guard.before_select = Some(std::sync::Arc::new(hook));
     }
 
-    /// Run the test hook before a readiness select observes its accept.
-    ///
-    /// The hook is taken first, so it cannot re-enter this stamp lock. It is
-    /// synchronous on purpose: awaiting here lets the poll entry's retirement
-    /// select drop the readiness future before a completed accept is observed.
     /// Arm [`Self::run_after_reserved`] for the next reserved readiness accept.
     #[cfg(test)]
     pub(crate) fn arm_after_reserved(stamp: &Mutex<Self>, hook: impl Fn() + Send + Sync + 'static) {
@@ -452,6 +447,11 @@ impl PollCallerStamp {
         }
     }
 
+    /// Run the test hook before a readiness select observes its accept.
+    ///
+    /// The hook is taken first, so it cannot re-enter this stamp lock. It is
+    /// synchronous on purpose: awaiting here lets the poll entry's retirement
+    /// select drop the readiness future before a completed accept is observed.
     pub(crate) fn run_before_readiness_select(stamp: &Mutex<Self>) {
         #[cfg(test)]
         {

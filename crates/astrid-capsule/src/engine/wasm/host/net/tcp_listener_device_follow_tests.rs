@@ -828,7 +828,7 @@ async fn readiness_stop_records_the_discarded_peer() {
 /// Retirement is signalled before the select observes a completed accept.
 ///
 /// The denial names that client. The stop arms used to be polled first, so
-/// this wake dropped the socket and recorded `unaccepted`.
+/// the old order recorded that socket as `unaccepted`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn completed_accept_is_named_when_already_retired() {
     let mut prepared = prepare().await;
