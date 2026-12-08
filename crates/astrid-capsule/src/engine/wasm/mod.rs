@@ -3123,6 +3123,9 @@ impl ExecutionEngine for WasmEngine {
         while self.run_handles.iter().any(|handle| !handle.is_finished()) {
             astrid_runtime::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+        if let Some(processes) = &self.persistent_processes {
+            processes.shutdown_and_wait().await;
+        }
     }
 
     async fn wait_ready(&self, timeout: std::time::Duration) -> crate::capsule::ReadyStatus {
