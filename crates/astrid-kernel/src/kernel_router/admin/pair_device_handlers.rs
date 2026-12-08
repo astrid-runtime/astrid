@@ -59,6 +59,37 @@ fn pair_token_store(kernel: &Arc<crate::Kernel>) -> Result<DurablePairTokenStore
     DurablePairTokenStore::new(store.kv()).map_err(|_| unavailable())
 }
 
+fn caller_profile_unavailable(
+    caller: &PrincipalId,
+    required_cap: &str,
+    admitted: bool,
+    error: &ProfileError,
+) -> PairIssueError {
+    if matches!(error, ProfileError::Io(io) if io.kind() == std::io::ErrorKind::NotFound) {
+        let message = format!("caller principal {caller} does not exist (no profile.toml)");
+        return if admitted {
+            PairIssueError::Unauthorized(message)
+        } else {
+            PairIssueError::BadInput(message)
+        };
+    }
+    // A recheck that cannot read the caller profile cannot prove live authority.
+    // Admission already denies this, so the audit row must be a denial too.
+    if admitted {
+        warn!(
+            security_event = true,
+            principal = %caller,
+            required = required_cap,
+            error = %error,
+            "caller profile could not be loaded at recheck; fail-closed deny"
+        );
+        return PairIssueError::Unauthorized(format!(
+            "permission denied for principal {caller}: caller profile could not be loaded"
+        ));
+    }
+    PairIssueError::Internal(format!("pairing caller profile resolution failed: {error}"))
+}
+
 fn current_pair_caller_authority(
     kernel: &Arc<crate::Kernel>,
     caller: &PrincipalId,
@@ -68,18 +99,7 @@ fn current_pair_caller_authority(
 ) -> Result<PairCallerAuthority, PairIssueError> {
     let profile =
         PrincipalProfile::load_required(&kernel.astrid_home, caller).map_err(|error| {
-            if matches!(&error, ProfileError::Io(io) if io.kind() == std::io::ErrorKind::NotFound) {
-                let message = format!("caller principal {caller} does not exist (no profile.toml)");
-                if admitted.is_some() {
-                    PairIssueError::Unauthorized(message)
-                } else {
-                    PairIssueError::BadInput(message)
-                }
-            } else {
-                PairIssueError::Internal(format!(
-                    "pairing caller profile resolution failed: {error}"
-                ))
-            }
+            caller_profile_unavailable(caller, required_cap, admitted.is_some(), &error)
         })?;
     if !profile.enabled {
         return Err(PairIssueError::Unauthorized(format!(
@@ -646,6 +666,25 @@ pub(super) async fn capture_revocation(
     )))
 }
 
+/// Check the caller retirement fence under the administration lock.
+async fn check_pair_caller_retirement(
+    kernel: &crate::Kernel,
+    authorization: Option<&AuthorizedRequest>,
+) -> Result<(), PairIssueError> {
+    if let Some(admitted) = authorization
+        && kernel
+            .capabilities
+            .is_principal_retiring(&admitted.principal)
+            .await
+    {
+        return Err(PairIssueError::Unauthorized(format!(
+            "permission denied for principal {}: agent is retiring",
+            admitted.principal
+        )));
+    }
+    Ok(())
+}
+
 /// List the paired devices on `principal`'s profile as fingerprint-level
 /// summaries. The raw ed25519 pubkey is never surfaced — only the
 /// deterministic `key_id`, label, scope, and pairing timestamp.
@@ -659,9 +698,12 @@ pub(super) async fn pair_device_list(
     audit: Option<&super::request_authorization::AdminAuthorizationContext<'_>>,
 ) -> AdminResponseBody {
     let _guard = kernel.admin_write_lock.lock().await;
-    let result = run_pair_profile_effect(kernel, authorization, principal, |target| {
-        list_profile_devices(kernel, target)
-    });
+    let result = match check_pair_caller_retirement(kernel, authorization).await {
+        Ok(()) => run_pair_profile_effect(kernel, authorization, principal, |target| {
+            list_profile_devices(kernel, target)
+        }),
+        Err(error) => Err(error),
+    };
     if let Some(context) = audit {
         super::request_authorization::record_pair_profile_outcome(kernel, context, result.as_ref())
             .await;
@@ -747,6 +789,7 @@ async fn revoke_with_publication_barrier(
     key_id: &str,
     confirm: impl FnOnce(&ProfileReplacement) -> std::io::Result<()>,
 ) -> Result<RevocationReply, PairIssueError> {
+    check_pair_caller_retirement(kernel, authorization).await?;
     let key_id = DeviceKeyId::new(key_id).map_err(PairIssueError::BadInput)?;
     let publication = kernel.profile_cache.lock_pair_publication().await;
     let captured = match authorization {

@@ -33,6 +33,7 @@ use crate::Kernel;
 use crate::pair_token::DurablePairTokenStore;
 
 mod gateway_fence;
+mod live_authority;
 mod profile_binding;
 
 async fn fixture() -> (TempDir, Arc<Kernel>) {

@@ -425,6 +425,7 @@ async fn worker_rejects_a_cached_listener_with_a_different_os_port() {
         key.clone(),
         SharedTcpListener {
             listener: Arc::new(listener),
+            principal: worker.effective_principal(),
             holders: std::sync::atomic::AtomicUsize::new(1),
         },
     );

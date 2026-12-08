@@ -340,7 +340,10 @@ async fn queued_profile_operations_reject_a_replaced_authenticating_registration
     );
 }
 
-async fn assert_denied_profile_audits(kernel: &Kernel, audit: &mut astrid_events::EventReceiver) {
+pub(super) async fn assert_denied_profile_audits(
+    kernel: &Kernel,
+    audit: &mut astrid_events::EventReceiver,
+) {
     let mut methods = Vec::new();
     for _ in 0..2 {
         let audit = tokio::time::timeout(std::time::Duration::from_secs(2), audit.recv())
