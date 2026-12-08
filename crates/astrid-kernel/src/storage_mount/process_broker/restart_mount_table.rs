@@ -1,6 +1,6 @@
 //! Read-only Linux mount-table evidence for restart diagnostics.
 
-use std::{io, os::unix::ffi::OsStrExt as _, path::Path};
+use std::{ffi::OsStr, io, os::unix::ffi::OsStrExt as _, path::Path};
 
 pub(super) struct MountTable {
     paths: Vec<Vec<u8>>,
@@ -55,6 +55,12 @@ impl MountTable {
             return Err(invalid_table());
         }
         Ok(Self { paths })
+    }
+
+    pub(super) fn has_mount_in_subtree(&self, root: &Path) -> bool {
+        self.paths
+            .iter()
+            .any(|path| Path::new(OsStr::from_bytes(path)).starts_with(root))
     }
 
     pub(super) fn at(&self, path: &Path) -> MountObservation {
@@ -155,6 +161,23 @@ mod tests {
                 assert!(!may_probe_mountpoints(workspace, owner, Some(false)));
             }
         }
+    }
+
+    #[test]
+    fn subtree_observation_includes_nested_mounts_and_excludes_sibling_prefixes() {
+        let table = MountTable::parse(
+            concat!(
+                "24 1 0:2 / / rw - ext4 /dev/root rw\n",
+                "25 24 0:3 / /projections/retained/workspace/nested rw - tmpfs tmpfs rw\n",
+                "26 24 0:4 / /projections/other-root rw - tmpfs tmpfs rw\n",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert!(table.has_mount_in_subtree(Path::new("/projections/retained")));
+        assert!(table.has_mount_in_subtree(Path::new("/projections/other-root")));
+        assert!(!table.has_mount_in_subtree(Path::new("/projections/other")));
+        assert!(!table.has_mount_in_subtree(Path::new("/projections/retained/owner")));
     }
 
     #[test]
