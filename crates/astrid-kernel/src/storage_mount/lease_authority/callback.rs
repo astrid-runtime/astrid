@@ -23,6 +23,17 @@ pub(crate) fn render_result<S, E, Reply, Success, Failure>(
     }
 }
 
+/// Keep the request correlation value alongside the converted outcome.
+pub(crate) fn convert_reply<Id, Input, Output, Convert>(
+    request: Id, outcome: Input, convert: Convert,
+) -> (reply: (Id, Output))
+    where Convert: FnOnce(Input) -> Output,
+    requires convert.requires((outcome,)),
+    ensures reply.0 == request, convert.ensures((outcome,), reply.1),
+{
+    (request, convert(outcome))
+}
+
 /// Advance only over the bytes reported written by a successful poll.
 pub(crate) fn reply_remainder(bytes: &[u8], written: usize) -> (out: Option<&[u8]>)
     ensures

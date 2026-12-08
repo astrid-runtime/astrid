@@ -173,6 +173,22 @@ fn mount_completion_renders_the_original_backend_result<S, E, Account>(
     )
 }
 
+fn mount_reply_retains_request_and_backend_error<E>(
+    request: u64, error: E,
+) -> (reply: (u64, Result<(), E>))
+    ensures reply == (request, Err(error)),
+{
+    let outcome = storage_callback::render_result(Err::<(), E>(error),
+        |value: ()| -> (result: Result<(), E>) ensures result == Ok(value) { Ok(value) },
+        |error: E| -> (result: Result<(), E>) ensures result == Err(error) { Err(error) },
+    );
+    storage_callback::convert_reply(request, outcome,
+        |outcome: Result<(), E>| -> (converted: Result<(), E>)
+            ensures converted == outcome
+        { outcome },
+    )
+}
+
 fn decoded_volume_query_uses_its_own_backing(
     request: u64, token: u64, expected: u64,
     lease: Destinations<u64, u64, u64>, live: bool,

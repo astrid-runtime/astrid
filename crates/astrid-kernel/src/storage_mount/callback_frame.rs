@@ -210,7 +210,20 @@ async fn poll_reply<T>(
 }
 
 pub(super) fn response_v2(response: StorageFilesystemResponseV1) -> StorageFilesystemResponseV2 {
-    let outcome = match response.outcome {
+    let (request_id, outcome) = super::lease_authority::callback::convert_reply(
+        response.request_id,
+        response.outcome,
+        outcome_v2,
+    );
+    StorageFilesystemResponseV2 {
+        protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V2,
+        request_id,
+        outcome,
+    }
+}
+
+fn outcome_v2(outcome: StorageFilesystemOutcomeV1) -> StorageFilesystemOutcomeV2 {
+    match outcome {
         StorageFilesystemOutcomeV1::Success(success) => {
             StorageFilesystemOutcomeV2::Success(match success {
                 StorageFilesystemSuccessV1::Done => StorageFilesystemSuccessV2::Done,
@@ -231,10 +244,5 @@ pub(super) fn response_v2(response: StorageFilesystemResponseV1) -> StorageFiles
         StorageFilesystemOutcomeV1::Failure(failure) => {
             StorageFilesystemOutcomeV2::Failure(failure)
         },
-    };
-    StorageFilesystemResponseV2 {
-        protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V2,
-        request_id: response.request_id,
-        outcome,
     }
 }
