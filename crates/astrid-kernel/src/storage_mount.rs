@@ -820,10 +820,12 @@ async fn serve_listener(
                             kernel.upgrade(), stream, || state.connections.admit_owned(), drop,
                         ) else { break };
                         let state = Arc::clone(&state);
-                        connections.spawn(handle_connection(kernel, state, MountedConnection {
-                            stream,
-                            permit,
-                        }));
+                        lease_authority::retirement::start_connection(
+                            (kernel, stream, permit),
+                            |kernel, stream, permit| connections.spawn(handle_connection(
+                                kernel, state, MountedConnection { stream, permit },
+                            )),
+                        );
                     },
                     Err(error)
                         if matches!(
@@ -889,7 +891,7 @@ async fn handle_connection(
     pause_worker_for_test(&state.connection_exit_test_gate).await;
     let MountedConnection { stream, permit } = connection;
     lease_authority::retirement::close_before_release(stream, permit, drop, |permit, ()| {
-        drop(permit)
+        drop(permit);
     });
 }
 

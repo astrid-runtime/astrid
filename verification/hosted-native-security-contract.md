@@ -543,7 +543,8 @@ seals admission, and joins all connection tasks before dropping the handle
 and releasing the sender. Every accepted connection also carries a
 permit on its own lease's connection gate. The checked admission adapter
 forwards the original accepted stream only with the issuing kernel and the
-permit returned by that gate. A refused stream is passed to the close adapter
+permit returned by that gate. The checked start adapter passes those same
+operands to task creation. A refused stream is passed to the close adapter
 before the listener exits its accept loop. A connection owns its socket ahead
 of that permit in Rust drop order and calls the checked close sequence on
 orderly exit. Revocation waits for drained

@@ -153,6 +153,18 @@ pub(crate) fn handoff_connection<K, S, P, Admit, Close>(
     }
 }
 
+/// Pass the admitted kernel, stream and permit unchanged to task creation.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn start_connection<K, S, P, T, Start>(admitted: (K, S, P), start: Start)
+    -> (task: T)
+    where Start: FnOnce(K, S, P) -> T,
+    requires start.requires(admitted),
+    ensures start.ensures(admitted, task),
+{
+    let (kernel, stream, permit) = admitted;
+    start(kernel, stream, permit)
+}
+
 /// Close the native transport before making exit observable to waiters.
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) fn close_before_release<L, E, Receipt, Close, Signal>(

@@ -43,6 +43,12 @@ fn admitted_connection_closes_its_stream_before_releasing_its_permit(
     );
     let Some((owner, socket, drain_permit)) = admitted else { return false; };
     assert(owner == kernel);
+    let (socket, drain_permit) = crate::mount_retirement::start_connection(
+        (owner, socket, drain_permit),
+        |_owner: u64, socket: u64, permit: u64| -> (task: (u64, u64))
+            ensures task == (socket, permit)
+        { (socket, permit) },
+    );
     crate::mount_retirement::close_before_release(
         socket, drain_permit,
         |socket: u64| -> (closed: u64)
