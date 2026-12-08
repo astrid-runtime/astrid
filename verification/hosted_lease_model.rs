@@ -189,6 +189,23 @@ fn mount_reply_retains_request_and_backend_error<E>(
     )
 }
 
+fn v2_mount_reply_preserves_written_length(request: u64, length: u64)
+    -> (reply: (u64, crate::mount_wire_reply::StorageFilesystemOutcomeV2))
+    ensures reply.0 == request,
+        reply.1 == crate::mount_wire_reply::StorageFilesystemOutcomeV2::Success(
+            crate::mount_wire_reply::StorageFilesystemSuccessV2::Written(length)),
+{
+    use crate::mount_wire_reply::*;
+    storage_callback::convert_reply(request,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(length)),
+        |outcome: StorageFilesystemOutcomeV1| -> (converted: StorageFilesystemOutcomeV2)
+            ensures outcome matches StorageFilesystemOutcomeV1::Success(
+                StorageFilesystemSuccessV1::Written(value)) ==>
+                converted == StorageFilesystemOutcomeV2::Success(StorageFilesystemSuccessV2::Written(value))
+        { outcome.into_v2(|_| String::new()) },
+    )
+}
+
 fn decoded_volume_query_uses_its_own_backing(
     request: u64, token: u64, expected: u64,
     lease: Destinations<u64, u64, u64>, live: bool,

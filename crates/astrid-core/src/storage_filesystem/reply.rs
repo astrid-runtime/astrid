@@ -1,0 +1,148 @@
+//! Native mount wire outcomes shared with the verifier.
+
+use crate::storage_filesystem::StorageFilesystemEntryKindV1;
+#[cfg(not(verus_keep_ghost))]
+use serde::{Deserialize, Serialize};
+use vstd::prelude::*;
+
+verus! {
+
+/// Provider-independent filesystem metadata.
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
+pub struct StorageFilesystemEntryV1 {
+    /// Final UTF-8 path segment.
+    pub name: String,
+    /// Entry kind.
+    pub kind: StorageFilesystemEntryKindV1,
+    /// Logical file length, or zero for a directory.
+    pub logical_bytes: u64,
+}
+
+/// Successful filesystem result.
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "kebab-case", tag = "result", content = "value"))]
+pub enum StorageFilesystemSuccessV1 {
+    /// Operation completed without a value.
+    Done,
+    /// One entry was found.
+    Entry(StorageFilesystemEntryV1),
+    /// Directory children in canonical order.
+    Entries(Vec<StorageFilesystemEntryV1>),
+    /// Exact bytes read.
+    Data(Vec<u8>),
+    /// A write published this exact logical file length.
+    Written(u64),
+}
+
+/// Version-two successful result with bounded base64 byte payloads.
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "kebab-case", tag = "result", content = "value"))]
+pub enum StorageFilesystemSuccessV2 {
+    /// Operation completed without a value.
+    Done,
+    /// One entry was found.
+    Entry(StorageFilesystemEntryV1),
+    /// Directory children in canonical order.
+    Entries(Vec<StorageFilesystemEntryV1>),
+    /// Exact bytes read as standard base64 with padding.
+    Data {
+        /// Standard base64 with padding.
+        data_base64: String,
+    },
+    /// A write published this exact logical file length.
+    Written(u64),
+}
+
+/// Stable error returned to native filesystem adapters.
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
+pub struct StorageFilesystemFailureV1 {
+    /// Stable code mapped to the native provider's closest errno/status.
+    pub code: String,
+    /// Bounded diagnostic safe to log locally.
+    pub message: String,
+}
+
+/// One callback result.
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "kebab-case", tag = "status", content = "detail"))]
+pub enum StorageFilesystemOutcomeV1 {
+    /// The operation completed.
+    Success(StorageFilesystemSuccessV1),
+    /// The operation failed without changing lease authority.
+    Failure(StorageFilesystemFailureV1),
+}
+
+/// One response on a private mount callback endpoint.
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
+pub struct StorageFilesystemResponseV1 {
+    /// Exact protocol version.
+    pub protocol_version: u16,
+    /// Correlation identity copied from the request.
+    pub request_id: String,
+    /// Operation result.
+    pub outcome: StorageFilesystemOutcomeV1,
+}
+
+/// One version-two callback result.
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "kebab-case", tag = "status", content = "detail"))]
+pub enum StorageFilesystemOutcomeV2 {
+    /// The operation completed.
+    Success(StorageFilesystemSuccessV2),
+    /// The operation failed without changing lease authority.
+    Failure(StorageFilesystemFailureV1),
+}
+
+/// One version-two response on a private mount callback endpoint.
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
+pub struct StorageFilesystemResponseV2 {
+    /// Exact protocol version.
+    pub protocol_version: u16,
+    /// Correlation identity copied from the request.
+    pub request_id: String,
+    /// Operation result.
+    pub outcome: StorageFilesystemOutcomeV2,
+}
+
+impl StorageFilesystemOutcomeV1 {
+    /// Convert the wire variant and encode only the original read bytes.
+    pub fn into_v2<Encode>(self, encode: Encode) -> (out: StorageFilesystemOutcomeV2)
+        where Encode: FnOnce(Vec<u8>) -> String,
+        requires self matches Self::Success(StorageFilesystemSuccessV1::Data(bytes))
+            ==> encode.requires((bytes,)),
+        ensures match self {
+            Self::Failure(error) => out == StorageFilesystemOutcomeV2::Failure(error),
+            Self::Success(StorageFilesystemSuccessV1::Done) =>
+                out == StorageFilesystemOutcomeV2::Success(StorageFilesystemSuccessV2::Done),
+            Self::Success(StorageFilesystemSuccessV1::Entry(entry)) =>
+                out == StorageFilesystemOutcomeV2::Success(StorageFilesystemSuccessV2::Entry(entry)),
+            Self::Success(StorageFilesystemSuccessV1::Entries(entries)) =>
+                out == StorageFilesystemOutcomeV2::Success(StorageFilesystemSuccessV2::Entries(entries)),
+            Self::Success(StorageFilesystemSuccessV1::Written(length)) =>
+                out == StorageFilesystemOutcomeV2::Success(StorageFilesystemSuccessV2::Written(length)),
+            Self::Success(StorageFilesystemSuccessV1::Data(bytes)) =>
+                out matches StorageFilesystemOutcomeV2::Success(
+                    StorageFilesystemSuccessV2::Data { data_base64 }
+                ) && encode.ensures((bytes,), data_base64),
+        },
+    {
+        match self {
+            Self::Failure(error) => StorageFilesystemOutcomeV2::Failure(error),
+            Self::Success(success) => StorageFilesystemOutcomeV2::Success(match success {
+                StorageFilesystemSuccessV1::Done => StorageFilesystemSuccessV2::Done,
+                StorageFilesystemSuccessV1::Entry(entry) => StorageFilesystemSuccessV2::Entry(entry),
+                StorageFilesystemSuccessV1::Entries(entries) => StorageFilesystemSuccessV2::Entries(entries),
+                StorageFilesystemSuccessV1::Written(length) => StorageFilesystemSuccessV2::Written(length),
+                StorageFilesystemSuccessV1::Data(bytes) => {
+                    StorageFilesystemSuccessV2::Data { data_base64: encode(bytes) }
+                },
+            }),
+        }
+    }
+}
+
+}

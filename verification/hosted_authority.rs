@@ -217,6 +217,9 @@ mod storage_subtree;
 
 #[path = "../crates/astrid-core/src/storage_filesystem/operation.rs"]
 pub mod storage_filesystem;
+#[path = "../crates/astrid-core/src/storage_filesystem/reply.rs"]
+mod mount_wire_reply;
+
 
 #[path = "../crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"]
 mod storage_callback;

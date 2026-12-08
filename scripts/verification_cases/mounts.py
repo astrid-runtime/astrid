@@ -18,6 +18,16 @@ from .common import (
 def consumer_defects():
     retirement = Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs")
     yield (
+        "V2 mount reply can change the written length",
+        Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
+        lambda text: replace_once(
+            text,
+            "out == StorageFilesystemOutcomeV2::Success(StorageFilesystemSuccessV2::Written(length)),",
+            "out is Success,",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    yield (
         "V2 mount reply can lose request correlation",
         LEASE_CALLBACK,
         lambda text: replace_once(

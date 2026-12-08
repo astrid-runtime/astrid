@@ -199,22 +199,16 @@ fn canonical_challenge_path(path: &Path) -> Result<String, String> {
 }
 
 mod operation;
+mod reply;
 pub use operation::{
     CAPSULE_PUBLICATIONS_PREFIX, CAPSULES_PREFIX, StorageFilesystemEntryKindV1,
     StorageFilesystemOperationV1, relative_path, starts_with_component,
 };
-
-/// Provider-independent filesystem metadata.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct StorageFilesystemEntryV1 {
-    /// Final UTF-8 path segment.
-    pub name: String,
-    /// Entry kind.
-    pub kind: StorageFilesystemEntryKindV1,
-    /// Logical file length, or zero for a directory.
-    pub logical_bytes: u64,
-}
+pub use reply::{
+    StorageFilesystemEntryV1, StorageFilesystemFailureV1, StorageFilesystemOutcomeV1,
+    StorageFilesystemOutcomeV2, StorageFilesystemResponseV1, StorageFilesystemResponseV2,
+    StorageFilesystemSuccessV1, StorageFilesystemSuccessV2,
+};
 
 /// One authenticated request on a private mount callback endpoint.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -310,95 +304,6 @@ pub struct StorageFilesystemRequestV2 {
     pub lease_token: String,
     /// Requested operation.
     pub operation: StorageFilesystemOperationV2,
-}
-
-/// Successful filesystem result.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case", tag = "result", content = "value")]
-pub enum StorageFilesystemSuccessV1 {
-    /// Operation completed without a value.
-    Done,
-    /// One entry was found.
-    Entry(StorageFilesystemEntryV1),
-    /// Directory children in canonical order.
-    Entries(Vec<StorageFilesystemEntryV1>),
-    /// Exact bytes read.
-    Data(Vec<u8>),
-    /// A write published this exact logical file length.
-    Written(u64),
-}
-
-/// Version-two successful result with bounded base64 byte payloads.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case", tag = "result", content = "value")]
-pub enum StorageFilesystemSuccessV2 {
-    /// Operation completed without a value.
-    Done,
-    /// One entry was found.
-    Entry(StorageFilesystemEntryV1),
-    /// Directory children in canonical order.
-    Entries(Vec<StorageFilesystemEntryV1>),
-    /// Exact bytes read as standard base64 with padding.
-    Data {
-        /// Standard base64 with padding.
-        data_base64: String,
-    },
-    /// A write published this exact logical file length.
-    Written(u64),
-}
-
-/// Stable error returned to native filesystem adapters.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct StorageFilesystemFailureV1 {
-    /// Stable code mapped to the native provider's closest errno/status.
-    pub code: String,
-    /// Bounded diagnostic safe to log locally.
-    pub message: String,
-}
-
-/// One callback result.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case", tag = "status", content = "detail")]
-pub enum StorageFilesystemOutcomeV1 {
-    /// The operation completed.
-    Success(StorageFilesystemSuccessV1),
-    /// The operation failed without changing lease authority.
-    Failure(StorageFilesystemFailureV1),
-}
-
-/// One response on a private mount callback endpoint.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct StorageFilesystemResponseV1 {
-    /// Exact protocol version.
-    pub protocol_version: u16,
-    /// Correlation identity copied from the request.
-    pub request_id: String,
-    /// Operation result.
-    pub outcome: StorageFilesystemOutcomeV1,
-}
-
-/// One version-two callback result.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case", tag = "status", content = "detail")]
-pub enum StorageFilesystemOutcomeV2 {
-    /// The operation completed.
-    Success(StorageFilesystemSuccessV2),
-    /// The operation failed without changing lease authority.
-    Failure(StorageFilesystemFailureV1),
-}
-
-/// One version-two response on a private mount callback endpoint.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct StorageFilesystemResponseV2 {
-    /// Exact protocol version.
-    pub protocol_version: u16,
-    /// Correlation identity copied from the request.
-    pub request_id: String,
-    /// Operation result.
-    pub outcome: StorageFilesystemOutcomeV2,
 }
 
 #[cfg(test)]

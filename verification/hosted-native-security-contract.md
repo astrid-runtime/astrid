@@ -346,8 +346,11 @@ update to the native atomic store adapter and returns the exact backend
 result. Failed operations and reads pass no update. The checked renderer passes
 that result's exact payload to the corresponding success or error adapter.
 The V2 response handoff preserves the request correlation value while passing
-the original outcome to its converter. Native error formatting, base64
-encoding and transport remain adapter obligations.
+the original outcome to its converter. The production wire conversion
+preserves the failure record and all non-byte success payloads exactly.
+For a byte result it passes the original buffer to the encoder and returns
+the encoder's string. Native error formatting, base64 correctness and
+transport remain adapter obligations.
 The trace consumer connects
 the sink's result to the issued scope and operation under the observed phase,
 liveness and credential conditions.

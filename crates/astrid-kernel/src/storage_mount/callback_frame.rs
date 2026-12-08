@@ -10,7 +10,7 @@ use astrid_core::storage_filesystem::{
     STORAGE_FILESYSTEM_PROTOCOL_V2, StorageFilesystemFailureV1, StorageFilesystemOperationV1,
     StorageFilesystemOperationV2, StorageFilesystemOutcomeV1, StorageFilesystemOutcomeV2,
     StorageFilesystemRequestV1, StorageFilesystemRequestV2, StorageFilesystemResponseV1,
-    StorageFilesystemResponseV2, StorageFilesystemSuccessV1, StorageFilesystemSuccessV2,
+    StorageFilesystemResponseV2,
 };
 use base64::Engine as _;
 use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
@@ -213,36 +213,13 @@ pub(super) fn response_v2(response: StorageFilesystemResponseV1) -> StorageFiles
     let (request_id, outcome) = super::lease_authority::callback::convert_reply(
         response.request_id,
         response.outcome,
-        outcome_v2,
+        |outcome: StorageFilesystemOutcomeV1| {
+            outcome.into_v2(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+        },
     );
     StorageFilesystemResponseV2 {
         protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V2,
         request_id,
         outcome,
-    }
-}
-
-fn outcome_v2(outcome: StorageFilesystemOutcomeV1) -> StorageFilesystemOutcomeV2 {
-    match outcome {
-        StorageFilesystemOutcomeV1::Success(success) => {
-            StorageFilesystemOutcomeV2::Success(match success {
-                StorageFilesystemSuccessV1::Done => StorageFilesystemSuccessV2::Done,
-                StorageFilesystemSuccessV1::Entry(entry) => {
-                    StorageFilesystemSuccessV2::Entry(entry)
-                },
-                StorageFilesystemSuccessV1::Entries(entries) => {
-                    StorageFilesystemSuccessV2::Entries(entries)
-                },
-                StorageFilesystemSuccessV1::Data(data) => StorageFilesystemSuccessV2::Data {
-                    data_base64: base64::engine::general_purpose::STANDARD.encode(data),
-                },
-                StorageFilesystemSuccessV1::Written(length) => {
-                    StorageFilesystemSuccessV2::Written(length)
-                },
-            })
-        },
-        StorageFilesystemOutcomeV1::Failure(failure) => {
-            StorageFilesystemOutcomeV2::Failure(failure)
-        },
     }
 }
