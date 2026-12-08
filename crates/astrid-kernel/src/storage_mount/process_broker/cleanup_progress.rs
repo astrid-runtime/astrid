@@ -35,6 +35,26 @@ pub(super) fn complete(_previous: &RevokedProjection, root_removed: bool) -> (cl
     root_removed
 }
 
+/// An unmount command error can be benign only when a fresh probe sees absence.
+pub(super) fn after_unmount_error<E>(still_mounted: bool, error: E) -> (result: Result<(),E>)
+    ensures result == if still_mounted { Err(error) } else { Ok(()) },
+{
+    if still_mounted { Err(error) } else { Ok(()) }
+}
+
+pub(super) enum UnmountPoll { Complete, Expired, Pending }
+
+pub(super) fn poll_unmount(still_mounted: bool, deadline_elapsed: bool) -> (next: UnmountPoll)
+    ensures
+        next is Complete <==> !still_mounted,
+        next is Expired <==> still_mounted && deadline_elapsed,
+        next is Pending <==> still_mounted && !deadline_elapsed,
+{
+    if !still_mounted { UnmountPoll::Complete }
+    else if deadline_elapsed { UnmountPoll::Expired }
+    else { UnmountPoll::Pending }
+}
+
 #[cfg(verus_keep_ghost)]
 fn cleanup_requires_each_native_observation(
     providers: bool, mounts: bool, leases: bool, root: bool,

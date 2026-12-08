@@ -152,25 +152,30 @@ async fn ensure_unmounted(mountpoint: &Path) -> Result<(), String> {
         return Ok(());
     }
     if let Err(error) = unmount_known_projection_path(mountpoint).await {
-        if !native_projection_mount_is_active(mountpoint)? {
-            return Ok(());
-        }
-        return Err(error);
+        return cleanup_progress::after_unmount_error(
+            native_projection_mount_is_active(mountpoint)?,
+            error,
+        );
     }
     let deadline = tokio::time::Instant::now()
         .checked_add(UNMOUNT_CONFIRM_TIMEOUT)
         .unwrap_or_else(tokio::time::Instant::now);
     loop {
-        if !native_projection_mount_is_active(mountpoint)? {
-            return Ok(());
+        match cleanup_progress::poll_unmount(
+            native_projection_mount_is_active(mountpoint)?,
+            tokio::time::Instant::now() >= deadline,
+        ) {
+            cleanup_progress::UnmountPoll::Complete => return Ok(()),
+            cleanup_progress::UnmountPoll::Expired => {
+                return Err(format!(
+                    "projection mountpoint remains mounted: {}",
+                    mountpoint.display()
+                ));
+            },
+            cleanup_progress::UnmountPoll::Pending => {
+                tokio::time::sleep(UNMOUNT_CONFIRM_INTERVAL).await;
+            },
         }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(format!(
-                "projection mountpoint remains mounted: {}",
-                mountpoint.display()
-            ));
-        }
-        tokio::time::sleep(UNMOUNT_CONFIRM_INTERVAL).await;
     }
 }
 

@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "projection unmount accepts a still-mounted path at the deadline",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
+            lambda text: replace_once(text, "else if deadline_elapsed { UnmountPoll::Expired }", "else if deadline_elapsed { UnmountPoll::Complete }"),
+        ),
+        (
             "projection snapshot omits a resolved owner lease",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
             lambda text: replace_once(text, "if let Some(lease) = owner { snapshot.push(lease); }", ""),

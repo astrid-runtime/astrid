@@ -882,3 +882,10 @@ lookup skips missing entries for idempotence and checks each present row's
 embedded mount ID against the requested ID. The checked snapshot retains each
 resolved lease in role order for sealing before asynchronous retirement
 begins. The native registry supplies the lookup observations.
+
+The unmount confirmation decision succeeds only on a native absence
+observation. An unmount command error is preserved while the mount remains
+visible. If a successful command leaves the mount visible, the decision keeps
+polling until the deadline and then fails closed. The Windows inspection
+currently checks path metadata after provider exit. Relating that observation
+to WinFsp detachment remains a separate obligation.
