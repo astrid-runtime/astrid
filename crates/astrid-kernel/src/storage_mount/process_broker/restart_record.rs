@@ -158,6 +158,29 @@ impl LaunchRecord {
                 .is_none_or(|identity| empty(SHARED_MOUNTPOINT, identity))
     }
 
+    fn root_inventory_matches(&self, root: &Path) -> bool {
+        let names = [
+            RECORD_NAME,
+            WORKSPACE_MOUNTPOINT,
+            OWNER_MOUNTPOINT,
+            ProviderRole::Workspace.receipt_name(),
+            ProviderRole::Owner.receipt_name(),
+            SHARED_MOUNTPOINT,
+            ProviderRole::Shared.receipt_name(),
+        ];
+        let count = if self.mountpoints.fleet_shared.is_some() {
+            names.len()
+        } else {
+            5
+        };
+        astrid_core::platform_fs::observe_private_directory_inventory(
+            root,
+            self.root_identity,
+            &names[..count],
+        )
+        .is_ok_and(|matches| matches)
+    }
+
     fn observe_parent(&self) -> ProcessObservation {
         observe_process(self.parent_pid, &self.parent_start)
     }
@@ -469,8 +492,9 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
                     if all_processes_gone {
                         let original_empty_mountpoints =
                             record.has_original_empty_mountpoints(&root);
+                        let expected_root_inventory = record.root_inventory_matches(&root);
                         tracing::debug!(
-                            projection = %record.projection, original_empty_mountpoints,
+                            projection = %record.projection, original_empty_mountpoints, expected_root_inventory,
                             "Inspected original unmounted projection directories"
                         );
                     }
@@ -808,6 +832,26 @@ mod tests {
             std::fs::read(root.join("retained/unrecorded-data")).unwrap(),
             b"preserve"
         );
+    }
+
+    #[test]
+    fn restart_rejects_an_unrecorded_root_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        let projection = uuid::Uuid::new_v4();
+        let root = directory.path().join(projection.simple().to_string());
+        astrid_core::platform_fs::ensure_private_directory(&root).unwrap();
+        let layout = prepare_test_layout(&root);
+        record_launch(&root, projection, 42, "daemon", &layout).unwrap();
+        let record = read_launch(&root).unwrap();
+        assert!(!record.root_inventory_matches(&root));
+        for role in [ProviderRole::Owner, ProviderRole::Workspace] {
+            std::fs::write(root.join(role.receipt_name()), b"fixture").unwrap();
+        }
+        assert!(record.root_inventory_matches(&root));
+        let extra = root.join("unrecorded");
+        std::fs::write(&extra, b"retain").unwrap();
+        assert!(!record.root_inventory_matches(&root));
+        assert_eq!(std::fs::read(extra).unwrap(), b"retain");
     }
 
     #[test]

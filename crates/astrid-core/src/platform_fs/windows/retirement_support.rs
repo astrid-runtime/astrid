@@ -200,10 +200,11 @@ pub(crate) fn list_child_entries(directory: &File) -> io::Result<Vec<ListedEntry
     Ok(names)
 }
 
-/// Check for a first child without walking or allocating the entire directory.
-pub(super) fn directory_is_empty(directory: &File) -> io::Result<bool> {
+/// Compare a bounded expected inventory without accumulating unexpected entries.
+pub(super) fn directory_names_match(directory: &File, names: &[&str]) -> io::Result<bool> {
     let parent_volume = volume_serial_number(directory)?;
     let mut restart = true;
+    let mut missing = names.to_vec();
     let mut buffer = ListingBuffer::new();
     loop {
         match query_directory(
@@ -211,11 +212,17 @@ pub(super) fn directory_is_empty(directory: &File) -> io::Result<bool> {
             buffer.bytes_mut(),
             restart,
         )? {
-            Query::Done => return Ok(true),
+            Query::Done => return Ok(missing.is_empty()),
             Query::Grow => buffer.grow()?,
             Query::Entries(used) => {
-                if !parse_directory_buffer(&buffer.bytes()[..used], parent_volume)?.is_empty() {
-                    return Ok(false);
+                for entry in parse_directory_buffer(&buffer.bytes()[..used], parent_volume)? {
+                    let Some(index) = missing
+                        .iter()
+                        .position(|name| entry.name == OsStr::new(name))
+                    else {
+                        return Ok(false);
+                    };
+                    missing.swap_remove(index);
                 }
                 restart = false;
             },

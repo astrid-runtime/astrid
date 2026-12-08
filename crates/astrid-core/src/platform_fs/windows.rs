@@ -33,7 +33,7 @@ pub(crate) mod retirement_support;
 pub use captured_directory::CapturedDirectory;
 pub(super) use captured_directory::{
     observe_empty_private_child_directory, observe_private_child_directory,
-    private_directory_identity,
+    observe_private_directory_inventory, private_directory_identity,
 };
 pub use io::{create_new_private_file, create_new_private_file_shared};
 
