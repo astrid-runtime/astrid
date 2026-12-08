@@ -673,6 +673,53 @@ pub fn private_directory_identity(path: &Path) -> io::Result<DirectoryIdentity> 
     }
 }
 
+/// Compare a private child directory under an observed parent with its recorded identity.
+///
+/// # Errors
+///
+/// Returns an error if validation, the relative open, or the mount boundary
+/// check fails, or if the parent no longer has the supplied identity.
+#[cfg(unix)]
+pub fn observe_private_child_directory(
+    parent: &Path,
+    parent_identity: DirectoryIdentity,
+    name: &str,
+    child_identity: DirectoryIdentity,
+) -> io::Result<bool> {
+    use nix::fcntl::{OFlag, openat};
+    use nix::sys::stat::Mode;
+    use std::os::unix::fs::MetadataExt as _;
+    use std::path::Component;
+
+    let mut components = Path::new(name).components();
+    if !matches!(components.next(), Some(Component::Normal(leaf)) if leaf == name)
+        || components.next().is_some()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid private child name",
+        ));
+    }
+
+    let directory = open_directory_no_follow_unix(parent)?;
+    validate_open_private_directory_unix(&directory, parent)?;
+    let metadata = directory.metadata()?;
+    if DirectoryIdentity::from_unix_inode(metadata.dev(), metadata.ino()) != parent_identity {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "private parent identity changed",
+        ));
+    }
+
+    let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let child =
+        std::fs::File::from(openat(&directory, name, flags, Mode::empty()).map_err(nix_io_error)?);
+    mount_boundary::MountBoundary::new(&directory)?.validate(&child)?;
+    validate_open_private_directory_unix(&child, &parent.join(name))?;
+    let metadata = child.metadata()?;
+    Ok(DirectoryIdentity::from_unix_inode(metadata.dev(), metadata.ino()) == child_identity)
+}
+
 #[cfg(unix)]
 fn validate_private_directory_unix(path: &Path) -> io::Result<()> {
     let directory = open_directory_no_follow_unix(path)?;

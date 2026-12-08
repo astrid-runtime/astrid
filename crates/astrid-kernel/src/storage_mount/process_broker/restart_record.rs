@@ -53,7 +53,45 @@ enum ParentObservation {
     Unavailable,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum MountpointObservation {
+    #[cfg(unix)]
+    RecordedDirectory,
+    #[cfg(unix)]
+    DifferentDirectory,
+    Unavailable,
+}
+
 impl LaunchRecord {
+    #[cfg(unix)]
+    fn observe_mountpoint(
+        &self,
+        root: &Path,
+        name: &str,
+        identity: DirectoryIdentity,
+    ) -> MountpointObservation {
+        match astrid_core::platform_fs::observe_private_child_directory(
+            root,
+            self.root_identity,
+            name,
+            identity,
+        ) {
+            Ok(true) => MountpointObservation::RecordedDirectory,
+            Ok(false) => MountpointObservation::DifferentDirectory,
+            Err(_) => MountpointObservation::Unavailable,
+        }
+    }
+
+    #[cfg(windows)]
+    fn observe_mountpoint(
+        &self,
+        _root: &Path,
+        _name: &str,
+        _identity: DirectoryIdentity,
+    ) -> MountpointObservation {
+        MountpointObservation::Unavailable
+    }
+
     fn observe_parent(&self) -> ParentObservation {
         match parent_start_identity(self.parent_pid).as_deref() {
             Some(start) if start == self.parent_start => ParentObservation::SameInstance,
@@ -98,7 +136,11 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
                 Ok(record) => tracing::warn!(
                     projection = %record.projection,
                     parent_pid = record.parent_pid,
-                    fleet_shared = record.mountpoints.fleet_shared.is_some(),
+                    workspace = ?record.observe_mountpoint(&root, WORKSPACE_MOUNTPOINT, record.mountpoints.workspace),
+                    owner_home = ?record.observe_mountpoint(&root, OWNER_MOUNTPOINT, record.mountpoints.home),
+                    fleet_shared = ?record.mountpoints.fleet_shared.map(|identity| {
+                        record.observe_mountpoint(&root, SHARED_MOUNTPOINT, identity)
+                    }),
                     parent_observation = ?record.observe_parent(),
                     "Found a retained process projection launch at startup"
                 ),
@@ -228,6 +270,27 @@ mod tests {
         assert_eq!(read_launch(&root).unwrap().projection, projection);
         assert!(root.is_dir());
     }
+    #[cfg(unix)]
+    #[test]
+    fn observes_only_the_original_underlying_mountpoint_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let projection = uuid::Uuid::new_v4();
+        let root = directory.path().join(projection.simple().to_string());
+        astrid_core::platform_fs::ensure_private_directory(&root).unwrap();
+        let layout = prepare_test_layout(&root);
+        record_launch(&root, projection, 42, "start-instance", &layout).unwrap();
+        let record = read_launch(&root).unwrap();
+        let check =
+            || record.observe_mountpoint(&root, WORKSPACE_MOUNTPOINT, record.mountpoints.workspace);
+        assert_eq!(check(), MountpointObservation::RecordedDirectory);
+
+        let retained = root.join("retained");
+        std::fs::rename(&layout.workspace, &retained).unwrap();
+        assert_eq!(check(), MountpointObservation::Unavailable);
+        astrid_core::platform_fs::ensure_private_directory(&layout.workspace).unwrap();
+        assert_eq!(check(), MountpointObservation::DifferentDirectory);
+    }
+
     #[test]
     fn copied_record_does_not_classify_a_replacement_root() {
         let directory = tempfile::tempdir().unwrap();
