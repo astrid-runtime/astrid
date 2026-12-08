@@ -27,7 +27,8 @@ mod publication;
 #[cfg(test)]
 use crate::route::MAX_SUBSCRIPTION_BUDGET_BYTES;
 
-use crate::event::AstridEvent;
+use crate::event::{AstridEvent, EventMetadata};
+use crate::ipc::IpcMessage;
 use crate::route::{
     PrincipalKey, RouteAdmissionGate, RouteEntry, RouteKey, RoutedEventReceiver,
     SubscriptionRepAllocator, TopicMatcher,
@@ -103,6 +104,7 @@ pub struct EventBus {
     ordered_delivery: crate::ordered_delivery::OrderedSlot,
     /// Registry for synchronous subscribers.
     registry: Arc<SubscriberRegistry>,
+    client_lifecycle: Arc<SubscriberRegistry>,
     native_prompts: Arc<native_prompt::NativePromptObservers>,
     native_grant_results: Arc<native_grant_result::NativeGrantResultObservers>,
     hosted_elicits: Option<Arc<hosted_elicit::Waiters>>,
@@ -146,6 +148,7 @@ impl EventBus {
             delivery_admitter: Arc::new(parking_lot::RwLock::new(None)),
             ordered_delivery: Arc::new(parking_lot::Mutex::new(None)),
             registry: Arc::new(SubscriberRegistry::new()),
+            client_lifecycle: Arc::new(SubscriberRegistry::new()),
             native_prompts: Arc::default(),
             native_grant_results: Arc::default(),
             hosted_elicits: None,
@@ -173,6 +176,35 @@ impl EventBus {
             .register(Arc::new(PermanentObserver { name, callback }));
     }
 
+    /// Observe host-owned listener lifecycle transitions synchronously.
+    ///
+    /// This observer is called only by the native listener publication path,
+    /// including Wasmtime's host-side socket adapter.
+    /// The callback must return quickly and must not own this event bus.
+    pub fn observe_client_lifecycle<F>(&self, name: &'static str, callback: F)
+    where
+        F: Fn(&AstridEvent) + Send + Sync + 'static,
+    {
+        self.client_lifecycle
+            .register(Arc::new(PermanentObserver { name, callback }));
+    }
+
+    /// Publish a lifecycle transition owned by a native listener.
+    ///
+    /// The usual IPC notification is preserved for diagnostic subscribers.
+    /// The connection accounting observer is selected by this host call.
+    pub fn publish_client_lifecycle(&self, metadata: EventMetadata, message: IpcMessage) {
+        let event = AstridEvent::Ipc { metadata, message };
+        let _ = self.publish_reserved_guarded(
+            (event, None, Some(&self.client_lifecycle)),
+            None,
+            None,
+            Vec::new(),
+            None,
+            || Some(()),
+        );
+    }
+
     /// Publish an event to all subscribers.
     ///
     /// This method broadcasts the event to all async subscribers and
@@ -195,7 +227,7 @@ impl EventBus {
         event: AstridEvent,
         acquire: impl FnOnce() -> Option<G>,
     ) -> Option<usize> {
-        self.publish_reserved_guarded((event, None), None, None, Vec::new(), None, acquire)
+        self.publish_reserved_guarded((event, None, None), None, None, Vec::new(), None, acquire)
     }
 
     fn requires_private_transport(&self, event: &AstridEvent) -> bool {
@@ -333,7 +365,7 @@ impl EventBus {
             .as_ref()
             .map_or_else(|| Ok(Vec::new()), |delivery| delivery.commit_guards())?;
         self.publish_reserved_guarded(
-            (publication.event, None),
+            (publication.event, None, None),
             delivery,
             handoff,
             guards,
@@ -350,13 +382,19 @@ impl EventBus {
         handoff: Option<crate::ordered_delivery::ReservedHandoff>,
         guards: Vec<crate::RouteCommitGuard>,
     ) -> usize {
-        self.publish_reserved_guarded((event, None), delivery, handoff, guards, None, || Some(()))
-            .unwrap_or(0)
+        self.publish_reserved_guarded((event, None, None), delivery, handoff, guards, None, || {
+            Some(())
+        })
+        .unwrap_or(0)
     }
 
     fn publish_reserved_guarded<G>(
         &self,
-        (mut event, publisher): (AstridEvent, Option<&KernelReplyPublisher>),
+        (mut event, publisher, native_observers): (
+            AstridEvent,
+            Option<&KernelReplyPublisher>,
+            Option<&SubscriberRegistry>,
+        ),
         delivery: Option<Box<dyn crate::ReservedEventDelivery>>,
         handoff: Option<crate::ordered_delivery::ReservedHandoff>,
         guards: Vec<crate::RouteCommitGuard>,
@@ -457,7 +495,9 @@ impl EventBus {
             0
         };
 
-        // Notify synchronous subscribers
+        if let Some(observers) = native_observers {
+            observers.notify(&event, self);
+        }
         self.registry.notify(&event, self);
 
         drop(publish_guard);
@@ -788,6 +828,7 @@ impl EventBus {
             .receiver_count()
             .saturating_add(self.unreserved_sender.receiver_count())
             .saturating_add(self.registry.len())
+            .saturating_add(self.client_lifecycle.len())
             .saturating_add(usize::from(
                 self.ordered_delivery
                     .lock()
@@ -822,6 +863,7 @@ impl Clone for EventBus {
             delivery_admitter: Arc::clone(&self.delivery_admitter),
             ordered_delivery: Arc::clone(&self.ordered_delivery),
             registry: Arc::clone(&self.registry),
+            client_lifecycle: Arc::clone(&self.client_lifecycle),
             native_prompts: Arc::clone(&self.native_prompts),
             native_grant_results: Arc::clone(&self.native_grant_results),
             hosted_elicits: self.hosted_elicits.clone(),

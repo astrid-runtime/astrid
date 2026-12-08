@@ -15,9 +15,14 @@ impl AuditPublisher {
     /// reject this authority.
     #[must_use]
     pub fn publish(&self, bus: &EventBus, event: AstridEvent) -> usize {
-        bus.publish_reserved_guarded((event, None), None, None, Vec::new(), Some(self), || {
-            Some(())
-        })
+        bus.publish_reserved_guarded(
+            (event, None, None),
+            None,
+            None,
+            Vec::new(),
+            Some(self),
+            || Some(()),
+        )
         .unwrap_or(0)
     }
 }
