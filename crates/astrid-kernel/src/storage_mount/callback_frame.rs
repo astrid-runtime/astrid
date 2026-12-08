@@ -223,3 +223,69 @@ pub(super) fn response_v2(response: StorageFilesystemResponseV1) -> StorageFiles
         outcome,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use astrid_core::storage_filesystem::{
+        StorageFilesystemEntryKindV1, StorageFilesystemEntryV1, StorageFilesystemSuccessV1,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn version_two_reply_preserves_wire_variants_and_correlation() {
+        let entry = StorageFilesystemEntryV1 {
+            name: "sample".to_owned(),
+            kind: StorageFilesystemEntryKindV1::File,
+            logical_bytes: 7,
+        };
+        let entry_json = json!({"name": "sample", "kind": "file", "logical_bytes": 7});
+        let cases = [
+            (
+                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done),
+                json!({"status": "success", "detail": {"result": "done"}}),
+            ),
+            (
+                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Entry(
+                    entry.clone(),
+                )),
+                json!({"status": "success", "detail": {"result": "entry", "value": entry_json}}),
+            ),
+            (
+                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Entries(vec![
+                    entry,
+                ])),
+                json!({"status": "success", "detail": {"result": "entries", "value": [entry_json]}}),
+            ),
+            (
+                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(7)),
+                json!({"status": "success", "detail": {"result": "written", "value": 7}}),
+            ),
+            (
+                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(vec![
+                    0xfb, 0xff,
+                ])),
+                json!({"status": "success", "detail": {"result": "data", "value": {"data_base64": "+/8="}}}),
+            ),
+            (
+                StorageFilesystemOutcomeV1::Failure(StorageFilesystemFailureV1 {
+                    code: "not-found".to_owned(),
+                    message: "missing file".to_owned(),
+                }),
+                json!({"status": "failure", "detail": {"code": "not-found", "message": "missing file"}}),
+            ),
+        ];
+
+        for (outcome, expected) in cases {
+            let reply = response_v2(StorageFilesystemResponseV1 {
+                protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
+                request_id: "request-雪".to_owned(),
+                outcome,
+            });
+            assert_eq!(
+                serde_json::to_value(reply).unwrap(),
+                json!({"protocol_version": 2, "request_id": "request-雪", "outcome": expected}),
+            );
+        }
+    }
+}
