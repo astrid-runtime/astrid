@@ -21,16 +21,18 @@ pub struct ClientLifecyclePublisher(Arc<()>);
 impl ClientLifecyclePublisher {
     /// Publish one lifecycle transition.
     ///
-    /// A publisher this bus did not issue publishes nothing, including the
-    /// ordinary broadcast. A matching publisher notifies the lifecycle registry
-    /// and still broadcasts the IPC event.
-    pub fn publish(&self, bus: &EventBus, metadata: EventMetadata, message: IpcMessage) {
+    /// Returns `false` when this bus did not issue the publisher. Nothing is
+    /// broadcast in that case. A matching publisher returns `true` after the
+    /// lifecycle registry and the ordinary broadcast both run, even when no
+    /// broadcast receiver is waiting.
+    #[must_use]
+    pub fn publish(&self, bus: &EventBus, metadata: EventMetadata, message: IpcMessage) -> bool {
         if !bus
             .client_lifecycle_authority
             .as_ref()
             .is_some_and(|authority| Arc::ptr_eq(authority, &self.0))
         {
-            return;
+            return false;
         }
         let event = AstridEvent::Ipc { metadata, message };
         bus.publish_authorized(
@@ -41,6 +43,7 @@ impl ClientLifecyclePublisher {
             None,
             Some(&bus.client_lifecycle),
         );
+        true
     }
 }
 
@@ -150,11 +153,17 @@ mod tests {
         assert!(received.try_recv().is_some());
         assert_eq!(hits.load(Ordering::Relaxed), 0);
 
-        foreign.publish(&bus, metadata.clone(), message.clone());
+        assert!(
+            !foreign.publish(&bus, metadata.clone(), message.clone()),
+            "a publisher from another bus must be refused"
+        );
         assert!(received.try_recv().is_none());
         assert_eq!(hits.load(Ordering::Relaxed), 0);
 
-        publisher.publish(&bus, metadata, message);
+        assert!(
+            publisher.publish(&bus, metadata, message),
+            "the issuing bus must accept its publisher"
+        );
         assert!(received.try_recv().is_some());
         assert_eq!(hits.load(Ordering::Relaxed), 1);
     }

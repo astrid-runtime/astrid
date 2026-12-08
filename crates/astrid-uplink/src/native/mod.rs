@@ -553,7 +553,7 @@ struct ConnectedClient<'a> {
 
 impl Drop for ConnectedClient<'_> {
     fn drop(&mut self) {
-        publish_lifecycle(
+        publish_listener_transition(
             self.publisher,
             self.bus,
             Topic::client_disconnect(),
@@ -592,7 +592,7 @@ async fn serve_connection(
         publisher: &publisher,
         principal: &principal,
     };
-    publish_lifecycle(
+    publish_listener_transition(
         &publisher,
         &event_bus,
         Topic::client_connect(),
@@ -915,13 +915,26 @@ fn message_frame(message: &IpcMessage) -> std::io::Result<serde_json::Value> {
     Ok(frame)
 }
 
-pub(crate) fn publish_lifecycle(
+fn publish_listener_transition(
     publisher: &ClientLifecyclePublisher,
     event_bus: &EventBus,
     topic: Topic,
     principal: &str,
     reason: Option<&str>,
 ) {
+    if !publish_lifecycle(publisher, event_bus, topic, principal, reason) {
+        tracing::warn!(principal, "listener lifecycle publish was refused");
+    }
+}
+
+#[must_use]
+pub(crate) fn publish_lifecycle(
+    publisher: &ClientLifecyclePublisher,
+    event_bus: &EventBus,
+    topic: Topic,
+    principal: &str,
+    reason: Option<&str>,
+) -> bool {
     let payload = match reason {
         Some(reason) => IpcPayload::Disconnect {
             reason: Some(reason.to_owned()),
@@ -929,7 +942,7 @@ pub(crate) fn publish_lifecycle(
         None => IpcPayload::Connect,
     };
     let message = IpcMessage::new(topic, payload, uuid::Uuid::nil()).with_principal(principal);
-    publisher.publish(event_bus, EventMetadata::new(EVENT_SOURCE), message);
+    publisher.publish(event_bus, EventMetadata::new(EVENT_SOURCE), message)
 }
 
 #[cfg(all(test, unix))]

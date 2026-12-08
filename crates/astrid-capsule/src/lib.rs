@@ -104,21 +104,27 @@ pub mod test_support {
     }
 
     /// Publish a host socket adapter connect through the production lifecycle helper.
+    ///
+    /// Returns whether the bus accepted the publisher.
+    #[must_use]
     pub fn publish_host_adapter_opened(
         publisher: &astrid_events::ClientLifecyclePublisher,
         bus: &astrid_events::EventBus,
         principal: &PrincipalId,
-    ) {
-        publish_host_adapter_lifecycle(publisher, bus, principal, true);
+    ) -> bool {
+        publish_host_adapter_lifecycle(publisher, bus, principal, true)
     }
 
     /// Publish a host socket adapter disconnect through the production lifecycle helper.
+    ///
+    /// Returns whether the bus accepted the publisher.
+    #[must_use]
     pub fn publish_host_adapter_closed(
         publisher: &astrid_events::ClientLifecyclePublisher,
         bus: &astrid_events::EventBus,
         principal: &PrincipalId,
-    ) {
-        publish_host_adapter_lifecycle(publisher, bus, principal, false);
+    ) -> bool {
+        publish_host_adapter_lifecycle(publisher, bus, principal, false)
     }
 
     fn publish_host_adapter_lifecycle(
@@ -126,7 +132,7 @@ pub mod test_support {
         bus: &astrid_events::EventBus,
         principal: &PrincipalId,
         opened: bool,
-    ) {
+    ) -> bool {
         let (topic, payload) = if opened {
             (
                 astrid_events::ipc::Topic::client_connect(),
@@ -147,6 +153,6 @@ pub mod test_support {
             topic,
             payload,
             principal,
-        );
+        )
     }
 }

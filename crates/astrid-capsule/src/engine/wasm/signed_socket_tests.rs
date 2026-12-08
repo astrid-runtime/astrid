@@ -71,3 +71,45 @@ async fn retirement_drains_pending_io_without_closing_a_sibling() {
         Some(42)
     );
 }
+
+/// A publisher issued by a different bus than `event_bus` must not install a
+/// lifecycle. The slot stays empty, so a later matching publisher still reaches
+/// that bus's accounting observer.
+#[tokio::test]
+async fn refused_publish_installs_no_signed_lifecycle() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let registry = DeviceSessions::default();
+    let owner = PrincipalId::new("alice").unwrap();
+    let key = DeviceKeyId::new("1".repeat(16)).unwrap();
+    let (socket, _peer) = connection(&registry, &owner, &key);
+    let mut state =
+        crate::engine::wasm::test_fixtures::minimal_host_state(tokio::runtime::Handle::current());
+    let (_foreign_bus, foreign_publisher, _foreign_registration) =
+        astrid_events::EventBus::with_client_lifecycle(8);
+    state.client_lifecycle = Some(foreign_publisher);
+    assert!(
+        !socket.register_connection(&state),
+        "a publisher from another bus must not register the socket"
+    );
+
+    let (bus, publisher, registration) = astrid_events::EventBus::with_client_lifecycle(8);
+    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let seen = std::sync::Arc::clone(&hits);
+    registration.observe("signed-lifecycle-refusal", move |event| {
+        if matches!(
+            event,
+            astrid_events::AstridEvent::Ipc { message, .. }
+                if message.topic.as_str() == "client.v1.connect"
+        ) {
+            seen.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    state.event_bus = bus;
+    state.client_lifecycle = Some(publisher);
+    assert!(
+        socket.register_connection(&state),
+        "a matching publisher must register once the refused attempt installed nothing"
+    );
+    assert_eq!(hits.load(Ordering::Relaxed), 1);
+}
