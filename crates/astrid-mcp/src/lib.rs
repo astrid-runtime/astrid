@@ -28,7 +28,7 @@
 //! )?;
 //! // `trusted` stays false here. Non-Linux hosts fail closed, and `off`
 //! // does not admit them. Linux sandboxes when the policy is required;
-//! // `off` is a direct Linux opt-out, not the confinement guarantee.
+//! // `off` refuses before spawn and is not the confinement guarantee.
 //! // `.trusted()` inherits the daemon environment on every host. Capsule
 //! // host engines cannot set that exclusion.
 //!
@@ -70,6 +70,8 @@ pub mod prelude;
 pub mod testing;
 
 pub(crate) mod capabilities;
+mod catalog_budget;
+mod catalog_fetch;
 mod client;
 mod config;
 mod error;

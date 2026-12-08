@@ -45,8 +45,7 @@ impl std::fmt::Debug for Admitter {
 struct CommittedDelivery {
     delivery: Delivery,
     grants: Vec<String>,
-    principal: Option<String>,
-    owner: Option<astrid_events::ipc::RequestOwnerId>,
+    grant_subject: Option<crate::access::GrantSubject>,
     resolver: Option<CapsuleAccessResolver>,
     bus: std::sync::Weak<EventBus>,
     gates: Vec<astrid_events::RouteAdmissionGate>,
@@ -66,29 +65,22 @@ impl ReservedEventDelivery for CommittedDelivery {
         let Self {
             delivery,
             grants,
-            principal,
-            owner,
+            grant_subject,
             resolver,
             bus,
             gates: _,
         } = *self;
         Box::new(delivery).deliver(event);
         if !grants.is_empty()
-            && let Some(principal) = principal
+            && let Some(subject) = grant_subject
             && let Some(bus) = bus.upgrade()
         {
             // Only committed events may ask the human for a grant. Batch these
             // infrequent prompts; normal streaming delivery spawns no task.
             tokio::spawn(async move {
                 for capsule in grants {
-                    crate::access::emit_grant_required(
-                        &bus,
-                        resolver.as_ref(),
-                        &principal,
-                        capsule,
-                        owner,
-                    )
-                    .await;
+                    crate::access::emit_grant_required(&bus, resolver.as_ref(), &subject, capsule)
+                        .await;
                 }
             });
         }
@@ -179,6 +171,13 @@ impl EventDeliveryAdmitter for Admitter {
             ),
         };
         let principal = message.and_then(|message| message.principal.as_deref());
+        let grant_subject = self.access_resolver.as_ref().and_then(|resolver| {
+            resolver.grant_subject(
+                &topic,
+                principal,
+                message.and_then(|message| message.request_owner),
+            )
+        });
         let (mut matches, grants) = collect_matching_interceptors(
             &self.registry,
             &topic,
@@ -195,8 +194,7 @@ impl EventDeliveryAdmitter for Admitter {
                 return Ok(Box::new(CommittedDelivery {
                     delivery: Delivery::Failure { failure, reason },
                     grants: Vec::new(),
-                    principal: None,
-                    owner: None,
+                    grant_subject: None,
                     resolver: None,
                     bus: Arc::downgrade(&bus),
                     gates: vec![self.queues.stopping().clone()],
@@ -221,8 +219,7 @@ impl EventDeliveryAdmitter for Admitter {
             Box::new(CommittedDelivery {
                 delivery,
                 grants,
-                principal: principal.map(str::to_owned),
-                owner: message.and_then(|message| message.request_owner),
+                grant_subject,
                 resolver: self.access_resolver.clone(),
                 bus: Arc::downgrade(&bus),
                 gates,

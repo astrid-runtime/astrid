@@ -4,7 +4,7 @@ use astrid_core::PrincipalId;
 use astrid_core::dirs::AstridHome;
 use astrid_core::local_transport::{self, LocalStream};
 use astrid_core::profile::device_sessions::{DeviceSession, DeviceSessions};
-use astrid_core::profile::{DeviceKey, DeviceKeyId};
+use astrid_core::profile::{DeviceKey, DeviceKeyId, DeviceRegistrationId};
 use astrid_core::session_token::{
     HandshakeRequest, HandshakeResponse, PRINCIPAL_AUTH_NONCE_LEN, PROTOCOL_VERSION, SessionToken,
     principal_auth_challenge_message,
@@ -23,6 +23,8 @@ pub struct AuthenticatedIdentity {
     pub principal: PrincipalId,
     /// Fingerprint of the device key that signed the challenge.
     pub device_key_id: Option<String>,
+    /// Registration persisted for that key, captured when the signature matched.
+    pub registration: Option<DeviceRegistrationId>,
     /// Opaque owner unique to this accepted local connection.
     pub request_owner: RequestOwnerId,
 }
@@ -50,14 +52,17 @@ pub async fn authenticate(
 ) -> Result<(AuthenticatedIdentity, Option<DeviceSession>), String> {
     verify_peer_credentials(stream)?;
     let verified = validate_handshake(stream, expected_token, home, sessions).await?;
-    let (principal, device_key_id, session) = match verified {
-        Some((principal, key, session)) => (principal, Some(key), Some(session)),
-        None => (PrincipalId::anonymous(), None, None),
+    let (principal, device_key_id, registration, session) = match verified {
+        Some((principal, key, registration, session)) => {
+            (principal, Some(key), registration, Some(session))
+        },
+        None => (PrincipalId::anonymous(), None, None, None),
     };
     Ok((
         AuthenticatedIdentity {
             principal,
             device_key_id,
+            registration,
             request_owner: RequestOwnerId::generate(),
         },
         session,
@@ -69,7 +74,15 @@ async fn validate_handshake<S>(
     expected_token: &SessionToken,
     home: &AstridHome,
     sessions: &DeviceSessions,
-) -> Result<Option<(PrincipalId, String, DeviceSession)>, String>
+) -> Result<
+    Option<(
+        PrincipalId,
+        String,
+        Option<DeviceRegistrationId>,
+        DeviceSession,
+    )>,
+    String,
+>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -134,7 +147,15 @@ async fn run_principal_challenge<S>(
     claimed: &str,
     home: &AstridHome,
     sessions: &DeviceSessions,
-) -> Result<(PrincipalId, String, DeviceSession), String>
+) -> Result<
+    (
+        PrincipalId,
+        String,
+        Option<DeviceRegistrationId>,
+        DeviceSession,
+    ),
+    String,
+>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -163,7 +184,7 @@ where
         return Err("missing signature in second handshake frame".to_string());
     };
     match verify_signature(&principal, &nonce_hex, &signature_hex, home) {
-        Ok(key_id) => {
+        Ok((key_id, registration)) => {
             let key = DeviceKeyId::new(key_id.clone())?;
             let session = match admission.bind(key) {
                 Ok(session) => session,
@@ -172,7 +193,7 @@ where
                     return Err(error.to_string());
                 },
             };
-            Ok((principal, key_id, session))
+            Ok((principal, key_id, registration, session))
         },
         Err(reason) => {
             send_auth_failed(stream).await;
@@ -186,7 +207,7 @@ fn verify_signature(
     nonce_hex: &str,
     signature_hex: &str,
     home: &AstridHome,
-) -> Result<String, String> {
+) -> Result<(String, Option<DeviceRegistrationId>), String> {
     let profile = astrid_core::PrincipalProfile::load(home, principal)
         .map_err(|error| format!("cannot load principal profile: {error}"))?;
     let keys = profile.active_keypair_keys().ok_or_else(|| {
@@ -200,7 +221,7 @@ fn verify_signature_against_keys(
     public_keys: &[DeviceKey],
     nonce_hex: &str,
     signature_hex: &str,
-) -> Result<String, String> {
+) -> Result<(String, Option<DeviceRegistrationId>), String> {
     let signature = astrid_crypto::Signature::from_hex(signature_hex)
         .map_err(|error| format!("malformed signature: {error}"))?;
     let message = principal_auth_challenge_message(principal.as_str(), nonce_hex);
@@ -212,7 +233,7 @@ fn verify_signature_against_keys(
             continue;
         };
         if public_key.verify(message.as_bytes(), &signature).is_ok() {
-            return Ok(key.key_id.clone());
+            return Ok((key.key_id.clone(), key.registration_id));
         }
     }
     if public_keys.is_empty() {
@@ -392,7 +413,10 @@ mod tests {
         assert!(response.is_ok());
         let identity = task.await.expect("server task").expect("valid handshake");
         assert_eq!(
-            identity.map(|(p, k, _)| (p, k)),
+            identity.map(|(p, k, registration, _)| {
+                assert!(registration.is_some());
+                (p, k)
+            }),
             Some((principal, full_device(&keypair).key_id))
         );
     }

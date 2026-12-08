@@ -264,6 +264,9 @@ pub fn load_manifest(path: &Path) -> CapsuleResult<CapsuleManifest> {
 }
 
 /// Parse and validate a manifest from captured bytes. The path identifies it in diagnostics.
+///
+/// # Errors
+/// Returns the same manifest validation errors as loading a manifest by path.
 pub fn parse_manifest(path: &Path, content: &str) -> CapsuleResult<CapsuleManifest> {
     let mut manifest: CapsuleManifest =
         toml::from_str(content).map_err(|e| CapsuleError::ManifestParseError {

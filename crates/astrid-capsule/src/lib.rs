@@ -85,7 +85,15 @@ pub mod test_support {
         expected_token: &SessionToken,
         home: &astrid_core::dirs::AstridHome,
         sessions: &DeviceSessions,
-    ) -> Result<Option<(PrincipalId, String, DeviceSession)>, String> {
+    ) -> Result<
+        Option<(
+            PrincipalId,
+            String,
+            Option<astrid_core::profile::DeviceRegistrationId>,
+            DeviceSession,
+        )>,
+        String,
+    > {
         crate::engine::wasm::host::net::handshake::validate_handshake(
             stream,
             expected_token,

@@ -70,6 +70,7 @@ mod native_kv_scale_probe_tests;
 mod owner_migration;
 #[cfg(test)]
 mod projection_name_tests;
+mod projection_work;
 #[cfg(all(test, feature = "legacy-surrealkv"))]
 mod release_fixture_tests;
 #[cfg(windows)]
@@ -77,6 +78,10 @@ mod runtime_root_admission;
 #[cfg(test)]
 mod runtime_tests;
 mod runtime_tree;
+pub use projection_work::AdmissionKeepAlive;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use projection_work::ProjectionWorkerGate;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use runtime_tree::operation_counts::{
@@ -480,9 +485,29 @@ pub struct RuntimePrincipalStore {
     content: Arc<NativePrincipalContentStore>,
     staging: Arc<OnceLock<Arc<NativeContentStagingArea>>>,
     principals: PrincipalDirectory,
+    /// Test hook: the gate this store's next projection worker parks on.
+    #[cfg(feature = "test-support")]
+    projection_gate: Arc<parking_lot::Mutex<Option<ProjectionWorkerGate>>>,
 }
 
 impl RuntimePrincipalStore {
+    /// Park this store's next projection worker after it takes its permit.
+    ///
+    /// Available with `test-support` for a test that observes shutdown while
+    /// the worker still holds its admission. The gate is per store, so tests
+    /// on separate kernels do not take each other's worker.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn park_next_projection_worker(&self, gate: ProjectionWorkerGate) {
+        *self.projection_gate.lock() = Some(gate);
+    }
+
+    /// Take the armed gate, releasing the lock before the worker is queued.
+    #[cfg(feature = "test-support")]
+    fn take_projection_gate(&self) -> Option<ProjectionWorkerGate> {
+        self.projection_gate.lock().take()
+    }
+
     /// Native scratch directory for a durable principal in this opened runtime.
     #[must_use]
     pub fn principal_tmp_dir(&self, uid: PrincipalUid) -> std::path::PathBuf {
@@ -851,36 +876,65 @@ impl RuntimePrincipalStore {
     /// disposable projection metadata and it never reports another owner
     /// unless the caller already supplied that typed owner.
     ///
+    /// Test-only. A kernel caller must hold a lifecycle admission across the
+    /// read, so production code uses
+    /// [`Self::projection_name_diagnostic_retaining`].
+    ///
     /// # Errors
     ///
     /// Returns a storage error when the authoritative catalog cannot be read
     /// or the selected policy cannot produce a collision-free plan.
-    pub async fn projection_name_diagnostic(
+    #[cfg(test)]
+    pub(crate) async fn projection_name_diagnostic(
         &self,
         owner: StateOwner,
         preset: ProjectionNamePolicyPreset,
     ) -> StorageResult<ProjectionNameDiagnostic> {
+        self.projection_name_diagnostic_retaining(owner, preset, projection_work::WithoutAdmission)
+            .await
+    }
+
+    /// Inspect one owner's names and retain the admission guard on the blocking worker.
+    ///
+    /// `work` is the caller's lifecycle admission. The blocking worker owns it
+    /// from the moment the closure is queued until the catalog read and plan
+    /// return, so dropping the async waiter does not release the admission
+    /// early. [`AdmissionKeepAlive`] rejects a placeholder value.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage or projection policy error.
+    pub async fn projection_name_diagnostic_retaining(
+        &self,
+        owner: StateOwner,
+        preset: ProjectionNamePolicyPreset,
+        work: impl AdmissionKeepAlive,
+    ) -> StorageResult<ProjectionNameDiagnostic> {
         let content = Arc::clone(&self.content);
-        tokio::task::spawn_blocking(move || {
-            let entries = content.list(&owner).map_err(|error| {
-                StorageError::Internal(format!(
-                    "read principal content names for projection diagnosis: {error}"
-                ))
-            })?;
-            let names = entries
-                .into_iter()
-                .map(|entry| entry.name().clone())
-                .collect::<Vec<_>>();
-            plan_projection_names(ProjectionNamePolicy::from(preset), &names)
-                .map(ProjectionNameDiagnostic::from)
-                .map_err(|error| {
-                    StorageError::Internal(format!("plan target-volume projection names: {error}"))
-                })
-        })
+        projection_work::run(
+            work,
+            #[cfg(feature = "test-support")]
+            self.take_projection_gate(),
+            move || {
+                let entries = content.list(&owner).map_err(|error| {
+                    StorageError::Internal(format!(
+                        "read principal content names for projection diagnosis: {error}"
+                    ))
+                })?;
+                let names = entries
+                    .into_iter()
+                    .map(|entry| entry.name().clone())
+                    .collect::<Vec<_>>();
+                plan_projection_names(ProjectionNamePolicy::from(preset), &names)
+                    .map(ProjectionNameDiagnostic::from)
+                    .map_err(|error| {
+                        StorageError::Internal(format!(
+                            "plan target-volume projection names: {error}"
+                        ))
+                    })
+            },
+        )
         .await
-        .map_err(|error| {
-            StorageError::Internal(format!("projection-name diagnostic worker failed: {error}"))
-        })?
     }
 
     /// Publish one sealed native write through the authoritative content store.

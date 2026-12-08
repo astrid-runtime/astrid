@@ -26,6 +26,8 @@ mod consumer_lifecycle_tests;
 mod delivery_tests;
 #[path = "dispatcher/failure_tests.rs"]
 mod failure_tests;
+#[path = "dispatcher_grant_identity_tests.rs"]
+mod grant_identity_tests;
 #[path = "dispatcher/reply_tests.rs"]
 mod reply_tests;
 
@@ -1095,23 +1097,32 @@ mod access_enforcement {
     /// Build a resolver rooted at a fresh tempdir home, plus a handle to
     /// the home so the test can write principal profiles to disk. The
     /// `TempDir` is returned so it outlives the resolver.
-    fn resolver_fixture() -> (tempfile::TempDir, AstridHome, CapsuleAccessResolver) {
+    pub(super) fn resolver_fixture() -> (tempfile::TempDir, AstridHome, CapsuleAccessResolver) {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = AstridHome::from_path(dir.path());
         let cache = Arc::new(PrincipalProfileCache::with_home(home.clone()));
         let groups = Arc::new(ArcSwap::from_pointee(GroupConfig::builtin_only()));
-        let resolver = CapsuleAccessResolver::new(cache, groups);
+        let directory = astrid_storage::PrincipalDirectory::default();
+        for (index, name) in ["alice", "bob", "default", "root"].into_iter().enumerate() {
+            directory
+                .register(
+                    astrid_core::PrincipalId::new(name).unwrap(),
+                    astrid_core::PrincipalUid::from_bytes([u8::try_from(index).unwrap(); 32]),
+                )
+                .unwrap();
+        }
+        let resolver = CapsuleAccessResolver::new(cache, groups).with_grant_directory(directory);
         (dir, home, resolver)
     }
 
     /// Write a principal profile to `etc/profiles/{principal}.toml`.
-    fn write_profile(home: &AstridHome, principal: &str, profile: &PrincipalProfile) {
+    pub(super) fn write_profile(home: &AstridHome, principal: &str, profile: &PrincipalProfile) {
         let pid = PrincipalId::new(principal).unwrap();
         profile.save(home, &pid).expect("save profile");
     }
 
     /// A non-admin profile granted the given capsule ids.
-    fn agent_with_capsules(capsules: &[&str]) -> PrincipalProfile {
+    pub(super) fn agent_with_capsules(capsules: &[&str]) -> PrincipalProfile {
         PrincipalProfile {
             capsules: capsules.iter().map(|c| (*c).to_string()).collect(),
             ..PrincipalProfile::default()
@@ -1137,7 +1148,7 @@ mod access_enforcement {
         spawn_with_capsule_in_views(resolver, capsule_name, interceptor_event, &["default"])
     }
 
-    fn spawn_with_capsule_in_views(
+    pub(super) fn spawn_with_capsule_in_views(
         resolver: CapsuleAccessResolver,
         capsule_name: &str,
         interceptor_event: &str,
@@ -1263,7 +1274,7 @@ mod access_enforcement {
         while std::time::Instant::now() < deadline {
             let next = tokio::time::timeout(Duration::from_millis(200), receiver.recv()).await;
             let Ok(Some(event)) = next else { continue };
-            if let AstridEvent::Ipc { message, .. } = &*event
+            if let AstridEvent::Ipc { message, metadata } = &*event
                 && let IpcPayload::GrantRequired {
                     request_id,
                     request_owner,
@@ -1280,6 +1291,7 @@ mod access_enforcement {
                     Some(request_owner),
                     "payload owner must match host-stamped metadata"
                 );
+                assert!(metadata.grant_principal_uid().is_some());
                 return Some((
                     request_id.clone(),
                     request_owner.clone(),
