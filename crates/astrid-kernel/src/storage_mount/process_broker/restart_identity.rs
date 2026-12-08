@@ -32,6 +32,42 @@ pub(super) fn mountpoint_identities<I>(
     (workspace, owner, shared)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum MountpointObservation {
+    RecordedDirectory,
+    DifferentDirectory,
+    Unavailable,
+}
+
+/// Classify a native lookup without promoting missing evidence to a match.
+pub(super) fn classify_mountpoint(observation: Option<bool>) -> (result: MountpointObservation)
+    ensures
+        result is RecordedDirectory <==> observation == Some(true),
+        result is DifferentDirectory <==> observation == Some(false),
+        result is Unavailable <==> observation.is_none(),
+{
+    match observation {
+        Some(true) => MountpointObservation::RecordedDirectory,
+        Some(false) => MountpointObservation::DifferentDirectory,
+        None => MountpointObservation::Unavailable,
+    }
+}
+
+/// Pass the exact recorded root, relative name and child to the adapter.
+pub(super) fn observe_mountpoint<I, N: ?Sized, Observe: FnOnce(&I, &N, &I) -> Option<bool>>(
+    root: &I, name: &N, child: &I, observe: Observe,
+) -> (result: (MountpointObservation, Option<bool>))
+    requires observe.requires((root, name, child)),
+    ensures
+        observe.ensures((root, name, child), result.1),
+        result.0 is RecordedDirectory <==> result.1 == Some(true),
+        result.0 is DifferentDirectory <==> result.1 == Some(false),
+        result.0 is Unavailable <==> result.1.is_none(),
+{
+    let observation = observe(root, name, child);
+    (classify_mountpoint(observation), observation)
+}
+
 /// Recheck the identity returned by the held read after the record matches.
 pub(super) fn confirm_directory<I, E, Confirm: FnOnce(&I) -> Result<bool, E>>(
     record_matches: bool, held_identity: &I, confirm: Confirm,

@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "mountpoint lookup failure reports the original directory",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "None => MountpointObservation::Unavailable,", "None => MountpointObservation::RecordedDirectory,"),
+        ),
+        (
             "restart record swaps workspace and owner directory identities",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(text, "    (workspace, owner, shared)\n}", "    (owner, workspace, shared)\n}"),

@@ -7,7 +7,8 @@ use astrid_core::platform_fs::{DirectoryIdentity, private_directory_identity};
 use super::PreparedProcessMount;
 use super::process_identity::parent_start_identity;
 use super::restart_identity::{
-    ParentObservation, RECORD_VERSION, classify_parent, mountpoint_identities,
+    MountpointObservation, ParentObservation, RECORD_VERSION, classify_parent,
+    mountpoint_identities,
 };
 
 pub(super) const RECORD_NAME: &str = "launch-custody.json";
@@ -53,43 +54,39 @@ struct LaunchRecord {
     parent_start: String,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum MountpointObservation {
-    #[cfg(unix)]
-    RecordedDirectory,
-    #[cfg(unix)]
-    DifferentDirectory,
-    Unavailable,
-}
-
 impl LaunchRecord {
-    #[cfg(unix)]
     fn observe_mountpoint(
         &self,
         root: &Path,
         name: &str,
         identity: DirectoryIdentity,
     ) -> MountpointObservation {
-        match astrid_core::platform_fs::observe_private_child_directory(
-            root,
-            self.root_identity,
+        super::restart_identity::observe_mountpoint(
+            &self.root_identity,
             name,
-            identity,
-        ) {
-            Ok(true) => MountpointObservation::RecordedDirectory,
-            Ok(false) => MountpointObservation::DifferentDirectory,
-            Err(_) => MountpointObservation::Unavailable,
-        }
-    }
-
-    #[cfg(windows)]
-    fn observe_mountpoint(
-        &self,
-        _root: &Path,
-        _name: &str,
-        _identity: DirectoryIdentity,
-    ) -> MountpointObservation {
-        MountpointObservation::Unavailable
+            &identity,
+            |root_identity: &DirectoryIdentity,
+             name: &str,
+             child: &DirectoryIdentity|
+             -> Option<bool> {
+                #[cfg(unix)]
+                {
+                    astrid_core::platform_fs::observe_private_child_directory(
+                        root,
+                        *root_identity,
+                        name,
+                        *child,
+                    )
+                    .ok()
+                }
+                #[cfg(windows)]
+                {
+                    let _ = (root, root_identity, name, child);
+                    None
+                }
+            },
+        )
+        .0
     }
 
     fn observe_parent(&self) -> ParentObservation {

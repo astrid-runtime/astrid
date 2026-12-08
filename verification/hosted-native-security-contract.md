@@ -323,8 +323,12 @@ the record matches, the checked confirmation passes that exact identity to
 the native recheck and preserves its result. The recheck reopens the named
 root and compares it to the identity from the held read. The checked boot decision classifies the host observation as
 an exact start-identity match, a different identity, or an unavailable
-lookup. A lookup error supplies no evidence of a replacement process. All
-records and unclassified roots remain in place. Verified provider exit,
+lookup. A lookup error supplies no evidence of a replacement process. The
+checked mountpoint observation calls the native adapter with the recorded
+root, relative name, and exact child identity. It distinguishes a positive
+match, a mismatch, and an unavailable lookup. The Unix adapter opens the
+child relative to the verified root and checks the mount boundary. Windows
+supplies an unavailable observation. All retained resources remain in place. Verified provider exit,
 physical detachment and restart-time removal remain open.
 
 Native mount callbacks decode a V1 operation directly or translate a V2 request
