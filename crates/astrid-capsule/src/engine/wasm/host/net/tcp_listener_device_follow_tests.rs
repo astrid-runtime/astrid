@@ -215,37 +215,45 @@ async fn foreign_poll_keeps_the_session_until_retire() {
 ///
 /// The permit closes an already-cancelled call before device admission. A
 /// binding refusal binds no session, so the denial is not skipped with it.
+/// `accept` and `poll-accept` both record it before taking the permit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_caller_records_the_binding_refusal() {
-    let mut prepared = prepare_idle().await;
-    let endpoint = prepared.raw.local_addr().expect("listener").to_string();
-    let foreign = astrid_core::PrincipalId::new("other-listener").expect("principal");
-    prepared.state.caller_context = Some(
-        astrid_events::ipc::IpcMessage::new(
-            astrid_events::ipc::Topic::from_raw("net.v1.accept"),
-            astrid_events::ipc::IpcPayload::RawJson(serde_json::json!({})),
-            uuid::Uuid::new_v4(),
-        )
-        .with_principal(foreign.to_string()),
-    );
-    prepared.state.cancel_token.cancel();
-    let rep = prepared.rep;
-    let result = tokio::task::block_in_place(|| {
-        HostTcpListener::accept(&mut prepared.state, Resource::new_borrow(rep))
-    });
-    assert!(
-        matches!(result, Err(ErrorCode::CapabilityDenied)),
-        "cancelled binding refusal returned {result:?}"
-    );
-    assert_eq!(
-        prepared.audit.endpoint_denials(),
-        vec![(
-            endpoint,
-            "unaccepted".to_string(),
-            "listener is bound to another caller".to_string(),
-        )]
-    );
-    let _ = prepared.listener;
+    for poll in [false, true] {
+        let entry = if poll { "poll-accept" } else { "accept" };
+        let mut prepared = prepare_idle().await;
+        let endpoint = prepared.raw.local_addr().expect("listener").to_string();
+        let foreign = astrid_core::PrincipalId::new("other-listener").expect("principal");
+        prepared.state.caller_context = Some(
+            astrid_events::ipc::IpcMessage::new(
+                astrid_events::ipc::Topic::from_raw("net.v1.accept"),
+                astrid_events::ipc::IpcPayload::RawJson(serde_json::json!({})),
+                uuid::Uuid::new_v4(),
+            )
+            .with_principal(foreign.to_string()),
+        );
+        prepared.state.cancel_token.cancel();
+        let rep = prepared.rep;
+        let result = tokio::task::block_in_place(|| {
+            if poll {
+                HostTcpListener::poll_accept(&mut prepared.state, Resource::new_borrow(rep), 0)
+                    .map(|_| ())
+            } else {
+                HostTcpListener::accept(&mut prepared.state, Resource::new_borrow(rep)).map(|_| ())
+            }
+        });
+        let denials = prepared.audit.endpoint_denials();
+        assert!(
+            matches!(result, Err(ErrorCode::CapabilityDenied))
+                && denials
+                    == vec![(
+                        endpoint,
+                        "unaccepted".to_string(),
+                        "listener is bound to another caller".to_string(),
+                    )],
+            "{entry} returned {result:?} with denials {denials:?}"
+        );
+        let _ = prepared.listener;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
