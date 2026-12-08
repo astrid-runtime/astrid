@@ -94,32 +94,40 @@ pub(crate) async fn run() -> Result<()> {
         let _ = local_transport::remove_endpoint(&launch.control_path);
         return Err(error);
     }
-    let ready = StorageProviderServiceReadyV1 {
-        schema: STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1,
-        provider: crate::PROVIDER_NAME.to_owned(),
-        mount_id: launch.lease.mount_id.as_uuid(),
-        control_path: launch.control_path.clone(),
-        challenge,
-    };
-    let mut stdout = std::io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &ready).context("encode FSKit readiness")?;
-    stdout
-        .write_all(b"\n")
-        .context("terminate FSKit readiness response")?;
-    drop(stdout);
-
-    let result = service_loop(&listener, &launch, &mut mounted).await;
-    if mounted {
-        let unmount = crate::native_unmount(&launch.mountpoint).await;
-        if let Err(unmount_error) = unmount {
-            return match result {
-                Ok(()) => Err(unmount_error),
-                Err(primary) => Err(primary.context(unmount_error)),
+    let publication =
+        start_for_current_parent(parent_is_alive(&launch.parent), || -> Result<()> {
+            let ready = StorageProviderServiceReadyV1 {
+                schema: STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1,
+                provider: crate::PROVIDER_NAME.to_owned(),
+                mount_id: launch.lease.mount_id.as_uuid(),
+                control_path: launch.control_path.clone(),
+                challenge,
             };
-        }
-    }
+            let mut stdout = std::io::stdout().lock();
+            serde_json::to_writer(&mut stdout, &ready).context("encode FSKit readiness")?;
+            stdout
+                .write_all(b"\n")
+                .context("terminate FSKit readiness response")?;
+            stdout.flush().context("flush FSKit readiness")?;
+            Ok(())
+        })
+        .context("FSKit service parent changed before readiness publication")
+        .and_then(|result| result);
+    let result = match publication {
+        Ok(()) => service_loop(&listener, &launch, &mut mounted).await,
+        Err(error) => Err(error),
+    };
+    let unmount = if mounted {
+        crate::native_unmount(&launch.mountpoint).await
+    } else {
+        Ok(())
+    };
     let _ = local_transport::remove_endpoint(&launch.control_path);
-    result
+    match (result, unmount) {
+        (result, Ok(())) => result,
+        (Ok(()), Err(unmount_error)) => Err(unmount_error),
+        (Err(primary), Err(unmount_error)) => Err(primary.context(unmount_error)),
+    }
 }
 
 fn read_launch() -> Result<StorageProviderServiceLaunchV1> {

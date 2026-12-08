@@ -79,22 +79,29 @@ async fn run_launch(launch: StorageProviderServiceLaunchV1) -> Result<()> {
             return Err(error);
         },
     };
-    let ready = StorageProviderServiceReadyV1 {
-        schema: STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1,
-        provider: crate::PROVIDER_NAME.to_owned(),
-        mount_id: launch.lease.mount_id.as_uuid(),
-        control_path: launch.control_path.clone(),
-        challenge,
+    let publication = start_for_current_parent(parent_is_alive(&launch.parent), || -> Result<()> {
+        let ready = StorageProviderServiceReadyV1 {
+            schema: STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1,
+            provider: crate::PROVIDER_NAME.to_owned(),
+            mount_id: launch.lease.mount_id.as_uuid(),
+            control_path: launch.control_path.clone(),
+            challenge,
+        };
+        let mut stdout = std::io::stdout().lock();
+        serde_json::to_writer(&mut stdout, &ready).context("encode FUSE readiness")?;
+        stdout
+            .write_all(b"\n")
+            .context("terminate FUSE readiness response")?;
+        stdout.flush()?;
+        drop(stdout);
+        Ok(())
+    })
+    .context("FUSE service parent changed before readiness publication")
+    .and_then(|result| result);
+    let result = match publication {
+        Ok(()) => service_loop(&listener, &launch, &mut session).await,
+        Err(error) => Err(error),
     };
-    let mut stdout = std::io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &ready).context("encode FUSE readiness")?;
-    stdout
-        .write_all(b"\n")
-        .context("terminate FUSE readiness response")?;
-    stdout.flush()?;
-    drop(stdout);
-
-    let result = service_loop(&listener, &launch, &mut session).await;
     if let Some(session) = session.take() {
         let unmount = tokio::task::spawn_blocking(|| session.umount_and_join()).await;
         match unmount {

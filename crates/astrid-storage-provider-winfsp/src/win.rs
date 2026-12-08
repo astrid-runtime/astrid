@@ -225,21 +225,33 @@ async fn run_private_service(
         Some(Err(status)) => bail!("WinFsp failed to start private mount: {status:#x}"),
         None => bail!("WinFsp service parent changed before mount startup"),
     };
-    let ready = StorageProviderServiceReadyV1 {
-        schema: STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1,
-        provider: crate::PROVIDER_NAME.to_owned(),
-        mount_id: launch.lease.mount_id.as_uuid(),
-        control_path: launch.control_path.clone(),
-        challenge,
+    let publication =
+        start_for_current_parent(parent_is_alive(&launch.parent), || -> Result<()> {
+            let ready = StorageProviderServiceReadyV1 {
+                schema: STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1,
+                provider: crate::PROVIDER_NAME.to_owned(),
+                mount_id: launch.lease.mount_id.as_uuid(),
+                control_path: launch.control_path.clone(),
+                challenge,
+            };
+            let mut stdout = std::io::stdout().lock();
+            serde_json::to_writer(&mut stdout, &ready).context("encode WinFsp readiness")?;
+            stdout
+                .write_all(b"\n")
+                .context("terminate WinFsp readiness response")?;
+            stdout.flush().context("flush WinFsp readiness")?;
+            Ok(())
+        })
+        .context("WinFsp service parent changed before readiness publication")
+        .and_then(|result| result);
+    let result = match publication {
+        Ok(()) => private_service_loop(filesystem, listener, &launch).await,
+        Err(error) => {
+            drop(filesystem);
+            drop(listener);
+            Err(error)
+        },
     };
-    let mut stdout = std::io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &ready).context("encode WinFsp readiness")?;
-    stdout
-        .write_all(b"\n")
-        .context("terminate WinFsp readiness response")?;
-    stdout.flush().context("flush WinFsp readiness")?;
-
-    let result = private_service_loop(filesystem, listener, &launch).await;
     let _ = local_transport::remove_endpoint(&launch.control_path);
     result
 }

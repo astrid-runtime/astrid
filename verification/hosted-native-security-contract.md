@@ -294,7 +294,10 @@ observation. On refusal, the Unix services attempt to unlink the new socket
 and WinFsp drops its named-pipe listener. For
 FSKit the gate constructs the native mount future and production awaits it
 immediately. These observations do not pin process liveness during native
-operations. OS telemetry,
+operations. After mounting, all three providers sample the parent again and
+use the same checked gate to write and flush readiness. Providers route
+refused publication and write failures through the post-mount teardown path
+without entering the service loop. OS telemetry,
 physical provider exit and cleanup of surviving roots remain native
 obligations.
 
