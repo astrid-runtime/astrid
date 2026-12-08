@@ -58,6 +58,8 @@ mod directory_identity;
 
 pub use directory_identity::DirectoryIdentity;
 #[cfg(windows)]
+pub use windows::PRIVATE_FILE_TRANSACTION_LOCK_NAME;
+#[cfg(windows)]
 pub use windows::directory_capability;
 #[cfg(windows)]
 pub use windows::{

@@ -393,7 +393,7 @@ retry, and the root namespace is flushed around the batch. The launch, provider,
 and reclaim records survive the operation. After the root fence, the adapter
 lists the remaining names on the same captured root. It commits a private
 mountpoints-removed record beside the root only if the retained inventory
-contains exactly the applicable launch and provider records. The record
+contains exactly the applicable launch and provider records and the Windows private transaction lock, which must be a private empty file. The record
 does not authorize deletion of those records. Physical detachment and removal of
 the remaining records and root remain open.
 

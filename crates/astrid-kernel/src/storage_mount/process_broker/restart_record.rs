@@ -145,10 +145,18 @@ impl LaunchRecord {
         } else {
             5
         };
+        let expected = &names[..count];
+        #[cfg(windows)]
+        let windows_names = match reclaim_intent::with_private_transaction_lock(root, expected) {
+            Some(names) => names,
+            None => return false,
+        };
+        #[cfg(windows)]
+        let expected = windows_names.as_slice();
         astrid_core::platform_fs::observe_private_directory_inventory(
             root,
             self.root_identity,
-            &names[..count],
+            expected,
         )
         .is_ok_and(|matches| matches)
     }
