@@ -312,3 +312,41 @@ async fn context_publisher_reaches_the_store_built_by_load() {
     drop(state);
     engine.unload().await.expect("unload");
 }
+
+/// A publisher issued by another bus is refused. The connection is not
+/// recorded, so a later disconnect or resource-table reset has nothing to
+/// publish.
+#[tokio::test]
+async fn refused_unsigned_connect_stays_out_of_the_map() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::engine::wasm::pool::clear_on_return;
+
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let (bus, _publisher, registration) = astrid_events::EventBus::with_client_lifecycle(8);
+    let (_foreign_bus, foreign, _foreign_registration) =
+        astrid_events::EventBus::with_client_lifecycle(8);
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&hits);
+    registration.observe("unsigned-connect-refusal", move |event| {
+        if matches!(event, astrid_events::AstridEvent::Ipc { .. }) {
+            seen.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    state.event_bus = bus;
+    state.client_lifecycle = Some(foreign);
+    let mut rx = state.event_bus.subscribe_topic_as("client.v1.*", "test");
+    let principal = PrincipalId::new("claude-code").expect("valid principal");
+
+    register_and_emit_connect(&state, 42, principal);
+    assert!(
+        state.client_connections.is_empty(),
+        "a refused connect must not be recorded"
+    );
+    emit_client_disconnect(&state, 42);
+    clear_on_return(&mut state, true);
+    assert_eq!(hits.load(Ordering::Relaxed), 0);
+    assert!(rx.try_recv().is_none());
+    assert!(state.client_connections.is_empty());
+}
