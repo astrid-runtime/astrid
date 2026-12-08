@@ -193,7 +193,7 @@ async fn await_runtime_activation(
             }
         }
     }
-    true
+    !cancel.is_cancelled()
 }
 
 fn runtime_id_is_system(runtime_id: Option<&crate::registry::RuntimeId>) -> bool {
@@ -244,7 +244,7 @@ pub struct WasmEngine {
     /// here until their exact generation is published in the registry. ONE
     /// sender; every worker holds its own `subscribe()` receiver, so a single
     /// publish releases all N.
-    activation_tx: Option<tokio::sync::watch::Sender<bool>>,
+    activation_tx: Option<ready_signal::ReadySignal<tokio::sync::watch::Sender<bool>>>,
     defer_activation: bool,
     /// Shared publication fence for every routed subscription in this generation.
     route_admission_gate: astrid_events::RouteAdmissionGate,
@@ -2794,6 +2794,10 @@ impl ExecutionEngine for WasmEngine {
             // `subscribe()` receiver below, so a single publish releases all N.
             // A worker cancelled before activation returns without ever locking
             // its Store — identical to the single-worker path.
+            let activation_generation = self
+                .runtime_id
+                .as_ref()
+                .map(crate::registry::RuntimeId::generation);
             let (activation_tx, _) = tokio::sync::watch::channel(!self.defer_activation);
 
             // Spawn one run task per worker Store. Each holds its Store's mutex
@@ -2812,7 +2816,8 @@ impl ExecutionEngine for WasmEngine {
                 // Per-worker activation receiver off the shared sender.
                 let activation_rx = activation_tx.subscribe();
                 self.run_handles.push(tokio::task::spawn(async move {
-                    if !await_runtime_activation(activation_rx, &run_cancel).await {
+                    let activated = await_runtime_activation(activation_rx, &run_cancel).await;
+                    if !activated {
                         tracing::info!(
                             capsule = %capsule_name,
                             worker = worker_idx,
@@ -2820,12 +2825,24 @@ impl ExecutionEngine for WasmEngine {
                         );
                         return;
                     }
+                    let mut s = tokio::select! {
+                        biased;
+                        () = run_cancel.cancelled() => return,
+                        store = run_store.lock() => store,
+                    };
+                    if !ready_signal::admit_worker_activation(
+                        activation_generation,
+                        s.data().runtime_generation,
+                        activated,
+                        run_cancel.is_cancelled(),
+                    ) {
+                        return;
+                    }
                     tracing::info!(
                         capsule = %capsule_name,
                         worker = worker_idx,
                         "Starting background WASM run loop"
                     );
-                    let mut s = run_store.lock().await;
                     let typed = match run_inst.get_typed_func::<(), ()>(&mut *s, "run") {
                         Ok(f) => f,
                         Err(e) => {
@@ -2864,9 +2881,11 @@ impl ExecutionEngine for WasmEngine {
                     drop(run_store);
                 }));
             }
-            // Held so the kernel can release every worker at once when this
-            // generation is published; `unload` clears it.
-            self.activation_tx = Some(activation_tx);
+            // Retain the activation edge for this candidate until unload.
+            self.activation_tx = Some(ready_signal::ReadySignal::new(
+                activation_generation,
+                activation_tx,
+            ));
             // The run loops own the Stores via `run_store`; `self.pool` stays
             // None so `invoke_interceptor` reports NotSupported for run-loop
             // capsules (they receive events through auto-subscribed IPC).
@@ -2905,7 +2924,15 @@ impl ExecutionEngine for WasmEngine {
 
     async fn activate(&mut self) -> CapsuleResult<()> {
         if let Some(activation_tx) = &self.activation_tx {
-            activation_tx.send_replace(true);
+            let generation = self
+                .runtime_id
+                .as_ref()
+                .map(crate::registry::RuntimeId::generation);
+            activation_tx
+                .publish(generation, |tx| tx.send_replace(true))
+                .ok_or_else(|| {
+                    CapsuleError::ExecutionFailed("worker activation generation changed".into())
+                })?;
         }
         Ok(())
     }
@@ -5522,6 +5549,15 @@ mod tests {
         );
         activation_tx.send_replace(true);
         assert!(waiter.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn cancelled_worker_refuses_an_already_published_activation() {
+        let (_activation_tx, activation_rx) = tokio::sync::watch::channel(true);
+        let cancel = tokio_util::sync::CancellationToken::new();
+        cancel.cancel();
+
+        assert!(!await_runtime_activation(activation_rx, &cancel).await);
     }
 
     // --- wasm_exports_contain_run pre-scan tests ---

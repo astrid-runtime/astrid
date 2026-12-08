@@ -49,6 +49,17 @@ fn same_generation(current: Option<u64>, installed: Option<u64>) -> (matches: bo
     }
 }
 
+pub(super) fn admit_worker_activation(
+    channel: Option<u64>,
+    store: Option<u64>,
+    activated: bool,
+    cancelled: bool,
+) -> (admitted: bool)
+    ensures admitted == (channel == store && activated && !cancelled),
+{
+    same_generation(channel, store) && activated && !cancelled
+}
+
 impl<S> ReadySignal<S> {
     pub(super) closed spec fn binding(&self) -> (Option<u64>, S) {
         (self.generation, self.sender)
