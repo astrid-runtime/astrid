@@ -57,15 +57,12 @@ enum ParentObservation {
 
 #[derive(Debug, PartialEq, Eq)]
 enum MountpointObservation {
-    #[cfg(unix)]
     RecordedDirectory,
-    #[cfg(unix)]
     DifferentDirectory,
     Unavailable,
 }
 
 impl LaunchRecord {
-    #[cfg(unix)]
     fn observe_mountpoint(
         &self,
         root: &Path,
@@ -82,16 +79,6 @@ impl LaunchRecord {
             Ok(false) => MountpointObservation::DifferentDirectory,
             Err(_) => MountpointObservation::Unavailable,
         }
-    }
-
-    #[cfg(windows)]
-    fn observe_mountpoint(
-        &self,
-        _root: &Path,
-        _name: &str,
-        _identity: DirectoryIdentity,
-    ) -> MountpointObservation {
-        MountpointObservation::Unavailable
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -363,7 +350,6 @@ mod tests {
         assert_eq!(read_launch(&root).unwrap().projection, projection);
         assert!(root.is_dir());
     }
-    #[cfg(unix)]
     #[test]
     fn observes_only_the_original_underlying_mountpoint_directory() {
         let directory = tempfile::tempdir().unwrap();
