@@ -241,6 +241,34 @@ pub(super) fn child_name_absent(error: &io::Error) -> bool {
     error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.cast_signed())
 }
 
+pub(in crate::platform_fs) fn observe_private_child_directory(
+    parent: &Path,
+    parent_identity: DirectoryIdentity,
+    name: &str,
+    child_identity: DirectoryIdentity,
+) -> io::Result<bool> {
+    let leaf = super::directory_capability::validate_relative_component(OsStr::new(name))?;
+    let guard = TrustedPathGuard::capture(parent)?;
+    guard.verify_contract(super::path::BoundaryContract::ExactPrivateDirectory)?;
+    if guarded_directory_identity(&guard)? != parent_identity {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "private parent identity changed",
+        ));
+    }
+    let (handle, _) =
+        open_directory_identity_relative_with_access(guard.authority_handle(), leaf, false, 0)?;
+    super::acl::validate_private_acl_handle(
+        handle.0,
+        true,
+        &parent.join(name).display().to_string(),
+    )?;
+    let child = into_std_file(handle);
+    let observed = query_directory_identity(&child)?;
+    guard.verify_contract(super::path::BoundaryContract::ExactPrivateDirectory)?;
+    Ok(observed == child_identity)
+}
+
 pub(in crate::platform_fs) fn private_directory_identity(
     path: &Path,
 ) -> io::Result<DirectoryIdentity> {

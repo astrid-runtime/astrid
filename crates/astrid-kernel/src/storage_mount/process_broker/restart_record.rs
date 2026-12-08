@@ -67,25 +67,14 @@ impl LaunchRecord {
             &self.root_identity,
             name,
             &identity,
-            |root_identity: &DirectoryIdentity,
-             name: &str,
-             child: &DirectoryIdentity|
-             -> Option<bool> {
-                #[cfg(unix)]
-                {
-                    astrid_core::platform_fs::observe_private_child_directory(
-                        root,
-                        *root_identity,
-                        name,
-                        *child,
-                    )
-                    .ok()
-                }
-                #[cfg(windows)]
-                {
-                    let _ = (root, root_identity, name, child);
-                    None
-                }
+            |root_identity: &DirectoryIdentity, name: &str, child: &DirectoryIdentity| {
+                astrid_core::platform_fs::observe_private_child_directory(
+                    root,
+                    *root_identity,
+                    name,
+                    *child,
+                )
+                .ok()
             },
         )
         .0
@@ -389,7 +378,6 @@ mod tests {
         assert_eq!(read_launch(&root).unwrap().projection, projection);
         assert!(root.is_dir());
     }
-    #[cfg(unix)]
     #[test]
     fn observes_only_the_original_underlying_mountpoint_directory() {
         let directory = tempfile::tempdir().unwrap();

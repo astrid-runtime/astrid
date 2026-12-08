@@ -679,8 +679,25 @@ pub fn private_directory_identity(path: &Path) -> io::Result<DirectoryIdentity> 
 ///
 /// Returns an error if validation, the relative open, or the mount boundary
 /// check fails, or if the parent no longer has the supplied identity.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn observe_private_child_directory(
+    parent: &Path,
+    parent_identity: DirectoryIdentity,
+    name: &str,
+    child_identity: DirectoryIdentity,
+) -> io::Result<bool> {
+    #[cfg(unix)]
+    {
+        observe_private_child_directory_unix(parent, parent_identity, name, child_identity)
+    }
+    #[cfg(windows)]
+    {
+        windows::observe_private_child_directory(parent, parent_identity, name, child_identity)
+    }
+}
+
+#[cfg(unix)]
+fn observe_private_child_directory_unix(
     parent: &Path,
     parent_identity: DirectoryIdentity,
     name: &str,

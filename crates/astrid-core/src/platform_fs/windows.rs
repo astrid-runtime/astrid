@@ -31,7 +31,7 @@ mod rename;
 pub(crate) mod retirement_support;
 
 pub use captured_directory::CapturedDirectory;
-pub(super) use captured_directory::private_directory_identity;
+pub(super) use captured_directory::{observe_private_child_directory, private_directory_identity};
 pub use io::{create_new_private_file, create_new_private_file_shared};
 
 /// Validate `ExactPrivate` ACL on an open file handle without reopening the path.
