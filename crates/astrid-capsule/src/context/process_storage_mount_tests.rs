@@ -22,3 +22,13 @@ async fn mount_cleanup_survives_cancellation_of_its_waiter() {
     release.send(()).unwrap();
     tokio::time::timeout(budget, finish).await.unwrap().unwrap();
 }
+
+#[tokio::test]
+#[should_panic(expected = "mount teardown panic")]
+async fn close_propagates_a_cleanup_panic_to_its_waiter() {
+    let mount = ProcessStorageMount::new("workspace".into(), "home".into(), || {
+        panic!("mount teardown panic");
+    });
+
+    mount.close_async().await;
+}

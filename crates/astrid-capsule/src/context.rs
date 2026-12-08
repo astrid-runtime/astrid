@@ -116,7 +116,8 @@ impl ProcessStorageMount {
     }
 
     /// Await provider unmount, lease revocation, and projection cleanup.
-    /// Once started, cleanup owns its task independently of this waiter.
+    /// Cleanup runs in its own task so it can finish after waiter cancellation.
+    /// An active caller still waits for completion and receives any panic.
     pub async fn close_async(mut self) {
         if let Some(cleanup) = self.cleanup.take() {
             match tokio::spawn(async move { cleanup().await }).await {
