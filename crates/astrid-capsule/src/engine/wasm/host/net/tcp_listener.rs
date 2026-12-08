@@ -36,38 +36,8 @@ use crate::engine::wasm::bindings::astrid::net::host::{
 use crate::engine::wasm::host::util;
 use crate::engine::wasm::host_state::{NetStream, TcpStreamSlot};
 
-/// Test handshake that stops after admission and before the kernel accept.
-///
-/// Parallel tests each arm their own gate. Production builds do not construct
-/// it, so the pause cannot ship.
 #[cfg(test)]
-pub(super) struct AcceptGate {
-    entered: tokio::sync::Notify,
-    release: tokio::sync::Notify,
-}
-
-#[cfg(test)]
-impl AcceptGate {
-    pub(super) fn new() -> Arc<Self> {
-        Arc::new(Self {
-            entered: tokio::sync::Notify::new(),
-            release: tokio::sync::Notify::new(),
-        })
-    }
-
-    pub(super) async fn wait_entered(&self) {
-        self.entered.notified().await;
-    }
-
-    pub(super) fn release(&self) {
-        self.release.notify_one();
-    }
-
-    async fn pause(&self) {
-        self.entered.notify_one();
-        self.release.notified().await;
-    }
-}
+pub(super) use super::tcp_listener_device::AcceptGate;
 
 impl TcpListenerBinding {
     /// Authority of a slot that binds its own socket: the live caller.

@@ -21,6 +21,68 @@ use crate::engine::wasm::host_state::PollCallerStamp;
 const STALE_DEVICE_REGISTRATION: &str = "listener caller device is not current";
 const UNACCEPTED_PEER: &str = "unaccepted";
 
+/// Test handshake that stops after admission and before the kernel accept.
+///
+/// Parallel tests each arm their own gate. Production builds do not construct
+/// it, so the pause cannot ship. `parked` fires from inside the accept future
+/// the race actually polls, not from the pause that sits in front of it.
+#[cfg(test)]
+pub(super) struct AcceptGate {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    parked: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+impl AcceptGate {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+            parked: tokio::sync::Notify::new(),
+        })
+    }
+
+    pub(super) async fn wait_entered(&self) {
+        self.entered.notified().await;
+    }
+
+    pub(super) async fn wait_parked(&self) {
+        self.parked.notified().await;
+    }
+
+    pub(super) fn release(&self) {
+        self.release.notify_one();
+    }
+
+    pub(super) async fn pause(&self) {
+        self.entered.notify_one();
+        self.release.notified().await;
+    }
+
+    /// The accept future has been polled and is about to park in the kernel.
+    fn mark_parked(&self) {
+        self.parked.notify_one();
+    }
+}
+
+/// Accept future the device race polls.
+///
+/// The park mark is the first thing this future does, before `accept` parks.
+/// A biased select that already sees retirement never polls it.
+async fn parked_accept(
+    binding: &TcpListenerBinding,
+    listener: &tokio::net::TcpListener,
+) -> std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)> {
+    #[cfg(test)]
+    if let Some(gate) = &binding.accept_gate {
+        gate.mark_parked();
+    }
+    #[cfg(not(test))]
+    let _ = binding;
+    listener.accept().await
+}
+
 /// Admit one listener effect, or audit a single denial.
 ///
 /// `Ok(None)` is a caller with no device. `Ok(Some)` is raced with a fresh
@@ -131,14 +193,16 @@ pub(super) async fn race_listener_accept(
     pause_for_test(binding).await;
     match device {
         Some(device) => {
-            let outcome = device.while_live(listener.accept()).await;
+            let outcome = device
+                .while_live(parked_accept(binding, listener.as_ref()))
+                .await;
             drop(device);
             match outcome {
                 Some(result) => RacedListenerAccept::Accepted(result),
                 None => RacedListenerAccept::Retired,
             }
         },
-        None => RacedListenerAccept::Accepted(listener.accept().await),
+        None => RacedListenerAccept::Accepted(parked_accept(binding, listener.as_ref()).await),
     }
 }
 
@@ -150,7 +214,7 @@ pub(super) async fn race_poll_accept(
     timeout: std::time::Duration,
 ) -> RacedPollAccept {
     pause_for_test(binding).await;
-    let wait = async move { wait_for_accept(listener, timeout).await };
+    let wait = async move { wait_for_accept(binding, listener, timeout).await };
     match device {
         Some(device) => {
             let outcome = device.while_live(wait).await;
@@ -162,10 +226,11 @@ pub(super) async fn race_poll_accept(
 }
 
 async fn wait_for_accept(
+    binding: &TcpListenerBinding,
     listener: Arc<tokio::net::TcpListener>,
     timeout: std::time::Duration,
 ) -> RacedPollAccept {
-    match tokio::time::timeout(timeout, listener.accept()).await {
+    match tokio::time::timeout(timeout, parked_accept(binding, listener.as_ref())).await {
         Ok(result) => RacedPollAccept::Accepted(result),
         Err(_elapsed) => RacedPollAccept::TimedOut,
     }
@@ -199,7 +264,7 @@ pub(super) async fn accept_for_readiness(
             PollCallerStamp::retire_live(&binding.poll_caller);
             ReadinessAccept::Stop
         },
-        result = listener.accept() => match result {
+        result = parked_accept(binding, listener) => match result {
             Ok((stream, _peer)) if cancel.is_cancelled() || !binding.admits_poll() => {
                 drop(stream);
                 PollCallerStamp::retire_live(&binding.poll_caller);

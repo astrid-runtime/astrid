@@ -519,8 +519,11 @@ async fn finish_parked<T>(
     tokio::time::timeout(PARK_BOUND, gate.wait_entered())
         .await
         .expect("parked listener call did not reach the pre-accept gate");
-    let retired = tokio::spawn(retire);
     gate.release();
+    tokio::time::timeout(PARK_BOUND, gate.wait_parked())
+        .await
+        .expect("parked listener call did not reach the accept");
+    let retired = tokio::spawn(retire);
     let (retired, call) = tokio::time::timeout(PARK_BOUND, async { tokio::join!(retired, call) })
         .await
         .expect("device retirement and the parked listener call did not both finish");
