@@ -246,6 +246,12 @@ pub(in crate::platform_fs) fn private_directory_identity(
 ) -> io::Result<DirectoryIdentity> {
     let guard = TrustedPathGuard::capture(path)?;
     guard.verify_contract(super::path::BoundaryContract::ExactPrivateDirectory)?;
+    guarded_directory_identity(&guard)
+}
+
+pub(super) fn guarded_directory_identity(
+    guard: &TrustedPathGuard,
+) -> io::Result<DirectoryIdentity> {
     query_directory_identity(&duplicate_directory_handle(guard.authority_handle())?)
 }
 

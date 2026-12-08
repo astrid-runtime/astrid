@@ -15,25 +15,27 @@ use super::path::{
 use super::prelude::*;
 
 pub(in crate::platform_fs) fn read_private_file_to_string(path: &Path) -> io::Result<String> {
-    read_private_file(path, |file| {
+    read_private_file(path, |_, file| {
         let mut contents = String::new();
         file.read_to_string(&mut contents)?;
         Ok(contents)
     })
 }
 
-pub(in crate::platform_fs) fn read_private_file_bytes(
+pub(in crate::platform_fs) fn read_private_file_with_directory_identity(
     path: &Path,
     limit: u64,
-) -> io::Result<Vec<u8>> {
-    read_private_file(path, |file| {
-        crate::platform_fs::read_private_bounded(file, limit)
+) -> io::Result<(crate::platform_fs::DirectoryIdentity, Vec<u8>)> {
+    read_private_file(path, |guard, file| {
+        let identity = super::captured_directory::guarded_directory_identity(guard)?;
+        let bytes = crate::platform_fs::read_private_bounded(file, limit)?;
+        Ok((identity, bytes))
     })
 }
 
 fn read_private_file<T>(
     path: &Path,
-    read: impl FnOnce(&mut File) -> io::Result<T>,
+    read: impl FnOnce(&TrustedPathGuard, &mut File) -> io::Result<T>,
 ) -> io::Result<T> {
     validate_local_absolute_path(path)?;
     let parent = path.parent().ok_or_else(|| {
@@ -50,7 +52,7 @@ fn read_private_file<T>(
 
     let mut file = open_guarded_regular_file(&guard, path, FileContract::ExactPrivate)?;
     let identity = file_identity(&file)?;
-    let contents = read(&mut file)?;
+    let contents = read(&guard, &mut file)?;
     validate_file_contract(
         file.as_raw_handle().cast(),
         path,

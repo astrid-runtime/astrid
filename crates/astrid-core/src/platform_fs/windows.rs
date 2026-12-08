@@ -69,7 +69,8 @@ pub(super) use path::{
     restrict_private_file, validate_private_directory, validate_private_file, verify_no_redirects,
 };
 pub(super) use private_file::{
-    atomic_write_private_file, read_private_file_bytes, read_private_file_to_string,
+    atomic_write_private_file, read_private_file_to_string,
+    read_private_file_with_directory_identity,
 };
 pub(in crate::platform_fs) use projection_session::{
     AppendRoot as ProjectionAppendRoot, ProjectionInspection, ProjectionRoot,

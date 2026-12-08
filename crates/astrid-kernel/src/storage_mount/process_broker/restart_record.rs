@@ -100,11 +100,11 @@ fn read_launch(root: &Path) -> io::Result<LaunchRecord> {
                 "invalid projection directory name",
             )
         })?;
-    let root_identity = astrid_core::platform_fs::private_directory_identity(root)?;
-    let bytes = astrid_core::platform_fs::read_private_file_bytes(
-        &root.join(RECORD_NAME),
-        MAX_RECORD_BYTES,
-    )?;
+    let (root_identity, bytes) =
+        astrid_core::platform_fs::read_private_file_with_directory_identity(
+            &root.join(RECORD_NAME),
+            MAX_RECORD_BYTES,
+        )?;
     let record: LaunchRecord = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
     if record.version != 2
         || record.projection != projection
