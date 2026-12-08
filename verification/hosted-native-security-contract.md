@@ -390,7 +390,11 @@ relative to its retained handle. The checked role selector preserves each
 directory's recorded identity. A child with that identity can be removed
 only by the native empty-directory operation. Already absent children allow
 retry, and the root namespace is flushed around the batch. The launch, provider,
-and reclaim records survive the operation. Physical detachment and removal of
+and reclaim records survive the operation. After the root fence, the adapter
+lists the remaining names on the same captured root. It commits a private
+mountpoints-removed record beside the root only if the retained inventory
+contains exactly the applicable launch and provider records. The record
+does not authorize deletion of those records. Physical detachment and removal of
 the remaining records and root remain open.
 
 Native mount callbacks decode a V1 operation directly or translate a V2 request

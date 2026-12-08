@@ -217,6 +217,19 @@ impl CapturedDirectory {
         remove_empty_relative(file, &parent, &name)
     }
 
+    /// Compare the entry names through the captured private directory handle.
+    ///
+    /// # Errors
+    /// Returns an error on a non-private root or failed native enumeration.
+    pub fn private_inventory_matches(&self, names: &[&str]) -> io::Result<bool> {
+        super::acl::validate_private_acl_handle(
+            self.file.as_raw_handle().cast(),
+            true,
+            "captured directory",
+        )?;
+        super::retirement_support::directory_names_match(&self.file, names)
+    }
+
     /// Remove an empty direct child only if it has the recorded native identity.
     /// A missing name is accepted for retry. The retained root and child handles
     /// deny delete sharing while the name and identity are checked.

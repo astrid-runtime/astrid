@@ -23,10 +23,33 @@ pub(super) fn moved_name(projection: uuid::Uuid) -> String {
     format!(".retired-{}", projection.simple())
 }
 
+#[cfg(windows)]
+fn drained_name(projection: uuid::Uuid) -> String {
+    format!(".reclaim-drained-{}{SUFFIX}", projection.simple())
+}
+
+#[cfg(windows)]
+fn drained_inventory(has_shared: bool) -> &'static [&'static str] {
+    const PERSONAL: &[&str] = &[
+        super::RECORD_NAME,
+        super::ProviderRole::Workspace.receipt_name(),
+        super::ProviderRole::Owner.receipt_name(),
+    ];
+    const FLEET: &[&str] = &[
+        super::RECORD_NAME,
+        super::ProviderRole::Workspace.receipt_name(),
+        super::ProviderRole::Owner.receipt_name(),
+        super::ProviderRole::Shared.receipt_name(),
+    ];
+    if has_shared { FLEET } else { PERSONAL }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ReclaimProgress {
     Prepared,
     Moved,
+    #[cfg(windows)]
+    MountpointsRemoved,
 }
 
 pub(super) fn observe(directory: &Path, projection: uuid::Uuid) -> io::Result<ReclaimProgress> {
@@ -133,7 +156,16 @@ pub(super) fn reclaim_mountpoints(
         }
     }
     fence.flush()?;
-    Ok(progress)
+    let exact = root
+        .private_inventory_matches(drained_inventory(record.mountpoints.fleet_shared.is_some()))?;
+    if !super::super::restart_identity::may_record_mountpoints_removed(exact) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected retained projection inventory",
+        ));
+    }
+    persist_at(directory, &drained_name(projection), &record)?;
+    Ok(ReclaimProgress::MountpointsRemoved)
 }
 
 #[cfg(windows)]
@@ -162,8 +194,11 @@ pub(super) fn move_original(directory: &Path, record: &LaunchRecord) -> io::Resu
 }
 
 pub(super) fn persist(directory: &Path, record: &LaunchRecord) -> io::Result<()> {
-    let leaf = name(record.projection);
-    let relative = Path::new(&leaf);
+    persist_at(directory, &name(record.projection), record)
+}
+
+fn persist_at(directory: &Path, leaf: &str, record: &LaunchRecord) -> io::Result<()> {
+    let relative = Path::new(leaf);
     let path = directory.join(relative);
     let expected = serde_json::to_vec(record).map_err(io::Error::other)?;
     let inspection = PrivateProjectionInspection::try_open(directory)?;
@@ -244,6 +279,13 @@ mod tests {
         let root = directory.join(projection.simple().to_string());
         platform_fs::ensure_private_directory(&root).unwrap();
         record_launch(&root, projection, 42, "daemon", &prepare_test_layout(&root)).unwrap();
+        for role in [
+            super::super::ProviderRole::Workspace,
+            super::super::ProviderRole::Owner,
+        ] {
+            platform_fs::atomic_write_private_file(&root.join(role.receipt_name()), b"fixture")
+                .unwrap();
+        }
         let record = read_launch(&root).unwrap();
         persist(&directory, &record).unwrap();
         let destination = directory.join(moved_name(projection));
@@ -268,11 +310,23 @@ mod tests {
                 .exists()
         );
         assert_eq!(std::fs::read(&payload).unwrap(), b"preserve");
+        assert!(!directory.join(drained_name(projection)).exists());
         std::fs::remove_file(payload).unwrap();
+        let extra = destination.join("unrecorded");
+        std::fs::write(&extra, b"preserve").unwrap();
+        assert!(reclaim_mountpoints(&directory, projection).is_err());
+        assert_eq!(std::fs::read(&extra).unwrap(), b"preserve");
+        assert!(!directory.join(drained_name(projection)).exists());
+        std::fs::remove_file(extra).unwrap();
         assert_eq!(
             reclaim_mountpoints(&directory, projection).unwrap(),
-            ReclaimProgress::Moved
+            ReclaimProgress::MountpointsRemoved
         );
+        assert_eq!(
+            reclaim_mountpoints(&directory, projection).unwrap(),
+            ReclaimProgress::MountpointsRemoved
+        );
+        assert!(directory.join(drained_name(projection)).exists());
         assert!(!owner.exists());
         assert!(destination.join(super::super::RECORD_NAME).exists());
         assert!(directory.join(name(projection)).exists());

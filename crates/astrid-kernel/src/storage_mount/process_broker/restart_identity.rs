@@ -266,6 +266,14 @@ pub(super) fn reclaim_child_targets<N, I>(
     [(workspace.0, Some(workspace.1)), (owner.0, Some(owner.1)), shared]
 }
 
+/// Persist completion only when the moved root contains the exact retained records.
+#[cfg(any(windows, verus_keep_ghost))]
+pub(super) fn may_record_mountpoints_removed(exact_inventory: bool) -> (permitted: bool)
+    ensures permitted == exact_inventory,
+{
+    exact_inventory
+}
+
 /// Keep an unavailable lookup distinct from a positive observation of PID reuse.
 pub(super) fn classify_process(
     expected: &str, observed: Option<&str>, pid_absent: bool, exited: bool,

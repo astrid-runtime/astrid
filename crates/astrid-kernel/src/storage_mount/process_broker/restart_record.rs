@@ -215,7 +215,7 @@ impl ProviderRole {
         }
     }
 
-    fn receipt_name(self) -> &'static str {
+    const fn receipt_name(self) -> &'static str {
         match self {
             Self::Workspace => "provider-workspace.json",
             Self::Owner => "provider-owner.json",
@@ -466,14 +466,15 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
         }
         for entry in std::fs::read_dir(&directory)? {
             let entry = entry?;
-            if let Some(projection) =
-                reclaim_intent::projection_from_intent_name(&entry.file_name())
-            {
+            if observe_reclaim_entry(
+                &directory,
+                &entry.file_name(),
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                if !reclaim_observation_clear(&canonical_directory, &mounts, projection) {
-                    continue;
-                }
-                report_reclaim_intent(&directory, projection);
+                &canonical_directory,
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                &mounts,
+            ) || !entry.file_type()?.is_dir()
+            {
                 continue;
             }
             let root = entry.path();
@@ -544,6 +545,23 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
     if let Err(error) = inspect() {
         tracing::warn!(%error, "Cannot inspect previous process projection launches");
     }
+}
+
+fn observe_reclaim_entry(
+    directory: &Path,
+    name: &std::ffi::OsStr,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] canonical_directory: &Path,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] mounts: &MountTable,
+) -> bool {
+    let Some(projection) = reclaim_intent::projection_from_intent_name(name) else {
+        return false;
+    };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if !reclaim_observation_clear(canonical_directory, mounts, projection) {
+        return true;
+    }
+    report_reclaim_intent(directory, projection);
+    true
 }
 
 fn report_reclaim_intent(directory: &Path, projection: uuid::Uuid) {
