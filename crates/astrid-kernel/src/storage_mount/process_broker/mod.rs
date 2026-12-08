@@ -234,9 +234,6 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
             Ok(layout) => layout,
             Err(error) => return pre_lease_failure(projections, error),
         };
-        let workspace_mountpoint = layout.workspace;
-        let home_mountpoint = layout.home;
-        let fleet_shared_mountpoint = layout.fleet_shared;
         let parent_pid = std::process::id();
         let Some(parent_start) = parent_start_identity(parent_pid) else {
             return pre_lease_failure(
@@ -245,15 +242,24 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
             );
         };
 
-        if let Err(error) =
-            restart_record::record_launch(&mount_root, projection_id, parent_pid, &parent_start)
-        {
+        if let Err(error) = restart_record::record_launch(
+            &mount_root,
+            projection_id,
+            parent_pid,
+            &parent_start,
+            &layout,
+        ) {
             return pre_lease_failure(
                 projections,
                 format!("record process storage projection launch: {error}"),
             );
         }
 
+        let PreparedProcessMount {
+            workspace: workspace_mountpoint,
+            home: home_mountpoint,
+            fleet_shared: fleet_shared_mountpoint,
+        } = layout;
         let provider = self.projection_provider_name();
         let paths = process_launch::ProjectionPaths {
             mount_root: mount_root.clone(),
@@ -829,14 +835,14 @@ fn prepare_process_mount_layout(
     mount_root: &std::path::Path,
     owner: StateOwner,
 ) -> Result<PreparedProcessMount, String> {
-    let workspace_mountpoint = mount_root.join("workspace");
-    let home_mountpoint = mount_root.join("owner");
+    let workspace_mountpoint = mount_root.join(restart_record::WORKSPACE_MOUNTPOINT);
+    let home_mountpoint = mount_root.join(restart_record::OWNER_MOUNTPOINT);
     astrid_core::platform_fs::ensure_private_directory(&workspace_mountpoint)
         .map_err(|error| format!("create workspace mountpoint: {error}"))?;
     astrid_core::platform_fs::ensure_private_directory(&home_mountpoint)
         .map_err(|error| format!("create owner mountpoint: {error}"))?;
     let fleet_shared_mountpoint = if let StateOwner::Fleet(_) = owner {
-        let path = mount_root.join("shared");
+        let path = mount_root.join(restart_record::SHARED_MOUNTPOINT);
         astrid_core::platform_fs::ensure_private_directory(&path)
             .map_err(|error| format!("create Fleet shared mountpoint: {error}"))?;
         Some(path)

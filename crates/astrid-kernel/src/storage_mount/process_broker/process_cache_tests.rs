@@ -202,6 +202,23 @@ async fn check_mount_for_launch_failure(fail_at: usize, fleet: bool) {
             astrid_core::platform_fs::private_directory_identity(&projection.path()).unwrap()
         )
     );
+    let workspace = projection
+        .path()
+        .join(super::restart_record::WORKSPACE_MOUNTPOINT);
+    let owner = projection
+        .path()
+        .join(super::restart_record::OWNER_MOUNTPOINT);
+    let shared = projection
+        .path()
+        .join(super::restart_record::SHARED_MOUNTPOINT);
+    assert_eq!(
+        record["mountpoints"],
+        serde_json::json!({
+            "workspace": astrid_core::platform_fs::private_directory_identity(&workspace).unwrap(),
+            "home": astrid_core::platform_fs::private_directory_identity(&owner).unwrap(),
+            "fleet_shared": fleet.then(|| astrid_core::platform_fs::private_directory_identity(&shared).unwrap()),
+        }),
+    );
     assert_eq!(record["parent_pid"], std::process::id());
     assert_eq!(
         record["parent_start"],

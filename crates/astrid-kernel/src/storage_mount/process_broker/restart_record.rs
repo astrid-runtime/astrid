@@ -2,17 +2,47 @@
 
 use std::{io, path::Path};
 
+use astrid_core::platform_fs::{DirectoryIdentity, private_directory_identity};
+
+use super::PreparedProcessMount;
 use super::process_identity::parent_start_identity;
 use super::restart_identity::{ParentObservation, classify_parent};
 
 pub(super) const RECORD_NAME: &str = "launch-custody.json";
+pub(super) const WORKSPACE_MOUNTPOINT: &str = "workspace";
+pub(super) const OWNER_MOUNTPOINT: &str = "owner";
+pub(super) const SHARED_MOUNTPOINT: &str = "shared";
+const RECORD_VERSION: u8 = 3;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MountpointIdentities {
+    workspace: DirectoryIdentity,
+    home: DirectoryIdentity,
+    fleet_shared: Option<DirectoryIdentity>,
+}
+
+impl MountpointIdentities {
+    fn capture(layout: &PreparedProcessMount) -> io::Result<Self> {
+        Ok(Self {
+            workspace: private_directory_identity(&layout.workspace)?,
+            home: private_directory_identity(&layout.home)?,
+            fleet_shared: layout
+                .fleet_shared
+                .as_deref()
+                .map(private_directory_identity)
+                .transpose()?,
+        })
+    }
+}
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LaunchRecord {
     version: u8,
     projection: uuid::Uuid,
-    root_identity: astrid_core::platform_fs::DirectoryIdentity,
+    root_identity: DirectoryIdentity,
+    mountpoints: MountpointIdentities,
     parent_pid: u32,
     parent_start: String,
 }
@@ -31,11 +61,13 @@ pub(super) fn record_launch(
     projection: uuid::Uuid,
     parent_pid: u32,
     parent_start: &str,
+    layout: &PreparedProcessMount,
 ) -> io::Result<()> {
     let record = LaunchRecord {
-        version: 2,
+        version: RECORD_VERSION,
         projection,
-        root_identity: astrid_core::platform_fs::private_directory_identity(root)?,
+        root_identity: private_directory_identity(root)?,
+        mountpoints: MountpointIdentities::capture(layout)?,
         parent_pid,
         parent_start: parent_start.to_owned(),
     };
@@ -59,6 +91,7 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
                 Ok(record) => tracing::warn!(
                     projection = %record.projection,
                     parent_pid = record.parent_pid,
+                    fleet_shared = record.mountpoints.fleet_shared.is_some(),
                     parent_observation = ?record.observe_parent(),
                     "Found a retained process projection launch at startup"
                 ),
@@ -126,6 +159,10 @@ fn read_launch(root: &Path) -> io::Result<LaunchRecord> {
 mod tests {
     use super::*;
 
+    fn prepare_test_layout(root: &Path) -> PreparedProcessMount {
+        super::super::prepare_process_mount_layout(root, super::super::StateOwner::System).unwrap()
+    }
+
     #[test]
     fn record_reopens_with_the_exact_projection_and_parent() {
         let directory = tempfile::tempdir().unwrap();
@@ -133,7 +170,14 @@ mod tests {
         let root = directory.path().join(projection.simple().to_string());
         astrid_core::platform_fs::ensure_private_directory(&root).unwrap();
 
-        record_launch(&root, projection, 42, "start-instance").unwrap();
+        record_launch(
+            &root,
+            projection,
+            42,
+            "start-instance",
+            &prepare_test_layout(&root),
+        )
+        .unwrap();
 
         let path = root.join(RECORD_NAME);
         astrid_core::platform_fs::validate_private_file(&path).unwrap();
@@ -142,9 +186,14 @@ mod tests {
         assert_eq!(
             reopened,
             serde_json::json!({
-                "version": 2,
+                "version": RECORD_VERSION,
                 "root_identity": astrid_core::platform_fs::private_directory_identity(&root).unwrap(),
                 "projection": projection,
+                "mountpoints": {
+                    "workspace": private_directory_identity(&root.join(WORKSPACE_MOUNTPOINT)).unwrap(),
+                    "home": private_directory_identity(&root.join(OWNER_MOUNTPOINT)).unwrap(),
+                    "fleet_shared": null,
+                },
                 "parent_pid": 42,
                 "parent_start": "start-instance",
             })
@@ -159,9 +208,23 @@ mod tests {
 
         let missing = read_launch(&root);
         assert!(matches!(missing, Err(error) if error.kind() == io::ErrorKind::NotFound));
-        record_launch(&root, uuid::Uuid::new_v4(), 42, "start-instance").unwrap();
+        record_launch(
+            &root,
+            uuid::Uuid::new_v4(),
+            42,
+            "start-instance",
+            &prepare_test_layout(&root),
+        )
+        .unwrap();
         assert!(read_launch(&root).is_err());
-        record_launch(&root, projection, 42, "start-instance").unwrap();
+        record_launch(
+            &root,
+            projection,
+            42,
+            "start-instance",
+            &prepare_test_layout(&root),
+        )
+        .unwrap();
         assert_eq!(read_launch(&root).unwrap().projection, projection);
         assert!(root.is_dir());
     }
@@ -179,7 +242,14 @@ mod tests {
         let projection = uuid::Uuid::new_v4();
         let root = directory.path().join(projection.simple().to_string());
         astrid_core::platform_fs::ensure_private_directory(&root).unwrap();
-        record_launch(&root, projection, 42, "start-instance").unwrap();
+        record_launch(
+            &root,
+            projection,
+            42,
+            "start-instance",
+            &prepare_test_layout(&root),
+        )
+        .unwrap();
         let retained = directory.path().join("retained");
         std::fs::rename(&root, &retained).unwrap();
         astrid_core::platform_fs::ensure_private_directory(&root).unwrap();
@@ -204,7 +274,7 @@ mod tests {
                 uuid::Uuid::parse_str(root.file_name().unwrap().to_str().unwrap()).unwrap();
             let pid = std::process::id();
             let start = parent_start_identity(pid).unwrap();
-            record_launch(&root, projection, pid, &start).unwrap();
+            record_launch(&root, projection, pid, &start, &prepare_test_layout(&root)).unwrap();
             let mut record = read_launch(&root).unwrap();
             assert_eq!(record.observe_parent(), ParentObservation::SameInstance);
             record.parent_start.push('0');
