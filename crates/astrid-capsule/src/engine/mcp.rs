@@ -14,6 +14,20 @@ use crate::manifest::{CapsuleManifest, McpServerDef};
 
 use astrid_mcp::SecureMcpClient;
 
+#[cfg(test)]
+#[async_trait]
+pub(super) trait ActivationConnectOps: Send + Sync {
+    /// Stand in for [`SecureMcpClient::connect_dynamic`].
+    ///
+    /// Tests use this to pause after the attempt has started and before it
+    /// publishes the server. Production activation does not go through it.
+    async fn connect_dynamic(
+        &self,
+        server_id: &str,
+        config: astrid_mcp::ServerConfig,
+    ) -> Result<(), String>;
+}
+
 pub(super) fn runtime_server_id(
     capsule: &str,
     server: &str,
@@ -51,6 +65,11 @@ pub struct McpHostEngine {
     pending_config: Option<astrid_mcp::ServerConfig>,
     cancelled: CancellationToken,
     runtime_id: Option<crate::registry::RuntimeId>,
+    /// Present only in tests. `None` keeps the production `mcp_client` path.
+    /// A value lets a regression pause inside the connection attempt. This is
+    /// not a configuration knob.
+    #[cfg(test)]
+    connect_ops: Option<Arc<dyn ActivationConnectOps>>,
 }
 
 impl McpHostEngine {
@@ -79,6 +98,8 @@ impl McpHostEngine {
             pending_config: None,
             cancelled: CancellationToken::new(),
             runtime_id: None,
+            #[cfg(test)]
+            connect_ops: None,
         }
     }
 
@@ -88,6 +109,23 @@ impl McpHostEngine {
         runtime_id: Option<crate::registry::RuntimeId>,
     ) -> Self {
         self.runtime_id = runtime_id;
+        self
+    }
+
+    /// Install a test connect hook and the teardown whose disconnect observes it.
+    ///
+    /// The hook and the teardown must share one probe, so cleanup disconnects
+    /// the server the paused connection publishes. Production construction
+    /// never calls this.
+    #[cfg(test)]
+    #[must_use]
+    pub(super) fn with_activation_probe(
+        mut self,
+        connect: Arc<dyn ActivationConnectOps>,
+        teardown: McpTeardown,
+    ) -> Self {
+        self.connect_ops = Some(connect);
+        self.teardown = teardown;
         self
     }
 
@@ -228,15 +266,29 @@ impl ExecutionEngine for McpHostEngine {
                 "MCP runtime generation was retired before activation".to_string(),
             )
         })?;
-        let connected = self
-            .mcp_client
-            .connect_dynamic(&server_id, config)
-            .await
-            .map_err(|error| {
-                CapsuleError::UnsupportedEntryPoint(format!(
-                    "Failed to connect MCP host engine: {error}"
-                ))
-            });
+        let connected = cfg_select! {
+            test => {
+                if let Some(ops) = &self.connect_ops {
+                    ops.connect_dynamic(&server_id, config).await
+                } else {
+                    self.mcp_client
+                        .connect_dynamic(&server_id, config)
+                        .await
+                        .map_err(|error| error.to_string())
+                }
+            }
+            _ => {
+                self.mcp_client
+                    .connect_dynamic(&server_id, config)
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+        }
+        .map_err(|error| {
+            CapsuleError::UnsupportedEntryPoint(format!(
+                "Failed to connect MCP host engine: {error}"
+            ))
+        });
         drop(activation);
         if self.teardown.retirement_started() {
             self.teardown.wait().await;

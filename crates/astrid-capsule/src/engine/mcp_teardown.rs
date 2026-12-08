@@ -11,7 +11,7 @@ use tracing::warn;
 use astrid_mcp::SecureMcpClient;
 
 #[async_trait]
-trait DisconnectOps: Send + Sync {
+pub(super) trait DisconnectOps: Send + Sync {
     async fn disconnect(&self, server_id: &str) -> Result<(), String>;
     async fn is_running(&self, server_id: &str) -> bool;
 }
@@ -73,6 +73,11 @@ impl Drop for ActivationGuard {
 impl McpTeardown {
     pub(super) fn new(client: SecureMcpClient) -> Self {
         Self::with_ops(Arc::new(client))
+    }
+
+    #[cfg(test)]
+    pub(super) fn from_ops(ops: Arc<dyn DisconnectOps>) -> Self {
+        Self::with_ops(ops)
     }
 
     fn with_ops(ops: Arc<dyn DisconnectOps>) -> Self {
@@ -188,6 +193,11 @@ impl McpTeardown {
                 state.completed.notify_waiters();
             }
         });
+    }
+
+    #[cfg(test)]
+    pub(super) async fn wait_until_cleanup_parks(&self) {
+        self.state.waiting_for_activation.notified().await;
     }
 
     pub(super) async fn wait(&self) {
