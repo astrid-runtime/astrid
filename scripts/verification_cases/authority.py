@@ -14,6 +14,11 @@ def defects():
     storage = "recovery_observes_acknowledged_markers"
     return [
         (
+            "ambient entropy adapter receives the wrong length",
+            Path("crates/astrid-capsule/src/engine/wasm/host/sys/entropy_admission.rs"),
+            lambda text: replace_once(text, "        Some(length) => generate(length),", "        Some(_) => generate(0),"),
+        ),
+        (
             "retirement recovery skips the signed device admission fence",
             Path("crates/astrid-kernel/src/authority_recovery/publication.rs"),
             lambda text: replace_once(text, "    device(alias)\n", "    Ok(())\n"),

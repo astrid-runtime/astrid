@@ -9,8 +9,10 @@ this policy. Their observations do not select a principal-owned target and may
 remain available to a guest until execution stops after authority retirement.
 The OS wall clock, monotonic clock and CSPRNG are trusted inputs, not proved
 implementations. The production random-length selector is machine-checked to
-permit at most 4,096 bytes per call. Binding its selected length to the native
-fill and accounting for repeated-call host resource use remain open.
+permit at most 4,096 bytes per call. The checked handoff passes that exact length
+to the native adapter and forwards its result. The adapter allocates and fills
+the buffer. Relating the native fill to the checked result and accounting for
+repeated-call host resource use remain open.
 
 For native MCP confinement, the intended hosted configuration requires the OS
 sandbox and, on Linux, the executable gate. The explicit Linux

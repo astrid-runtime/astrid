@@ -22,4 +22,17 @@ fn boundary_witness() {
     assert(over.is_none());
     assert(extreme.is_none());
 }
+
+fn admitted_read_binds_the_native_length(
+    requested: u64, fail: bool,
+) -> (result: Result<usize, u64>)
+    ensures result == if requested > 4096 { Err(1) } else if fail { Err(2) } else { Ok(requested as usize) },
+{
+    crate::entropy_admission::admitted_random(requested, 1,
+        |selected: usize| -> (generated: Result<usize, u64>)
+            requires selected as int == requested as int
+            ensures generated == if fail { Err(2) } else { Ok(selected) }
+        { if fail { Err(2) } else { Ok(selected) } })
+}
+
 }

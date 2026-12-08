@@ -187,17 +187,16 @@ impl sys::Host for HostState {
     }
 
     fn random_bytes(&mut self, length: u64) -> Result<Vec<u8>, ErrorCode> {
-        let len = entropy_admission::random_length(length).ok_or(ErrorCode::TooLarge)?;
-        // Pull straight from the OS CSPRNG so the bytes match the WIT
-        // contract's "OS-level CSPRNG" guarantee. `try_fill_bytes` (not
-        // `fill_bytes`) so a practically-impossible entropy-source failure
-        // fails secure as an error rather than panicking inside a host call.
-        use rand::{TryRng, rngs::SysRng};
-        let mut buf = vec![0u8; len];
-        SysRng
-            .try_fill_bytes(&mut buf)
-            .map_err(|e| ErrorCode::Unknown(format!("entropy source unavailable: {e}")))?;
-        Ok(buf)
+        entropy_admission::admitted_random(length, ErrorCode::TooLarge, |len| {
+            // The system CSPRNG supplies bytes directly. A failed fill is
+            // reported to the guest without disclosing the buffer.
+            use rand::{TryRng, rngs::SysRng};
+            let mut buf = vec![0u8; len];
+            SysRng
+                .try_fill_bytes(&mut buf)
+                .map_err(|e| ErrorCode::Unknown(format!("entropy source unavailable: {e}")))?;
+            Ok(buf)
+        })
     }
 
     fn check_capsule_capability(
