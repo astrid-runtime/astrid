@@ -230,6 +230,11 @@ impl Pollable for TcpListenerReadiness {
         // post-accept admission check.
         let mut slot = pending.connection.lock().await;
         if !self.binding.admits_poll() {
+            // An earlier subscription in this poll already reserved the socket.
+            // Noting retirement here would audit that held peer as `unaccepted`.
+            if slot.is_some() {
+                return;
+            }
             drop(slot);
             // Retirement completes the watch. Any other refusal stays pending
             // so a later admitted poll can still take a queued socket.
@@ -258,14 +263,12 @@ impl Pollable for TcpListenerReadiness {
             },
             ReadinessAccept::Stream(stream, peer_addr) => {
                 self.publish_reserved(&pending, &mut slot, stream, peer_addr);
-                // Reserved. A retirement that then wins this poll must not
-                // audit the open note as `unaccepted`.
-                if slot.is_some() {
-                    PollCallerStamp::drop_open_listener_note(
-                        &self.binding.poll_caller,
-                        &listener_endpoint(listener.as_ref()),
-                    );
-                }
+                // Accepted, including a quota close that left the slot empty.
+                // A later retirement must not audit that peer as `unaccepted`.
+                PollCallerStamp::drop_open_listener_note(
+                    &self.binding.poll_caller,
+                    &listener_endpoint(listener.as_ref()),
+                );
                 PollCallerStamp::run_after_reserved(&self.binding.poll_caller);
             },
         }

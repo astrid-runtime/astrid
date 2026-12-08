@@ -39,6 +39,13 @@ pub(crate) struct PollCallerStamp {
     /// an endpoint already noted does not append another. Cleared on the next
     /// publish. Empty when the poll entered no listener readiness.
     listener_notes: Vec<ListenerReadinessNote>,
+    /// Endpoints whose open note was dropped after a completed accept.
+    ///
+    /// Cleared on the next publish. A later subscription must not append a
+    /// new open note for one of these: the dedup only sees notes still
+    /// present, and that note would audit a held or quota-closed peer as
+    /// `unaccepted`.
+    dropped_endpoints: Vec<String>,
     /// Runs once after a readiness accept takes a socket and before the stop
     /// check. Tests only. It must not yield: the poll entry selects
     /// retirement first and would drop the future before the peer is paired.
@@ -118,6 +125,7 @@ impl PollCallerStamp {
             generation,
             device: PollDevice::Absent,
             listener_notes: Vec::new(),
+            dropped_endpoints: Vec::new(),
             #[cfg(test)]
             post_accept: None,
             #[cfg(test)]
@@ -156,6 +164,7 @@ impl PollCallerStamp {
         guard.generation = generation;
         guard.device = device;
         guard.listener_notes.clear();
+        guard.dropped_endpoints.clear();
     }
 
     /// Compare under the lock. Read `principal` and `generation` only through
@@ -304,15 +313,17 @@ impl PollCallerStamp {
     ///
     /// One note per endpoint. A second subscription does not record another
     /// denial for a listener this poll already entered. A different listener
-    /// still appends its own note.
+    /// still appends its own note. An endpoint whose open note was dropped
+    /// after a completed accept is not noted again until the next publish.
     pub(crate) fn note_listener_endpoint(stamp: &Mutex<Self>, endpoint: String) {
         let mut guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard
-            .listener_notes
-            .iter()
-            .any(|note| note.endpoint == endpoint)
+        if guard.dropped_endpoints.contains(&endpoint)
+            || guard
+                .listener_notes
+                .iter()
+                .any(|note| note.endpoint == endpoint)
         {
             return;
         }
@@ -324,8 +335,10 @@ impl PollCallerStamp {
 
     /// Drop the open note for `endpoint`, if this poll still has one.
     ///
-    /// A reserved socket is no longer an unnamed stop. Leaving the note would
-    /// make a later retirement audit that listener as `unaccepted`.
+    /// A completed accept is no longer an unnamed stop, whether the socket was
+    /// reserved or closed because the stream quota was full. The endpoint stays
+    /// dropped until the next publish so a later subscription cannot append a
+    /// fresh open note. Leaving it would audit that peer as `unaccepted`.
     pub(crate) fn drop_open_listener_note(stamp: &Mutex<Self>, endpoint: &str) {
         let mut guard = stamp
             .lock()
@@ -335,7 +348,10 @@ impl PollCallerStamp {
             .iter()
             .rposition(|note| note.endpoint == endpoint && note.discarded_peer.is_none())
         {
-            guard.listener_notes.remove(index);
+            let note = guard.listener_notes.remove(index);
+            if !guard.dropped_endpoints.contains(&note.endpoint) {
+                guard.dropped_endpoints.push(note.endpoint);
+            }
         }
     }
 

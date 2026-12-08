@@ -55,6 +55,8 @@ mod tcp_listener_device;
 #[cfg(test)]
 mod tcp_listener_device_follow_tests;
 #[cfg(test)]
+mod tcp_listener_device_notes_tests;
+#[cfg(test)]
 mod tcp_listener_device_tests;
 mod tcp_stream;
 mod udp_socket;
