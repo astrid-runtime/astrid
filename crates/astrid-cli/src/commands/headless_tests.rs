@@ -8,8 +8,15 @@ use uuid::Uuid;
 
 use super::*;
 
+// Tests that must collect several messages run with `start_paused = true`.
+// `collect_response` measures the idle deadline with `tokio::time::Instant`,
+// so a 1 ms window on a real clock fails whenever the test thread is
+// descheduled between two reads.
 enum ReadStep {
     Message(Box<IpcMessage>),
+    /// A message that becomes readable only after this much clock time.
+    /// Reading it times out when the caller's remaining budget is shorter.
+    MessageAfter(Duration, Box<IpcMessage>),
     Timeout,
 }
 
@@ -28,9 +35,20 @@ impl DeterministicSource {
 }
 
 impl ResponseSource for DeterministicSource {
-    async fn read_message_before(&mut self, _remaining: Duration) -> ReadOutcome {
+    async fn read_message_before(&mut self, remaining: Duration) -> ReadOutcome {
         match self.steps.pop_front() {
             Some(ReadStep::Message(message)) => ReadOutcome::Message(message),
+            Some(ReadStep::MessageAfter(delay, message)) => {
+                let outstanding = delay.saturating_sub(remaining);
+                if !outstanding.is_zero() {
+                    tokio::time::sleep(remaining).await;
+                    self.steps
+                        .push_front(ReadStep::MessageAfter(outstanding, message));
+                    return ReadOutcome::Timeout;
+                }
+                tokio::time::sleep(delay).await;
+                ReadOutcome::Message(message)
+            },
             Some(ReadStep::Timeout) => ReadOutcome::Timeout,
             None => ReadOutcome::Closed,
         }
@@ -40,6 +58,28 @@ impl ResponseSource for DeterministicSource {
         self.sent.push(message);
         Ok(())
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn delayed_message_remains_readable_after_a_timeout() {
+    let session_id = SessionId::from_uuid(Uuid::new_v4());
+    let mut source = DeterministicSource::new([ReadStep::MessageAfter(
+        Duration::from_secs(6),
+        Box::new(response("done", true, &session_id)),
+    )]);
+
+    assert!(matches!(
+        source.read_message_before(Duration::from_secs(4)).await,
+        ReadOutcome::Timeout
+    ));
+    assert!(matches!(
+        source.read_message_before(Duration::from_secs(2)).await,
+        ReadOutcome::Message(_)
+    ));
+    assert!(matches!(
+        source.read_message_before(Duration::from_secs(2)).await,
+        ReadOutcome::Closed
+    ));
 }
 
 fn response_on_topic(
@@ -152,26 +192,37 @@ fn idle_timeout_preserves_default_and_fails_closed() {
     assert!(idle_timeout(86_401).is_err());
 }
 
-#[tokio::test]
+/// Every active-run message moves the idle deadline. The reads are spaced so
+/// the run outlives its first deadline and finishes only because each message
+/// refreshed it. The clock is paused, so the gaps are exact and the result
+/// does not depend on how a runner schedules the test thread.
+#[tokio::test(start_paused = true)]
 async fn active_run_messages_refresh_the_idle_boundary() {
     let session_id = SessionId::from_uuid(Uuid::new_v4());
     let mut source = DeterministicSource::new([
         ReadStep::Message(Box::new(response("first", false, &session_id))),
-        ReadStep::Message(Box::new(response("done", true, &session_id))),
+        ReadStep::MessageAfter(
+            Duration::from_secs(6),
+            Box::new(response("middle", false, &session_id)),
+        ),
+        ReadStep::MessageAfter(
+            Duration::from_secs(6),
+            Box::new(response("done", true, &session_id)),
+        ),
     ]);
     let (text, _) = collect_response(
         &mut source,
         &session_id,
         formatter::OutputFormat::Json,
-        Duration::from_millis(1),
+        Duration::from_secs(10),
     )
     .await
     .unwrap();
 
-    assert_eq!(text, "firstdone");
+    assert_eq!(text, "firstmiddledone");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn session_raw_json_stream_delta_is_active_run_traffic() {
     let session_id = SessionId::from_uuid(Uuid::new_v4());
     let mut source = DeterministicSource::new([
@@ -190,7 +241,7 @@ async fn session_raw_json_stream_delta_is_active_run_traffic() {
     assert_eq!(text, "done");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn typed_stream_deltas_reconcile_with_remainder_terminal() {
     let session_id = SessionId::from_uuid(Uuid::new_v4());
     let mut source = DeterministicSource::new([
@@ -220,7 +271,7 @@ async fn typed_stream_deltas_reconcile_with_remainder_terminal() {
     assert_eq!(text, "partial streamed remainder");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn typed_stream_deltas_reconcile_with_empty_remainder_terminal() {
     let session_id = SessionId::from_uuid(Uuid::new_v4());
     let mut source = DeterministicSource::new([
@@ -244,7 +295,7 @@ async fn typed_stream_deltas_reconcile_with_empty_remainder_terminal() {
     assert_eq!(text, "partial streamed");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn final_typed_delta_topic_frame_is_not_a_terminal() {
     let session_id = SessionId::from_uuid(Uuid::new_v4());
     let mut source = DeterministicSource::new([
@@ -268,7 +319,7 @@ async fn final_typed_delta_topic_frame_is_not_a_terminal() {
     assert_eq!(text, "done");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn raw_json_terminal_response_surfaces_text_and_finalizes() {
     let session_id = SessionId::from_uuid(Uuid::new_v4());
     let mut source = DeterministicSource::new([

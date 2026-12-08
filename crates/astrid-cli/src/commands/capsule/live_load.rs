@@ -25,7 +25,7 @@
 /// operator cap lives in `[rate_limits].capsule_reload_per_min` and must cover
 /// a core-set live-install burst.
 pub(crate) async fn nudge_daemon_reload(capsule_ids: &[String]) {
-    use astrid_core::kernel_api::{KernelRequest, KernelResponse};
+    use astrid_core::kernel_api::KernelResponse;
 
     if capsule_ids.is_empty() {
         return;
@@ -36,15 +36,7 @@ pub(crate) async fn nudge_daemon_reload(capsule_ids: &[String]) {
     if !daemon_socket_reachable().await {
         return;
     }
-    // One fresh session UUID, used for BOTH the connection's SessionId and each
-    // message source_id, so these requests are attributed to a real client
-    // session — never the reserved nil UUID, which is SYSTEM_SESSION_UUID.
-    let session_uuid = uuid::Uuid::new_v4();
-    let session = astrid_core::SessionId::from_uuid(session_uuid);
-    let mut client = match classify_live_client(
-        crate::socket_client::connect_for_workspace(session, crate::principal::current(), None)
-            .await,
-    ) {
+    let mut client = match connect_live_client().await {
         Ok(Some(client)) => client,
         Ok(None) => return,
         Err(error) => {
@@ -54,53 +46,43 @@ pub(crate) async fn nudge_daemon_reload(capsule_ids: &[String]) {
     };
 
     for id in capsule_ids {
-        let Ok(val) = serde_json::to_value(KernelRequest::ReloadCapsule { id: id.clone() }) else {
-            continue;
-        };
-        // Per-request correlation suffix: the kernel router mirrors the
-        // request-topic suffix onto the response topic, so a slow or timed-out
-        // reload's late response can never be mis-read as the next capsule's
-        // response in this loop.
-        let correlation = uuid::Uuid::new_v4().simple().to_string();
-        let request_topic = astrid_types::Topic::reload_capsule_request(&correlation);
-        let response_topic = astrid_types::Topic::reload_capsule_response(&correlation);
-        let msg = astrid_types::ipc::IpcMessage::new(
-            request_topic,
-            astrid_types::ipc::IpcPayload::RawJson(val),
-            session_uuid,
-        );
-        if client.send_message(msg).await.is_err() {
-            continue;
-        }
-
-        // Confirm the daemon reloaded (it replies only after the load completes),
-        // so the line we print is truthful. A timeout is non-fatal.
-        let Ok(raw) = client
-            .read_until_topic(response_topic.as_str(), std::time::Duration::from_secs(15))
-            .await
-        else {
-            eprintln!(
-                "Note: installed '{id}' to disk, but the running daemon didn't confirm a live reload in time — it will load on the next daemon start."
-            );
-            continue;
-        };
-
-        match crate::socket_client::SocketClient::extract_kernel_response(&raw) {
-            Some(KernelResponse::Success(_)) => {
+        match request_reload(&mut client, id).await {
+            Ok(KernelResponse::Success(_)) => {
                 eprintln!("Live: the running daemon loaded '{id}' — no restart needed.");
             },
-            Some(KernelResponse::Error(reason)) => {
+            Ok(KernelResponse::Error(reason)) => {
                 eprintln!(
                     "Note: installed '{id}' to disk, but the daemon declined a live reload ({reason}); it will load on the next daemon start."
                 );
             },
-            _ => {
+            Err(error) if error.is_timeout() => {
                 eprintln!(
-                    "Note: installed '{id}' to disk, but couldn't confirm a live reload; it will load on the next daemon start."
+                    "Note: installed '{id}' to disk, but the running daemon didn't confirm a live reload in time and may still be working."
+                );
+            },
+            Err(error) => {
+                eprintln!(
+                    "Note: installed '{id}' to disk, but couldn't confirm a live reload ({error})."
+                );
+            },
+            Ok(_) => {
+                eprintln!(
+                    "Note: installed '{id}' to disk, but the daemon returned an unexpected live reload response."
                 );
             },
         }
     }
+}
+
+async fn request_reload(
+    client: &mut astrid_uplink::KernelClient,
+    id: &str,
+) -> Result<astrid_core::kernel_api::KernelResponse, astrid_uplink::KernelClientError> {
+    // Keepalives reset the inactivity deadline. A separate overall ceiling
+    // bounds each reload even during continuous progress.
+    client
+        .request(astrid_core::kernel_api::KernelRequest::ReloadCapsule { id: id.to_owned() })
+        .await
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -181,6 +163,15 @@ async fn daemon_socket_reachable() -> bool {
     )
 }
 
+async fn connect_live_client() -> anyhow::Result<Option<astrid_uplink::KernelClient>> {
+    classify_live_client(
+        crate::socket_client::connect_workspace_client(None, || {
+            astrid_uplink::KernelClient::connect(crate::principal::current())
+        })
+        .await,
+    )
+}
+
 fn classify_live_client<T>(
     result: crate::socket_client::WorkspaceConnectionResult<T>,
 ) -> anyhow::Result<Option<T>> {
@@ -195,6 +186,59 @@ fn classify_live_client<T>(
 mod tests {
     use super::classify_live_client;
     use crate::socket_client::WorkspaceConnectionError;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn live_reload_waits_for_terminal_response() {
+        use astrid_core::kernel_api::KernelResponse;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (client, mut daemon) = tokio::net::UnixStream::pair().unwrap();
+        let caller = crate::principal::current();
+        let socket = astrid_uplink::SocketClient::from_stream_for_test(
+            client,
+            astrid_core::SessionId::from_uuid(uuid::Uuid::new_v4()),
+            caller.clone(),
+        );
+        let mut client = astrid_uplink::KernelClient::from_socket_for_test(
+            socket,
+            caller,
+            std::time::Duration::from_secs(5),
+        );
+        let server = tokio::spawn(async move {
+            let size = daemon.read_u32().await.unwrap();
+            let mut bytes = vec![0; usize::try_from(size).unwrap()];
+            daemon.read_exact(&mut bytes).await.unwrap();
+            let request: astrid_types::ipc::IpcMessage = serde_json::from_slice(&bytes).unwrap();
+            let correlation = request
+                .topic
+                .as_str()
+                .strip_prefix("astrid.v1.request.reload_capsule.")
+                .expect("reload request topic");
+            let topic = astrid_types::Topic::reload_capsule_response(correlation);
+            for response in [
+                KernelResponse::Working,
+                KernelResponse::Working,
+                KernelResponse::Success(serde_json::json!({"loaded": true})),
+            ] {
+                let reply = astrid_types::ipc::IpcMessage::new(
+                    topic.clone(),
+                    astrid_types::ipc::IpcPayload::RawJson(serde_json::to_value(response).unwrap()),
+                    uuid::Uuid::nil(),
+                );
+                let bytes = serde_json::to_vec(&reply).unwrap();
+                daemon
+                    .write_u32(u32::try_from(bytes.len()).unwrap())
+                    .await
+                    .unwrap();
+                daemon.write_all(&bytes).await.unwrap();
+            }
+        });
+
+        let reply = super::request_reload(&mut client, "demo").await.unwrap();
+        assert!(matches!(reply, KernelResponse::Success(data) if data["loaded"] == true));
+        server.await.unwrap();
+    }
 
     #[test]
     fn live_client_classification_keeps_offline_and_mismatch_distinct() {

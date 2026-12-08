@@ -97,6 +97,7 @@ which = { workspace = true }
 [dev-dependencies]
 astrid-uplink = { workspace = true, features = ["test-support"] }
 insta = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
