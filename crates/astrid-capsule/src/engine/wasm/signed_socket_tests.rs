@@ -79,6 +79,9 @@ async fn retirement_drains_pending_io_without_closing_a_sibling() {
 async fn refused_publish_installs_no_signed_lifecycle() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    // Shares the signed-connect warning callsite with the log regression.
+    // Tracing caches that callsite's interest for the whole process.
+    let _publication = serialize_signed_lifecycle_publication();
     let registry = DeviceSessions::default();
     let owner = PrincipalId::new("alice").unwrap();
     let key = DeviceKeyId::new("1".repeat(16)).unwrap();
@@ -139,12 +142,17 @@ async fn refused_signed_connect_logs_once_and_does_not_disconnect() {
     });
     state.event_bus = bus;
     state.client_lifecycle = Some(foreign);
+    let _publication = serialize_signed_lifecycle_publication();
     let messages = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     tracing::subscriber::with_default(
         LifecycleLogSubscriber {
             messages: std::sync::Arc::clone(&messages),
         },
         || {
+            // A sibling test may already have recorded this warning as
+            // uninteresting. Rebuild interest for this subscriber before
+            // counting the refusal.
+            tracing::callsite::rebuild_interest_cache();
             assert!(
                 !socket.register_connection(&state),
                 "a publisher from another bus must refuse the signed connect"
@@ -170,6 +178,12 @@ async fn refused_signed_connect_logs_once_and_does_not_disconnect() {
             .any(|message| message.contains("disconnect")),
         "a refused connect must not attempt disconnect: {messages:?}"
     );
+}
+
+fn serialize_signed_lifecycle_publication() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 struct LifecycleLogSubscriber {
