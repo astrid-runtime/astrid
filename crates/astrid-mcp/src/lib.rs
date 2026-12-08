@@ -70,6 +70,8 @@ pub mod prelude;
 pub mod testing;
 
 pub(crate) mod capabilities;
+mod catalog_budget;
+mod catalog_fetch;
 mod client;
 mod config;
 mod error;

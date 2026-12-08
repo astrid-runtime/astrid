@@ -725,6 +725,8 @@ async fn find_matching_interceptors(
     access_resolver: Option<&CapsuleAccessResolver>,
     event_bus: &EventBus,
 ) -> Vec<(RuntimeId, Arc<dyn crate::capsule::Capsule>, String, u32)> {
+    let grant_subject = access_resolver
+        .and_then(|resolver| resolver.grant_subject(topic, caller_principal, caller_request_owner));
     let (matches, grants) = collect_matching_interceptors(
         registry,
         topic,
@@ -733,16 +735,10 @@ async fn find_matching_interceptors(
         access_resolver,
     )
     .await;
-    if let Some(principal) = caller_principal {
+    if let Some(subject) = grant_subject {
         for capsule_key in grants {
-            crate::access::emit_grant_required(
-                event_bus,
-                access_resolver,
-                principal,
-                capsule_key,
-                caller_request_owner,
-            )
-            .await;
+            crate::access::emit_grant_required(event_bus, access_resolver, &subject, capsule_key)
+                .await;
         }
     }
     matches

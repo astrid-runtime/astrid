@@ -97,6 +97,13 @@ pub(crate) fn is_user_invocable_surface(topic: &str) -> bool {
 /// Approval action name recorded for a grant-on-use prompt.
 pub const GRANT_APPROVAL_ACTION: &str = "capsule-grant";
 
+/// Native dispatcher observation retained across prompt publication.
+pub(crate) struct GrantSubject {
+    principal: PrincipalId,
+    uid: astrid_core::PrincipalUid,
+    request_owner: astrid_events::ipc::RequestOwnerId,
+}
+
 /// Publish a grant-on-first-use [`astrid_events::ipc::IpcPayload::GrantRequired`]
 /// signal on `astrid.v1.approval` for an access-gate miss (#998), so a
 /// broker/shim can elicit consent and, on approve, the kernel grants the
@@ -112,25 +119,14 @@ pub const GRANT_APPROVAL_ACTION: &str = "capsule-grant";
 pub(crate) async fn emit_grant_required(
     event_bus: &astrid_events::EventBus,
     access_resolver: Option<&CapsuleAccessResolver>,
-    principal: &str,
+    subject: &GrantSubject,
     capsule_id: String,
-    request_owner: Option<astrid_events::ipc::RequestOwnerId>,
 ) {
-    let Some(request_owner) = request_owner else {
-        tracing::warn!(
-            security_event = true,
-            principal,
-            capsule_id,
-            "grant-on-use request has no authenticated owner; refusing to prompt"
-        );
-        return;
-    };
+    let request_owner = subject.request_owner;
     let request_id = uuid::Uuid::new_v4().to_string();
-    if let Some(sink) = access_resolver.and_then(|resolver| resolver.audit_sink.as_ref())
-        && let Ok(principal_id) = PrincipalId::new(principal)
-    {
+    if let Some(sink) = access_resolver.and_then(|resolver| resolver.audit_sink.as_ref()) {
         sink.commit(
-            &principal_id,
+            &subject.principal,
             crate::audit_sink::HostAuditEvent::ApprovalRequested {
                 request_id: &request_id,
                 action: GRANT_APPROVAL_ACTION,
@@ -143,7 +139,7 @@ pub(crate) async fn emit_grant_required(
     let payload = astrid_events::ipc::IpcPayload::GrantRequired {
         request_id,
         request_owner: request_owner.to_string(),
-        principal: principal.to_string(),
+        principal: subject.principal.to_string(),
         capsule_id,
     };
     let message = astrid_events::ipc::IpcMessage::new(
@@ -151,11 +147,12 @@ pub(crate) async fn emit_grant_required(
         payload,
         uuid::Uuid::nil(), // Kernel-originated; the grant handler requires nil source.
     )
-    .with_principal(principal.to_string())
+    .with_principal(subject.principal.to_string())
     .with_request_owner(request_owner);
     event_bus.publish(astrid_events::AstridEvent::Ipc {
         message,
-        metadata: astrid_events::EventMetadata::new("dispatcher"),
+        metadata: astrid_events::EventMetadata::new("dispatcher")
+            .with_grant_principal_uid(subject.uid),
     });
 }
 
@@ -176,6 +173,7 @@ pub struct CapsuleAccessResolver {
     /// Audit sink the grant-on-use prompt is committed to before it is
     /// published. `None` publishes the prompt without an audit record.
     audit_sink: Option<Arc<dyn crate::audit_sink::HostAuditSink>>,
+    grant_directory: Option<astrid_storage::PrincipalDirectory>,
 }
 
 /// Immutable authority inputs for one dispatched event.
@@ -236,6 +234,7 @@ impl CapsuleAccessResolver {
             profile_cache,
             groups,
             audit_sink: None,
+            grant_directory: None,
         }
     }
 
@@ -244,6 +243,83 @@ impl CapsuleAccessResolver {
     pub fn with_audit_sink(mut self, sink: Arc<dyn crate::audit_sink::HostAuditSink>) -> Self {
         self.audit_sink = Some(sink);
         self
+    }
+
+    /// Enable durable ownership checks for grant-on-use prompts.
+    #[must_use]
+    pub fn with_grant_directory(mut self, directory: astrid_storage::PrincipalDirectory) -> Self {
+        self.grant_directory = Some(directory);
+        self
+    }
+
+    /// Resolve the durable principal a grant-on-use prompt may name.
+    ///
+    /// `None` publishes no prompt. That covers a topic outside the
+    /// user-invocable surface (the ordinary case, not logged), a missing
+    /// request owner, a missing or invalid principal, and a principal that
+    /// has no uid in the grant directory; each of those is a security event.
+    /// An unset directory is the same fail-closed case: the prompt would have
+    /// no durable uid to bind. The production kernel installs the directory with
+    /// [`Self::with_grant_directory`]; a test that expects `GrantRequired`
+    /// has to do the same.
+    pub(crate) fn grant_subject(
+        &self,
+        topic: &str,
+        principal: Option<&str>,
+        request_owner: Option<astrid_events::ipc::RequestOwnerId>,
+    ) -> Option<GrantSubject> {
+        if !is_user_invocable_surface(topic) {
+            return None;
+        }
+        let Some(request_owner) = request_owner else {
+            tracing::warn!(
+                security_event = true,
+                topic,
+                principal = principal.unwrap_or("<none>"),
+                "grant-on-use request has no authenticated owner; refusing to prompt"
+            );
+            return None;
+        };
+        let Some(principal) = principal else {
+            tracing::warn!(
+                security_event = true,
+                topic,
+                "grant-on-use request has no principal; refusing to prompt"
+            );
+            return None;
+        };
+        let Ok(principal) = PrincipalId::new(principal) else {
+            tracing::warn!(
+                security_event = true,
+                topic,
+                principal,
+                "grant-on-use request has an invalid principal; refusing to prompt"
+            );
+            return None;
+        };
+        let Some(directory) = self.grant_directory.as_ref() else {
+            tracing::warn!(
+                security_event = true,
+                topic,
+                %principal,
+                "grant-on-use has no grant directory; refusing to prompt without a durable uid"
+            );
+            return None;
+        };
+        let Ok(uid) = directory.uid_for(&principal) else {
+            tracing::warn!(
+                security_event = true,
+                topic,
+                %principal,
+                "grant-on-use request names a principal without a durable uid; refusing to prompt"
+            );
+            return None;
+        };
+        Some(GrantSubject {
+            principal,
+            uid,
+            request_owner,
+        })
     }
 
     /// Resolve one immutable authority snapshot for a dispatched event.
