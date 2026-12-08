@@ -72,6 +72,9 @@ astrid-mcp = { workspace = true }
 astrid-vfs = { workspace = true }
 tokio = { workspace = true, features = ["full", "signal"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nix = { workspace = true, features = ["mount"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 libproc = "0.14.11"
 
