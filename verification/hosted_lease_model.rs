@@ -7,6 +7,15 @@ use crate::storage_filesystem::StorageFilesystemOperationV1;
 
 verus! {
 
+fn callback_frame_prefix_round_trips(length: u32, limit: usize) -> (accepted: Option<usize>)
+    ensures accepted == if length as int <= limit as int { Some(length as usize) } else { None },
+{
+    let prefix = storage_callback::encode_frame_prefix(length);
+    let accepted = storage_callback::request_frame_length(prefix, limit);
+    assert(storage_callback::frame_prefix(length) == prefix@);
+    accepted
+}
+
 fn v2_decode_preserves_callback_authority<E>(
     request: u64, supplied_token: u64, operation: StorageFilesystemOperationV1,
 ) -> (result: Result<(u64, u64, StorageFilesystemOperationV1), E>)

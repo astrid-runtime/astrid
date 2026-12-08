@@ -9,6 +9,13 @@ pub(crate) open spec fn frame_prefix(value: u32) -> Seq<u8> {
     seq![(value >> 24) as u8, (value >> 16) as u8, (value >> 8) as u8, value as u8]
 }
 
+/// Encode the length of the exact body selected by the reply writer.
+pub(crate) fn encode_frame_prefix(value: u32) -> (bytes: [u8; 4])
+    ensures bytes@ == frame_prefix(value),
+{
+    [(value >> 24) as u8, (value >> 16) as u8, (value >> 8) as u8, value as u8]
+}
+
 /// Decode the four wire bytes in network order.
 pub(crate) fn decode_frame_prefix(bytes: [u8; 4]) -> (value: u32)
     ensures frame_prefix(value) == bytes@,

@@ -174,7 +174,7 @@ pub(super) async fn write_response<W: AsyncWrite + Unpin>(
             "mount callback response is too large",
         )
     })?;
-    let prefix = length.to_be_bytes();
+    let prefix = super::lease_authority::callback::encode_frame_prefix(length);
     for mut remaining in [prefix.as_slice(), bytes.as_slice()] {
         while !remaining.is_empty() {
             let written = poll_reply(lease, requires_live, stream.write(remaining)).await?;

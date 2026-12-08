@@ -289,7 +289,10 @@ lifecycle.
 Native mount callbacks decode a V1 operation directly or translate a V2 request
 to that operation. The request reader allocates a body buffer only after a
 checked decoder and comparison accept the exact big-endian length at or below
-the limit. The native adapter supplies the four bytes read from the socket.
+the limit. The reply writer uses the matching checked prefix encoder after
+bounding the serialized body length. The verifier composes both functions
+for every representable length and receiver limit. The native adapter
+supplies the four bytes read from the socket and writes the framed response.
 For V2, checked code carries the original request ID and
 lease token through successful decoding and propagates decoder errors. The
 checked callback gate consumes the decoded operation.
