@@ -139,6 +139,7 @@ pub(super) async fn pair_device_issue(
         &admitted_scope,
     )
     .map_err(PairIssueError::Unauthorized)?;
+    deny_retiring_authorized_caller(kernel, authorization, caller).await?;
     let store = pair_token_store(kernel).map_err(PairIssueError::Internal)?;
     if store
         .ensure_legacy_import(&kernel.astrid_home, &kernel.principal_directory)
@@ -201,6 +202,19 @@ pub(super) async fn pair_device_issue(
         expires_at_epoch,
         label,
     })
+}
+
+async fn deny_retiring_authorized_caller(
+    kernel: &crate::Kernel,
+    authorization: Option<&AuthorizedRequest>,
+    caller: &PrincipalId,
+) -> Result<(), PairIssueError> {
+    if authorization.is_some() && kernel.capabilities.is_principal_retiring(caller).await {
+        return Err(PairIssueError::Unauthorized(format!(
+            "permission denied for principal {caller}: agent is retiring"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_pair_issue(

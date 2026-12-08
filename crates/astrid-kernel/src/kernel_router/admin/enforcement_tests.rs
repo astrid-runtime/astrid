@@ -26,6 +26,7 @@ use tempfile::TempDir;
 
 use crate::Kernel;
 
+mod pair_issue_fence;
 mod pair_revoke_audit;
 
 async fn fixture() -> (TempDir, Arc<Kernel>) {
