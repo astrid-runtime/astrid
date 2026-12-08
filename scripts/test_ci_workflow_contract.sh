@@ -46,7 +46,7 @@ unless concurrency["cancel-in-progress"] == expected_cancel
   fail("cancel-in-progress must be enabled only for first-attempt pull_request events")
 end
 
-# Every other pull-request workflow carries the same block. Without it, a run
+# These seven pull-request workflows carry the same block. Without it, a run
 # on a head that a newer push replaced kept its runner slots (#1837).
 %w[
   pr-checks.yml
@@ -58,7 +58,11 @@ end
   windows-local-transport.yml
 ].each do |name|
   path = File.join(File.dirname(workflow_path), name)
-  doc = YAML.safe_load(File.read(path), aliases: false)
+  begin
+    doc = YAML.safe_load(File.read(path), aliases: false)
+  rescue StandardError => error
+    fail("#{name} cannot be read as a workflow: #{error.message}")
+  end
   block = doc.is_a?(Hash) ? doc["concurrency"] : nil
   unless block.is_a?(Hash) && block["group"] == expected_group &&
          block["cancel-in-progress"] == expected_cancel
