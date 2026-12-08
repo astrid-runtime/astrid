@@ -954,3 +954,6 @@ mod process_cleanup_progress;
 
 #[path = "../crates/astrid-kernel/src/storage_mount/process_broker/stop_confirmation.rs"]
 mod process_stop_confirmation;
+
+#[path = "../crates/astrid-core/src/storage_filesystem/parent_lifetime.rs"]
+mod provider_parent_lifetime;

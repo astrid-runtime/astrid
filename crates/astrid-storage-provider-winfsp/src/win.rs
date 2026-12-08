@@ -461,10 +461,11 @@ fn parent_is_alive(
     if !alive {
         return false;
     }
-    parent
-        .start_identity
-        .as_deref()
-        .is_none_or(|identity| process_start_identity(parent.pid).as_deref() == Some(identity))
+    astrid_core::storage_filesystem::provider_parent_is_current(
+        alive,
+        parent.start_identity.as_deref(),
+        process_start_identity(parent.pid).as_deref(),
+    )
 }
 
 fn process_start_identity(pid: u32) -> Option<String> {

@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "provider accepts a reused parent PID with a different start identity",
+            Path("crates/astrid-core/src/storage_filesystem/parent_lifetime.rs"),
+            lambda text: replace_once(text, "=> expected == observed,", "=> true,"),
+        ),
+        (
             "projection root cleanup loses the exact root operand",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
             lambda text: replace_once(text, "ensures remove.ensures((root,), result),", "ensures true,"),

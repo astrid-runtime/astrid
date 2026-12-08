@@ -322,6 +322,7 @@ INPUTS = [
     Path("verification/hosted_kv_model.rs"),
     Path("verification/hosted_wal_model.rs"),
     Path("crates/astrid-core/src/storage_filesystem/operation.rs"),
+    Path("crates/astrid-core/src/storage_filesystem/parent_lifetime.rs"),
     Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
     LEASE_REQUESTER,
     Path("crates/astrid-kernel/src/kernel_router/admin/storage_mount_handlers/authority.rs"),

@@ -282,8 +282,12 @@ native effects need a checked transition from the admitted UID and selected
 branch through each lease, launch and cache publication, including rollback
 after partial launch. Parent death and a new daemon generation also require a
 restart argument for old endpoints, mounted paths and private-root remnants.
-No theorem in this section currently discharges that process-projection
-lifecycle.
+The Linux FUSE, macOS FSKit and Windows WinFsp providers call the checked
+parent decision at startup and during periodic health checks. A live PID alone
+cannot authorize a provider to continue after the process start identity
+changes or becomes unavailable. OS process-identity telemetry, provider exit
+after a refused poll, and cleanup of surviving roots remain separate
+obligations.
 
 
 Native mount callbacks decode a V1 operation directly or translate a V2 request
