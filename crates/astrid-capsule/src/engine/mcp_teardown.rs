@@ -50,11 +50,13 @@ impl TeardownState {
     /// still has to disconnect the registration and signal completion.
     /// Leaving the poison in place kills that worker, so `unload` waits
     /// forever on a completion signal that never arrives.
+    ///
+    /// Recovery logs one warning, the only trace of the panic that a holder
+    /// failed with. The poison itself is never cleared, so every later
+    /// acquisition recovers and logs again until the state is rebuilt.
     fn lock_lifecycle(&self) -> MutexGuard<'_, Lifecycle> {
         self.lifecycle.lock().unwrap_or_else(|poisoned| {
-            // The panic that poisoned this lock is the only evidence that a
-            // holder failed; recovery must not hide it.
-            warn!("MCP teardown lifecycle lock was poisoned by a panicked holder; recovering its state");
+            warn!("MCP teardown lifecycle lock was poisoned; recovering");
             poisoned.into_inner()
         })
     }
