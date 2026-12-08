@@ -7,7 +7,6 @@ verus! {
 /// Per-call limit from the guest sleep contract.
 pub(super) const SLEEP_NS_CAP: u64 = 60_000_000_000;
 
-#[allow(clippy::manual_then_some)] // Verus does not model bool::then_some.
 pub(super) fn sleep_duration(requested: u64) -> (admitted: Option<u64>)
     ensures admitted == if requested <= SLEEP_NS_CAP { Some(requested) } else { None },
 {
