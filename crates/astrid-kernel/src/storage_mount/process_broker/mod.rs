@@ -30,6 +30,8 @@ mod stop_confirmation;
 mod restart_record;
 #[cfg(any(unix, windows))]
 use process_cleanup::{ProjectionCleanupState, RunningProvider, cleanup_projection_state};
+#[cfg(any(unix, windows))]
+pub(crate) use restart_record::inspect_previous_launches;
 #[cfg(all(test, any(unix, windows)))]
 mod process_cache_tests;
 #[cfg(any(unix, windows))]
