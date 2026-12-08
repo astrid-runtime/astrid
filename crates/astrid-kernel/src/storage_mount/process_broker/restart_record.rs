@@ -1,9 +1,6 @@
 //! Private launch identity written before a projection can issue a lease.
 
-use std::{
-    io::{self, Read as _},
-    path::Path,
-};
+use std::{io, path::Path};
 
 pub(super) const RECORD_NAME: &str = "launch-custody.json";
 
@@ -82,18 +79,10 @@ fn read_launch(root: &Path) -> io::Result<LaunchRecord> {
             )
         })?;
     astrid_core::platform_fs::validate_private_directory(root)?;
-    let record_path = root.join(RECORD_NAME);
-    astrid_core::platform_fs::validate_private_file(&record_path)?;
-    let mut bytes = Vec::new();
-    std::fs::File::open(record_path)?
-        .take(MAX_RECORD_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_RECORD_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "projection launch record is oversized",
-        ));
-    }
+    let bytes = astrid_core::platform_fs::read_private_file_bytes(
+        &root.join(RECORD_NAME),
+        MAX_RECORD_BYTES,
+    )?;
     let record: LaunchRecord = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
     if record.version != 1
         || record.projection != projection
@@ -150,5 +139,23 @@ mod tests {
         record_launch(&root, projection, 42, "start-instance").unwrap();
         assert_eq!(read_launch(&root).unwrap().projection, projection);
         assert!(root.is_dir());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn reader_refuses_redirected_and_oversized_records() {
+        let directory = tempfile::tempdir().unwrap();
+        let projection = uuid::Uuid::new_v4();
+        let root = directory.path().join(projection.simple().to_string());
+        astrid_core::platform_fs::ensure_private_directory(&root).unwrap();
+        let record = root.join(RECORD_NAME);
+        let outside = directory.path().join("outside");
+        std::fs::write(&outside, b"untrusted").unwrap();
+        std::os::unix::fs::symlink(outside, &record).unwrap();
+        assert!(read_launch(&root).is_err());
+        std::fs::remove_file(&record).unwrap();
+        astrid_core::platform_fs::atomic_write_private_file(&record, &[b' '; 4097]).unwrap();
+        assert!(
+            matches!(read_launch(&root), Err(error) if error.kind() == io::ErrorKind::InvalidData)
+        );
     }
 }

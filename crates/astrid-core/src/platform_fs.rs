@@ -460,6 +460,49 @@ pub(crate) fn read_private_file_to_string(path: &Path) -> io::Result<String> {
     }
 }
 
+/// Read a bounded private record from the same file handle that is validated.
+///
+/// # Errors
+///
+/// Returns an error if opening, validating, or reading the file fails, or if
+/// the file exceeds the supplied byte limit.
+pub fn read_private_file_bytes(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        windows::read_private_file_bytes(path, limit)
+    }
+    #[cfg(unix)]
+    {
+        let mut file = open_file_no_follow_unix(path)?;
+        validate_open_private_file_unix(&file, path)?;
+        read_private_bounded(&mut file, limit)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, limit);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "private host-file validation is unavailable on this target",
+        ))
+    }
+}
+
+#[cfg(any(unix, windows))]
+fn read_private_bounded(file: &mut std::fs::File, limit: u64) -> io::Result<Vec<u8>> {
+    use std::io::Read as _;
+
+    let mut contents = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut contents)?;
+    if contents.len() as u64 > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "private file exceeds read limit",
+        ));
+    }
+    Ok(contents)
+}
+
 /// Atomically write one private file.
 ///
 /// The temporary is created exclusively beside the destination, secured before

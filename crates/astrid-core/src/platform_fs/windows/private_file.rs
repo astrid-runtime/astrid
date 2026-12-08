@@ -15,6 +15,26 @@ use super::path::{
 use super::prelude::*;
 
 pub(in crate::platform_fs) fn read_private_file_to_string(path: &Path) -> io::Result<String> {
+    read_private_file(path, |file| {
+        let mut contents = String::new();
+        file.read_to_string(&mut contents)?;
+        Ok(contents)
+    })
+}
+
+pub(in crate::platform_fs) fn read_private_file_bytes(
+    path: &Path,
+    limit: u64,
+) -> io::Result<Vec<u8>> {
+    read_private_file(path, |file| {
+        crate::platform_fs::read_private_bounded(file, limit)
+    })
+}
+
+fn read_private_file<T>(
+    path: &Path,
+    read: impl FnOnce(&mut File) -> io::Result<T>,
+) -> io::Result<T> {
     validate_local_absolute_path(path)?;
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(
@@ -30,8 +50,7 @@ pub(in crate::platform_fs) fn read_private_file_to_string(path: &Path) -> io::Re
 
     let mut file = open_guarded_regular_file(&guard, path, FileContract::ExactPrivate)?;
     let identity = file_identity(&file)?;
-    let mut contents = String::new();
-    file.read_to_string(&mut contents)?;
+    let contents = read(&mut file)?;
     validate_file_contract(
         file.as_raw_handle().cast(),
         path,
