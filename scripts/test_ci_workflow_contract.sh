@@ -46,31 +46,27 @@ unless concurrency["cancel-in-progress"] == expected_cancel
   fail("cancel-in-progress must be enabled only for first-attempt pull_request events")
 end
 
-# These seven pull-request workflows carry the same block. Without it, a run
-# on a head that a newer push replaced kept its runner slots (#1837).
-%w[
-  pr-checks.yml
-  codeql.yml
-  changelog.yml
-  dependency-review.yml
-  runtime-e2e.yml
-  macos-v0104-upgrade.yml
-  windows-local-transport.yml
-].each do |name|
-  path = File.join(File.dirname(workflow_path), name)
+# Every workflow that runs on pull_request carries the same block, so a run
+# on a head that a newer push replaced cannot keep its runner slots (#1837).
+# CI is checked above. The OCI image workflows keep their own per-ref group.
+%w[ci.yml oci-amd64.yml oci-arm64.yml].each do |exception|
+  fail("#{exception} is listed as an exception but does not exist") unless
+    File.file?(File.join(File.dirname(workflow_path), exception))
+end
+Dir.glob(File.join(File.dirname(workflow_path), "*.{yml,yaml}")).sort.each do |path|
+  name = File.basename(path)
+  next if %w[ci.yml oci-amd64.yml oci-arm64.yml].include?(name)
   begin
     doc = YAML.safe_load(File.read(path), aliases: false)
   rescue StandardError => error
     fail("#{name} cannot be read as a workflow: #{error.message}")
   end
-  block = doc.is_a?(Hash) ? doc["concurrency"] : nil
+  triggers = doc.is_a?(Hash) ? (doc["on"] || doc[true]) : nil
+  next unless triggers.is_a?(Hash) && triggers.key?("pull_request")
+  block = doc["concurrency"]
   unless block.is_a?(Hash) && block["group"] == expected_group &&
          block["cancel-in-progress"] == expected_cancel
-    fail("#{name} must carry the pull-request concurrency group and cancel condition")
-  end
-  triggers = doc["on"] || doc[true]
-  unless triggers.is_a?(Hash) && triggers.key?("pull_request")
-    fail("#{name} lost its pull_request trigger")
+    fail("#{name} runs on pull_request and must carry the pull-request concurrency group and cancel condition")
   end
 end
 
