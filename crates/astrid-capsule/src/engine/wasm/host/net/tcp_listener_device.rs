@@ -265,6 +265,10 @@ pub(super) async fn accept_for_readiness(
             ReadinessAccept::Stop
         },
         result = parked_accept(binding, listener) => match result {
+            // This connection is already off the kernel queue. Completing the
+            // watch tells the guest; parking here would wait for instance
+            // teardown after the socket was dropped. The pre-accept branch stays
+            // pending so a later admitted poll can still take a queued socket.
             Ok((stream, _peer)) if cancel.is_cancelled() || !binding.admits_poll() => {
                 drop(stream);
                 PollCallerStamp::retire_live(&binding.poll_caller);
