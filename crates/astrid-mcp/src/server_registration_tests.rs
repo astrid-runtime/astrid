@@ -680,3 +680,41 @@ async fn published_session_logs_the_connection_once() {
         .expect("stop the published server");
     assert_process_terminated(descendant);
 }
+
+#[tokio::test]
+async fn occupied_dynamic_name_is_refused_before_verification() {
+    let manager = ServerManager::new(ServersConfig::default());
+    manager
+        .register("alias", ServerConfig::stdio("alias", "echo").trusted())
+        .await
+        .expect("first registration");
+    let _ = crate::config::take_binary_verifications();
+
+    let Err(error) = manager
+        .register(
+            "alias",
+            ServerConfig::stdio("alias", "missing-mcp-binary").with_hash("not-a-blake3-hash"),
+        )
+        .await
+    else {
+        panic!("occupied name was registered");
+    };
+
+    assert_eq!(
+        crate::config::take_binary_verifications(),
+        0,
+        "an occupied dynamic name must be refused before binary verification, got {error}"
+    );
+    assert!(
+        matches!(
+            error,
+            McpError::ServerAlreadyRunning { ref name } if name == "alias"
+        ),
+        "occupied dynamic registration returned {error}"
+    );
+    let current = manager
+        .registration("alias")
+        .await
+        .expect("original remains");
+    assert_eq!(current.config().command.as_deref(), Some("echo"));
+}
