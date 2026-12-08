@@ -512,17 +512,7 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
     let directory = run.join("process-storage");
     let inspect = || -> io::Result<()> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let (canonical_directory, mounts) = {
-            let canonical = std::fs::canonicalize(run)?.join("process-storage");
-            let mounts = MountTable::read()?;
-            if mounts.at(&canonical) != MountObservation::Absent {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "projection storage directory is mounted",
-                ));
-            }
-            (canonical, mounts)
-        };
+        let (canonical_directory, mounts) = inspect_mount_table(run)?;
         match astrid_core::platform_fs::validate_private_directory(&directory) {
             Ok(()) => {},
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -543,7 +533,12 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
                 if !reclaim_observation_clear(&canonical_directory, &mounts, projection) {
                     continue;
                 }
-                report_reclaim_intent(&directory, projection);
+                report_reclaim_intent(
+                    &directory,
+                    projection,
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    &canonical_directory,
+                );
                 continue;
             }
             if !entry.file_type()?.is_dir() {
@@ -611,6 +606,19 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn inspect_mount_table(run: &Path) -> io::Result<(std::path::PathBuf, MountTable)> {
+    let canonical = std::fs::canonicalize(run)?.join("process-storage");
+    let mounts = MountTable::read()?;
+    if mounts.at(&canonical) != MountObservation::Absent {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "projection storage directory is mounted",
+        ));
+    }
+    Ok((canonical, mounts))
+}
+
 fn prepare_reclaim(
     directory: &Path,
     root: &Path,
@@ -628,15 +636,26 @@ fn prepare_reclaim(
     if let Err(error) = persist_reclaim(directory, record) {
         tracing::warn!(%error, projection = %record.projection, "Could not prepare projection reclaim");
     } else {
-        #[cfg(windows)]
-        report_reclaim_intent(directory, record.projection);
+        report_reclaim_intent(
+            directory,
+            record.projection,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            canonical_directory,
+        );
     }
 }
 
-fn report_reclaim_intent(directory: &Path, projection: uuid::Uuid) {
+fn report_reclaim_intent(
+    directory: &Path,
+    projection: uuid::Uuid,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] canonical_directory: &Path,
+) {
     #[cfg(windows)]
     let progress = reclaim_intent::reclaim_windows(directory, projection);
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let progress =
+        reclaim_intent::reclaim_unmounted_unix(directory, canonical_directory, projection);
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let progress = reclaim_intent::observe(directory, projection);
     match progress {
         Ok(progress) => {

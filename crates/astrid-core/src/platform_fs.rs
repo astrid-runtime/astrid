@@ -15,6 +15,10 @@ mod executable;
 #[cfg(any(unix, test))]
 mod mount_boundary;
 pub mod name_semantics;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod private_directory_move;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use private_directory_move::move_private_child_directory;
 mod private_projection;
 pub use executable::replace_executable_set;
 #[cfg(any(unix, windows))]
