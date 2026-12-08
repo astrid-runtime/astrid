@@ -592,6 +592,25 @@ fn fresh_mount_boot_refuses_old_management<P, L, E, Authorize, Live>(
     ))
 }
 
+// Carry the identifier confirmed by exact removal into a fresh boot lookup.
+fn acknowledged_mount_retirement_stays_missing_on_fresh_boot<P, L, Authorize, Live>(
+    old_id: u64, pending: Option<P>, live: Option<L>, missing: String,
+    stale: String, authorize: Authorize, liveness: Live,
+) -> (result: Option<Result<L, String>>)
+    where Authorize: FnOnce(L) -> Result<L, String>, Live: FnOnce(&L) -> bool,
+    ensures result.is_some() ==> pending.is_none() && live.is_none()
+        && result == Some(Err(missing)),
+{
+    use crate::mount_retirement::{RegistryObservation, cleanup_and_acknowledge};
+    let confirmed = cleanup_and_acknowledge(
+        old_id, &old_id, RegistryObservation::Selected, String::new(),
+        |_: &u64| -> (result: Result<(), String>) ensures result == Ok(()) { Ok(()) },
+        |_: &u64, _: &u64| -> (result: Result<(), String>) ensures result == Ok(()) { Ok(()) },
+    ).unwrap();
+    assert(confirmed == old_id);
+    fresh_mount_boot_refuses_old_management(pending, live, confirmed, missing, stale, authorize, liveness)
+}
+
 fn refuse_unbound_mount_management<L>(lease: L, issued: Option<[u8; 32]>)
     -> (selected: Option<L>)
     ensures selected.is_none(),

@@ -166,14 +166,12 @@ async fn save_and_revoke_mount(
     )
     .await;
     router.abort();
-    assert!(
-        matches!(
-            reply,
-            AdminResponseBody::Success(ref value)
-                if value["mount_id"] == serde_json::json!(lease.mount_id)
-        ),
-        "expected acknowledgement for the revoked mount, got {reply:?}"
-    );
+    let AdminResponseBody::Success(value) = reply else {
+        panic!("expected acknowledgement for the revoked mount, got {reply:?}");
+    };
+    let confirmed: StorageMountId = serde_json::from_value(value["mount_id"].clone()).unwrap();
+    assert_eq!(confirmed, lease.mount_id);
+    std::fs::write(root.join("revoked-id"), confirmed.to_string()).unwrap();
     assert!(lease_status(kernel, &PrincipalId::default(), system, lease.mount_id).is_err());
 }
 
@@ -669,11 +667,15 @@ fn run_mount_subprocess(
     };
     let old: StorageMountLeaseV1 =
         serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+    assert_eq!(old.mount_id, id);
     if revoke {
-        // Recreate only the persisted description, as if cleanup had left
-        // it behind. No live callback endpoint or registry entry survives.
-        astrid_core::platform_fs::ensure_private_directory(&resource).unwrap();
-        write_private_manifest(&resource.join(LEASE_MANIFEST_NAME), &old).unwrap();
+        let confirmed = std::fs::read_to_string(root.join("revoked-id")).unwrap();
+        let confirmed: StorageMountId = confirmed.parse().unwrap();
+        assert_eq!(confirmed, old.mount_id);
+        return StorageMountLeaseV1 {
+            mount_id: confirmed,
+            ..old
+        };
     }
     old
 }

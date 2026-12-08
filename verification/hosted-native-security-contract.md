@@ -769,8 +769,10 @@ Before publishing a new mount, the restart regression sends status, sync
 and revoke for the old ID through the management router. Each returns the
 correlated missing-mount error, and both mount tables remain empty. The
 same old-ID requests still fail after publication, while a status request
-for the new ID succeeds. The Verus trace connects the empty-table check
-to management lookup and refusal for the old ID before publication.
+for the new ID succeeds. Both the production restart regression and the
+composed Verus consumer carry the ID returned in the retirement acknowledgement
+into the new kernel's management lookup. The Verus trace connects the
+empty-table check to refusal before publication.
 The same regression sends all ten supported callback operations using
 the old credential against the replacement listener over both wire
 versions. Each request returns an unauthorized outcome. The replacement
