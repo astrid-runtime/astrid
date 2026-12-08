@@ -946,6 +946,14 @@ def consumer_defects():
         )
     consumer = Path("verification/hosted_lease_model.rs")
     yield (
+        "sealed mount listener loses exact refused stream closure",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(source,
+            "None => close.ensures((stream,), ()) && (kernel.is_none() || admit.ensures((), None)),",
+            "None => kernel.is_none() || admit.ensures((), None),"),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "mount drain wait loses the registration guarantee",
         Path("crates/astrid-kernel/src/runtime_work/state.rs"),
         lambda source: replace_once(

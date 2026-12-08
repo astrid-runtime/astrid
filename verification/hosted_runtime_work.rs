@@ -616,6 +616,22 @@ fn refuse_queued_mount_effect<G, P, E, R, F>(
         .run_matching(permit, |_, _| true, sink)
 }
 
+// A transport accepted before the listener sees shutdown still needs admission
+// from the sealed connection gate before it can start any handler.
+fn sealed_mount_listener_closes_accepted_stream<S, Close>(
+    gate: &mut State, owner: u64, stream: S, close: Close,
+) -> (task: Option<(u64, S, ())>)
+    where Close: FnOnce(S),
+    requires old(gate).parts().0, close.requires((stream,)),
+    ensures task.is_none(), close.ensures((stream,), ()), final(gate).parts() == old(gate).parts(),
+{
+    let permit = gate.admit_permit(|| -> (live: bool) ensures live { true }, || ());
+    crate::mount_retirement::handoff_connection(
+        Some(owner), stream,
+        || -> (admission: Option<()>) ensures admission == permit { permit }, close,
+    )
+}
+
 // The scheduling adapter puts authority in the queued task and gives the
 // caller only the waiter. Cancelling that waiter cannot drain a sealed gate.
 fn cancelled_mount_waiter_keeps_queued_admission<P, W>(

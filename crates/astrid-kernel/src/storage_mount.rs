@@ -881,7 +881,7 @@ async fn serve_listener(
                 match result {
                     Ok(stream) => {
                         let Some((kernel, stream, permit)) = lease_authority::retirement::handoff_connection(
-                            kernel.upgrade(), stream, || state.connections.admit_owned(), drop,
+                            kernel.upgrade(), stream, || state.connections.admit_owned_if(|| true), drop,
                         ) else { break };
                         let state = Arc::clone(&state);
                         lease_authority::retirement::start_connection(
