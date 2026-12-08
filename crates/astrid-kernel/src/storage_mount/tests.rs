@@ -3,6 +3,9 @@ use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 
 use super::*;
 
+#[path = "shutdown_tests.rs"]
+mod shutdown_tests;
+
 #[cfg(unix)]
 #[path = "cleanup_tests.rs"]
 mod cleanup_tests;
