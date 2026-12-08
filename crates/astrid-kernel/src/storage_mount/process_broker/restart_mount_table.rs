@@ -21,17 +21,32 @@ impl MountTable {
 
     fn parse(bytes: &[u8]) -> io::Result<Self> {
         let mut paths = Vec::new();
-        for line in bytes
-            .split(|byte| *byte == b'\n')
-            .filter(|line| !line.is_empty())
-        {
+        let complete = bytes.strip_suffix(b"\n").ok_or_else(invalid_table)?;
+        for line in complete.split(|byte| *byte == b'\n') {
             let mut fields = line.split(|byte| *byte == b' ');
-            let path = fields.nth(4).ok_or_else(invalid_table)?;
+            let id = fields.next().ok_or_else(invalid_table)?;
+            let parent = fields.next().ok_or_else(invalid_table)?;
+            let device = fields.next().ok_or_else(invalid_table)?;
+            let root = fields.next().ok_or_else(invalid_table)?;
+            let path = fields.next().ok_or_else(invalid_table)?;
             let options = fields.next().ok_or_else(invalid_table)?;
-            if options.is_empty()
-                || !fields.by_ref().any(|field| field == b"-")
-                || fields.filter(|field| !field.is_empty()).count() != 3
-            {
+            if !decimal(id) || !decimal(parent) || !device_number(device) || options.is_empty() {
+                return Err(invalid_table());
+            }
+            decode_path(root)?;
+            loop {
+                match fields.next() {
+                    Some(b"-") => break,
+                    Some(field) if !field.is_empty() => {},
+                    _ => return Err(invalid_table()),
+                }
+            }
+            for _ in 0..3 {
+                if fields.next().is_none_or(<[u8]>::is_empty) {
+                    return Err(invalid_table());
+                }
+            }
+            if fields.next().is_some() {
                 return Err(invalid_table());
             }
             paths.push(decode_path(path)?);
@@ -54,6 +69,15 @@ impl MountTable {
             (Some(_), Some(_)) => MountObservation::Stacked,
         }
     }
+}
+
+fn decimal(field: &[u8]) -> bool {
+    !field.is_empty() && field.iter().all(u8::is_ascii_digit)
+}
+
+fn device_number(field: &[u8]) -> bool {
+    let mut parts = field.split(|byte| *byte == b':');
+    parts.next().is_some_and(decimal) && parts.next().is_some_and(decimal) && parts.next().is_none()
 }
 
 fn decode_path(mut encoded: &[u8]) -> io::Result<Vec<u8>> {
@@ -117,7 +141,20 @@ mod tests {
     #[test]
     fn malformed_rows_cannot_report_absence() {
         assert!(MountTable::parse(b"24 1 0:2 / / rw - ext4 /dev/root rw\ntruncated").is_err());
-        assert!(MountTable::parse(br"24 1 0:2 / /unknown\141 rw - ext4 source rw").is_err());
+        assert!(MountTable::parse(b"24 1 0:2 / /unknown\\141 rw - ext4 source rw\n").is_err());
+        for malformed in [
+            "24 1 0:2 / / rw - ext4 source rw",
+            "bad 1 0:2 / / rw - ext4 source rw\n",
+            "24 1 0:2 relative / rw - ext4 source rw\n",
+            "24 1 0:2 / / rw - ext4 source  rw\n",
+            "24 1 0:2 / / rw - ext4 source rw \n",
+            "24 1 0:2 / / rw - ext4 source rw\n\n",
+        ] {
+            assert!(
+                MountTable::parse(malformed.as_bytes()).is_err(),
+                "{malformed:?}"
+            );
+        }
         assert!(MountTable::parse(b"").is_err());
     }
 }
