@@ -23,6 +23,7 @@ use astrid_core::profile::device_sessions::DeviceSession;
 use super::tcp_listener_device::{
     RacedListenerAccept, RacedPollAccept, ReadinessAccept, accept_for_readiness,
     admit_listener_device, race_listener_accept, race_poll_accept, record_listener_device_denial,
+    release_reserved_listener_socket,
 };
 use super::{
     HostState, MAX_ACTIVE_STREAMS, PendingTcpAccepted, PendingTcpConnection, TcpListenerBinding,
@@ -347,13 +348,18 @@ impl HostState {
     }
 
     fn admitted_tcp_listener(
-        &self,
+        &mut self,
         rep: u32,
     ) -> Result<(TcpListenerParts, Option<DeviceSession>), ErrorCode> {
         let parts = self.tcp_listener_slot(rep)?;
-        let (listener, _, _, binding) = &parts;
-        let device =
-            admit_listener_device(self, binding, &listener_endpoint(listener), UNACCEPTED_PEER)?;
+        let endpoint = listener_endpoint(&parts.0);
+        let device = match admit_listener_device(self, &parts.3, &endpoint, UNACCEPTED_PEER) {
+            Ok(device) => device,
+            Err(error) => {
+                release_reserved_listener_socket(self, &parts.1);
+                return Err(error);
+            },
+        };
         Ok((parts, device))
     }
 

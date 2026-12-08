@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use astrid_core::profile::device_sessions::DeviceSession;
 
-use super::{HostState, TcpListenerBinding, record_net_denied};
+use super::{HostState, PendingTcpConnection, TcpListenerBinding, record_net_denied};
 use crate::audit_sink::HostAuditEvent;
 use crate::engine::wasm::bindings::astrid::net::host::ErrorCode;
 use crate::engine::wasm::host_state::PollCallerStamp;
@@ -159,6 +159,33 @@ pub(super) async fn accept_for_readiness(
             Ok((stream, peer)) => ReadinessAccept::Stream(stream, peer),
             Err(_error) => ReadinessAccept::Stop,
         },
+    }
+}
+
+/// Drop a readiness reservation that this denial will not deliver.
+///
+/// Admission fails before `accept` claims the pending socket. An empty slot
+/// was not charged. A cancellation that cannot take the lock leaves the
+/// reservation for slot drop; the caller still receives the denial.
+pub(super) fn release_reserved_listener_socket(
+    state: &mut HostState,
+    pending: &Arc<PendingTcpConnection>,
+) {
+    let runtime = state.runtime_handle.clone();
+    let semaphore = state.blocking_semaphore.clone();
+    let cancel = state.effective_cancel_token();
+    let pending = Arc::clone(pending);
+    let Some(held) = crate::engine::wasm::host::util::bounded_block_on_cancellable(
+        &runtime,
+        &semaphore,
+        &cancel,
+        async move { pending.connection.lock().await.take() },
+    ) else {
+        return;
+    };
+    if let Some(accepted) = held {
+        drop(accepted);
+        state.release_pending_net_stream();
     }
 }
 
