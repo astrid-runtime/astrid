@@ -647,14 +647,14 @@ mod tests {
             teardown.retirement_started(),
             "retirement must begin while connect is still pending"
         );
-        tokio::time::timeout(Duration::from_secs(10), teardown.wait_until_cleanup_parks())
-            .await
-            .expect("cleanup must park while the activation guard is held");
         assert_eq!(
             teardown.server_id().as_deref(),
             Some(server_id.as_str()),
             "the guard must already hold the registration before connect resolves"
         );
+        tokio::time::timeout(Duration::from_secs(10), teardown.wait_until_cleanup_parks())
+            .await
+            .expect("cleanup must park while the activation guard is held");
         assert!(
             probe
                 .disconnected
