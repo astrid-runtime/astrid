@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use wasmtime::component::Resource;
 
 use super::tcp_listener_device_tests::{
-    PARK_BOUND, pending_published, prepare, prepare_idle, reserve_queued,
+    PARK_BOUND, arm_gate, connection_still_queued, pending_published, prepare, prepare_idle,
+    reserve_queued,
 };
 use crate::engine::wasm::bindings::astrid::io::poll::{
     ErrorCode as PollErrorCode, Host as PollHost, HostPollable, Pollable,
@@ -436,4 +437,52 @@ async fn ready_retirement_records_one_unaccepted_denial() {
         "ready must record exactly one unaccepted denial"
     );
     let _ = (prepared.listener, pollable);
+}
+
+/// Retirement signalled while the pre-accept gate is held. `while_live` then
+/// skips the kernel accept, so the queued socket stays on the listener.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn listener_effect_retired_before_the_race_is_denied() {
+    let mut prepared = prepare().await;
+    let gate = arm_gate(&mut prepared.state, prepared.rep);
+    let sessions = prepared.state.device_sessions.clone();
+    let principal = prepared.principal.clone();
+    let key = prepared.key.clone();
+    let rep = prepared.rep;
+    let mut state = prepared.state;
+    let call = tokio::spawn(async move {
+        let result = tokio::task::block_in_place(|| {
+            HostTcpListener::accept(&mut state, Resource::new_borrow(rep))
+        });
+        (state, result)
+    });
+    tokio::time::timeout(PARK_BOUND, gate.wait_entered())
+        .await
+        .expect("accept did not reach the pre-accept gate");
+    let retired = release_after_retire_is_signalled(
+        async move {
+            sessions
+                .retire(&principal, &key)
+                .await
+                .expect("retire device");
+        },
+        || gate.release(),
+    );
+    let ((), ended) = tokio::time::timeout(PARK_BOUND, async { tokio::join!(retired, call) })
+        .await
+        .expect("retire and accept did not both finish");
+    let (state, result) = ended.expect("accept task");
+    assert!(
+        matches!(result, Err(ErrorCode::CapabilityDenied)),
+        "accept retired before the race returned {result:?}"
+    );
+    assert!(!pending_published(&state, rep), "retirement took a socket");
+    assert_eq!(
+        prepared.audit.denials(),
+        vec![unaccepted("listener caller device is not current")],
+        "retirement before the race must record exactly one unaccepted denial"
+    );
+    prepared.state = state;
+    connection_still_queued(&mut prepared).await;
+    let _ = prepared.listener;
 }

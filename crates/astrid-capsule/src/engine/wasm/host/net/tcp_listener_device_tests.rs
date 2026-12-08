@@ -193,7 +193,7 @@ fn assert_no_reservation(prepared: &Prepared) {
     assert_eq!(prepared.audit.counts(), (0, 0));
 }
 
-async fn connection_still_queued(prepared: &mut Prepared) {
+pub(super) async fn connection_still_queued(prepared: &mut Prepared) {
     let mut client = prepared.client.take().expect("queued client");
     let accepted =
         tokio::time::timeout(std::time::Duration::from_millis(500), prepared.raw.accept()).await;
@@ -423,7 +423,7 @@ enum ParkedDirect {
     PollAccept,
 }
 
-fn arm_gate(state: &mut HostState, rep: u32) -> Arc<super::tcp_listener::AcceptGate> {
+pub(super) fn arm_gate(state: &mut HostState, rep: u32) -> Arc<super::tcp_listener::AcceptGate> {
     let gate = super::tcp_listener::AcceptGate::new();
     let slot = state
         .resource_table
