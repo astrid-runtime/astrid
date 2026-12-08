@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "retained launch record accepts a different projection root",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "version == 1 && projection == root_projection && parent_pid > 1 && valid_start_identity\n}", "version == 1 && parent_pid > 1 && valid_start_identity\n}"),
+        ),
+        (
             "provider readiness accepts a different mount",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/ready_identity.rs"),
             lambda text: replace_once(text, "&& mount == expected_mount && control_path_matches\n}", "&& control_path_matches\n}"),

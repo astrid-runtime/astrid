@@ -55,6 +55,7 @@ INPUTS = [
     Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
     Path("crates/astrid-kernel/src/storage_mount/process_broker/stop_confirmation.rs"),
     Path("crates/astrid-kernel/src/storage_mount/process_broker/ready_identity.rs"),
+    Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
     Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/sys/entropy_admission.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/guest_effect_admission.rs"),

@@ -960,3 +960,6 @@ mod provider_parent_lifetime;
 
 #[path = "../crates/astrid-kernel/src/storage_mount/process_broker/ready_identity.rs"]
 mod process_ready_identity;
+
+#[path = "../crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"]
+mod process_restart_identity;
