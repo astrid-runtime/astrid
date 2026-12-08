@@ -22,7 +22,7 @@ use crate::engine::wasm::host_state::HostState;
 use crate::engine::wasm::test_fixtures::{minimal_host_state, register_stream_caller};
 
 #[derive(Default)]
-struct AcceptAudit {
+pub(super) struct AcceptAudit {
     allowed: Mutex<usize>,
     refusals: Mutex<usize>,
 }
@@ -70,19 +70,19 @@ impl AcceptAudit {
     }
 }
 
-struct Prepared {
-    state: HostState,
-    listener: Resource<TcpListener>,
-    rep: u32,
-    audit: Arc<AcceptAudit>,
-    client: Option<tokio::net::TcpStream>,
-    raw: Arc<tokio::net::TcpListener>,
-    key: astrid_core::profile::DeviceKeyId,
-    principal: astrid_core::PrincipalId,
-    _home: tempfile::TempDir,
+pub(super) struct Prepared {
+    pub(super) state: HostState,
+    pub(super) listener: Resource<TcpListener>,
+    pub(super) rep: u32,
+    pub(super) audit: Arc<AcceptAudit>,
+    pub(super) client: Option<tokio::net::TcpStream>,
+    pub(super) raw: Arc<tokio::net::TcpListener>,
+    pub(super) key: astrid_core::profile::DeviceKeyId,
+    pub(super) principal: astrid_core::PrincipalId,
+    pub(super) _home: tempfile::TempDir,
 }
 
-async fn prepare() -> Prepared {
+pub(super) async fn prepare() -> Prepared {
     open_prepared(true).await
 }
 
@@ -250,7 +250,7 @@ async fn stale_registration_readiness_stays_pending() {
     let _ = prepared.listener;
 }
 
-fn pending_published(state: &HostState, rep: u32) -> bool {
+pub(super) fn pending_published(state: &HostState, rep: u32) -> bool {
     let slot = state
         .resource_table
         .get::<TcpListenerSlot>(&Resource::new_borrow(rep))
@@ -694,7 +694,7 @@ async fn replaced_registration_during_poll_accept_denies_once() {
     registration_replaced_during_fresh(true).await;
 }
 
-fn reserve_queued(state: &mut HostState, rep: u32) {
+pub(super) fn reserve_queued(state: &mut HostState, rep: u32) {
     let pollable = HostTcpListener::subscribe_readiness(state, Resource::new_borrow(rep))
         .expect("registration is current at subscribe");
     let listener_rep = pollable.rep();

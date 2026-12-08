@@ -44,6 +44,31 @@ pub(super) fn admit_listener_device(
     }
 }
 
+/// Admit the caller that is about to take a listener socket.
+///
+/// A binding refusal belongs to someone else, so the connection reserved for
+/// the bound caller stays queued. A device-admission failure is this caller's
+/// own, and that reservation is dropped with the denial.
+pub(super) fn admit_bound_listener(
+    state: &mut HostState,
+    binding: &TcpListenerBinding,
+    pending: &Arc<PendingTcpConnection>,
+    local_addr: &str,
+    peer_addr: &str,
+) -> Result<Option<DeviceSession>, ErrorCode> {
+    let binding_refusal = binding
+        .refusal(&state.effective_principal(), state.runtime_generation)
+        .is_some();
+    match admit_listener_device(state, binding, local_addr, peer_addr) {
+        Ok(device) => Ok(device),
+        Err(error) if !binding_refusal => {
+            release_reserved_listener_socket(state, pending);
+            Err(error)
+        },
+        Err(error) => Err(error),
+    }
+}
+
 /// One denial for a fresh accept that retirement ended before a socket was taken.
 pub(super) fn record_listener_device_denial(state: &HostState, local_addr: &str, peer_addr: &str) {
     deny(state, local_addr, peer_addr, STALE_DEVICE_REGISTRATION);
