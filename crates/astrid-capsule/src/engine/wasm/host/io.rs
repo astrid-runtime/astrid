@@ -168,16 +168,11 @@ async fn wait_until_ready_or_retired<T>(
     }
 }
 
-/// A listener readiness that retirement completed is not a ready index.
+/// Record one listener denial when retirement ended a readiness this poll entered.
 ///
-/// The outer select can return the retirement error before the listener
-/// future records anything, and the listener future can complete `Ok` after
-/// it has already dropped the session. Either result is one denial, and only
-/// when this poll entered a listener readiness.
-fn device_retirement_denial<T>(
-    state: &HostState,
-    result: Result<T, ErrorCode>,
-) -> Result<T, ErrorCode> {
+/// Returns whether the published session was dropped because retirement won.
+/// A poll that never noted a listener records nothing.
+fn ended_listener_retirement(state: &HostState) -> bool {
     let ended =
         crate::engine::wasm::host_state::PollCallerStamp::ended_by_retirement(&state.poll_caller);
     let discarded =
@@ -188,7 +183,20 @@ fn device_retirement_denial<T>(
     {
         super::net::record_listener_readiness_denial(state, &local, discarded.as_deref());
     }
-    if ended && result.is_ok() {
+    ended
+}
+
+/// A listener readiness that retirement completed is not a ready index.
+///
+/// The outer select can return the retirement error before the listener
+/// future records anything, and the listener future can complete `Ok` after
+/// it has already dropped the session. Either result is one denial, and only
+/// when this poll entered a listener readiness.
+fn device_retirement_denial<T>(
+    state: &HostState,
+    result: Result<T, ErrorCode>,
+) -> Result<T, ErrorCode> {
+    if ended_listener_retirement(state) && result.is_ok() {
         return Err(ErrorCode::Unknown(CALLER_DEVICE_NOT_CURRENT.to_string()));
     }
     result
@@ -196,25 +204,27 @@ fn device_retirement_denial<T>(
 
 impl astrid_poll::HostPollable for HostState {
     fn ready(&mut self, self_: Resource<Pollable>) -> bool {
-        // Non-blocking and not audit-recorded. The sync shim calls
-        // `in_tokio`, which panics on this entered worker. The async
-        // future is `poll_immediate`, so the bridge returns without
-        // waiting or observing cancellation. The permit acquire can still
-        // queue, and this call has no cancellation token, so take the
-        // permit before the session is published. Retirement is not raced
-        // here: nothing holds a session until the permit is already in hand,
-        // and the future itself does not wait on I/O.
+        // The sync shim calls `in_tokio`, which panics on this entered
+        // worker. The future is `poll_immediate`, so production does not
+        // wait on I/O. The permit is taken before the session is published.
+        // A listener readiness that this poll already saw retirement stop is
+        // not ready, and it records one denial. The test pause sits between
+        // that publish and the poll; production leaves it disarmed.
         let runtime_handle = self.runtime_handle.clone();
         let blocking_semaphore = std::sync::Arc::clone(&self.blocking_semaphore);
         let permit = util::blocking_permit(&runtime_handle, &blocking_semaphore);
         // The readiness future reads this stamp, so publish before it runs.
         let _hold = publish_poll_caller(self);
-        util::block_on_with_permit(
-            &runtime_handle,
-            &permit,
-            wasi_async_poll::HostPollable::ready(&mut self.resource_table, self_),
-        )
-        .unwrap_or(false)
+        let stamp = std::sync::Arc::clone(&self.poll_caller);
+        let ready = util::block_on_with_permit(&runtime_handle, &permit, async {
+            crate::engine::wasm::host_state::PollCallerStamp::pause_ready_gate(&stamp).await;
+            wasi_async_poll::HostPollable::ready(&mut self.resource_table, self_).await
+        })
+        .unwrap_or(false);
+        if ended_listener_retirement(self) {
+            return false;
+        }
+        ready
     }
 
     fn block(&mut self, self_: Resource<Pollable>) -> Result<(), ErrorCode> {

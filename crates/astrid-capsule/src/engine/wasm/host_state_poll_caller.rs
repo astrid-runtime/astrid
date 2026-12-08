@@ -41,6 +41,32 @@ pub(crate) struct PollCallerStamp {
     /// device session is published.
     #[cfg(test)]
     permit_wait: Option<std::sync::Arc<tokio::sync::Notify>>,
+    /// `HostPollable::ready` has published its session and has not polled yet.
+    ///
+    /// Armed only by tests. Production does not construct it, so that call
+    /// does not wait between the publish and `poll_immediate`.
+    #[cfg(test)]
+    ready_pause: Option<std::sync::Arc<ReadyPause>>,
+}
+
+/// Test pause between publishing a device session and polling readiness.
+///
+/// `ready` cannot host the accept gate: `poll_immediate` returns on the first
+/// pending point and drops the future. This pause is before that poll.
+#[cfg(test)]
+struct ReadyPause {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+impl ReadyPause {
+    fn new() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        })
+    }
 }
 
 /// Device half of a published poll caller.
@@ -77,6 +103,8 @@ impl PollCallerStamp {
             parked: None,
             #[cfg(test)]
             permit_wait: None,
+            #[cfg(test)]
+            ready_pause: None,
         }))
     }
 
@@ -288,5 +316,64 @@ impl PollCallerStamp {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.device = PollDevice::Absent;
+    }
+
+    /// Wait after the session is published and before the readiness poll.
+    ///
+    /// No-op unless a test armed [`Self::arm_ready_pause`]. The lock is not
+    /// held across that wait.
+    pub(crate) async fn pause_ready_gate(stamp: &Mutex<Self>) {
+        #[cfg(test)]
+        {
+            let gate = {
+                let guard = stamp
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.ready_pause.clone()
+            };
+            if let Some(gate) = gate {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+            }
+        }
+        #[cfg(not(test))]
+        {
+            let _ = stamp;
+        }
+    }
+
+    /// Arm [`Self::pause_ready_gate`] for one `ready` call.
+    #[cfg(test)]
+    pub(crate) fn arm_ready_pause(stamp: &Mutex<Self>) {
+        let mut guard = stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.ready_pause = Some(ReadyPause::new());
+    }
+
+    /// Resolves once [`Self::pause_ready_gate`] has been entered.
+    #[cfg(test)]
+    pub(crate) async fn wait_ready_pause(stamp: &Mutex<Self>) {
+        let gate = {
+            let guard = stamp
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.ready_pause.clone().expect("ready pause was armed")
+        };
+        gate.entered.notified().await;
+    }
+
+    /// Let [`Self::pause_ready_gate`] poll the readiness future.
+    #[cfg(test)]
+    pub(crate) fn release_ready_pause(stamp: &Mutex<Self>) {
+        let guard = stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .ready_pause
+            .as_ref()
+            .expect("ready pause was armed")
+            .release
+            .notify_one();
     }
 }

@@ -23,7 +23,7 @@ use astrid_core::profile::device_sessions::DeviceSession;
 use super::tcp_listener_device::{
     RacedListenerAccept, RacedPollAccept, ReadinessAccept, accept_for_readiness,
     admit_bound_listener, admit_listener_device, race_listener_accept, race_poll_accept,
-    record_listener_device_denial, take_blocking_permit,
+    record_listener_device_denial, retirement_stopped_unadmitted_poll, take_blocking_permit,
 };
 use super::{
     HostState, MAX_ACTIVE_STREAMS, PendingTcpAccepted, PendingTcpConnection, TcpListenerBinding,
@@ -247,17 +247,11 @@ impl Pollable for TcpListenerReadiness {
         let mut slot = pending.connection.lock().await;
         if !self.binding.admits_poll() {
             drop(slot);
-            // Completing here would wake the guest with nothing to accept.
-            // Stay pending until this listener is cancelled. Do not drain a
-            // connection that a later admitted poll can still take, and do
-            // not demote the store stamp: the caller's other listeners share
-            // it. Retirement is dropped by the poll entry, not by this park.
-            crate::engine::wasm::host_state::PollCallerStamp::retire_live(
-                &self.binding.poll_caller,
-            );
-            crate::engine::wasm::host_state::PollCallerStamp::note_listener_park(
-                &self.binding.poll_caller,
-            );
+            // Retirement completes the watch. Any other refusal stays pending
+            // so a later admitted poll can still take a queued socket.
+            if retirement_stopped_unadmitted_poll(&self.binding, listener.as_ref()) {
+                return;
+            }
             self.cancel_token.cancelled().await;
             return;
         }

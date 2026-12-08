@@ -299,6 +299,33 @@ pub(super) async fn accept_for_readiness(
     }
 }
 
+/// A readiness poll whose published caller is not admitted.
+///
+/// A refused caller stays pending. Completing would wake the guest with
+/// nothing to accept, and this poll must not drain a connection a later
+/// admitted poll can still take or demote the stamp shared with the caller's
+/// other listeners. Device retirement has already finished the session, so
+/// the watch completes and the poll entry can name this listener. `true`
+/// means that retirement.
+pub(super) fn retirement_stopped_unadmitted_poll(
+    binding: &TcpListenerBinding,
+    listener: &tokio::net::TcpListener,
+) -> bool {
+    PollCallerStamp::retire_live(&binding.poll_caller);
+    if !PollCallerStamp::ended_by_retirement(&binding.poll_caller) {
+        PollCallerStamp::note_listener_park(&binding.poll_caller);
+        return false;
+    }
+    PollCallerStamp::note_listener_endpoint(
+        &binding.poll_caller,
+        listener.local_addr().map_or_else(
+            |error| format!("unknown ({error})"),
+            |addr| addr.to_string(),
+        ),
+    );
+    true
+}
+
 /// Take the blocking permit before a listener effect binds a device session.
 ///
 /// `None` means the caller's token is already cancelled, or cancellation won

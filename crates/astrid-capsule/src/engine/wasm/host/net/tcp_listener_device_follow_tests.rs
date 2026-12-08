@@ -358,3 +358,82 @@ async fn permit_wait_does_not_hold_the_device_session() {
     assert_eq!(indices, vec![0]);
     let _ = (prepared.listener, ready_pollable);
 }
+
+/// Poll `retire` once, with this task's waker, so the signal is sent while
+/// `release` still holds the session. A noop waker would not wake the poll
+/// that waits for the session to drop.
+async fn release_after_retire_is_signalled<T>(
+    retire: impl std::future::Future<Output = T>,
+    release: impl FnOnce(),
+) -> T {
+    let mut retire = std::pin::pin!(retire);
+    let finished = std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(match retire.as_mut().poll(cx) {
+            std::task::Poll::Ready(result) => Some(result),
+            std::task::Poll::Pending => None,
+        })
+    })
+    .await;
+    assert!(
+        finished.is_none(),
+        "retire finished before the held session was released"
+    );
+    release();
+    retire.await
+}
+
+/// `ready` is `poll_immediate`. Retirement signalled after the session is
+/// published completes that poll, which used to report ready and record nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ready_retirement_records_one_unaccepted_denial() {
+    let mut prepared = prepare_idle().await;
+    let pollable = HostTcpListener::subscribe_readiness(
+        &mut prepared.state,
+        Resource::new_borrow(prepared.rep),
+    )
+    .expect("registration is current at subscribe");
+    let poll_rep = pollable.rep();
+    let stamp = std::sync::Arc::clone(&prepared.state.poll_caller);
+    PollCallerStamp::arm_ready_pause(&stamp);
+    let sessions = prepared.state.device_sessions.clone();
+    let principal = prepared.principal.clone();
+    let key = prepared.key.clone();
+    let rep = prepared.rep;
+    let mut state = prepared.state;
+    let call = tokio::spawn(async move {
+        let ready = tokio::task::block_in_place(|| {
+            HostPollable::ready(&mut state, Resource::<Pollable>::new_borrow(poll_rep))
+        });
+        (state, ready)
+    });
+    tokio::time::timeout(PARK_BOUND, PollCallerStamp::wait_ready_pause(&stamp))
+        .await
+        .expect("ready did not publish the device session");
+    let retired = release_after_retire_is_signalled(
+        async move {
+            sessions
+                .retire(&principal, &key)
+                .await
+                .expect("retire device");
+        },
+        || PollCallerStamp::release_ready_pause(&stamp),
+    );
+    let ((), ended) = tokio::time::timeout(PARK_BOUND, async { tokio::join!(retired, call) })
+        .await
+        .expect("retire and ready did not both finish");
+    let (state, ready) = ended.expect("ready task");
+    assert!(
+        !ready,
+        "a listener readiness stopped by retirement was reported ready"
+    );
+    assert!(
+        !pending_published(&state, rep),
+        "retirement published a socket"
+    );
+    assert_eq!(
+        prepared.audit.denials(),
+        vec![unaccepted("listener caller device is not current")],
+        "ready must record exactly one unaccepted denial"
+    );
+    let _ = (prepared.listener, pollable);
+}
