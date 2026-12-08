@@ -2,6 +2,8 @@
 
 use std::{io, path::Path};
 
+use super::process_identity::parent_start_identity;
+
 pub(super) const RECORD_NAME: &str = "launch-custody.json";
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -11,6 +13,23 @@ struct LaunchRecord {
     projection: uuid::Uuid,
     parent_pid: u32,
     parent_start: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ParentObservation {
+    SameInstance,
+    DifferentInstance,
+    Unavailable,
+}
+
+impl LaunchRecord {
+    fn observe_parent(&self) -> ParentObservation {
+        match parent_start_identity(self.parent_pid).as_deref() {
+            Some(start) if start == self.parent_start => ParentObservation::SameInstance,
+            Some(_) => ParentObservation::DifferentInstance,
+            None => ParentObservation::Unavailable,
+        }
+    }
 }
 
 pub(super) fn record_launch(
@@ -45,6 +64,7 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
                 Ok(record) => tracing::warn!(
                     projection = %record.projection,
                     parent_pid = record.parent_pid,
+                    parent_observation = ?record.observe_parent(),
                     "Found a retained process projection launch at startup"
                 ),
                 Err(error) => tracing::warn!(
@@ -140,6 +160,62 @@ mod tests {
         assert_eq!(read_launch(&root).unwrap().projection, projection);
         assert!(root.is_dir());
     }
+    #[test]
+    fn observes_the_live_writer_and_preserves_its_record_after_exit() {
+        const PROBE_PATH: &str = "ASTRID_PROJECTION_RECORD_EXIT_PROBE";
+        const EXIT_WITH_RECORD: i32 = 87;
+
+        if let Some(root) = std::env::var_os(PROBE_PATH) {
+            let root = std::path::PathBuf::from(root);
+            let projection =
+                uuid::Uuid::parse_str(root.file_name().unwrap().to_str().unwrap()).unwrap();
+            let pid = std::process::id();
+            let start = parent_start_identity(pid).unwrap();
+            record_launch(&root, projection, pid, &start).unwrap();
+            let mut record = read_launch(&root).unwrap();
+            assert_eq!(record.observe_parent(), ParentObservation::SameInstance);
+            record.parent_start.push('0');
+            assert_eq!(
+                record.observe_parent(),
+                ParentObservation::DifferentInstance
+            );
+            std::process::exit(EXIT_WITH_RECORD);
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let projection = uuid::Uuid::new_v4();
+        let root = directory.path().join(projection.simple().to_string());
+        astrid_core::platform_fs::ensure_private_directory(&root).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg(
+                concat!(
+                    module_path!(),
+                    "::observes_the_live_writer_and_preserves_its_record_after_exit"
+                )
+                .split_once("::")
+                .unwrap()
+                .1,
+            )
+            .arg("--exact")
+            .env(PROBE_PATH, &root)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(EXIT_WITH_RECORD),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let record = read_launch(&root).unwrap();
+        assert_eq!(record.projection, projection);
+        assert!(matches!(
+            record.observe_parent(),
+            ParentObservation::Unavailable | ParentObservation::DifferentInstance
+        ));
+        assert!(root.join(RECORD_NAME).is_file());
+    }
+
     #[cfg(unix)]
     #[test]
     fn reader_refuses_redirected_and_oversized_records() {
