@@ -14,6 +14,11 @@ def defects():
     storage = "recovery_observes_acknowledged_markers"
     return [
         (
+            "ambient entropy accepts a changed output length",
+            Path("crates/astrid-capsule/src/engine/wasm/host/sys/entropy_admission.rs"),
+            lambda text: replace_once(text, "    if buffer.len() != length { return Err(invalid_fill()); }\n", ""),
+        ),
+        (
             "ambient entropy adapter receives the wrong length",
             Path("crates/astrid-capsule/src/engine/wasm/host/sys/entropy_admission.rs"),
             lambda text: replace_once(text, "        Some(length) => generate(length),", "        Some(_) => generate(0),"),

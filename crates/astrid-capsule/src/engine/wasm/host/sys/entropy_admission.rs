@@ -35,4 +35,19 @@ pub(super) fn admitted_random<T, E, Generate>(
     }
 }
 
+
+/// Fill only the selected buffer and disclose it only after successful fill.
+pub(super) fn fill_random<E, Fill, Invalid>(length: usize, invalid_fill: Invalid, fill: Fill)
+    -> (result: Result<Vec<u8>, E>)
+    where Fill: FnOnce(&mut [u8]) -> Result<(), E>, Invalid: FnOnce() -> E,
+    requires invalid_fill.requires(()),
+        forall|buffer: &mut [u8]| buffer@.len() == length ==> fill.requires((buffer,)),
+    ensures result matches Ok(bytes) ==> bytes@.len() == length,
+{
+    let mut buffer = vec![0u8; length];
+    fill(buffer.as_mut_slice())?;
+    if buffer.len() != length { return Err(invalid_fill()); }
+    Ok(buffer)
+}
+
 }

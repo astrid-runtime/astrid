@@ -191,11 +191,15 @@ impl sys::Host for HostState {
             // The system CSPRNG supplies bytes directly. A failed fill is
             // reported to the guest without disclosing the buffer.
             use rand::{TryRng, rngs::SysRng};
-            let mut buf = vec![0u8; len];
-            SysRng
-                .try_fill_bytes(&mut buf)
-                .map_err(|e| ErrorCode::Unknown(format!("entropy source unavailable: {e}")))?;
-            Ok(buf)
+            entropy_admission::fill_random(
+                len,
+                || ErrorCode::Unknown("entropy buffer length changed".into()),
+                |buffer| {
+                    SysRng
+                        .try_fill_bytes(buffer)
+                        .map_err(|e| ErrorCode::Unknown(format!("entropy source unavailable: {e}")))
+                },
+            )
         })
     }
 
