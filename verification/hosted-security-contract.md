@@ -381,8 +381,11 @@ permits. Dropping the activation
 future or the explicit cleanup waiter leaves that task owned by the runtime
 work fence. A regression holds unload open and independently observes that
 kernel close and originating device retirement both wait. The Wasm unload
-keeps run-loop and process-service join handles until each task returns, even
-if an earlier unload attempt is cancelled. The verified transfer covers the
+uses a checked selection and release step on its run-loop and process-service
+join handles. The step retains the full stack on Pending and removes exactly
+the selected last handle on completion. A cancelled waiter leaves the pending
+handle with the engine. The native adapter relies on Tokio's join completion
+to witness that the selected task and its owned Store have exited. The verified transfer covers the
 candidate slot and permit; the existing verified work fence covers close and
 drain counting. Tokio scheduling, engine teardown including process
 descendants, and joining everything after a crash remain native obligations.

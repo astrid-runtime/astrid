@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "Wasm teardown drops a worker before its join completes",
+            Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
+            lambda text: replace_once(text, "if completed { workers.pop() } else { None }", "workers.pop()"),
+        ),
+        (
             "a cancelled Wasm worker polls its guest",
             Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
             lambda text: replace_once(text, "if cancelled { None } else { Some(poll(operand)) }", "Some(poll(operand))"),

@@ -92,6 +92,7 @@ mod private_reply;
 mod ready_signal;
 mod recv_authority;
 mod request_identity;
+mod worker_join;
 pub use native_logs::NativeLogRoot;
 #[cfg(test)]
 use native_logs::eager::open_capsule_log_at;
@@ -217,6 +218,18 @@ async fn poll_run_worker<T>(
         biased;
         () = cancel.cancelled() => None,
         result = guest => result,
+    }
+}
+
+/// Keep each handle in its owner until Tokio reports the task has exited.
+async fn join_workers(workers: &mut Vec<tokio::task::JoinHandle<()>>) {
+    while let Some(index) = worker_join::joined_index(workers.len()) {
+        std::future::poll_fn(|cx| {
+            let joined = Future::poll(std::pin::Pin::new(&mut workers[index]), cx);
+            let _ = worker_join::release_joined(workers, joined.is_ready());
+            joined.map(|_| ())
+        })
+        .await;
     }
 }
 
@@ -2976,16 +2989,8 @@ impl ExecutionEngine for WasmEngine {
         for handle in &self.run_handles {
             handle.abort();
         }
-        while let Some(handle) = self.run_handles.last_mut() {
-            // Keep the handle in the engine until its Store is gone, even
-            // when an earlier unload attempt is cancelled while joining.
-            let _ = handle.await;
-            self.run_handles.pop();
-        }
-        while let Some(handle) = self.process_service_handles.last_mut() {
-            let _ = handle.await;
-            self.process_service_handles.pop();
-        }
+        join_workers(&mut self.run_handles).await;
+        join_workers(&mut self.process_service_handles).await;
         if let Some(processes) = self.persistent_processes.take() {
             // A run worker can finish process registration as the reaper
             // observes cancellation. Sweep again after all producers joined.
@@ -5598,6 +5603,26 @@ mod tests {
             panic!("already-cancelled worker polled its guest");
         });
         assert_eq!(poll_run_worker(&cancel, guest).await, None);
+    }
+
+    #[tokio::test]
+    async fn cancelling_worker_join_retains_the_exact_pending_handle() {
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let worker = tokio::spawn(async move { wait.await.unwrap() });
+        let worker_id = worker.id();
+        let mut workers = vec![worker];
+
+        {
+            let mut draining = std::pin::pin!(join_workers(&mut workers));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(draining.as_mut().poll(&mut cx).is_pending());
+        }
+        assert_eq!(workers.len(), 1);
+        assert_eq!(workers[0].id(), worker_id);
+
+        release.send(()).unwrap();
+        join_workers(&mut workers).await;
+        assert!(workers.is_empty());
     }
 
     // --- wasm_exports_contain_run pre-scan tests ---
