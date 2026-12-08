@@ -465,10 +465,6 @@ mod tests {
             panicked.is_err(),
             "the holder must panic to poison the lock"
         );
-        assert!(
-            teardown.state.lifecycle.lock().is_err(),
-            "cleanup must observe a lock that is still poisoned"
-        );
         // The two method sites recover the lock only if they are called while
         // it is poisoned: `register` refuses while the hold is taken, and the
         // phase is still open before cleanup is elected. The worker sites are
@@ -482,6 +478,13 @@ mod tests {
             "retirement must not read as started before cleanup is elected"
         );
         drop(activation);
+        // After the method recoveries and the guard's own recovery, the lock
+        // must still be poisoned, so the worker sites that `wait` runs next
+        // recover it too.
+        assert!(
+            teardown.state.lifecycle.lock().is_err(),
+            "cleanup must observe a lock that is still poisoned"
+        );
 
         // `unload` returns only after this wait. A worker that panics on the
         // poisoned lock never signals completion, and this call would hang.
