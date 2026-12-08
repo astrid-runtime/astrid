@@ -5,12 +5,44 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Return the frame length only when it fits the configured request limit.
-pub(crate) fn request_frame_length(declared: u32, limit: usize) -> (length: Option<usize>)
-    ensures
-        declared as int <= limit as int ==> length == Some(declared as usize),
-        declared as int > limit as int ==> length.is_none(),
+pub(crate) open spec fn frame_prefix(value: u32) -> Seq<u8> {
+    seq![(value >> 24) as u8, (value >> 16) as u8, (value >> 8) as u8, value as u8]
+}
+
+/// Decode the four wire bytes in network order.
+pub(crate) fn decode_frame_prefix(bytes: [u8; 4]) -> (value: u32)
+    ensures frame_prefix(value) == bytes@,
 {
+    let [first, second, third, fourth] = bytes;
+    let value = (u32::from(first) << 24) | (u32::from(second) << 16)
+        | (u32::from(third) << 8) | u32::from(fourth);
+    assert(frame_prefix(value) =~= bytes@) by {
+        assert((value >> 24) as u8 == first && (value >> 16) as u8 == second
+            && (value >> 8) as u8 == third && value as u8 == fourth)
+            by (bit_vector) requires value == ((first as u32) << 24 | (second as u32) << 16
+                | (third as u32) << 8 | fourth as u32);
+    }
+    value
+}
+
+/// Return the frame length only when it fits the configured request limit.
+pub(crate) fn request_frame_length(bytes: [u8; 4], limit: usize) -> (length: Option<usize>)
+    ensures
+        forall|declared: u32| #[trigger] frame_prefix(declared) == bytes@ ==> (
+            if declared as int <= limit as int { length == Some(declared as usize) }
+            else { length.is_none() }),
+        length matches Some(accepted) ==> accepted <= limit && frame_prefix(accepted as u32) == bytes@,
+{
+    let declared = decode_frame_prefix(bytes);
+    proof {
+        assert forall|other: u32| #[trigger] frame_prefix(other) == bytes@ implies other == declared by {
+            assert(other == declared) by (bit_vector) requires
+                (other >> 24) as u8 == (declared >> 24) as u8,
+                (other >> 16) as u8 == (declared >> 16) as u8,
+                (other >> 8) as u8 == (declared >> 8) as u8,
+                other as u8 == declared as u8;
+        }
+    }
     if u64::from(declared) <= limit as u64 { Some(declared as usize) } else { None }
 }
 

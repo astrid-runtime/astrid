@@ -42,10 +42,9 @@ pub(super) async fn read_request(
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(error) => return Err(error),
     }
-    let Some(length) = super::lease_authority::callback::request_frame_length(
-        u32::from_be_bytes(length),
-        MAX_CALLBACK_FRAME_BYTES,
-    ) else {
+    let Some(length) =
+        super::lease_authority::callback::request_frame_length(length, MAX_CALLBACK_FRAME_BYTES)
+    else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "mount callback frame exceeds limit",
