@@ -23,6 +23,8 @@ mod process_stop;
 #[cfg(any(unix, windows))]
 mod projection_release;
 #[cfg(any(unix, windows))]
+mod ready_identity;
+#[cfg(any(unix, windows))]
 mod stop_confirmation;
 #[cfg(any(unix, windows))]
 use process_cleanup::{ProjectionCleanupState, RunningProvider, cleanup_projection_state};

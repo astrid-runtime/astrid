@@ -431,11 +431,15 @@ pub(crate) fn validate_process_provider_ready(
     if canonical != line {
         return Err("native storage provider readiness is not canonical JSON".to_owned());
     }
-    if ready.schema != STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1
-        || ready.provider != platform_process_provider_name()
-        || ready.mount_id != launch.lease.mount_id.as_uuid()
-        || ready.control_path != launch.control_path
-    {
+    if !super::ready_identity::matches(
+        ready.schema,
+        STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1,
+        &ready.provider,
+        platform_process_provider_name(),
+        ready.mount_id.as_u128(),
+        launch.lease.mount_id.as_uuid().as_u128(),
+        ready.control_path == launch.control_path,
+    ) {
         return Err("native storage provider readiness identity mismatch".to_owned());
     }
     let expected = storage_provider_service_ready_challenge(

@@ -957,3 +957,6 @@ mod process_stop_confirmation;
 
 #[path = "../crates/astrid-core/src/storage_filesystem/parent_lifetime.rs"]
 mod provider_parent_lifetime;
+
+#[path = "../crates/astrid-kernel/src/storage_mount/process_broker/ready_identity.rs"]
+mod process_ready_identity;

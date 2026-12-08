@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "provider readiness accepts a different mount",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/ready_identity.rs"),
+            lambda text: replace_once(text, "&& mount == expected_mount && control_path_matches\n}", "&& control_path_matches\n}"),
+        ),
+        (
             "provider startup invokes the operation with a stale parent",
             Path("crates/astrid-core/src/storage_filesystem/parent_lifetime.rs"),
             lambda text: replace_once(text, "if parent_current { Some(start()) } else { None }", "Some(start())"),

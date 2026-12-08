@@ -866,6 +866,20 @@ fn process_provider_ready_requires_exact_bound_identity_and_challenge() {
     let canonical = serde_json::to_string(&ready).expect("canonical ready");
     validate_process_provider_ready(&launch, &canonical).expect("valid ready frame");
 
+    for (field, value) in [
+        ("schema", serde_json::json!(ready.schema ^ 1)),
+        ("provider", serde_json::json!("foreign-provider")),
+        ("mount_id", serde_json::json!(uuid::Uuid::new_v4())),
+        ("control_path", serde_json::json!(launch.mountpoint)),
+    ] {
+        let mut other = serde_json::to_value(&ready).unwrap();
+        other[field] = value;
+        let other: StorageProviderServiceReadyV1 = serde_json::from_value(other).unwrap();
+        let error =
+            validate_process_provider_ready(&launch, &serde_json::to_string(&other).unwrap())
+                .unwrap_err();
+        assert!(error.contains("identity mismatch"), "{field}: {error}");
+    }
     let wrong = canonical.replace("\"challenge\":\"", "\"challenge\":\"deadbeef");
     assert!(validate_process_provider_ready(&launch, &wrong).is_err());
     let unknown = format!("{},\"extra\":true}}", canonical.trim_end_matches('}'));

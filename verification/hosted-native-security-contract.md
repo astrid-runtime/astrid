@@ -302,6 +302,13 @@ physical provider exit and cleanup of surviving roots remain native
 obligations.
 
 
+The broker checks the decoded readiness schema, provider, mount UUID and
+control-path comparison together before checking the challenge. The checked
+function rejects any changed field, including a different mount UUID with an
+otherwise valid response. The adapter supplies the native path comparison and
+constant-time challenge comparison. Readiness identifies the responding launch
+and does not establish continued child liveness at cache publication.
+
 Native mount callbacks decode a V1 operation directly or translate a V2 request
 to that operation. The request reader allocates a body buffer only after a
 checked decoder and comparison accept the exact big-endian length at or below
