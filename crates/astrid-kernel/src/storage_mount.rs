@@ -207,10 +207,12 @@ impl StorageMountLeaseState {
     fn seal_callbacks(&self) {
         lease_authority::shutdown::seal_before_signal(
             self,
+            |lease| lease.callbacks.seal(),
             |lease| {
-                lease.callbacks.seal();
                 #[cfg(any(unix, windows))]
                 lease.connections.seal();
+                #[cfg(not(any(unix, windows)))]
+                let _ = lease;
             },
             |lease| {
                 lease.shutdown_tx.send_replace(true);

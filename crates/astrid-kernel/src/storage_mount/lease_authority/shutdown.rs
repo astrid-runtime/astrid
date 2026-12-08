@@ -4,12 +4,20 @@ use vstd::prelude::*;
 verus! {
 
 /// Signal shutdown only after sealing both admission gates for this lease.
-pub(crate) fn seal_before_signal<L, Seal, Signal>(lease: &L, seal: Seal, signal: Signal)
-    where Seal: FnOnce(&L), Signal: FnOnce(&L),
-    requires seal.requires((lease,)), seal.ensures((lease,), ()) ==> signal.requires((lease,)),
-    ensures seal.ensures((lease,), ()), signal.ensures((lease,), ()),
+pub(crate) fn seal_before_signal<L, Callbacks, Connections, Signal>(
+    lease: &L, callbacks: Callbacks, connections: Connections, signal: Signal,
+)
+    where Callbacks: FnOnce(&L), Connections: FnOnce(&L), Signal: FnOnce(&L),
+    requires
+        callbacks.requires((lease,)),
+        callbacks.ensures((lease,), ()) ==> connections.requires((lease,)),
+        callbacks.ensures((lease,), ()) && connections.ensures((lease,), ())
+            ==> signal.requires((lease,)),
+    ensures callbacks.ensures((lease,), ()), connections.ensures((lease,), ()),
+        signal.ensures((lease,), ()),
 {
-    seal(lease);
+    callbacks(lease);
+    connections(lease);
     signal(lease);
 }
 

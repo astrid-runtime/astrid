@@ -4,12 +4,19 @@ use vstd::prelude::*;
 
 verus! {
 
-fn mount_shutdown_signal_uses_the_sealed_lease<L, Seal, Signal>(lease: &L, seal: Seal, signal: Signal)
-    where Seal: FnOnce(&L), Signal: FnOnce(&L),
-    requires seal.requires((lease,)), seal.ensures((lease,), ()) ==> signal.requires((lease,)),
-    ensures seal.ensures((lease,), ()), signal.ensures((lease,), ()),
+fn mount_shutdown_signal_uses_the_sealed_lease<L, Callbacks, Connections, Signal>(
+    lease: &L, callbacks: Callbacks, connections: Connections, signal: Signal,
+)
+    where Callbacks: FnOnce(&L), Connections: FnOnce(&L), Signal: FnOnce(&L),
+    requires
+        callbacks.requires((lease,)),
+        callbacks.ensures((lease,), ()) ==> connections.requires((lease,)),
+        callbacks.ensures((lease,), ()) && connections.ensures((lease,), ())
+            ==> signal.requires((lease,)),
+    ensures callbacks.ensures((lease,), ()), connections.ensures((lease,), ()),
+        signal.ensures((lease,), ()),
 {
-    crate::mount_shutdown::seal_before_signal(lease, seal, signal)
+    crate::mount_shutdown::seal_before_signal(lease, callbacks, connections, signal)
 }
 
 // A started task receives exactly the queued resources and callback permit.

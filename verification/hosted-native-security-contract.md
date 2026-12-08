@@ -585,7 +585,9 @@ against that lease's connection gate. The task owns the matched lease through
 its dispatch loop. A refused stream is passed to the close adapter
 before the listener exits its accept loop. A connection owns its socket ahead
 of that permit in Rust drop order and calls the checked close sequence on
-orderly exit. Revocation waits for drained
+orderly exit. The checked seal sequence requires the callback gate and the
+connection gate to seal on the same lease before signalling shutdown.
+Revocation waits for drained
 callbacks, listener completion and all connection permits before removing
 the registry entry. The cleanup transition consumes both drain observations
 and checks their gate identities against the same lease allocation. The

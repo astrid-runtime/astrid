@@ -18,6 +18,16 @@ from .common import (
 def consumer_defects():
     retirement = Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs")
     yield (
+        "mount shutdown can forget its connection fence",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+        lambda text: replace_once(
+            text,
+            "ensures callbacks.ensures((lease,), ()), connections.ensures((lease,), ()),",
+            "ensures callbacks.ensures((lease,), ()),",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "mount connection can start on another lease's permit",
         retirement,
         lambda text: replace_once(
@@ -426,7 +436,7 @@ def defects():
         (
             "mount shutdown signal precedes admission sealing",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
-            lambda text: replace_once(text, "    seal(lease);\n    signal(lease);", "    signal(lease);\n    seal(lease);"),
+            lambda text: replace_once(text, "    connections(lease);\n    signal(lease);", "    signal(lease);\n    connections(lease);"),
         ),
         (
             "mount cleanup discards a non-missing error",
