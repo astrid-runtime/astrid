@@ -634,6 +634,17 @@ fn publish_prepared_mount<R,L,H,Insert,Start>(
     reservation.install_or_return(matches_scope, candidate, install)
 }
 
+fn wrong_mount_registry_cannot_publish_through_a_matching_reservation<H>(
+    listener: H, requester: u64,
+) -> (refusal: Result<(), H>)
+    ensures refusal == Err(listener),
+{
+    use crate::mount_reservation::publication_matches_scope;
+    let mut reservation = Reservation::Preparing(requester);
+    let matches_scope = publication_matches_scope(true, false, true);
+    reservation.install_or_return(matches_scope, listener, |_| ())
+}
+
 // Interpret the issue map entry, listener publication and per-lease revoked bit.
 // Their synchronization and the transport's process lifetime are adapter obligations.
 struct RuntimeLease<T,B> {

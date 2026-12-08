@@ -77,6 +77,15 @@ impl<R> Reservation<R> {
     }
 }
 
+/// All three identities must match the preparation before it can publish.
+pub(crate) fn publication_matches_scope(
+    same_mount: bool, same_registry: bool, same_requester: bool,
+) -> (matches: bool)
+    ensures matches == (same_mount && same_registry && same_requester),
+{
+    same_mount && same_registry && same_requester
+}
+
 /// Install the selected allocation in the live registry before handing the
 /// same allocation to the listener startup adapter.
 pub(crate) fn install_before_start<L, Insert, Start>(

@@ -181,10 +181,16 @@ impl<'a> Issue<'a> {
             }
         }
         let scope = &state.issued.scope;
-        let matches_mount = self.id == scope.id
-            && std::ptr::eq(self.issues, &raw const kernel.pending_mount_issues);
+        let same_mount = self.id == scope.id;
+        let same_registry = std::ptr::eq(self.issues, &raw const kernel.pending_mount_issues);
         self.publish(
-            |requester| matches_mount && requester == &scope.requester,
+            |requester| {
+                super::lease_authority::reservation::publication_matches_scope(
+                    same_mount,
+                    same_registry,
+                    requester == &scope.requester,
+                )
+            },
             (Arc::clone(state), listener),
             |candidate| {
                 super::lease_authority::reservation::install_before_start(
