@@ -116,10 +116,13 @@ impl LaunchRecord {
     }
 
     fn observe_parent(&self) -> ParentObservation {
-        classify_parent(
-            &self.parent_start,
-            parent_start_identity(self.parent_pid).as_deref(),
-        )
+        let observed = parent_start_identity(self.parent_pid);
+        #[cfg(unix)]
+        let pid_absent =
+            observed.is_none() && super::process_identity::parent_pid_is_absent(self.parent_pid);
+        #[cfg(windows)]
+        let pid_absent = false;
+        classify_parent(&self.parent_start, observed.as_deref(), pid_absent)
     }
 }
 
@@ -401,8 +404,20 @@ mod tests {
     #[test]
     fn unavailable_parent_lookup_does_not_classify_a_replacement() {
         assert_eq!(
-            classify_parent("start-instance", None),
+            classify_parent("start-instance", None, false),
             ParentObservation::Unavailable
+        );
+    }
+
+    #[test]
+    fn observed_pid_absence_does_not_override_creation_identity_evidence() {
+        assert_eq!(
+            classify_parent("recorded", None, true),
+            ParentObservation::AbsentAtObservation,
+        );
+        assert_eq!(
+            classify_parent("recorded", Some("replacement"), true),
+            ParentObservation::DifferentInstance,
         );
     }
 

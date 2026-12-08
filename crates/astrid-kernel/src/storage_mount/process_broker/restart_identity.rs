@@ -109,21 +109,24 @@ pub(super) fn confirm_directory<I, E, Confirm: FnOnce(&I) -> Result<bool, E>>(
 pub(super) enum ParentObservation {
     SameInstance,
     DifferentInstance,
+    AbsentAtObservation,
     Unavailable,
 }
 
 /// Keep an unavailable lookup distinct from a positive observation of PID reuse.
 pub(super) fn classify_parent(
-    expected: &str, observed: Option<&str>,
+    expected: &str, observed: Option<&str>, pid_absent: bool,
 ) -> (result: ParentObservation)
     ensures
-        result is Unavailable <==> observed.is_none(),
+        result is Unavailable <==> (observed.is_none() && !pid_absent),
+        result is AbsentAtObservation <==> (observed.is_none() && pid_absent),
         result is SameInstance <==> (observed matches Some(start) && start@ == expected@),
         result is DifferentInstance <==> (observed matches Some(start) && start@ != expected@),
 {
     match observed {
         Some(start) if start == expected => ParentObservation::SameInstance,
         Some(_) => ParentObservation::DifferentInstance,
+        None if pid_absent => ParentObservation::AbsentAtObservation,
         None => ParentObservation::Unavailable,
     }
 }

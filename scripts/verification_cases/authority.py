@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart treats missing identity as daemon absence without kernel evidence",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "None => ParentObservation::Unavailable,", "None => ParentObservation::AbsentAtObservation,"),
+        ),
+        (
             "restart opens a record whose leaf is mounted",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(text, "if root_absent && record_absent { Some(read(root)) } else { None }", "if root_absent { Some(read(root)) } else { None }"),
