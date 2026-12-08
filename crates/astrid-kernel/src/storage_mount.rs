@@ -854,6 +854,8 @@ async fn serve_listener(
     listener: MountedListener,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
+    use lease_authority::retirement::{ListenerPoll, accept_outcome};
+
     let expiry_period = std::time::Duration::from_mins(1);
     let first_expiry_check = tokio::time::Instant::now()
         .checked_add(expiry_period)
@@ -878,8 +880,10 @@ async fn serve_listener(
             Some(_) = connections.join_next(), if !connections.is_empty() => {},
             result = accepted.as_mut() => {
                 accepted.set(local_transport::accept(&listener.socket));
-                match result {
-                    Ok(stream) => {
+                match accept_outcome(result, |error: &io::Error| {
+                    matches!(error.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::WouldBlock)
+                }) {
+                    ListenerPoll::Accepted(stream) => {
                         let Some((kernel, stream, permit)) = lease_authority::retirement::handoff_connection(
                             kernel.upgrade(), stream, || state.connections.admit_owned_if(|| true), drop,
                         ) else { break };
@@ -891,12 +895,8 @@ async fn serve_listener(
                             )),
                         );
                     },
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::UnexpectedEof | io::ErrorKind::WouldBlock
-                        ) => {},
-                    Err(_) => break,
+                    ListenerPoll::Retry => {},
+                    ListenerPoll::Retire => break,
                 }
             }
         }

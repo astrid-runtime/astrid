@@ -4,6 +4,26 @@ use vstd::prelude::*;
 
 verus! {
 
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) enum ListenerPoll<S> { Accepted(S), Retry, Retire }
+
+/// Only a classified transient accept error keeps the listener serving.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn accept_outcome<S, E, Retry>(result: Result<S, E>, retry: Retry) -> (outcome: ListenerPoll<S>)
+    where Retry: FnOnce(&E) -> bool,
+    requires result matches Err(error) ==> retry.requires((&error,)),
+    ensures match result {
+        Ok(stream) => outcome matches ListenerPoll::Accepted(accepted) && accepted == stream,
+        Err(error) => !(outcome is Accepted) && retry.ensures((&error,), outcome is Retry),
+    },
+{
+    match result {
+        Ok(stream) => ListenerPoll::Accepted(stream),
+        Err(error) if retry(&error) => ListenerPoll::Retry,
+        Err(_) => ListenerPoll::Retire,
+    }
+}
+
 /// Keep a failed cleanup or registry removal from becoming a receipt.
 pub(crate) fn retirement_receipt<I, E>(id: I, result: Result<bool, E>) -> (receipt: Result<I, E>)
     ensures receipt == match result { Ok(_) => Ok(id), Err(error) => Err(error) },

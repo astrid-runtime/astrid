@@ -169,6 +169,15 @@ fn decoded_volume_query_uses_its_own_backing(
     )
 }
 
+fn listener_accept_error_never_hands_off_a_stream(error: u64, transient: bool)
+    -> (outcome: crate::mount_retirement::ListenerPoll<u64>)
+    ensures (outcome is Retry) == transient, (outcome is Retire) == !transient,
+{
+    crate::mount_retirement::accept_outcome(Err(error),
+        |_: &u64| -> (retry: bool) ensures retry == transient { transient },
+    )
+}
+
 fn accepted_connection_keeps_kernel_stream_and_permit(
     kernel: u64, stream: u64, permit: Option<u64>,
 ) -> (result: Result<(u64, u64, u64), u64>)

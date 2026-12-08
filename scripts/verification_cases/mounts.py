@@ -340,6 +340,11 @@ def defects():
             lambda text: replace_once(text, "    seal(lease);\n    signal(lease);", "    signal(lease);\n    seal(lease);"),
         ),
         (
+            "mount listener retries after a terminal accept error",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            lambda text: replace_once(text, "        Err(_) => ListenerPoll::Retire,", "        Err(_) => ListenerPoll::Retry,"),
+        ),
+        (
             "mount retirement leaves connection work undrained",
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(
