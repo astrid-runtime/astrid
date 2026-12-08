@@ -168,6 +168,15 @@ enum ProviderRole {
 }
 
 impl ProviderRole {
+    #[cfg(target_os = "linux")]
+    fn mountpoint_name(self) -> &'static str {
+        match self {
+            Self::Workspace => WORKSPACE_MOUNTPOINT,
+            Self::Owner => OWNER_MOUNTPOINT,
+            Self::Shared => SHARED_MOUNTPOINT,
+        }
+    }
+
     fn receipt_name(self) -> &'static str {
         match self {
             Self::Workspace => "provider-workspace.json",
@@ -223,14 +232,32 @@ fn read_provider_receipt(
     Ok(receipt)
 }
 
-fn inspect_provider_receipt(root: &Path, record: &LaunchRecord, role: ProviderRole) {
+fn inspect_provider_receipt(
+    root: &Path,
+    record: &LaunchRecord,
+    role: ProviderRole,
+    #[cfg(target_os = "linux")] mounts: &MountTable,
+    #[cfg(target_os = "linux")] canonical_root: &Path,
+) {
     match read_provider_receipt(root, record, role) {
-        Ok(receipt) => tracing::warn!(
-            projection = %receipt.projection, ?role,
-            mount_id = %receipt.mount_id, provider_pid = receipt.pid,
-            provider_observation = ?observe_process(receipt.pid, &receipt.start),
-            "Found a retained projection provider receipt"
-        ),
+        Ok(receipt) => {
+            #[cfg(target_os = "linux")]
+            let source_matches = mounts.matches_process_projection(
+                &canonical_root.join(role.mountpoint_name()),
+                astrid_core::storage_provider::StorageMountId::from_uuid(receipt.mount_id),
+            );
+            tracing::warn!(
+                projection = %receipt.projection, ?role,
+                mount_id = %receipt.mount_id, provider_pid = receipt.pid,
+                provider_observation = ?observe_process(receipt.pid, &receipt.start),
+                "Found a retained projection provider receipt"
+            );
+            #[cfg(target_os = "linux")]
+            tracing::debug!(
+                projection = %receipt.projection, ?role, source_matches,
+                "Compared the Linux mount source with the retained lease"
+            );
+        },
         Err(error) => tracing::warn!(
             projection = %record.projection, ?role, %error,
             "Retained projection provider receipt is unavailable"
@@ -321,8 +348,9 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
             let entry = entry?;
             let root = entry.path();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let canonical_root = canonical_directory.join(entry.file_name());
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let result = {
-                let canonical_root = canonical_directory.join(entry.file_name());
                 let Some(result) =
                     read_retained_record(&mounts, &canonical_root, &root, read_launch)
                 else {
@@ -348,14 +376,20 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
                             continue;
                         }
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
-                        if mounts.at(&canonical_directory
-                            .join(entry.file_name())
-                            .join(role.receipt_name()))
+                        if mounts.at(&canonical_root.join(role.receipt_name()))
                             != MountObservation::Absent
                         {
                             continue;
                         }
-                        inspect_provider_receipt(&root, &record, role);
+                        inspect_provider_receipt(
+                            &root,
+                            &record,
+                            role,
+                            #[cfg(target_os = "linux")]
+                            &mounts,
+                            #[cfg(target_os = "linux")]
+                            &canonical_root,
+                        );
                     }
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     if !record.report_native_mounts(&root, Some(&mounts)) {

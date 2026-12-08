@@ -67,7 +67,7 @@ async fn run_launch(launch: StorageProviderServiceLaunchV1) -> Result<()> {
     })
     .context("FUSE service parent changed during the callback probe")??;
     let Some(start_mount) = start_for_current_parent(parent_is_alive(&launch.parent), || {
-        filesystem::start_session(launch.lease.clone(), &launch.mountpoint)
+        filesystem::start_process_projection(launch.lease.clone(), &launch.mountpoint)
     }) else {
         let _ = std::fs::remove_file(&launch.control_path);
         bail!("FUSE service parent changed before mount startup");
