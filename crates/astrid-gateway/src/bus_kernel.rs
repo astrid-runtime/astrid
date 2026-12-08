@@ -42,6 +42,7 @@ pub struct BusKernelClient {
     bus: Arc<EventBus>,
     caller: PrincipalId,
     device_key_id: Option<String>,
+    device_registration_id: Option<Uuid>,
     request_owner: RequestOwnerId,
     expected_source_id: Uuid,
     timeout: Duration,
@@ -55,6 +56,7 @@ impl BusKernelClient {
             bus,
             caller,
             device_key_id: None,
+            device_registration_id: None,
             request_owner: RequestOwnerId::generate(),
             expected_source_id,
             timeout: DEFAULT_TIMEOUT,
@@ -64,7 +66,18 @@ impl BusKernelClient {
     /// Bind the device `key_id` this caller's bearer was scoped to, if any.
     #[must_use]
     pub fn with_device_key_id(mut self, device_key_id: Option<String>) -> Self {
+        self.device_registration_id = None;
         self.device_key_id = device_key_id;
+        self
+    }
+
+    /// Bind the registration captured with the device key.
+    ///
+    /// Call this after [`with_device_key_id`](Self::with_device_key_id). A
+    /// registration is ignored when no key is bound.
+    #[must_use]
+    pub fn with_device_registration_id(mut self, registration: Option<Uuid>) -> Self {
+        self.device_registration_id = registration.filter(|_| self.device_key_id.is_some());
         self
     }
 
@@ -107,6 +120,7 @@ impl BusKernelClient {
         let (msg, want_response) = build_request_message(
             &self.caller,
             self.device_key_id.as_deref(),
+            self.device_registration_id,
             self.request_owner,
             &req,
         )
@@ -199,6 +213,7 @@ impl BusKernelClient {
 fn build_request_message(
     caller: &PrincipalId,
     device_key_id: Option<&str>,
+    registration: Option<Uuid>,
     request_owner: RequestOwnerId,
     req: &KernelRequest,
 ) -> Result<(IpcMessage, Topic)> {
@@ -214,6 +229,7 @@ fn build_request_message(
         .with_origin(MessageOrigin::RemoteGateway);
     if let Some(kid) = device_key_id {
         msg = msg.with_device_key_id(kid);
+        msg.device_registration_id = registration;
     }
     Ok((msg, want_response))
 }
@@ -298,9 +314,11 @@ mod tests {
     fn request_message_stamps_gateway_origin_principal_and_device_key() {
         let caller = PrincipalId::new("regular-user").unwrap();
         let owner = RequestOwnerId::generate();
+        let registration = Uuid::from_u128(0x4f1c_0b2a_6d44_4a8e_9c31_7ab0_e5d2_1c44);
         let (msg, want_response) = build_request_message(
             &caller,
             Some("abcdef0123456789"),
+            Some(registration),
             owner,
             &KernelRequest::GetStatus,
         )
@@ -314,6 +332,7 @@ mod tests {
         );
         assert_eq!(msg.principal.as_deref(), Some("regular-user"));
         assert_eq!(msg.device_key_id.as_deref(), Some("abcdef0123456789"));
+        assert_eq!(msg.device_registration_id, Some(registration));
         assert_eq!(msg.request_owner, Some(owner));
         assert_eq!(msg.origin, MessageOrigin::RemoteGateway);
     }
@@ -322,11 +341,18 @@ mod tests {
     fn request_message_omits_device_key_for_full_authority_bearer() {
         let caller = PrincipalId::new("regular-user").unwrap();
         let owner = RequestOwnerId::generate();
-        let (msg, _) = build_request_message(&caller, None, owner, &KernelRequest::GetStatus)
-            .expect("build request");
+        let (msg, _) = build_request_message(
+            &caller,
+            None,
+            Some(Uuid::nil()),
+            owner,
+            &KernelRequest::GetStatus,
+        )
+        .expect("build request");
 
         assert_eq!(msg.principal.as_deref(), Some("regular-user"));
         assert!(msg.device_key_id.is_none());
+        assert!(msg.device_registration_id.is_none());
         assert_eq!(msg.request_owner, Some(owner));
         assert_eq!(msg.origin, MessageOrigin::RemoteGateway);
     }

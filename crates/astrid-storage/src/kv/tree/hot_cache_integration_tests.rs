@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::engine::{
     CommitOutcome, InMemoryEngine, KvProjectionEngine, KvProjectionError, ReadyKvRoot,
@@ -26,6 +26,8 @@ impl KvPrincipalResolver<String> for Resolver {
 struct CountingEngine {
     inner: InMemoryEngine<String, Blake3ObjectIdentityV1>,
     object_loads: AtomicU64,
+    misreport_commit: AtomicBool,
+    misreport_generation: AtomicBool,
 }
 
 impl CountingEngine {
@@ -33,6 +35,8 @@ impl CountingEngine {
         Self {
             inner: InMemoryEngine::new(Blake3ObjectIdentityV1),
             object_loads: AtomicU64::new(0),
+            misreport_commit: AtomicBool::new(false),
+            misreport_generation: AtomicBool::new(false),
         }
     }
 
@@ -70,12 +74,95 @@ impl KvProjectionEngine<String> for CountingEngine {
         &self,
         transaction: RootTransaction<String>,
     ) -> Result<CommitOutcome, KvProjectionError> {
-        self.inner.commit(transaction).map_err(Into::into)
+        let outcome = self
+            .inner
+            .commit(transaction)
+            .map_err(KvProjectionError::from)?;
+        if self.misreport_commit.load(Ordering::Acquire) {
+            let root = outcome.root();
+            let wrong = ObjectId::new([0; 32]);
+            assert_ne!(root.commit, wrong);
+            return Ok(CommitOutcome::for_test(RootState {
+                commit: wrong,
+                ..root
+            }));
+        }
+        if self.misreport_generation.load(Ordering::Acquire) {
+            let root = outcome.root();
+            return Ok(CommitOutcome::for_test(RootState {
+                generation: root.generation.checked_next().unwrap(),
+                ..root
+            }));
+        }
+        Ok(outcome)
     }
 
     fn flush_kv(&self) -> Result<(), KvProjectionError> {
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn mutation_refuses_engine_root_from_another_commit_before_caching() {
+    let engine = Arc::new(CountingEngine::new());
+    engine.misreport_commit.store(true, Ordering::Release);
+    let store = TreeKvStore::<String, Blake3ObjectIdentityV1, Resolver, _>::from_engine(
+        Arc::clone(&engine),
+        Resolver,
+    );
+
+    assert!(matches!(
+        store
+            .set("alice:capsule:test", "key", b"value".to_vec())
+            .await,
+        Err(StorageError::Internal(_))
+    ));
+    assert!(engine.inner.root(&"alice".to_owned()).is_some());
+    assert!(store.validation.projections.lock().is_empty());
+    assert!(store.validation.trees.lock().is_empty());
+}
+
+#[tokio::test]
+async fn mutation_refuses_engine_root_with_wrong_generation_before_caching() {
+    let engine = Arc::new(CountingEngine::new());
+    engine.misreport_generation.store(true, Ordering::Release);
+    let store = TreeKvStore::<String, Blake3ObjectIdentityV1, Resolver, _>::from_engine(
+        Arc::clone(&engine),
+        Resolver,
+    );
+
+    assert!(matches!(
+        store
+            .set("alice:capsule:test", "key", b"value".to_vec())
+            .await,
+        Err(StorageError::Internal(_))
+    ));
+    assert!(engine.inner.root(&"alice".to_owned()).is_some());
+    assert!(store.validation.projections.lock().is_empty());
+    assert!(store.validation.trees.lock().is_empty());
+}
+
+#[tokio::test]
+async fn checkpoint_refuses_engine_root_from_another_commit() {
+    let engine = Arc::new(CountingEngine::new());
+    let store = TreeKvStore::<String, Blake3ObjectIdentityV1, Resolver, _>::from_engine(
+        Arc::clone(&engine),
+        Resolver,
+    );
+    let owner = "alice".to_owned();
+    store
+        .set("alice:capsule:test", "key", b"value".to_vec())
+        .await
+        .expect("prepare a delta for checkpoint");
+    let before = engine.inner.root(&owner);
+    engine.misreport_commit.store(true, Ordering::Release);
+
+    assert!(matches!(
+        store.checkpoint_for_test(owner.clone()),
+        Err(StorageError::Internal(_))
+    ));
+    // The engine committed before forging its receipt. Refusal is not rollback.
+    assert_ne!(engine.inner.root(&owner), before);
 }
 
 #[tokio::test]

@@ -577,7 +577,7 @@ async fn approved_identity_survives_a_rewritten_installed_manifest() {
     let install_guard = kernel
         .principal_install_gate
         .try_enter(&caller)
-        .expect("approved install holds the caller exclusion");
+        .expect("install admission is free for the approved identity");
     let output = super::run_authorized_install(
         &kernel,
         &caller,

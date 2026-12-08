@@ -20,6 +20,9 @@ pub struct EventMetadata {
     pub user_id: Option<Uuid>,
     /// Source component that generated the event.
     pub source: String,
+    /// Durable owner sampled by the native dispatcher when offering a grant.
+    #[serde(skip)]
+    grant_principal_uid: Option<astrid_core::PrincipalUid>,
 }
 
 impl EventMetadata {
@@ -33,7 +36,21 @@ impl EventMetadata {
             session_id: None,
             user_id: None,
             source: source.into(),
+            grant_principal_uid: None,
         }
+    }
+
+    /// Attach a native grant-on-use offer to its sampled durable owner.
+    #[must_use]
+    pub fn with_grant_principal_uid(mut self, uid: astrid_core::PrincipalUid) -> Self {
+        self.grant_principal_uid = Some(uid);
+        self
+    }
+
+    /// Return the durable owner of a native grant-on-use offer.
+    #[must_use]
+    pub fn grant_principal_uid(&self) -> Option<astrid_core::PrincipalUid> {
+        self.grant_principal_uid
     }
 
     /// Set correlation ID.

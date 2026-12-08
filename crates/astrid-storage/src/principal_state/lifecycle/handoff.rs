@@ -113,6 +113,10 @@ impl RuntimePrincipalStore {
             content,
             staging: Arc::new(OnceLock::new()),
             principals: self.principals.clone(),
+            // A handed-off store starts with no armed test gate; a test that
+            // needs one arms it on the store it drives.
+            #[cfg(feature = "test-support")]
+            projection_gate: Arc::new(parking_lot::Mutex::new(None)),
         };
         Ok(RuntimeFinalization {
             store,

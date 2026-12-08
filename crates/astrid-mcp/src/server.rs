@@ -18,6 +18,7 @@ use crate::capabilities::{AstridClientHandler, ServerNotice};
 use crate::config::{RestartPolicy, ServerConfig, ServersConfig, Transport};
 use crate::error::{McpError, McpResult};
 mod startup;
+mod stdio;
 use crate::types::{ServerInfo, ToolDefinition};
 
 use tokio::sync::mpsc;
@@ -128,9 +129,10 @@ impl ServerManager {
 
     /// Set the workspace root directory for sandbox writable access.
     ///
-    /// When sandboxing is active (`trusted: false`), the sandboxed process
-    /// will have write access to this directory. If not set, falls back
-    /// to the server's `cwd` or a system temp directory.
+    /// When the Linux sandbox builder runs, the sandboxed process can write
+    /// this directory. Untrusted non-Linux launches are refused before this
+    /// is used. If not set, the builder falls back to the server's `cwd` or
+    /// a system temp directory.
     #[must_use]
     pub fn with_workspace_root(mut self, root: PathBuf) -> Self {
         self.workspace_root = Some(root);
@@ -302,10 +304,14 @@ impl ServerManager {
         Ok(())
     }
 
-    /// Build a sandboxed `tokio::process::Command` for an untrusted server.
+    /// Build the command for an untrusted Linux launch.
     ///
-    /// Applies OS-level sandboxing (bwrap on Linux, sandbox-exec on macOS),
-    /// scrubs inherited environment variables, and hides `~/.astrid/`.
+    /// Required policy wraps with bubblewrap, scrubs the environment, and
+    /// hides `~/.astrid/`. `SandboxPolicy::Off` returns the resolved binary
+    /// directly and is not confinement. Non-Linux admission refuses an
+    /// untrusted launch before this builder runs, so `off` does not admit it.
+    /// A direct call on macOS under required policy can still build a
+    /// Seatbelt prefix; production admission does not use that path.
     #[allow(clippy::too_many_lines)]
     fn build_sandboxed_command(
         &self,
@@ -414,20 +420,20 @@ impl ServerManager {
         // Get sandbox prefix (bwrap/sandbox-exec args).
         //
         // Under the default `SandboxPolicy::Required` policy this errors
-        // out when the OS sandbox is unavailable — the error carries the
-        // operator-facing remediation hint (sysctl command on Ubuntu
-        // 24.04+, package-install on other distros, or explicit policy
-        // override). We surface that message verbatim instead of wrapping
-        // it in a misleading "path validation failed" label.
+        // out when the OS sandbox is unavailable. The workspace error still
+        // tells other capsules to set `ASTRID_SANDBOX_POLICY=off`. Untrusted
+        // Linux MCP refuses that policy before this builder, so the reason
+        // keeps the diagnostic and drops that escape.
         //
-        // Under `Off` the call returns `Ok(None)` silently. Either
-        // way we don't double-log here.
+        // `Off` returns `Ok(None)`. Linux untrusted MCP startup refuses
+        // that policy before calling this builder, so this is not
+        // permission to spawn. Non-MCP capsules still use the helper.
         let sandbox_prefix =
             sandbox_config
                 .sandbox_prefix()
-                .map_err(|e| McpError::ServerStartFailed {
+                .map_err(|error| McpError::ServerStartFailed {
                     name: name.to_string(),
-                    reason: e.to_string(),
+                    reason: startup::sandbox_unavailable_without_off_escape(&error.to_string()),
                 })?;
 
         // Build the command
@@ -437,8 +443,9 @@ impl ServerManager {
             cmd.args(&config.args);
             cmd
         } else {
-            // Reached only when the operator explicitly opted into
-            // `Off`, which is intentionally silent.
+            // Constructor arm for `SandboxPolicy::Off`. Tests inspect this
+            // command without spawning. Linux untrusted startup refuses
+            // `Off` before calling this builder.
             let mut cmd = tokio::process::Command::new(&resolved_command);
             cmd.args(&config.args);
             cmd

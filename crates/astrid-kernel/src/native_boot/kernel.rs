@@ -2,7 +2,10 @@
 use crate::{Kernel, KernelResources, load_or_generate_runtime_key, open_audit_log};
 use crate::{native_boot, socket};
 use astrid_capsule::profile_cache::PrincipalProfileCache;
-use astrid_core::{SessionId, dirs::WorkspaceLayout};
+use astrid_core::{
+    SessionId,
+    dirs::{AstridHome, WorkspaceLayout},
+};
 use std::{path::PathBuf, sync::Arc};
 
 impl Kernel {
@@ -28,8 +31,6 @@ impl Kernel {
             astrid_capsule_types::HttpLimits,
         )>,
     ) -> std::io::Result<(Arc<Self>, astrid_config::Config)> {
-        use astrid_core::dirs::AstridHome;
-
         // Resolve the Astrid home directory. Required for persistent KV store
         // and audit log. Fails boot if neither $ASTRID_HOME nor $HOME is set.
         let home = AstridHome::resolve().map_err(|e| {
@@ -37,9 +38,38 @@ impl Kernel {
                 "Failed to resolve Astrid home (set $ASTRID_HOME or $HOME): {e}"
             ))
         })?;
+        Self::boot_configured_in_home(
+            home,
+            session_id,
+            workspace_root,
+            local_egress,
+            workspace_layout,
+            configure,
+        )
+        .await
+    }
+
+    /// Boot with the home already selected by the native daemon lifecycle.
+    ///
+    /// # Errors
+    /// Returns native admission, configuration, resolver or kernel wiring errors.
+    pub async fn boot_configured_in_home(
+        home: AstridHome,
+        session_id: SessionId,
+        workspace_root: PathBuf,
+        local_egress: std::collections::HashMap<String, Vec<String>>,
+        workspace_layout: WorkspaceLayout,
+        configure: impl FnOnce(
+            &astrid_config::Config,
+        ) -> std::io::Result<(
+            astrid_capsule_types::CapsuleRuntimeLimits,
+            astrid_capsule_types::HttpLimits,
+        )>,
+    ) -> std::io::Result<(Arc<Self>, astrid_config::Config)> {
         // Home-bound custody acquires the singleton before opening stores.
         // Interrupted projection subsets must authenticate their durable
         // RETIRING authority before ordinary home admission or amendments.
+        let home = home.bind_runtime_dir()?;
         let boot_admission = native_boot::NativeBootAdmission::acquire(&home)?;
 
         // Resolve quota policy before opening state so the durable adapter and
@@ -115,10 +145,10 @@ impl Kernel {
         // reachable over the socket but still holding the lock (which would
         // otherwise wedge the next `astrid start`). Best-effort: a write
         // failure only degrades `stop`/`restart` to socket-only cleanup.
-        if let Err(e) = socket::write_pid_file() {
+        if let Err(e) = socket::write_pid_file_in(&home) {
             tracing::warn!(error = %e, "Failed to write daemon PID file; stop/restart will fall back to socket-only cleanup");
         }
-        let (session_token, token_path) = socket::generate_session_token()?;
+        let (session_token, token_path) = socket::generate_session_token(&home)?;
 
         let resources = KernelResources::new(
             home,

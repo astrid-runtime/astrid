@@ -453,6 +453,7 @@ impl GatewayState {
         Ok(self
             .admin_client(caller.principal.clone())?
             .with_device_key_id(caller.device_key_id.clone())
+            .with_device_registration_id(caller.device_registration_id)
             .with_request_owner(caller.request_owner))
     }
 
@@ -483,6 +484,7 @@ impl GatewayState {
         Ok(
             crate::bus_kernel::BusKernelClient::new(bus, caller.principal.clone(), session_id.0)
                 .with_device_key_id(caller.device_key_id.clone())
+                .with_device_registration_id(caller.device_registration_id)
                 .with_request_owner(caller.request_owner),
         )
     }

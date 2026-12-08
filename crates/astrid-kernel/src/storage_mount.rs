@@ -34,7 +34,8 @@ use astrid_storage::{
 #[cfg(test)]
 use base64::Engine as _;
 use serde_json::json;
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
+#[cfg(test)]
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{Notify, watch};
 
 use crate::Kernel;
@@ -63,9 +64,11 @@ mod process_broker;
 #[cfg(any(unix, windows))]
 pub(crate) use process_broker::KernelProcessStorageMountBroker;
 #[cfg(all(test, any(unix, windows)))]
+pub(super) use process_broker::process_launch::validate_process_provider_ready;
+#[cfg(all(test, any(unix, windows)))]
 pub(super) use process_broker::{
     CachedProcessProjection, ProcessProjectionKey, cached_projection_mount,
-    platform_process_provider_name, retry_failed_projection, validate_process_provider_ready,
+    platform_process_provider_name, retry_failed_projection,
 };
 
 const MAX_CALLBACK_FRAME_BYTES: usize = 8 * 1024 * 1024;
@@ -256,6 +259,10 @@ async fn issue_bound_lease(
     if !mountpoint.is_absolute() {
         return Err("native storage mountpoint must be absolute".to_owned());
     }
+    let _work = kernel
+        .runtime_work
+        .admit()
+        .ok_or_else(|| "kernel lifecycle is shutting down".to_owned())?;
     let requester_uid = admitted_requester_uid(kernel, &caller, authority)?;
     let mount_id = StorageMountId::new();
     let requester = Requester::new(&caller, requester_uid);
@@ -495,6 +502,33 @@ async fn finish_revoke(kernel: &Kernel, state: Arc<StorageMountLeaseState>) -> R
     Ok(())
 }
 
+/// Drain every native mount after kernel lifecycle admission has closed.
+pub(crate) async fn drain_shutdown_mounts(kernel: &Kernel) {
+    let leases: Vec<_> = kernel
+        .storage_mounts
+        .iter()
+        .map(|entry| Arc::clone(entry.value()))
+        .collect();
+    for lease in &leases {
+        seal_mount(lease);
+    }
+    for lease in leases {
+        retire_lease(kernel, &lease).await;
+    }
+}
+
+fn seal_mount(state: &StorageMountLeaseState) {
+    state.revoked.store(true, Ordering::Release);
+    state.shutdown_tx.send_if_modified(|closed| {
+        if *closed {
+            false
+        } else {
+            *closed = true;
+            true
+        }
+    });
+}
+
 /// Publish revocation, wait until this generation's accepted callbacks finish,
 /// then drop only this lease from the map.
 ///
@@ -503,8 +537,7 @@ async fn finish_revoke(kernel: &Kernel, state: Arc<StorageMountLeaseState>) -> R
 /// acquires it. Cleanup therefore waits for the count first and only then
 /// takes the mutex, retrying if another callback is still inside its worker.
 async fn retire_lease(kernel: &Kernel, state: &Arc<StorageMountLeaseState>) {
-    state.revoked.store(true, Ordering::Release);
-    let _ = state.shutdown_tx.send(true);
+    seal_mount(state);
     loop {
         wait_for_callbacks(state).await;
         let _guard = kernel.storage_mount_mutations.lock().await;
@@ -621,7 +654,12 @@ async fn serve_listener(
     let mut accepted = Box::pin(local_transport::accept(&listener));
     loop {
         tokio::select! {
-            _ = shutdown_rx.changed() => break,
+            biased;
+            () = async {
+                // Both a shutdown signal and sender closure stop acceptance.
+                // Keep the non-Send watch guard inside this future.
+                drop(shutdown_rx.wait_for(|closed| *closed).await);
+            } => break,
             _ = expiry_check.tick() => {
                 let upgraded = kernel.upgrade();
                 if expire_idle_lease(upgraded.as_deref(), &state).await {

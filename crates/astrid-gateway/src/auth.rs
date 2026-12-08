@@ -9,6 +9,10 @@
 //!
 //! The signature covers
 //! `principal_id:issued_at_epoch:expires_at_epoch:key_id-or-~:request_owner_uuid`.
+//! A seven-segment bearer inserts the canonical hyphenated registration UUID
+//! between the key id and the request owner, and signs
+//! `principal:iat:exp:key_id:registration:request_owner`. Legacy four-, five-,
+//! and six-segment bearers stay valid and carry no registration.
 //! The random request owner makes independently minted bearers distinct even
 //! when they are issued for the same principal during the same second.
 //!
@@ -55,7 +59,7 @@ use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier};
 
 mod issuance;
-pub(crate) use issuance::mint_live_device_bearer;
+pub(crate) use issuance::{mint_bearer_registered, mint_live_device_bearer};
 
 use crate::error::GatewayError;
 use crate::state::GatewayState;
@@ -73,12 +77,17 @@ pub struct CallerContext {
     /// Wall-clock epoch the bearer expires.
     pub expires_at_epoch: u64,
     /// The registered device `key_id` this bearer was minted for, when the
-    /// token is device-scoped (5-segment form). `None` for a legacy
-    /// full-authority (4-segment) bearer. Stamped onto every gateway→kernel
+    /// token is device-scoped. `None` for a legacy full-authority bearer.
+    /// Stamped onto every gateway→kernel
     /// admin request so the cap-gate can apply the device's scope as an
     /// attenuation floor. Cryptographically bound: it is part of the signed
     /// message, so a tampered or stripped `key_id` fails verification.
     pub device_key_id: Option<String>,
+    /// Registration bound into a seven-segment bearer. Legacy bearers have none.
+    ///
+    /// Captured at mint and verified as part of the signature. Admission does
+    /// not look a missing value up from the profile.
+    pub device_registration_id: Option<uuid::Uuid>,
     /// Opaque owner of this authenticated bearer session.
     ///
     /// Derived from the verified bearer rather than supplied by an HTTP body,
@@ -94,6 +103,7 @@ impl CallerContext {
     /// interactive replies use the request owner to reach the issuing client.
     pub(crate) fn stamp_ipc(&self, mut message: IpcMessage) -> IpcMessage {
         message.device_key_id.clone_from(&self.device_key_id);
+        message.device_registration_id = self.device_registration_id;
         message
             .with_principal(self.principal.to_string())
             .with_request_owner(self.request_owner)
@@ -203,22 +213,17 @@ fn device_revocation_rejects(
 /// snapshot would be worse than crashing the request handler, so we
 /// fail-stop on the auth path.
 pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, GatewayError> {
-    // `splitn(7, '.')` caps allocation at seven slices regardless of input
-    // length. Without the cap, an attacker sending an Authorization header
-    // packed with dots would coerce `split('.')` into materialising millions
-    // of empty slices — a cheap path to memory / CPU exhaustion against an
-    // unauthenticated route. Seven is one beyond the largest valid arity (6), so
-    // a 7+ segment input still collapses to exactly seven slices (the surplus
-    // dots ride in the final slice) and is then rejected by the arity check
-    // below — a malformed token never allocates unboundedly.
-    let parts: Vec<&str> = raw.splitn(7, '.').collect();
-    // Legacy arities are retained for sessions minted before this release.
-    // Current six-segment bearers carry both the optional key id and the signed
-    // request-owner nonce.
-    let (key_id_seg, owner_seg, sig_seg) = match parts.len() {
-        4 => (None, None, 3),
-        5 => (Some(3usize), None, 4),
-        6 => (Some(3usize), Some(4usize), 5),
+    // `splitn(8, '.')` caps allocation at eight slices. Eight is one past the
+    // largest valid arity (7), so extra dots stay in the final slice and the
+    // arity check rejects them.
+    let parts: Vec<&str> = raw.splitn(8, '.').collect();
+    // Legacy arities stay valid. Six segments carry the key and request owner.
+    // Seven also carry the canonical registration UUID.
+    let (key_id_seg, registration_seg, owner_seg, sig_seg) = match parts.len() {
+        4 => (None, None, None, 3),
+        5 => (Some(3usize), None, None, 4),
+        6 => (Some(3usize), None, Some(4usize), 5),
+        7 => (Some(3usize), Some(4usize), Some(5usize), 6),
         _ => return Err(GatewayError::Unauthorized),
     };
 
@@ -246,6 +251,17 @@ pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, G
         },
         None => None,
     };
+    let device_registration_id = match registration_seg {
+        Some(idx) => {
+            let text = parts[idx];
+            let id = uuid::Uuid::parse_str(text).map_err(|_| GatewayError::Unauthorized)?;
+            if id.as_hyphenated().to_string() != text || device_key_id.is_none() {
+                return Err(GatewayError::Unauthorized);
+            }
+            Some(id)
+        },
+        None => None,
+    };
     let request_owner = owner_seg
         .map(|idx| parts[idx].parse::<RequestOwnerId>())
         .transpose()
@@ -269,15 +285,23 @@ pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, G
     // Reconstruct the signed message for the bearer's generation. Current
     // tokens bind both the optional key id and request-owner nonce. Legacy
     // tokens retain their historical message shape.
-    let msg = match (&request_owner, &device_key_id) {
-        (Some(owner), key_id) => format!(
-            "{principal_str}:{issued_at_epoch}:{expires_at_epoch}:{}:{owner}",
-            key_id.as_deref().unwrap_or("~")
-        ),
-        (None, Some(key_id)) => {
-            format!("{principal_str}:{issued_at_epoch}:{expires_at_epoch}:{key_id}")
-        },
-        (None, None) => format!("{principal_str}:{issued_at_epoch}:{expires_at_epoch}"),
+    let msg = if let Some(registration) = device_registration_id {
+        let owner = request_owner.as_ref().ok_or(GatewayError::Unauthorized)?;
+        let key_id = device_key_id.as_deref().ok_or(GatewayError::Unauthorized)?;
+        format!(
+            "{principal_str}:{issued_at_epoch}:{expires_at_epoch}:{key_id}:{registration}:{owner}"
+        )
+    } else {
+        match (&request_owner, &device_key_id) {
+            (Some(owner), key_id) => format!(
+                "{principal_str}:{issued_at_epoch}:{expires_at_epoch}:{}:{owner}",
+                key_id.as_deref().unwrap_or("~")
+            ),
+            (None, Some(key_id)) => {
+                format!("{principal_str}:{issued_at_epoch}:{expires_at_epoch}:{key_id}")
+            },
+            (None, None) => format!("{principal_str}:{issued_at_epoch}:{expires_at_epoch}"),
+        }
     };
     let mut sig_arr = [0u8; ed25519_dalek::SIGNATURE_LENGTH];
     sig_arr.copy_from_slice(&s_bytes);
@@ -294,6 +318,7 @@ pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, G
         issued_at_epoch,
         expires_at_epoch,
         device_key_id,
+        device_registration_id,
         request_owner: request_owner.unwrap_or_else(|| request_owner_for_bearer(raw)),
     };
     caller.check_lifetime(state)?;

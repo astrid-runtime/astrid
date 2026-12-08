@@ -31,6 +31,20 @@ impl AuditLog {
         if entries.is_empty() {
             return Vec::new();
         }
+        let entries: Vec<_> = entries
+            .into_iter()
+            .map(
+                |(session_id, principal, action, authorization, outcome)| EntryRequest {
+                    session_id,
+                    principal_uid: self.capture_principal_uid(Some(&principal)),
+                    principal: Some(principal),
+                    actor: None,
+                    action,
+                    authorization,
+                    outcome,
+                },
+            )
+            .collect();
         let _append_guard = self.append_coordinator.lock().await;
         let mut handles = HashMap::new();
         let mut cas_attempts = 0_u32;
@@ -95,18 +109,16 @@ impl AuditLog {
 
     async fn build_signed_batch(
         &self,
-        entries: &[PrincipalEntry],
+        entries: &[EntryRequest],
         handles: &mut HashMap<ChainKey, ChainHead>,
     ) -> AuditResult<SignedBatch> {
         let mut heads = HashMap::new();
         let mut signed = Vec::with_capacity(entries.len());
 
-        for (index, (session_id, principal, action, authorization, outcome)) in
-            entries.iter().enumerate()
-        {
+        for (index, request) in entries.iter().enumerate() {
             let chain_key = ChainKey {
-                session_id: session_id.clone(),
-                principal: Some(principal.clone()),
+                session_id: request.session_id.clone(),
+                principal: request.principal.clone(),
             };
             let handle = self.batch_chain_handle(handles, &chain_key);
             if !heads.contains_key(&chain_key) {
@@ -115,15 +127,7 @@ impl AuditLog {
             let previous = heads.get(&chain_key).and_then(Option::as_ref);
             let (expected, previous_hash, previous_v2) =
                 self.previous_hash_locked(&chain_key, previous).await?;
-            let request = EntryRequest {
-                session_id: session_id.clone(),
-                principal: Some(principal.clone()),
-                actor: None,
-                action: action.clone(),
-                authorization: authorization.clone(),
-                outcome: outcome.clone(),
-            };
-            let entry = self.sign_entry(request, previous_hash, previous_v2)?;
+            let entry = self.sign_entry(request.clone(), previous_hash, previous_v2)?;
             heads.insert(chain_key, Some(HeadState::of(&entry)));
             signed.push((index, entry, expected));
         }

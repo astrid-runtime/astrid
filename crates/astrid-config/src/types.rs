@@ -355,8 +355,16 @@ pub struct ServerSection {
     pub auto_start: bool,
     /// Human-readable description of what this server provides.
     pub description: Option<String>,
-    /// Whether this server is trusted (runs natively with OS sandbox) or
-    /// untrusted (must run in WASM).
+    /// Operator exclusion for a native stdio server. This is not a WASM switch.
+    ///
+    /// `false` (default) is refused on non-Linux before spawn, including when
+    /// `ASTRID_SANDBOX_POLICY=off`. On Linux, required policy wraps the process
+    /// in bubblewrap or refuses if bubblewrap is unavailable. `off` returns an
+    /// authorization error before a Linux process is created and is not confinement.
+    /// `true` starts directly on
+    /// every host, inherits the daemon environment except `ASTRID_SOCKET_PATH`,
+    /// `ASTRID_SESSION_TOKEN`, and `ASTRID_HOME`, and is not restart custody.
+    /// Capsule-declared MCP host engines do not read this field.
     pub trusted: bool,
     /// Restart policy when the server process dies.
     pub restart_policy: RestartPolicyConfig,

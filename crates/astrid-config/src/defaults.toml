@@ -172,7 +172,7 @@ capsule_reload_per_min = 14
 # command = "npx"
 # args = ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
 # auto_start = true
-# trusted = false
+# trusted = false  # Non-Linux refuses, including when policy is off. Linux required wraps; off is a direct Linux opt-out.
 # restart_policy = "never"  # Options: "never", "always", or { on_failure = { max_retries = 3 } }
 #
 # [servers.postgres]
@@ -180,7 +180,7 @@ capsule_reload_per_min = 14
 # command = "uvx"
 # args = ["mcp-server-postgres", "postgresql://localhost/mydb"]
 # auto_start = false
-# trusted = true
+# trusted = true  # Direct exclusion. Inherits the daemon environment; not custody.
 # restart_policy = "always"  # Always restart when the server dies
 #
 # [servers.react]
@@ -188,7 +188,7 @@ capsule_reload_per_min = 14
 # command = "astrid-react"
 # args = ["--config", "react.toml"]
 # auto_start = true
-# trusted = true
+# trusted = true  # Direct exclusion. Inherits the daemon environment; not custody.
 # binary_hash = "blake3:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"  # Optional: verify binary integrity
 #
 # # Restart on failure with max 5 retries (exponential backoff applied):

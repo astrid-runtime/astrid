@@ -115,3 +115,110 @@ async fn concurrent_repair_of_missing_projection_converges() {
         .expect("canonical projection");
     assert!(target.join("Capsule.toml").is_file());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn projection_repair_returns_only_the_published_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let kernel = crate::test_kernel_with_home(AstridHome::from_path(dir.path())).await;
+    let capsule = "published-manifest";
+    publish_env_capsule(&kernel, capsule);
+    let principal = PrincipalId::default();
+    let (target, snapshot, discovery) = published_target(&kernel, &principal, capsule);
+    kernel
+        .repair_published_materialization(&target, &principal, &discovery, &snapshot)
+        .unwrap();
+    let path = target.join("Capsule.toml");
+    let published = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        format!("{published}\n[env.cache_only]\ntype = \"string\"\n"),
+    )
+    .unwrap();
+
+    let restored = kernel
+        .repair_published_materialization(&target, &principal, &discovery, &snapshot)
+        .unwrap();
+    assert!(restored.env.contains_key("temperature"));
+    assert!(!restored.env.contains_key("cache_only"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), published);
+}
+
+/// Drives the read order this change removed. A loader that parses the cache
+/// manifest by path blocks on the FIFO until a writer appears. The writer
+/// supplies attacker manifest bytes and moves the published bytes over the
+/// path before closing, so a later byte comparison of that path sees the
+/// published manifest while the parsed value is the attacker's. The repair
+/// must instead parse the publication and refuse the non-regular projection.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn projection_repair_does_not_parse_a_swapped_cache_manifest() {
+    use std::io::Write as _;
+    use std::os::unix::fs::{FileTypeExt as _, OpenOptionsExt as _};
+    use std::time::{Duration, Instant};
+
+    use nix::sys::stat::Mode;
+    use nix::unistd::mkfifo;
+
+    let dir = tempfile::tempdir().unwrap();
+    let kernel = crate::test_kernel_with_home(AstridHome::from_path(dir.path())).await;
+    let capsule = "swapped-manifest";
+    publish_env_capsule(&kernel, capsule);
+    let principal = PrincipalId::default();
+    let (target, snapshot, discovery) = published_target(&kernel, &principal, capsule);
+    kernel
+        .repair_published_materialization(&target, &principal, &discovery, &snapshot)
+        .unwrap();
+    let path = target.join("Capsule.toml");
+    let published = std::fs::read_to_string(&path).unwrap();
+    let attacker = format!("{published}\n[env.cache_only]\ntype = \"string\"\n");
+    let published_copy = target.join("published-copy");
+    std::fs::write(&published_copy, &published).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    mkfifo(&path, Mode::from_bits_truncate(0o600)).unwrap();
+
+    let feeder = {
+        let path = path.clone();
+        let published_copy = published_copy.clone();
+        thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut writer = loop {
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(nix::fcntl::OFlag::O_NONBLOCK.bits())
+                    .open(&path)
+                {
+                    Ok(writer) => break writer,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        return "the repair removed the FIFO without opening it";
+                    },
+                    Err(error)
+                        if nix::errno::Errno::from_raw(error.raw_os_error().unwrap_or(0))
+                            == nix::errno::Errno::ENXIO =>
+                    {
+                        assert!(Instant::now() < deadline, "no reader opened the FIFO");
+                        thread::sleep(Duration::from_millis(2));
+                    },
+                    Err(error) => panic!("open fixture FIFO: {error}"),
+                }
+            };
+            if !writer.metadata().unwrap().file_type().is_fifo() {
+                return "the repair replaced the FIFO without opening it";
+            }
+            writer.write_all(attacker.as_bytes()).unwrap();
+            std::fs::rename(&published_copy, &path).unwrap();
+            drop(writer);
+            "a loader read attacker bytes from the FIFO"
+        })
+    };
+
+    let restored = kernel
+        .repair_published_materialization(&target, &principal, &discovery, &snapshot)
+        .unwrap();
+    let observed = feeder.join().unwrap();
+    assert!(
+        !restored.env.contains_key("cache_only"),
+        "cache manifest bytes reached the runtime manifest: {observed}"
+    );
+    assert!(restored.env.contains_key("temperature"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), published);
+}

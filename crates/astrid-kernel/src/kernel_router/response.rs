@@ -19,17 +19,24 @@ use serde::Serialize;
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct ResponseRecipient {
     request_owner: Option<RequestOwnerId>,
+    device_registration_id: Option<uuid::Uuid>,
 }
 
 impl ResponseRecipient {
     pub(super) fn from_message(message: &IpcMessage) -> Self {
         Self {
             request_owner: message.request_owner,
+            device_registration_id: message.device_registration_id,
         }
     }
 
     fn apply(self, message: &mut IpcMessage) {
         message.request_owner = self.request_owner;
+        // The caller already chose the response fingerprint. A registration
+        // without that fingerprint is not a device effect.
+        if message.device_key_id.is_some() {
+            message.device_registration_id = self.device_registration_id;
+        }
     }
 }
 
@@ -274,6 +281,7 @@ mod tests {
             Some("device-a"),
             ResponseRecipient {
                 request_owner: Some(owner),
+                device_registration_id: None,
             },
             interval,
         );

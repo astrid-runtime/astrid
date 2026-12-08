@@ -195,6 +195,7 @@ pub(crate) fn minimal_host_state(rt: tokio::runtime::Handle) -> HostState {
         ingress_publication: None,
         ingress_principal: None,
         ingress_device_key_id: None,
+        ingress_device_registration_id: None,
         ingress_request_owner: None,
         ingress_origin: None,
         ingress_socket: None,
@@ -202,4 +203,37 @@ pub(crate) fn minimal_host_state(rt: tokio::runtime::Handle) -> HostState {
         no_yield_windows: 0,
         audit_sink: None,
     }
+}
+
+/// Persist one signed device and install it as the current caller.
+pub(crate) fn register_stream_caller(
+    state: &mut HostState,
+    path: &std::path::Path,
+) -> astrid_core::profile::DeviceKeyId {
+    use astrid_core::dirs::AstridHome;
+    use astrid_core::profile::{AuthMethod, DeviceKey, DeviceKeyId, DeviceScope, PrincipalProfile};
+    use astrid_events::ipc::{IpcMessage, IpcPayload, Topic};
+    let principal = state.effective_principal();
+    let home = AstridHome::from_path(path);
+    let key = DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0);
+    let key_id = DeviceKeyId::new(key.key_id.clone()).expect("derived key id");
+    let mut profile = PrincipalProfile::default();
+    profile.auth.methods.push(AuthMethod::Keypair);
+    profile.add_device(key.clone());
+    profile
+        .save(&home, &principal)
+        .expect("save signed profile");
+    state.profile_cache = Some(std::sync::Arc::new(
+        crate::profile_cache::PrincipalProfileCache::with_home(home),
+    ));
+    let mut message = IpcMessage::new(
+        Topic::from_raw("stream.test"),
+        IpcPayload::RawJson(serde_json::Value::Null),
+        uuid::Uuid::new_v4(),
+    )
+    .with_principal(principal.to_string());
+    message.device_key_id = Some(key.key_id);
+    message.device_registration_id = key.registration_id.map(uuid::Uuid::from);
+    state.caller_context = Some(message);
+    key_id
 }

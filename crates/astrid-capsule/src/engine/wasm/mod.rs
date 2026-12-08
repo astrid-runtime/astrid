@@ -502,6 +502,24 @@ impl Drop for PrincipalInvocationGuard {
 }
 
 impl WasmEngine {
+    fn sweep_processes_for(&self, principal: &astrid_core::PrincipalId) {
+        if let Some(processes) = &self.persistent_processes {
+            processes.shutdown_for(principal);
+        }
+        if let Some(processes) = &self.process_tracker
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            processes.cancel_for_principal(principal, &runtime);
+        }
+    }
+
+    async fn finish_quiescence_for(&self, principal: &astrid_core::PrincipalId) {
+        if let Some(tracker) = &self.principal_invocations {
+            tracker.wait_for_quiescence(principal).await;
+        }
+        self.sweep_processes_for(principal);
+    }
+
     /// Use a kernel-shared cache for verified immutable compiled artifacts.
     #[must_use]
     pub fn with_compiled_cache(mut self, cache: CompiledWasmCache) -> Self {
@@ -2458,6 +2476,7 @@ impl ExecutionEngine for WasmEngine {
                 ingress_publication: None,
                 ingress_principal: None,
                 ingress_device_key_id: None,
+        ingress_device_registration_id: None,
                 ingress_request_owner: None,
                 ingress_origin: None,
                 ingress_socket: None,
@@ -3046,14 +3065,7 @@ impl ExecutionEngine for WasmEngine {
         if let (Some(tokens), Some(parent)) = (&self.principal_cancel_tokens, &self.cancel_token) {
             cancel_principal_token(tokens, parent, principal);
         }
-        if let Some(processes) = &self.persistent_processes {
-            processes.shutdown_for(principal);
-        }
-        if let Some(processes) = &self.process_tracker
-            && let Ok(runtime) = tokio::runtime::Handle::try_current()
-        {
-            processes.cancel_for_principal(principal, &runtime);
-        }
+        self.sweep_processes_for(principal);
     }
 
     fn resume_for(&self, principal: &astrid_core::principal::PrincipalId) {
@@ -3067,9 +3079,7 @@ impl ExecutionEngine for WasmEngine {
 
     async fn quiesce_for(&self, principal: &astrid_core::principal::PrincipalId) {
         self.request_cancel_for(principal);
-        if let Some(tracker) = &self.principal_invocations {
-            tracker.wait_for_quiescence(principal).await;
-        }
+        self.finish_quiescence_for(principal).await;
     }
 
     async fn wait_ready(&self, timeout: std::time::Duration) -> crate::capsule::ReadyStatus {
@@ -3871,6 +3881,7 @@ async fn build_lifecycle_host_state(
         ingress_publication: None,
         ingress_principal: None,
         ingress_device_key_id: None,
+        ingress_device_registration_id: None,
         ingress_request_owner: None,
         ingress_origin: None,
         ingress_socket: None,
