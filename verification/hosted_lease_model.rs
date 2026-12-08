@@ -793,6 +793,32 @@ fn prepare_mount_manifest<L, State, Token, Receipt, E, Write, Rollback>(
     crate::mount_reservation::prepare_publication(Ok(listener), (state, token), write, rollback)
 }
 
+fn failed_manifest_closes_listener_before_cleaning_its_selected_paths(
+    listener: u64, root: u64, endpoint: u64, error: u64,
+) -> (candidate: Result<(u64, ()), u64>)
+    ensures candidate == Err(error),
+{
+    crate::mount_reservation::prepare_publication(
+        Ok(listener), (root, endpoint),
+        |paths: (u64, u64)| -> (written: Result<(), u64>)
+            requires paths == (root, endpoint)
+            ensures written == Err(error)
+        { Err(error) },
+        |bound: u64| requires bound == listener {
+            crate::mount_retirement::close_before_release(
+                bound, (root, endpoint),
+                |native: u64| -> (closed: u64)
+                    requires native == listener
+                    ensures closed == listener
+                { native },
+                |paths: (u64, u64), closed: u64|
+                    requires paths == (root, endpoint), closed == listener
+                {},
+            );
+        },
+    )
+}
+
 // A reservation refusal returns the exact listener even when retirement
 // races with publication. The checked publisher can therefore use that
 // same listener as its rollback subject.

@@ -1,4 +1,4 @@
-use super::{LocalListener, cleanup_resource, lease_authority, local_transport};
+use super::{LocalListener, lease_authority, local_transport, rollback_private_listener};
 use std::path::Path;
 
 pub(super) fn bind_private_listener(
@@ -20,10 +20,7 @@ pub(super) fn bind_private_listener(
                 windows => { let _ = path; Ok(()) },
             }
         },
-        |listener| {
-            drop(listener);
-            cleanup_resource(resource_path, callback_path);
-        },
+        |listener| rollback_private_listener(listener, resource_path, callback_path),
     )?;
     Ok(listener)
 }

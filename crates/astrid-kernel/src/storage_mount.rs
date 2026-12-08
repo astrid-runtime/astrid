@@ -398,10 +398,7 @@ fn publish_mount(
                 .map_err(|error| format!("write private mount manifest: {error}"))?;
             Ok(lease)
         },
-        |listener| {
-            drop(listener);
-            cleanup_resource(resource_path, callback_path);
-        },
+        |listener| rollback_private_listener(listener, resource_path, callback_path),
     );
 
     lease_authority::reservation::publish_prepared(
@@ -420,10 +417,7 @@ fn publish_mount(
             })
         },
         "storage mount requester retired during issuance".to_owned(),
-        |listener| {
-            drop(listener);
-            cleanup_resource(resource_path, callback_path);
-        },
+        |listener| rollback_private_listener(listener, resource_path, callback_path),
     )
 }
 
@@ -1231,6 +1225,16 @@ fn write_private_manifest(path: &Path, lease: &StorageMountLeaseV1) -> io::Resul
     let mut bytes = serde_json::to_vec(lease).map_err(io::Error::other)?;
     bytes.push(b'\n');
     astrid_core::platform_fs::atomic_write_private_file(path, &bytes)
+}
+
+#[cfg(any(unix, windows))]
+fn rollback_private_listener(listener: LocalListener, resource_path: &Path, callback_path: &Path) {
+    lease_authority::retirement::close_before_release(
+        listener,
+        (resource_path, callback_path),
+        drop,
+        |(root, endpoint), ()| cleanup_resource(root, endpoint),
+    );
 }
 
 fn cleanup_resource(resource_path: &Path, callback_path: &Path) {
