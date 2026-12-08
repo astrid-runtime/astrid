@@ -139,3 +139,82 @@ async fn quiescence_kills_an_ephemeral_child_registered_after_the_first_sweep() 
         "quiescence must kill the late child"
     );
 }
+
+#[tokio::test]
+async fn instance_quiescence_joins_an_ephemeral_store_drop() {
+    use std::collections::VecDeque;
+    use std::future::{Future as _, poll_fn};
+    use std::sync::Mutex;
+    use std::task::Poll;
+
+    use super::managed::ManagedProcess;
+
+    let principal = astrid_core::PrincipalId::new("non-view-ephemeral").unwrap();
+    let runtime = tokio::runtime::Handle::current();
+    let processes = Arc::new(ProcessTracker::new());
+    let manifest =
+        toml::from_str("[package]\nname = 'retirement-test'\nversion = '0.0.1'").unwrap();
+    let mut engine = WasmEngine::new(
+        manifest,
+        std::path::PathBuf::new(),
+        crate::FuelLedger::default(),
+        crate::FuelRateLimiter::default(),
+        crate::MemoryLedger::default(),
+        limits::CapsuleRuntimeLimits::default(),
+        limits::HttpLimits::default(),
+    );
+    engine.process_tracker = Some(Arc::clone(&processes));
+
+    let child = tokio::process::Command::new("sleep")
+        .arg("30")
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pid = child.id().unwrap();
+    processes.register_for_principal(pid, principal.clone(), None);
+    let (cleanup_started, started) = tokio::sync::oneshot::channel();
+    let (release_cleanup, release) = tokio::sync::oneshot::channel::<()>();
+    let mount = crate::context::ProcessStorageMount::new_async(
+        std::path::PathBuf::new(),
+        std::path::PathBuf::new(),
+        move || {
+            Box::pin(async move {
+                let _ = cleanup_started.send(());
+                let _ = release.await;
+            })
+        },
+    );
+    let mut table = wasmtime::component::ResourceTable::new();
+    table
+        .push(ManagedProcess {
+            child: Some(child),
+            retirement: Some((runtime, Arc::clone(&processes))),
+            stdout_buf: Arc::new(Mutex::new(VecDeque::new())),
+            stderr_buf: Arc::new(Mutex::new(VecDeque::new())),
+            command: "sleep".into(),
+            creator: principal,
+            injection_guard: None,
+            process_storage_mount: Some(mount),
+        })
+        .unwrap();
+    drop(table);
+    tokio::time::timeout(Duration::from_secs(5), started)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let drain = engine.quiesce_all();
+    tokio::pin!(drain);
+    assert!(poll_fn(|cx| Poll::Ready(drain.as_mut().poll(cx).is_pending())).await);
+    let pid = nix::unistd::Pid::from_raw(i32::try_from(pid).unwrap());
+    assert_eq!(
+        nix::sys::signal::kill(pid, None),
+        Err(nix::errno::Errno::ESRCH)
+    );
+    release_cleanup.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), drain)
+        .await
+        .unwrap();
+    assert!(!processes.has_active());
+}

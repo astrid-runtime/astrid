@@ -557,6 +557,7 @@ impl process::Host for HostState {
         let stderr_buf: Arc<Mutex<VecDeque<u8>>> = Arc::new(Mutex::new(VecDeque::new()));
         let mut managed = ManagedProcess {
             child: Some(child),
+            retirement: Some((handle.clone(), Arc::clone(&self.process_tracker))),
             stdout_buf: Arc::clone(&stdout_buf),
             stderr_buf: Arc::clone(&stderr_buf),
             command: command_str,
@@ -585,11 +586,8 @@ impl process::Host for HostState {
         let res = match self.resource_table.push(managed) {
             Ok(res) => res,
             Err(e) => {
-                // The child has ALREADY forked (and is registered/kill-on-drop
-                // via `managed`, which drops here). The spawn genuinely happened,
-                // so audit it as a Failed spawn rather than returning with no
-                // trace of the exec.
-                self.process_tracker.unregister(pid);
+                // ManagedProcess already transferred the child to the
+                // reaper. The fork occurred, so the audit records failure.
                 let result: Result<Resource<ProcessHandle>, ErrorCode> =
                     Err(ErrorCode::Unknown(format!("resource table: {e}")));
                 audit_spawn_result(

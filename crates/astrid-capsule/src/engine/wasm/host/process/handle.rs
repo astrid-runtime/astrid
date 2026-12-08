@@ -48,9 +48,8 @@ impl HostProcessHandle for HostState {
                         (false, status.code(), proc.process_storage_mount.take())
                     },
                     Ok(None) => (true, None, None),
-                    Err(_) => {
-                        proc.child.take();
-                        (false, Some(-1), proc.process_storage_mount.take())
+                    Err(error) => {
+                        return Err(ErrorCode::Unknown(format!("read-logs: {error}")));
                     },
                 }
             } else {
@@ -158,7 +157,7 @@ impl HostProcessHandle for HostState {
     fn kill(&mut self, self_: Resource<ProcessHandle>) -> Result<KillResult, ErrorCode> {
         let _authority = self.begin_process_operation()?;
         let principal = self.effective_principal();
-        let (killed, exit_code, process_mount, stdout, stderr, retired_pid) = {
+        let (killed, exit_code, process_mount, stdout, stderr) = {
             let proc = self
                 .resource_table
                 .get_mut::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
@@ -166,13 +165,24 @@ impl HostProcessHandle for HostState {
             if proc.creator != principal {
                 return Err(ErrorCode::CapabilityDenied);
             }
-            let (killed, exit_code, process_mount, retired_pid) = match proc.child.take() {
-                Some(mut child) => {
+            let (killed, exit_code, process_mount) = match proc.child.as_mut() {
+                Some(child) => {
                     let pid = child.id();
-                    let code = kill_and_reap(&mut child);
-                    (true, code, proc.process_storage_mount.take(), pid)
+                    if let Some(pid) = pid {
+                        self.process_tracker.unregister(pid);
+                    }
+                    kill_and_reap(child);
+                    let code = crate::engine::wasm::host::util::bounded_block_on(
+                        &self.runtime_handle,
+                        &self.io_semaphore,
+                        child.wait(),
+                    )
+                    .map_err(|error| ErrorCode::Unknown(format!("kill: {error}")))?
+                    .code();
+                    proc.child.take();
+                    (true, code, proc.process_storage_mount.take())
                 },
-                None => (false, None, proc.process_storage_mount.take(), None),
+                None => (false, None, proc.process_storage_mount.take()),
             };
             (
                 killed,
@@ -180,12 +190,8 @@ impl HostProcessHandle for HostState {
                 process_mount,
                 drain_buffer(&proc.stdout_buf),
                 drain_buffer(&proc.stderr_buf),
-                retired_pid,
             )
         };
-        if let Some(pid) = retired_pid {
-            self.process_tracker.unregister(pid);
-        }
         if let Some(mount) = process_mount {
             crate::engine::wasm::host::util::bounded_block_on(
                 &self.runtime_handle,
@@ -379,9 +385,12 @@ impl HostProcessHandle for HostState {
                     self.process_count_by_principal.remove(&managed.creator);
                 }
             }
-            let process_mount = managed.process_storage_mount.take();
-            // Dropping `managed` here kills and reaps any still-live
-            // child via `Drop for ManagedProcess`.
+            let process_mount = if managed.child.is_none() {
+                managed.process_storage_mount.take()
+            } else {
+                None
+            };
+            // Keep the projection with a live child until its reaper finishes.
             drop(managed);
             if let Some(mount) = process_mount {
                 crate::engine::wasm::host::util::bounded_block_on(
@@ -414,6 +423,7 @@ mod tests {
             .resource_table
             .push(ManagedProcess {
                 child: None,
+                retirement: None,
                 stdout_buf: Arc::new(Mutex::new(VecDeque::new())),
                 stderr_buf: Arc::new(Mutex::new(VecDeque::new())),
                 command: "fixture".into(),
@@ -450,6 +460,7 @@ mod tests {
             .resource_table
             .push(ManagedProcess {
                 child: Some(child),
+                retirement: None,
                 stdout_buf: Arc::new(Mutex::new(VecDeque::new())),
                 stderr_buf: Arc::new(Mutex::new(VecDeque::new())),
                 command: "sleep 30".into(),
@@ -478,7 +489,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn killing_a_handle_removes_its_pid_before_later_drop() {
         let mut state = crate::engine::wasm::test_fixtures::minimal_host_state(
             tokio::runtime::Handle::current(),
@@ -492,6 +503,7 @@ mod tests {
             .resource_table
             .push(ManagedProcess {
                 child: Some(child),
+                retirement: None,
                 stdout_buf: Arc::new(Mutex::new(VecDeque::new())),
                 stderr_buf: Arc::new(Mutex::new(VecDeque::new())),
                 command: "sleep 30".into(),
@@ -526,6 +538,7 @@ mod tests {
             .resource_table
             .push(ManagedProcess {
                 child: None,
+                retirement: None,
                 stdout_buf: Arc::new(Mutex::new(VecDeque::new())),
                 stderr_buf: Arc::new(Mutex::new(VecDeque::new())),
                 command: "fixture".into(),
@@ -569,6 +582,7 @@ mod tests {
             .resource_table
             .push(ManagedProcess {
                 child: None,
+                retirement: None,
                 stdout_buf: Arc::new(Mutex::new(VecDeque::new())),
                 stderr_buf: Arc::new(Mutex::new(VecDeque::new())),
                 command: "fixture".into(),

@@ -3123,6 +3123,12 @@ impl ExecutionEngine for WasmEngine {
         while self.run_handles.iter().any(|handle| !handle.is_finished()) {
             astrid_runtime::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+        if let Some(pool) = &self.pool {
+            pool.retire_stores().await;
+        }
+        if let Some(processes) = &self.process_tracker {
+            processes.wait_for_reapers().await;
+        }
         if let Some(processes) = &self.persistent_processes {
             processes.shutdown_and_wait().await;
         }

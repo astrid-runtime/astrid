@@ -87,8 +87,8 @@ impl Kernel {
         drop(load_guard);
         drop(identity_guard);
         removed.capsule.quiesce_for(principal).await;
-
         if removed.torn_down {
+            removed.capsule.quiesce_all().await;
             let mut old = removed.capsule;
             let mut unloaded = false;
             for retry in 0..20_u32 {
