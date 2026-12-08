@@ -118,6 +118,7 @@ pub(super) fn admit_bound_listener(
     pending: &Arc<PendingTcpConnection>,
     local_addr: &str,
     peer_addr: &str,
+    permit: &crate::engine::wasm::host::util::BlockingPermit,
 ) -> Result<Option<DeviceSession>, ErrorCode> {
     let binding_refusal = binding
         .refusal(&state.effective_principal(), state.runtime_generation)
@@ -125,7 +126,7 @@ pub(super) fn admit_bound_listener(
     match admit_listener_device(state, binding, local_addr, peer_addr) {
         Ok(device) => Ok(device),
         Err(error) if !binding_refusal => {
-            release_reserved_listener_socket(state, pending);
+            release_reserved_listener_socket(state, pending, permit);
             Err(error)
         },
         Err(error) => Err(error),
@@ -280,22 +281,37 @@ pub(super) async fn accept_for_readiness(
     }
 }
 
+/// Take the blocking permit before a listener effect binds a device session.
+///
+/// `None` means the caller's token is already cancelled, or cancellation won
+/// the queue. The caller reports [`ErrorCode::Closed`] without admitting and
+/// without a denial. Later waits in the same call reuse the permit.
+pub(super) fn take_blocking_permit(
+    state: &HostState,
+) -> Option<crate::engine::wasm::host::util::BlockingPermit> {
+    let runtime = state.runtime_handle.clone();
+    let semaphore = Arc::clone(&state.blocking_semaphore);
+    let cancel = state.effective_cancel_token();
+    crate::engine::wasm::host::util::blocking_permit_cancellable(&runtime, &semaphore, &cancel)
+}
+
 /// Drop a readiness reservation that this denial will not deliver.
 ///
 /// Admission fails before `accept` claims the pending socket. An empty slot
 /// was not charged. A cancellation that cannot take the lock leaves the
-/// reservation for slot drop; the caller still receives the denial.
+/// reservation for slot drop; the caller still receives the denial. `permit`
+/// is the slot the caller already holds: this lock wait must not acquire again.
 pub(super) fn release_reserved_listener_socket(
     state: &mut HostState,
     pending: &Arc<PendingTcpConnection>,
+    permit: &crate::engine::wasm::host::util::BlockingPermit,
 ) {
     let runtime = state.runtime_handle.clone();
-    let semaphore = state.blocking_semaphore.clone();
     let cancel = state.effective_cancel_token();
     let pending = Arc::clone(pending);
-    let Some(held) = crate::engine::wasm::host::util::bounded_block_on_cancellable(
+    let Some(held) = crate::engine::wasm::host::util::block_on_cancellable_with_permit(
         &runtime,
-        &semaphore,
+        permit,
         &cancel,
         async move { pending.connection.lock().await.take() },
     ) else {

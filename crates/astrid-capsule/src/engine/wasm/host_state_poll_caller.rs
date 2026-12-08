@@ -10,7 +10,8 @@
 //! lose admission. A listener drops the session when device retirement wins
 //! the accept. Any other parked poll drops it when retirement wins that
 //! wait. Either way an idle guest cannot stall device retirement until the
-//! call returns.
+//! call returns. The blocking permit is taken before that publish, so a
+//! worker queued for a permit is not holding the session.
 
 use std::sync::{Arc, Mutex};
 
@@ -31,6 +32,10 @@ pub(crate) struct PollCallerStamp {
     /// that must observe the park even if the session release is missing.
     #[cfg(test)]
     parked: Option<std::sync::Arc<tokio::sync::Notify>>,
+    /// Fires when a poll is about to wait for a blocking permit, before the
+    /// device session is published.
+    #[cfg(test)]
+    permit_wait: Option<std::sync::Arc<tokio::sync::Notify>>,
 }
 
 /// Device half of a published poll caller.
@@ -64,6 +69,8 @@ impl PollCallerStamp {
             listener_endpoint: None,
             #[cfg(test)]
             parked: None,
+            #[cfg(test)]
+            permit_wait: None,
         }))
     }
 
@@ -135,6 +142,39 @@ impl PollCallerStamp {
         {
             let _ = stamp;
         }
+    }
+
+    /// Tell a test that this call is about to wait for a blocking permit.
+    ///
+    /// The notice is distinct from [`Self::note_listener_park`]. It fires
+    /// before the acquire, while the device session is still unpublished.
+    pub(crate) fn note_permit_wait(stamp: &Mutex<Self>) {
+        #[cfg(test)]
+        {
+            let guard = stamp
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(notice) = &guard.permit_wait {
+                notice.notify_one();
+            }
+        }
+        #[cfg(not(test))]
+        {
+            let _ = stamp;
+        }
+    }
+
+    /// Arm the notice [`Self::note_permit_wait`] fires. One stamp, so
+    /// parallel tests do not share it.
+    #[cfg(test)]
+    pub(crate) fn arm_permit_wait(
+        stamp: &Mutex<Self>,
+        notice: std::sync::Arc<tokio::sync::Notify>,
+    ) {
+        let mut guard = stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.permit_wait = Some(notice);
     }
 
     /// Whether the stamp still holds the session `retire` waits on.

@@ -35,10 +35,11 @@ const MAX_POLL_LIST: usize = 256;
 const CALLER_DEVICE_NOT_CURRENT: &str = "caller device is not current";
 
 fn publish_poll_caller(state: &HostState) -> PollDeviceHold {
-    // Take the session before the pollable future runs. `Pollable::ready`
-    // cannot see `HostState`. A listener drops it when retirement wins, or
-    // before a cancel park. Any other poll drops it the same way, and again
-    // when this call returns. `Ok(None)` stays admitted.
+    // The caller already holds its blocking permit. Take the session only
+    // after that queue, and before the pollable future runs. `Pollable::ready`
+    // cannot see `HostState`. A listener drops the session when retirement
+    // wins, or before a cancel park. Any other poll drops it the same way,
+    // and again when this call returns. `Ok(None)` stays admitted.
     let device = state.begin_device_operation();
     let stamp = std::sync::Arc::clone(&state.poll_caller);
     crate::engine::wasm::host_state::PollCallerStamp::publish(
@@ -70,7 +71,6 @@ fn map_inner_err(err: wasmtime::Error) -> ErrorCode {
 
 impl astrid_poll::Host for HostState {
     fn poll(&mut self, pollables: Vec<Resource<Pollable>>) -> Result<Vec<u32>, ErrorCode> {
-        let _hold = publish_poll_caller(self);
         if pollables.is_empty() {
             return Err(ErrorCode::InvalidInput);
         }
@@ -93,14 +93,25 @@ impl astrid_poll::Host for HostState {
         // the async poll on the host bridge instead: it leaves the runtime
         // with `block_in_place`. `None` means cancellation won, including
         // when readiness is observed in the same wake.
+        //
+        // Take the permit before publishing the device session. A worker
+        // queued for the semaphore must not be the session `retire` waits
+        // on. Already cancelled returns without a session.
         let runtime_handle = self.runtime_handle.clone();
-        let blocking_semaphore = self.blocking_semaphore.clone();
+        let blocking_semaphore = std::sync::Arc::clone(&self.blocking_semaphore);
         let cancel = self.effective_cancel_token();
+        crate::engine::wasm::host_state::PollCallerStamp::note_permit_wait(&self.poll_caller);
+        let Some(permit) =
+            util::blocking_permit_cancellable(&runtime_handle, &blocking_semaphore, &cancel)
+        else {
+            return Err(ErrorCode::Cancelled);
+        };
+        let _hold = publish_poll_caller(self);
         let stamp = std::sync::Arc::clone(&self.poll_caller);
         let table = &mut self.resource_table;
-        let result = match util::bounded_block_on_cancellable(
+        let result = match util::block_on_cancellable_with_permit(
             &runtime_handle,
-            &blocking_semaphore,
+            &permit,
             &cancel,
             wait_until_ready_or_retired(stamp, wasi_async_poll::Host::poll(table, pollables)),
         ) {
@@ -183,24 +194,28 @@ fn device_retirement_denial<T>(
 
 impl astrid_poll::HostPollable for HostState {
     fn ready(&mut self, self_: Resource<Pollable>) -> bool {
-        // The readiness future reads this stamp, so publish before it runs.
-        let _hold = publish_poll_caller(self);
         // Non-blocking and not audit-recorded. The sync shim calls
         // `in_tokio`, which panics on this entered worker. The async
         // future is `poll_immediate`, so the bridge returns without
-        // waiting or observing cancellation.
+        // waiting or observing cancellation. The permit acquire can still
+        // queue, and this call has no cancellation token, so take the
+        // permit before the session is published. Retirement is not raced
+        // here: nothing holds a session until the permit is already in hand,
+        // and the future itself does not wait on I/O.
         let runtime_handle = self.runtime_handle.clone();
-        let blocking_semaphore = self.blocking_semaphore.clone();
-        util::bounded_block_on(
+        let blocking_semaphore = std::sync::Arc::clone(&self.blocking_semaphore);
+        let permit = util::blocking_permit(&runtime_handle, &blocking_semaphore);
+        // The readiness future reads this stamp, so publish before it runs.
+        let _hold = publish_poll_caller(self);
+        util::block_on_with_permit(
             &runtime_handle,
-            &blocking_semaphore,
+            &permit,
             wasi_async_poll::HostPollable::ready(&mut self.resource_table, self_),
         )
         .unwrap_or(false)
     }
 
     fn block(&mut self, self_: Resource<Pollable>) -> Result<(), ErrorCode> {
-        let _hold = publish_poll_caller(self);
         let capsule_id = self.capsule_id.as_str().to_owned();
         let principal = self.effective_principal();
         let started = Instant::now();
@@ -210,15 +225,23 @@ impl astrid_poll::HostPollable for HostState {
         self.rearm_resumed_invocation_token();
         // Same entered-runtime constraint as `poll`: retirement has to
         // win while this worker is inside the runtime, which `in_tokio`
-        // cannot do.
+        // cannot do. The permit is taken first, as in `poll`, so the queue
+        // does not hold a device session. Already cancelled returns without one.
         let runtime_handle = self.runtime_handle.clone();
-        let blocking_semaphore = self.blocking_semaphore.clone();
+        let blocking_semaphore = std::sync::Arc::clone(&self.blocking_semaphore);
         let cancel = self.effective_cancel_token();
+        crate::engine::wasm::host_state::PollCallerStamp::note_permit_wait(&self.poll_caller);
+        let Some(permit) =
+            util::blocking_permit_cancellable(&runtime_handle, &blocking_semaphore, &cancel)
+        else {
+            return Err(ErrorCode::Cancelled);
+        };
+        let _hold = publish_poll_caller(self);
         let stamp = std::sync::Arc::clone(&self.poll_caller);
         let table = &mut self.resource_table;
-        let result = match util::bounded_block_on_cancellable(
+        let result = match util::block_on_cancellable_with_permit(
             &runtime_handle,
-            &blocking_semaphore,
+            &permit,
             &cancel,
             wait_until_ready_or_retired(stamp, wasi_async_poll::HostPollable::block(table, self_)),
         ) {

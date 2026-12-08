@@ -1,8 +1,9 @@
 //! Utility functions for WASM host implementations.
 
 use std::future::Future;
+use std::sync::Arc;
 
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 /// Maximum allowed length for a guest string or payload (10 MB).
@@ -95,6 +96,103 @@ where
                         .expect("host semaphore closed: capsule HostState was dropped");
                     fut.await
                 } => Some(result),
+            }
+        })
+    })
+}
+
+const HOST_SEMAPHORE_CLOSED: &str = "host semaphore closed: capsule HostState was dropped";
+
+/// A blocking-concurrency slot taken before a device session is bound.
+///
+/// [`bounded_block_on`] acquires inside the future, so a queued caller would
+/// already be holding the session `retire` waits on. Callers that publish a
+/// device session take this permit first, then run the future with
+/// [`block_on_with_permit`] or [`block_on_cancellable_with_permit`] and do
+/// not acquire a second time. The host semaphore is not reentrant.
+#[must_use = "dropping the permit frees the blocking slot before the host call runs"]
+pub(crate) struct BlockingPermit {
+    _permit: OwnedSemaphorePermit,
+}
+
+/// Take one blocking slot. The semaphore is never closed while `HostState` is alive.
+pub(crate) fn blocking_permit(
+    handle: &tokio::runtime::Handle,
+    semaphore: &Arc<Semaphore>,
+) -> BlockingPermit {
+    tokio::task::block_in_place(|| {
+        handle.block_on(async {
+            let permit = Arc::clone(semaphore)
+                .acquire_owned()
+                .await
+                .expect(HOST_SEMAPHORE_CLOSED);
+            BlockingPermit { _permit: permit }
+        })
+    })
+}
+
+/// Take one blocking slot, unless cancellation wins first.
+///
+/// Same biased order as [`bounded_block_on_cancellable`]: an already-cancelled
+/// token returns before `block_in_place`, and a token that fires while queued
+/// does not keep the permit.
+pub(crate) fn blocking_permit_cancellable(
+    handle: &tokio::runtime::Handle,
+    semaphore: &Arc<Semaphore>,
+    cancel_token: &CancellationToken,
+) -> Option<BlockingPermit> {
+    if cancel_token.is_cancelled() {
+        return None;
+    }
+    tokio::task::block_in_place(|| {
+        handle.block_on(async {
+            tokio::select! {
+                biased;
+                () = cancel_token.cancelled() => None,
+                permit = Arc::clone(semaphore).acquire_owned() => {
+                    Some(BlockingPermit {
+                        _permit: permit.expect(HOST_SEMAPHORE_CLOSED),
+                    })
+                }
+            }
+        })
+    })
+}
+
+/// Run `fut` on the host bridge. `permit` is borrowed so the slot stays held
+/// and is not acquired again.
+pub(crate) fn block_on_with_permit<F, T>(
+    handle: &tokio::runtime::Handle,
+    _permit: &BlockingPermit,
+    fut: F,
+) -> T
+where
+    F: Future<Output = T>,
+{
+    tokio::task::block_in_place(|| handle.block_on(fut))
+}
+
+/// Like [`block_on_with_permit`], but `cancel_token` wins over `fut`.
+///
+/// Returns `None` when the token fires. The permit was already taken by the caller.
+pub(crate) fn block_on_cancellable_with_permit<F, T>(
+    handle: &tokio::runtime::Handle,
+    _permit: &BlockingPermit,
+    cancel_token: &CancellationToken,
+    fut: F,
+) -> Option<T>
+where
+    F: Future<Output = T>,
+{
+    if cancel_token.is_cancelled() {
+        return None;
+    }
+    tokio::task::block_in_place(|| {
+        handle.block_on(async {
+            tokio::select! {
+                biased;
+                () = cancel_token.cancelled() => None,
+                result = fut => Some(result),
             }
         })
     })

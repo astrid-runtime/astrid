@@ -301,3 +301,60 @@ async fn refused_park_leaves_the_live_listener_ready() {
         live_pollable,
     );
 }
+
+struct ReadyNow;
+
+#[async_trait::async_trait]
+impl wasmtime_wasi::p2::Pollable for ReadyNow {
+    async fn ready(&mut self) {}
+}
+
+/// A device poll queued on the blocking semaphore must not publish its session
+/// first. `retire` finishes inside [`PARK_BOUND`] while that permit is still
+/// held; the poll completes once the permit is released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn permit_wait_does_not_hold_the_device_session() {
+    let mut prepared = prepare_idle().await;
+    prepared.state.blocking_semaphore = Arc::new(tokio::sync::Semaphore::new(1));
+    let held = prepared
+        .state
+        .blocking_semaphore
+        .clone()
+        .try_acquire_owned()
+        .expect("the only blocking permit");
+    let ready_resource = prepared
+        .state
+        .resource_table
+        .push(ReadyNow)
+        .expect("ready pollable");
+    let ready_pollable =
+        wasmtime_wasi::p2::subscribe(&mut prepared.state.resource_table, ready_resource)
+            .expect("ready subscription");
+    let poll_rep = ready_pollable.rep();
+    let notice = Arc::new(tokio::sync::Notify::new());
+    PollCallerStamp::arm_permit_wait(&prepared.state.poll_caller, Arc::clone(&notice));
+    let sessions = prepared.state.device_sessions.clone();
+    let principal = prepared.principal.clone();
+    let key = prepared.key.clone();
+    let mut state = prepared.state;
+    let call = tokio::spawn(async move {
+        tokio::task::block_in_place(|| {
+            PollHost::poll(&mut state, vec![Resource::new_borrow(poll_rep)])
+        })
+    });
+    tokio::time::timeout(PARK_BOUND, notice.notified())
+        .await
+        .expect("poll did not reach the permit wait");
+    let retired = tokio::time::timeout(PARK_BOUND, sessions.retire(&principal, &key)).await;
+    // Release before asserting. A session published ahead of the permit keeps
+    // `retire` blocked inside `block_in_place`, and dropping the task does not
+    // unblock that worker.
+    drop(held);
+    let ended = call.await.expect("poll task");
+    let retired =
+        retired.expect("retire did not finish while the poll waited for a blocking permit");
+    retired.expect("retire device");
+    let indices = ended.expect("poll");
+    assert_eq!(indices, vec![0]);
+    let _ = (prepared.listener, ready_pollable);
+}

@@ -23,7 +23,7 @@ use astrid_core::profile::device_sessions::DeviceSession;
 use super::tcp_listener_device::{
     RacedListenerAccept, RacedPollAccept, ReadinessAccept, accept_for_readiness,
     admit_bound_listener, admit_listener_device, race_listener_accept, race_poll_accept,
-    record_listener_device_denial,
+    record_listener_device_denial, take_blocking_permit,
 };
 use super::{
     HostState, MAX_ACTIVE_STREAMS, PendingTcpAccepted, PendingTcpConnection, TcpListenerBinding,
@@ -323,10 +323,12 @@ impl HostState {
     fn admitted_tcp_listener(
         &mut self,
         rep: u32,
+        permit: &util::BlockingPermit,
     ) -> Result<(TcpListenerParts, Option<DeviceSession>), ErrorCode> {
         let parts = self.tcp_listener_slot(rep)?;
         let endpoint = listener_endpoint(&parts.0);
-        let device = admit_bound_listener(self, &parts.3, &parts.1, &endpoint, UNACCEPTED_PEER)?;
+        let device =
+            admit_bound_listener(self, &parts.3, &parts.1, &endpoint, UNACCEPTED_PEER, permit)?;
         Ok((parts, device))
     }
 
@@ -419,15 +421,15 @@ impl HostState {
         listener: Arc<tokio::net::TcpListener>,
         binding: &TcpListenerBinding,
         device: Option<DeviceSession>,
+        permit: &util::BlockingPermit,
     ) -> Result<DeliveredTcp, ErrorCode> {
         self.recv_yielded = true;
         let endpoint = listener_endpoint(&listener);
         let runtime = self.runtime_handle.clone();
-        let semaphore = self.blocking_semaphore.clone();
         let cancel = self.effective_cancel_token();
         let binding = binding.clone();
         let accepted =
-            util::bounded_block_on_cancellable(&runtime, &semaphore, &cancel, async move {
+            util::block_on_cancellable_with_permit(&runtime, permit, &cancel, async move {
                 race_listener_accept(device, &binding, listener).await
             });
         match accepted {
@@ -449,16 +451,16 @@ impl HostState {
         binding: &TcpListenerBinding,
         device: Option<DeviceSession>,
         timeout_ms: u64,
+        permit: &util::BlockingPermit,
     ) -> Result<Option<DeliveredTcp>, ErrorCode> {
         self.recv_yielded = true;
         let endpoint = listener_endpoint(&listener);
         let runtime = self.runtime_handle.clone();
-        let semaphore = self.blocking_semaphore.clone();
         let cancel = self.effective_cancel_token();
         let timeout = std::time::Duration::from_millis(timeout_ms);
         let binding = binding.clone();
         let accepted =
-            util::bounded_block_on_cancellable(&runtime, &semaphore, &cancel, async move {
+            util::block_on_cancellable_with_permit(&runtime, permit, &cancel, async move {
                 race_poll_accept(device, &binding, listener, timeout).await
             });
         match accepted {
@@ -482,11 +484,11 @@ impl HostState {
     fn admit_tcp_accept(
         &self,
         pending: Arc<PendingTcpConnection>,
+        permit: &util::BlockingPermit,
     ) -> Result<TcpAcceptAdmission, ErrorCode> {
         let runtime = self.runtime_handle.clone();
-        let semaphore = self.blocking_semaphore.clone();
         let cancel = self.effective_cancel_token();
-        util::bounded_block_on_cancellable(&runtime, &semaphore, &cancel, async move {
+        util::block_on_cancellable_with_permit(&runtime, permit, &cancel, async move {
             let mut slot = pending.connection.lock().await;
             if let Some(connection) = slot.take() {
                 TcpAcceptAdmission::Reserved(connection)
@@ -526,16 +528,22 @@ fn allocate_tcp_readiness(
 impl HostTcpListener for HostState {
     fn accept(&mut self, self_: Resource<TcpListener>) -> Result<Resource<TcpStream>, ErrorCode> {
         self.rearm_resumed_invocation_token();
+        // Already cancelled closes before admission, so no device session and
+        // no denial. The permit stays held through the fresh-accept wait; the
+        // semaphore is not reentrant.
+        let Some(permit) = take_blocking_permit(self) else {
+            return Err(ErrorCode::Closed);
+        };
         let ((listener, pending, _, binding), mut device) =
-            self.admitted_tcp_listener(self_.rep())?;
-        let accepted = match self.admit_tcp_accept(pending)? {
+            self.admitted_tcp_listener(self_.rep(), &permit)?;
+        let accepted = match self.admit_tcp_accept(pending, &permit)? {
             TcpAcceptAdmission::Full => return Err(ErrorCode::Quota),
             TcpAcceptAdmission::Reserved(connection) => {
                 self.recv_yielded = true;
                 DeliveredTcp::reserved(connection)
             },
             TcpAcceptAdmission::Fresh => {
-                self.accept_fresh_tcp(listener, &binding, device.take())?
+                self.accept_fresh_tcp(listener, &binding, device.take(), &permit)?
             },
         };
         // Delivery does not wait. This hold is the pre-accept session on the
@@ -551,16 +559,19 @@ impl HostTcpListener for HostState {
         timeout_ms: u64,
     ) -> Result<Option<Resource<TcpStream>>, ErrorCode> {
         self.rearm_resumed_invocation_token();
+        let Some(permit) = take_blocking_permit(self) else {
+            return Err(ErrorCode::Closed);
+        };
         let ((listener, pending, _, binding), mut device) =
-            self.admitted_tcp_listener(self_.rep())?;
-        let accepted = match self.admit_tcp_accept(pending)? {
+            self.admitted_tcp_listener(self_.rep(), &permit)?;
+        let accepted = match self.admit_tcp_accept(pending, &permit)? {
             TcpAcceptAdmission::Full => return Err(ErrorCode::Quota),
             TcpAcceptAdmission::Reserved(connection) => {
                 self.recv_yielded = true;
                 Some(DeliveredTcp::reserved(connection))
             },
             TcpAcceptAdmission::Fresh => {
-                self.poll_fresh_tcp(listener, &binding, device.take(), timeout_ms)?
+                self.poll_fresh_tcp(listener, &binding, device.take(), timeout_ms, &permit)?
             },
         };
         // Same pre-accept hold as `accept`. Only the reserved path still has it.
