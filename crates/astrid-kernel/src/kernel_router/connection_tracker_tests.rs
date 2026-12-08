@@ -146,7 +146,8 @@ fn publish_connect(kernel: &crate::Kernel, principal: &str) {
         uuid::Uuid::nil(),
     )
     .with_principal(principal);
-    kernel.event_bus.publish_client_lifecycle(
+    kernel.client_lifecycle_publisher().publish(
+        &kernel.event_bus,
         EventMetadata::new("test").with_session_id(uuid::Uuid::nil()),
         message,
     );
@@ -160,7 +161,8 @@ fn publish_disconnect(kernel: &crate::Kernel, principal: &str) {
         uuid::Uuid::nil(),
     )
     .with_principal(principal);
-    kernel.event_bus.publish_client_lifecycle(
+    kernel.client_lifecycle_publisher().publish(
+        &kernel.event_bus,
         EventMetadata::new("test").with_session_id(uuid::Uuid::nil()),
         message,
     );
@@ -281,7 +283,8 @@ async fn missing_principal_lifecycle_balances_under_anonymous() {
             IpcPayload::RawJson(serde_json::json!({})),
             uuid::Uuid::nil(),
         );
-        kernel.event_bus.publish_client_lifecycle(
+        kernel.client_lifecycle_publisher().publish(
+            &kernel.event_bus,
             EventMetadata::new("test").with_session_id(uuid::Uuid::nil()),
             message,
         );
@@ -396,9 +399,17 @@ async fn host_socket_adapter_lifecycle_moves_the_live_connection_count() {
     let principal = astrid_core::PrincipalId::new("claude-code").unwrap();
 
     assert_eq!(kernel.total_connection_count(), 0);
-    astrid_capsule::test_support::publish_host_adapter_opened(&kernel.event_bus, &principal);
+    astrid_capsule::test_support::publish_host_adapter_opened(
+        kernel.client_lifecycle_publisher().as_ref(),
+        &kernel.event_bus,
+        &principal,
+    );
     assert_eq!(kernel.total_connection_count(), 1);
-    astrid_capsule::test_support::publish_host_adapter_closed(&kernel.event_bus, &principal);
+    astrid_capsule::test_support::publish_host_adapter_closed(
+        kernel.client_lifecycle_publisher().as_ref(),
+        &kernel.event_bus,
+        &principal,
+    );
     assert_eq!(kernel.total_connection_count(), 0);
 }
 
@@ -412,8 +423,16 @@ async fn native_listener_lifecycle_moves_the_live_connection_count() {
     super::register_connection_tracker(&kernel);
 
     assert_eq!(kernel.total_connection_count(), 0);
-    astrid_uplink::test_support::publish_listener_opened(&kernel.event_bus, "claude-code");
+    astrid_uplink::test_support::publish_listener_opened(
+        kernel.client_lifecycle_publisher().as_ref(),
+        &kernel.event_bus,
+        "claude-code",
+    );
     assert_eq!(kernel.total_connection_count(), 1);
-    astrid_uplink::test_support::publish_listener_closed(&kernel.event_bus, "claude-code");
+    astrid_uplink::test_support::publish_listener_closed(
+        kernel.client_lifecycle_publisher().as_ref(),
+        &kernel.event_bus,
+        "claude-code",
+    );
     assert_eq!(kernel.total_connection_count(), 0);
 }

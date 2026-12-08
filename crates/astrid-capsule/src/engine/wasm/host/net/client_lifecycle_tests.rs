@@ -145,6 +145,7 @@ async fn clearing_a_resource_table_disconnects_only_its_own_clients() {
     let mut first = minimal_host_state(tokio::runtime::Handle::current());
     let mut second = minimal_host_state(tokio::runtime::Handle::current());
     second.event_bus = first.event_bus.clone();
+    second.client_lifecycle.clone_from(&first.client_lifecycle);
     let mut rx = first.event_bus.subscribe_topic_as("client.v1.*", "test");
     let first_rep = first.resource_table.push(()).unwrap().rep();
     let second_rep = second.resource_table.push(()).unwrap().rep();

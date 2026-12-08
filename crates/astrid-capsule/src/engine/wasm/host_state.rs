@@ -462,6 +462,8 @@ pub struct HostState {
     pub invocation_env_overlay: Option<HashMap<String, String>>,
     /// System Event Bus for IPC publish/subscribe.
     pub event_bus: astrid_events::EventBus,
+    /// Listener lifecycle authority. Absent publishers record no connection.
+    pub client_lifecycle: Option<Arc<astrid_events::ClientLifecyclePublisher>>,
     /// Private secret replies; unset until an authenticated responder is bound.
     pub secret_elicits: Option<Arc<crate::elicitation::PendingSecretElicits>>,
     /// Shared generation-publication fence for every routed subscription this

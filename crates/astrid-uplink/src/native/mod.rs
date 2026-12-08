@@ -26,7 +26,7 @@ use astrid_core::kernel_api::{KernelRequest, KernelResponse};
 use astrid_core::local_transport::{self, LocalListener, LocalStream, LocalWriteHalf};
 use astrid_core::profile::device_sessions::DeviceSessions;
 use astrid_core::session_token::SessionToken;
-use astrid_events::{AstridEvent, EventBus, EventMetadata};
+use astrid_events::{AstridEvent, ClientLifecyclePublisher, EventBus, EventMetadata};
 use astrid_types::Topic;
 use astrid_types::ipc::{IpcMessage, IpcPayload, MessageOrigin};
 use tokio::io::AsyncWriteExt;
@@ -71,6 +71,7 @@ struct ConnectionRuntime {
     session_token: Arc<SessionToken>,
     home: AstridHome,
     event_bus: Arc<EventBus>,
+    client_lifecycle: Arc<ClientLifecyclePublisher>,
     egress_registry: Arc<egress::Registry>,
     established_permits: Arc<tokio::sync::Semaphore>,
     reserved_admin_permits: Arc<tokio::sync::Semaphore>,
@@ -146,7 +147,10 @@ impl ConnectionRuntime {
         serve_connection(
             stream,
             identity,
-            Arc::clone(&self.event_bus),
+            LifecycleBus {
+                bus: Arc::clone(&self.event_bus),
+                publisher: Arc::clone(&self.client_lifecycle),
+            },
             egress,
             shutdown,
             admission,
@@ -202,6 +206,8 @@ pub struct NativeUplink {
     pub home: AstridHome,
     /// Kernel event bus.
     pub event_bus: Arc<EventBus>,
+    /// Authority to publish listener lifecycle on [`Self::event_bus`].
+    pub client_lifecycle: Arc<ClientLifecyclePublisher>,
     /// Daemon shutdown signal.
     pub shutdown: tokio::sync::watch::Receiver<bool>,
 }
@@ -266,6 +272,7 @@ impl NativeUplink {
             session_token: Arc::clone(&self.session_token),
             home: self.home.clone(),
             event_bus: Arc::clone(&self.event_bus),
+            client_lifecycle: Arc::clone(&self.client_lifecycle),
             egress_registry,
             established_permits,
             reserved_admin_permits,
@@ -533,14 +540,21 @@ async fn process_inbound(
     process_validated_inbound(event_bus, identity, principal, receiver, validated).await
 }
 
+struct LifecycleBus {
+    bus: Arc<EventBus>,
+    publisher: Arc<ClientLifecyclePublisher>,
+}
+
 struct ConnectedClient<'a> {
     bus: &'a EventBus,
+    publisher: &'a ClientLifecyclePublisher,
     principal: &'a str,
 }
 
 impl Drop for ConnectedClient<'_> {
     fn drop(&mut self) {
         publish_lifecycle(
+            self.publisher,
             self.bus,
             Topic::client_disconnect(),
             self.principal,
@@ -553,7 +567,10 @@ impl Drop for ConnectedClient<'_> {
 async fn serve_connection(
     stream: LocalStream,
     identity: AuthenticatedIdentity,
-    event_bus: Arc<EventBus>,
+    LifecycleBus {
+        bus: event_bus,
+        publisher,
+    }: LifecycleBus,
     receiver: egress::Subscription,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
     mut admission: ConnectionAdmission,
@@ -572,9 +589,16 @@ async fn serve_connection(
     // Pending inputs drop before disconnect publication, including on revocation.
     let _connected = ConnectedClient {
         bus: &event_bus,
+        publisher: &publisher,
         principal: &principal,
     };
-    publish_lifecycle(&event_bus, Topic::client_connect(), &principal, None);
+    publish_lifecycle(
+        &publisher,
+        &event_bus,
+        Topic::client_connect(),
+        &principal,
+        None,
+    );
     let mut pending = admission
         .initial_message
         .take()
@@ -892,6 +916,7 @@ fn message_frame(message: &IpcMessage) -> std::io::Result<serde_json::Value> {
 }
 
 pub(crate) fn publish_lifecycle(
+    publisher: &ClientLifecyclePublisher,
     event_bus: &EventBus,
     topic: Topic,
     principal: &str,
@@ -904,5 +929,11 @@ pub(crate) fn publish_lifecycle(
         None => IpcPayload::Connect,
     };
     let message = IpcMessage::new(topic, payload, uuid::Uuid::nil()).with_principal(principal);
-    event_bus.publish_client_lifecycle(EventMetadata::new(EVENT_SOURCE), message);
+    publisher.publish(event_bus, EventMetadata::new(EVENT_SOURCE), message);
+}
+
+#[cfg(all(test, unix))]
+fn test_lifecycle_parts() -> (Arc<EventBus>, Arc<ClientLifecyclePublisher>) {
+    let (bus, publisher, _registration) = EventBus::with_client_lifecycle(1024);
+    (Arc::new(bus), publisher)
 }

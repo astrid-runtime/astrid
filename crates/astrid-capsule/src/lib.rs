@@ -104,16 +104,25 @@ pub mod test_support {
     }
 
     /// Publish a host socket adapter connect through the production lifecycle helper.
-    pub fn publish_host_adapter_opened(bus: &astrid_events::EventBus, principal: &PrincipalId) {
-        publish_host_adapter_lifecycle(bus, principal, true);
+    pub fn publish_host_adapter_opened(
+        publisher: &astrid_events::ClientLifecyclePublisher,
+        bus: &astrid_events::EventBus,
+        principal: &PrincipalId,
+    ) {
+        publish_host_adapter_lifecycle(publisher, bus, principal, true);
     }
 
     /// Publish a host socket adapter disconnect through the production lifecycle helper.
-    pub fn publish_host_adapter_closed(bus: &astrid_events::EventBus, principal: &PrincipalId) {
-        publish_host_adapter_lifecycle(bus, principal, false);
+    pub fn publish_host_adapter_closed(
+        publisher: &astrid_events::ClientLifecyclePublisher,
+        bus: &astrid_events::EventBus,
+        principal: &PrincipalId,
+    ) {
+        publish_host_adapter_lifecycle(publisher, bus, principal, false);
     }
 
     fn publish_host_adapter_lifecycle(
+        publisher: &astrid_events::ClientLifecyclePublisher,
         bus: &astrid_events::EventBus,
         principal: &PrincipalId,
         opened: bool,
@@ -132,6 +141,7 @@ pub mod test_support {
             )
         };
         crate::engine::wasm::host::net::client_lifecycle::publish_lifecycle(
+            publisher,
             bus,
             uuid::Uuid::nil(),
             topic,

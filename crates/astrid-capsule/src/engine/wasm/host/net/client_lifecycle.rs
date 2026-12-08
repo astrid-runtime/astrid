@@ -25,7 +25,10 @@
 //! Only INBOUND connections accepted on the uplink listener reach this path;
 //! outbound TCP streams a capsule dials never do.
 
+use std::sync::Arc;
+
 use astrid_core::principal::PrincipalId;
+use astrid_events::ClientLifecyclePublisher;
 use astrid_events::EventMetadata;
 use astrid_events::ipc::{IpcMessage as InternalIpcMessage, IpcPayload, Topic};
 
@@ -43,8 +46,12 @@ const EVENT_SOURCE: &str = "net_client_lifecycle";
 /// removes it at stream drop, guaranteeing the connect/disconnect pair balances
 /// on the identical host-verified principal.
 pub(super) fn register_and_emit_connect(state: &HostState, rep: u32, principal: PrincipalId) {
+    let Some(publisher) = state.client_lifecycle.as_ref() else {
+        return;
+    };
     state.client_connections.insert(rep, principal.clone());
     publish_lifecycle(
+        publisher,
         &state.event_bus,
         state.capsule_uuid,
         Topic::client_connect(),
@@ -68,7 +75,11 @@ pub(super) fn emit_client_disconnect(state: &HostState, rep: u32) {
 }
 
 fn publish_disconnect(state: &HostState, principal: &PrincipalId) {
+    let Some(publisher) = state.client_lifecycle.as_ref() else {
+        return;
+    };
     publish_lifecycle(
+        publisher,
         &state.event_bus,
         state.capsule_uuid,
         Topic::client_disconnect(),
@@ -89,6 +100,7 @@ pub(crate) fn disconnect_remaining_clients(state: &mut HostState) {
 /// retains the resource handle. This owner travels with the OS socket.
 #[derive(Debug)]
 pub(crate) struct SignedLifecycle {
+    publisher: Arc<ClientLifecyclePublisher>,
     bus: astrid_events::EventBus,
     capsule: uuid::Uuid,
     principal: PrincipalId,
@@ -96,12 +108,17 @@ pub(crate) struct SignedLifecycle {
 
 impl SignedLifecycle {
     pub(crate) fn connect(state: &HostState, principal: PrincipalId) -> Self {
+        let publisher = state.client_lifecycle.as_ref().expect(
+            "signed lifecycle connect requires the host lifecycle publisher guarded by register_connection",
+        );
         let owner = Self {
+            publisher: Arc::clone(publisher),
             bus: state.event_bus.clone(),
             capsule: state.capsule_uuid,
             principal,
         };
         publish_lifecycle(
+            &owner.publisher,
             &owner.bus,
             owner.capsule,
             Topic::client_connect(),
@@ -115,6 +132,7 @@ impl SignedLifecycle {
 impl Drop for SignedLifecycle {
     fn drop(&mut self) {
         publish_lifecycle(
+            &self.publisher,
             &self.bus,
             self.capsule,
             Topic::client_disconnect(),
@@ -129,6 +147,7 @@ impl Drop for SignedLifecycle {
 /// guest-facing publish capability/quota gates — but the principal is never
 /// guest-controlled, so the anti-forge boundary is preserved.
 pub(crate) fn publish_lifecycle(
+    publisher: &ClientLifecyclePublisher,
     bus: &astrid_events::EventBus,
     capsule: uuid::Uuid,
     topic: Topic,
@@ -137,7 +156,8 @@ pub(crate) fn publish_lifecycle(
 ) {
     let message =
         InternalIpcMessage::new(topic, payload, capsule).with_principal(principal.as_str());
-    bus.publish_client_lifecycle(
+    publisher.publish(
+        bus,
         EventMetadata::new(EVENT_SOURCE).with_session_id(capsule),
         message,
     );

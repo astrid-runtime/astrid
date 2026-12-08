@@ -677,13 +677,14 @@ async fn token_only_peer_is_anonymous_and_can_round_trip() {
     let listener = Arc::new(tokio::sync::Mutex::new(
         local_transport::bind(&home.socket_path()).expect("bind local listener"),
     ));
-    let bus = Arc::new(EventBus::new());
+    let (bus, client_lifecycle) = test_lifecycle_parts();
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let task = NativeUplink {
         listener,
         session_token: token,
         home: home.clone(),
         event_bus: Arc::clone(&bus),
+        client_lifecycle,
         shutdown: shutdown_rx,
     }
     .spawn();
@@ -778,13 +779,14 @@ async fn stalled_handshake_does_not_block_later_clients() {
     let listener = Arc::new(tokio::sync::Mutex::new(
         local_transport::bind(&home.socket_path()).expect("bind local listener"),
     ));
-    let bus = Arc::new(EventBus::new());
+    let (bus, client_lifecycle) = test_lifecycle_parts();
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let task = NativeUplink {
         listener,
         session_token: token,
         home: home.clone(),
         event_bus: bus,
+        client_lifecycle,
         shutdown: shutdown_rx,
     }
     .spawn();
@@ -828,13 +830,14 @@ async fn established_connections_release_handshake_capacity() {
     let listener = Arc::new(tokio::sync::Mutex::new(
         local_transport::bind(&home.socket_path()).expect("bind local listener"),
     ));
-    let bus = Arc::new(EventBus::new());
+    let (bus, client_lifecycle) = test_lifecycle_parts();
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let task = NativeUplink {
         listener,
         session_token: token,
         home: home.clone(),
         event_bus: bus,
+        client_lifecycle,
         shutdown: shutdown_rx,
     }
     .spawn();

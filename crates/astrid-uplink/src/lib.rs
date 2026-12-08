@@ -41,16 +41,25 @@ pub use socket_client::{SocketClient, proxy_socket_path, readiness_path, token_p
 #[doc(hidden)]
 pub mod test_support {
     /// Publish a native listener connect through the production lifecycle helper.
-    pub fn publish_listener_opened(event_bus: &astrid_events::EventBus, principal: &str) {
-        publish_listener_lifecycle(event_bus, principal, true);
+    pub fn publish_listener_opened(
+        publisher: &astrid_events::ClientLifecyclePublisher,
+        event_bus: &astrid_events::EventBus,
+        principal: &str,
+    ) {
+        publish_listener_lifecycle(publisher, event_bus, principal, true);
     }
 
     /// Publish a native listener disconnect through the production lifecycle helper.
-    pub fn publish_listener_closed(event_bus: &astrid_events::EventBus, principal: &str) {
-        publish_listener_lifecycle(event_bus, principal, false);
+    pub fn publish_listener_closed(
+        publisher: &astrid_events::ClientLifecyclePublisher,
+        event_bus: &astrid_events::EventBus,
+        principal: &str,
+    ) {
+        publish_listener_lifecycle(publisher, event_bus, principal, false);
     }
 
     fn publish_listener_lifecycle(
+        publisher: &astrid_events::ClientLifecyclePublisher,
         event_bus: &astrid_events::EventBus,
         principal: &str,
         opened: bool,
@@ -63,6 +72,6 @@ pub mod test_support {
                 Some("socket closed"),
             )
         };
-        crate::native::publish_lifecycle(event_bus, topic, principal, reason);
+        crate::native::publish_lifecycle(publisher, event_bus, topic, principal, reason);
     }
 }
