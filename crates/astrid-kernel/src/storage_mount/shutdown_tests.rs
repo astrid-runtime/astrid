@@ -76,7 +76,7 @@ async fn retired_mount_cannot_remove_a_replaced_registry_slot() {
 #[tokio::test]
 async fn listener_exit_waiter_ignores_values_until_sender_closure() {
     let (sender, receiver) = watch::channel(());
-    let mut waiter = std::pin::pin!(wait_for_mount_listener_exit(receiver));
+    let mut waiter = std::pin::pin!(observe_mount_listener_exit(7u64, receiver));
     std::future::poll_fn(|cx| {
         assert!(waiter.as_mut().poll(cx).is_pending());
         sender.send(()).unwrap();
@@ -85,9 +85,10 @@ async fn listener_exit_waiter_ignores_values_until_sender_closure() {
     })
     .await;
     drop(sender);
-    tokio::time::timeout(std::time::Duration::from_secs(5), waiter)
+    let lease = tokio::time::timeout(std::time::Duration::from_secs(5), waiter)
         .await
         .unwrap();
+    assert_eq!(lease, 7);
 }
 
 #[test]

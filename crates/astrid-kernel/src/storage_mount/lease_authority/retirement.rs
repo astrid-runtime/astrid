@@ -34,6 +34,19 @@ pub(crate) fn expiry_ends_listener<L, Live>(lease: &L, live: Live) -> (expired: 
     !live(lease)
 }
 
+/// Values delivered by the channel do not witness listener exit.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn observe_listener_exit<L, V>(
+    lease: L, observation: &Result<V, ()>,
+) -> (exited: Option<L>)
+    ensures exited == match observation { Ok(_) => None, Err(()) => Some(lease) },
+{
+    match observation {
+        Ok(_) => None,
+        Err(()) => Some(lease),
+    }
+}
+
 /// Keep a failed cleanup or registry removal from becoming a receipt.
 pub(crate) fn retirement_receipt<I, E>(id: I, result: Result<bool, E>) -> (receipt: Result<I, E>)
     ensures receipt == match result { Ok(_) => Ok(id), Err(error) => Err(error) },

@@ -736,9 +736,10 @@ async fn retire_lease(
     // Drain without either the mutation lock or the issue reservation lock.
     let callbacks = state.callbacks.close_and_drain().await;
     #[cfg(any(unix, windows))]
-    let connections = {
-        wait_for_mount_listener_exit(state.listener_exit.clone()).await;
-        state.connections.close_and_drain().await
+    let (listener, connections) = {
+        let listener =
+            observe_mount_listener_exit(state.as_ref(), state.listener_exit.clone()).await;
+        (listener, state.connections.close_and_drain().await)
     };
     remove_retired_lease(
         kernel,
@@ -746,19 +747,25 @@ async fn retire_lease(
         MountDrain {
             callbacks,
             #[cfg(any(unix, windows))]
+            listener,
+            #[cfg(any(unix, windows))]
             connections,
         },
     )
 }
 
 #[cfg(any(unix, windows))]
-async fn wait_for_mount_listener_exit(mut exit: watch::Receiver<()>) {
+async fn observe_mount_listener_exit<L>(lease: L, mut exit: watch::Receiver<()>) -> L {
     // Only sender closure witnesses listener exit. Values carry no evidence.
-    let _closed = exit.wait_for(|()| false).await;
+    let observation = exit.wait_for(|()| false).await.map_err(|_| ());
+    lease_authority::retirement::observe_listener_exit(lease, &observation)
+        .expect("a false listener exit predicate cannot observe a successful value")
 }
 
 struct MountDrain<'a> {
     callbacks: crate::runtime_work::DrainedWork<'a>,
+    #[cfg(any(unix, windows))]
+    listener: &'a StorageMountLeaseState,
     #[cfg(any(unix, windows))]
     connections: crate::runtime_work::DrainedWork<'a>,
 }
@@ -770,12 +777,17 @@ impl MountDrain<'_> {
     ) -> Option<(StorageMountId, &Arc<StorageMountLeaseState>)> {
         let subject = (state.issued.scope.id, state);
         #[cfg(any(unix, windows))]
-        return self.connections.acknowledge_matching(
-            &state.connections,
-            self.callbacks,
-            &state.callbacks,
-            subject,
-        );
+        {
+            if !std::ptr::eq(self.listener, state.as_ref()) {
+                return None;
+            }
+            self.connections.acknowledge_matching(
+                &state.connections,
+                self.callbacks,
+                &state.callbacks,
+                subject,
+            )
+        }
         #[cfg(not(any(unix, windows)))]
         Some(self.callbacks.acknowledge(&state.callbacks, subject))
     }

@@ -169,6 +169,13 @@ fn decoded_volume_query_uses_its_own_backing(
     )
 }
 
+fn listener_exit_evidence_names_the_closed_lease(lease: u64, wait: Result<(), ()>)
+    -> (observed: Option<u64>)
+    ensures observed.is_some() == wait.is_err(), observed matches Some(id) ==> id == lease,
+{
+    crate::mount_retirement::observe_listener_exit(lease, &wait)
+}
+
 fn renewal_overflow_closes_the_existing_deadline() -> (state: storage_callback::IdleDeadline<u64>)
     ensures state.monotonic.is_none(), state.epoch_secs == u64::MAX,
 {
