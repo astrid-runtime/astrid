@@ -97,6 +97,39 @@ pub(crate) fn projection_ids<I: Copy>(branch: I, owner: Option<I>, shared: Optio
     [Some(branch), owner, shared]
 }
 
+/// Resolve an issued slot without treating an absent slot as a lookup.
+pub(crate) fn projection_slot<I, L, E, Read: FnOnce(I) -> Result<Option<L>,E>>(
+    id: Option<I>, read: Read,
+) -> (result: Result<Option<L>,E>)
+    requires id matches Some(key) ==> read.requires((key,)),
+    ensures match id {
+        None => result == Ok(None),
+        Some(key) => read.ensures((key,), result),
+    },
+{
+    match id {
+        Some(key) => read(key),
+        None => Ok(None),
+    }
+}
+
+/// Append every present lease in role order after a successful snapshot.
+pub(crate) fn projection_snapshot<L>(branch: Option<L>, owner: Option<L>, shared: Option<L>)
+    -> (snapshot: Vec<L>)
+    ensures snapshot@ == option_entries(branch) + option_entries(owner) + option_entries(shared),
+{
+    let mut snapshot = Vec::new();
+    if let Some(lease) = branch { snapshot.push(lease); }
+    if let Some(lease) = owner { snapshot.push(lease); }
+    if let Some(lease) = shared { snapshot.push(lease); }
+    assert(snapshot@ =~= option_entries(branch) + option_entries(owner) + option_entries(shared));
+    snapshot
+}
+
+pub(crate) open spec fn option_entries<L>(slot: Option<L>) -> Seq<L> {
+    match slot { Some(lease) => seq![lease], None => Seq::empty() }
+}
+
 /// Seal exactly the mounts returned by the kernel's snapshot adapter.
 pub(crate) fn select_and_seal<K, L, Snapshot: FnOnce(K) -> Vec<L>, Seal: Fn(&L)>(
     kernel: K,

@@ -619,22 +619,28 @@ async fn retire_projection_mounts(
     shared: Option<StorageMountId>,
 ) -> Result<(), String> {
     let ids = lease_authority::shutdown::projection_ids(branch, owner, shared);
-    let sealed = lease_authority::shutdown::select_and_seal(
-        ids,
-        |ids| {
-            let _issues = kernel.pending_mount_issues.lock();
-            ids.into_iter()
-                .flatten()
-                .filter_map(|id| {
-                    kernel
-                        .storage_mounts
-                        .get(&id)
-                        .map(|row| Arc::clone(row.value()))
-                })
-                .collect()
-        },
-        |lease| StorageMountLeaseState::seal_callbacks(lease),
-    );
+    let snapshot = {
+        let _issues = kernel.pending_mount_issues.lock();
+        let lookup = |id: StorageMountId| {
+            let Some(row) = kernel.storage_mounts.get(&id) else {
+                return Ok(None);
+            };
+            lease_authority::shutdown::check_retirement(
+                &id,
+                Ok(Arc::clone(row.value())),
+                |lease| lease.issued.scope.id,
+                || format!("storage mount registry row {id} has a different lease identity"),
+            )
+            .map(Some)
+        };
+        let branch = lease_authority::shutdown::projection_slot(ids[0], lookup)?;
+        let owner = lease_authority::shutdown::projection_slot(ids[1], lookup)?;
+        let shared = lease_authority::shutdown::projection_slot(ids[2], lookup)?;
+        lease_authority::shutdown::projection_snapshot(branch, owner, shared)
+    };
+    let sealed = lease_authority::shutdown::seal_snapshot(snapshot, |lease| {
+        StorageMountLeaseState::seal_callbacks(lease);
+    });
     retire_mount_snapshot(kernel, sealed).await
 }
 

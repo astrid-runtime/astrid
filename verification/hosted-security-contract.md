@@ -878,5 +878,7 @@ native observations.
 
 Projection revocation supplies the exact branch ID and any issued owner and
 shared IDs to the checked snapshot-and-seal boundary. The native catalog
-lookup skips missing entries for idempotence and returns the retained
-instances for sealing before any asynchronous retirement begins.
+lookup skips missing entries for idempotence and checks each present row's
+embedded mount ID against the requested ID. The checked snapshot retains each
+resolved lease in role order for sealing before asynchronous retirement
+begins. The native registry supplies the lookup observations.

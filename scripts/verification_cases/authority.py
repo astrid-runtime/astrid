@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "projection snapshot omits a resolved owner lease",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+            lambda text: replace_once(text, "if let Some(lease) = owner { snapshot.push(lease); }", ""),
+        ),
+        (
             "process projection revocation drops the issued shared lease",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
             lambda text: replace_once(text, "[Some(branch), owner, shared]", "[Some(branch), owner, None]"),
