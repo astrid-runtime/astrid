@@ -251,7 +251,7 @@ impl ProviderRole {
         }
     }
 
-    fn receipt_name(self) -> &'static str {
+    const fn receipt_name(self) -> &'static str {
         match self {
             Self::Workspace => "provider-workspace.json",
             Self::Owner => "provider-owner.json",
@@ -475,6 +475,9 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
                     continue;
                 }
                 report_reclaim_intent(&directory, projection);
+                continue;
+            }
+            if !entry.file_type()?.is_dir() {
                 continue;
             }
             let root = entry.path();
