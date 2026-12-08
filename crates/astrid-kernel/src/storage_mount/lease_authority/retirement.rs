@@ -47,6 +47,20 @@ pub(crate) fn observe_listener_exit<L, V>(
     }
 }
 
+/// Use the selected listener's exit evidence before consulting either drain.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn acknowledge_listener_drain<T, Drain>(
+    listener_matches: bool, subject: T, drain: Drain,
+) -> (confirmed: Option<T>)
+    where Drain: FnOnce(T) -> Option<T>,
+    requires listener_matches ==> drain.requires((subject,)),
+    ensures
+        !listener_matches ==> confirmed.is_none(),
+        listener_matches ==> drain.ensures((subject,), confirmed),
+{
+    if listener_matches { drain(subject) } else { None }
+}
+
 /// Keep a failed cleanup or registry removal from becoming a receipt.
 pub(crate) fn retirement_receipt<I, E>(id: I, result: Result<bool, E>) -> (receipt: Result<I, E>)
     ensures receipt == match result { Ok(_) => Ok(id), Err(error) => Err(error) },

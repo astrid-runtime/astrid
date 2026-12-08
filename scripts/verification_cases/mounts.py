@@ -340,6 +340,11 @@ def defects():
             lambda text: replace_once(text, "    seal(lease);\n    signal(lease);", "    signal(lease);\n    seal(lease);"),
         ),
         (
+            "mount cleanup accepts another listener's exit",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            lambda text: replace_once(text, "    if listener_matches { drain(subject) } else { None }", "    drain(subject)"),
+        ),
+        (
             "mount listener notification is accepted as exit",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(text, "        Ok(_) => None,\n        Err(()) => Some(lease),", "        Ok(_) => Some(lease),\n        Err(()) => Some(lease),"),

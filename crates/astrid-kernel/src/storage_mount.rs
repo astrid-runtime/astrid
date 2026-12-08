@@ -778,14 +778,17 @@ impl MountDrain<'_> {
         let subject = (state.issued.scope.id, state);
         #[cfg(any(unix, windows))]
         {
-            if !std::ptr::eq(self.listener, state.as_ref()) {
-                return None;
-            }
-            self.connections.acknowledge_matching(
-                &state.connections,
-                self.callbacks,
-                &state.callbacks,
+            lease_authority::retirement::acknowledge_listener_drain(
+                std::ptr::eq(self.listener, state.as_ref()),
                 subject,
+                |subject| {
+                    self.connections.acknowledge_matching(
+                        &state.connections,
+                        self.callbacks,
+                        &state.callbacks,
+                        subject,
+                    )
+                },
             )
         }
         #[cfg(not(any(unix, windows)))]

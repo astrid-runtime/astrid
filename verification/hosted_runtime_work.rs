@@ -501,11 +501,11 @@ fn refuse_mismatched_mount_drain<T>(callback_gate: &State, connection_gate: &Sta
 // identity, cleanup and confirmed removal under the issue lock.
 fn native_mount_revocation_receipt(
     callbacks: &State, connections: &State, callback_matches: bool, connection_matches: bool,
-    id: u64, lease: u64, current: Option<u64>,
+    id: u64, lease: u64, listener: Option<u64>, current: Option<u64>,
     drain_error: String, replaced: String, cleanup: Result<(), String>, removal: Result<(), String>,
 ) -> (receipt: Result<u64, String>)
     ensures receipt == if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
-        || !callback_matches || !connection_matches { Err(drain_error) } else {
+        || !callback_matches || !connection_matches || listener != Some(lease) { Err(drain_error) } else {
         match current {
             None => Ok(id),
             Some(other) if other != lease => Err(replaced),
@@ -517,8 +517,17 @@ fn native_mount_revocation_receipt(
     },
 {
     use crate::mount_retirement::{RegistryObservation, cleanup_before_removal, retirement_receipt};
-    let Some((confirmed, retired)) = refuse_mismatched_mount_drain(
-        callbacks, connections, callback_matches, connection_matches, (id, lease),
+    let Some((confirmed, retired)) = crate::mount_retirement::acknowledge_listener_drain(
+        listener == Some(lease), (id, lease),
+        |subject: (u64, u64)| -> (result: Option<(u64, u64)>)
+            requires subject == (id, lease),
+            ensures result == if callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
+                && callback_matches && connection_matches { Some(subject) } else { None },
+        {
+            refuse_mismatched_mount_drain(
+                callbacks, connections, callback_matches, connection_matches, subject,
+            )
+        },
     ) else { return Err(drain_error); };
     let observation = RegistryObservation::observe(current, &retired,
         |left: &u64, right: &u64| -> (matches: bool) ensures matches == (*left == *right)
