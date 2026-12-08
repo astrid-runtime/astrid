@@ -25,6 +25,54 @@ fn projection_with_cleanup(
 }
 
 #[tokio::test]
+async fn completed_projection_cleanup_keeps_a_replacement_cache_entry() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    let cleanup: ProjectionCleanup = {
+        let entered = Arc::clone(&entered);
+        let resume = Arc::clone(&resume);
+        Arc::new(move || {
+            let entered = Arc::clone(&entered);
+            let resume = Arc::clone(&resume);
+            Box::pin(async move {
+                entered.notify_one();
+                resume.notified().await;
+                true
+            })
+        })
+    };
+    let original = projection_with_cleanup(cleanup, true);
+    let replacement = projection_with_cleanup(Arc::new(|| Box::pin(async { true })), false);
+    let key = test_key(0xC3);
+    let cache = Arc::new(tokio::sync::Mutex::new(ProjectionMap::new()));
+    cache.lock().await.insert(key, Arc::clone(&original));
+
+    let cleanup_task = {
+        let cache = Arc::clone(&cache);
+        let original = Arc::clone(&original);
+        tokio::spawn(async move { retry_failed_projection(&original, &cache, key).await })
+    };
+    let budget = std::time::Duration::from_secs(3);
+    tokio::time::timeout(budget, entered.notified())
+        .await
+        .unwrap();
+    cache.lock().await.insert(key, Arc::clone(&replacement));
+    resume.notify_one();
+
+    assert!(
+        tokio::time::timeout(budget, cleanup_task)
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    assert!(Arc::ptr_eq(
+        cache.lock().await.get(&key).unwrap(),
+        &replacement
+    ));
+    assert!(original.cleanup_failed.load(Ordering::Acquire));
+}
+
+#[tokio::test]
 async fn admit_releases_cache_lock_before_failed_cleanup_retry() {
     let projection = projection_with_cleanup(Arc::new(|| Box::pin(async { true })), true);
     let cache = Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new()));

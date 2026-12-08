@@ -862,7 +862,8 @@ The native socket, private input, paired-device removal, and runtime/storage ref
 The process projection cache checks that the last released reference still
 belongs to the cached projection before starting final cleanup. Both ordinary
 cleanup and retry check the successful cleanup observation and exact cached
-allocation before removing the row. The cleanup state carries checked stage
+allocation before removing the row. Launch rollback uses the same checked
+retry path after inserting its fence and releasing the cache lock. The cleanup state carries checked stage
 tokens from provider stop through unmount and lease revocation to root removal.
 The cache receives success only after those observations succeed. Rust supplies
 the reference count and pointer identity under the cache lock. The native
