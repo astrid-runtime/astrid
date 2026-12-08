@@ -239,12 +239,7 @@ async fn mount_request_through_router(
     reply.body
 }
 
-async fn assert_stale_mount_management(
-    kernel: &Arc<Kernel>,
-    old_id: StorageMountId,
-    live_id: StorageMountId,
-) {
-    let router = crate::kernel_router::spawn_kernel_router(Arc::clone(kernel));
+async fn assert_stale_mount_management(kernel: &Arc<Kernel>, old_id: StorageMountId) {
     let missing = format!("storage mount lease {old_id} was not found");
     for request in [
         AdminRequestKind::StorageMountStatus { mount_id: old_id },
@@ -257,6 +252,9 @@ async fn assert_stale_mount_management(
             "{reply:?}"
         );
     }
+}
+
+async fn assert_live_mount_management(kernel: &Arc<Kernel>, live_id: StorageMountId) {
     let reply = mount_request_through_router(
         kernel,
         AdminRequestKind::StorageMountStatus { mount_id: live_id },
@@ -267,7 +265,6 @@ async fn assert_stale_mount_management(
         if value["mount_id"] == serde_json::json!(live_id)),
         "{reply:?}"
     );
-    router.abort();
 }
 
 async fn interrupt_rename(lease: &StorageMountLeaseV1, directory: bool) -> ! {
@@ -479,6 +476,12 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, revo
         );
     }
     assert!(lease_status(&kernel, &PrincipalId::default(), system, old.mount_id).is_err());
+    let router = revoke.then(|| crate::kernel_router::spawn_kernel_router(Arc::clone(&kernel)));
+    if revoke {
+        assert_stale_mount_management(&kernel, old.mount_id).await;
+        assert!(kernel.storage_mounts.is_empty());
+        assert!(kernel.pending_mount_issues.lock().is_empty());
+    }
     assert!(
         astrid_core::local_transport::connect(&old.callback_path)
             .await
@@ -496,7 +499,12 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, revo
     )
     .await;
     assert_ne!(fresh.mount_id, old.mount_id);
-    check_replacement_mount_authority(&kernel, &old, &fresh, revoke).await;
+    if let Some(router) = router {
+        assert_stale_mount_management(&kernel, old.mount_id).await;
+        assert_live_mount_management(&kernel, fresh.mount_id).await;
+        router.abort();
+    }
+    check_replacement_mount_authority(&old, &fresh, revoke).await;
     if interrupt.starts_with("rename-") {
         check_reopened_rename(&fresh, home.root(), interrupt == "rename-dir").await;
     } else {
@@ -515,13 +523,11 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, revo
 }
 
 async fn check_replacement_mount_authority(
-    kernel: &Arc<Kernel>,
     old: &StorageMountLeaseV1,
     fresh: &StorageMountLeaseV1,
     revoked: bool,
 ) {
     if revoked {
-        assert_stale_mount_management(kernel, old.mount_id, fresh.mount_id).await;
         assert_old_credential_refuses_callback_effects(old, fresh).await;
     }
     assert!(
