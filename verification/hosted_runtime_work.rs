@@ -29,7 +29,7 @@ fn administrative_sync_receipt<E>(
     permit: Option<u64>, completion: Result<(), E>,
 ) -> (result: Option<Result<u64, E>>)
     ensures
-        result.is_some() == (live && guard == backing_lock && permit == Some(lease)),
+        result.is_some() == (live && guard == backing_lock && held_callback == lease && permit == Some(lease)),
         result matches Some(receipt) ==> receipt == match completion {
             Ok(()) => Ok(lease), Err(error) => Err(error),
         },
@@ -40,7 +40,11 @@ fn administrative_sync_receipt<E>(
         |held: &u64, destination: &(u64, u64)| -> (matches: bool)
             ensures matches == (*held == destination.1)
         { *held == destination.1 })?;
-    worker.retain(held_callback).run_matching(permit,
+    let worker = worker.retain_matching(held_callback,
+        |admitted: &u64, destination: &((u64, u64), Op, OperationClass)| -> (matches: bool)
+            ensures matches == (*admitted == destination.0.0)
+        { *admitted == destination.0.0 })?;
+    worker.run_matching(permit,
         |admitted: &u64, destination: &((u64, u64), Op, OperationClass)| -> (matches: bool)
             ensures matches == (*admitted == destination.0.0)
         { *admitted == destination.0.0 },

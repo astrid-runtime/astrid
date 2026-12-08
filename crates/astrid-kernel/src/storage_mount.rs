@@ -497,8 +497,12 @@ pub(crate) async fn sync_lease(
                 MountWorkerDestination::matches_guard,
             )
             .ok_or_else(|| STALE_LEASE.to_owned())?;
+            let worker = worker
+                .retain_matching(callback, |permit, (destination, _, _)| {
+                    permit.belongs_to(&destination.lease.callbacks)
+                })
+                .ok_or_else(|| STALE_LEASE.to_owned())?;
             worker
-                .retain(callback)
                 .run_matching(
                     state.admit_effect(),
                     |permit, (destination, _, _)| permit.belongs_to(&destination.lease.callbacks),
@@ -1031,7 +1035,14 @@ async fn execute_volume(
     let state = Arc::clone(state);
     let backing = Arc::clone(backing);
     spawn_mount_worker((state, backing, callback), |(state, backing, callback)| {
-        Worker::new(callback, (&state, &backing))
+        let Some(worker) = Worker::new((), (&state, &backing))
+            .retain_matching(callback, |permit, (state, _)| {
+                permit.belongs_to(&state.callbacks)
+            })
+        else {
+            return failure("stale-lease", STALE_LEASE);
+        };
+        worker
             .run_matching(
                 state.admit_effect(),
                 |permit, (state, _)| permit.belongs_to(&state.callbacks),
@@ -1090,8 +1101,14 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
                 tokio::runtime::Handle::current()
                     .block_on(pause_worker_for_test(&state.mutation_test_gate));
             }
+            let Some(worker) = worker
+                .retain_matching(callback, |(_, permit), (destination, _, _)| {
+                    permit.belongs_to(&destination.lease.callbacks)
+                })
+            else {
+                return failure("stale-lease", STALE_LEASE);
+            };
             worker
-                .retain(callback)
                 .run_matching(
                     state.admit_effect(),
                     |permit, (destination, _, _)| permit.belongs_to(&destination.lease.callbacks),

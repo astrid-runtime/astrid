@@ -29,6 +29,13 @@ impl WorkPermit<'_> {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
+impl OwnedWorkPermit {
+    pub(crate) fn belongs_to(&self, gate: &RuntimeWork) -> bool {
+        std::ptr::eq(self.0.as_ref(), gate)
+    }
+}
+
 /// Evidence that this gate is sealed and all of its permits have drained.
 pub(crate) struct DrainedWork<'a> {
     gate: &'a RuntimeWork,

@@ -97,7 +97,7 @@ fn decoded_mount_path_runs_with_its_own_permit(
     ensures
         result.is_some() ==> (!(operation is VolumeInfo) && live && token == expected
             && (storage_callback::access_class(operation) != OperationClass::Write || writable)
-            && retained.is_some() && fresh == Some(lease.parts().0)
+            && retained == Some(lease.parts().0) && fresh == Some(lease.parts().0)
             && (if storage_callback::access_class(operation) == OperationClass::Read {
                 guard.is_none()
             } else { guard == Some(lease.parts().2) && live_after_wait })),
@@ -118,7 +118,11 @@ fn decoded_mount_path_runs_with_its_own_permit(
             ensures matches == (*held == selected.2)
         { *held == selected.2 })
         else { return None; };
-    worker.retain(retained).run_matching(
+    let worker = worker.retain_matching(retained,
+        |permit: &u64, selected: &((u64, u64, u64), StorageFilesystemOperationV1, OperationClass)|
+            -> (matches: bool) ensures matches == (*permit == selected.0.0)
+        { *permit == selected.0.0 })?;
+    worker.run_matching(
         fresh,
         |permit: &u64, selected: &((u64, u64, u64), StorageFilesystemOperationV1, OperationClass)|
             -> (matches: bool) ensures matches == (*permit == selected.0.0)
@@ -147,7 +151,7 @@ fn decoded_volume_query_uses_its_own_backing(
     callback: Option<u64>, fresh: Option<u64>,
 ) -> (result: Option<(u64, u64, u64)>)
     ensures
-        result.is_some() ==> live && token == expected && callback.is_some()
+        result.is_some() ==> live && token == expected && callback == Some(lease.parts().0)
             && fresh == Some(lease.parts().0),
         result matches Some((admitted, retained, backing)) ==>
             admitted == lease.parts().0 && callback == Some(retained) && backing == lease.parts().2,
@@ -159,13 +163,16 @@ fn decoded_volume_query_uses_its_own_backing(
     );
     let Some(Effect::Volume(gate, _, backing)) = effect else { return None; };
     let callback = callback?;
-    crate::worker::Worker::new(callback, (gate, backing)).run_matching(
+    let worker = crate::worker::Worker::new((), (gate, backing)).retain_matching(callback,
+        |permit: &u64, selected: &(u64, u64)| -> (matches: bool) ensures matches == (*permit == selected.0)
+        { *permit == selected.0 })?;
+    worker.run_matching(
         fresh,
         |permit: &u64, selected: &(u64, u64)| -> (matches: bool) ensures matches == (*permit == selected.0)
         { *permit == selected.0 },
-        |permit: &u64, held: &u64, selected: (u64, u64)| -> (receipt: (u64, u64, u64))
-            ensures receipt == (*permit, *held, selected.1)
-        { (*permit, *held, selected.1) },
+        |permit: &u64, held: &((), u64), selected: (u64, u64)| -> (receipt: (u64, u64, u64))
+            ensures receipt == (*permit, held.1, selected.1)
+        { (*permit, held.1, selected.1) },
     )
 }
 

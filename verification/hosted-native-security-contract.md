@@ -348,7 +348,8 @@ credential conditions.
 Each issued mount has a distinct lifecycle fence. The callback retains the
 owned permit on that fence while waiting for serialization and transfers it
 into the blocking worker. The filesystem worker, volume worker and
-administrative sync independently acquire a second permit at backend entry,
+administrative sync check that the retained callback permit belongs to the
+selected lease. They independently acquire a second permit at backend entry,
 after serialization and before using the issued target. A denied worker does
 not call the backend or update the dirty bit. Explicit revocation, requester
 retirement and idle expiry seal the fence and drain without holding either the

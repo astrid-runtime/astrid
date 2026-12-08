@@ -52,6 +52,20 @@ impl<G, E> Worker<G, E> {
         Worker::new((self.guard, permit), self.effect)
     }
 
+    /// Retain a queued permit only when it belongs to the selected effect.
+    pub(crate) fn retain_matching<P, M>(
+        self, permit: P, matches: M,
+    ) -> (worker: Option<Worker<(G, P), E>>)
+        where M: FnOnce(&P, &E) -> bool,
+        requires matches.requires((&permit, &self.binding().1)),
+        ensures
+            matches.ensures((&permit, &self.binding().1), worker.is_some()),
+            worker matches Some(kept) ==>
+                kept.binding() == ((self.binding().0, permit), self.binding().1),
+    {
+        if matches(&permit, &self.effect) { Some(self.retain(permit)) } else { None }
+    }
+
     #[cfg(verus_keep_ghost)]
     pub(crate) fn run<R, F>(self, sink: F) -> (result: R)
         where F: FnOnce(&G, E) -> R,

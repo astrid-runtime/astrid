@@ -90,6 +90,15 @@ def defects():
             ),
         ),
         (
+            "mount worker accepts a retained permit from another lease",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+            lambda text: replace_once(
+                text,
+                "if matches(&permit, &self.effect) { Some(self.retain(permit)) } else { None }",
+                "Some(self.retain(permit))",
+            ),
+        ),
+        (
             "mount sync treats a missing worker permit as a successful flush",
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(
