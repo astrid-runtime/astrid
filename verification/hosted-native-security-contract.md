@@ -350,7 +350,12 @@ launch envelope, it persists the provider's process identity and lease UUID.
 Boot runs the checked provider receipt decision on the decoded schema, requested
 role, projection UUID, held directory binding, nonzero lease UUID, and process
 identity shape. Only a validated receipt reaches the same checked process
-classifier used for the daemon. The native process lookup supplies point-in-time
+classifier used for the daemon. For brokered Linux projections the provider
+uses the lease UUID in the FUSE source. The checked match requires the expected
+source bytes on a single exact mount row. The native decoder only supplies
+source evidence for a FUSE root mount, excluding mounted subdirectories.
+The source is a label observed in a mount snapshot. It supplies no stable
+handle or proof of custody for detachment. The native process lookup supplies point-in-time
 evidence. All retained resources remain in place. Verified provider custody,
 physical detachment and restart-time removal remain open.
 

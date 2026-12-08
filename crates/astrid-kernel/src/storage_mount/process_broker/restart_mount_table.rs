@@ -119,8 +119,12 @@ impl MountTable {
     ) -> bool {
         let expected = astrid_core::storage_filesystem::process_projection_fuse_source(mount);
         let mut rows = self.at_rows(path);
-        matches!((rows.next(), rows.next()), (Some(row), None)
-            if row.fuse_source.as_deref() == Some(expected.as_bytes()))
+        let source = rows.next().and_then(|row| row.fuse_source.as_deref());
+        super::restart_identity::matches_mount_source(
+            source,
+            rows.next().is_some(),
+            expected.as_bytes(),
+        )
     }
 }
 

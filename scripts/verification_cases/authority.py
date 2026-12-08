@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart accepts a projection source obscured by a stacked mount",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "if another_row {\n        return false;\n    }", ""),
+        ),
+        (
             "restart accepts a receipt belonging to a different provider role",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(text, "\n    receipt.version == PROVIDER_RECEIPT_VERSION && expected_role == Some(receipt.role)", "\n    receipt.version == PROVIDER_RECEIPT_VERSION"),

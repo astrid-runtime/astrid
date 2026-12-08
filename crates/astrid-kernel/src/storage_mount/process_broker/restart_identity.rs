@@ -53,6 +53,46 @@ pub(super) fn matches_provider(
         && held_root_matches_launch && receipt.mount != 0 && receipt.pid > 1 && valid_start
 }
 
+/// Bind the source of one exact root mount to the expected projection lease.
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+pub(super) fn matches_mount_source(
+    source: Option<&[u8]>, another_row: bool, expected: &[u8],
+) -> (matches: bool)
+    ensures matches == (!another_row && (source matches Some(value) && value@ == expected@)),
+{
+    if another_row {
+        return false;
+    }
+    match source {
+        Some(value) => source_bytes_equal(value, expected),
+        None => false,
+    }
+}
+
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+fn source_bytes_equal(value: &[u8], expected: &[u8]) -> (equal: bool)
+    ensures equal == (value@ == expected@),
+{
+    if value.len() != expected.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < value.len()
+        invariant
+            value.len() == expected.len(),
+            i <= value.len(),
+            forall|j: int| 0 <= j < i ==> value@[j] == expected@[j],
+        decreases value.len() - i,
+    {
+        if value[i] != expected[i] {
+            return false;
+        }
+        i += 1;
+    }
+    assert(value@ =~= expected@);
+    true
+}
+
 /// Attach identities in the same order as the prepared mountpoints.
 pub(super) fn mountpoint_identities<I>(
     workspace: I, owner: I, shared: Option<I>,
