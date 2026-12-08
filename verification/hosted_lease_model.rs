@@ -68,6 +68,7 @@ fn decoded_mount_effect_uses_issued_destination<L, T, B, Compare>(
     ensures result.0 == request,
         result.1.is_some() == (live && compare.ensures((token,), true)
             && (storage_callback::access_class(operation) != OperationClass::Write || writable)),
+        (result.1 matches Some(Effect::Volume(..))) == (result.1.is_some() && operation is VolumeInfo),
         result.1 matches Some(Effect::Volume(owner, scope, backing)) ==>
             operation is VolumeInfo && (owner, scope, backing) == lease.parts(),
         result.1 matches Some(Effect::Filesystem(owner, scope, backing, effect, class)) ==>
@@ -90,28 +91,38 @@ fn decoded_mount_effect_uses_issued_destination<L, T, B, Compare>(
 fn decoded_mount_path_runs_with_its_own_permit<G>(
     request: u64, token: u64, expected: u64,
     lease: Destinations<u64, u64, u64>, operation: StorageFilesystemOperationV1,
-    guard: G, retained: u64, fresh: Option<u64>,
+    live: bool, writable: bool, guard: Option<G>, live_after_wait: bool,
+    retained: Option<u64>, fresh: Option<u64>,
 ) -> (result: Option<(u64, u64, u64, StorageFilesystemOperationV1, OperationClass)>)
-    ensures result matches Some((permit, old_permit, target, effect, class)) ==>
-        permit == lease.parts().0 && old_permit == retained && target == lease.parts().1
-            && effect == operation && class == storage_callback::access_class(operation),
-        fresh != Some(lease.parts().0) ==> result.is_none(),
+    ensures
+        result.is_some() ==> (!(operation is VolumeInfo) && live && token == expected
+            && (storage_callback::access_class(operation) != OperationClass::Write || writable)
+            && retained.is_some() && fresh == Some(lease.parts().0)
+            && (if storage_callback::access_class(operation) == OperationClass::Read {
+                guard.is_none()
+            } else { guard.is_some() && live_after_wait })),
+        result matches Some((permit, old_permit, target, effect, class)) ==>
+            permit == lease.parts().0 && retained == Some(old_permit) && target == lease.parts().1
+                && effect == operation && class == storage_callback::access_class(operation),
 {
     let (_, effect) = decoded_mount_effect_uses_issued_destination(
-        request, token, operation, lease, true, true,
+        request, token, operation, lease, live, writable,
         |supplied: u64| -> (matches: bool) ensures matches == (supplied == expected)
         { supplied == expected },
     );
-    let Some(Effect::Filesystem(owner, target, _, effect, class)) = effect else { return None; };
-    crate::worker::Worker::new(guard, (owner, target, effect, class)).retain(retained).run_matching(
+    let Some(Effect::Filesystem(owner, target, _, effect, _)) = effect else { return None; };
+    let Some(retained) = retained else { return None; };
+    let Some(worker) = storage_callback::prepare_worker(guard, live_after_wait, (owner, target), effect)
+        else { return None; };
+    worker.retain(retained).run_matching(
         fresh,
-        |permit: &u64, selected: &(u64, u64, StorageFilesystemOperationV1, OperationClass)|
-            -> (matches: bool) ensures matches == (*permit == selected.0)
-        { *permit == selected.0 },
-        |permit: &u64, held: &(G, u64), selected: (u64, u64, StorageFilesystemOperationV1, OperationClass)|
+        |permit: &u64, selected: &((u64, u64), StorageFilesystemOperationV1, OperationClass)|
+            -> (matches: bool) ensures matches == (*permit == selected.0.0)
+        { *permit == selected.0.0 },
+        |permit: &u64, held: &(Option<G>, u64), selected: ((u64, u64), StorageFilesystemOperationV1, OperationClass)|
             -> (out: (u64, u64, u64, StorageFilesystemOperationV1, OperationClass))
-            ensures out == (*permit, held.1, selected.1, selected.2, selected.3)
-        { (*permit, held.1, selected.1, selected.2, selected.3) },
+            ensures out == (*permit, held.1, selected.0.1, selected.1, selected.2)
+        { (*permit, held.1, selected.0.1, selected.1, selected.2) },
     )
 }
 
