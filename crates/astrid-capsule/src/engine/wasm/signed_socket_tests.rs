@@ -113,3 +113,110 @@ async fn refused_publish_installs_no_signed_lifecycle() {
     );
     assert_eq!(hits.load(Ordering::Relaxed), 1);
 }
+
+/// A publisher from another bus refuses the signed connect. The refusal is
+/// logged once, and `Drop` must not emit a disconnect for a connection the
+/// bus never accepted.
+#[tokio::test]
+async fn refused_signed_connect_logs_once_and_does_not_disconnect() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let registry = DeviceSessions::default();
+    let owner = PrincipalId::new("alice").unwrap();
+    let key = DeviceKeyId::new("1".repeat(16)).unwrap();
+    let (socket, _peer) = connection(&registry, &owner, &key);
+    let mut state =
+        crate::engine::wasm::test_fixtures::minimal_host_state(tokio::runtime::Handle::current());
+    let (bus, _publisher, registration) = astrid_events::EventBus::with_client_lifecycle(8);
+    let (_foreign_bus, foreign, _foreign_registration) =
+        astrid_events::EventBus::with_client_lifecycle(8);
+    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let seen = std::sync::Arc::clone(&hits);
+    registration.observe("signed-connect-refusal", move |event| {
+        if matches!(event, astrid_events::AstridEvent::Ipc { .. }) {
+            seen.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    state.event_bus = bus;
+    state.client_lifecycle = Some(foreign);
+    let messages = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    tracing::subscriber::with_default(
+        LifecycleLogSubscriber {
+            messages: std::sync::Arc::clone(&messages),
+        },
+        || {
+            assert!(
+                !socket.register_connection(&state),
+                "a publisher from another bus must refuse the signed connect"
+            );
+            drop(socket);
+        },
+    );
+    assert_eq!(hits.load(Ordering::Relaxed), 0);
+    let messages = messages
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|message| message.contains("signed client lifecycle connect was not published"))
+            .count(),
+        1,
+        "the refused connect is logged once: {messages:?}"
+    );
+    assert!(
+        !messages
+            .iter()
+            .any(|message| message.contains("disconnect")),
+        "a refused connect must not attempt disconnect: {messages:?}"
+    );
+}
+
+struct LifecycleLogSubscriber {
+    messages: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+struct LifecycleMessage(Option<String>);
+
+impl tracing::field::Visit for LifecycleMessage {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "message" {
+            self.0 = Some(value.to_owned());
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" && self.0.is_none() {
+            self.0 = Some(format!("{value:?}"));
+        }
+    }
+}
+
+impl tracing::Subscriber for LifecycleLogSubscriber {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == tracing::Level::WARN
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut visitor = LifecycleMessage(None);
+        event.record(&mut visitor);
+        if let Some(message) = visitor.0 {
+            self.messages
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(message);
+        }
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}

@@ -57,6 +57,12 @@ pub(super) fn register_and_emit_connect(state: &HostState, rep: u32, principal: 
         IpcPayload::RawJson(serde_json::json!({})),
         &principal,
     );
+    if !published {
+        tracing::warn!(
+            principal = %principal,
+            "client lifecycle connect was not published"
+        );
+    }
     // Record only a connect the bus accepted. A later disconnect is emitted
     // from this map, so a refused publish must not leave an entry behind.
     if published {
@@ -133,7 +139,10 @@ impl SignedLifecycle {
             IpcPayload::RawJson(serde_json::json!({})),
             &principal,
         );
-        accepted.then_some(Self {
+        // `then`, not `then_some`: the owner is built only after acceptance.
+        // `then_some` builds it first, and a refusal drops it, which emits a
+        // disconnect for a connect the bus never accepted.
+        accepted.then(|| Self {
             publisher,
             bus,
             capsule,

@@ -95,6 +95,10 @@ impl SignedSocket {
         let Some(lifecycle) =
             SignedLifecycle::connect(state, self.authority.identity.principal.clone())
         else {
+            tracing::warn!(
+                principal = %self.authority.identity.principal,
+                "signed client lifecycle connect was not published"
+            );
             return false;
         };
         if let Err(rejected) = live.lifecycle.set(lifecycle) {
