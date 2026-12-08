@@ -43,6 +43,11 @@ pub(crate) struct PollCallerStamp {
     /// retirement first and would drop the future before the peer is paired.
     #[cfg(test)]
     post_accept: Option<PostAcceptHook>,
+    /// Runs once, synchronously, before a readiness select observes its
+    /// accept. Tests only. It must not yield: the poll entry selects
+    /// retirement first and would drop the future before that accept.
+    #[cfg(test)]
+    before_select: Option<PostAcceptHook>,
     /// Fires when a listener poll reaches the pre-accept park. Armed by tests
     /// that must observe the park even if the session release is missing.
     #[cfg(test)]
@@ -110,6 +115,8 @@ impl PollCallerStamp {
             listener_notes: Vec::new(),
             #[cfg(test)]
             post_accept: None,
+            #[cfg(test)]
+            before_select: None,
             #[cfg(test)]
             parked: None,
             #[cfg(test)]
@@ -337,6 +344,42 @@ impl PollCallerStamp {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.post_accept = Some(std::sync::Arc::new(hook));
+    }
+
+    /// Arm [`Self::run_before_readiness_select`] for the next readiness select.
+    #[cfg(test)]
+    pub(crate) fn arm_before_readiness_select(
+        stamp: &Mutex<Self>,
+        hook: impl Fn() + Send + Sync + 'static,
+    ) {
+        let mut guard = stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.before_select = Some(std::sync::Arc::new(hook));
+    }
+
+    /// Run the test hook before a readiness select observes its accept.
+    ///
+    /// The hook is taken first, so it cannot re-enter this stamp lock. It is
+    /// synchronous on purpose: awaiting here lets the poll entry's retirement
+    /// select drop the readiness future before a completed accept is observed.
+    pub(crate) fn run_before_readiness_select(stamp: &Mutex<Self>) {
+        #[cfg(test)]
+        {
+            let hook = {
+                let mut guard = stamp
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.before_select.take()
+            };
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        #[cfg(not(test))]
+        {
+            let _ = stamp;
+        }
     }
 
     /// Run the test hook after the kernel accept, if one was armed.

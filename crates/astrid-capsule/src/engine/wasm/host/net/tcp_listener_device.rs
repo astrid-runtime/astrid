@@ -77,7 +77,9 @@ impl AcceptGate {
 /// Accept future the device race polls.
 ///
 /// The park mark is the first thing this future does, before `accept` parks.
-/// A biased select that already sees retirement never polls it.
+/// The fresh-accept race polls retirement first, so that race never polls
+/// this future once retirement is already visible. Readiness does the
+/// opposite: a completed accept is polled before its stop arms.
 async fn parked_accept(
     binding: &TcpListenerBinding,
     listener: &tokio::net::TcpListener,
@@ -289,8 +291,11 @@ async fn wait_for_accept(
 
 /// Readiness accept.
 ///
-/// Cancellation and retirement both stop without a socket. Retirement also
-/// drops the stamp's session so a parked poll does not hold the registry.
+/// A completed accept is observed before cancellation or retirement. Those
+/// arms stop without a socket, so polling them first would drop a peer the
+/// kernel had already returned. The accept arm still stops when this caller
+/// is no longer admitted, and that stop names the peer. Retirement drops the
+/// stamp's session so a parked poll does not hold the registry.
 pub(super) async fn accept_for_readiness(
     binding: &TcpListenerBinding,
     cancel: &tokio_util::sync::CancellationToken,
@@ -301,14 +306,12 @@ pub(super) async fn accept_for_readiness(
     // entry cannot see the listener.
     PollCallerStamp::note_listener_endpoint(&binding.poll_caller, listener_endpoint(listener));
     pause_for_test(binding).await;
+    // Synchronous, and only a test hook. Yielding here lets the poll entry's
+    // retirement select drop this future before a completed accept is observed.
+    PollCallerStamp::run_before_readiness_select(&binding.poll_caller);
     let retirement = PollCallerStamp::watch_retirement(&binding.poll_caller);
     tokio::select! {
         biased;
-        () = cancel.cancelled() => ReadinessAccept::Stop { peer: None },
-        () = retirement => {
-            PollCallerStamp::retire_live(&binding.poll_caller);
-            ReadinessAccept::Stop { peer: None }
-        },
         result = parked_accept(binding, listener) => {
             // Accept has returned. Synchronous so the poll entry cannot drop
             // this future before a discarded peer is paired with this listener.
@@ -326,6 +329,11 @@ pub(super) async fn accept_for_readiness(
                 Ok((stream, peer)) => ReadinessAccept::Stream(stream, peer),
                 Err(_error) => ReadinessAccept::Stop { peer: None },
             }
+        },
+        () = cancel.cancelled() => ReadinessAccept::Stop { peer: None },
+        () = retirement => {
+            PollCallerStamp::retire_live(&binding.poll_caller);
+            ReadinessAccept::Stop { peer: None }
         },
     }
 }

@@ -815,3 +815,70 @@ async fn readiness_stop_records_the_discarded_peer() {
     .expect("retire device");
     let _ = (prepared.listener, pollable);
 }
+
+/// Retirement is signalled before the select observes a completed accept.
+///
+/// The denial names that client. The stop arms used to be polled first, so
+/// this wake dropped the socket and recorded `unaccepted`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn completed_accept_is_named_when_already_retired() {
+    let mut prepared = prepare().await;
+    let endpoint = prepared.raw.local_addr().expect("listener").to_string();
+    let peer = prepared
+        .client
+        .as_ref()
+        .expect("queued client")
+        .local_addr()
+        .expect("queued client address")
+        .to_string();
+    let pollable = HostTcpListener::subscribe_readiness(
+        &mut prepared.state,
+        Resource::new_borrow(prepared.rep),
+    )
+    .expect("readiness");
+    let sessions = prepared.state.device_sessions.clone();
+    let principal = prepared.principal.clone();
+    let key = prepared.key.clone();
+    PollCallerStamp::arm_before_readiness_select(&prepared.state.poll_caller, move || {
+        signal_device_retirement(sessions.clone(), principal.clone(), key.clone());
+    });
+    let poll_rep = pollable.rep();
+    let listener_rep = prepared.rep;
+    let mut state = prepared.state;
+    let call = tokio::spawn(async move {
+        let result = tokio::task::block_in_place(|| {
+            PollHost::poll(&mut state, vec![Resource::new_borrow(poll_rep)])
+        });
+        (state, result)
+    });
+    let (state, result) = tokio::time::timeout(PARK_BOUND, call)
+        .await
+        .expect("completed accept did not finish")
+        .expect("poll task");
+    assert!(
+        matches!(result, Err(PollErrorCode::Unknown(ref message)) if message == "caller device is not current"),
+        "completed accept returned {result:?}"
+    );
+    assert!(
+        !pending_published(&state, listener_rep),
+        "the named socket was published"
+    );
+    assert_eq!(
+        prepared.audit.endpoint_denials(),
+        vec![(
+            endpoint,
+            peer,
+            "listener caller device is not current".to_string(),
+        )]
+    );
+    tokio::time::timeout(
+        PARK_BOUND,
+        state
+            .device_sessions
+            .retire(&prepared.principal, &prepared.key),
+    )
+    .await
+    .expect("retire did not finish after the poll dropped the session")
+    .expect("retire device");
+    let _ = (prepared.listener, pollable);
+}
