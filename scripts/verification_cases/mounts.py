@@ -285,6 +285,11 @@ def defects():
             lambda text: replace_once(text, "            Self::Replacement => Err(replaced),\n        }\n    }", "            Self::Replacement => Ok(false),\n        }\n    }"),
         ),
         (
+            "mount publication fabricates success after rejecting installation",
+            LEASE_RESERVATION,
+            lambda text: replace_once(text, "            rollback(handle);\n            Err(rejected)", "            rollback(handle);\n            Ok(receipt)"),
+        ),
+        (
             "mount publication rejected by retirement skips listener rollback",
             LEASE_RESERVATION,
             lambda text: replace_once(text, "            rollback(handle);\n", ""),

@@ -105,7 +105,7 @@ pub(crate) fn publish_prepared<L, P, E, Install, Rollback>(
     ensures match prepared {
         Err(error) => published == Err(error),
         Ok((listener, receipt)) => if published is Ok {
-            published == Ok(receipt)
+            published == Ok(receipt) && install.ensures((listener,), Ok(()))
         } else {
             published == Err(rejected)
                 && install.ensures((listener,), Err(listener))
@@ -117,7 +117,11 @@ pub(crate) fn publish_prepared<L, P, E, Install, Rollback>(
     let ghost selected = listener;
     let installation = install(listener);
     match installation {
-        Ok(()) => Ok(receipt),
+        Ok(_installed) => {
+            assert(installation == Ok(_installed));
+            assert(install.ensures((selected,), installation));
+            Ok(receipt)
+        },
         Err(handle) => {
             assert(installation == Err(handle));
             assert(install.ensures((selected,), installation));

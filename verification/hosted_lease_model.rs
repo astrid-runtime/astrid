@@ -837,6 +837,24 @@ fn absent_mount_reservation_rolls_back_prepared_listener<L, P, E, Rollback>(
     crate::mount_reservation::publish_prepared(Ok((listener, receipt)), refuse, rejected, rollback)
 }
 
+fn mount_publication_returns_receipt_only_after_installation(
+    listener: u64, manifest: u64, install_allowed: bool, refusal: u64,
+) -> (published: Result<u64, u64>)
+    ensures published == if install_allowed { Ok(manifest) } else { Err(refusal) },
+{
+    crate::mount_reservation::publish_prepared(
+        Ok((listener, manifest)),
+        |handle: u64| -> (result: Result<(), u64>)
+            requires handle == listener
+            ensures result == if install_allowed { Ok(()) } else { Err(handle) }
+        {
+            if install_allowed { Ok(()) } else { Err(handle) }
+        },
+        refusal,
+        |handle: u64| requires handle == listener {},
+    )
+}
+
 fn refused_publication_rolls_back_selected_listener<L, P, E, Rollback>(
     listener: L, receipt: P, rejected: E, rollback: Rollback,
 ) -> (result: Result<P, E>)
