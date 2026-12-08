@@ -113,6 +113,8 @@ impl Kernel {
         self.shutdown_tx.send_replace(true);
         self.runtime_work.close().await;
         tracing::info!("Kernel lifecycle work quiesced");
+        #[cfg(not(target_family = "wasm"))]
+        crate::storage_mount::drain_shutdown_mounts(self).await;
 
         // 1. Notify all subscribers so capsules can react.
         let _ = self
