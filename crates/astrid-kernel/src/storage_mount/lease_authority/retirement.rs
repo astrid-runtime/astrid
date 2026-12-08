@@ -188,18 +188,18 @@ pub(crate) fn absent_is_removed<E>(removal: Result<(), E>, absent: bool)
 }
 
 /// Proceed with the next removal only when the preceding adapter succeeded.
-pub(crate) fn remove_after<E, Remove: FnOnce() -> Result<(), E>>(
-    previous: Result<(), E>, remove: Remove,
+pub(crate) fn remove_after<P: ?Sized, E, Remove: FnOnce(&P) -> Result<(), E>>(
+    previous: Result<(), E>, path: &P, remove: Remove,
 ) -> (result: Result<(), E>)
-    requires previous.is_ok() ==> remove.requires(()),
+    requires previous.is_ok() ==> remove.requires((path,)),
     ensures match previous {
         Err(error) => result == Err(error),
-        Ok(()) => remove.ensures((), result),
+        Ok(()) => remove.ensures((path,), result),
     },
 {
     match previous {
         Err(error) => Err(error),
-        Ok(()) => remove(),
+        Ok(()) => remove(path),
     }
 }
 

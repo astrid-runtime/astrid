@@ -311,8 +311,8 @@ def defects():
             "mount resource cleanup ignores a failed prior stage",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(
-                text, "        Err(error) => Err(error),\n        Ok(()) => remove(),",
-                "        Err(_) | Ok(()) => remove(),",
+                text, "        Err(error) => Err(error),\n        Ok(()) => remove(path),",
+                "        Err(_) | Ok(()) => remove(path),",
             ),
         ),
         (

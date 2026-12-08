@@ -381,13 +381,29 @@ fn retry_mount_cleanup(
 
 /// A known endpoint failure survives both later cleanup stages unchanged.
 fn failed_endpoint_preserves_mount_cleanup_error<E, Manifest, Directory>(
-    error: E, manifest: Manifest, directory: Directory,
+    error: E, root: u64, manifest: Manifest, directory: Directory,
 ) -> (result: Result<(), E>)
-    where Manifest: FnOnce() -> Result<(), E>, Directory: FnOnce() -> Result<(), E>,
+    where Manifest: FnOnce(&u64) -> Result<(), E>, Directory: FnOnce(&u64) -> Result<(), E>,
     ensures result == Err(error),
 {
-    let manifest_result = crate::mount_retirement::remove_after(Err(error), manifest);
-    crate::mount_retirement::remove_after(manifest_result, directory)
+    let manifest_result = crate::mount_retirement::remove_after(Err(error), &root, manifest);
+    crate::mount_retirement::remove_after(manifest_result, &root, directory)
+}
+
+fn successful_endpoint_forwards_root_to_manifest_and_directory(
+    root: u64, manifest: Result<(), String>, directory: Result<(), String>,
+) -> (result: Result<(), String>)
+    ensures result == match manifest { Err(error) => Err(error), Ok(()) => directory },
+{
+    use crate::mount_retirement::remove_after;
+    let removed = remove_after(Ok(()), &root, |selected: &u64| -> (out: Result<(), String>)
+        requires *selected == root
+        ensures out == manifest
+    { manifest });
+    remove_after(removed, &root, |selected: &u64| -> (out: Result<(), String>)
+        requires *selected == root
+        ensures out == directory
+    { directory })
 }
 
 // The replacement observed by the registry does not authorize path cleanup

@@ -527,7 +527,7 @@ its registry slot only after successful cleanup. On failure the sealed lease
 remains registered for retry. Shutdown continues draining the remaining
 leases and records cleanup errors in the same storage custody used for
 finalization. The production adapter applies the same checked sequencing
-step between endpoint, manifest and directory cleanup. The step returns
+step between endpoint, manifest and directory cleanup. Both later stages receive the exact selected resource directory. The step returns
 the preceding error unchanged and does not call the next adapter after a
 failure. The checked retry step treats a path classified as missing as
 already cleaned. The composed proof preserves the first other error from
