@@ -494,6 +494,68 @@ fn bind_mount_restart_observes_descriptor_identity_and_attachment_parent() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a private mount namespace with CAP_SYS_ADMIN"]
+fn bind_mount_restart_detaches_only_the_held_mount_in_a_private_namespace() {
+    use astrid_core::platform_fs::mount_test_fixtures::{BindMount, require_private_namespace};
+    use nix::{
+        errno::Errno,
+        mount::{MntFlags, umount2},
+    };
+    use std::{os::fd::AsRawFd as _, process::Command};
+
+    require_private_namespace();
+    let temporary = tempfile::tempdir().unwrap();
+    let parent = temporary.path().canonicalize().unwrap();
+    let target = parent.join("target");
+    let sibling = parent.join("sibling");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::create_dir(&sibling).unwrap();
+    let _parent_mount = BindMount::attach(&parent).unwrap();
+    let _sibling_mount = BindMount::attach(&sibling).unwrap();
+    let sibling_fd = open_projection_mount(&sibling).unwrap();
+    let sibling_id = astrid_core::platform_fs::linux_mount_id(&sibling_fd).unwrap();
+
+    assert!(
+        Command::new("mount")
+            .arg("--bind")
+            .arg(&target)
+            .arg(&target)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let held = open_projection_mount(&target).unwrap();
+    let target_id = astrid_core::platform_fs::linux_mount_id(&held).unwrap();
+    assert_ne!(target_id, sibling_id);
+    assert!(
+        MountTable::read()
+            .unwrap()
+            .mount_has_nonshared_parent(target_id)
+    );
+
+    let descriptor = format!("/proc/self/fd/{}", held.as_raw_fd());
+    assert_eq!(
+        umount2(descriptor.as_str(), MntFlags::empty()),
+        Err(Errno::EBUSY)
+    );
+    umount2(descriptor.as_str(), MntFlags::MNT_DETACH).unwrap();
+
+    let snapshot = MountTable::read().unwrap();
+    assert_eq!(snapshot.at(&target), MountObservation::Absent);
+    assert_eq!(snapshot.at(&sibling), MountObservation::Mounted);
+    let current_sibling = open_projection_mount(&sibling).unwrap();
+    assert_eq!(
+        astrid_core::platform_fs::linux_mount_id(&current_sibling).unwrap(),
+        sibling_id
+    );
+    assert_eq!(
+        astrid_core::platform_fs::linux_mount_id(&held).unwrap(),
+        target_id
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn reader_refuses_redirected_and_oversized_records() {
