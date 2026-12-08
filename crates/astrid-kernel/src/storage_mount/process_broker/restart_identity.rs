@@ -10,12 +10,15 @@ pub(super) fn matches(
     root_projection: u128,
     parent_pid: u32,
     valid_start_identity: bool,
+    recorded_directory_matches: bool,
 ) -> (matches: bool)
     ensures matches == (
-        version == 1 && projection == root_projection && parent_pid > 1 && valid_start_identity
+        version == 2 && projection == root_projection && parent_pid > 1 && valid_start_identity
+        && recorded_directory_matches
     ),
 {
-    version == 1 && projection == root_projection && parent_pid > 1 && valid_start_identity
+    version == 2 && projection == root_projection && parent_pid > 1 && valid_start_identity
+        && recorded_directory_matches
 }
 
 #[derive(Debug, PartialEq, Eq)]

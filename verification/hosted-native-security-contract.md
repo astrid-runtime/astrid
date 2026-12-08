@@ -310,10 +310,12 @@ constant-time challenge comparison. Readiness identifies the responding launch
 and does not establish continued child liveness at cache publication.
 
 Native boot holds the home singleton while inspecting retained projection
-launch records. The checked identity decision requires version 1, the exact
-UUID parsed from the canonical root name, a daemon PID above 1, and a valid
-start identity. The adapter supplies the UUID parse and validates the start
-identity string. It reads the record from the same private file handle it
+launch records. The checked identity decision requires version 2, the exact
+UUID parsed from the canonical root name, a daemon PID above 1, a valid
+start identity, and equality to the observed native directory identity. The
+adapter supplies the UUID parse, start-identity validation, and native
+directory comparison. After the checked decision it also reopens the root
+and confirms the same native identity. It reads the record from the same private file handle it
 validates. The checked boot decision classifies the host observation as
 an exact start-identity match, a different identity, or an unavailable
 lookup. A lookup error supplies no evidence of a replacement process. All

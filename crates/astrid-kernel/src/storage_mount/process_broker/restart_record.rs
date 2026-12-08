@@ -99,13 +99,14 @@ fn read_launch(root: &Path) -> io::Result<LaunchRecord> {
         MAX_RECORD_BYTES,
     )?;
     let record: LaunchRecord = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-    if record.version != 2
-        || record.projection != projection
-        || record.root_identity != root_identity
-        || astrid_core::platform_fs::private_directory_identity(root)? != root_identity
-        || record.parent_pid <= 1
-        || record.parent_start.is_empty()
-        || record.parent_start.chars().any(char::is_control)
+    if !super::restart_identity::matches(
+        record.version,
+        record.projection.as_u128(),
+        projection.as_u128(),
+        record.parent_pid,
+        !record.parent_start.is_empty() && !record.parent_start.chars().any(char::is_control),
+        record.root_identity == root_identity,
+    ) || astrid_core::platform_fs::private_directory_identity(root)? != root_identity
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
