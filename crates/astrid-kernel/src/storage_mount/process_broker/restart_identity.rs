@@ -69,7 +69,7 @@ pub(super) fn observe_mountpoint<I, N: ?Sized, Observe: FnOnce(&I, &N, &I) -> Op
 }
 
 /// A missing table observation never permits a direct mountpoint probe.
-#[cfg(any(target_os = "linux", all(unix, test), verus_keep_ghost))]
+#[cfg(any(target_os = "linux", target_os = "macos", all(unix, test), verus_keep_ghost))]
 pub(super) fn may_probe_mountpoints(
     subtree_mounted: Option<bool>, workspace_absent: bool, owner_absent: bool, shared_absent: Option<bool>,
 ) -> (permitted: bool)
