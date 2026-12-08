@@ -560,7 +560,7 @@ fn prepare_reclaim(
 
 fn report_reclaim_intent(directory: &Path, projection: uuid::Uuid) {
     #[cfg(windows)]
-    let progress = reclaim_intent::resume(directory, projection);
+    let progress = reclaim_intent::reclaim_mountpoints(directory, projection);
     #[cfg(not(windows))]
     let progress = reclaim_intent::observe(directory, projection);
     match progress {

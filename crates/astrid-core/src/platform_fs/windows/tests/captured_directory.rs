@@ -33,6 +33,28 @@ fn observes_empty_directory_only_for_the_recorded_child() {
     );
 }
 
+#[test]
+fn removal_uses_the_recorded_child_and_accepts_an_absent_retry() {
+    use crate::platform_fs::{create_private_directory, private_directory_identity};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let parent = temporary.path().join("reclaim");
+    let child = parent.join("workspace");
+    create_private_directory(&parent).unwrap();
+    create_private_directory(&child).unwrap();
+    let expected = private_directory_identity(&child).unwrap();
+    let root = CapturedDirectory::open(&parent).unwrap();
+    let leaf = OsStr::new("workspace");
+    let payload = child.join("unexpected");
+    std::fs::write(&payload, b"preserve").unwrap();
+    assert!(root.remove_recorded_empty_child(leaf, expected).is_err());
+    assert_eq!(std::fs::read(&payload).unwrap(), b"preserve");
+    std::fs::remove_file(payload).unwrap();
+    root.remove_recorded_empty_child(leaf, expected).unwrap();
+    root.remove_recorded_empty_child(leaf, expected).unwrap();
+    assert!(!child.exists());
+}
+
 fn write_child(dir: &Path, name: &str, bytes: &[u8]) {
     std::fs::write(dir.join(name), bytes).unwrap();
 }
