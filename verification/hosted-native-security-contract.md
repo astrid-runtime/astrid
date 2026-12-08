@@ -326,8 +326,11 @@ an exact start-identity match, a different identity, an observed absent PID,
 an exited original process, or an unavailable lookup. An absent PID requires both a missing start
 identity and a positive absence observation for that PID. On Unix the
 adapter accepts only an explicit kernel no-process response to signal zero.
-Windows supplies the creation identity and the signaled state of the same
-process handle. The checked decision attributes exit to the original daemon
+Windows supplies the creation identity and signaled state of the same
+process handle. If that observation is unavailable, replay treats the PID as
+absent only after a system-wide process snapshot reaches the end without
+listing it. Snapshot acquisition or traversal failure preserves uncertainty.
+The checked decision attributes handle-based exit to the original daemon
 only when that identity matches. Both platforms supply point-in-time
 observations. The checked mountpoint observation calls the native adapter with the recorded
 root, relative name, and exact child identity. It distinguishes a positive

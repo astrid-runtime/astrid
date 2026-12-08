@@ -176,10 +176,11 @@ fn observe_process(pid: u32, expected_start: &str) -> ProcessObservation {
 #[cfg(windows)]
 fn observe_process(pid: u32, expected_start: &str) -> ProcessObservation {
     let observed = super::process_identity::parent_start_and_exit(pid);
+    let pid_absent = observed.is_none() && super::process_identity::parent_pid_is_absent(pid);
     classify_process(
         expected_start,
         observed.as_ref().map(|(start, _)| start.as_str()),
-        false,
+        pid_absent,
         observed.is_some_and(|(_, exited)| exited),
     )
 }
