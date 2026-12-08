@@ -470,3 +470,86 @@ async fn assign_default_principal_to_fleet(kernel: &Kernel) {
         .await
         .expect("assign default principal to fleet");
 }
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum LaunchStage {
+    BeforeLease,
+    BranchIssued,
+    OwnerIssued,
+    SharedIssued,
+    ChildSpawned,
+}
+
+#[cfg(unix)]
+pub(super) struct LaunchPause {
+    stage: LaunchStage,
+    entered: tokio::sync::oneshot::Sender<()>,
+    resume: tokio::sync::oneshot::Receiver<()>,
+}
+
+#[cfg(unix)]
+impl KernelProcessStorageMountBroker {
+    pub(super) async fn pause_launch(&self, stage: LaunchStage) {
+        let pause = {
+            let mut slot = self.launch_pause.lock().unwrap();
+            if slot.as_ref().is_some_and(|pause| pause.stage == stage) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        if let Some(pause) = pause {
+            pause.entered.send(()).unwrap();
+            pause.resume.await.unwrap();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_projection_request_keeps_ownership_at_each_lease_stage() {
+    let budget = std::time::Duration::from_secs(20);
+    for (stage, leases) in [
+        (LaunchStage::BeforeLease, 0),
+        (LaunchStage::BranchIssued, 1),
+        (LaunchStage::OwnerIssued, 2),
+        (LaunchStage::SharedIssued, 3),
+        (LaunchStage::ChildSpawned, 3),
+    ] {
+        let fixture = ProjectionFailureFixture::open(true).await;
+        if stage == LaunchStage::ChildSpawned {
+            fixture.broker.install_handshake_failure_launcher();
+        } else {
+            fixture.broker.install_test_launcher(0);
+            fixture.broker.reset_test_launcher_for_clean_failure();
+        }
+        let (entered, pause) = tokio::sync::oneshot::channel();
+        let (resume, wait) = tokio::sync::oneshot::channel();
+        *fixture.broker.launch_pause.lock().unwrap() = Some(LaunchPause {
+            stage,
+            entered,
+            resume: wait,
+        });
+        let broker = Arc::clone(&fixture.broker);
+        let uid = fixture.uid;
+        let waiter = tokio::spawn(async move { mount_for_result(&broker, uid).await });
+        tokio::time::timeout(budget, pause).await.unwrap().unwrap();
+        assert_eq!(fixture.kernel.storage_mounts.len(), leases, "{stage:?}");
+        waiter.abort();
+        assert!(matches!(waiter.await, Err(error) if error.is_cancelled()));
+
+        let mut drain = std::pin::pin!(fixture.kernel.runtime_work.close());
+        std::future::poll_fn(|cx| {
+            assert!(drain.as_mut().poll(cx).is_pending(), "{stage:?}");
+            std::task::Poll::Ready(())
+        })
+        .await;
+        if stage == LaunchStage::ChildSpawned {
+            fixture.broker.release_test_launch_wedge().await;
+        }
+        resume.send(()).unwrap();
+        tokio::time::timeout(budget, drain).await.unwrap();
+        assert_projection_cleaned(&fixture, "cancelled during lease issuance").await;
+    }
+}

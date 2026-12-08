@@ -74,6 +74,8 @@ pub(crate) struct KernelProcessStorageMountBroker {
     /// Present only while a unit test replaces provider startup.
     #[cfg(all(test, unix))]
     launcher: Arc<std::sync::Mutex<Option<Arc<TestProcessLauncher>>>>,
+    #[cfg(all(test, unix))]
+    launch_pause: Arc<std::sync::Mutex<Option<process_cache_tests::LaunchPause>>>,
 }
 
 #[cfg(any(unix, windows))]
@@ -84,6 +86,8 @@ impl KernelProcessStorageMountBroker {
             projections: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
             #[cfg(all(test, unix))]
             launcher: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(all(test, unix))]
+            launch_pause: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -105,6 +109,8 @@ impl KernelProcessStorageMountBroker {
     ) -> Result<tokio::process::Child, process_launch::ProcessProviderLaunchError> {
         #[cfg(all(test, unix))]
         if let Some(child) = self.take_handshake_failure_child(launch) {
+            self.pause_launch(process_cache_tests::LaunchStage::ChildSpawned)
+                .await;
             // Same post-spawn return as production. It must not STOP here.
             return process_launch::complete_provider_handshake(child, launch).await;
         }
@@ -286,6 +292,9 @@ impl KernelProcessStorageMountBroker {
         if let Err(error) = self.reject_injected_lease() {
             return pre_lease_failure(projections, error);
         }
+        #[cfg(all(test, unix))]
+        self.pause_launch(process_cache_tests::LaunchStage::BeforeLease)
+            .await;
         let branch_lease = match issue_bound_lease(
             kernel,
             principal.clone(),
@@ -304,6 +313,9 @@ impl KernelProcessStorageMountBroker {
             Err(error) => return pre_lease_failure(projections, error),
         };
         armed_root.disarm();
+        #[cfg(all(test, unix))]
+        self.pause_launch(process_cache_tests::LaunchStage::BranchIssued)
+            .await;
         if let Err(error) = self.reject_injected_lease() {
             process_launch::rollback_failed_launch(
                 &self.projections,
@@ -358,6 +370,9 @@ impl KernelProcessStorageMountBroker {
             },
         };
 
+        #[cfg(all(test, unix))]
+        self.pause_launch(process_cache_tests::LaunchStage::OwnerIssued)
+            .await;
         let shared_lease = if let (StateOwner::Fleet(fleet_uid), Some(shared_mountpoint)) =
             (binding.owner, fleet_shared_mountpoint.as_ref())
         {
@@ -415,6 +430,9 @@ impl KernelProcessStorageMountBroker {
             None
         };
 
+        #[cfg(all(test, unix))]
+        self.pause_launch(process_cache_tests::LaunchStage::SharedIssued)
+            .await;
         let (branch_parent_token, owner_parent_token, shared_parent_token, mut projections) =
             process_launch::parent_tokens_or_rollback(
                 &self.projections,
