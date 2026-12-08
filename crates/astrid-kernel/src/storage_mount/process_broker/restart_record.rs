@@ -433,6 +433,36 @@ mod tests {
         assert!(root.join(RECORD_NAME).is_file());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn observes_pid_absence_after_reaping_a_child() {
+        use super::super::process_identity::parent_pid_is_absent;
+
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let pid = child.id();
+        assert!(!parent_pid_is_absent(std::process::id()));
+        assert!(!parent_pid_is_absent(0));
+        assert!(!parent_pid_is_absent(u32::MAX));
+        child.wait().unwrap();
+        if parent_pid_is_absent(pid) {
+            let directory = tempfile::tempdir().unwrap();
+            let projection = uuid::Uuid::new_v4();
+            let root = directory.path().join(projection.simple().to_string());
+            astrid_core::platform_fs::ensure_private_directory(&root).unwrap();
+            record_launch(
+                &root,
+                projection,
+                pid,
+                "prior-instance",
+                &prepare_test_layout(&root),
+            )
+            .unwrap();
+            let observation = read_launch(&root).unwrap().observe_parent();
+            // PID reuse between the two native observations remains possible.
+            assert_ne!(observation, ParentObservation::SameInstance);
+        }
+    }
+
     #[test]
     fn observes_the_live_writer_and_preserves_its_record_after_exit() {
         const PROBE_PATH: &str = "ASTRID_PROJECTION_RECORD_EXIT_PROBE";
@@ -482,6 +512,14 @@ mod tests {
         );
         let record = read_launch(&root).unwrap();
         assert_eq!(record.projection, projection);
+        #[cfg(unix)]
+        assert!(matches!(
+            record.observe_parent(),
+            ParentObservation::AbsentAtObservation
+                | ParentObservation::Unavailable
+                | ParentObservation::DifferentInstance
+        ));
+        #[cfg(windows)]
         assert!(matches!(
             record.observe_parent(),
             ParentObservation::Unavailable | ParentObservation::DifferentInstance

@@ -7,6 +7,21 @@
 // returning; the rest of the kernel remains `#![deny(unsafe_code)]`.
 #![cfg_attr(windows, allow(unsafe_code))]
 
+/// Observe whether a positive Unix PID currently has no process.
+#[cfg(unix)]
+pub(super) fn parent_pid_is_absent(pid: u32) -> bool {
+    use nix::errno::Errno;
+    use nix::sys::signal::kill;
+    use nix::unistd::Pid;
+
+    // Signal zero does not deliver a signal. Permission and all other errors
+    // preserve uncertainty, including an identity lookup we could not read.
+    i32::try_from(pid)
+        .ok()
+        .filter(|pid| *pid > 1)
+        .is_some_and(|pid| matches!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH)))
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn parent_start_identity(pid: u32) -> Option<String> {
     let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
