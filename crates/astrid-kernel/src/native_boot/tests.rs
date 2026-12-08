@@ -82,6 +82,38 @@ async fn open(
         .await
 }
 
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn native_boot_preserves_classified_and_unclassified_projection_roots() {
+    let (_directory, home, store, singleton, _ledger) = fixture().await;
+    let process_storage = home.run_dir().join("process-storage");
+    astrid_core::platform_fs::ensure_private_directory(&process_storage).unwrap();
+    let id = uuid::Uuid::new_v4();
+    let classified = process_storage.join(id.simple().to_string());
+    let unclassified = process_storage.join("unknown");
+    for root in [&classified, &unclassified] {
+        astrid_core::platform_fs::ensure_private_directory(root).unwrap();
+    }
+    let record = classified.join("launch-custody.json");
+    let payload = serde_json::to_vec(&serde_json::json!({
+        "version": 1,
+        "projection": id,
+        "parent_pid": std::process::id(),
+        "parent_start": "retained-start-instance",
+    }))
+    .unwrap();
+    astrid_core::platform_fs::atomic_write_private_file(&record, &payload).unwrap();
+    let unclassified_marker = unclassified.join("marker");
+    astrid_core::platform_fs::atomic_write_private_file(&unclassified_marker, b"preserve").unwrap();
+    drop(store);
+    drop(singleton);
+
+    let (_reopened, _singleton, _origin) = open(&home).await.unwrap();
+
+    assert_eq!(std::fs::read(record).unwrap(), payload);
+    assert_eq!(std::fs::read(unclassified_marker).unwrap(), b"preserve");
+}
+
 fn interrupt_retirement(home: &AstridHome, store: RuntimePrincipalStore, singleton: std::fs::File) {
     astrid_core::dirs::interrupt_retirement_before_unlink_once(home.root(), Path::new("log"))
         .unwrap();

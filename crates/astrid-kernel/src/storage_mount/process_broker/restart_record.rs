@@ -3,6 +3,7 @@
 use std::{io, path::Path};
 
 use super::process_identity::parent_start_identity;
+use super::restart_identity::{ParentObservation, classify_parent};
 
 pub(super) const RECORD_NAME: &str = "launch-custody.json";
 
@@ -15,20 +16,12 @@ struct LaunchRecord {
     parent_start: String,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum ParentObservation {
-    SameInstance,
-    DifferentInstance,
-    Unavailable,
-}
-
 impl LaunchRecord {
     fn observe_parent(&self) -> ParentObservation {
-        match parent_start_identity(self.parent_pid).as_deref() {
-            Some(start) if start == self.parent_start => ParentObservation::SameInstance,
-            Some(_) => ParentObservation::DifferentInstance,
-            None => ParentObservation::Unavailable,
-        }
+        classify_parent(
+            &self.parent_start,
+            parent_start_identity(self.parent_pid).as_deref(),
+        )
     }
 }
 
@@ -161,6 +154,14 @@ mod tests {
         assert_eq!(read_launch(&root).unwrap().projection, projection);
         assert!(root.is_dir());
     }
+    #[test]
+    fn unavailable_parent_lookup_does_not_classify_a_replacement() {
+        assert_eq!(
+            classify_parent("start-instance", None),
+            ParentObservation::Unavailable
+        );
+    }
+
     #[test]
     fn observes_the_live_writer_and_preserves_its_record_after_exit() {
         const PROBE_PATH: &str = "ASTRID_PROJECTION_RECORD_EXIT_PROBE";

@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart lookup failure is treated as an observed replacement",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "None => ParentObservation::Unavailable,", "None => ParentObservation::DifferentInstance,"),
+        ),
+        (
             "retained launch record accepts a different projection root",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(text, "version == 1 && projection == root_projection && parent_pid > 1 && valid_start_identity\n}", "version == 1 && parent_pid > 1 && valid_start_identity\n}"),

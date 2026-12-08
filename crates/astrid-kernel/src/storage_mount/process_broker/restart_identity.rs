@@ -18,4 +18,27 @@ pub(super) fn matches(
     version == 1 && projection == root_projection && parent_pid > 1 && valid_start_identity
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ParentObservation {
+    SameInstance,
+    DifferentInstance,
+    Unavailable,
+}
+
+/// Keep an unavailable lookup distinct from a positive observation of PID reuse.
+pub(super) fn classify_parent(
+    expected: &str, observed: Option<&str>,
+) -> (result: ParentObservation)
+    ensures
+        result is Unavailable <==> observed.is_none(),
+        result is SameInstance <==> (observed matches Some(start) && start@ == expected@),
+        result is DifferentInstance <==> (observed matches Some(start) && start@ != expected@),
+{
+    match observed {
+        Some(start) if start == expected => ParentObservation::SameInstance,
+        Some(_) => ParentObservation::DifferentInstance,
+        None => ParentObservation::Unavailable,
+    }
+}
+
 }
