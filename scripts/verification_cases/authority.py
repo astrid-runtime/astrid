@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart skips the durability fence for a moved projection",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "    moved\n}", "    false\n}"),
+        ),
+        (
             "restart prepares reclaim of a projection with unexpected entries",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(text, "    gone && empty && inventory\n}", "    gone && empty\n}"),

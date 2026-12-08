@@ -384,7 +384,7 @@ retry reuses the record and a divergent record is refused. The intent survives
 changes to the projection's own namespace. Boot reopens the bounded intent and distinguishes a prepared root from a
 moved root only if the exact recorded directory and launch bytes still match.
 Windows moves the captured handle to a deterministic sibling name without
-replacing an occupant, and fences the parent namespace. Unix retains the
+replacing an occupant, and fences the parent namespace. On replay the checked decision requires the fence for a validated moved root. The adapter rechecks the root and intent after the fence and preserves errors for retry. Unix retains the
 observation path. Physical detachment and final deletion remain open.
 
 Native mount callbacks decode a V1 operation directly or translate a V2 request

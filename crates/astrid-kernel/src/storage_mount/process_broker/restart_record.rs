@@ -547,7 +547,11 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
 }
 
 fn report_reclaim_intent(directory: &Path, projection: uuid::Uuid) {
-    match reclaim_intent::observe(directory, projection) {
+    #[cfg(windows)]
+    let progress = reclaim_intent::resume(directory, projection);
+    #[cfg(not(windows))]
+    let progress = reclaim_intent::observe(directory, projection);
+    match progress {
         Ok(progress) => {
             tracing::debug!(%projection, ?progress, "Reopened projection reclaim intent");
         },

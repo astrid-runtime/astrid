@@ -245,6 +245,14 @@ pub(super) fn may_prepare_reclaim(gone: bool, empty: bool, inventory: bool) -> (
     gone && empty && inventory
 }
 
+/// A prepared reclaim has no move to commit. A validated moved root needs the fence.
+#[cfg(any(windows, test, verus_keep_ghost))]
+pub(super) fn must_refence_reclaim(moved: bool) -> (required: bool)
+    ensures required == moved,
+{
+    moved
+}
+
 /// Keep an unavailable lookup distinct from a positive observation of PID reuse.
 pub(super) fn classify_process(
     expected: &str, observed: Option<&str>, pid_absent: bool, exited: bool,

@@ -67,12 +67,36 @@ pub(super) fn observe(directory: &Path, projection: uuid::Uuid) -> io::Result<Re
     Ok(progress)
 }
 
+/// Only a validated moved root needs to commit the parent namespace again.
+#[cfg(any(windows, test))]
+fn resume_moved(
+    directory: &Path,
+    projection: uuid::Uuid,
+    sync: impl FnOnce() -> io::Result<()>,
+) -> io::Result<ReclaimProgress> {
+    let progress = observe(directory, projection)?;
+    if super::super::restart_identity::must_refence_reclaim(progress == ReclaimProgress::Moved) {
+        sync()?;
+        if observe(directory, projection)? != ReclaimProgress::Moved {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "reclaim move changed during sync",
+            ));
+        }
+    }
+    Ok(progress)
+}
+
+#[cfg(windows)]
+pub(super) fn resume(directory: &Path, projection: uuid::Uuid) -> io::Result<ReclaimProgress> {
+    let inspection = PrivateProjectionInspection::try_open(directory)?;
+    resume_moved(directory, projection, || inspection.open_writer()?.sync())
+}
+
 #[cfg(windows)]
 pub(super) fn move_original(directory: &Path, record: &LaunchRecord) -> io::Result<()> {
-    if observe(directory, record.projection)? == ReclaimProgress::Moved {
-        return PrivateProjectionInspection::try_open(directory)?
-            .open_writer()?
-            .sync();
+    if resume(directory, record.projection)? == ReclaimProgress::Moved {
+        return Ok(());
     }
     let source = directory.join(record.projection.simple().to_string());
     let destination = directory.join(moved_name(record.projection));
@@ -85,9 +109,13 @@ pub(super) fn move_original(directory: &Path, record: &LaunchRecord) -> io::Resu
     }
     captured.rename_to(&destination)?;
     drop(captured);
-    PrivateProjectionInspection::try_open(directory)?
-        .open_writer()?
-        .sync()
+    if resume(directory, record.projection)? != ReclaimProgress::Moved {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "reclaim move was not observed",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn persist(directory: &Path, record: &LaunchRecord) -> io::Result<()> {
@@ -114,6 +142,54 @@ mod tests {
     use crate::storage_mount::process_broker::restart_record::{
         read_launch, record_launch, tests::prepare_test_layout,
     };
+
+    #[test]
+    fn restart_retries_the_fence_only_for_a_validated_moved_root() {
+        use std::cell::Cell;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let directory = temporary.path().join("process-storage");
+        platform_fs::ensure_private_directory(&directory).unwrap();
+        let projection = uuid::Uuid::new_v4();
+        let root = directory.join(projection.simple().to_string());
+        platform_fs::ensure_private_directory(&root).unwrap();
+        record_launch(&root, projection, 42, "daemon", &prepare_test_layout(&root)).unwrap();
+        let record = read_launch(&root).unwrap();
+        persist(&directory, &record).unwrap();
+
+        let calls = Cell::new(0);
+        let fail_once = || {
+            let attempt = calls.get();
+            calls.set(attempt + 1);
+            if attempt == 0 {
+                Err(io::Error::other("interrupted fence"))
+            } else {
+                Ok(())
+            }
+        };
+        assert_eq!(
+            resume_moved(&directory, projection, fail_once).unwrap(),
+            ReclaimProgress::Prepared
+        );
+        assert_eq!(calls.get(), 0);
+
+        let moved = directory.join(moved_name(projection));
+        std::fs::rename(&root, &moved).unwrap();
+        assert!(resume_moved(&directory, projection, fail_once).is_err());
+        assert_eq!(
+            observe(&directory, projection).unwrap(),
+            ReclaimProgress::Moved
+        );
+        assert_eq!(
+            resume_moved(&directory, projection, fail_once).unwrap(),
+            ReclaimProgress::Moved
+        );
+        assert_eq!(calls.get(), 2);
+
+        platform_fs::ensure_private_directory(&root).unwrap();
+        assert!(resume_moved(&directory, projection, fail_once).is_err());
+        assert_eq!(calls.get(), 2);
+    }
 
     #[cfg(windows)]
     #[test]
