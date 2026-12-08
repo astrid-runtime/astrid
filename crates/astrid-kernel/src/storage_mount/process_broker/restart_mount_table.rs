@@ -14,6 +14,8 @@ struct MountRow {
     path: Vec<u8>,
     #[cfg(any(target_os = "linux", test))]
     fuse_source: Option<Vec<u8>>,
+    #[cfg(target_os = "macos")]
+    fskit_source: Option<Vec<u8>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -32,14 +34,7 @@ impl MountTable {
     #[cfg(target_os = "macos")]
     pub(super) fn read() -> io::Result<Self> {
         Ok(Self {
-            rows: macos::mount_paths()?
-                .into_iter()
-                .map(|path| MountRow {
-                    path,
-                    #[cfg(test)]
-                    fuse_source: None,
-                })
-                .collect(),
+            rows: macos::mount_rows()?,
         })
     }
 
@@ -82,6 +77,8 @@ impl MountTable {
                 // Direct kernel and fusermount paths can report different type strings.
                 fuse_source: (root == b"/" && matches!(filesystem, b"fuse" | b"fuse.astrid"))
                     .then(|| source.to_vec()),
+                #[cfg(target_os = "macos")]
+                fskit_source: None,
             });
         }
         if rows.is_empty() {
@@ -124,6 +121,17 @@ impl MountTable {
             source,
             rows.next().is_some(),
             expected.as_bytes(),
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn matches_fskit_resource(&self, path: &Path, resource: &Path) -> bool {
+        let mut rows = self.at_rows(path);
+        let source = rows.next().and_then(|row| row.fskit_source.as_deref());
+        super::restart_identity::matches_mount_source(
+            source,
+            rows.next().is_some(),
+            resource.as_os_str().as_bytes(),
         )
     }
 }
@@ -285,6 +293,29 @@ mod tests {
             );
             assert!(!table.matches_process_projection(Path::new("/test/owner"), mount));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fskit_source_requires_exact_resource_and_unstacked_path() {
+        let resource = Path::new("/private/tmp/astrid-mounts-501/lease");
+        let workspace = Path::new("/projection/workspace");
+        let row = || MountRow {
+            path: workspace.as_os_str().as_bytes().to_vec(),
+            fuse_source: None,
+            fskit_source: Some(resource.as_os_str().as_bytes().to_vec()),
+        };
+        let mut table = MountTable { rows: vec![row()] };
+        assert!(table.matches_fskit_resource(workspace, resource));
+        assert!(!table.matches_fskit_resource(workspace, Path::new("/private/tmp/other/lease")));
+        assert!(!table.matches_fskit_resource(Path::new("/projection/owner"), resource));
+        table.rows.push(MountRow {
+            fskit_source: None,
+            ..row()
+        });
+        assert!(!table.matches_fskit_resource(workspace, resource));
+        table.rows.remove(0);
+        assert!(!table.matches_fskit_resource(workspace, resource));
     }
 
     #[test]

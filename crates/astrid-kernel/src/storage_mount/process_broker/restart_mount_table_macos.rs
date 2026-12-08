@@ -6,7 +6,9 @@ use std::{ffi::c_int, io, mem::MaybeUninit};
 
 use nix::libc::{MNT_NOWAIT, getfsstat, statfs};
 
-pub(super) fn mount_paths() -> io::Result<Vec<Vec<u8>>> {
+use super::MountRow;
+
+pub(super) fn mount_rows() -> io::Result<Vec<MountRow>> {
     // SAFETY: a null buffer and zero size request only the row count.
     let count = unsafe { getfsstat(std::ptr::null_mut(), 0, MNT_NOWAIT) };
     if count <= 0 {
@@ -38,24 +40,32 @@ pub(super) fn mount_paths() -> io::Result<Vec<Vec<u8>>> {
         .map(|entry| {
             // SAFETY: only initialized rows were included in the vector length.
             let entry = unsafe { entry.assume_init() };
-            let end = entry
-                .f_mntonname
-                .iter()
-                .position(|unit| *unit == 0)
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidData, "unterminated macOS mount path")
-                })?;
-            let path: Vec<u8> = entry.f_mntonname[..end]
-                .iter()
-                .map(|unit| unit.to_ne_bytes()[0])
-                .collect();
+            let path = terminated_bytes(&entry.f_mntonname)?;
             if !path.starts_with(b"/") {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "invalid macOS mount path",
                 ));
             }
-            Ok(path)
+            let source = terminated_bytes(&entry.f_mntfromname)?;
+            let filesystem = terminated_bytes(&entry.f_fstypename)?;
+            Ok(MountRow {
+                path,
+                #[cfg(test)]
+                fuse_source: None,
+                fskit_source: (filesystem == b"astridfs" && source.starts_with(b"/"))
+                    .then_some(source),
+            })
         })
         .collect()
+}
+
+fn terminated_bytes(field: &[std::ffi::c_char]) -> io::Result<Vec<u8>> {
+    let end = field.iter().position(|unit| *unit == 0).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "unterminated macOS mount field")
+    })?;
+    Ok(field[..end]
+        .iter()
+        .map(|unit| unit.to_ne_bytes()[0])
+        .collect())
 }

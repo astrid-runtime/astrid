@@ -54,7 +54,7 @@ pub(super) fn matches_provider(
 }
 
 /// Bind the source of one exact root mount to the expected projection lease.
-#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
 pub(super) fn matches_mount_source(
     source: Option<&[u8]>, another_row: bool, expected: &[u8],
 ) -> (matches: bool)
@@ -69,7 +69,8 @@ pub(super) fn matches_mount_source(
     }
 }
 
-#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+#[expect(clippy::arithmetic_side_effects, reason = "Verus proves the cursor is below the slice length")]
 fn source_bytes_equal(value: &[u8], expected: &[u8]) -> (equal: bool)
     ensures equal == (value@ == expected@),
 {

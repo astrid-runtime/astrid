@@ -862,13 +862,17 @@ fn remove_retired_lease(
 }
 
 #[cfg(unix)]
-fn private_mount_resource_path(mount_id: StorageMountId) -> Result<PathBuf, String> {
+fn private_mount_resource_root() -> PathBuf {
     #[cfg(target_os = "macos")]
     let temporary_root = "/private/tmp";
     #[cfg(not(target_os = "macos"))]
     let temporary_root = "/tmp";
-    let root =
-        PathBuf::from(temporary_root).join(format!("astrid-mounts-{}", nix::unistd::getuid()));
+    PathBuf::from(temporary_root).join(format!("astrid-mounts-{}", nix::unistd::getuid()))
+}
+
+#[cfg(unix)]
+fn private_mount_resource_path(mount_id: StorageMountId) -> Result<PathBuf, String> {
+    let root = private_mount_resource_root();
     astrid_core::platform_fs::ensure_private_directory(&root)
         .map_err(|error| format!("create private mount resource root: {error}"))?;
     Ok(root.join(mount_id.to_string()))

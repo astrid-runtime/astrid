@@ -354,7 +354,11 @@ classifier used for the daemon. For brokered Linux projections the provider
 uses the lease UUID in the FUSE source. The checked match requires the expected
 source bytes on a single exact mount row. The native decoder only supplies
 source evidence for a FUSE root mount, excluding mounted subdirectories.
-The source is a label observed in a mount snapshot. It supplies no stable
+On macOS the same checked comparison uses the exact private lease resource
+path selected when the lease was issued. The native snapshot only supplies
+that path from an `astridfs` row. The native adapters supply the observed source
+bytes and identify whether a second exact row exists. The source is a label
+observed in a mount snapshot. It supplies no stable
 handle or proof of custody for detachment. The native process lookup supplies point-in-time
 evidence. All retained resources remain in place. Verified provider custody,
 physical detachment and restart-time removal remain open.

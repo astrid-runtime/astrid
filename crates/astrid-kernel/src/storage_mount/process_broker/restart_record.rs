@@ -168,7 +168,7 @@ enum ProviderRole {
 }
 
 impl ProviderRole {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn mountpoint_name(self) -> &'static str {
         match self {
             Self::Workspace => WORKSPACE_MOUNTPOINT,
@@ -236,8 +236,8 @@ fn inspect_provider_receipt(
     root: &Path,
     record: &LaunchRecord,
     role: ProviderRole,
-    #[cfg(target_os = "linux")] mounts: &MountTable,
-    #[cfg(target_os = "linux")] canonical_root: &Path,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] mounts: &MountTable,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] canonical_root: &Path,
 ) {
     match read_provider_receipt(root, record, role) {
         Ok(receipt) => {
@@ -246,16 +246,21 @@ fn inspect_provider_receipt(
                 &canonical_root.join(role.mountpoint_name()),
                 astrid_core::storage_provider::StorageMountId::from_uuid(receipt.mount_id),
             );
+            #[cfg(target_os = "macos")]
+            let source_matches = mounts.matches_fskit_resource(
+                &canonical_root.join(role.mountpoint_name()),
+                &super::super::private_mount_resource_root().join(receipt.mount_id.to_string()),
+            );
             tracing::warn!(
                 projection = %receipt.projection, ?role,
                 mount_id = %receipt.mount_id, provider_pid = receipt.pid,
                 provider_observation = ?observe_process(receipt.pid, &receipt.start),
                 "Found a retained projection provider receipt"
             );
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             tracing::debug!(
                 projection = %receipt.projection, ?role, source_matches,
-                "Compared the Linux mount source with the retained lease"
+                "Compared the native mount source with the retained lease"
             );
         },
         Err(error) => tracing::warn!(
@@ -385,9 +390,9 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
                             &root,
                             &record,
                             role,
-                            #[cfg(target_os = "linux")]
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
                             &mounts,
-                            #[cfg(target_os = "linux")]
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
                             &canonical_root,
                         );
                     }
