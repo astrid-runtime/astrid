@@ -545,6 +545,19 @@ fn cancelled_mount_waiter_keeps_queued_admission<P, W>(
     queued
 }
 
+// A discarded job never acquires an effect permit. Releasing its callback
+// permit can complete a sealed drain exactly when no peer work remains.
+fn discard_queued_mount_callback(state: &mut State, peers: usize) -> (drained: bool)
+    requires old(state).parts().0, old(state).parts().1 as int == peers as int + 1,
+    ensures final(state).parts() == (true, peers), drained == (peers == 0),
+{
+    let permit = state.admit_permit(|| -> (live: bool) ensures live { true }, || ());
+    assert(permit.is_none());
+    let notified = state.release_for_drain();
+    assert(notified == Some(peers == 0));
+    state.drained()
+}
+
 // A permit is present, but the gate identity comparator refuses it.
 fn refuse_wrong_mount_gate<G, E, P, R, F, M>(
     guard: G, effect: E, permit: P, compare: M, sink: F,

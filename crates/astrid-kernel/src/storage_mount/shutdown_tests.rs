@@ -1,5 +1,56 @@
 use super::*;
 
+#[test]
+fn aborting_a_queued_mount_worker_releases_its_lock_and_permit() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let deadline = std::time::Duration::from_secs(5);
+        let (started, occupied) = tokio::sync::oneshot::channel();
+        let (resume, release) = std::sync::mpsc::channel();
+        let blocker = tokio::task::spawn_blocking(move || {
+            started.send(()).unwrap();
+            release.recv().unwrap();
+        });
+        tokio::time::timeout(deadline, occupied)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let gate = Arc::new(RuntimeWork::default());
+        let mutex = Arc::new(tokio::sync::Mutex::new(()));
+        let permit = gate.admit_owned_if(|| true).unwrap();
+        let guard = Arc::clone(&mutex).lock_owned().await;
+        let task = spawn_mount_worker((guard, permit), |_| {
+            panic!("the blocking worker must be cancelled before it starts");
+        });
+        let mut drain = std::pin::pin!(gate.close_and_drain());
+        std::future::poll_fn(|cx| {
+            assert!(drain.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert!(mutex.try_lock().is_err());
+
+        task.abort();
+        resume.send(()).unwrap();
+        blocker.await.unwrap();
+        assert!(
+            tokio::time::timeout(deadline, task)
+                .await
+                .unwrap()
+                .unwrap_err()
+                .is_cancelled()
+        );
+        tokio::time::timeout(deadline, drain).await.unwrap();
+        assert!(mutex.try_lock().is_ok());
+        assert!(gate.admit_if(|| true).is_none());
+    });
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_seals_all_mounts_before_waiting_for_multiple_workers() {
     let root = tempfile::tempdir().unwrap();
