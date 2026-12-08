@@ -596,7 +596,7 @@ pub struct HostState {
     /// When the WASM guest calls `astrid_signal_ready`, the host sends `true`
     /// on this channel. The kernel waits on the corresponding receiver before
     /// loading dependent capsules.
-    pub ready_tx: Option<watch::Sender<bool>>,
+    pub(super) ready_tx: Option<super::ready_signal::ReadySignal<watch::Sender<bool>>>,
     /// Bounded-concurrency semaphore for **blocking** host calls — the ones
     /// that `block_in_place` + `block_on` and pin a tokio worker for the whole
     /// permit-held wait (KV, identity, sys, fs, the net/process security gates,

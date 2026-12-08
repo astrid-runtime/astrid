@@ -15,6 +15,12 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "guest readiness accepts a different runtime generation",
+            Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
+            lambda text: replace_once(text, "if matches { Some(send(&self.sender)) } else { None }", "Some(send(&self.sender))"),
+        ),
+
+        (
             "cancelled guest sleep marks progress",
             sleep,
             lambda text: replace_once(text, "        return Err(cancelled);", "        *yielded = true;\n        return Err(cancelled);"),

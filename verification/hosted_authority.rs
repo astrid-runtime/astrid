@@ -175,6 +175,9 @@ mod hosted_entropy_admission;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs"]
 mod sleep_admission;
 mod hosted_sleep_admission;
+#[path = "../crates/astrid-capsule/src/engine/wasm/ready_signal.rs"]
+mod ready_signal;
+
 #[path = "../crates/astrid-capsule/src/profile_cache/command.rs"]
 mod profile_command;
 mod hosted_process_command;

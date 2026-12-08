@@ -121,11 +121,18 @@ impl sys::Host for HostState {
         let Ok(_operation) = self.begin_host_operation() else {
             return;
         };
-        let Ok(_device) = self.begin_device_operation() else {
+        let Ok(device) = self.begin_device_operation() else {
             return;
         };
-        if let Some(tx) = &self.ready_tx {
-            let _ = tx.send(true);
+        let Some(signal) = &self.ready_tx else {
+            return;
+        };
+        let publish = || signal.publish(self.runtime_generation, |tx| tx.send(true));
+        let published = match device {
+            Some(device) => device.with_live_poll(publish).flatten(),
+            None => publish(),
+        };
+        if matches!(published, Some(Ok(()))) {
             tracing::debug!(capsule = %self.capsule_id, "Capsule signaled ready");
         }
     }
@@ -602,12 +609,18 @@ mod ready_signal_tests {
         state.principal_invocations = Some(Arc::clone(&tracker));
 
         let (live_tx, live_rx) = tokio::sync::watch::channel(false);
-        state.ready_tx = Some(live_tx);
+        state.ready_tx = Some(crate::engine::wasm::ready_signal::ReadySignal::new(
+            state.runtime_generation,
+            live_tx,
+        ));
         sys::Host::signal_ready(&mut state);
         assert!(*live_rx.borrow(), "live run loop must signal readiness");
 
         let (retired_tx, retired_rx) = tokio::sync::watch::channel(false);
-        state.ready_tx = Some(retired_tx);
+        state.ready_tx = Some(crate::engine::wasm::ready_signal::ReadySignal::new(
+            state.runtime_generation,
+            retired_tx,
+        ));
         tracker.retire(&principal);
         sys::Host::signal_ready(&mut state);
         assert!(

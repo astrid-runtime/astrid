@@ -89,6 +89,7 @@ mod mount_selection;
 mod native_logs;
 mod principal_tracker;
 mod private_reply;
+mod ready_signal;
 mod recv_authority;
 mod request_identity;
 pub use native_logs::NativeLogRoot;
@@ -2605,7 +2606,7 @@ impl ExecutionEngine for WasmEngine {
                     // Async-mutex `lock()` cannot fail (no poisoning).
                     let mut s = store_arc.lock().await;
                     let state = s.data_mut();
-                    state.ready_tx = Some(ready_tx);
+                    state.ready_tx = Some(ready_signal::ReadySignal::new(state.runtime_generation, ready_tx));
                     // Interceptor bindings are metadata under the new ABI. The
                     // kernel dispatches matching IPC messages to
                     // `astrid-hook-trigger` directly (no capsule-side receiver
