@@ -43,6 +43,7 @@ impl Drop for ActiveRestart<'_> {
 /// their `JoinHandle`s without first requesting cancellation and unload.
 pub(super) struct PendingRestart {
     prepared: Option<PreparedRuntimeReplacement>,
+    cleanup_runtime: tokio::runtime::Handle,
     cleanup_work: Option<OwnedWorkPermit>,
 }
 
@@ -50,6 +51,7 @@ impl PendingRestart {
     pub(super) fn new(prepared: PreparedRuntimeReplacement, cleanup_work: OwnedWorkPermit) -> Self {
         Self {
             prepared: Some(prepared),
+            cleanup_runtime: tokio::runtime::Handle::current(),
             cleanup_work: Some(cleanup_work),
         }
     }
@@ -92,11 +94,7 @@ impl PendingRestart {
         let id = prepared.capsule.id().clone();
         prepared.capsule.retire();
         prepared.capsule.request_cancel();
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            tracing::error!(capsule_id = %id, "No runtime available to unload abandoned restart candidate");
-            return None;
-        };
-        Some(runtime.spawn(async move {
+        Some(self.cleanup_runtime.spawn(async move {
             let _work = cleanup_work;
             if let Err(error) = prepared.capsule.unload().await {
                 tracing::warn!(capsule_id = %id, %error, "Failed to unload abandoned restart candidate");

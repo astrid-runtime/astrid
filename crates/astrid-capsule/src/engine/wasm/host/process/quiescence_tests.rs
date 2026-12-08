@@ -142,6 +142,15 @@ async fn quiescence_kills_an_ephemeral_child_registered_after_the_first_sweep() 
 
 #[tokio::test]
 async fn instance_quiescence_joins_an_ephemeral_store_drop() {
+    check_instance_process_cleanup(false).await;
+}
+
+#[tokio::test]
+async fn direct_unload_joins_an_ephemeral_store_drop() {
+    check_instance_process_cleanup(true).await;
+}
+
+async fn check_instance_process_cleanup(unload: bool) {
     use std::collections::VecDeque;
     use std::future::{Future as _, poll_fn};
     use std::sync::Mutex;
@@ -204,7 +213,13 @@ async fn instance_quiescence_joins_an_ephemeral_store_drop() {
         .unwrap()
         .unwrap();
 
-    let drain = engine.quiesce_all();
+    let drain = async {
+        if unload {
+            engine.unload().await.unwrap();
+        } else {
+            engine.quiesce_all().await;
+        }
+    };
     tokio::pin!(drain);
     assert!(poll_fn(|cx| Poll::Ready(drain.as_mut().poll(cx).is_pending())).await);
     let pid = nix::unistd::Pid::from_raw(i32::try_from(pid).unwrap());

@@ -191,7 +191,7 @@ impl CapsuleRuntimeLimits {
             instance_pool_size: instance_pool_size
                 .unwrap_or_else(host_instance_pool_size_default)
                 .max(1),
-            restart_quiesce_timeout: Duration::from_secs(60),
+            restart_quiesce_timeout: Duration::from_mins(1),
         }
     }
 

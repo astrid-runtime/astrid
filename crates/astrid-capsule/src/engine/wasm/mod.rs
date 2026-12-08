@@ -528,6 +528,15 @@ impl Drop for PrincipalInvocationGuard {
 }
 
 impl WasmEngine {
+    async fn drain_process_teardown(&self) {
+        if let Some(processes) = &self.process_tracker {
+            processes.wait_for_reapers().await;
+        }
+        if let Some(processes) = &self.persistent_processes {
+            processes.shutdown_and_wait().await;
+        }
+    }
+
     fn sweep_processes_for(&self, principal: &astrid_core::PrincipalId) {
         if let Some(processes) = &self.persistent_processes {
             processes.shutdown_for(principal);
@@ -3049,7 +3058,10 @@ impl ExecutionEngine for WasmEngine {
         // Drop the pool — releases every pooled Store's WASM memory. (Run-loop
         // capsules have `pool == None`; their worker Stores are owned by the
         // aborted run handles and dropped with them.)
-        self.pool = None;
+        if let Some(pool) = self.pool.take() {
+            pool.retire_stores().await;
+        }
+        self.drain_process_teardown().await;
         self.wasmtime_engine = None;
         self.compiled_artifact = None;
         self.ready_rxs.clear(); // Prevent stale channel observation post-unload
@@ -3126,12 +3138,7 @@ impl ExecutionEngine for WasmEngine {
         if let Some(pool) = &self.pool {
             pool.retire_stores().await;
         }
-        if let Some(processes) = &self.process_tracker {
-            processes.wait_for_reapers().await;
-        }
-        if let Some(processes) = &self.persistent_processes {
-            processes.shutdown_and_wait().await;
-        }
+        self.drain_process_teardown().await;
     }
 
     async fn wait_ready(&self, timeout: std::time::Duration) -> crate::capsule::ReadyStatus {

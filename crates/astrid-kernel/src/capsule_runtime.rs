@@ -14,6 +14,7 @@ use super::{capsule_adversarial_tests, ingress_readiness};
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub(super) struct PendingCapsuleLoad {
     capsule: Option<Box<dyn astrid_capsule::capsule::Capsule>>,
+    cleanup_runtime: tokio::runtime::Handle,
     cleanup_work: Option<OwnedWorkPermit>,
 }
 
@@ -22,6 +23,7 @@ impl PendingCapsuleLoad {
     fn new(capsule: Box<dyn astrid_capsule::capsule::Capsule>, work: &OwnedWorkPermit) -> Self {
         Self {
             capsule: Some(capsule),
+            cleanup_runtime: tokio::runtime::Handle::current(),
             cleanup_work: Some(work.clone()),
         }
     }
@@ -54,11 +56,7 @@ impl PendingCapsuleLoad {
         let id = capsule.id().clone();
         capsule.retire();
         capsule.request_cancel();
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            tracing::error!(capsule_id = %id, "No runtime available to unload cancelled capsule load");
-            return None;
-        };
-        Some(runtime.spawn(async move {
+        Some(self.cleanup_runtime.spawn(async move {
             let _work = work;
             crate::capsule_removal::unload_rejected_runtime(capsule, &id).await;
         }))
