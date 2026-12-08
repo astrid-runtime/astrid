@@ -130,6 +130,17 @@ fn decoded_mount_path_runs_with_its_own_permit(
     )
 }
 
+fn mount_operation_completion_updates_dirty_state(operation: StorageFilesystemOperationV1,
+    succeeded: bool) -> (update: Option<bool>)
+    ensures
+        update == if succeeded { match storage_callback::access_class(operation) {
+            OperationClass::Read => None, OperationClass::Write => Some(true),
+            OperationClass::Sync => Some(false),
+        } } else { None },
+{
+    storage_callback::operation_class(&operation).dirty_update(succeeded)
+}
+
 fn decoded_volume_query_uses_its_own_backing(
     request: u64, token: u64, expected: u64,
     lease: Destinations<u64, u64, u64>, live: bool,

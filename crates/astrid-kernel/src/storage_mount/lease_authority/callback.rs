@@ -297,6 +297,25 @@ pub(super) fn operation_class(operation: &Operation) -> (class: OperationClass)
 }
 
 impl OperationClass {
+    pub(crate) fn records_mutation(self) -> (records: bool)
+        ensures records == (self == Self::Write),
+    {
+        matches!(self, Self::Write)
+    }
+
+    pub(crate) fn dirty_update(self, succeeded: bool) -> (update: Option<bool>)
+        ensures update == if !succeeded { None } else {
+            match self { Self::Read => None, Self::Write => Some(true), Self::Sync => Some(false) }
+        },
+    {
+        if !succeeded { return None; }
+        match self {
+            Self::Read => None,
+            Self::Write => Some(true),
+            Self::Sync => Some(false),
+        }
+    }
+
     pub(crate) fn permits(self, writable: bool) -> (accepted: bool)
         ensures accepted == (self != Self::Write || writable),
     {

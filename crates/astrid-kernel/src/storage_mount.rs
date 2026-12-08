@@ -1034,7 +1034,7 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
         return failure("stale-lease", STALE_LEASE);
     };
     state.renew();
-    let is_mutation = matches!(class, OperationClass::Write);
+    let is_mutation = class.records_mutation();
     let guard = if class.requires_serialization() {
         Some(Arc::clone(&backing.mutations).lock_owned().await)
     } else {
@@ -1097,9 +1097,7 @@ fn execute_prepared_filesystem(
         target,
         backing,
     } = destination;
-    let is_mutation = matches!(class, OperationClass::Write);
     let (backing, backend) = target.backend_on(*backing, operation);
-    let is_sync = matches!(class, OperationClass::Sync);
     #[cfg(test)]
     tokio::runtime::Handle::current().block_on(pause_worker_for_test(&state.effect_test_gate));
     let result = match backend {
@@ -1133,8 +1131,8 @@ fn execute_prepared_filesystem(
             execute_home_mount(store.content(), uid, operation)
         },
     };
-    if result.is_ok() && (is_mutation || is_sync) {
-        state.dirty.store(is_mutation, Ordering::Release);
+    if let Some(dirty) = class.dirty_update(result.is_ok()) {
+        state.dirty.store(dirty, Ordering::Release);
     }
     match result {
         Ok(success) => StorageFilesystemOutcomeV1::Success(success),

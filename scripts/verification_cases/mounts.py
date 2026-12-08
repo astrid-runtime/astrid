@@ -736,6 +736,11 @@ def defects():
             ),
         ),
         (
+            "failed mount write changes the dirty state",
+            LEASE_CALLBACK,
+            lambda source: replace_once(source, "        if !succeeded { return None; }\n", ""),
+        ),
+        (
             "filesystem operation is redirected to backing capacity",
             LEASE_CALLBACK,
             lambda text: replace_once(text, "operation => Effect::Filesystem", "Operation::Sync => Effect::Volume(destinations.lease, destinations.mount, destinations.backing),\n            operation => Effect::Filesystem"),
