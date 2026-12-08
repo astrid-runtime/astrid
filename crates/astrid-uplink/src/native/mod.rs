@@ -891,7 +891,12 @@ fn message_frame(message: &IpcMessage) -> std::io::Result<serde_json::Value> {
     Ok(frame)
 }
 
-fn publish_lifecycle(event_bus: &EventBus, topic: Topic, principal: &str, reason: Option<&str>) {
+pub(crate) fn publish_lifecycle(
+    event_bus: &EventBus,
+    topic: Topic,
+    principal: &str,
+    reason: Option<&str>,
+) {
     let payload = match reason {
         Some(reason) => IpcPayload::Disconnect {
             reason: Some(reason.to_owned()),

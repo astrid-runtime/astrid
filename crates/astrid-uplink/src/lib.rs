@@ -36,3 +36,33 @@ pub mod socket_client;
 pub use admin_client::{AdminClient, into_result, request_topic, response_topic, topic_suffix};
 pub use kernel_client::{KernelClient, KernelClientError, TimeoutKind};
 pub use socket_client::{SocketClient, proxy_socket_path, readiness_path, token_path};
+
+#[cfg(all(feature = "test-support", not(target_family = "wasm")))]
+#[doc(hidden)]
+pub mod test_support {
+    /// Publish a native listener connect through the production lifecycle helper.
+    pub fn publish_listener_opened(event_bus: &astrid_events::EventBus, principal: &str) {
+        publish_listener_lifecycle(event_bus, principal, true);
+    }
+
+    /// Publish a native listener disconnect through the production lifecycle helper.
+    pub fn publish_listener_closed(event_bus: &astrid_events::EventBus, principal: &str) {
+        publish_listener_lifecycle(event_bus, principal, false);
+    }
+
+    fn publish_listener_lifecycle(
+        event_bus: &astrid_events::EventBus,
+        principal: &str,
+        opened: bool,
+    ) {
+        let (topic, reason) = if opened {
+            (astrid_types::Topic::client_connect(), None)
+        } else {
+            (
+                astrid_types::Topic::client_disconnect(),
+                Some("socket closed"),
+            )
+        };
+        crate::native::publish_lifecycle(event_bus, topic, principal, reason);
+    }
+}

@@ -128,7 +128,7 @@ impl Drop for SignedLifecycle {
 /// host-verified `principal`. The host is trusted, so this bypasses the
 /// guest-facing publish capability/quota gates — but the principal is never
 /// guest-controlled, so the anti-forge boundary is preserved.
-fn publish_lifecycle(
+pub(crate) fn publish_lifecycle(
     bus: &astrid_events::EventBus,
     capsule: uuid::Uuid,
     topic: Topic,

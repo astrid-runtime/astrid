@@ -384,3 +384,36 @@ async fn ordinary_ipc_never_mutates_the_listener_connection_count() {
     assert_eq!(kernel.total_connection_count(), 0);
     assert!(*shutdown.borrow());
 }
+
+/// The Wasmtime host socket adapter is a real accounting producer. Replacing
+/// its lifecycle helper with an ordinary bus publish leaves this count at zero.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_socket_adapter_lifecycle_moves_the_live_connection_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(dir.path());
+    let kernel = crate::test_kernel_with_home(home).await;
+    super::register_connection_tracker(&kernel);
+    let principal = astrid_core::PrincipalId::new("claude-code").unwrap();
+
+    assert_eq!(kernel.total_connection_count(), 0);
+    astrid_capsule::test_support::publish_host_adapter_opened(&kernel.event_bus, &principal);
+    assert_eq!(kernel.total_connection_count(), 1);
+    astrid_capsule::test_support::publish_host_adapter_closed(&kernel.event_bus, &principal);
+    assert_eq!(kernel.total_connection_count(), 0);
+}
+
+/// The native uplink listener is a real accounting producer. Replacing its
+/// lifecycle helper with an ordinary bus publish leaves this count at zero.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_listener_lifecycle_moves_the_live_connection_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(dir.path());
+    let kernel = crate::test_kernel_with_home(home).await;
+    super::register_connection_tracker(&kernel);
+
+    assert_eq!(kernel.total_connection_count(), 0);
+    astrid_uplink::test_support::publish_listener_opened(&kernel.event_bus, "claude-code");
+    assert_eq!(kernel.total_connection_count(), 1);
+    astrid_uplink::test_support::publish_listener_closed(&kernel.event_bus, "claude-code");
+    assert_eq!(kernel.total_connection_count(), 0);
+}
