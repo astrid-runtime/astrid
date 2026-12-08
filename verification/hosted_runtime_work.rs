@@ -379,6 +379,23 @@ fn refuse_replaced_mount_registry_slot<Cleanup, Remove>(
     crate::mount_retirement::cleanup_before_removal(&retired, &retired, observation, replaced, cleanup, remove)
 }
 
+fn finish_selected_mount_receipt<I, L, Cleanup, Remove>(id: I, lease: &L,
+    cleanup: Cleanup, remove: Remove) -> (receipt: Result<I, String>)
+    where Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L) -> Result<(), String>,
+    requires cleanup.requires((lease,)),
+        cleanup.ensures((lease,), Ok(())) ==> remove.requires((&id, lease)),
+    ensures match receipt {
+        Ok(confirmed) => confirmed == id && cleanup.ensures((lease,), Ok(()))
+            && remove.ensures((&id, lease), Ok(())),
+        Err(error) => cleanup.ensures((lease,), Err(error))
+            || cleanup.ensures((lease,), Ok(())) && remove.ensures((&id, lease), Err(error)),
+    },
+{
+    let outcome = crate::mount_retirement::cleanup_before_removal(&id, lease,
+        crate::mount_retirement::RegistryObservation::Selected, String::new(), cleanup, remove);
+    crate::mount_retirement::retirement_receipt(id, outcome)
+}
+
 fn finish_drained_mount<I, L, Cleanup, Remove>(
     state: &mut State, remaining: usize, id: I, lease: &L, observation: crate::mount_retirement::RegistryObservation, replaced: String, cleanup: Cleanup, remove: Remove,
 ) -> (result: (I, Result<bool, String>))

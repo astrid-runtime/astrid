@@ -4,6 +4,16 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Keep a failed cleanup or registry removal from becoming a receipt.
+pub(crate) fn retirement_receipt<I, E>(id: I, result: Result<bool, E>) -> (receipt: Result<I, E>)
+    ensures receipt == match result { Ok(_) => Ok(id), Err(error) => Err(error) },
+{
+    match result {
+        Ok(_) => Ok(id),
+        Err(error) => Err(error),
+    }
+}
+
 /// Invoke the success renderer only with a confirmed retirement receipt.
 pub(crate) fn render_revocation<R, E, Reply, Render, Refuse>(
     outcome: Result<R, E>, render: Render, refuse: Refuse,

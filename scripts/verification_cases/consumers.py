@@ -946,6 +946,16 @@ def consumer_defects():
         )
     consumer = Path("verification/hosted_lease_model.rs")
     yield (
+        "mount retirement receipt loses its cleanup error and identity guarantees",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(
+            source,
+            "ensures receipt == match result { Ok(_) => Ok(id), Err(error) => Err(error) },",
+            "ensures true,",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "mount task handoff loses the original owned payload",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
         lambda source: replace_once(source, "ensures spawn.ensures((payload,), handle),", "ensures true,"),

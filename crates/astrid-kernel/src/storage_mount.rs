@@ -795,7 +795,7 @@ fn remove_retired_lease(
             )
         },
     };
-    lease_authority::retirement::cleanup_before_removal(
+    let result = lease_authority::retirement::cleanup_before_removal(
         &id,
         state,
         observation,
@@ -815,8 +815,9 @@ fn remove_retired_lease(
             }
             Ok(())
         },
-    )?;
-    Ok(MountRevocation { mount_id: id })
+    );
+    lease_authority::retirement::retirement_receipt(id, result)
+        .map(|mount_id| MountRevocation { mount_id })
 }
 
 #[cfg(unix)]
