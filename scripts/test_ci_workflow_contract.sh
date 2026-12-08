@@ -46,6 +46,30 @@ unless concurrency["cancel-in-progress"] == expected_cancel
   fail("cancel-in-progress must be enabled only for first-attempt pull_request events")
 end
 
+# Every other pull-request workflow carries the same block. Without it, a run
+# on a head that a newer push replaced kept its runner slots (#1837).
+%w[
+  pr-checks.yml
+  codeql.yml
+  changelog.yml
+  dependency-review.yml
+  runtime-e2e.yml
+  macos-v0104-upgrade.yml
+  windows-local-transport.yml
+].each do |name|
+  path = File.join(File.dirname(workflow_path), name)
+  doc = YAML.safe_load(File.read(path), aliases: false)
+  block = doc.is_a?(Hash) ? doc["concurrency"] : nil
+  unless block.is_a?(Hash) && block["group"] == expected_group &&
+         block["cancel-in-progress"] == expected_cancel
+    fail("#{name} must carry the pull-request concurrency group and cancel condition")
+  end
+  triggers = doc["on"] || doc[true]
+  unless triggers.is_a?(Hash) && triggers.key?("pull_request")
+    fail("#{name} lost its pull_request trigger")
+  end
+end
+
 # Keep this contract wired to filtered pushes and unconditional PRs. Parse so
 # comments or similarly named text cannot make an absent path entry pass.
 triggers = workflow["on"] || workflow[true]
