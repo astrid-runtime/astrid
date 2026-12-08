@@ -443,6 +443,13 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, revo
     let home = astrid_core::dirs::AstridHome::from_path(root.path().join("runtime"));
     let file = home.root().join(FILE);
     check_host_before_restart(home.root(), &file, interrupt);
+    let old_manifest = old.resource_path.join(LEASE_MANIFEST_NAME);
+    if revoke {
+        // Simulate provider metadata surviving independently of the daemon.
+        // A receipt from an earlier process must not recover authority on boot.
+        astrid_core::platform_fs::ensure_private_directory(&old.resource_path).unwrap();
+        write_private_manifest(&old_manifest, &old).unwrap();
+    }
     let kernel = if revoke {
         Kernel::boot_configured_in_home(
             home.clone(),
@@ -478,6 +485,7 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, revo
     assert!(lease_status(&kernel, &PrincipalId::default(), system, old.mount_id).is_err());
     let router = revoke.then(|| crate::kernel_router::spawn_kernel_router(Arc::clone(&kernel)));
     if revoke {
+        assert!(old_manifest.is_file());
         assert_stale_mount_management(&kernel, old.mount_id).await;
         assert!(kernel.storage_mounts.is_empty());
         assert!(kernel.pending_mount_issues.lock().is_empty());
