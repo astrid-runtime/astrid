@@ -530,3 +530,19 @@ async fn lost_race_closes_a_real_orphaned_process_tree() {
             .ready
     );
 }
+
+#[tokio::test]
+async fn note_restart_does_not_account_against_a_replacement() {
+    let manager = ServerManager::new(manual_configs());
+    let original = manager.start_registration("alias").await.expect("register");
+    let replacement = replace_alias(&manager).await;
+
+    super::registration::note_restart(&manager, &original, 3, Some(std::time::Instant::now()))
+        .await;
+
+    let running = manager.running.read().await;
+    let server = running.get("alias").expect("replacement");
+    assert!(Arc::ptr_eq(&server.registration, &replacement));
+    assert_eq!(server.restart_count, 0);
+    assert!(server.last_restart_attempt.is_none());
+}
