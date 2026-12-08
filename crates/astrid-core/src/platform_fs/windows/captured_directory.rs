@@ -247,6 +247,38 @@ pub(in crate::platform_fs) fn observe_private_child_directory(
     name: &str,
     child_identity: DirectoryIdentity,
 ) -> io::Result<bool> {
+    inspect_private_child_directory(parent, parent_identity, name, 0, |child| {
+        Ok(query_directory_identity(child)? == child_identity)
+    })
+}
+
+pub(in crate::platform_fs) fn observe_empty_private_child_directory(
+    parent: &Path,
+    parent_identity: DirectoryIdentity,
+    name: &str,
+    child_identity: DirectoryIdentity,
+) -> io::Result<bool> {
+    inspect_private_child_directory(
+        parent,
+        parent_identity,
+        name,
+        FILE_LIST_DIRECTORY,
+        |child| {
+            if query_directory_identity(child)? != child_identity {
+                return Ok(false);
+            }
+            super::retirement_support::directory_is_empty(child)
+        },
+    )
+}
+
+fn inspect_private_child_directory(
+    parent: &Path,
+    parent_identity: DirectoryIdentity,
+    name: &str,
+    access: u32,
+    inspect: impl FnOnce(&File) -> io::Result<bool>,
+) -> io::Result<bool> {
     let leaf = super::directory_capability::validate_relative_component(OsStr::new(name))?;
     let guard = TrustedPathGuard::capture(parent)?;
     guard.verify_contract(super::path::BoundaryContract::ExactPrivateDirectory)?;
@@ -257,16 +289,16 @@ pub(in crate::platform_fs) fn observe_private_child_directory(
         ));
     }
     let (handle, _) =
-        open_directory_identity_relative_with_access(guard.authority_handle(), leaf, false, 0)?;
+        open_directory_identity_relative_with_access(guard.authority_handle(), leaf, true, access)?;
     super::acl::validate_private_acl_handle(
         handle.0,
         true,
         &parent.join(name).display().to_string(),
     )?;
     let child = into_std_file(handle);
-    let observed = query_directory_identity(&child)?;
+    let observed = inspect(&child)?;
     guard.verify_contract(super::path::BoundaryContract::ExactPrivateDirectory)?;
-    Ok(observed == child_identity)
+    Ok(observed)
 }
 
 pub(in crate::platform_fs) fn private_directory_identity(

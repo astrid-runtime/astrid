@@ -4,6 +4,35 @@ use super::super::captured_directory::{child_name_absent, query_directory_identi
 use super::*;
 use crate::platform_fs::{CapturedDirectory, DirectoryIdentity};
 
+#[test]
+fn observes_empty_directory_only_for_the_recorded_child() {
+    use crate::platform_fs::{
+        create_private_directory, observe_empty_private_child_directory, private_directory_identity,
+    };
+
+    let temporary = tempfile::tempdir().unwrap();
+    let parent = temporary.path().join("parent");
+    create_private_directory(&parent).unwrap();
+    let child = parent.join("workspace");
+    create_private_directory(&child).unwrap();
+    let parent_id = private_directory_identity(&parent).unwrap();
+    let child_id = private_directory_identity(&child).unwrap();
+    let empty = || observe_empty_private_child_directory(&parent, parent_id, "workspace", child_id);
+
+    assert!(empty().unwrap());
+    write_child(&child, "payload", b"preserve");
+    assert!(!empty().unwrap());
+    let original = parent.join("original");
+    std::fs::rename(&child, &original).unwrap();
+    assert!(empty().is_err());
+    create_private_directory(&child).unwrap();
+    assert!(!empty().unwrap());
+    assert_eq!(
+        std::fs::read(original.join("payload")).unwrap(),
+        b"preserve"
+    );
+}
+
 fn write_child(dir: &Path, name: &str, bytes: &[u8]) {
     std::fs::write(dir.join(name), bytes).unwrap();
 }

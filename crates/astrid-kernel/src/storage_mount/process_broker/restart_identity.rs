@@ -230,7 +230,6 @@ pub(super) fn all_recorded_processes_gone(
 }
 
 /// Require both private original directories and the Fleet directory when present.
-#[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
 pub(super) fn original_mountpoints_empty(
     workspace: bool, owner: bool, shared: Option<bool>,
 ) -> (empty: bool)
