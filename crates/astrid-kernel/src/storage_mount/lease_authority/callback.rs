@@ -40,6 +40,7 @@ impl<'a> ReplyCursor<'a> {
         ensures part.is_none() == (self.remaining().len() == 0),
             part matches Some(bytes) ==> bytes.len() > 0
                 && bytes.len() == self.offered_len()
+                && bytes.len() <= self.remaining().len()
                 && bytes@ == self.remaining().take(bytes.len() as int),
     {
         if !self.prefix.is_empty() { Some(self.prefix) }

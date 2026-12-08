@@ -7,6 +7,49 @@ use crate::storage_filesystem::StorageFilesystemOperationV1;
 
 verus! {
 
+// An accepted count consumes the leading bytes of the slice offered to the
+// transport. Resume from the checked suffix on each subsequent write.
+fn mount_reply_write_trace(prefix: &[u8; 4], body: &[u8], counts: &[usize])
+    -> (result: Option<(bool, Ghost<Seq<u8>>)>)
+    ensures result matches Some((complete, sent)) ==>
+        sent@ == (prefix@ + body@).take(sent@.len() as int)
+            && sent@.len() <= prefix@.len() + body@.len()
+            && (complete <==> sent@ == prefix@ + body@),
+{
+    let mut cursor = storage_callback::ReplyCursor::new(prefix, body);
+    let ghost frame = prefix@ + body@;
+    let ghost mut sent = Seq::<u8>::empty();
+    for index in 0..counts.len()
+        invariant sent + cursor.remaining() == frame,
+    {
+        let offered = cursor.next()?;
+        let count = counts[index];
+        let ghost previous = cursor.remaining();
+        let advanced = cursor.advance(count)?;
+        assert(count <= offered.len());
+        assert(offered@.len() == offered.len());
+        assert(offered@.len() <= previous.len());
+        assert(offered@ == previous.take(offered.len() as int));
+        assert forall|i: int| 0 <= i < count implies offered@[i] == previous[i] by {
+            assert(offered@[i] == previous.take(offered.len() as int)[i]);
+            assert(previous.take(offered.len() as int)[i] == previous[i]);
+        }
+        assert(offered@.take(count as int) =~= previous.take(count as int));
+        assert(previous.take(count as int) + advanced.remaining() =~= previous);
+        proof {
+            sent = sent + offered@.take(count as int);
+            assert(sent + advanced.remaining() =~= frame);
+        }
+        cursor = advanced;
+    }
+    let complete = cursor.next().is_none();
+    if complete {
+        assert(sent =~= frame);
+    }
+    assert(sent =~= frame.take(sent.len() as int));
+    Some((complete, Ghost(sent)))
+}
+
 fn callback_frame_prefix_round_trips(length: usize, limit: usize) -> (accepted: Option<usize>)
     ensures accepted == if length <= limit && length as int <= u32::MAX as int {
         Some(length)
