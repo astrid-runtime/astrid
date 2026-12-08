@@ -310,7 +310,7 @@ fn resume_receipt_removal(
         )
     };
     use super::super::restart_identity::{
-        ReclaimRootAction, classify_reclaim_root, reclaim_record_targets,
+        ReclaimRootAction, classify_reclaim_root, retire_reclaim_records,
     };
 
     let root = open_retired()?;
@@ -334,18 +334,23 @@ fn resume_receipt_removal(
     // Delete the checkpoint last. Its presence allows startup to retry if
     // interrupted after the intent is unlinked but before either parent fence.
     let intent_bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
-    for (leaf, bytes) in reclaim_record_targets(
-        (intent_leaf, intent_bytes.as_slice()),
-        (drained_name(projection), snapshot.as_slice()),
-    ) {
-        platform_fs::CapturedDirectory::remove_matching_private_file_under(
-            directory,
-            parent,
-            OsStr::new(&leaf),
-            bytes,
-        )?;
-        inspection.open_writer()?.sync()?;
-    }
+    let intent_target = (intent_leaf, intent_bytes.as_slice());
+    let checkpoint_target = (drained_name(projection), snapshot.as_slice());
+    let sync_parent = || inspection.open_writer()?.sync();
+    retire_reclaim_records(
+        &intent_target,
+        &checkpoint_target,
+        |(leaf, bytes): &(String, &[u8])| {
+            platform_fs::CapturedDirectory::remove_matching_private_file_under(
+                directory,
+                parent,
+                OsStr::new(leaf),
+                bytes,
+            )
+        },
+        sync_parent,
+        sync_parent,
+    )?;
     Ok(Some(ReclaimProgress::RootRemoved))
 }
 
@@ -525,10 +530,8 @@ mod tests {
     };
 
     #[test]
-    fn terminal_replay_preserves_present_root_without_intent_and_orders_record_removal() {
-        use super::super::super::restart_identity::{
-            ReclaimRootAction, classify_reclaim_root, reclaim_record_targets,
-        };
+    fn terminal_replay_preserves_present_root_without_intent() {
+        use super::super::super::restart_identity::{ReclaimRootAction, classify_reclaim_root};
 
         assert!(matches!(
             classify_reclaim_root(true, false),
@@ -546,9 +549,39 @@ mod tests {
             classify_reclaim_root(false, true),
             ReclaimRootAction::FinishAbsentRoot
         ));
+    }
+
+    #[test]
+    fn terminal_replay_preserves_checkpoint_when_intent_fence_fails() {
+        use super::super::super::restart_identity::retire_reclaim_records;
+        use std::cell::RefCell;
+
+        let calls = RefCell::new(Vec::new());
+        let replay = |fence_result| {
+            retire_reclaim_records(
+                &"intent",
+                &"checkpoint",
+                |record: &&str| {
+                    calls.borrow_mut().push(*record);
+                    Ok(())
+                },
+                || {
+                    calls.borrow_mut().push("intent fence");
+                    fence_result
+                },
+                || {
+                    calls.borrow_mut().push("checkpoint fence");
+                    Ok(())
+                },
+            )
+        };
+
+        assert_eq!(replay(Err("interrupted fence")), Err("interrupted fence"));
+        assert_eq!(calls.replace(Vec::new()), ["intent", "intent fence"]);
+        assert_eq!(replay(Ok(())), Ok(()));
         assert_eq!(
-            reclaim_record_targets("intent", "checkpoint"),
-            ["intent", "checkpoint"]
+            calls.into_inner(),
+            ["intent", "intent fence", "checkpoint", "checkpoint fence"]
         );
     }
 

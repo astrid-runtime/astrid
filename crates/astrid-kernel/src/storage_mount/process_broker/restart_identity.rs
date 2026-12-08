@@ -299,10 +299,48 @@ pub(super) fn classify_reclaim_root(root_present: bool, intent_present: bool)
 
 /// Keep the drain checkpoint discoverable until removal of the intent is durable.
 #[cfg(any(windows, test, verus_keep_ghost))]
-pub(super) fn reclaim_record_targets<T>(intent: T, checkpoint: T) -> (ordered: [T; 2])
-    ensures ordered@[0] == intent, ordered@[1] == checkpoint,
+pub(super) fn retire_reclaim_records<T, E, Remove, FenceIntent, FenceCheckpoint>(
+    intent: &T, checkpoint: &T, remove: Remove, fence_intent: FenceIntent,
+    fence_checkpoint: FenceCheckpoint,
+) -> (result: Result<(), E>)
+    where Remove: Fn(&T) -> Result<(), E>,
+        FenceIntent: FnOnce() -> Result<(), E>, FenceCheckpoint: FnOnce() -> Result<(), E>,
+    requires remove.requires((intent,)), remove.requires((checkpoint,)),
+        fence_intent.requires(()), fence_checkpoint.requires(()),
+    ensures match result {
+        Ok(()) => (exists|out: Result<(), E>| out.is_ok() && remove.ensures((intent,), out))
+            && (exists|out: Result<(), E>| out.is_ok() && fence_intent.ensures((), out))
+            && (exists|out: Result<(), E>| out.is_ok() && remove.ensures((checkpoint,), out))
+            && fence_checkpoint.ensures((), result),
+        Err(error) => remove.ensures((intent,), Err(error))
+            || ((exists|out: Result<(), E>| out.is_ok() && remove.ensures((intent,), out)) && (
+                fence_intent.ensures((), Err(error))
+                || ((exists|out: Result<(), E>| out.is_ok() && fence_intent.ensures((), out)) && (
+                    remove.ensures((checkpoint,), Err(error))
+                    || ((exists|out: Result<(), E>| out.is_ok() && remove.ensures((checkpoint,), out))
+                        && fence_checkpoint.ensures((), Err(error)))
+                ))
+            )),
+    },
 {
-    [intent, checkpoint]
+    let removed_intent = remove(intent);
+    assert(remove.ensures((intent,), removed_intent));
+    let ghost outcome = removed_intent;
+    removed_intent?;
+    assert(outcome.is_ok());
+    let intent_sync_result = fence_intent();
+    assert(fence_intent.ensures((), intent_sync_result));
+    let ghost outcome = intent_sync_result;
+    intent_sync_result?;
+    assert(outcome.is_ok());
+    let removed_checkpoint = remove(checkpoint);
+    assert(remove.ensures((checkpoint,), removed_checkpoint));
+    let ghost outcome = removed_checkpoint;
+    removed_checkpoint?;
+    assert(outcome.is_ok());
+    let result = fence_checkpoint();
+    assert(fence_checkpoint.ensures((), result));
+    result
 }
 
 /// Keep an unavailable lookup distinct from a positive observation of PID reuse.

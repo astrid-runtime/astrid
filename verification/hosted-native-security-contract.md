@@ -400,9 +400,10 @@ to the recorded parent. The checked decision allows removing a present root
 only with its matching reclaim intent. The native adapter matches the captured
 root identity, compares each receipt on its deletion handle, flushes the empty
 root, removes it, and fences and rechecks the parent. The checked record
-sequence returns the intent first and checkpoint last. The native adapter
-compares and removes each record and flushes the parent before proceeding to
-the next. If interrupted in between, checkpoint-only replay requires both
+sequence invokes exact intent removal, requires the parent flush to succeed,
+then invokes exact checkpoint removal and the final parent flush. A failed
+removal or flush returns its error and stops the sequence. If interrupted
+between record removals, checkpoint-only replay requires both
 root names to be absent. Native Windows execution and crash durability of the
 OS operations, mounted-provider detachment, and Unix retirement remain open.
 
