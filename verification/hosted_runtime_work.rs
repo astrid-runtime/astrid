@@ -489,6 +489,44 @@ fn refuse_mismatched_mount_drain<T>(callback_gate: &State, connection_gate: &Sta
     connection.acknowledge_matching(callback, connection_matches, callback_matches, subject)
 }
 
+// Follow the native receipt path from the two observed gates through slot
+// identity, cleanup and confirmed removal under the issue lock.
+fn native_mount_revocation_receipt(
+    callbacks: &State, connections: &State, callback_matches: bool, connection_matches: bool,
+    id: u64, lease: u64, current: Option<u64>,
+    drain_error: String, replaced: String, cleanup: Result<(), String>, removal: Result<(), String>,
+) -> (receipt: Result<u64, String>)
+    ensures receipt == if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
+        || !callback_matches || !connection_matches { Err(drain_error) } else {
+        match current {
+            None => Ok(id),
+            Some(other) if other != lease => Err(replaced),
+            Some(_) => match cleanup {
+                Err(error) => Err(error),
+                Ok(()) => match removal { Err(error) => Err(error), Ok(()) => Ok(id) },
+            },
+        }
+    },
+{
+    use crate::mount_retirement::{RegistryObservation, cleanup_before_removal, retirement_receipt};
+    let Some((confirmed, retired)) = refuse_mismatched_mount_drain(
+        callbacks, connections, callback_matches, connection_matches, (id, lease),
+    ) else { return Err(drain_error); };
+    let observation = RegistryObservation::observe(current, &retired,
+        |left: &u64, right: &u64| -> (matches: bool) ensures matches == (*left == *right)
+        { *left == *right });
+    let outcome = cleanup_before_removal(&confirmed, &retired, observation, replaced,
+        |selected: &u64| -> (out: Result<(), String>) requires *selected == lease
+            ensures out == cleanup
+        { cleanup },
+        |receipt_id: &u64, selected: &u64| -> (out: Result<(), String>)
+            requires *receipt_id == id, *selected == lease
+            ensures out == removal
+        { removal },
+    );
+    retirement_receipt(confirmed, outcome)
+}
+
 // A mount callback has separate permits for its lifetime and its backend entry.
 // Closing before backend admission rejects the entry even with a retained lease.
 fn close_before_mount_effect(state: &mut State)
