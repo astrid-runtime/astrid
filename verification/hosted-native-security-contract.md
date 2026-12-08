@@ -715,10 +715,12 @@ checks that both tables
 start empty, the old endpoint stays unavailable, and a fresh writable
 lease rejects the old credential. Issuance creates a fresh random token, and callback
 authentication compares its hash against the hash on the issued lease.
-With a new mount already published, the restart regression sends status,
-sync and revoke for the old ID through the management router. Each returns
-the correlated missing-mount error, and a status request for the new ID
-still succeeds.
+Before publishing a new mount, the restart regression sends status, sync
+and revoke for the old ID through the management router. Each returns the
+correlated missing-mount error, and both mount tables remain empty. The
+same old-ID requests still fail after publication, while a status request
+for the new ID succeeds. The Verus trace connects the empty-table check
+to management lookup and refusal for the old ID before publication.
 The same regression sends all ten supported callback operations using
 the old credential against the replacement listener over both wire
 versions. Each request returns an unauthorized outcome. The replacement
@@ -784,10 +786,13 @@ native adapter also waits for listener exit before observing the connection
 drain. The composition requires cleanup and confirmed removal for that
 lease and rejects the old credential at a replacement listener under
 those assumptions. The production credential check hashes the supplied
-token and passes that digest and the replacement's issued digest to the
-constant-time comparison. The theorem requires distinct digests and a
-comparison that rejects that exact pair. The native hash, fresh-token
-generation and constant-time implementation remain trusted.
+token and compares that digest with the replacement's issued digest. The
+proof obtains the installed digest from the checked issuance helper, then
+follows the original V2 request ID, credential and operation through
+decoding and admission. Distinct digest bytes yield an unauthorized result
+on the live replacement before dispatch chooses an operation. The proof
+assumes native hash and token generation behavior and correctness of the
+constant-time comparison.
 After acknowledgement, the old gate remains sealed and empty for any
 number of later attempts to admit a backend operation or poll a reply.
 Before sealing, the checked reply classifier permits only the exact fixed
