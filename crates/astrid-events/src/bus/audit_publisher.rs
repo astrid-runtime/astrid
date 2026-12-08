@@ -13,7 +13,7 @@ impl AuditPublisher {
     /// reject this authority.
     #[must_use]
     pub fn publish(&self, bus: &EventBus, event: AstridEvent) -> usize {
-        bus.publish_authorized(event, None, None, Vec::new(), Some(self))
+        bus.publish_authorized(event, None, None, Vec::new(), Some(self), None)
     }
 }
 

@@ -32,6 +32,8 @@ use super::handlers;
 use crate::Kernel;
 use crate::pair_token::DurablePairTokenStore;
 
+mod live_authority;
+
 async fn fixture() -> (TempDir, Arc<Kernel>) {
     let dir = tempfile::tempdir().expect("tempdir");
     let home = AstridHome::from_path(dir.path());

@@ -1,5 +1,5 @@
 use super::*;
-use rmcp::{ClientServiceExt as _, ServiceExt as _};
+use rmcp::ServiceExt as _;
 
 use crate::process_transport::OwnedProcessTransport;
 use crate::server_process::{build_unsandboxed_command, mcp_client_lifecycle, wrap_process_tree};
@@ -207,6 +207,7 @@ async fn modern_tool_call_drives_mrtr_through_astrid_elicitation() {
         .expect("server task should not panic");
 }
 
+/// Environment variable that selects the reluctant MCP subprocess fixture.
 async fn live_catalog_connection(name: &str) -> (McpService, tokio::task::JoinHandle<()>) {
     let (server_transport, client_transport) = tokio::io::duplex(8192);
     let server_task = tokio::spawn(async move {
@@ -300,9 +301,10 @@ async fn only_installed_connection_can_refresh_the_visible_tool_list() {
 }
 
 #[cfg(unix)]
-const RELUCTANT_FIXTURE_ENV: &str = "ASTRID_MCP_RELUCTANT_FIXTURE";
+pub(super) const RELUCTANT_FIXTURE_ENV: &str = "ASTRID_MCP_RELUCTANT_FIXTURE";
+/// Environment variable whose value is the descendant pid file path.
 #[cfg(unix)]
-const RELUCTANT_DESCENDANT_PID_ENV: &str = "ASTRID_MCP_DESCENDANT_PID_FILE";
+pub(super) const RELUCTANT_DESCENDANT_PID_ENV: &str = "ASTRID_MCP_DESCENDANT_PID_FILE";
 
 #[cfg(unix)]
 struct ReluctantMcpServer;
@@ -339,8 +341,9 @@ async fn reluctant_mcp_server_fixture() {
     std::future::pending::<()>().await;
 }
 
+/// Asserts that `pid` has exited, or remains only as a non-executable zombie.
 #[cfg(unix)]
-fn assert_process_terminated(pid: nix::unistd::Pid) {
+pub(super) fn assert_process_terminated(pid: nix::unistd::Pid) {
     use nix::errno::Errno;
     use nix::sys::signal::kill;
 
@@ -395,9 +398,13 @@ async fn failed_negotiation_waits_for_the_spawned_process() {
     .into();
     config.args.push(pid.to_string_lossy().into_owned());
     manager.add_server("failed-start", config).await.unwrap();
+    let registration = manager
+        .registration("failed-start")
+        .await
+        .expect("failed-start registration");
     let failure = tokio::time::timeout(
         std::time::Duration::from_secs(8),
-        manager.connect_server("failed-start", Arc::new(CapabilitiesHandler::new()), None),
+        manager.connect_server(&registration, Arc::new(CapabilitiesHandler::new()), None),
     )
     .await
     .unwrap()
@@ -488,7 +495,11 @@ async fn stop_awaits_rmcp_process_tree_termination() {
         .await
         .expect("register fixture server");
     manager
-        .connect_server("reluctant", Arc::new(CapabilitiesHandler::new()), None)
+        .connect_server(
+            &manager.registration("reluctant").await.unwrap(),
+            Arc::new(CapabilitiesHandler::new()),
+            None,
+        )
         .await
         .expect("connect real fixture MCP server");
 

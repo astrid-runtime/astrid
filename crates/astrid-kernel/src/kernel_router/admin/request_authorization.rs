@@ -134,6 +134,7 @@ pub(super) async fn authorize_admin_request(
             AdminRequestKind::QuotaSet { .. }
                 | AdminRequestKind::QuotaAssignUser { .. }
                 | AdminRequestKind::PairDeviceIssue { .. }
+                | AdminRequestKind::PairDeviceList { .. }
                 | AdminRequestKind::PairDeviceRevoke { .. }
         )
     {
@@ -164,19 +165,28 @@ async fn record_admin_success(
     .await;
 }
 
-/// Emit the event the gateway consumes only after the revoke handler finishes.
-pub(super) async fn record_pair_revoke_outcome(
+/// Record the profile operation's terminal outcome and retain live policy denials.
+pub(super) async fn record_pair_profile_outcome(
     kernel: &Arc<crate::Kernel>,
     context: &AdminAuthorizationContext<'_>,
-    body: &AdminResponseBody,
+    result: &Result<AdminResponseBody, super::pair_device_handlers::PairIssueError>,
 ) {
-    match body {
-        AdminResponseBody::PairDeviceRevoked { .. } => record_admin_success(kernel, context).await,
-        AdminResponseBody::Error(error) => {
+    use super::pair_device_handlers::PairIssueError;
+    match result {
+        Ok(
+            AdminResponseBody::PairDeviceListed(_) | AdminResponseBody::PairDeviceRevoked { .. },
+        ) => {
+            record_admin_success(kernel, context).await;
+        },
+        Err(PairIssueError::Unauthorized(error)) => {
+            record_admin_authorization_failure(kernel, context, error).await;
+        },
+        Ok(AdminResponseBody::Error(error))
+        | Err(PairIssueError::Internal(error) | PairIssueError::BadInput(error)) => {
             record_admin_request_failure(kernel, context, error).await;
         },
-        _ => {
-            record_admin_request_failure(kernel, context, "unexpected device revocation response")
+        Ok(_) => {
+            record_admin_request_failure(kernel, context, "unexpected device profile response")
                 .await;
         },
     }
