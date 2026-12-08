@@ -526,14 +526,14 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         let mut seen_reclaims = std::collections::HashSet::new();
         for entry in std::fs::read_dir(&directory)? {
             let entry = entry?;
             if observe_reclaim_entry(
                 &directory,
                 &entry.file_name(),
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 &mut seen_reclaims,
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 &canonical_directory,
@@ -629,7 +629,8 @@ fn inspect_mount_table(run: &Path) -> io::Result<(std::path::PathBuf, MountTable
 fn observe_reclaim_entry(
     directory: &Path,
     name: &std::ffi::OsStr,
-    #[cfg(windows)] seen_reclaims: &mut std::collections::HashSet<uuid::Uuid>,
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    seen_reclaims: &mut std::collections::HashSet<uuid::Uuid>,
     #[cfg(any(target_os = "linux", target_os = "macos"))] canonical_directory: &Path,
     #[cfg(any(target_os = "linux", target_os = "macos"))] mounts: &MountTable,
 ) -> bool {
@@ -640,7 +641,7 @@ fn observe_reclaim_entry(
     if !reclaim_observation_clear(canonical_directory, mounts, projection) {
         return true;
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     if !seen_reclaims.insert(projection) {
         return true;
     }

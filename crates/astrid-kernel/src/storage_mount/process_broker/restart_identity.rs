@@ -229,7 +229,7 @@ impl ProcessObservation {
         self is DifferentInstance || self is AbsentAtObservation || self is ExitedInstance
     }
 
-    fn original_instance_is_gone(&self) -> (gone: bool)
+    pub(super) fn original_instance_is_gone(&self) -> (gone: bool)
         ensures gone == self.gone(),
     {
         matches!(self, Self::DifferentInstance | Self::AbsentAtObservation | Self::ExitedInstance)
@@ -362,14 +362,14 @@ pub(super) fn move_under_rechecked_boundary<E, Before, Move, After>(
 }
 
 /// A saved checkpoint alone can retire records, but cannot authorize deleting a root.
-#[cfg(any(windows, test, verus_keep_ghost))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
 pub(super) enum ReclaimRootAction {
     RemoveRecordedRoot,
     FinishAbsentRoot,
     Preserve,
 }
 
-#[cfg(any(windows, test, verus_keep_ghost))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
 pub(super) fn classify_reclaim_root(root_present: bool, intent_present: bool)
     -> (action: ReclaimRootAction)
     ensures
@@ -385,7 +385,7 @@ pub(super) fn classify_reclaim_root(root_present: bool, intent_present: bool)
 }
 
 /// Admit terminal record removal only after fencing and rechecking root absence.
-#[cfg(any(windows, test, verus_keep_ghost))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
 pub(super) fn retire_after_root_absence<E, Fence, Observe, Retire>(
     fence: Fence, observe_absence: Observe, retire: Retire, occupied: E,
 ) -> (result: Result<(), E>)
@@ -416,7 +416,7 @@ pub(super) fn retire_after_root_absence<E, Fence, Observe, Retire>(
 }
 
 /// Keep the drain checkpoint discoverable until removal of the intent is durable.
-#[cfg(any(windows, test, verus_keep_ghost))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
 pub(super) fn retire_reclaim_records<T, E, Remove, FenceIntent, FenceCheckpoint>(
     intent: &T, checkpoint: &T, remove: Remove, fence_intent: FenceIntent,
     fence_checkpoint: FenceCheckpoint,

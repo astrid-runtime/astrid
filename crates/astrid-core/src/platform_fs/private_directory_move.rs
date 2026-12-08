@@ -141,10 +141,121 @@ pub fn remove_recorded_empty_private_child(
     directory.sync_all()
 }
 
+/// Check that every supplied child name is absent under the exact private parent.
+///
+/// # Errors
+/// Returns an error for invalid names, a changed parent, or a failed lookup.
+pub fn private_child_names_absent(
+    parent: &Path,
+    parent_id: DirectoryIdentity,
+    names: &[&str],
+) -> io::Result<bool> {
+    use nix::{errno::Errno, fcntl::AtFlags, sys::stat::fstatat};
+
+    let directory = open_existing_directory_no_follow(parent)?;
+    validate_open_private_directory_unix(&directory, parent)?;
+    if directory_identity_of_unix(&directory)? != parent_id {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "absence parent changed",
+        ));
+    }
+    for name in names {
+        validate_leaf(name)?;
+        match fstatat(&directory, *name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+            Err(Errno::ENOENT) => {},
+            Err(error) => return Err(nix_io_error(error)),
+            Ok(_) => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+/// Remove a private regular file with exact recorded contents and flush its parent.
+///
+/// The caller serializes live access to this private namespace. Only an absent
+/// leaf is accepted as an already completed removal.
+///
+/// # Errors
+/// Returns an error on changed parent, file identity, contents, permissions,
+/// a mount boundary, or a failed removal or sync.
+pub fn remove_matching_private_file(
+    parent: &Path,
+    parent_id: DirectoryIdentity,
+    name: &str,
+    expected: &[u8],
+) -> io::Result<()> {
+    use nix::{
+        errno::Errno,
+        fcntl::AtFlags,
+        sys::stat::{fstat, fstatat},
+        unistd::{UnlinkatFlags, unlinkat},
+    };
+
+    validate_leaf(name)?;
+    let directory = open_existing_directory_no_follow(parent)?;
+    validate_open_private_directory_unix(&directory, parent)?;
+    if directory_identity_of_unix(&directory)? != parent_id {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "receipt parent changed",
+        ));
+    }
+
+    let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK;
+    let mut file = match openat(&directory, name, flags, Mode::empty()) {
+        Ok(handle) => File::from(handle),
+        Err(Errno::ENOENT) => return directory.sync_all(),
+        Err(error) => return Err(nix_io_error(error)),
+    };
+    MountBoundary::new(&directory)?.validate(&file)?;
+    super::validate_open_private_file_unix(&file, &parent.join(name))?;
+    if super::read_private_bounded(&mut file, expected.len() as u64)? != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "recorded receipt contents changed",
+        ));
+    }
+    let held = fstat(&file).map_err(nix_io_error)?;
+    let named = fstatat(&directory, name, AtFlags::AT_SYMLINK_NOFOLLOW).map_err(nix_io_error)?;
+    if (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "recorded receipt identity changed",
+        ));
+    }
+    unlinkat(&directory, name, UnlinkatFlags::NoRemoveDir).map_err(nix_io_error)?;
+    match fstatat(&directory, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+        Err(Errno::ENOENT) => directory.sync_all(),
+        Err(error) => Err(nix_io_error(error)),
+        Ok(_) => Err(io::Error::other("receipt absence was not established")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::platform_fs::{ensure_private_directory, private_directory_identity};
+
+    #[test]
+    fn matching_receipt_removal_preserves_changed_bytes_and_accepts_absent_retry() {
+        let temporary = tempfile::tempdir().unwrap();
+        let parent = temporary.path().join("private");
+        ensure_private_directory(&parent).unwrap();
+        let parent_id = private_directory_identity(&parent).unwrap();
+        let receipt = parent.join("receipt");
+        super::super::atomic_write_private_file(&receipt, b"changed").unwrap();
+        let remove =
+            |bytes: &[u8]| remove_matching_private_file(&parent, parent_id, "receipt", bytes);
+        assert_eq!(
+            remove(b"initial").unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(std::fs::read(&receipt).unwrap(), b"changed");
+        remove(b"changed").unwrap();
+        remove(b"changed").unwrap();
+        assert!(!receipt.exists());
+    }
 
     #[test]
     fn recorded_removal_refuses_nonempty_and_different_directories() {
