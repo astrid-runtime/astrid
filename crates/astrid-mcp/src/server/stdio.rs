@@ -22,7 +22,7 @@ use crate::config::ServerConfig;
 use crate::error::McpError;
 use crate::error::McpResult;
 
-/// How [`super::ServerManager::connect_stdio_server`] may create the process.
+/// How [`super::ServerManager::start_stdio_server`] may create the process.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum NativeStdioLaunch {
     /// Explicit operator exclusion: direct, unsandboxed, inherits the daemon
@@ -130,11 +130,11 @@ mod tests {
             let mut config = ServerConfig::stdio(name, script.display().to_string());
             config.args = vec![marker.display().to_string()];
             assert!(!config.trusted);
-            manager.add_server(name, config).await.expect("register");
+            let registration = manager.register(name, config).await.expect("register");
 
             let connected = tokio::time::timeout(
                 Duration::from_secs(5),
-                manager.connect_server(name, Arc::new(CapabilitiesHandler::new()), None),
+                manager.connect_server(&registration, Arc::new(CapabilitiesHandler::new()), None),
             )
             .await
             .expect("untrusted connect hung after the admission gate");
@@ -162,8 +162,8 @@ mod tests {
         use crate::server::ServerManager;
 
         let manager = ServerManager::new(ServersConfig::default());
-        manager
-            .add_server(
+        let registration = manager
+            .register(
                 "trusted-exclusion",
                 ServerConfig::stdio("trusted-exclusion", "/usr/bin/true").trusted(),
             )
@@ -172,11 +172,7 @@ mod tests {
 
         let connected = tokio::time::timeout(
             Duration::from_secs(5),
-            manager.connect_server(
-                "trusted-exclusion",
-                Arc::new(CapabilitiesHandler::new()),
-                None,
-            ),
+            manager.connect_server(&registration, Arc::new(CapabilitiesHandler::new()), None),
         )
         .await
         .expect("trusted connect hung");
