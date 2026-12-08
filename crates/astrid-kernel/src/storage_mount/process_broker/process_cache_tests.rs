@@ -553,3 +553,47 @@ async fn cancelled_projection_request_keeps_ownership_at_each_lease_stage() {
         assert_projection_cleaned(&fixture, "cancelled during lease issuance").await;
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dropping_a_buffered_mount_result_keeps_cleanup_counted() {
+    let fixture = ProjectionFailureFixture::open(false).await;
+    let kernel = &fixture.kernel;
+    let (started, start) = tokio::sync::oneshot::channel();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let (finished, mut finish) = tokio::sync::oneshot::channel();
+    let mount = astrid_capsule::context::ProcessStorageMount::new_async(
+        "workspace".into(),
+        "owner".into(),
+        move || {
+            Box::pin(async move {
+                started.send(()).unwrap();
+                wait.await.unwrap();
+                finished.send(()).unwrap();
+            })
+        },
+    );
+    let (send, receive) = tokio::sync::oneshot::channel();
+    assert!(
+        send.send(PendingMount {
+            mount: Some(mount),
+            kernel: Arc::clone(kernel),
+            work: kernel.runtime_work.admit_owned().unwrap(),
+            executor: tokio::runtime::Handle::current(),
+        })
+        .is_ok()
+    );
+    drop(receive);
+
+    let budget = std::time::Duration::from_secs(3);
+    tokio::time::timeout(budget, start).await.unwrap().unwrap();
+    let mut drain = std::pin::pin!(kernel.runtime_work.close());
+    std::future::poll_fn(|cx| {
+        assert!(drain.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    release.send(()).unwrap();
+    tokio::time::timeout(budget, drain).await.unwrap();
+    finish.try_recv().unwrap();
+}

@@ -143,6 +143,38 @@ impl KernelProcessStorageMountBroker {
     }
 }
 
+/// Own an undelivered mount and its shutdown admission until the caller
+/// actually takes the result from the channel.
+#[cfg(any(unix, windows))]
+struct PendingMount {
+    mount: Option<astrid_capsule::context::ProcessStorageMount>,
+    kernel: Arc<Kernel>,
+    work: crate::runtime_work::OwnedWorkPermit,
+    executor: tokio::runtime::Handle,
+}
+
+#[cfg(any(unix, windows))]
+impl PendingMount {
+    fn claim(mut self) -> astrid_capsule::context::ProcessStorageMount {
+        self.mount.take().expect("pending process mount")
+    }
+}
+
+#[cfg(any(unix, windows))]
+impl Drop for PendingMount {
+    fn drop(&mut self) {
+        if let Some(mount) = self.mount.take() {
+            let work = self.work.clone();
+            let kernel = Arc::clone(&self.kernel);
+            self.executor.spawn(async move {
+                mount.close_async().await;
+                drop(kernel);
+                drop(work);
+            });
+        }
+    }
+}
+
 #[cfg(any(unix, windows))]
 #[async_trait::async_trait]
 impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorageMountBroker {
@@ -178,17 +210,23 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
         let principal = principal.clone();
         let (send, receive) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            let _work = work;
             let result = broker
                 .mount_owned(&kernel, &principal, principal_uid, || send.is_closed())
                 .await;
-            if let Err(Ok(mount)) = send.send(result) {
-                mount.close_async().await;
-            }
+            let result = result.map(|mount| PendingMount {
+                mount: Some(mount),
+                kernel,
+                work,
+                executor: tokio::runtime::Handle::current(),
+            });
+            // On a closed receiver this drops the pending result here.
+            // A receiver that is dropped after send drops the same guard.
+            let _ = send.send(result);
         });
         receive
             .await
             .map_err(|_| "process storage mount task stopped".to_owned())?
+            .map(PendingMount::claim)
     }
 }
 
