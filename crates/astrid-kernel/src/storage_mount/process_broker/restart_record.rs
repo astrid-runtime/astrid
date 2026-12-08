@@ -8,7 +8,8 @@ use super::PreparedProcessMount;
 use super::process_identity::parent_start_identity;
 use super::restart_identity::{
     MountpointObservation, PROVIDER_RECEIPT_VERSION, ProcessObservation, ProviderReceiptFields,
-    RECORD_VERSION, classify_process, matches_provider, mountpoint_identities,
+    RECORD_VERSION, all_recorded_processes_gone, classify_process, matches_provider,
+    mountpoint_identities,
 };
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::restart_mount_table::{MountObservation, MountTable};
@@ -230,7 +231,7 @@ fn inspect_provider_receipt(
     role: ProviderRole,
     #[cfg(any(target_os = "linux", target_os = "macos"))] mounts: &MountTable,
     #[cfg(any(target_os = "linux", target_os = "macos"))] canonical_root: &Path,
-) {
+) -> Option<ProcessObservation> {
     match read_provider_receipt(root, record, role) {
         Ok(receipt) => {
             #[cfg(target_os = "linux")]
@@ -243,10 +244,11 @@ fn inspect_provider_receipt(
                 &canonical_root.join(role.mountpoint_name()),
                 &super::super::private_mount_resource_root().join(receipt.mount_id.to_string()),
             );
+            let observation = observe_process(receipt.pid, &receipt.start);
             tracing::warn!(
                 projection = %receipt.projection, ?role,
                 mount_id = %receipt.mount_id, provider_pid = receipt.pid,
-                provider_observation = ?observe_process(receipt.pid, &receipt.start),
+                provider_observation = ?observation,
                 "Found a retained projection provider receipt"
             );
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -254,11 +256,15 @@ fn inspect_provider_receipt(
                 projection = %receipt.projection, ?role, source_matches,
                 "Compared the native mount source with the retained lease"
             );
+            Some(observation)
         },
-        Err(error) => tracing::warn!(
-            projection = %record.projection, ?role, %error,
-            "Retained projection provider receipt is unavailable"
-        ),
+        Err(error) => {
+            tracing::warn!(
+                projection = %record.projection, ?role, %error,
+                "Retained projection provider receipt is unavailable"
+            );
+            None
+        },
     }
 }
 
@@ -319,6 +325,48 @@ pub(super) fn record_provider(
     )
 }
 
+fn report_process_lifetime(
+    root: &Path,
+    record: &LaunchRecord,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] mounts: &MountTable,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] canonical_root: &Path,
+) -> ProcessObservation {
+    let observe_provider = |role: ProviderRole| {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if mounts.at(&canonical_root.join(role.receipt_name())) != MountObservation::Absent {
+            return None;
+        }
+        inspect_provider_receipt(
+            root,
+            record,
+            role,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            mounts,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            canonical_root,
+        )
+    };
+    let daemon = record.observe_parent();
+    let has_shared = record.mountpoints.fleet_shared.is_some();
+    let all_processes_gone = all_recorded_processes_gone(
+        &daemon,
+        observe_provider(ProviderRole::Workspace),
+        observe_provider(ProviderRole::Owner),
+        if has_shared {
+            observe_provider(ProviderRole::Shared)
+        } else {
+            None
+        },
+        has_shared,
+    );
+    tracing::debug!(
+        projection = %record.projection,
+        parent_observation = ?daemon, all_processes_gone,
+        "Observed retained projection process lifetime"
+    );
+    daemon
+}
+
 /// Inspect surviving launch records while native boot owns the home singleton.
 /// Resource removal requires separate provider and filesystem evidence.
 pub(crate) fn inspect_previous_launches(run: &Path) {
@@ -363,31 +411,14 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
             let result = read_launch(&root);
             match result {
                 Ok(record) => {
-                    for role in [
-                        ProviderRole::Workspace,
-                        ProviderRole::Owner,
-                        ProviderRole::Shared,
-                    ] {
-                        if role == ProviderRole::Shared && record.mountpoints.fleet_shared.is_none()
-                        {
-                            continue;
-                        }
+                    let daemon = report_process_lifetime(
+                        &root,
+                        &record,
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
-                        if mounts.at(&canonical_root.join(role.receipt_name()))
-                            != MountObservation::Absent
-                        {
-                            continue;
-                        }
-                        inspect_provider_receipt(
-                            &root,
-                            &record,
-                            role,
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
-                            &mounts,
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
-                            &canonical_root,
-                        );
-                    }
+                        &mounts,
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        &canonical_root,
+                    );
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     if !record.report_native_mounts(&canonical_root, &mounts) {
                         continue;
@@ -400,7 +431,7 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
                     fleet_shared = ?record.mountpoints.fleet_shared.map(|identity| {
                         record.observe_mountpoint(&root, SHARED_MOUNTPOINT, identity)
                     }),
-                    parent_observation = ?record.observe_parent(),
+                    parent_observation = ?daemon,
                     "Found a retained process projection launch at startup"
                     );
                 },
@@ -482,6 +513,82 @@ fn read_launch(root: &Path) -> io::Result<LaunchRecord> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_requires_a_known_exit_for_every_applicable_provider() {
+        use ProcessObservation::{DifferentInstance, SameInstance, Unavailable};
+        for (daemon, workspace, owner, shared, has_shared, expected) in [
+            (
+                DifferentInstance,
+                Some(DifferentInstance),
+                Some(DifferentInstance),
+                None,
+                false,
+                true,
+            ),
+            (
+                DifferentInstance,
+                Some(DifferentInstance),
+                Some(DifferentInstance),
+                Some(DifferentInstance),
+                true,
+                true,
+            ),
+            (
+                SameInstance,
+                Some(DifferentInstance),
+                Some(DifferentInstance),
+                None,
+                false,
+                false,
+            ),
+            (
+                Unavailable,
+                Some(DifferentInstance),
+                Some(DifferentInstance),
+                None,
+                false,
+                false,
+            ),
+            (
+                DifferentInstance,
+                None,
+                Some(DifferentInstance),
+                None,
+                false,
+                false,
+            ),
+            (
+                DifferentInstance,
+                Some(DifferentInstance),
+                Some(Unavailable),
+                None,
+                false,
+                false,
+            ),
+            (
+                DifferentInstance,
+                Some(DifferentInstance),
+                Some(DifferentInstance),
+                None,
+                true,
+                false,
+            ),
+            (
+                DifferentInstance,
+                Some(DifferentInstance),
+                Some(DifferentInstance),
+                Some(SameInstance),
+                true,
+                false,
+            ),
+        ] {
+            assert_eq!(
+                all_recorded_processes_gone(&daemon, workspace, owner, shared, has_shared),
+                expected
+            );
+        }
+    }
 
     fn prepare_test_layout(root: &Path) -> PreparedProcessMount {
         super::super::prepare_process_mount_layout(root, super::super::StateOwner::System).unwrap()

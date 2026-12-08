@@ -185,6 +185,50 @@ pub(super) enum ProcessObservation {
     Unavailable,
 }
 
+impl ProcessObservation {
+    pub(super) open spec fn gone(self) -> bool {
+        self is DifferentInstance || self is AbsentAtObservation || self is ExitedInstance
+    }
+
+    fn original_instance_is_gone(&self) -> (gone: bool)
+        ensures gone == self.gone(),
+    {
+        matches!(self, Self::DifferentInstance | Self::AbsentAtObservation | Self::ExitedInstance)
+    }
+}
+
+pub(super) open spec fn observed_gone(observation: Option<ProcessObservation>) -> bool {
+    observation matches Some(process) && process.gone()
+}
+
+fn provider_instance_is_gone(observation: Option<ProcessObservation>) -> (gone: bool)
+    ensures gone == observed_gone(observation),
+{
+    match observation {
+        Some(process) => process.original_instance_is_gone(),
+        None => false,
+    }
+}
+
+/// Require positive evidence for the original daemon and each applicable provider.
+pub(super) fn all_recorded_processes_gone(
+    daemon: &ProcessObservation,
+    workspace: Option<ProcessObservation>,
+    owner: Option<ProcessObservation>,
+    shared: Option<ProcessObservation>,
+    has_shared: bool,
+) -> (gone: bool)
+    ensures gone == (
+        daemon.gone() && observed_gone(workspace) && observed_gone(owner)
+        && (!has_shared || observed_gone(shared))
+    ),
+{
+    daemon.original_instance_is_gone()
+        && provider_instance_is_gone(workspace)
+        && provider_instance_is_gone(owner)
+        && (!has_shared || provider_instance_is_gone(shared))
+}
+
 /// Keep an unavailable lookup distinct from a positive observation of PID reuse.
 pub(super) fn classify_process(
     expected: &str, observed: Option<&str>, pid_absent: bool, exited: bool,

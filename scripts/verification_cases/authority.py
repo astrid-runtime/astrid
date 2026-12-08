@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart ignores the missing Fleet provider observation",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "        && (!has_shared || provider_instance_is_gone(shared))\n", ""),
+        ),
+        (
             "restart accepts a projection source obscured by a stacked mount",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(text, "if another_row {\n        return false;\n    }", ""),

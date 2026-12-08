@@ -359,7 +359,10 @@ path selected when the lease was issued. The native snapshot only supplies
 that path from an `astridfs` row. The native adapters supply the observed source
 bytes and identify whether a second exact row exists. The source is a label
 observed in a mount snapshot. It supplies no stable
-handle or proof of custody for detachment. The native process lookup supplies point-in-time
+handle or proof of custody for detachment. The checked process-set decision requires positive evidence that the original
+daemon, workspace provider, owner provider and applicable Fleet provider are
+gone. Missing, malformed or unreadable receipts cannot satisfy that decision.
+The native process lookup supplies point-in-time
 evidence. All retained resources remain in place. Verified provider custody,
 physical detachment and restart-time removal remain open.
 
