@@ -12,7 +12,9 @@ use wasmtime::component::Resource;
 
 use super::TcpListenerSlot;
 use crate::audit_sink::{HostAuditEvent, HostAuditOutcome, HostAuditSink};
-use crate::engine::wasm::bindings::astrid::io::poll::Host as PollHost;
+use crate::engine::wasm::bindings::astrid::io::poll::{
+    ErrorCode as PollErrorCode, Host as PollHost, HostPollable, Pollable,
+};
 use crate::engine::wasm::bindings::astrid::net::host::{
     ErrorCode, Host as _, HostTcpListener, TcpListener,
 };
@@ -81,6 +83,14 @@ struct Prepared {
 }
 
 async fn prepare() -> Prepared {
+    open_prepared(true).await
+}
+
+async fn prepare_idle() -> Prepared {
+    open_prepared(false).await
+}
+
+async fn open_prepared(queue_peer: bool) -> Prepared {
     let home = tempfile::tempdir().expect("device profile home");
     let audit = Arc::new(AcceptAudit::default());
     let mut state = minimal_host_state(tokio::runtime::Handle::current());
@@ -101,15 +111,21 @@ async fn prepare() -> Prepared {
             .expect("listener slot");
         Arc::clone(&slot.listener)
     };
-    let client = tokio::net::TcpStream::connect(raw.local_addr().expect("listener address"))
-        .await
-        .expect("queue connection");
+    let client = if queue_peer {
+        Some(
+            tokio::net::TcpStream::connect(raw.local_addr().expect("listener address"))
+                .await
+                .expect("queue connection"),
+        )
+    } else {
+        None
+    };
     Prepared {
         state,
         listener,
         rep,
         audit,
-        client: Some(client),
+        client,
         raw,
         key,
         principal,
@@ -390,4 +406,469 @@ async fn second_live_device_completes_listener_effects() {
     );
     assert!(pending_published(&prepared.state, prepared.rep));
     let _ = (prepared.listener, pollable);
+}
+
+const PARK_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[derive(Clone, Copy)]
+enum ParkedDirect {
+    Accept,
+    PollAccept,
+}
+
+fn arm_gate(state: &mut HostState, rep: u32) -> Arc<super::tcp_listener::AcceptGate> {
+    let gate = super::tcp_listener::AcceptGate::new();
+    let slot = state
+        .resource_table
+        .get_mut::<TcpListenerSlot>(&Resource::new_borrow(rep))
+        .expect("listener slot");
+    slot.binding.arm_accept_gate(Arc::clone(&gate));
+    gate
+}
+
+fn arm_delivery_gate(state: &mut HostState, rep: u32) -> Arc<super::tcp_listener::AcceptGate> {
+    let gate = super::tcp_listener::AcceptGate::new();
+    let slot = state
+        .resource_table
+        .get_mut::<TcpListenerSlot>(&Resource::new_borrow(rep))
+        .expect("listener slot");
+    slot.binding.arm_reserved_delivery_gate(Arc::clone(&gate));
+    gate
+}
+
+fn assert_streams_idle(state: &HostState) {
+    assert_eq!(
+        state
+            .capsule_net_stream_count
+            .load(std::sync::atomic::Ordering::Acquire),
+        0,
+        "capsule stream quota was left reserved"
+    );
+    assert_eq!(
+        state
+            .local_net_stream_count
+            .load(std::sync::atomic::Ordering::Acquire),
+        0,
+        "local stream quota was left reserved"
+    );
+    assert_eq!(state.net_stream_count, 0, "a denied listener took a stream");
+}
+
+async fn assert_peer_closed(mut client: tokio::net::TcpStream) {
+    let mut buf = [0u8; 1];
+    let read =
+        tokio::time::timeout(std::time::Duration::from_millis(500), client.read(&mut buf)).await;
+    assert!(
+        matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+        "denied accept kept the socket open: {read:?}"
+    );
+}
+
+fn replace_saved_registration(
+    cache: &crate::profile_cache::PrincipalProfileCache,
+    principal: &astrid_core::PrincipalId,
+    captured: uuid::Uuid,
+) {
+    use astrid_core::profile::{DeviceKey, DeviceScope, PrincipalProfile};
+    let home = cache.home().clone();
+    let mut profile = PrincipalProfile::load_required(&home, principal).expect("profile");
+    let fresh = DeviceKey::new("a".repeat(64), DeviceScope::Full, None, 0);
+    let stored = uuid::Uuid::from(fresh.registration_id.expect("registration"));
+    assert_ne!(
+        stored, captured,
+        "replacement reused the captured registration"
+    );
+    assert_eq!(
+        fresh.key_id,
+        profile
+            .auth
+            .public_keys
+            .first()
+            .expect("paired device")
+            .key_id,
+        "replacement changed the fingerprint"
+    );
+    profile.auth.public_keys = vec![fresh];
+    profile
+        .save(&home, principal)
+        .expect("save replaced registration");
+    cache.invalidate(principal);
+}
+
+fn captured_registration(state: &HostState) -> uuid::Uuid {
+    state
+        .caller_context
+        .as_ref()
+        .expect("signed caller")
+        .device_registration_id
+        .expect("captured registration")
+}
+
+async fn finish_parked<T>(
+    gate: &super::tcp_listener::AcceptGate,
+    retire: impl std::future::Future<Output = ()> + Send + 'static,
+    call: tokio::task::JoinHandle<T>,
+) -> T {
+    tokio::time::timeout(PARK_BOUND, gate.wait_entered())
+        .await
+        .expect("parked listener call did not reach the pre-accept gate");
+    let retired = tokio::spawn(retire);
+    gate.release();
+    let (retired, call) = tokio::time::timeout(PARK_BOUND, async { tokio::join!(retired, call) })
+        .await
+        .expect("device retirement and the parked listener call did not both finish");
+    retired.expect("retire task");
+    call.expect("listener task")
+}
+
+async fn retirement_ends_parked_direct(kind: ParkedDirect) {
+    let mut prepared = prepare_idle().await;
+    let gate = arm_gate(&mut prepared.state, prepared.rep);
+    let sessions = prepared.state.device_sessions.clone();
+    let principal = prepared.principal.clone();
+    let key = prepared.key.clone();
+    let rep = prepared.rep;
+    let mut state = prepared.state;
+    let call = tokio::spawn(async move {
+        let result = tokio::task::block_in_place(|| match kind {
+            ParkedDirect::Accept => {
+                HostTcpListener::accept(&mut state, Resource::new_borrow(rep)).map(Some)
+            },
+            ParkedDirect::PollAccept => {
+                HostTcpListener::poll_accept(&mut state, Resource::new_borrow(rep), 60_000)
+            },
+        });
+        (state, result)
+    });
+    let (state, result) = finish_parked(
+        &gate,
+        async move {
+            sessions
+                .retire(&principal, &key)
+                .await
+                .expect("retire device");
+        },
+        call,
+    )
+    .await;
+    assert!(
+        matches!(result, Err(ErrorCode::CapabilityDenied)),
+        "parked listener call returned {result:?}, expected capability-denied"
+    );
+    assert!(
+        !pending_published(&state, rep),
+        "retirement published a socket"
+    );
+    assert_streams_idle(&state);
+    assert_eq!(
+        prepared.audit.counts(),
+        (0, 1),
+        "retirement must record exactly one denial"
+    );
+    prepared.state = state;
+    assert_key_still_paired(&prepared);
+    let _ = prepared.listener;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retirement_ends_parked_accept() {
+    retirement_ends_parked_direct(ParkedDirect::Accept).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retirement_ends_parked_poll_accept() {
+    retirement_ends_parked_direct(ParkedDirect::PollAccept).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retirement_ends_parked_io_poll() {
+    let mut prepared = prepare_idle().await;
+    let gate = arm_gate(&mut prepared.state, prepared.rep);
+    let pollable = HostTcpListener::subscribe_readiness(
+        &mut prepared.state,
+        Resource::new_borrow(prepared.rep),
+    )
+    .expect("registration is current at subscribe");
+    let poll_rep = pollable.rep();
+    let sessions = prepared.state.device_sessions.clone();
+    let principal = prepared.principal.clone();
+    let key = prepared.key.clone();
+    let rep = prepared.rep;
+    let mut state = prepared.state;
+    let call = tokio::spawn(async move {
+        let result = tokio::task::block_in_place(|| {
+            HostPollable::block(&mut state, Resource::<Pollable>::new_borrow(poll_rep))
+        });
+        (state, result)
+    });
+    let (state, result) = finish_parked(
+        &gate,
+        async move {
+            sessions
+                .retire(&principal, &key)
+                .await
+                .expect("retire device");
+        },
+        call,
+    )
+    .await;
+    assert!(
+        matches!(result, Err(PollErrorCode::Unknown(ref message)) if message == "caller device is not current"),
+        "parked io poll returned {result:?}"
+    );
+    assert!(
+        !pending_published(&state, rep),
+        "retirement published a socket"
+    );
+    assert_streams_idle(&state);
+    assert!(
+        prepared.audit.counts().1 <= 1,
+        "io poll recorded more than one denial: {:?}",
+        prepared.audit.counts()
+    );
+    prepared.state = state;
+    assert_key_still_paired(&prepared);
+    let _ = (prepared.listener, pollable);
+}
+
+async fn registration_replaced_during_fresh(poll: bool) {
+    let mut prepared = prepare().await;
+    let gate = arm_gate(&mut prepared.state, prepared.rep);
+    let cache = std::sync::Arc::clone(
+        prepared
+            .state
+            .profile_cache
+            .as_ref()
+            .expect("profile cache"),
+    );
+    let principal = prepared.principal.clone();
+    let captured = captured_registration(&prepared.state);
+    let rep = prepared.rep;
+    let mut state = prepared.state;
+    let call = tokio::spawn(async move {
+        let result = tokio::task::block_in_place(|| {
+            if poll {
+                HostTcpListener::poll_accept(&mut state, Resource::new_borrow(rep), 5_000)
+            } else {
+                HostTcpListener::accept(&mut state, Resource::new_borrow(rep)).map(Some)
+            }
+        });
+        (state, result)
+    });
+    tokio::time::timeout(PARK_BOUND, gate.wait_entered())
+        .await
+        .expect("fresh accept did not reach the pre-accept gate");
+    replace_saved_registration(&cache, &principal, captured);
+    gate.release();
+    let (state, result) = tokio::time::timeout(PARK_BOUND, call)
+        .await
+        .expect("registration replaced during accept did not finish")
+        .expect("listener task");
+    assert!(
+        matches!(result, Err(ErrorCode::CapabilityDenied)),
+        "replaced registration delivered a socket: {result:?}"
+    );
+    assert!(
+        !pending_published(&state, rep),
+        "replaced registration left a socket pending"
+    );
+    assert_streams_idle(&state);
+    assert_eq!(
+        prepared.audit.counts(),
+        (0, 1),
+        "replaced registration must record exactly one denial"
+    );
+    assert_peer_closed(prepared.client.take().expect("queued client")).await;
+    prepared.state = state;
+    assert_key_still_paired(&prepared);
+    let _ = prepared.listener;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replaced_registration_during_accept_denies_once() {
+    registration_replaced_during_fresh(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replaced_registration_during_poll_accept_denies_once() {
+    registration_replaced_during_fresh(true).await;
+}
+
+fn reserve_queued(state: &mut HostState, rep: u32) {
+    let pollable = HostTcpListener::subscribe_readiness(state, Resource::new_borrow(rep))
+        .expect("registration is current at subscribe");
+    let listener_rep = pollable.rep();
+    let indices = tokio::task::block_in_place(|| {
+        PollHost::poll(state, vec![Resource::new_borrow(listener_rep)])
+    })
+    .expect("readiness poll");
+    assert!(
+        indices.contains(&0),
+        "queued connection did not become ready: {indices:?}"
+    );
+    assert!(
+        pending_published(state, rep),
+        "readiness did not reserve the socket"
+    );
+    let _ = pollable;
+}
+
+async fn registration_replaced_during_delivery(poll: bool) {
+    let mut prepared = prepare().await;
+    reserve_queued(&mut prepared.state, prepared.rep);
+    let gate = arm_delivery_gate(&mut prepared.state, prepared.rep);
+    let cache = std::sync::Arc::clone(
+        prepared
+            .state
+            .profile_cache
+            .as_ref()
+            .expect("profile cache"),
+    );
+    let principal = prepared.principal.clone();
+    let captured = captured_registration(&prepared.state);
+    let rep = prepared.rep;
+    let mut state = prepared.state;
+    let call = tokio::spawn(async move {
+        let result = tokio::task::block_in_place(|| {
+            if poll {
+                HostTcpListener::poll_accept(&mut state, Resource::new_borrow(rep), 0)
+            } else {
+                HostTcpListener::accept(&mut state, Resource::new_borrow(rep)).map(Some)
+            }
+        });
+        (state, result)
+    });
+    tokio::time::timeout(PARK_BOUND, gate.wait_entered())
+        .await
+        .expect("reserved delivery did not reach the recheck gate");
+    replace_saved_registration(&cache, &principal, captured);
+    gate.release();
+    let (state, result) = tokio::time::timeout(PARK_BOUND, call)
+        .await
+        .expect("registration replaced during delivery did not finish")
+        .expect("listener task");
+    assert!(
+        matches!(result, Err(ErrorCode::CapabilityDenied)),
+        "replaced registration during delivery delivered a socket: {result:?}"
+    );
+    assert!(
+        !pending_published(&state, rep),
+        "delivery denial left the reserved socket pending"
+    );
+    assert_streams_idle(&state);
+    assert_eq!(
+        prepared.audit.counts().1,
+        1,
+        "delivery denial must be recorded exactly once: {:?}",
+        prepared.audit.counts()
+    );
+    assert_peer_closed(prepared.client.take().expect("queued client")).await;
+    prepared.state = state;
+    assert_key_still_paired(&prepared);
+    let _ = prepared.listener;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replaced_registration_during_reserved_accept_releases() {
+    registration_replaced_during_delivery(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replaced_registration_during_reserved_poll_accept_releases() {
+    registration_replaced_during_delivery(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stale_subscribe_readiness_denies_once() {
+    let mut prepared = prepare().await;
+    replace_registration(&mut prepared.state);
+    let result = HostTcpListener::subscribe_readiness(
+        &mut prepared.state,
+        Resource::new_borrow(prepared.rep),
+    );
+    assert!(
+        result.is_err(),
+        "stale subscribe_readiness was admitted: {result:?}"
+    );
+    assert_eq!(
+        prepared.audit.counts(),
+        (0, 1),
+        "stale subscribe must record exactly one denial"
+    );
+    let _ = prepared.listener;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn non_listener_poll_releases_device_session() {
+    let mut prepared = prepare_idle().await;
+    let preflight = prepared
+        .state
+        .begin_device_operation()
+        .expect("fixture binds a device session");
+    assert!(preflight.is_some(), "fixture did not take a device session");
+    drop(preflight);
+    let ready_resource = prepared
+        .state
+        .resource_table
+        .push(ReadyNow)
+        .expect("ready pollable");
+    let ready_pollable =
+        wasmtime_wasi::p2::subscribe(&mut prepared.state.resource_table, ready_resource)
+            .expect("ready subscription");
+    let indices = tokio::task::block_in_place(|| {
+        PollHost::poll(
+            &mut prepared.state,
+            vec![Resource::new_borrow(ready_pollable.rep())],
+        )
+    })
+    .expect("non-listener poll");
+    assert_eq!(indices, vec![0]);
+    let sessions = prepared.state.device_sessions.clone();
+    let principal = prepared.principal.clone();
+    let key = prepared.key.clone();
+    tokio::time::timeout(PARK_BOUND, sessions.retire(&principal, &key))
+        .await
+        .expect("retire did not finish after a non-listener poll returned")
+        .expect("retire device");
+    let _ = prepared.listener;
+}
+
+async fn denied_call_releases_reserved_socket(poll: bool) {
+    let mut prepared = prepare().await;
+    reserve_queued(&mut prepared.state, prepared.rep);
+    replace_registration(&mut prepared.state);
+    let rep = prepared.rep;
+    let result = tokio::task::block_in_place(|| {
+        if poll {
+            HostTcpListener::poll_accept(&mut prepared.state, Resource::new_borrow(rep), 0)
+        } else {
+            HostTcpListener::accept(&mut prepared.state, Resource::new_borrow(rep)).map(Some)
+        }
+    });
+    assert!(
+        matches!(result, Err(ErrorCode::CapabilityDenied)),
+        "device denial returned {result:?}"
+    );
+    assert!(
+        !pending_published(&prepared.state, rep),
+        "denied accept left the reserved socket pending"
+    );
+    assert_streams_idle(&prepared.state);
+    assert_eq!(
+        prepared.audit.counts().1,
+        1,
+        "device denial must be recorded exactly once: {:?}",
+        prepared.audit.counts()
+    );
+    let _ = prepared.listener;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn denied_accept_releases_a_reserved_socket() {
+    denied_call_releases_reserved_socket(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn denied_poll_accept_releases_a_reserved_socket() {
+    denied_call_releases_reserved_socket(true).await;
 }
