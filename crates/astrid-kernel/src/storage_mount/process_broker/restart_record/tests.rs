@@ -451,6 +451,66 @@ fn observes_windows_pid_absence_after_releasing_the_child_handle() {
     ));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a private mount namespace with CAP_SYS_ADMIN"]
+fn bind_mount_restart_observes_descriptor_identity_and_attachment_parent() {
+    use super::super::restart_identity::confirm_linux_mount_id;
+    use astrid_core::platform_fs::mount_test_fixtures::{BindMount, require_private_namespace};
+    use std::process::Command;
+
+    require_private_namespace();
+    let temporary = tempfile::tempdir().unwrap();
+    let parent = temporary.path().canonicalize().unwrap();
+    let child = parent.join("workspace");
+    std::fs::create_dir(&child).unwrap();
+    let _parent_mount = BindMount::attach(&parent).unwrap();
+    let parent_id = opened_mount_id(&parent).unwrap();
+    let confirms =
+        |expected| confirm_linux_mount_id(Some(expected), || opened_mount_id(&child)).unwrap();
+    assert!(confirms(parent_id));
+
+    let mut child_mount = BindMount::attach(&child).unwrap();
+    let mounted_id = opened_mount_id(&child).unwrap();
+    assert_ne!(mounted_id, parent_id);
+    assert!(confirms(mounted_id));
+    assert!(!confirms(parent_id));
+    let mounts = MountTable::read().unwrap();
+    assert_eq!(mounts.at(&child), MountObservation::Mounted);
+    assert!(mounts.mount_has_nonshared_parent(mounted_id));
+
+    // Only the isolated fixture changes propagation, and cleanup unmounts the
+    // child before dropping its parent fixture.
+    assert!(
+        Command::new("mount")
+            .arg("--make-shared")
+            .arg(&parent)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        !MountTable::read()
+            .unwrap()
+            .mount_has_nonshared_parent(mounted_id)
+    );
+    assert!(
+        Command::new("mount")
+            .arg("--make-private")
+            .arg(&parent)
+            .status()
+            .unwrap()
+            .success()
+    );
+    child_mount.unmount().unwrap();
+    assert!(confirms(parent_id));
+    assert!(!confirms(mounted_id));
+    assert_eq!(
+        MountTable::read().unwrap().at(&child),
+        MountObservation::Absent
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn reader_refuses_redirected_and_oversized_records() {
