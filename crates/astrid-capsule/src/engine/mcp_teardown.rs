@@ -70,10 +70,12 @@ pub(super) struct ActivationGuard {
 
 impl Drop for ActivationGuard {
     fn drop(&mut self) {
+        // A panicked holder poisons the lifecycle lock. Drop must not panic,
+        // and cleanup still has to observe that the hold is gone.
         self.state
             .lifecycle
             .lock()
-            .expect("MCP teardown lock poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .activation_held = false;
         self.state.activation_released.notify_waiters();
     }
@@ -376,5 +378,32 @@ mod tests {
         assert_eq!(teardown.server_id(), None);
         teardown.wait().await;
         assert_eq!(ops.attempts.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn dropping_a_guard_releases_a_poisoned_hold() {
+        let ops = Arc::new(LatePublication {
+            attempts: AtomicUsize::new(0),
+            running: AtomicBool::new(false),
+        });
+        let teardown = McpTeardown::with_ops(ops);
+        let activation = teardown
+            .register("capsule:poison".to_string())
+            .expect("open phase accepts the registration");
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = teardown.state.lifecycle.lock().expect("lock before poison");
+            panic!("poison the teardown lock");
+        }));
+        assert!(
+            panicked.is_err(),
+            "the holder must panic to poison the lock"
+        );
+        drop(activation);
+        let lifecycle = teardown
+            .state
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(!lifecycle.activation_held);
     }
 }
