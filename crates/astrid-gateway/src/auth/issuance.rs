@@ -2,6 +2,8 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use astrid_core::PrincipalId;
+use base64::Engine;
+use ed25519_dalek::{Signer, SigningKey};
 
 use super::{mint_bearer_scoped, verify_bearer};
 use crate::error::GatewayError;
@@ -31,6 +33,33 @@ fn device_fence(state: &GatewayState, principal: &PrincipalId, key_id: &str) -> 
     legacy.max(owner)
 }
 
+/// Mint a bearer bound to one persisted device registration.
+///
+/// The registration segment is the canonical hyphenated UUID, not base64.
+#[must_use]
+pub(crate) fn mint_bearer_registered(
+    signer: &SigningKey,
+    principal: &PrincipalId,
+    key_id: &str,
+    registration: uuid::Uuid,
+    lifetime_secs: u64,
+) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let expires = now.saturating_add(lifetime_secs);
+    let request_owner = astrid_events::ipc::RequestOwnerId::generate();
+    let registration = registration.as_hyphenated().to_string();
+    let msg = format!("{principal}:{now}:{expires}:{key_id}:{registration}:{request_owner}");
+    let sig: ed25519_dalek::Signature = signer.sign(msg.as_bytes());
+    let p_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(principal.as_str());
+    let i_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(now.to_string());
+    let e_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(expires.to_string());
+    let k_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key_id);
+    let s_hex = hex::encode(sig.to_bytes());
+    format!("{p_b64}.{i_b64}.{e_b64}.{k_b64}.{registration}.{request_owner}.{s_hex}")
+}
+
 /// Issue a usable bearer after a successful same-key re-pair. Revocation
 /// fences have whole-second precision, so a new registration in that same
 /// second must wait for the next epoch before its bearer can be issued. The
@@ -39,6 +68,7 @@ pub(crate) async fn mint_live_device_bearer(
     state: &GatewayState,
     principal: &PrincipalId,
     key_id: &str,
+    registration: Option<uuid::Uuid>,
 ) -> Result<IssuedDeviceBearer, GatewayError> {
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(2))
@@ -82,12 +112,21 @@ pub(crate) async fn mint_live_device_bearer(
             return Err(GatewayError::Unauthorized);
         }
         if now.as_secs() > fence {
-            let bearer = mint_bearer_scoped(
-                &state.signing.signer,
-                principal,
-                key_id,
-                state.config.session_lifetime_secs,
-            );
+            let bearer = match registration {
+                Some(id) => mint_bearer_registered(
+                    &state.signing.signer,
+                    principal,
+                    key_id,
+                    id,
+                    state.config.session_lifetime_secs,
+                ),
+                None => mint_bearer_scoped(
+                    &state.signing.signer,
+                    principal,
+                    key_id,
+                    state.config.session_lifetime_secs,
+                ),
+            };
             let verified = verify_bearer(state, &bearer)?;
             if state
                 .revoked_at
@@ -145,13 +184,42 @@ mod tests {
             .insert(key_id.to_owned(), revoked_at);
         assert!(verify_bearer(&state, &prior_bearer).is_err());
 
-        let issued = mint_live_device_bearer(&state, &principal, key_id)
+        let issued = mint_live_device_bearer(&state, &principal, key_id, None)
             .await
             .expect("a re-pair after the fence must issue a bearer");
         let caller = verify_bearer(&state, &issued.token)
             .expect("a successful re-pair must return an immediately usable bearer");
         assert!(caller.issued_at_epoch > revoked_at);
         assert_eq!(issued.expires_at_epoch, caller.expires_at_epoch);
+    }
+
+    #[test]
+    fn registered_bearer_round_trips_the_canonical_registration() {
+        let state = super::super::tests::test_state();
+        let principal = PrincipalId::new("registered-device").unwrap();
+        let registration = uuid::Uuid::from_u128(0x4f1c_0b2a_6d44_4a8e_9c31_7ab0_e5d2_1c44);
+        let key_id = "0123456789abcdef";
+        let token = mint_bearer_registered(
+            &state.signing.signer,
+            &principal,
+            key_id,
+            registration,
+            3600,
+        );
+        let caller = verify_bearer(&state, &token).expect("registered bearer verifies");
+        assert_eq!(caller.device_key_id.as_deref(), Some(key_id));
+        assert_eq!(caller.device_registration_id, Some(registration));
+        let upper = token.replace(
+            &registration.as_hyphenated().to_string(),
+            &registration
+                .as_hyphenated()
+                .to_string()
+                .to_ascii_uppercase(),
+        );
+        assert!(verify_bearer(&state, &upper).is_err());
+        let mut parts: Vec<&str> = token.split('.').collect();
+        parts[4] = "00000000-0000-4000-8000-000000000001";
+        assert!(verify_bearer(&state, &parts.join(".")).is_err());
     }
 
     #[tokio::test]
@@ -171,7 +239,7 @@ mod tests {
             .or_default()
             .insert(key_id.to_owned(), now.saturating_add(1));
 
-        let issuance = mint_live_device_bearer(&state, &principal, key_id);
+        let issuance = mint_live_device_bearer(&state, &principal, key_id, None);
         tokio::pin!(issuance);
         let pending = std::future::poll_fn(|cx| {
             std::task::Poll::Ready(std::future::Future::poll(issuance.as_mut(), cx).is_pending())
@@ -206,7 +274,7 @@ mod tests {
             .write()
             .expect("write")
             .insert(principal.clone(), past);
-        let issued = mint_live_device_bearer(&state, &principal, "repaired-key")
+        let issued = mint_live_device_bearer(&state, &principal, "repaired-key", None)
             .await
             .expect("kernel-admitted generation may outlive its historical fence");
         assert!(verify_bearer(&state, &issued.token).is_ok());
@@ -230,7 +298,7 @@ mod tests {
                 .entry(principal.clone())
                 .or_default()
                 .insert(key_id.to_owned(), admitted);
-            let issuance = mint_live_device_bearer(&state, &principal, key_id);
+            let issuance = mint_live_device_bearer(&state, &principal, key_id, None);
             tokio::pin!(issuance);
             let pending = std::future::poll_fn(|cx| {
                 std::task::Poll::Ready(

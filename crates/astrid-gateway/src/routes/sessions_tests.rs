@@ -5,6 +5,7 @@ fn session_caller(principal: &PrincipalId) -> crate::auth::CallerContext {
     crate::auth::CallerContext {
         principal: principal.clone(),
         device_key_id: Some("0123456789abcdef".to_owned()),
+        device_registration_id: None,
         request_owner: astrid_events::ipc::RequestOwnerId::generate(),
         issued_at_epoch: 1,
         expires_at_epoch: 60,

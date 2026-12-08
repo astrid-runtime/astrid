@@ -929,7 +929,7 @@ fn v11_error_maps_to_v10_arm_set() {
 
 #[test]
 fn guest_http_client_ignores_ambient_proxy() {
-    use std::io::Write as _;
+    use std::io::{BufRead as _, BufReader, Write as _};
     use std::net::TcpListener;
     use std::process::Command;
     use std::sync::{Arc, atomic::AtomicBool};
@@ -971,6 +971,25 @@ fn guest_http_client_ignores_ambient_proxy() {
         loop {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    stream
+                        .set_nonblocking(false)
+                        .expect("blocking HTTP request stream");
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .expect("HTTP request read timeout");
+                    let mut request = BufReader::new(&stream);
+                    let mut line = String::new();
+                    // Respond only after receiving the request headers. In
+                    // particular, Hyper can reject a response received while
+                    // its request is still waiting to be sent.
+                    loop {
+                        line.clear();
+                        let count = request.read_line(&mut line).expect("HTTP request header");
+                        assert_ne!(count, 0, "connection ended before HTTP headers");
+                        if line == "\r\n" {
+                            break;
+                        }
+                    }
                     stream
                         .write_all(
                             b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",

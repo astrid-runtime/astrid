@@ -13,6 +13,7 @@ fn identity() -> AuthenticatedIdentity {
     AuthenticatedIdentity {
         principal: PrincipalId::new("alice").unwrap(),
         device_key_id: Some("verified-key".into()),
+        registration: None,
         request_owner: RequestOwnerId::generate(),
     }
 }

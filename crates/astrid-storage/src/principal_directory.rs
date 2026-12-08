@@ -179,6 +179,44 @@ impl PrincipalDirectory {
             })
     }
 
+    /// Replay durable retirement while one directory read guard stays held.
+    ///
+    /// The callback runs synchronously and must not re-enter this directory.
+    /// For each deletion, it receives the retained alias and the distinct live
+    /// alias. Equal names are delivered once. An empty retained alias yields
+    /// only the live alias. A deletion with neither name fails closed and does
+    /// not visit later deletions. Collecting the names and then dropping the
+    /// guard would let a rename land between observation and the store updates.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RetirementReplayError::Unresolved`] when a deletion has no
+    /// retained or live alias. Returns the first callback error and does not
+    /// visit later aliases.
+    pub fn replay_retirements<E, F>(
+        &self,
+        ownership: &crate::OwnershipSnapshot,
+        mut restore: F,
+    ) -> Result<(), RetirementReplayError<E>>
+    where
+        F: FnMut(PrincipalId) -> Result<(), E>,
+    {
+        let state = self.inner.read();
+        for (uid, retained) in ownership.pending_retirement_targets() {
+            let mut aliases = recovery_aliases(&state.principals, &uid, retained.cloned())
+                .into_iter()
+                .flatten();
+            let Some(first) = aliases.next() else {
+                return Err(RetirementReplayError::Unresolved(uid));
+            };
+            restore(first).map_err(RetirementReplayError::Callback)?;
+            if let Some(second) = aliases.next() {
+                restore(second).map_err(RetirementReplayError::Callback)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Whether a durable UID currently names an admitted live principal.
     #[must_use]
     pub fn contains_uid(&self, uid: PrincipalUid) -> bool {
@@ -254,6 +292,48 @@ impl PrincipalDirectory {
         state.principals.insert(uid, new_alias);
         Ok(())
     }
+}
+
+/// Failure while replaying durable retirement under one directory read.
+#[derive(Debug)]
+#[must_use]
+pub enum RetirementReplayError<E> {
+    /// The deletion recorded no alias and the UID is absent from the live directory.
+    Unresolved(PrincipalUid),
+    /// A fence callback failed. Earlier deletions in this pass were already visited.
+    Callback(E),
+}
+
+impl<E: std::fmt::Display> std::fmt::Display for RetirementReplayError<E> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unresolved(uid) => write!(
+                formatter,
+                "principal deletion {uid} has no retained or live alias"
+            ),
+            Self::Callback(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl<E: std::fmt::Debug + std::fmt::Display> std::error::Error for RetirementReplayError<E> {}
+
+/// Retained name, then a distinct live name. Matching names are returned once.
+///
+/// Both slots are empty only when the UID is absent and the reservation retained
+/// no alias. Callers fail closed on that selection instead of skipping it.
+fn recovery_aliases(
+    directory: &HashMap<PrincipalUid, PrincipalId>,
+    uid: &PrincipalUid,
+    retained: Option<PrincipalId>,
+) -> [Option<PrincipalId>; 2] {
+    let Some(current) = directory.get(uid) else {
+        return [retained, None];
+    };
+    if retained.as_ref().is_some_and(|prior| prior == current) {
+        return [retained, None];
+    }
+    [retained, Some(current.clone())]
 }
 
 #[cfg(test)]

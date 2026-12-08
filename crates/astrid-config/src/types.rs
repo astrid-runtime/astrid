@@ -359,8 +359,9 @@ pub struct ServerSection {
     ///
     /// `false` (default) is refused on non-Linux before spawn, including when
     /// `ASTRID_SANDBOX_POLICY=off`. On Linux, required policy wraps the process
-    /// in bubblewrap or refuses if bubblewrap is unavailable. `off` starts the
-    /// Linux process directly and is not confinement. `true` starts directly on
+    /// in bubblewrap or refuses if bubblewrap is unavailable. `off` returns an
+    /// authorization error before a Linux process is created and is not confinement.
+    /// `true` starts directly on
     /// every host, inherits the daemon environment except `ASTRID_SOCKET_PATH`,
     /// `ASTRID_SESSION_TOKEN`, and `ASTRID_HOME`, and is not restart custody.
     /// Capsule-declared MCP host engines do not read this field.

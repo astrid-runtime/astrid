@@ -7,9 +7,10 @@
 //! opt-out is inert here: `sandbox-exec` confines one process and a later
 //! boot cannot use it to quiesce an orphan.
 //!
-//! Linux untrusted launches use the sandbox builder. Required policy wraps
-//! them in bubblewrap or refuses if bubblewrap is unavailable. `off` starts
-//! the resolved binary directly and is outside the confinement guarantee.
+//! Linux untrusted launches use the sandbox builder only after admission.
+//! Required policy wraps them in bubblewrap or refuses if bubblewrap is
+//! unavailable. `off` is an authorization failure before a process is
+//! created. The builder's direct `Off` arm is not this admission.
 //!
 //! `trusted = true` is an operator exclusion on every host. The process is
 //! not sandboxed, inherits the daemon environment except
@@ -29,8 +30,9 @@ pub(super) enum NativeStdioLaunch {
     /// No custody claim.
     Direct,
     /// Linux untrusted launch. Required policy wraps with bubblewrap or
-    /// refuses. `off` is a direct opt-out inside the builder, so this variant
-    /// does not mean the process is confined. This is not a restart journal.
+    /// refuses. `off` is refused before the builder, so this variant does
+    /// not mean the process is confined or that `off` may spawn. This is
+    /// not a restart journal.
     ///
     /// Only Linux constructs this variant. It remains part of the type so
     /// every host matches the same launch decision.
@@ -44,9 +46,10 @@ pub(super) enum NativeStdioLaunch {
 /// is an explicit operator exclusion: the process is not sandboxed, and a
 /// restart is not claimed to be able to quiesce it.
 ///
-/// Untrusted Linux launches go through the sandbox builder. Required policy
-/// wraps them in bubblewrap or refuses if bubblewrap is unavailable. `off`
-/// is an explicit direct opt-out on Linux and is not a confinement claim.
+/// Untrusted Linux launches go through the sandbox builder after admission.
+/// Required policy wraps them in bubblewrap or refuses if bubblewrap is
+/// unavailable. `off` is an authorization failure before spawn and is not
+/// a confinement claim or a direct launch.
 /// Every other host refuses untrusted launches. `off` does not admit them.
 /// Capsule-declared host engines are untrusted and use this same decision.
 /// WASM guest process spawns are a separate path.
