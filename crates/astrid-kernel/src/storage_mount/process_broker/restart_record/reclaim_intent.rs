@@ -5,6 +5,8 @@ use astrid_core::platform_fs::{self, PrivateProjectionInspection};
 use std::{ffi::OsStr, io, path::Path};
 
 const PREFIX: &str = ".reclaim-";
+#[cfg(any(windows, test))]
+const DRAINED_PREFIX: &str = ".reclaim-drained-";
 const SUFFIX: &str = ".json";
 const MAX_INTENT_BYTES: u64 = 4096;
 
@@ -12,8 +14,17 @@ pub(super) fn name(projection: uuid::Uuid) -> String {
     format!("{PREFIX}{}{SUFFIX}", projection.simple())
 }
 
-pub(super) fn projection_from_intent_name(name: &OsStr) -> Option<uuid::Uuid> {
-    let value = name.to_str()?.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
+pub(super) fn projection_from_reclaim_name(name: &OsStr) -> Option<uuid::Uuid> {
+    let name = name.to_str()?;
+    #[cfg(windows)]
+    if let Some(projection) = projection_from_record_name(name, DRAINED_PREFIX) {
+        return Some(projection);
+    }
+    projection_from_record_name(name, PREFIX)
+}
+
+fn projection_from_record_name(name: &str, prefix: &str) -> Option<uuid::Uuid> {
+    let value = name.strip_prefix(prefix)?.strip_suffix(SUFFIX)?;
     uuid::Uuid::parse_str(value)
         .ok()
         .filter(|id| id.simple().to_string() == value)
@@ -23,9 +34,9 @@ pub(super) fn moved_name(projection: uuid::Uuid) -> String {
     format!(".retired-{}", projection.simple())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn drained_name(projection: uuid::Uuid) -> String {
-    format!(".reclaim-drained-{}{SUFFIX}", projection.simple())
+    format!("{DRAINED_PREFIX}{}{SUFFIX}", projection.simple())
 }
 
 #[cfg(windows)]
@@ -101,16 +112,23 @@ impl DrainedReceipts {
         })
     }
 
-    fn validate(&self, projection: uuid::Uuid, intent: &[u8]) -> io::Result<LaunchRecord> {
+    fn validate(&self, projection: uuid::Uuid, intent: Option<&[u8]>) -> io::Result<LaunchRecord> {
         use super::ProviderRole;
 
         let record: LaunchRecord =
             serde_json::from_slice(&self.launch).map_err(io::Error::other)?;
+        let matches_intent = match intent {
+            Some(intent) => serde_json::to_vec(&record).map_err(io::Error::other)? == intent,
+            None => true,
+        };
         if self.launch.len() as u64 > super::MAX_RECORD_BYTES
             || record.projection != projection
             || record.version != super::RECORD_VERSION
             || self.shared.is_some() != record.mountpoints.fleet_shared.is_some()
-            || serde_json::to_vec(&record).map_err(io::Error::other)? != intent
+            || record.parent_pid <= 1
+            || record.parent_start.is_empty()
+            || record.parent_start.chars().any(char::is_control)
+            || !matches_intent
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -248,8 +266,6 @@ fn resume_receipt_removal(
     directory: &Path,
     projection: uuid::Uuid,
 ) -> io::Result<Option<ReclaimProgress>> {
-    use super::ProviderRole;
-
     let (parent, snapshot) = match platform_fs::read_private_file_with_directory_identity(
         &directory.join(drained_name(projection)),
         DrainedReceipts::MAX_BYTES,
@@ -258,18 +274,23 @@ fn resume_receipt_removal(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let (intent_parent, intent) = platform_fs::read_private_file_with_directory_identity(
-        &directory.join(name(projection)),
+    let intent_leaf = name(projection);
+    let intent = match platform_fs::read_private_file_with_directory_identity(
+        &directory.join(&intent_leaf),
         MAX_INTENT_BYTES,
-    )?;
-    if parent != intent_parent || platform_fs::private_directory_identity(directory)? != parent {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "reclaim parent changed",
-        ));
-    }
+    ) {
+        Ok((intent_parent, intent)) if parent == intent_parent => Some(intent),
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "reclaim parent changed",
+            ));
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
     let receipts: DrainedReceipts = serde_json::from_slice(&snapshot).map_err(io::Error::other)?;
-    let record = receipts.validate(projection, &intent)?;
+    let record = receipts.validate(projection, intent.as_deref())?;
     let inspection = PrivateProjectionInspection::try_open(directory)?;
     inspection.open_writer()?.sync()?;
     if platform_fs::private_directory_identity(directory)? != parent {
@@ -288,14 +309,45 @@ fn resume_receipt_removal(
             OsStr::new(&retired),
         )
     };
-    let Some(root) = open_retired()? else {
-        // A prior attempt may have unlinked the root before its parent fence.
-        inspection.open_writer()?.sync()?;
-        if open_retired()?.is_none() {
-            return Ok(Some(ReclaimProgress::RootRemoved));
+    if let Some(root) = open_retired()? {
+        if intent.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "retired directory remains without reclaim intent",
+            ));
         }
-        return Err(io::Error::other("retired name appeared during parent sync"));
-    };
+        remove_retired_projection(root, &record, &receipts)?;
+    }
+    inspection.open_writer()?.sync()?;
+    if open_retired()?.is_some() {
+        return Err(io::Error::other("retired name appeared after removal"));
+    }
+    // Delete the checkpoint last. Its presence allows startup to retry if
+    // interrupted after the intent is unlinked but before either parent fence.
+    let intent_bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
+    for (leaf, bytes) in [
+        (intent_leaf, intent_bytes.as_slice()),
+        (drained_name(projection), snapshot.as_slice()),
+    ] {
+        platform_fs::CapturedDirectory::remove_matching_private_file_under(
+            directory,
+            parent,
+            OsStr::new(&leaf),
+            bytes,
+        )?;
+        inspection.open_writer()?.sync()?;
+    }
+    Ok(Some(ReclaimProgress::RootRemoved))
+}
+
+#[cfg(windows)]
+fn remove_retired_projection(
+    root: platform_fs::CapturedDirectory,
+    record: &LaunchRecord,
+    receipts: &DrainedReceipts,
+) -> io::Result<()> {
+    use super::ProviderRole;
+
     if root.identity() != record.root_identity {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -334,12 +386,7 @@ fn resume_receipt_removal(
         ));
     }
     drop(fence);
-    root.remove_empty()?;
-    inspection.open_writer()?.sync()?;
-    if open_retired()?.is_some() {
-        return Err(io::Error::other("retired name appeared after removal"));
-    }
-    Ok(Some(ReclaimProgress::RootRemoved))
+    root.remove_empty()
 }
 
 #[cfg(windows)]
@@ -471,6 +518,25 @@ mod tests {
     };
 
     #[test]
+    fn only_canonical_drain_checkpoint_names_can_trigger_replay() {
+        let projection = uuid::Uuid::new_v4();
+        let checkpoint = drained_name(projection);
+        assert_eq!(
+            projection_from_record_name(&checkpoint, DRAINED_PREFIX),
+            Some(projection)
+        );
+        assert!(projection_from_record_name(&checkpoint, PREFIX).is_none());
+        assert!(
+            projection_from_record_name(&format!("{checkpoint}.tmp"), DRAINED_PREFIX).is_none()
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            projection_from_reclaim_name(OsStr::new(&checkpoint)),
+            Some(projection)
+        );
+    }
+
+    #[test]
     fn restart_retries_the_fence_only_for_a_validated_moved_root() {
         use std::cell::Cell;
 
@@ -561,10 +627,14 @@ mod tests {
         let snapshot = serde_json::to_vec(&receipts).unwrap();
         assert!(snapshot.len() as u64 <= DrainedReceipts::MAX_BYTES);
         let mut reopened: DrainedReceipts = serde_json::from_slice(&snapshot).unwrap();
-        assert!(reopened.validate(projection, &intent).is_ok());
-        assert!(reopened.validate(uuid::Uuid::new_v4(), &intent).is_err());
+        assert!(reopened.validate(projection, Some(&intent)).is_ok());
+        assert!(
+            reopened
+                .validate(uuid::Uuid::new_v4(), Some(&intent))
+                .is_err()
+        );
         std::mem::swap(&mut reopened.workspace, &mut reopened.owner);
-        assert!(reopened.validate(projection, &intent).is_err());
+        assert!(reopened.validate(projection, Some(&intent)).is_err());
         let leaf = "drained.json";
         let persist =
             |bytes: &[u8]| persist_bytes_at(&root, leaf, bytes, DrainedReceipts::MAX_BYTES);
@@ -668,15 +738,29 @@ mod tests {
             [],
         )
         .unwrap();
-        assert_eq!(resume().unwrap(), Some(ReclaimProgress::RootRemoved));
+        // Missing intent permits marker cleanup only after both root names
+        // are absent. The retired directory is still present at this point.
+        let intent = directory.join(name(projection));
+        let intent_bytes = std::fs::read(&intent).unwrap();
+        std::fs::remove_file(&intent).unwrap();
+        assert!(resume().is_err());
+        assert!(destination.is_dir());
+        platform_fs::atomic_write_private_file(&intent, &intent_bytes).unwrap();
+
+        let checkpoint = directory.join(drained_name(projection));
+        let checkpoint_bytes = std::fs::read(&checkpoint).unwrap();
         assert_eq!(resume().unwrap(), Some(ReclaimProgress::RootRemoved));
         assert!(!destination.exists());
+        assert!(!intent.exists());
+        assert!(!checkpoint.exists());
 
-        // A different directory at either name must survive replay.
+        // Simulate interruption between deleting the two sibling records.
+        platform_fs::atomic_write_private_file(&checkpoint, &checkpoint_bytes).unwrap();
         let original = directory.join(projection.simple().to_string());
         platform_fs::ensure_private_directory(&original).unwrap();
         assert!(resume().is_err());
         assert!(original.is_dir());
+        assert!(checkpoint.is_file());
         std::fs::remove_dir(original).unwrap();
         platform_fs::ensure_private_directory(destination).unwrap();
         std::fs::write(destination.join("unrecorded"), b"preserve").unwrap();
@@ -685,9 +769,11 @@ mod tests {
             std::fs::read(destination.join("unrecorded")).unwrap(),
             b"preserve"
         );
-
-        assert!(directory.join(name(projection)).is_file());
-        assert!(directory.join(drained_name(projection)).is_file());
+        std::fs::remove_file(destination.join("unrecorded")).unwrap();
+        std::fs::remove_dir(destination).unwrap();
+        assert_eq!(resume().unwrap(), Some(ReclaimProgress::RootRemoved));
+        assert!(resume().unwrap().is_none());
+        assert!(!checkpoint.exists());
     }
 
     #[test]

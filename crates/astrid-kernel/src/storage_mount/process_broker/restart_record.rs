@@ -491,11 +491,17 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         }
+        #[cfg(windows)]
+        let mut seen_reclaims = std::collections::HashSet::new();
         for entry in std::fs::read_dir(&directory)? {
             let entry = entry?;
             if let Some(projection) =
-                reclaim_intent::projection_from_intent_name(&entry.file_name())
+                reclaim_intent::projection_from_reclaim_name(&entry.file_name())
             {
+                #[cfg(windows)]
+                if !seen_reclaims.insert(projection) {
+                    continue;
+                }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if !reclaim_observation_clear(&canonical_directory, &mounts, projection) {
                     continue;
