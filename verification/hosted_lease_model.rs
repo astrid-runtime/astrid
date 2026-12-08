@@ -2,7 +2,7 @@
 use vstd::prelude::*;
 
 use crate::mount_reservation::{RequesterKey, RequesterRetirement, Reservation};
-use crate::storage_callback::{self, Admission, ClockObservation, Effect, Issued, OperationClass};
+use crate::storage_callback::{self, Admission, ClockObservation, Destinations, Effect, Issued, OperationClass};
 use crate::storage_filesystem::StorageFilesystemOperationV1;
 
 verus! {
@@ -56,6 +56,33 @@ fn decoded_mount_request_admits_original_operands<L, Compare>(
     assert((decision.1 is Accepted) == (live && authenticated
         && (storage_callback::access_class(operation) != OperationClass::Write || writable)));
     Some(decision)
+}
+
+fn decoded_mount_effect_uses_issued_destination<L, T, B, Compare>(
+    request: u64, token: u64, operation: StorageFilesystemOperationV1,
+    lease: Destinations<L, T, B>, live: bool, writable: bool, compare: Compare,
+) -> (result: (u64, Option<Effect<L, T, B>>))
+    where Compare: FnOnce(u64) -> bool,
+    requires live ==> compare.requires((token,)),
+        !(compare.ensures((token,), true) && compare.ensures((token,), false)),
+    ensures result.0 == request,
+        result.1.is_some() == (live && compare.ensures((token,), true)
+            && (storage_callback::access_class(operation) != OperationClass::Write || writable)),
+        result.1 matches Some(Effect::Volume(owner, scope, backing)) ==>
+            operation is VolumeInfo && (owner, scope, backing) == lease.parts(),
+        result.1 matches Some(Effect::Filesystem(owner, scope, backing, effect, class)) ==>
+            !(operation is VolumeInfo) && (owner, scope, backing) == lease.parts()
+                && effect == operation && class == storage_callback::access_class(operation),
+{
+    let decision = decoded_mount_request_admits_original_operands(
+        request, token, operation, lease, live, writable, compare,
+    );
+    let (received, admission) = decision.unwrap();
+    let effect = match admission {
+        Admission::Accepted(ticket) => Some(ticket.into_effect()),
+        _ => None,
+    };
+    (received, effect)
 }
 
 fn accepted_connection_keeps_kernel_stream_and_permit(
