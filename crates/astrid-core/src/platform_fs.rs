@@ -657,15 +657,9 @@ fn ensure_private_directory_unix(path: &Path) -> io::Result<()> {
 pub fn private_directory_identity(path: &Path) -> io::Result<DirectoryIdentity> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt as _;
-
         let directory = open_directory_no_follow_unix(path)?;
         validate_open_private_directory_unix(&directory, path)?;
-        let metadata = directory.metadata()?;
-        Ok(DirectoryIdentity::from_unix_inode(
-            metadata.dev(),
-            metadata.ino(),
-        ))
+        directory_identity_of_unix(&directory)
     }
     #[cfg(windows)]
     {
@@ -688,7 +682,8 @@ pub fn observe_private_child_directory(
 ) -> io::Result<bool> {
     #[cfg(unix)]
     {
-        observe_private_child_directory_unix(parent, parent_identity, name, child_identity)
+        let child = open_private_child_directory_unix(parent, parent_identity, name)?;
+        Ok(directory_identity_of_unix(&child)? == child_identity)
     }
     #[cfg(windows)]
     {
@@ -697,15 +692,13 @@ pub fn observe_private_child_directory(
 }
 
 #[cfg(unix)]
-fn observe_private_child_directory_unix(
+fn open_private_child_directory_unix(
     parent: &Path,
     parent_identity: DirectoryIdentity,
     name: &str,
-    child_identity: DirectoryIdentity,
-) -> io::Result<bool> {
+) -> io::Result<std::fs::File> {
     use nix::fcntl::{OFlag, openat};
     use nix::sys::stat::Mode;
-    use std::os::unix::fs::MetadataExt as _;
     use std::path::Component;
 
     let mut components = Path::new(name).components();
@@ -720,8 +713,7 @@ fn observe_private_child_directory_unix(
 
     let directory = open_directory_no_follow_unix(parent)?;
     validate_open_private_directory_unix(&directory, parent)?;
-    let metadata = directory.metadata()?;
-    if DirectoryIdentity::from_unix_inode(metadata.dev(), metadata.ino()) != parent_identity {
+    if directory_identity_of_unix(&directory)? != parent_identity {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "private parent identity changed",
@@ -733,8 +725,52 @@ fn observe_private_child_directory_unix(
         std::fs::File::from(openat(&directory, name, flags, Mode::empty()).map_err(nix_io_error)?);
     mount_boundary::MountBoundary::new(&directory)?.validate(&child)?;
     validate_open_private_directory_unix(&child, &parent.join(name))?;
-    let metadata = child.metadata()?;
-    Ok(DirectoryIdentity::from_unix_inode(metadata.dev(), metadata.ino()) == child_identity)
+    Ok(child)
+}
+
+#[cfg(unix)]
+fn directory_identity_of_unix(directory: &std::fs::File) -> io::Result<DirectoryIdentity> {
+    use std::os::unix::fs::MetadataExt as _;
+    let metadata = directory.metadata()?;
+    Ok(DirectoryIdentity::from_unix_inode(
+        metadata.dev(),
+        metadata.ino(),
+    ))
+}
+
+/// Check whether the exact recorded child is empty through the validated handle.
+///
+/// Missing or replaced directories do not supply positive evidence.
+/// # Errors
+/// Returns an error if the child cannot be opened, validated, or listed.
+#[cfg(unix)]
+pub fn observe_empty_private_child_directory(
+    parent: &Path,
+    parent_identity: DirectoryIdentity,
+    name: &str,
+    child_identity: DirectoryIdentity,
+) -> io::Result<bool> {
+    use nix::fcntl::OFlag;
+    use nix::sys::stat::Mode;
+
+    let child = open_private_child_directory_unix(parent, parent_identity, name)?;
+    if directory_identity_of_unix(&child)? != child_identity {
+        return Ok(false);
+    }
+    let mut entries = nix::dir::Dir::openat(
+        &child,
+        ".",
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(nix_io_error)?;
+    for entry in entries.iter() {
+        let entry = entry.map_err(nix_io_error)?;
+        if !matches!(entry.file_name().to_bytes(), b"." | b"..") {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(unix)]
