@@ -155,6 +155,62 @@ pub(super) fn record_launch(
     astrid_core::platform_fs::atomic_write_private_file(&root.join(RECORD_NAME), &bytes)
 }
 
+/// Record the child before the broker releases its launch envelope over stdin.
+pub(super) fn record_provider(
+    child: &tokio::process::Child,
+    launch: &astrid_core::storage_filesystem::StorageProviderServiceLaunchV1,
+) -> io::Result<()> {
+    let root = launch.mountpoint.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "provider mountpoint has no projection root",
+        )
+    })?;
+    let record = read_launch(root)?;
+    let name = match launch
+        .mountpoint
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+    {
+        Some(WORKSPACE_MOUNTPOINT) => "provider-workspace.json",
+        Some(OWNER_MOUNTPOINT) => "provider-owner.json",
+        Some(SHARED_MOUNTPOINT) if record.mountpoints.fleet_shared.is_some() => {
+            "provider-shared.json"
+        },
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unknown projection mountpoint",
+            ));
+        },
+    };
+    if record.parent_pid != launch.parent.pid
+        || launch.parent.start_identity.as_deref() != Some(record.parent_start.as_str())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "provider launch parent mismatch",
+        ));
+    }
+    let pid = child
+        .id()
+        .ok_or_else(|| io::Error::other("provider child has no PID"))?;
+    let start = parent_start_identity(pid)
+        .ok_or_else(|| io::Error::other("provider creation identity is unavailable"))?;
+    let receipt = serde_json::json!({
+        "version": 1,
+        "projection": record.projection,
+        "root_identity": record.root_identity,
+        "mount_id": launch.lease.mount_id.as_uuid(),
+        "pid": pid,
+        "start": start,
+    });
+    astrid_core::platform_fs::atomic_write_private_file(
+        &root.join(name),
+        &serde_json::to_vec(&receipt).map_err(io::Error::other)?,
+    )
+}
+
 /// Inspect surviving launch records while native boot owns the home singleton.
 /// Resource removal requires separate provider and filesystem evidence.
 pub(crate) fn inspect_previous_launches(run: &Path) {
