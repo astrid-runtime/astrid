@@ -107,6 +107,10 @@ pub(crate) fn minimal_host_state(rt: tokio::runtime::Handle) -> HostState {
         runtime_owner_uid: None,
         capsule_uuid: uuid::Uuid::new_v4(),
         runtime_generation: None,
+        poll_caller: super::host_state::PollCallerStamp::fresh(
+            astrid_core::PrincipalId::default(),
+            None,
+        ),
         caller_context: None,
         interceptor_active: false,
         invocation_kv: None,

@@ -38,6 +38,14 @@ use crate::engine::wasm::host_state::HostState;
 /// capsules but never raise it above this hard ceiling.
 const MAX_POLL_LIST: usize = 256;
 
+fn publish_poll_caller(state: &HostState) {
+    crate::engine::wasm::host_state::PollCallerStamp::publish(
+        &state.poll_caller,
+        state.effective_principal(),
+        state.runtime_generation,
+    );
+}
+
 /// Map a wasmtime error from the underlying wasmtime-wasi-io machinery
 /// into our typed `astrid:io/poll` error.
 fn map_inner_err(err: wasmtime::Error) -> ErrorCode {
@@ -46,6 +54,7 @@ fn map_inner_err(err: wasmtime::Error) -> ErrorCode {
 
 impl astrid_poll::Host for HostState {
     fn poll(&mut self, pollables: Vec<Resource<Pollable>>) -> Result<Vec<u32>, ErrorCode> {
+        publish_poll_caller(self);
         if pollables.is_empty() {
             return Err(ErrorCode::InvalidInput);
         }
@@ -58,6 +67,10 @@ impl astrid_poll::Host for HostState {
         let count = pollables.len();
         let started = Instant::now();
 
+        // Resume on a run-loop store deletes the tombstone without passing
+        // through `ipc::recv`; rearm before this check so the next poll is
+        // not stuck on the cancelled clone.
+        self.rearm_resumed_invocation_token();
         // The guest fiber resumes on a Tokio worker that has already
         // entered the runtime. `wasmtime_wasi::runtime::in_tokio` calls
         // `Handle::enter` and `Handle::block_on` there and panics. Drive
@@ -107,6 +120,8 @@ impl astrid_poll::Host for HostState {
 
 impl astrid_poll::HostPollable for HostState {
     fn ready(&mut self, self_: Resource<Pollable>) -> bool {
+        // The readiness future reads this stamp, so publish before it runs.
+        publish_poll_caller(self);
         // Non-blocking and not audit-recorded. The sync shim calls
         // `in_tokio`, which panics on this entered worker. The async
         // future is `poll_immediate`, so the bridge returns without
@@ -122,10 +137,14 @@ impl astrid_poll::HostPollable for HostState {
     }
 
     fn block(&mut self, self_: Resource<Pollable>) -> Result<(), ErrorCode> {
+        publish_poll_caller(self);
         let capsule_id = self.capsule_id.as_str().to_owned();
         let principal = self.effective_principal();
         let started = Instant::now();
 
+        // Same rearm as `poll`: a resumed run-loop principal must be able to
+        // block again without a fresh `ipc::recv`.
+        self.rearm_resumed_invocation_token();
         // Same entered-runtime constraint as `poll`: retirement has to
         // win while this worker is inside the runtime, which `in_tokio`
         // cannot do.
