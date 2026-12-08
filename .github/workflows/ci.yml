@@ -978,10 +978,23 @@ jobs:
       - name: Audit dependencies
         # Every lockfile the repository ships, not only the root one. The e2e
         # fixtures are separate workspaces with their own resolutions, and a
-        # vulnerable pin in one of them never reaches the root audit.
+        # vulnerable pin in one of them never reaches the root audit. The
+        # list comes from git, and an empty list fails the job: a discovery
+        # miss must not audit nothing and stay green.
         run: |
-          for lock in $(git ls-files | grep -E '(^|/)Cargo\.lock$' | sort); do
+          locks=$(git ls-files | grep -E '(^|/)Cargo\.lock$' || true)
+          if [ -z "$locks" ]; then
+            echo "::error::no tracked Cargo.lock found to audit"
+            exit 1
+          fi
+          audited=0
+          while IFS= read -r lock; do
             echo "::group::cargo audit --file $lock"
             cargo audit --file "$lock"
             echo "::endgroup::"
-          done
+            audited=$((audited + 1))
+          done <<< "$locks"
+          if [ "$audited" -eq 0 ]; then
+            echo "::error::no lockfile was audited"
+            exit 1
+          fi
