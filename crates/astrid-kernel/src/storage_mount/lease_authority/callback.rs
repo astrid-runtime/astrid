@@ -32,6 +32,25 @@ pub(crate) fn encode_frame_prefix(value: u32) -> (bytes: [u8; 4])
     ]
 }
 
+pub(crate) enum ReplyFrameError { Limit, Unrepresentable }
+
+/// Prepare a prefix only for a body that fits both framing limits.
+pub(crate) fn reply_frame_prefix(length: usize, limit: usize)
+    -> (result: Result<[u8; 4], ReplyFrameError>)
+    ensures match result {
+        Ok(prefix) => length <= limit && length as int <= u32::MAX as int
+            && prefix@ == frame_prefix(length as u32),
+        Err(ReplyFrameError::Limit) => length > limit,
+        Err(ReplyFrameError::Unrepresentable) => length <= limit && length as int > u32::MAX as int,
+    },
+{
+    if length > limit { return Err(ReplyFrameError::Limit); }
+    match u32::try_from(length) {
+        Ok(length) => Ok(encode_frame_prefix(length)),
+        Err(_) => Err(ReplyFrameError::Unrepresentable),
+    }
+}
+
 /// Decode the four wire bytes in network order.
 pub(crate) fn decode_frame_prefix(bytes: [u8; 4]) -> (value: u32)
     ensures frame_prefix(value) == bytes@,

@@ -15,6 +15,7 @@ use astrid_core::storage_filesystem::{
 use base64::Engine as _;
 use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
+use super::lease_authority::callback::{ReplyFrameError, reply_frame_prefix};
 use super::{MAX_CALLBACK_FRAME_BYTES, STALE_LEASE, StorageMountLeaseState};
 
 pub(super) struct CallbackRequest {
@@ -162,19 +163,13 @@ pub(super) async fn write_response<W: AsyncWrite + Unpin>(
         ),
     };
     let bytes = encoded.map_err(io::Error::other)?;
-    if bytes.len() > MAX_CALLBACK_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "mount callback response exceeds limit",
-        ));
-    }
-    let length = u32::try_from(bytes.len()).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "mount callback response is too large",
-        )
+    let prefix = reply_frame_prefix(bytes.len(), MAX_CALLBACK_FRAME_BYTES).map_err(|error| {
+        let message = match error {
+            ReplyFrameError::Limit => "mount callback response exceeds limit",
+            ReplyFrameError::Unrepresentable => "mount callback response is too large",
+        };
+        io::Error::new(io::ErrorKind::InvalidData, message)
     })?;
-    let prefix = super::lease_authority::callback::encode_frame_prefix(length);
     for mut remaining in [prefix.as_slice(), bytes.as_slice()] {
         while !remaining.is_empty() {
             let written = poll_reply(lease, requires_live, stream.write(remaining)).await?;

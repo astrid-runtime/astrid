@@ -7,12 +7,15 @@ use crate::storage_filesystem::StorageFilesystemOperationV1;
 
 verus! {
 
-fn callback_frame_prefix_round_trips(length: u32, limit: usize) -> (accepted: Option<usize>)
-    ensures accepted == if length as int <= limit as int { Some(length as usize) } else { None },
+fn callback_frame_prefix_round_trips(length: usize, limit: usize) -> (accepted: Option<usize>)
+    ensures accepted == if length <= limit && length as int <= u32::MAX as int {
+        Some(length)
+    } else { None },
 {
-    let prefix = storage_callback::encode_frame_prefix(length);
+    let Ok(prefix) = storage_callback::reply_frame_prefix(length, limit) else { return None; };
     let accepted = storage_callback::request_frame_length(prefix, limit);
-    assert(storage_callback::frame_prefix(length) == prefix@);
+    assert(storage_callback::frame_prefix(length as u32) == prefix@);
+    assert((length as u32) as usize == length);
     accepted
 }
 
