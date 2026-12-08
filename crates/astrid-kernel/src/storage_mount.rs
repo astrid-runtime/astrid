@@ -733,7 +733,7 @@ async fn retire_lease(
         let mut exit = state.listener_exit.clone();
         // The sender has no messages. Closing the channel means the native
         // listener has already been dropped.
-        let _ = exit.changed().await;
+        while exit.changed().await.is_ok() {}
         state.connections.close_and_drain().await
     };
     remove_retired_lease(
@@ -757,17 +757,17 @@ impl MountDrain<'_> {
     fn acknowledge(
         self,
         state: &Arc<StorageMountLeaseState>,
-    ) -> (StorageMountId, &Arc<StorageMountLeaseState>) {
+    ) -> Option<(StorageMountId, &Arc<StorageMountLeaseState>)> {
         let subject = (state.issued.scope.id, state);
         #[cfg(any(unix, windows))]
-        return self.connections.acknowledge_after(
+        return self.connections.acknowledge_matching(
             &state.connections,
             self.callbacks,
             &state.callbacks,
             subject,
         );
         #[cfg(not(any(unix, windows)))]
-        self.callbacks.acknowledge(&state.callbacks, subject)
+        Some(self.callbacks.acknowledge(&state.callbacks, subject))
     }
 }
 
@@ -776,7 +776,9 @@ fn remove_retired_lease(
     state: &Arc<StorageMountLeaseState>,
     drained: MountDrain<'_>,
 ) -> Result<MountRevocation, String> {
-    let (id, state) = drained.acknowledge(state);
+    let (id, state) = drained
+        .acknowledge(state)
+        .ok_or_else(|| "mount retirement received drain evidence for another lease".to_owned())?;
     // Keep path cleanup ordered against reserving the same mount ID again.
     let _issues = kernel.map(|kernel| kernel.pending_mount_issues.lock());
     let observation = match kernel {

@@ -42,6 +42,18 @@ impl DrainObservation {
         self.acknowledge(first.acknowledge(subject))
     }
 
+    #[cfg(any(unix, windows, verus_keep_ghost))]
+    pub(super) fn acknowledge_matching<T>(self, first: Self, current_matches: bool,
+        first_matches: bool, subject: T) -> (result: Option<T>)
+        ensures result == if current_matches && first_matches { Some(subject) } else { None },
+    {
+        if current_matches && first_matches {
+            Some(self.acknowledge_after(first, subject))
+        } else {
+            None
+        }
+    }
+
 }
 
 impl State {

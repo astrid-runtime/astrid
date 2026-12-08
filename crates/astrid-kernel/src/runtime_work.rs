@@ -54,17 +54,19 @@ impl DrainedWork<'_> {
     }
 
     #[cfg(any(unix, windows))]
-    pub(crate) fn acknowledge_after<T>(
+    pub(crate) fn acknowledge_matching<T>(
         self,
         gate: &RuntimeWork,
         first: Self,
         first_gate: &RuntimeWork,
         subject: T,
-    ) -> T {
-        assert!(std::ptr::eq(self.gate, gate));
-        assert!(std::ptr::eq(first.gate, first_gate));
-        self.observation
-            .acknowledge_after(first.observation, subject)
+    ) -> Option<T> {
+        self.observation.acknowledge_matching(
+            first.observation,
+            std::ptr::eq(self.gate, gate),
+            std::ptr::eq(first.gate, first_gate),
+            subject,
+        )
     }
 }
 
@@ -181,6 +183,28 @@ mod tests {
             .await
             .select(&gate, &gate, |gate| gate);
         assert!(std::ptr::eq(selected, &raw const gate));
+    }
+
+    #[tokio::test]
+    #[cfg(any(unix, windows))]
+    async fn paired_drain_refuses_either_wrong_gate() {
+        let callbacks = RuntimeWork::default();
+        let connections = RuntimeWork::default();
+        let unrelated = RuntimeWork::default();
+        for (first, second) in [(&unrelated, &connections), (&callbacks, &unrelated)] {
+            let first = first.close_and_drain().await;
+            let second = second.close_and_drain().await;
+            assert_eq!(
+                second.acknowledge_matching(&connections, first, &callbacks, 7),
+                None
+            );
+        }
+        let first = callbacks.close_and_drain().await;
+        let second = connections.close_and_drain().await;
+        assert_eq!(
+            second.acknowledge_matching(&connections, first, &callbacks, 7),
+            Some(7)
+        );
     }
 
     #[tokio::test]

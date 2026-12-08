@@ -444,7 +444,19 @@ fn acknowledge_mount_drains<T>(callback_gate: &State, connection_gate: &State, s
 {
     let Some(callback) = callback_gate.observe_drain() else { return None; };
     let Some(connection) = connection_gate.observe_drain() else { return None; };
-    Some(connection.acknowledge_after(callback, subject))
+    connection.acknowledge_matching(callback, true, true, subject)
+}
+
+fn refuse_mismatched_mount_drain<T>(callback_gate: &State, connection_gate: &State,
+    callback_matches: bool, connection_matches: bool, subject: T) -> (receipt: Option<T>)
+    ensures
+        receipt.is_some() == (callback_gate.parts() == (true, 0usize)
+            && connection_gate.parts() == (true, 0usize) && callback_matches && connection_matches),
+        receipt.is_some() ==> receipt == Some(subject),
+{
+    let callback = callback_gate.observe_drain()?;
+    let connection = connection_gate.observe_drain()?;
+    connection.acknowledge_matching(callback, connection_matches, callback_matches, subject)
 }
 
 // A mount callback has separate permits for its lifetime and its backend entry.

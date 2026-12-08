@@ -320,9 +320,14 @@ def defects():
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(
                 text,
-                "    let Some(connection) = connection_gate.observe_drain() else { return None; };\n    Some(connection.acknowledge_after(callback, subject))",
+                "    let Some(connection) = connection_gate.observe_drain() else { return None; };\n    connection.acknowledge_matching(callback, true, true, subject)",
                 "    Some(callback.acknowledge(subject))",
             ),
+        ),
+        (
+            "mount receipt accepts a drain from another gate",
+            Path("crates/astrid-kernel/src/runtime_work/state.rs"),
+            lambda text: replace_once(text, "if current_matches && first_matches {\n", "if current_matches || first_matches {\n"),
         ),
         (
             "mount retirement leaves connection work undrained",
