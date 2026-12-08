@@ -18,6 +18,12 @@ pub(crate) struct PollCallerStamp {
     principal: astrid_core::principal::PrincipalId,
     generation: Option<u64>,
     device: PollDevice,
+    /// Local endpoint of a listener readiness this poll has entered.
+    ///
+    /// The poll entry records a retirement denial and cannot see the
+    /// listener. Cleared on the next publish so a later poll does not
+    /// inherit it. `None` for every poll that is not a listener readiness.
+    listener_endpoint: Option<String>,
     /// Fires when a listener poll reaches the pre-accept park. Armed by tests
     /// that must observe the park even if the session release is missing.
     #[cfg(test)]
@@ -52,6 +58,7 @@ impl PollCallerStamp {
             principal,
             generation,
             device: PollDevice::Absent,
+            listener_endpoint: None,
             #[cfg(test)]
             parked: None,
         }))
@@ -79,6 +86,7 @@ impl PollCallerStamp {
         guard.principal = principal;
         guard.generation = generation;
         guard.device = device;
+        guard.listener_endpoint = None;
     }
 
     /// Compare under the lock. Read `principal` and `generation` only through
@@ -219,6 +227,22 @@ impl PollCallerStamp {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         matches!(guard.device, PollDevice::Retired)
+    }
+
+    /// Remember the listener a readiness future is about to wait on.
+    pub(crate) fn note_listener_endpoint(stamp: &Mutex<Self>, endpoint: String) {
+        let mut guard = stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.listener_endpoint = Some(endpoint);
+    }
+
+    /// Take the listener address noted for this poll.
+    pub(crate) fn take_listener_endpoint(stamp: &Mutex<Self>) -> Option<String> {
+        let mut guard = stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.listener_endpoint.take()
     }
 
     /// Drop the session once the poll that published it has returned.

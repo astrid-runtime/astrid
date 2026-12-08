@@ -417,6 +417,14 @@ pub(crate) fn record_net_denied(state: &HostState, event: HostAuditEvent<'_>, re
     }
 }
 
+/// One `NetAccept` denial when readiness ends because the device retired.
+///
+/// The listener module is private. The poll entry records the denial and
+/// cannot name that module, so the crate-visible function lives here.
+pub(crate) fn record_listener_readiness_denial(state: &HostState, local_addr: &str) {
+    tcp_listener_device::record_listener_readiness_denial(state, local_addr);
+}
+
 /// Report a local-transport bind outcome (allowed or failed) to the per-action
 /// audit sink. The bind path has no host:port, so it carries a fixed
 /// descriptor for the pre-provisioned listener. Mirrors [`audit_net_connect`]

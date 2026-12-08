@@ -24,7 +24,7 @@ use crate::engine::wasm::test_fixtures::{minimal_host_state, register_stream_cal
 #[derive(Default)]
 pub(super) struct AcceptAudit {
     allowed: Mutex<usize>,
-    refusals: Mutex<usize>,
+    refusals: Mutex<Vec<(String, String)>>,
 }
 
 impl HostAuditSink for AcceptAudit {
@@ -34,7 +34,7 @@ impl HostAuditSink for AcceptAudit {
         event: HostAuditEvent<'_>,
         outcome: HostAuditOutcome<'_>,
     ) {
-        let HostAuditEvent::NetAccept { .. } = event else {
+        let HostAuditEvent::NetAccept { peer_addr, .. } = event else {
             return;
         };
         match outcome {
@@ -44,12 +44,11 @@ impl HostAuditSink for AcceptAudit {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
             },
-            HostAuditOutcome::Denied(_) => {
-                *self
-                    .refusals
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
-            },
+            HostAuditOutcome::Denied(reason) => self
+                .refusals
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((peer_addr.to_owned(), reason.to_owned())),
             _ => {},
         }
     }
@@ -62,11 +61,19 @@ impl AcceptAudit {
                 .allowed
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
-            *self
-                .refusals
+            self.refusals
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len(),
         )
+    }
+
+    /// Peer and reason of each `NetAccept` denial, in record order.
+    pub(super) fn denials(&self) -> Vec<(String, String)> {
+        self.refusals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -621,10 +628,19 @@ async fn retirement_ends_parked_io_poll() {
         "retirement published a socket"
     );
     assert_streams_idle(&state);
-    assert!(
-        prepared.audit.counts().1 <= 1,
-        "io poll recorded more than one denial: {:?}",
-        prepared.audit.counts()
+    assert_eq!(
+        prepared.audit.counts(),
+        (0, 1),
+        "retirement must record exactly one denial: {:?}",
+        prepared.audit.denials()
+    );
+    assert_eq!(
+        prepared.audit.denials(),
+        vec![(
+            "unaccepted".to_string(),
+            "listener caller device is not current".to_string(),
+        )],
+        "readiness retirement recorded the wrong denial"
     );
     prepared.state = state;
     assert_key_still_paired(&prepared);

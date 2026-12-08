@@ -158,13 +158,24 @@ async fn wait_until_ready_or_retired<T>(
 }
 
 /// A listener readiness that retirement completed is not a ready index.
+///
+/// The outer select can return the retirement error before the listener
+/// future records anything, and the listener future can complete `Ok` after
+/// it has already dropped the session. Either result is one denial, and only
+/// when this poll entered a listener readiness.
 fn device_retirement_denial<T>(
     state: &HostState,
     result: Result<T, ErrorCode>,
 ) -> Result<T, ErrorCode> {
-    if result.is_ok()
-        && crate::engine::wasm::host_state::PollCallerStamp::ended_by_retirement(&state.poll_caller)
+    let ended =
+        crate::engine::wasm::host_state::PollCallerStamp::ended_by_retirement(&state.poll_caller);
+    if let Some(local) =
+        crate::engine::wasm::host_state::PollCallerStamp::take_listener_endpoint(&state.poll_caller)
+        && ended
     {
+        super::net::record_listener_readiness_denial(state, &local);
+    }
+    if ended && result.is_ok() {
         return Err(ErrorCode::Unknown(CALLER_DEVICE_NOT_CURRENT.to_string()));
     }
     result

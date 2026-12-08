@@ -19,6 +19,7 @@ use crate::engine::wasm::bindings::astrid::net::host::ErrorCode;
 use crate::engine::wasm::host_state::PollCallerStamp;
 
 const STALE_DEVICE_REGISTRATION: &str = "listener caller device is not current";
+const UNACCEPTED_PEER: &str = "unaccepted";
 
 /// Admit one listener effect, or audit a single denial.
 ///
@@ -72,6 +73,19 @@ pub(super) fn admit_bound_listener(
 /// One denial for a fresh accept that retirement ended before a socket was taken.
 pub(super) fn record_listener_device_denial(state: &HostState, local_addr: &str, peer_addr: &str) {
     deny(state, local_addr, peer_addr, STALE_DEVICE_REGISTRATION);
+}
+
+/// One denial when a readiness poll ends because the caller's device retired.
+///
+/// The socket was not accepted. This is the retirement race, so the reason
+/// stays the not-current sentence rather than an infrastructure failure.
+pub(super) fn record_listener_readiness_denial(state: &HostState, local_addr: &str) {
+    deny(
+        state,
+        local_addr,
+        UNACCEPTED_PEER,
+        STALE_DEVICE_REGISTRATION,
+    );
 }
 
 fn deny(state: &HostState, local_addr: &str, peer_addr: &str, reason: &str) {
@@ -166,6 +180,16 @@ pub(super) async fn accept_for_readiness(
     cancel: &tokio_util::sync::CancellationToken,
     listener: &tokio::net::TcpListener,
 ) -> ReadinessAccept {
+    // Note the endpoint before the pause. A retire during the wait can win
+    // the poll entry's select before this future records anything, and that
+    // entry cannot see the listener.
+    PollCallerStamp::note_listener_endpoint(
+        &binding.poll_caller,
+        listener.local_addr().map_or_else(
+            |error| format!("unknown ({error})"),
+            |addr| addr.to_string(),
+        ),
+    );
     pause_for_test(binding).await;
     let retirement = PollCallerStamp::watch_retirement(&binding.poll_caller);
     tokio::select! {
