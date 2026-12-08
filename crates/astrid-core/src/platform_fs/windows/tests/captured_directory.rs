@@ -80,6 +80,26 @@ fn removal_preserves_a_changed_private_receipt_and_accepts_an_absent_retry() {
     assert!(!receipt.exists());
 }
 
+#[test]
+fn sibling_absence_requires_the_captured_private_parent() {
+    use crate::platform_fs::{create_private_directory, private_directory_identity};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let parent = temporary.path().join("parent");
+    let retired = parent.join("retired");
+    let original = parent.join("original");
+    create_private_directory(&parent).unwrap();
+    create_private_directory(&retired).unwrap();
+    let parent_identity = private_directory_identity(&parent).unwrap();
+    let root = CapturedDirectory::open(&retired).unwrap();
+    let leaf = OsStr::new("original");
+    assert!(root.require_absent_sibling(leaf, root.identity()).is_err());
+    root.require_absent_sibling(leaf, parent_identity).unwrap();
+    create_private_directory(&original).unwrap();
+    assert!(root.require_absent_sibling(leaf, parent_identity).is_err());
+    assert!(original.is_dir());
+}
+
 fn write_child(dir: &Path, name: &str, bytes: &[u8]) {
     std::fs::write(dir.join(name), bytes).unwrap();
 }

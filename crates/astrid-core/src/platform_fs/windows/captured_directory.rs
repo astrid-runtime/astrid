@@ -220,6 +220,35 @@ impl CapturedDirectory {
         remove_empty_relative(file, &parent, &name)
     }
 
+    /// Verify the retained private parent and prove that a sibling name is absent.
+    ///
+    /// # Errors
+    /// Returns an error if the parent identity or ACL differs, or if the
+    /// sibling exists or its absence cannot be proven.
+    pub fn require_absent_sibling(
+        &self,
+        name: &OsStr,
+        expected_parent: DirectoryIdentity,
+    ) -> io::Result<()> {
+        let name = super::directory_capability::validate_relative_component(name)?;
+        let parent = self.parent.as_raw_handle().cast();
+        super::acl::validate_private_acl_handle(parent, true, "reclaim parent")?;
+        if query_directory_identity(&self.parent)? != expected_parent {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "captured reclaim parent identity changed",
+            ));
+        }
+        match open_directory_identity_relative_with_access(parent, name, false, 0) {
+            Err(error) if child_name_absent(&error) => Ok(()),
+            Err(error) => Err(with_context(error, "sibling absence not proven")),
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "sibling name exists",
+            )),
+        }
+    }
+
     /// Compare the entry names through the captured private directory handle.
     ///
     /// # Errors

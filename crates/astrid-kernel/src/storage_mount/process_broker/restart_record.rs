@@ -297,7 +297,17 @@ fn read_provider_receipt_bytes(
         &root.join(role.receipt_name()),
         MAX_PROVIDER_RECEIPT_BYTES,
     )?;
-    let receipt: ProviderReceipt = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    let receipt = decode_provider_receipt(record, role, identity, &bytes)?;
+    Ok((receipt, bytes))
+}
+
+fn decode_provider_receipt(
+    record: &LaunchRecord,
+    role: ProviderRole,
+    identity: DirectoryIdentity,
+    bytes: &[u8],
+) -> io::Result<ProviderReceipt> {
+    let receipt: ProviderReceipt = serde_json::from_slice(bytes).map_err(io::Error::other)?;
     if receipt.version != PROVIDER_RECEIPT_VERSION
         || receipt.role != role
         || receipt.projection != record.projection
@@ -314,7 +324,7 @@ fn read_provider_receipt_bytes(
             "invalid projection provider receipt identity",
         ));
     }
-    Ok((receipt, bytes))
+    Ok(receipt)
 }
 
 fn inspect_provider_receipt(
@@ -574,12 +584,15 @@ fn prepare_reclaim(
     }
     if let Err(error) = persist_reclaim(directory, record) {
         tracing::warn!(%error, projection = %record.projection, "Could not prepare projection reclaim");
+    } else {
+        #[cfg(windows)]
+        report_reclaim_intent(directory, record.projection);
     }
 }
 
 fn report_reclaim_intent(directory: &Path, projection: uuid::Uuid) {
     #[cfg(windows)]
-    let progress = reclaim_intent::reclaim_mountpoints(directory, projection);
+    let progress = reclaim_intent::reclaim_windows(directory, projection);
     #[cfg(not(windows))]
     let progress = reclaim_intent::observe(directory, projection);
     match progress {

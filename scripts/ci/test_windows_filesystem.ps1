@@ -99,3 +99,10 @@ Invoke-NativeCargoTest -CargoArgs @(
     "principal_state::lifecycle",
     "--", "--nocapture"
 )
+
+Invoke-NativeCargoTest -CargoArgs @(
+    "test", "--locked", "--target", $Target,
+    "-p", "astrid-kernel", "--lib",
+    "storage_mount::process_broker::restart_record",
+    "--", "--nocapture"
+)
