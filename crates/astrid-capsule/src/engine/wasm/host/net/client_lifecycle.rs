@@ -26,7 +26,6 @@
 //! outbound TCP streams a capsule dials never do.
 
 use astrid_core::principal::PrincipalId;
-use astrid_events::AstridEvent;
 use astrid_events::EventMetadata;
 use astrid_events::ipc::{IpcMessage as InternalIpcMessage, IpcPayload, Topic};
 
@@ -138,10 +137,10 @@ fn publish_lifecycle(
 ) {
     let message =
         InternalIpcMessage::new(topic, payload, capsule).with_principal(principal.as_str());
-    bus.publish(AstridEvent::Ipc {
-        metadata: EventMetadata::new(EVENT_SOURCE).with_session_id(capsule),
+    bus.publish_client_lifecycle(
+        EventMetadata::new(EVENT_SOURCE).with_session_id(capsule),
         message,
-    });
+    );
 }
 
 #[cfg(test)]

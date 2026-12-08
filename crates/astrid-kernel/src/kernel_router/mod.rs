@@ -73,15 +73,11 @@ mod test_util;
 ///
 /// Two consumers:
 /// 1. `astrid.v1.request.*` - an async listener for management commands.
-/// 2. `client.v1.*` - a synchronous observer for the active connection count.
+/// 2. The native listener lifecycle lane updates the active connection count.
 ///
-/// Uplink capsules (e.g. the CLI proxy) publish `client.v1.connect` /
-/// `client.v1.disconnect` carrying the authenticated principal as a socket is
-/// accepted / closed; the tracker adjusts `active_connections` accordingly.
-/// Because the SDK exposes no typed-payload publish (only JSON), the tracker
-/// keys off the **topic** as well as the typed `IpcPayload::Connect` /
-/// `Disconnect` that native producers emit — see
-/// [`connection_tracker::connection_signal`].
+/// Native uplink and the Wasmtime host socket adapter report the authenticated
+/// principal on accept and close. The same IPC notification reaches diagnostic
+/// subscribers. Only the listener call reaches the accounting observer.
 #[must_use]
 pub(crate) fn spawn_kernel_router(kernel: Arc<crate::Kernel>) -> astrid_runtime::JoinHandle<()> {
     // Lease accounting is synchronous so bounded broadcast lag cannot hide a

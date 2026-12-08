@@ -16,7 +16,8 @@ mod native_prompt;
 #[cfg(test)]
 use crate::route::MAX_SUBSCRIPTION_BUDGET_BYTES;
 
-use crate::event::AstridEvent;
+use crate::event::{AstridEvent, EventMetadata};
+use crate::ipc::IpcMessage;
 use crate::route::{
     PrincipalKey, RouteAdmissionGate, RouteEntry, RouteKey, RoutedEventReceiver,
     SubscriptionRepAllocator, TopicMatcher,
@@ -91,6 +92,7 @@ pub struct EventBus {
     ordered_delivery: crate::ordered_delivery::OrderedSlot,
     /// Registry for synchronous subscribers.
     registry: Arc<SubscriberRegistry>,
+    client_lifecycle: Arc<SubscriberRegistry>,
     native_prompts: Arc<SubscriberRegistry>,
     audit_publisher: Option<Arc<()>>,
     /// Channel capacity.
@@ -131,6 +133,7 @@ impl EventBus {
             delivery_admitter: Arc::new(parking_lot::RwLock::new(None)),
             ordered_delivery: Arc::new(parking_lot::Mutex::new(None)),
             registry: Arc::new(SubscriberRegistry::new()),
+            client_lifecycle: Arc::new(SubscriberRegistry::new()),
             native_prompts: Arc::new(SubscriberRegistry::new()),
             audit_publisher: None,
             capacity,
@@ -154,6 +157,35 @@ impl EventBus {
     {
         self.registry
             .register(Arc::new(PermanentObserver { name, callback }));
+    }
+
+    /// Observe host-owned listener lifecycle transitions synchronously.
+    ///
+    /// This observer is called only by the native listener publication path,
+    /// including Wasmtime's host-side socket adapter.
+    /// The callback must return quickly and must not own this event bus.
+    pub fn observe_client_lifecycle<F>(&self, name: &'static str, callback: F)
+    where
+        F: Fn(&AstridEvent) + Send + Sync + 'static,
+    {
+        self.client_lifecycle
+            .register(Arc::new(PermanentObserver { name, callback }));
+    }
+
+    /// Publish a lifecycle transition owned by a native listener.
+    ///
+    /// The usual IPC notification is preserved for diagnostic subscribers.
+    /// The connection accounting observer is selected by this host call.
+    pub fn publish_client_lifecycle(&self, metadata: EventMetadata, message: IpcMessage) {
+        let event = AstridEvent::Ipc { metadata, message };
+        self.publish_authorized(
+            event,
+            None,
+            None,
+            Vec::new(),
+            None,
+            Some(&self.client_lifecycle),
+        );
     }
 
     /// Publish an event to all subscribers.
@@ -306,7 +338,7 @@ impl EventBus {
         handoff: Option<crate::ordered_delivery::ReservedHandoff>,
         guards: Vec<crate::RouteCommitGuard>,
     ) -> usize {
-        self.publish_authorized(event, delivery, handoff, guards, None)
+        self.publish_authorized(event, delivery, handoff, guards, None, None)
     }
 
     fn publish_authorized(
@@ -316,6 +348,7 @@ impl EventBus {
         handoff: Option<crate::ordered_delivery::ReservedHandoff>,
         guards: Vec<crate::RouteCommitGuard>,
         audit: Option<&AuditPublisher>,
+        native_observers: Option<&SubscriberRegistry>,
     ) -> usize {
         if native_prompt::is_private_prompt(&event) || !self.admits_audit(&event, audit) {
             return 0;
@@ -396,7 +429,9 @@ impl EventBus {
             0
         };
 
-        // Notify synchronous subscribers
+        if let Some(observers) = native_observers {
+            observers.notify(&event, self);
+        }
         self.registry.notify(&event, self);
 
         drop(publish_guard);
@@ -727,6 +762,7 @@ impl EventBus {
             .receiver_count()
             .saturating_add(self.unreserved_sender.receiver_count())
             .saturating_add(self.registry.len())
+            .saturating_add(self.client_lifecycle.len())
             .saturating_add(usize::from(
                 self.ordered_delivery
                     .lock()
@@ -760,6 +796,7 @@ impl Clone for EventBus {
             delivery_admitter: Arc::clone(&self.delivery_admitter),
             ordered_delivery: Arc::clone(&self.ordered_delivery),
             registry: Arc::clone(&self.registry),
+            client_lifecycle: Arc::clone(&self.client_lifecycle),
             native_prompts: Arc::clone(&self.native_prompts),
             audit_publisher: self.audit_publisher.clone(),
             capacity: self.capacity,
