@@ -494,9 +494,7 @@ fn refuse_queued_mount_effect<G, P, E, R, F>(
     requires old(state).parts().0,
     ensures result.is_none(), final(state).parts() == old(state).parts(),
 {
-    let entered = state.admit_if(|| -> (accepted: bool) ensures accepted { true });
-    assert(!entered);
-    let permit = if entered { Some(()) } else { None };
+    let permit = state.admit_permit(|| -> (accepted: bool) ensures accepted { true }, || ());
     crate::worker::Worker::new(guard, effect).retain(callback)
         .run_matching(permit, |_, _| true, sink)
 }
@@ -530,14 +528,14 @@ fn finish_admitted_mount_effect<G, P, E, R, F>(
         final(state).parts() == (true, peers),
         sink.ensures((&(), &(guard, callback), effect), result),
 {
-    let entered = state.admit_if(|| -> (accepted: bool) ensures accepted { true });
-    assert(entered);
+    let permit = state.admit_permit(|| -> (accepted: bool) ensures accepted { true }, || ());
+    assert(permit.is_some());
     state.close();
     let drain = state.observe_drain();
     assert(drain.is_none());
     let result = crate::worker::Worker::new(guard, effect)
         .retain(callback)
-        .run_matching(Some(()), |_, _| -> (matches: bool) ensures matches { true }, sink);
+        .run_matching(permit, |_, _| -> (matches: bool) ensures matches { true }, sink);
     let after_effect = state.release_for_drain();
     assert(after_effect == Some(false));
     let drain = state.observe_drain();

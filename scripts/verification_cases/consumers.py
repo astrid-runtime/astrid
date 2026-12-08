@@ -946,6 +946,16 @@ def consumer_defects():
         )
     consumer = Path("verification/hosted_lease_model.rs")
     yield (
+        "queued mount worker loses the sealed permit refusal guarantee",
+        Path("crates/astrid-kernel/src/runtime_work/state.rs"),
+        lambda source: replace_once(
+            source,
+            "old(self).parts().0 || old(self).parts().1 == usize::MAX ==> permit.is_none(),",
+            "old(self).parts().1 == usize::MAX ==> permit.is_none(),",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "mount reply lifecycle loses the expiry outcome",
         LEASE_CALLBACK,
         lambda source: replace_once(

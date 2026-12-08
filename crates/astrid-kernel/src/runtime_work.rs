@@ -92,7 +92,7 @@ impl RuntimeWork {
     }
 
     pub(crate) fn admit_if(&self, live: impl FnOnce() -> bool) -> Option<WorkPermit<'_>> {
-        self.state().admit_if(live).then(|| WorkPermit(self))
+        self.state().admit_permit(live, || WorkPermit(self))
     }
 
     pub(crate) fn admit_owned_if(
@@ -100,8 +100,7 @@ impl RuntimeWork {
         live: impl FnOnce() -> bool,
     ) -> Option<OwnedWorkPermit> {
         self.state()
-            .admit_if(live)
-            .then(|| OwnedWorkPermit(Arc::clone(self)))
+            .admit_permit(live, || OwnedWorkPermit(Arc::clone(self)))
     }
 
     fn release(&self) {

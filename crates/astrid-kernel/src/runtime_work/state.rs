@@ -94,6 +94,26 @@ impl State {
         !self.closing && live() && self.admit()
     }
 
+    /// Mint a permit only for a live admission counted by this gate.
+    pub(super) fn admit_permit<P, Live, Mint>(&mut self, live: Live, mint: Mint)
+        -> (permit: Option<P>)
+        where Live: FnOnce() -> bool, Mint: FnOnce() -> P,
+        requires
+            !old(self).parts().0 ==> live.requires(()),
+            !old(self).parts().0 && old(self).parts().1 < usize::MAX
+                && live.ensures((), true) ==> mint.requires(()),
+        ensures
+            old(self).parts().0 || old(self).parts().1 == usize::MAX ==> permit.is_none(),
+            !old(self).parts().0 && old(self).parts().1 < usize::MAX ==>
+                live.ensures((), permit.is_some()),
+            permit matches Some(value) ==> live.ensures((), true) && mint.ensures((), value),
+            final(self).parts().0 == old(self).parts().0,
+            final(self).parts().1 as int == old(self).parts().1 as int
+                + if permit.is_some() { 1int } else { 0int },
+    {
+        if self.admit_if(live) { Some(mint()) } else { None }
+    }
+
     pub(super) fn close(&mut self)
         ensures final(self).parts() == (true, old(self).parts().1),
     {

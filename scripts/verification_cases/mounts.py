@@ -684,7 +684,13 @@ def defects():
         (
             "published authenticated callback loses its authorized effect",
             Path("verification/hosted_lease_model.rs"),
-            lambda text: replace_once(text, "Admission::Accepted(ticket) => Some(ticket.into_effect())", "Admission::Accepted(_) => None"),
+            lambda text: replace_once(
+                text,
+                "match self.callback(self.issued.bind(lease_id), clock, authenticated, writable, operation) {\n"
+                "            Admission::Accepted(ticket) => Some(ticket.into_effect()),",
+                "match self.callback(self.issued.bind(lease_id), clock, authenticated, writable, operation) {\n"
+                "            Admission::Accepted(_) => None,",
+            ),
         ),
         (
             "system reads select the host administration projection",
