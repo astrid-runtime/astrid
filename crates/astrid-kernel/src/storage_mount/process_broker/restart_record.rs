@@ -285,6 +285,14 @@ fn read_provider_receipt(
     record: &LaunchRecord,
     role: ProviderRole,
 ) -> io::Result<ProviderReceipt> {
+    read_provider_receipt_bytes(root, record, role).map(|(receipt, _)| receipt)
+}
+
+fn read_provider_receipt_bytes(
+    root: &Path,
+    record: &LaunchRecord,
+    role: ProviderRole,
+) -> io::Result<(ProviderReceipt, Vec<u8>)> {
     let (identity, bytes) = astrid_core::platform_fs::read_private_file_with_directory_identity(
         &root.join(role.receipt_name()),
         MAX_PROVIDER_RECEIPT_BYTES,
@@ -306,7 +314,7 @@ fn read_provider_receipt(
             "invalid projection provider receipt identity",
         ));
     }
-    Ok(receipt)
+    Ok((receipt, bytes))
 }
 
 fn inspect_provider_receipt(
@@ -627,8 +635,16 @@ fn read_launch(root: &Path) -> io::Result<LaunchRecord> {
     read_launch_at(root, projection)
 }
 
+const MAX_RECORD_BYTES: u64 = 4096;
+
 fn read_launch_at(root: &Path, projection: uuid::Uuid) -> io::Result<LaunchRecord> {
-    const MAX_RECORD_BYTES: u64 = 4096;
+    read_launch_bytes_at(root, projection).map(|(record, _)| record)
+}
+
+fn read_launch_bytes_at(
+    root: &Path,
+    projection: uuid::Uuid,
+) -> io::Result<(LaunchRecord, Vec<u8>)> {
     let (root_identity, bytes) =
         astrid_core::platform_fs::read_private_file_with_directory_identity(
             &root.join(RECORD_NAME),
@@ -648,7 +664,7 @@ fn read_launch_at(root: &Path, projection: uuid::Uuid) -> io::Result<LaunchRecor
             "projection launch record identity mismatch",
         ));
     }
-    Ok(record)
+    Ok((record, bytes))
 }
 
 #[cfg(test)]

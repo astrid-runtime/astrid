@@ -43,6 +43,64 @@ pub(super) fn with_private_transaction_lock<'a>(
     Some(names)
 }
 
+/// Exact private bytes authorized for a later handle-relative removal. The
+/// typed fields fix the only file names that replay will be allowed to use.
+#[cfg(any(windows, test))]
+#[derive(serde::Serialize)]
+struct DrainedReceipts {
+    launch: Vec<u8>,
+    workspace: Vec<u8>,
+    owner: Vec<u8>,
+    shared: Option<Vec<u8>>,
+}
+
+#[cfg(any(windows, test))]
+impl DrainedReceipts {
+    // A JSON byte array takes at most four bytes per input byte. The remaining
+    // allowance covers the fixed field names, delimiters and optional `null`.
+    const MAX_BYTES: u64 =
+        4 * (super::MAX_RECORD_BYTES + 3 * super::MAX_PROVIDER_RECEIPT_BYTES) + 128;
+
+    fn capture(
+        root: &Path,
+        projection: uuid::Uuid,
+        expected_intent: &[u8],
+        process_is_gone: impl Fn(u32, &str) -> bool,
+    ) -> io::Result<Self> {
+        use super::ProviderRole;
+
+        let (record, launch) = super::read_launch_bytes_at(root, projection)?;
+        if serde_json::to_vec(&record).map_err(io::Error::other)? != expected_intent
+            || !process_is_gone(record.parent_pid, &record.parent_start)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "reclaim launch record or process observation changed",
+            ));
+        }
+        let read = |role| -> io::Result<Vec<u8>> {
+            let (receipt, bytes) = super::read_provider_receipt_bytes(root, &record, role)?;
+            if !process_is_gone(receipt.pid, &receipt.start) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "reclaim provider is not known to have exited",
+                ));
+            }
+            Ok(bytes)
+        };
+        Ok(Self {
+            launch,
+            workspace: read(ProviderRole::Workspace)?,
+            owner: read(ProviderRole::Owner)?,
+            shared: record
+                .mountpoints
+                .fleet_shared
+                .map(|_| read(ProviderRole::Shared))
+                .transpose()?,
+        })
+    }
+}
+
 #[cfg(windows)]
 fn drained_inventory(has_shared: bool) -> &'static [&'static str] {
     const PERSONAL: &[&str] = &[
@@ -136,6 +194,17 @@ pub(super) fn reclaim_mountpoints(
     directory: &Path,
     projection: uuid::Uuid,
 ) -> io::Result<ReclaimProgress> {
+    reclaim_mountpoints_after_process_check(directory, projection, |pid, start| {
+        super::observe_process(pid, start).original_instance_is_gone()
+    })
+}
+
+#[cfg(windows)]
+fn reclaim_mountpoints_after_process_check(
+    directory: &Path,
+    projection: uuid::Uuid,
+    process_is_gone: impl Fn(u32, &str) -> bool,
+) -> io::Result<ReclaimProgress> {
     let progress = resume(directory, projection)?;
     if progress != ReclaimProgress::Moved {
         return Ok(progress);
@@ -162,6 +231,7 @@ pub(super) fn reclaim_mountpoints(
             "unexpected private transaction lock",
         )
     })?;
+    let receipts = DrainedReceipts::capture(&destination, projection, &intent, process_is_gone)?;
     let root = platform_fs::CapturedDirectory::open(&destination)?;
     if root.identity() != record.root_identity {
         return Err(io::Error::new(
@@ -190,7 +260,13 @@ pub(super) fn reclaim_mountpoints(
             "unexpected retained projection inventory",
         ));
     }
-    persist_at(directory, &drained_name(projection), &record)?;
+    let snapshot = serde_json::to_vec(&receipts).map_err(io::Error::other)?;
+    persist_bytes_at(
+        directory,
+        &drained_name(projection),
+        &snapshot,
+        DrainedReceipts::MAX_BYTES,
+    )?;
     Ok(ReclaimProgress::MountpointsRemoved)
 }
 
@@ -224,18 +300,22 @@ pub(super) fn persist(directory: &Path, record: &LaunchRecord) -> io::Result<()>
 }
 
 fn persist_at(directory: &Path, leaf: &str, record: &LaunchRecord) -> io::Result<()> {
+    let expected = serde_json::to_vec(record).map_err(io::Error::other)?;
+    persist_bytes_at(directory, leaf, &expected, MAX_INTENT_BYTES)
+}
+
+fn persist_bytes_at(directory: &Path, leaf: &str, expected: &[u8], limit: u64) -> io::Result<()> {
     let relative = Path::new(leaf);
     let path = directory.join(relative);
-    let expected = serde_json::to_vec(record).map_err(io::Error::other)?;
     let inspection = PrivateProjectionInspection::try_open(directory)?;
     let writer = inspection.open_writer()?;
-    match platform_fs::read_private_file_with_directory_identity(&path, MAX_INTENT_BYTES) {
+    match platform_fs::read_private_file_with_directory_identity(&path, limit) {
         Ok((_, existing)) if existing == expected => writer.sync(),
         Ok(_) => Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "reclaim intent differs",
         )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => writer.write(relative, &expected),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => writer.write(relative, expected),
         Err(error) => Err(error),
     }
 }
@@ -295,6 +375,60 @@ mod tests {
         assert_eq!(calls.get(), 2);
     }
 
+    fn write_test_receipt(
+        root: &Path,
+        record: &LaunchRecord,
+        role: super::super::ProviderRole,
+    ) -> Vec<u8> {
+        let receipt = super::super::ProviderReceipt {
+            version: super::super::PROVIDER_RECEIPT_VERSION,
+            role,
+            projection: record.projection,
+            root_identity: record.root_identity,
+            mount_id: uuid::Uuid::new_v4(),
+            pid: 43,
+            start: "provider".into(),
+        };
+        // Preserve an exact valid serialization that differs from the canonical one.
+        let bytes = serde_json::to_vec_pretty(&receipt).unwrap();
+        platform_fs::atomic_write_private_file(&root.join(role.receipt_name()), &bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn drained_receipt_snapshot_binds_exact_bytes_and_exited_instances() {
+        use super::super::ProviderRole;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let projection = uuid::Uuid::new_v4();
+        let root = temporary.path().join(projection.simple().to_string());
+        platform_fs::ensure_private_directory(&root).unwrap();
+        record_launch(&root, projection, 42, "daemon", &prepare_test_layout(&root)).unwrap();
+        let record = read_launch(&root).unwrap();
+        let intent = serde_json::to_vec(&record).unwrap();
+        let workspace = write_test_receipt(&root, &record, ProviderRole::Workspace);
+        assert!(DrainedReceipts::capture(&root, projection, &intent, |_, _| true).is_err());
+        let owner = write_test_receipt(&root, &record, ProviderRole::Owner);
+        assert!(DrainedReceipts::capture(&root, projection, &intent, |pid, _| pid == 42).is_err());
+        let receipts = DrainedReceipts::capture(&root, projection, &intent, |_, _| true).unwrap();
+        assert_eq!(receipts.launch, intent);
+        assert_eq!(receipts.workspace, workspace);
+        assert_eq!(receipts.owner, owner);
+        assert!(receipts.shared.is_none());
+        let snapshot = serde_json::to_vec(&receipts).unwrap();
+        assert!(snapshot.len() as u64 <= DrainedReceipts::MAX_BYTES);
+        let leaf = "drained.json";
+        let persist =
+            |bytes: &[u8]| persist_bytes_at(&root, leaf, bytes, DrainedReceipts::MAX_BYTES);
+        persist(&snapshot).unwrap();
+        persist(&snapshot).unwrap();
+        assert_eq!(
+            persist(b"other").unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(root.join(leaf)).unwrap(), snapshot);
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_reclaim_moves_only_the_recorded_root() {
@@ -305,14 +439,11 @@ mod tests {
         let root = directory.join(projection.simple().to_string());
         platform_fs::ensure_private_directory(&root).unwrap();
         record_launch(&root, projection, 42, "daemon", &prepare_test_layout(&root)).unwrap();
-        for role in [
-            super::super::ProviderRole::Workspace,
-            super::super::ProviderRole::Owner,
-        ] {
-            platform_fs::atomic_write_private_file(&root.join(role.receipt_name()), b"fixture")
-                .unwrap();
-        }
         let record = read_launch(&root).unwrap();
+        let workspace = write_test_receipt(&root, &record, super::super::ProviderRole::Workspace);
+        write_test_receipt(&root, &record, super::super::ProviderRole::Owner);
+        let reclaim =
+            || reclaim_mountpoints_after_process_check(&directory, projection, |_, _| true);
         persist(&directory, &record).unwrap();
         let destination = directory.join(moved_name(projection));
         platform_fs::ensure_private_directory(&destination).unwrap();
@@ -329,7 +460,7 @@ mod tests {
         let owner = destination.join(super::super::OWNER_MOUNTPOINT);
         let payload = owner.join("unexpected");
         std::fs::write(&payload, b"preserve").unwrap();
-        assert!(reclaim_mountpoints(&directory, projection).is_err());
+        assert!(reclaim().is_err());
         assert!(
             !destination
                 .join(super::super::WORKSPACE_MOUNTPOINT)
@@ -340,22 +471,30 @@ mod tests {
         std::fs::remove_file(payload).unwrap();
         let extra = destination.join("unrecorded");
         std::fs::write(&extra, b"preserve").unwrap();
-        assert!(reclaim_mountpoints(&directory, projection).is_err());
+        assert!(reclaim().is_err());
         assert_eq!(std::fs::read(&extra).unwrap(), b"preserve");
         assert!(!directory.join(drained_name(projection)).exists());
         std::fs::remove_file(extra).unwrap();
-        assert_eq!(
-            reclaim_mountpoints(&directory, projection).unwrap(),
-            ReclaimProgress::MountpointsRemoved
-        );
-        assert_eq!(
-            reclaim_mountpoints(&directory, projection).unwrap(),
-            ReclaimProgress::MountpointsRemoved
-        );
+        assert_eq!(reclaim().unwrap(), ReclaimProgress::MountpointsRemoved);
+        assert_eq!(reclaim().unwrap(), ReclaimProgress::MountpointsRemoved);
         assert!(directory.join(drained_name(projection)).exists());
+        let snapshot = std::fs::read(directory.join(drained_name(projection))).unwrap();
+        let decoded: serde_json::Value = serde_json::from_slice(&snapshot).unwrap();
+        assert_eq!(decoded["workspace"], serde_json::json!(workspace));
+        let role = super::super::ProviderRole::Workspace;
+        let changed = write_test_receipt(&destination, &record, role);
+        assert_ne!(changed, workspace);
+        assert_eq!(reclaim().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            std::fs::read(directory.join(drained_name(projection))).unwrap(),
+            snapshot
+        );
+        platform_fs::atomic_write_private_file(&destination.join(role.receipt_name()), &workspace)
+            .unwrap();
+
         let lock = destination.join(platform_fs::PRIVATE_FILE_TRANSACTION_LOCK_NAME);
         std::fs::write(&lock, b"unexpected lock data").unwrap();
-        assert!(reclaim_mountpoints(&directory, projection).is_err());
+        assert!(reclaim().is_err());
         assert_eq!(std::fs::read(lock).unwrap(), b"unexpected lock data");
         assert!(!owner.exists());
         assert!(destination.join(super::super::RECORD_NAME).exists());
