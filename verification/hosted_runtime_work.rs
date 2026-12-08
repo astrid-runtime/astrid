@@ -642,6 +642,18 @@ fn refuse_closed_mount_reply(state: &State, requires_live: bool) -> (result: Opt
     crate::storage_callback::finish_reply_poll(observed)
 }
 
+fn sealed_mount_reply_returns_terminal_denial(state: &State, requires_live: bool, denial: u64)
+    -> (result: Result<(), u64>)
+    requires state.parts().0,
+    ensures result == Err(denial),
+{
+    let observed = refuse_closed_mount_reply(state, requires_live);
+    let ready = match observed { Some(()) => Some(Ok(())), None => None };
+    crate::storage_callback::transport_poll_result(
+        ready, || -> (out: Result<(), u64>) ensures out == Err(denial) { Err(denial) },
+    )
+}
+
 // The fixed stale response may survive expiry only while this gate is open.
 fn expired_mount_reply_result(state: &State, requires_live: bool, marker: u64)
     -> (result: Option<u64>)

@@ -198,14 +198,13 @@ async fn poll_reply<T>(
 ) -> io::Result<T> {
     let mut io = std::pin::pin!(io);
     poll_fn(|cx| {
-        lease
-            .with_reply_poll(requires_live, || io.as_mut().poll(cx))
-            .unwrap_or_else(|| {
-                Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "mount reply outlived its lease",
-                )))
-            })
+        let observed = lease.with_reply_poll(requires_live, || io.as_mut().poll(cx));
+        super::lease_authority::callback::transport_poll_result(observed, || {
+            Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "mount reply outlived its lease",
+            )))
+        })
     })
     .await
 }

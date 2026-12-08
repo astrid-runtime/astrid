@@ -221,6 +221,21 @@ pub(crate) fn finish_reply_poll<T>(observed: Option<Option<T>>) -> (result: Opti
     observed.unwrap_or(None)
 }
 
+/// Preserve an admitted transport observation or construct the denial.
+pub(crate) fn transport_poll_result<T, Deny>(observed: Option<T>, deny: Deny) -> (result: T)
+    where Deny: FnOnce() -> T,
+    requires observed.is_none() ==> deny.requires(()),
+    ensures match observed {
+        Some(poll) => result == poll,
+        None => deny.ensures((), result),
+    },
+{
+    match observed {
+        Some(poll) => poll,
+        None => deny(),
+    }
+}
+
 pub(crate) struct ClockObservation {
     pub(crate) within_idle: bool,
     pub(crate) now: Option<u64>,
