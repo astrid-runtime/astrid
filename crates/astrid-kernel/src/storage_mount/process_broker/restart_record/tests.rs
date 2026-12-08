@@ -70,7 +70,7 @@ fn restart_requires_a_known_exit_for_every_applicable_provider() {
         ),
     ] {
         assert_eq!(
-            all_recorded_processes_gone(&daemon, workspace, owner, shared, has_shared),
+            all_recorded_processes_gone(daemon, workspace, owner, shared, has_shared),
             expected
         );
     }
