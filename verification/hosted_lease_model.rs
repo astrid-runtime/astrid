@@ -169,6 +169,31 @@ fn decoded_volume_query_uses_its_own_backing(
     )
 }
 
+fn expired_listener_releases_its_pending_accept_before_sealing(
+    lease: u64, pending: u64, live: bool,
+) -> (outcome: Option<u64>)
+    ensures outcome == if live { None } else { Some(lease) },
+{
+    use crate::mount_retirement::{close_before_release, expiry_ends_listener};
+    if !expiry_ends_listener(&lease, |selected: &u64| -> (observed: bool)
+        requires *selected == lease
+        ensures observed == live
+    { live }) {
+        return None;
+    }
+    close_before_release(
+        pending, lease,
+        |accept: u64| -> (released: u64)
+            requires accept == pending
+            ensures released == pending
+        { accept },
+        |selected: u64, released: u64|
+            requires selected == lease, released == pending, !live
+        {},
+    );
+    Some(lease)
+}
+
 fn listener_accept_error_never_hands_off_a_stream(error: u64, transient: bool)
     -> (outcome: crate::mount_retirement::ListenerPoll<u64>)
     ensures (outcome is Retry) == transient, (outcome is Retire) == !transient,

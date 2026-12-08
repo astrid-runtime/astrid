@@ -854,7 +854,7 @@ async fn serve_listener(
     listener: MountedListener,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
-    use lease_authority::retirement::{ListenerPoll, accept_outcome};
+    use lease_authority::retirement::{ListenerPoll, accept_outcome, expiry_ends_listener};
 
     let expiry_period = std::time::Duration::from_mins(1);
     let first_expiry_check = tokio::time::Instant::now()
@@ -873,7 +873,7 @@ async fn serve_listener(
             biased;
             () = async { drop(shutdown_rx.wait_for(|closed| *closed).await) } => break,
             _ = expiry_check.tick() => {
-                if !state.is_live() {
+                if expiry_ends_listener(state.as_ref(), StorageMountLeaseState::is_live) {
                     break;
                 }
             },
@@ -901,10 +901,14 @@ async fn serve_listener(
             }
         }
     }
-    drop(accepted);
-    // Expiry and listener failure must wake connections just like explicit
-    // revocation. Accepted workers remain counted by the separate callback gate.
-    state.seal_callbacks();
+    // Release a possibly claimed transport before waking admitted handlers.
+    // Accepted workers remain counted by the separate callback gate.
+    lease_authority::retirement::close_before_release(
+        accepted,
+        state.as_ref(),
+        drop,
+        |lease, ()| lease.seal_callbacks(),
+    );
     while connections.join_next().await.is_some() {}
     #[cfg(test)]
     {

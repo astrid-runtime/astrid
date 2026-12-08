@@ -24,6 +24,16 @@ pub(crate) fn accept_outcome<S, E, Retry>(result: Result<S, E>, retry: Retry) ->
     }
 }
 
+/// Stop the accept loop once the selected lease is no longer live.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn expiry_ends_listener<L, Live>(lease: &L, live: Live) -> (expired: bool)
+    where Live: FnOnce(&L) -> bool,
+    requires live.requires((lease,)),
+    ensures live.ensures((lease,), !expired),
+{
+    !live(lease)
+}
+
 /// Keep a failed cleanup or registry removal from becoming a receipt.
 pub(crate) fn retirement_receipt<I, E>(id: I, result: Result<bool, E>) -> (receipt: Result<I, E>)
     ensures receipt == match result { Ok(_) => Ok(id), Err(error) => Err(error) },
