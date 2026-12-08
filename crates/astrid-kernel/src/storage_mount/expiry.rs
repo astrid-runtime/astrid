@@ -1,5 +1,5 @@
 //! Enforce idle time across wall-clock changes and retain the wire expiry.
-use super::lease_authority::callback::IdleDeadline;
+use super::lease_authority::callback::{IdleDeadline, idle_cutoffs};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -28,10 +28,9 @@ impl Clock {
 type Deadline = IdleDeadline<Instant>;
 
 fn cutoffs(now: Clock) -> Option<(Instant, u64)> {
-    Some((
-        now.monotonic.checked_add(IDLE_TIMEOUT)?,
-        now.epoch_secs()?.checked_add(IDLE_TIMEOUT.as_secs())?,
-    ))
+    idle_cutoffs(now.epoch_secs(), IDLE_TIMEOUT.as_secs(), || {
+        now.monotonic.checked_add(IDLE_TIMEOUT)
+    })
 }
 
 fn deadline(now: Clock) -> Option<Deadline> {

@@ -268,6 +268,26 @@ impl ClockObservation {
     }
 }
 
+/// Construct a deadline only when both clocks can represent the idle window.
+pub(crate) fn idle_cutoffs<T, AddMonotonic>(
+    wall: Option<u64>, idle_secs: u64, monotonic: AddMonotonic,
+) -> (cutoffs: Option<(T, u64)>)
+    where AddMonotonic: FnOnce() -> Option<T>,
+    requires monotonic.requires(()),
+    ensures
+        wall.is_none() ==> cutoffs.is_none(),
+        wall matches Some(second) && second as int + idle_secs as int > u64::MAX as int
+            ==> cutoffs.is_none(),
+        cutoffs matches Some((end, expires)) ==> monotonic.ensures((), Some(end))
+            && (wall matches Some(second) && expires as int == second as int + idle_secs as int),
+        (wall matches Some(second) && second as int + idle_secs as int <= u64::MAX as int)
+            && cutoffs.is_none() ==> monotonic.ensures((), None),
+{
+    let end = monotonic()?;
+    let expires = wall?.checked_add(idle_secs)?;
+    Some((end, expires))
+}
+
 /// A missing cutoff records terminal expiry. Renewal may replace both
 /// cutoffs only after a successful observation of the previous deadline.
 pub(crate) struct IdleDeadline<T> {
@@ -301,6 +321,9 @@ impl<T> IdleDeadline<T> {
             final(self).monotonic.is_some() ==> old(self).monotonic.is_some()
                 && (ClockObservation { within_idle, now, expires: old(self).epoch_secs }).valid(),
             final(self).monotonic.is_none() ==> final(self).epoch_secs == old(self).epoch_secs,
+            final(self).monotonic.is_none() && old(self).monotonic.is_some()
+                && (ClockObservation { within_idle, now, expires: old(self).epoch_secs }).valid()
+                ==> next.ensures((), None),
             final(self).monotonic matches Some(cutoff) ==> next.ensures((), Some((cutoff, final(self).epoch_secs))),
     {
         if self.observe(within_idle, now) {

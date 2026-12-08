@@ -315,8 +315,12 @@ mutex calls the checked state transition to latch an observed expiry. The
 same transition checks the previous deadline before renewal can install both
 new cutoffs. The proof composes expiry with a later renewal that receives
 otherwise valid clock observations and shows that the deadline stays closed.
-Native clock sampling, cutoff calculation, lock behavior and the ordering of
-the revocation read with those samples remain runtime obligations.
+Issuance and renewal share the checked cutoff constructor. If wall time is
+unavailable, the epoch addition overflows, or the monotonic adapter cannot
+represent the new cutoff, the constructor refuses the pair. A failed renewal
+leaves the deadline closed and preserves its previous advertised cutoff.
+Native clock sampling, monotonic arithmetic, lock behavior and the ordering
+of the revocation read with those samples remain runtime obligations.
 The proof still needs the correspondence to a coherent concurrent observation,
 JSON and V2 payload decoding, token hashing, backend execution and durable
 completion.

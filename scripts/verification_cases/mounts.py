@@ -776,6 +776,11 @@ def defects():
             lambda text: replace_once(text, "Self::Write | Self::Sync => true", "Self::Write => true, Self::Sync => false"),
         ),
         (
+            "mount deadline clamps wall-clock overflow",
+            LEASE_CALLBACK,
+            lambda text: replace_once(text, "    let expires = wall?.checked_add(idle_secs)?;", "    let expires = wall?.saturating_add(idle_secs);"),
+        ),
+        (
             "mount renewal revives an expired lease",
             LEASE_CALLBACK,
             lambda text: replace_once(text, "        if self.observe(within_idle, now) {", "        if true {"),
