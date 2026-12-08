@@ -78,7 +78,7 @@ fn restart_requires_a_known_exit_for_every_applicable_provider() {
 
 mod inventory;
 
-fn prepare_test_layout(root: &Path) -> PreparedProcessMount {
+pub(super) fn prepare_test_layout(root: &Path) -> PreparedProcessMount {
     super::super::prepare_process_mount_layout(root, super::super::StateOwner::System).unwrap()
 }
 

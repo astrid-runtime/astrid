@@ -238,6 +238,13 @@ pub(super) fn original_mountpoints_empty(
     workspace && owner && shared.unwrap_or(true)
 }
 
+/// Select the local reclaim preparation only after the previous launch is quiescent.
+pub(super) fn may_prepare_reclaim(gone: bool, empty: bool, inventory: bool) -> (eligible: bool)
+    ensures eligible == (gone && empty && inventory),
+{
+    gone && empty && inventory
+}
+
 /// Keep an unavailable lookup distinct from a positive observation of PID reuse.
 pub(super) fn classify_process(
     expected: &str, observed: Option<&str>, pid_absent: bool, exited: bool,

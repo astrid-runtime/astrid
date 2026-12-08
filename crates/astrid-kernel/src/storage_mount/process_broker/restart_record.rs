@@ -14,6 +14,9 @@ use super::restart_identity::{
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::restart_mount_table::{MountObservation, MountTable};
 
+#[path = "restart_record/reclaim_intent.rs"]
+mod reclaim_intent;
+
 pub(super) const RECORD_NAME: &str = "launch-custody.json";
 pub(super) const WORKSPACE_MOUNTPOINT: &str = "workspace";
 pub(super) const OWNER_MOUNTPOINT: &str = "owner";
@@ -409,6 +412,38 @@ fn report_process_lifetime(
     (daemon, all_processes_gone)
 }
 
+fn prepare_reclaim(
+    directory: &Path,
+    root: &Path,
+    record: &LaunchRecord,
+    all_processes_gone: bool,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] canonical_directory: &Path,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] mounts: &MountTable,
+) {
+    let original_empty_mountpoints = record.has_original_empty_mountpoints(root);
+    let expected_root_inventory = record.root_inventory_matches(root);
+    tracing::debug!(
+        projection = %record.projection, original_empty_mountpoints, expected_root_inventory,
+        "Inspected original unmounted projection directories"
+    );
+    if !super::restart_identity::may_prepare_reclaim(
+        all_processes_gone,
+        original_empty_mountpoints,
+        expected_root_inventory,
+    ) {
+        return;
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if mounts.at(&canonical_directory.join(reclaim_intent::name(record.projection)))
+        != MountObservation::Absent
+    {
+        return;
+    }
+    if let Err(error) = reclaim_intent::persist(directory, record) {
+        tracing::warn!(%error, projection = %record.projection, "Failed to persist projection reclaim intent");
+    }
+}
+
 /// Inspect surviving launch records while native boot owns the home singleton.
 /// Resource removal requires separate provider and filesystem evidence.
 pub(crate) fn inspect_previous_launches(run: &Path) {
@@ -433,6 +468,9 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
         }
         for entry in std::fs::read_dir(&directory)? {
             let entry = entry?;
+            if reclaim_intent::is_intent_name(&entry.file_name()) {
+                continue;
+            }
             let root = entry.path();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let canonical_root = canonical_directory.join(entry.file_name());
@@ -466,12 +504,15 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
                         continue;
                     }
                     if all_processes_gone {
-                        let original_empty_mountpoints =
-                            record.has_original_empty_mountpoints(&root);
-                        let expected_root_inventory = record.root_inventory_matches(&root);
-                        tracing::debug!(
-                            projection = %record.projection, original_empty_mountpoints, expected_root_inventory,
-                            "Inspected original unmounted projection directories"
+                        prepare_reclaim(
+                            &directory,
+                            &root,
+                            &record,
+                            all_processes_gone,
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            &canonical_directory,
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            &mounts,
                         );
                     }
                     tracing::warn!(
