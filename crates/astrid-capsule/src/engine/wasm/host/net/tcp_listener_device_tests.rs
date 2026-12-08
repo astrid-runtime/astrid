@@ -296,3 +296,98 @@ async fn stale_registration_accept_is_denied() {
 async fn stale_registration_poll_accept_is_denied() {
     stale_registration_direct(true).await;
 }
+
+fn install_second_device(state: &mut HostState) -> (String, uuid::Uuid) {
+    use astrid_core::profile::{DeviceKey, DeviceScope, PrincipalProfile};
+    let home = state
+        .profile_cache
+        .as_ref()
+        .expect("profile cache")
+        .home()
+        .clone();
+    let principal = state.effective_principal();
+    let mut profile = PrincipalProfile::load_required(&home, &principal).expect("profile");
+    let key = DeviceKey::new("b".repeat(64), DeviceScope::Full, None, 0);
+    let key_id = key.key_id.clone();
+    let registration = uuid::Uuid::from(key.registration_id.expect("registration"));
+    profile.add_device(key);
+    profile.save(&home, &principal).expect("save second device");
+    state.profile_cache = Some(std::sync::Arc::new(
+        crate::profile_cache::PrincipalProfileCache::with_home(home),
+    ));
+    (key_id, registration)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn second_live_device_completes_listener_effects() {
+    let mut prepared = prepare().await;
+    let bound = prepared
+        .state
+        .caller_context
+        .as_ref()
+        .expect("binder")
+        .device_registration_id;
+    let (key_id, registration) = install_second_device(&mut prepared.state);
+    assert_ne!(
+        Some(registration),
+        bound,
+        "the second device must not reuse the registration captured at bind"
+    );
+    {
+        let message = prepared.state.caller_context.as_mut().expect("caller");
+        message.device_key_id = Some(key_id);
+        message.device_registration_id = Some(registration);
+    }
+    refusal_is_none(&prepared.state, prepared.rep);
+
+    let accepted = tokio::task::block_in_place(|| {
+        HostTcpListener::accept(&mut prepared.state, Resource::new_borrow(prepared.rep))
+    });
+    assert!(
+        accepted.is_ok(),
+        "second live device was refused on accept: {accepted:?}"
+    );
+    assert_eq!(prepared.audit.counts(), (1, 0));
+    assert_eq!(
+        prepared
+            .state
+            .capsule_net_stream_count
+            .load(std::sync::atomic::Ordering::Acquire),
+        1
+    );
+
+    let _next = tokio::net::TcpStream::connect(prepared.raw.local_addr().expect("address"))
+        .await
+        .expect("queue a second connection");
+    let pollable = HostTcpListener::subscribe_readiness(
+        &mut prepared.state,
+        Resource::new_borrow(prepared.rep),
+    )
+    .expect("second device subscribes");
+    let listener_rep = pollable.rep();
+    let ready_resource = prepared
+        .state
+        .resource_table
+        .push(ReadyNow)
+        .expect("ready pollable");
+    let ready_pollable =
+        wasmtime_wasi::p2::subscribe(&mut prepared.state.resource_table, ready_resource)
+            .expect("ready subscription");
+    let ready_rep = ready_pollable.rep();
+    let indices = tokio::task::block_in_place(|| {
+        PollHost::poll(
+            &mut prepared.state,
+            vec![
+                Resource::new_borrow(listener_rep),
+                Resource::new_borrow(ready_rep),
+            ],
+        )
+    })
+    .expect("astrid:io/poll");
+    assert!(
+        indices.contains(&0),
+        "second live device readiness stayed pending: {indices:?}"
+    );
+    assert!(pending_published(&prepared.state, prepared.rep));
+    let _ = (prepared.listener, pollable);
+}
