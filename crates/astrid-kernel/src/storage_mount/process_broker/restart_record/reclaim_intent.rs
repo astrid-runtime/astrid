@@ -153,7 +153,7 @@ impl DrainedReceipts {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn drained_inventory(has_shared: bool) -> &'static [&'static str] {
     const PERSONAL: &[&str] = &[
         super::RECORD_NAME,
@@ -173,7 +173,7 @@ fn drained_inventory(has_shared: bool) -> &'static [&'static str] {
 pub(super) enum ReclaimProgress {
     Prepared,
     Moved,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     MountpointsRemoved,
     #[cfg(windows)]
     RootRemoved,
@@ -265,7 +265,7 @@ pub(super) fn reclaim_unmounted_unix(
     let inspection = PrivateProjectionInspection::try_open(directory)?;
     let sync = || inspection.open_writer()?.sync();
     if resume_moved(directory, projection, sync)? == ReclaimProgress::Moved {
-        return Ok(ReclaimProgress::Moved);
+        return drain_unix_mountpoints(directory, projection, verify_mount_boundary);
     }
 
     let source = projection.simple().to_string();
@@ -297,7 +297,58 @@ pub(super) fn reclaim_unmounted_unix(
     if resume_moved(directory, projection, sync)? != ReclaimProgress::Moved {
         return Err(io::Error::other("reclaim move was not observed"));
     }
-    Ok(ReclaimProgress::Moved)
+    drain_unix_mountpoints(directory, projection, verify_mount_boundary)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn drain_unix_mountpoints(
+    directory: &Path,
+    projection: uuid::Uuid,
+    mut verify_mount_boundary: impl FnMut() -> io::Result<()>,
+) -> io::Result<ReclaimProgress> {
+    verify_mount_boundary()?;
+    let retired = directory.join(moved_name(projection));
+    let record = super::read_launch_at(&retired, projection)?;
+    let (_, intent) = platform_fs::read_private_file_with_directory_identity(
+        &directory.join(name(projection)),
+        MAX_INTENT_BYTES,
+    )?;
+    if serde_json::to_vec(&record).map_err(io::Error::other)? != intent {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "reclaim root no longer matches intent",
+        ));
+    }
+    for (leaf, identity) in [
+        (
+            super::WORKSPACE_MOUNTPOINT,
+            Some(record.mountpoints.workspace),
+        ),
+        (super::OWNER_MOUNTPOINT, Some(record.mountpoints.home)),
+        (super::SHARED_MOUNTPOINT, record.mountpoints.fleet_shared),
+    ] {
+        if let Some(identity) = identity {
+            verify_mount_boundary()?;
+            platform_fs::remove_recorded_empty_private_child(
+                &retired,
+                record.root_identity,
+                leaf,
+                identity,
+            )?;
+        }
+    }
+    verify_mount_boundary()?;
+    if !platform_fs::observe_private_directory_inventory(
+        &retired,
+        record.root_identity,
+        drained_inventory(record.mountpoints.fleet_shared.is_some()),
+    )? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected retained projection inventory",
+        ));
+    }
+    Ok(ReclaimProgress::MountpointsRemoved)
 }
 
 #[cfg(windows)]
@@ -724,14 +775,38 @@ mod tests {
         assert!(reclaim().is_err());
         assert_eq!(std::fs::read(&payload).unwrap(), b"preserve");
         std::fs::remove_file(payload).unwrap();
-        assert_eq!(reclaim().unwrap(), ReclaimProgress::Moved);
-        assert_eq!(reclaim().unwrap(), ReclaimProgress::Moved);
         let retired = directory.join(moved_name(projection));
+        let mut observations = 0;
+        let mut fail_after_first_removal = || {
+            observations += 1;
+            if observations == 3 {
+                Err(io::Error::other("interrupted"))
+            } else {
+                Ok(())
+            }
+        };
+        platform_fs::move_private_child_directory(
+            &directory,
+            platform_fs::private_directory_identity(&directory).unwrap(),
+            &projection.simple().to_string(),
+            &moved_name(projection),
+            record.root_identity,
+        )
+        .unwrap();
+        assert!(
+            drain_unix_mountpoints(&directory, projection, &mut fail_after_first_removal).is_err()
+        );
+        assert!(!retired.join(super::super::WORKSPACE_MOUNTPOINT).exists());
+        assert!(retired.join(super::super::OWNER_MOUNTPOINT).exists());
+        assert_eq!(reclaim().unwrap(), ReclaimProgress::MountpointsRemoved);
+        assert_eq!(reclaim().unwrap(), ReclaimProgress::MountpointsRemoved);
         assert!(!root.exists());
         assert_eq!(
             platform_fs::private_directory_identity(&retired).unwrap(),
             record.root_identity
         );
+        assert!(!retired.join(super::super::WORKSPACE_MOUNTPOINT).exists());
+        assert!(!retired.join(super::super::OWNER_MOUNTPOINT).exists());
         assert!(retired.join(super::super::RECORD_NAME).is_file());
         assert!(directory.join(name(projection)).is_file());
     }

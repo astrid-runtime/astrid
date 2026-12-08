@@ -1,4 +1,4 @@
-//! No-replace relocation under a captured private parent.
+//! Relocation and empty-directory removal under a captured private parent.
 
 use super::{
     DirectoryIdentity, MountBoundary, directory_identity_of_unix, nix_io_error,
@@ -30,17 +30,8 @@ pub fn move_private_child_directory(
     destination: &str,
     child_id: DirectoryIdentity,
 ) -> io::Result<()> {
-    for name in [source, destination] {
-        let mut parts = Path::new(name).components();
-        if !matches!(parts.next(), Some(Component::Normal(leaf)) if leaf == name)
-            || parts.next().is_some()
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid relocation component",
-            ));
-        }
-    }
+    validate_leaf(source)?;
+    validate_leaf(destination)?;
     let directory = open_existing_directory_no_follow(parent)?;
     validate_open_private_directory_unix(&directory, parent)?;
     if directory_identity_of_unix(&directory)? != parent_id {
@@ -82,10 +73,99 @@ pub fn move_private_child_directory(
     directory.sync_all()
 }
 
+fn validate_leaf(name: &str) -> io::Result<()> {
+    let mut parts = Path::new(name).components();
+    if !matches!(parts.next(), Some(Component::Normal(leaf)) if leaf == name)
+        || parts.next().is_some()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid private child component",
+        ));
+    }
+    Ok(())
+}
+
+/// Remove an empty private child by recorded directory identity and flush its parent.
+///
+/// The caller serializes mutations to this private namespace. An absent child
+/// is accepted for replay only beneath the expected parent, which is then flushed.
+///
+/// # Errors
+/// Returns an error on changed identity, a mount boundary, a nonempty child,
+/// an unsafe entry, or a failed removal or flush.
+pub fn remove_recorded_empty_private_child(
+    parent: &Path,
+    parent_id: DirectoryIdentity,
+    name: &str,
+    child_id: DirectoryIdentity,
+) -> io::Result<()> {
+    use nix::errno::Errno;
+    use nix::unistd::{UnlinkatFlags, unlinkat};
+
+    validate_leaf(name)?;
+    let directory = open_existing_directory_no_follow(parent)?;
+    validate_open_private_directory_unix(&directory, parent)?;
+    if directory_identity_of_unix(&directory)? != parent_id {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "removal parent changed",
+        ));
+    }
+
+    let flags = OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_RDONLY;
+    match openat(&directory, name, flags, Mode::empty()) {
+        Ok(handle) => {
+            let child = File::from(handle);
+            MountBoundary::new(&directory)?.validate(&child)?;
+            validate_open_private_directory_unix(&child, &parent.join(name))?;
+            if directory_identity_of_unix(&child)? != child_id {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "removal child changed",
+                ));
+            }
+            unlinkat(&directory, name, UnlinkatFlags::RemoveDir).map_err(nix_io_error)?;
+            if !matches!(
+                openat(&directory, name, flags, Mode::empty()),
+                Err(Errno::ENOENT)
+            ) {
+                return Err(io::Error::other(
+                    "recorded child absence was not established",
+                ));
+            }
+        },
+        Err(Errno::ENOENT) => {},
+        Err(error) => return Err(nix_io_error(error)),
+    }
+    directory.sync_all()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::platform_fs::{ensure_private_directory, private_directory_identity};
+
+    #[test]
+    fn recorded_removal_refuses_nonempty_and_different_directories() {
+        let temporary = tempfile::tempdir().unwrap();
+        let parent = temporary.path().join("private");
+        let child = parent.join("child");
+        ensure_private_directory(&child).unwrap();
+        let parent_id = private_directory_identity(&parent).unwrap();
+        let child_id = private_directory_identity(&child).unwrap();
+        let remove = |id| remove_recorded_empty_private_child(&parent, parent_id, "child", id);
+        let payload = child.join("payload");
+        std::fs::write(&payload, b"preserve").unwrap();
+        assert!(remove(child_id).is_err());
+        assert_eq!(std::fs::read(&payload).unwrap(), b"preserve");
+        std::fs::remove_file(payload).unwrap();
+        assert!(remove(parent_id).is_err());
+        assert!(child.is_dir());
+        remove(child_id).unwrap();
+        remove(child_id).unwrap();
+        assert!(!child.exists());
+    }
 
     #[test]
     fn relocation_preserves_both_an_occupied_destination_and_the_recorded_identity() {
