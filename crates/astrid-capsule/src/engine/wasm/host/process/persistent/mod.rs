@@ -505,15 +505,10 @@ impl PersistentProcessRegistry {
             return Ok(e.into());
         }
         let mut rx = r.exit_rx;
-        match tokio::time::timeout(timeout, wait_for_exit(&mut rx)).await {
-            Ok(Some(e)) => Ok(e.into()),
-            Ok(None) => Err(ErrorCode::Unknown("exit channel closed".to_string())),
-            Err(_) => Err(ErrorCode::WaitTimeout),
-        }
+        confirmed_exit(tokio::time::timeout(timeout, wait_for_exit(&mut rx)).await).map(Into::into)
     }
 
-    /// Graceful terminal stop: SIGTERM → grace → SIGKILL, then REMOVE the id
-    /// (frees the concurrent + retained slot).
+    /// Request termination, then remove the id once the monitor confirms exit.
     pub(in crate::engine::wasm::host::process) async fn stop(
         &self,
         id: &str,
@@ -524,24 +519,30 @@ impl PersistentProcessRegistry {
         let r = self.resolve(id, principal, capsule_id)?;
         let grace = grace.unwrap_or(DEFAULT_STOP_GRACE).min(MAX_STOP_GRACE);
 
-        let exit = if let Some(e) = current_exit(&r.core) {
-            e
+        let recorded = current_exit(&r.core).or_else(|| *r.exit_rx.borrow());
+        let exit = if let Some(exit) = recorded {
+            exit
         } else {
-            let _ = send_signal(r.os_pid, HostSignal::Term);
-            let mut rx = r.exit_rx.clone();
-            match tokio::time::timeout(grace, wait_for_exit(&mut rx)).await {
-                Ok(Some(e)) => e,
-                _ => {
-                    let _ = send_signal(r.os_pid, HostSignal::Kill);
-                    let mut rx2 = r.exit_rx.clone();
-                    match tokio::time::timeout(MAX_STOP_GRACE, wait_for_exit(&mut rx2)).await {
-                        Ok(Some(e)) => e,
-                        _ => entry::ExitRecord {
-                            exit_code: None,
-                            signal: Some(9),
-                        },
-                    }
-                },
+            let mut rx = r.exit_rx;
+            if rx.has_changed().is_err() {
+                confirmed_exit(Ok(*rx.borrow()))?
+            } else {
+                let _ = send_signal(r.os_pid, HostSignal::Term);
+                match tokio::time::timeout(grace, wait_for_exit(&mut rx)).await {
+                    Err(_) => {
+                        let monitor_open = rx.has_changed().is_ok();
+                        let recorded = *rx.borrow();
+                        if recorded.is_some() || !monitor_open {
+                            confirmed_exit(Ok(recorded))?
+                        } else {
+                            let _ = send_signal(r.os_pid, HostSignal::Kill);
+                            confirmed_exit(
+                                tokio::time::timeout(MAX_STOP_GRACE, wait_for_exit(&mut rx)).await,
+                            )?
+                        }
+                    },
+                    observation => confirmed_exit(observation)?,
+                }
             }
         };
         // Remove under the lock, reap (killpg + abort) OUTSIDE it so the
@@ -664,4 +665,14 @@ fn reject_spawn(mut p: SpawnParams, err: ErrorCode) -> Result<String, ErrorCode>
     let _ = p.child.start_kill();
     let _ = p.child.try_wait();
     Err(err)
+}
+
+fn confirmed_exit(
+    observation: Result<Option<entry::ExitRecord>, tokio::time::error::Elapsed>,
+) -> Result<entry::ExitRecord, ErrorCode> {
+    match observation {
+        Ok(Some(exit)) => Ok(exit),
+        Ok(None) => Err(ErrorCode::Unknown("exit channel closed".to_string())),
+        Err(_) => Err(ErrorCode::WaitTimeout),
+    }
 }

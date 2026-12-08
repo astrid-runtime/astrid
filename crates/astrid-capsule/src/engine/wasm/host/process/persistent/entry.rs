@@ -171,15 +171,14 @@ pub(super) fn spawn_monitor(
     exit_tx: watch::Sender<Option<ExitRecord>>,
 ) -> tokio::task::JoinHandle<()> {
     runtime.spawn(async move {
-        let status = child.wait().await;
-        let record = match status {
-            Ok(st) => ExitRecord {
-                exit_code: st.code(),
-                signal: exit_signal(&st),
+        let record = match child.wait().await {
+            Ok(status) => ExitRecord {
+                exit_code: status.code(),
+                signal: exit_signal(&status),
             },
-            Err(_) => ExitRecord {
-                exit_code: Some(-1),
-                signal: None,
+            Err(error) => {
+                tracing::warn!(%error, "Failed to observe persistent child exit");
+                return;
             },
         };
         if let Ok(mut c) = core.lock() {
