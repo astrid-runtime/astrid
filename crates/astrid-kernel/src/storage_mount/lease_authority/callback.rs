@@ -31,7 +31,7 @@ impl<'a> ReplyCursor<'a> {
     }
 
     pub(crate) fn new(prefix: &'a [u8; 4], body: &'a [u8]) -> (cursor: Self)
-        ensures cursor.remaining() == prefix@ + body@,
+        ensures cursor.remaining() == prefix@ + body@, cursor.offered_len() == 4,
     {
         Self { prefix: prefix.as_slice(), body }
     }
