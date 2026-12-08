@@ -361,6 +361,24 @@ fn drain_sealed_mount<T>(state: &mut State, mut remaining: usize, id: T) -> (rec
     }
 }
 
+fn retry_mount_cleanup(
+    endpoint: Result<(), u64>, manifest: Result<(), u64>, directory: Result<(), u64>,
+) -> (result: Result<(), u64>)
+    ensures result == if endpoint.is_err() && endpoint != Err(0) { endpoint }
+        else if manifest.is_err() && manifest != Err(0) { manifest }
+        else if directory == Err(0) { Ok(()) } else { directory },
+{
+    use crate::mount_retirement::absent_is_removed;
+    let normalize = |outcome: Result<(), u64>| -> (normalized: Result<(), u64>)
+        ensures normalized == if outcome == Err(0) { Ok(()) } else { outcome }
+    {
+        absent_is_removed(outcome, matches!(outcome, Err(0)))
+    };
+    normalize(endpoint)?;
+    normalize(manifest)?;
+    normalize(directory)
+}
+
 /// A known endpoint failure survives both later cleanup stages unchanged.
 fn failed_endpoint_preserves_mount_cleanup_error<E, Manifest, Directory>(
     error: E, manifest: Manifest, directory: Directory,

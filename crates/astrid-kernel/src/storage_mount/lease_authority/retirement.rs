@@ -179,6 +179,14 @@ pub(crate) fn cleanup_before_removal<I, L, Cleanup, Remove>(
     Ok(true)
 }
 
+/// Retry may treat a missing resource as completed. Preserve all other errors.
+pub(crate) fn absent_is_removed<E>(removal: Result<(), E>, absent: bool)
+    -> (result: Result<(), E>)
+    ensures result == if absent { Ok(()) } else { removal },
+{
+    if absent { Ok(()) } else { removal }
+}
+
 /// Proceed with the next removal only when the preceding adapter succeeded.
 pub(crate) fn remove_after<E, Remove: FnOnce() -> Result<(), E>>(
     previous: Result<(), E>, remove: Remove,

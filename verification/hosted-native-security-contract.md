@@ -529,9 +529,11 @@ leases and records cleanup errors in the same storage custody used for
 finalization. The production adapter applies the same checked sequencing
 step between endpoint, manifest and directory cleanup. The step returns
 the preceding error unchanged and does not call the next adapter after a
-failure. A missing path counts as already cleaned.
-The acknowledgement identifies the drained lease. Registry exclusion and
-filesystem cleanup remain native adapter obligations.
+failure. The checked retry step treats a path classified as missing as
+already cleaned. The composed proof preserves the first other error from
+endpoint, manifest or directory removal. The acknowledgement identifies
+the drained lease. Registry exclusion, filesystem cleanup and the platform's
+error classification remain native adapter obligations.
 The orderly shutdown proof consumer drains the issuance gate, then seals
 the callback and connection gates of every lease in the snapshot before
 draining any lease. It establishes that no new issuance can enter and

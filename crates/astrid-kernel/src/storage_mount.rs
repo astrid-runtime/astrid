@@ -1245,13 +1245,8 @@ fn cleanup_resource(resource_path: &Path, callback_path: &Path) {
 /// Retired lease cleanup is retryable. Treat a missing path as completed.
 fn remove_mount_resources(resource_path: &Path, callback_path: &Path) -> io::Result<()> {
     let absent_ok = |result: io::Result<()>| {
-        result.or_else(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                Ok(())
-            } else {
-                Err(error)
-            }
-        })
+        let absent = matches!(&result, Err(error) if error.kind() == io::ErrorKind::NotFound);
+        lease_authority::retirement::absent_is_removed(result, absent)
     };
     let endpoint = absent_ok(local_transport::remove_endpoint(callback_path));
     let manifest = lease_authority::retirement::remove_after(endpoint, || {
