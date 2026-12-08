@@ -293,7 +293,7 @@ pub(super) fn must_refence_reclaim(moved: bool) -> (required: bool)
 }
 
 /// Carry each recorded identity to its exact mountpoint role.
-#[cfg(any(windows, verus_keep_ghost))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", verus_keep_ghost))]
 pub(super) fn reclaim_child_targets<N, I>(
     workspace: (N, I), owner: (N, I), shared: (N, Option<I>),
 ) -> (targets: [(N, Option<I>); 3])
@@ -311,6 +311,27 @@ pub(super) fn may_record_mountpoints_removed(exact_inventory: bool) -> (permitte
     ensures permitted == exact_inventory,
 {
     exact_inventory
+}
+
+/// Require fresh mount evidence before passing the exact child to removal.
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+pub(super) fn remove_after_mount_check<T, E, Check, Remove>(
+    target: T, check: Check, remove: Remove,
+) -> (result: Result<(), E>)
+    where Check: FnOnce() -> Result<(), E>, Remove: FnOnce(T) -> Result<(), E>,
+    requires check.requires(()), remove.requires((target,)),
+    ensures
+        result.is_ok() ==> (exists|out: Result<(), E>| out.is_ok() && check.ensures((), out)),
+        (exists|out: Result<(), E>| out.is_ok() && check.ensures((), out))
+            || check.ensures((), result),
+        result.is_ok() ==> remove.ensures((target,), result),
+{
+    let checked = check();
+    assert(check.ensures((), checked));
+    let ghost observation = checked;
+    checked?;
+    assert(observation.is_ok());
+    remove(target)
 }
 
 /// Check the mount boundary before relocation and recheck before acknowledgement.

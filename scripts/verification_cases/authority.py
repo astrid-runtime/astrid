@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart removes a recorded Unix mountpoint without fresh mount evidence",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "let checked = check();", "let checked = Ok(());"),
+        ),
+        (
             "restart moves a projection without a preceding clear mount snapshot",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(text, "let before_result = before();", "let before_result = Ok(());"),

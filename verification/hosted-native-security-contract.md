@@ -415,8 +415,13 @@ unmounted Unix projection, the checked relocation sequence requires a clear
 mount observation before moving the recorded child and another after the
 move. The adapter uses a no-replace sibling rename beneath the held private
 parent and checks the recorded identity before and after. It fences and
-reopens the moved record on replay. Source-name stability within the private
-namespace during rename and Unix terminal removal remain open.
+reopens the moved record on replay. Unix then passes each recorded role and
+identity to the checked removal sequence only after a new clear mount
+observation. The adapter checks the child under the matched root, removes
+only empty directories, flushes the root, and accepts an absent child when
+replaying. The final inventory must contain only the recorded receipt names.
+Source-name stability within the private namespace during rename and removal,
+and Unix receipt and root retirement remain open.
 
 Unix startup also compares the whole observed projection subtree to the
 unstacked provider sources identified by the exited processes' receipts. The
