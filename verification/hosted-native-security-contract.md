@@ -381,8 +381,11 @@ and an exact root inventory. When the gate passes, boot writes an identity-bound
 reclaim intent beside the projection under the home singleton. The private
 projection writer fences the file and parent on the selected backend. An exact
 retry reuses the record and a divergent record is refused. The intent survives
-changes to the projection's own namespace. Native custody and validation of the
-durable intent before deletion or resumption remain open.
+changes to the projection's own namespace. Boot reopens the bounded intent and distinguishes a prepared root from a
+moved root only if the exact recorded directory and launch bytes still match.
+Windows moves the captured handle to a deterministic sibling name without
+replacing an occupant, and fences the parent namespace. Unix retains the
+observation path. Physical detachment and final deletion remain open.
 
 Native mount callbacks decode a V1 operation directly or translate a V2 request
 to that operation. The request reader allocates a body buffer only after a

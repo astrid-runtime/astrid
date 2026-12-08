@@ -12,15 +12,82 @@ pub(super) fn name(projection: uuid::Uuid) -> String {
     format!("{PREFIX}{}{SUFFIX}", projection.simple())
 }
 
-pub(super) fn is_intent_name(name: &OsStr) -> bool {
-    let Some(value) = name
-        .to_str()
-        .and_then(|value| value.strip_prefix(PREFIX))
-        .and_then(|value| value.strip_suffix(SUFFIX))
-    else {
-        return false;
+pub(super) fn projection_from_intent_name(name: &OsStr) -> Option<uuid::Uuid> {
+    let value = name.to_str()?.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
+    uuid::Uuid::parse_str(value)
+        .ok()
+        .filter(|id| id.simple().to_string() == value)
+}
+
+pub(super) fn moved_name(projection: uuid::Uuid) -> String {
+    format!(".retired-{}", projection.simple())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ReclaimProgress {
+    Prepared,
+    Moved,
+}
+
+pub(super) fn observe(directory: &Path, projection: uuid::Uuid) -> io::Result<ReclaimProgress> {
+    let path = directory.join(name(projection));
+    let (_, contents) =
+        platform_fs::read_private_file_with_directory_identity(&path, MAX_INTENT_BYTES)?;
+    let intended: LaunchRecord = serde_json::from_slice(&contents).map_err(io::Error::other)?;
+    if intended.projection != projection {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "reclaim intent name mismatch",
+        ));
+    }
+    let source = directory.join(projection.simple().to_string());
+    let destination = directory.join(moved_name(projection));
+    let exists = |path: &Path| match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     };
-    uuid::Uuid::parse_str(value).is_ok_and(|id| id.simple().to_string() == value)
+    let (retained, progress) = match (exists(&source)?, exists(&destination)?) {
+        (true, false) => (source, ReclaimProgress::Prepared),
+        (false, true) => (destination, ReclaimProgress::Moved),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "ambiguous reclaim root",
+            ));
+        },
+    };
+    let observed = super::read_launch_at(&retained, projection)?;
+    if serde_json::to_vec(&observed).map_err(io::Error::other)? != contents {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "reclaim root differs from intent",
+        ));
+    }
+    Ok(progress)
+}
+
+#[cfg(windows)]
+pub(super) fn move_original(directory: &Path, record: &LaunchRecord) -> io::Result<()> {
+    if observe(directory, record.projection)? == ReclaimProgress::Moved {
+        return PrivateProjectionInspection::try_open(directory)?
+            .open_writer()?
+            .sync();
+    }
+    let source = directory.join(record.projection.simple().to_string());
+    let destination = directory.join(moved_name(record.projection));
+    let mut captured = platform_fs::CapturedDirectory::open(&source)?;
+    if captured.identity() != record.root_identity {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "reclaim source changed",
+        ));
+    }
+    captured.rename_to(&destination)?;
+    drop(captured);
+    PrivateProjectionInspection::try_open(directory)?
+        .open_writer()?
+        .sync()
 }
 
 pub(super) fn persist(directory: &Path, record: &LaunchRecord) -> io::Result<()> {
@@ -48,6 +115,32 @@ mod tests {
         read_launch, record_launch, tests::prepare_test_layout,
     };
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_reclaim_moves_only_the_recorded_root() {
+        let temporary = tempfile::tempdir().unwrap();
+        let directory = temporary.path().join("process-storage");
+        platform_fs::ensure_private_directory(&directory).unwrap();
+        let projection = uuid::Uuid::new_v4();
+        let root = directory.join(projection.simple().to_string());
+        platform_fs::ensure_private_directory(&root).unwrap();
+        record_launch(&root, projection, 42, "daemon", &prepare_test_layout(&root)).unwrap();
+        let record = read_launch(&root).unwrap();
+        persist(&directory, &record).unwrap();
+        let destination = directory.join(moved_name(projection));
+        platform_fs::ensure_private_directory(&destination).unwrap();
+        assert!(move_original(&directory, &record).is_err());
+        assert!(root.join(super::super::RECORD_NAME).exists());
+        std::fs::remove_dir(&destination).unwrap();
+        move_original(&directory, &record).unwrap();
+        move_original(&directory, &record).unwrap();
+        assert_eq!(
+            observe(&directory, projection).unwrap(),
+            ReclaimProgress::Moved
+        );
+        assert!(destination.join(super::super::RECORD_NAME).exists());
+    }
+
     #[test]
     fn reclaim_intent_survives_projection_rename_and_refuses_changed_record() {
         let temporary = tempfile::tempdir().unwrap();
@@ -60,10 +153,21 @@ mod tests {
         let mut record = read_launch(&root).unwrap();
         persist(&directory, &record).unwrap();
         persist(&directory, &record).unwrap();
-        let renamed = directory.join("retained");
+        assert_eq!(
+            observe(&directory, projection).unwrap(),
+            ReclaimProgress::Prepared
+        );
+        let renamed = directory.join(moved_name(projection));
         std::fs::rename(&root, &renamed).unwrap();
         let path = directory.join(name(projection));
         let content = std::fs::read(&path).unwrap();
+        assert_eq!(
+            observe(&directory, projection).unwrap(),
+            ReclaimProgress::Moved
+        );
+        platform_fs::ensure_private_directory(&root).unwrap();
+        assert!(observe(&directory, projection).is_err());
+        std::fs::remove_dir(&root).unwrap();
         record.parent_start = "replacement".to_owned();
         assert_eq!(
             persist(&directory, &record).unwrap_err().kind(),

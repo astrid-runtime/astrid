@@ -434,12 +434,10 @@ fn prepare_reclaim(
         return;
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if mounts.at(&canonical_directory.join(reclaim_intent::name(record.projection)))
-        != MountObservation::Absent
-    {
+    if !reclaim_observation_clear(canonical_directory, mounts, record.projection) {
         return;
     }
-    if let Err(error) = reclaim_intent::persist(directory, record) {
+    if let Err(error) = persist_reclaim(directory, record) {
         tracing::warn!(%error, projection = %record.projection, "Failed to persist projection reclaim intent");
     }
 }
@@ -468,7 +466,14 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
         }
         for entry in std::fs::read_dir(&directory)? {
             let entry = entry?;
-            if reclaim_intent::is_intent_name(&entry.file_name()) {
+            if let Some(projection) =
+                reclaim_intent::projection_from_intent_name(&entry.file_name())
+            {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if !reclaim_observation_clear(&canonical_directory, &mounts, projection) {
+                    continue;
+                }
+                report_reclaim_intent(&directory, projection);
                 continue;
             }
             let root = entry.path();
@@ -541,6 +546,35 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
     }
 }
 
+fn report_reclaim_intent(directory: &Path, projection: uuid::Uuid) {
+    match reclaim_intent::observe(directory, projection) {
+        Ok(progress) => {
+            tracing::debug!(%projection, ?progress, "Reopened projection reclaim intent");
+        },
+        Err(error) => {
+            tracing::warn!(%projection, %error, "Preserving unclassified projection reclaim intent");
+        },
+    }
+}
+
+fn persist_reclaim(directory: &Path, record: &LaunchRecord) -> io::Result<()> {
+    reclaim_intent::persist(directory, record)?;
+    #[cfg(windows)]
+    reclaim_intent::move_original(directory, record)?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn reclaim_observation_clear(
+    directory: &Path,
+    mounts: &MountTable,
+    projection: uuid::Uuid,
+) -> bool {
+    mounts.at(&directory.join(reclaim_intent::name(projection))) == MountObservation::Absent
+        && !mounts.has_mount_in_subtree(&directory.join(projection.simple().to_string()))
+        && !mounts.has_mount_in_subtree(&directory.join(reclaim_intent::moved_name(projection)))
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn read_retained_record<T>(
     mounts: &MountTable,
@@ -557,7 +591,6 @@ fn read_retained_record<T>(
 }
 
 fn read_launch(root: &Path) -> io::Result<LaunchRecord> {
-    const MAX_RECORD_BYTES: u64 = 4096;
     let Some(name) = root.file_name().and_then(std::ffi::OsStr::to_str) else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -573,6 +606,11 @@ fn read_launch(root: &Path) -> io::Result<LaunchRecord> {
                 "invalid projection directory name",
             )
         })?;
+    read_launch_at(root, projection)
+}
+
+fn read_launch_at(root: &Path, projection: uuid::Uuid) -> io::Result<LaunchRecord> {
+    const MAX_RECORD_BYTES: u64 = 4096;
     let (root_identity, bytes) =
         astrid_core::platform_fs::read_private_file_with_directory_identity(
             &root.join(RECORD_NAME),
