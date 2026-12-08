@@ -51,13 +51,10 @@ jobs:
           rustup toolchain install 1.100.0 --profile minimal --no-self-update
           echo "$PWD/verus-x86-linux" >> "$GITHUB_PATH"
 
-      - name: Check contracts against production source
-        run: verus --edition=2024 --crate-type=lib --no-cheating verification/hosted_authority.rs
-
       - name: Test the edit helpers of the defect script
         run: python3 -m unittest scripts/test_verification_defect_checks.py
 
-      - name: Check that deliberate defects fail the verifier
+      - name: Verify production contracts and reject deliberate defects
         env:
           SHARD_INDEX: ${{ strategy.job-index }}
           SHARD_COUNT: ${{ strategy.job-total }}
