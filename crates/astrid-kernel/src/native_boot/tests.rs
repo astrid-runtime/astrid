@@ -96,8 +96,9 @@ async fn native_boot_preserves_classified_and_unclassified_projection_roots() {
     }
     let record = classified.join("launch-custody.json");
     let payload = serde_json::to_vec(&serde_json::json!({
-        "version": 1,
+        "version": 2,
         "projection": id,
+        "root_identity": astrid_core::platform_fs::private_directory_identity(&classified).unwrap(),
         "parent_pid": std::process::id(),
         "parent_start": "retained-start-instance",
     }))
