@@ -946,6 +946,16 @@ def consumer_defects():
         )
     consumer = Path("verification/hosted_lease_model.rs")
     yield (
+        "mount boot loses the empty table guarantees",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
+        lambda source: replace_once(
+            source,
+            "&& pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), true),",
+            ",",
+        ),
+        consumer,
+    )
+    yield (
         "mount retirement receipt loses its cleanup error and identity guarantees",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda source: replace_once(

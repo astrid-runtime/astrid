@@ -360,6 +360,29 @@ fn fresh_boot_mount_lookup<P, Table, K, L, E, PendingEmpty, LiveEmpty, Lookup, A
     Some(crate::storage_lease_requester::resolve_live_entry(old_id, first_lookup, authorize))
 }
 
+// The restart boundary must reject populated inputs and must carry the
+// missing old lease through the same selection used by status and sync.
+fn fresh_mount_boot_refuses_old_management<P, L, E, Authorize, Live>(
+    pending: Option<P>, live: Option<L>, old_id: u64, missing: E, stale: E,
+    authorize: Authorize, liveness: Live,
+) -> (result: Option<Result<L, E>>)
+    where Authorize: FnOnce(L) -> Result<L, E>, Live: FnOnce(&L) -> bool,
+    ensures result.is_some() ==> pending.is_none() && live.is_none() && result == Some(Err(missing)),
+{
+    use crate::storage_lease_requester::{confirm_fresh_tables, require_live_entry, resolve_live_entry};
+    let (_, table) = confirm_fresh_tables(pending, live,
+        |entry: &Option<P>| -> (empty: bool) ensures empty == entry.is_none() { entry.is_none() },
+        |entry: &Option<L>| -> (empty: bool) ensures empty == entry.is_none() { entry.is_none() },
+    )?;
+    assert(table.is_none());
+    let selected = resolve_live_entry(&old_id,
+        |_: &u64| -> (entry: Option<L>) ensures entry.is_none() { table }, authorize,
+    );
+    Some(require_live_entry(selected,
+        || -> (error: E) ensures error == missing { missing }, stale, liveness,
+    ))
+}
+
 fn refuse_unbound_mount_management<L>(lease: L, issued: Option<[u8; 32]>)
     -> (selected: Option<L>)
     ensures selected.is_none(),
