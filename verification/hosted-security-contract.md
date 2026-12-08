@@ -385,7 +385,10 @@ uses a checked selection and release step on its run-loop and process-service
 join handles. The step retains the full stack on Pending and removes exactly
 the selected last handle on completion. A cancelled waiter leaves the pending
 handle with the engine. The native adapter relies on Tokio's join completion
-to witness that the selected task and its owned Store have exited. The verified transfer covers the
+to witness that the selected task and its owned Store have exited. The
+checked completion gate requires both queues to be empty before the engine
+runs the final persistent-process sweep and clears the readiness and activation
+channels. The verified transfer covers the
 candidate slot and permit; the existing verified work fence covers close and
 drain counting. Tokio scheduling, engine teardown including process
 descendants, and joining everything after a crash remain native obligations.

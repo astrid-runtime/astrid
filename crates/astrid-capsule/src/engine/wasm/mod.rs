@@ -2991,19 +2991,24 @@ impl ExecutionEngine for WasmEngine {
         }
         join_workers(&mut self.run_handles).await;
         join_workers(&mut self.process_service_handles).await;
-        if let Some(processes) = self.persistent_processes.take() {
-            // A run worker can finish process registration as the reaper
-            // observes cancellation. Sweep again after all producers joined.
-            processes.shutdown();
-        }
+        worker_join::after_workers_join(&self.run_handles, &self.process_service_handles, || {
+            if let Some(processes) = self.persistent_processes.take() {
+                // Sweep any process a worker registered while the reaper was stopping.
+                processes.shutdown();
+            }
+            // A replacement must build its own channels after all old workers exit.
+            self.ready_rxs.clear();
+            self.activation_tx = None;
+        })
+        .ok_or_else(|| {
+            CapsuleError::ExecutionFailed("Wasm workers still own runtime state".into())
+        })?;
         // Drop the pool — releases every pooled Store's WASM memory. (Run-loop
         // capsules have `pool == None`; their worker Stores are owned by the
         // aborted run handles and dropped with them.)
         self.pool = None;
         self.wasmtime_engine = None;
         self.compiled_artifact = None;
-        self.ready_rxs.clear(); // Prevent stale channel observation post-unload
-        self.activation_tx = None;
         // Tear down the OS-level CoW working tree (unmount / remove the clone).
         // Explicit because there is no async Drop for the engine; the backend's
         // own Drop is a backstop. Uncommitted changes are discarded here — the
@@ -5620,9 +5625,23 @@ mod tests {
         assert_eq!(workers.len(), 1);
         assert_eq!(workers[0].id(), worker_id);
 
+        let mut finalized = false;
+        let services = Vec::<()>::new();
+        assert!(
+            worker_join::after_workers_join(&workers, &services, || finalized = true).is_none()
+        );
+        assert!(!finalized);
+
         release.send(()).unwrap();
         join_workers(&mut workers).await;
         assert!(workers.is_empty());
+        assert!(worker_join::after_workers_join(&workers, &[()], || finalized = true).is_none());
+        assert!(!finalized);
+        assert_eq!(
+            worker_join::after_workers_join(&workers, &services, || finalized = true),
+            Some(())
+        );
+        assert!(finalized);
     }
 
     // --- wasm_exports_contain_run pre-scan tests ---

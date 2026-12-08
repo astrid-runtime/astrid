@@ -24,4 +24,17 @@ pub(super) fn release_joined<T>(workers: &mut Vec<T>, completed: bool) -> (remov
     if completed { workers.pop() } else { None }
 }
 
+pub(super) fn after_workers_join<R, W, S, F: FnOnce() -> R>(
+    workers: &[W],
+    services: &[S],
+    finish: F,
+) -> (result: Option<R>)
+    requires workers@.len() == 0 && services@.len() == 0 ==> finish.requires(()),
+    ensures
+        result.is_some() == (workers@.len() == 0 && services@.len() == 0),
+        result matches Some(value) ==> finish.ensures((), value),
+{
+    if workers.is_empty() && services.is_empty() { Some(finish()) } else { None }
+}
+
 }
