@@ -408,12 +408,8 @@ impl ServerManager {
             },
         };
 
-        info!(
-            server = name,
-            tool_count = tools.len(),
-            "MCP connection established"
-        );
-
+        // Publication reports the connection after this registration still
+        // owns the name. Logging here would count a session that loses the race.
         Ok((service, server_info, tools))
     }
 
