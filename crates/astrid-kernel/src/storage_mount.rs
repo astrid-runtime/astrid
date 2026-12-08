@@ -112,7 +112,7 @@ struct MountBacking {
 /// In-memory authority fixed when a native filesystem lease is issued.
 pub(crate) struct StorageMountLeaseState {
     view: StorageProviderViewV1,
-    issued: Issued<LeaseScope, MountBacking>,
+    issued: Issued<LeaseScope, Arc<MountBacking>>,
     access: StorageProviderAccessV1,
     provider: String,
     mountpoint: PathBuf,
@@ -304,11 +304,11 @@ async fn issue_bound_lease(
                 requester,
                 target,
             },
-            backing: MountBacking {
+            backing: Arc::new(MountBacking {
                 home: kernel.astrid_home.clone(),
                 store: kernel.principal_store.clone(),
                 mutations: Arc::clone(&kernel.storage_mount_mutations),
-            },
+            }),
         },
         access,
         provider,
@@ -938,7 +938,7 @@ async fn dispatch_request(
 }
 
 type CallbackAdmission<'a> = Admitted<
-    Destinations<&'a Arc<StorageMountLeaseState>, &'a LeaseScope, &'a MountBacking>,
+    Destinations<&'a Arc<StorageMountLeaseState>, &'a LeaseScope, &'a Arc<MountBacking>>,
     StorageFilesystemOperationV1,
 >;
 
@@ -981,15 +981,17 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
     };
     let live_after_wait = guard.is_none() || state.is_live();
     let state = Arc::clone(state);
+    // Keep the admitted backing used to acquire the guard with the effect.
+    let backing = Arc::clone(backing);
     let in_flight = is_mutation.then(|| InFlightMutation::begin(&state));
     tokio::task::spawn_blocking(move || {
         // Keep accounting ahead of callback permit release even on refusal.
         let callback = (in_flight, callback);
-        let Some(worker) = prepare_worker(guard, live_after_wait, (&state, target), operation)
-        else {
+        let destination = (&state, target, &backing);
+        let Some(worker) = prepare_worker(guard, live_after_wait, destination, operation) else {
             return failure("stale-lease", STALE_LEASE);
         };
-        let Some(store) = &state.issued.backing.store else {
+        let Some(store) = &backing.store else {
             return failure("unavailable", "native principal store is unavailable");
         };
         #[cfg(test)]
@@ -1001,9 +1003,9 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
             .retain(callback)
             .run_matching(
                 state.admit_effect(),
-                |permit, ((state, _), _, _)| permit.belongs_to(&state.callbacks),
-                |_, _, ((state, target), operation, class)| {
-                    let (backing, backend) = target.backend_on(&state.issued.backing, operation);
+                |permit, ((state, _, _), _, _)| permit.belongs_to(&state.callbacks),
+                |_, _, ((state, target, backing), operation, class)| {
+                    let (backing, backend) = target.backend_on(backing, operation);
                     let is_sync = matches!(class, OperationClass::Sync);
                     #[cfg(test)]
                     tokio::runtime::Handle::current()

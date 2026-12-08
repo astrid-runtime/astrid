@@ -93,7 +93,7 @@ fn decoded_mount_path_runs_with_its_own_permit<G>(
     lease: Destinations<u64, u64, u64>, operation: StorageFilesystemOperationV1,
     live: bool, writable: bool, guard: Option<G>, live_after_wait: bool,
     retained: Option<u64>, fresh: Option<u64>,
-) -> (result: Option<(u64, u64, u64, StorageFilesystemOperationV1, OperationClass)>)
+) -> (result: Option<(u64, u64, u64, u64, StorageFilesystemOperationV1, OperationClass)>)
     ensures
         result.is_some() ==> (!(operation is VolumeInfo) && live && token == expected
             && (storage_callback::access_class(operation) != OperationClass::Write || writable)
@@ -101,28 +101,29 @@ fn decoded_mount_path_runs_with_its_own_permit<G>(
             && (if storage_callback::access_class(operation) == OperationClass::Read {
                 guard.is_none()
             } else { guard.is_some() && live_after_wait })),
-        result matches Some((permit, old_permit, target, effect, class)) ==>
+        result matches Some((permit, old_permit, target, backing, effect, class)) ==>
             permit == lease.parts().0 && retained == Some(old_permit) && target == lease.parts().1
-                && effect == operation && class == storage_callback::access_class(operation),
+                && backing == lease.parts().2 && effect == operation
+                && class == storage_callback::access_class(operation),
 {
     let (_, effect) = decoded_mount_effect_uses_issued_destination(
         request, token, operation, lease, live, writable,
         |supplied: u64| -> (matches: bool) ensures matches == (supplied == expected)
         { supplied == expected },
     );
-    let Some(Effect::Filesystem(owner, target, _, effect, _)) = effect else { return None; };
+    let Some(Effect::Filesystem(owner, target, backing, effect, _)) = effect else { return None; };
     let Some(retained) = retained else { return None; };
-    let Some(worker) = storage_callback::prepare_worker(guard, live_after_wait, (owner, target), effect)
+    let Some(worker) = storage_callback::prepare_worker(guard, live_after_wait, (owner, target, backing), effect)
         else { return None; };
     worker.retain(retained).run_matching(
         fresh,
-        |permit: &u64, selected: &((u64, u64), StorageFilesystemOperationV1, OperationClass)|
+        |permit: &u64, selected: &((u64, u64, u64), StorageFilesystemOperationV1, OperationClass)|
             -> (matches: bool) ensures matches == (*permit == selected.0.0)
         { *permit == selected.0.0 },
-        |permit: &u64, held: &(Option<G>, u64), selected: ((u64, u64), StorageFilesystemOperationV1, OperationClass)|
-            -> (out: (u64, u64, u64, StorageFilesystemOperationV1, OperationClass))
-            ensures out == (*permit, held.1, selected.0.1, selected.1, selected.2)
-        { (*permit, held.1, selected.0.1, selected.1, selected.2) },
+        |permit: &u64, held: &(Option<G>, u64), selected: ((u64, u64, u64), StorageFilesystemOperationV1, OperationClass)|
+            -> (out: (u64, u64, u64, u64, StorageFilesystemOperationV1, OperationClass))
+            ensures out == (*permit, held.1, selected.0.1, selected.0.2, selected.1, selected.2)
+        { (*permit, held.1, selected.0.1, selected.0.2, selected.1, selected.2) },
     )
 }
 
