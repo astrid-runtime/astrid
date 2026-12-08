@@ -37,4 +37,25 @@ pub(super) fn after_workers_join<R, W, S, F: FnOnce() -> R>(
     if workers.is_empty() && services.is_empty() { Some(finish()) } else { None }
 }
 
+pub(super) fn shut_down_processes_then_reset<T, S, C, R>(
+    registry: &mut Option<T>,
+    channels: C,
+    shutdown: S,
+    reset: R,
+)
+    where S: FnOnce(T), R: FnOnce(C),
+    requires
+        *old(registry) matches Some(processes) ==> shutdown.requires((processes,)),
+        reset.requires((channels,)),
+    ensures
+        final(registry).is_none(),
+        *old(registry) matches Some(processes) ==> shutdown.ensures((processes,), ()),
+        reset.ensures((channels,), ()),
+{
+    if let Some(processes) = registry.take() {
+        shutdown(processes);
+    }
+    reset(channels);
+}
+
 }

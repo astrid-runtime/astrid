@@ -388,7 +388,10 @@ handle with the engine. The native adapter relies on Tokio's join completion
 to witness that the selected task and its owned Store have exited. The
 checked completion gate requires both queues to be empty before the engine
 runs the final persistent-process sweep and clears the readiness and activation
-channels. The verified transfer covers the
+channels. Finalization takes the exact owned registry at most once, dispatches
+that registry to the native sweep and then resets the engine's channels. The
+registry sweep detaches its entire map before dispatching the owned entries.
+Native signal delivery and child exit remain separate obligations. The verified transfer covers the
 candidate slot and permit; the existing verified work fence covers close and
 drain counting. Tokio scheduling, engine teardown including process
 descendants, and joining everything after a crash remain native obligations.

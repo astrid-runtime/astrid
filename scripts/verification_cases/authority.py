@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "Wasm teardown resets channels but skips its owned process sweep",
+            Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
+            lambda text: replace_once(text, "        shutdown(processes);", "        let _ = processes;"),
+        ),
+        (
             "Wasm teardown finalizes while process services still own runtime state",
             Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
             lambda text: replace_once(text, "if workers.is_empty() && services.is_empty()", "if workers.is_empty()"),

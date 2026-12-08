@@ -2992,13 +2992,16 @@ impl ExecutionEngine for WasmEngine {
         join_workers(&mut self.run_handles).await;
         join_workers(&mut self.process_service_handles).await;
         worker_join::after_workers_join(&self.run_handles, &self.process_service_handles, || {
-            if let Some(processes) = self.persistent_processes.take() {
+            worker_join::shut_down_processes_then_reset(
+                &mut self.persistent_processes,
+                (&mut self.ready_rxs, &mut self.activation_tx),
                 // Sweep any process a worker registered while the reaper was stopping.
-                processes.shutdown();
-            }
-            // A replacement must build its own channels after all old workers exit.
-            self.ready_rxs.clear();
-            self.activation_tx = None;
+                |processes| processes.shutdown(),
+                |(ready, activation)| {
+                    ready.clear();
+                    *activation = None;
+                },
+            );
         })
         .ok_or_else(|| {
             CapsuleError::ExecutionFailed("Wasm workers still own runtime state".into())
@@ -5642,6 +5645,22 @@ mod tests {
             Some(())
         );
         assert!(finalized);
+    }
+
+    #[test]
+    fn worker_finalization_sweeps_the_owned_registry_before_resetting_channels() {
+        let trace = std::cell::RefCell::new(Vec::new());
+        let mut registry = Some(42);
+        for _ in 0..2 {
+            worker_join::shut_down_processes_then_reset(
+                &mut registry,
+                7,
+                |owner| trace.borrow_mut().push(owner),
+                |channels| trace.borrow_mut().push(channels),
+            );
+            assert!(registry.is_none());
+        }
+        assert_eq!(trace.into_inner(), [42, 7, 7]);
     }
 
     // --- wasm_exports_contain_run pre-scan tests ---
