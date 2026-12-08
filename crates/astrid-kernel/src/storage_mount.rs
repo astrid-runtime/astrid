@@ -109,6 +109,21 @@ struct MountBacking {
     mutations: Arc<tokio::sync::Mutex<()>>,
 }
 
+struct MountWorkerDestination<'a> {
+    lease: &'a StorageMountLeaseState,
+    target: LeaseTarget,
+    backing: &'a MountBacking,
+}
+
+impl MountWorkerDestination<'_> {
+    fn matches_guard(guard: &tokio::sync::OwnedMutexGuard<()>, destination: &Self) -> bool {
+        Arc::ptr_eq(
+            tokio::sync::OwnedMutexGuard::mutex(guard),
+            &destination.backing.mutations,
+        )
+    }
+}
+
 /// In-memory authority fixed when a native filesystem lease is issued.
 pub(crate) struct StorageMountLeaseState {
     view: StorageProviderViewV1,
@@ -987,8 +1002,14 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
     tokio::task::spawn_blocking(move || {
         // Keep accounting ahead of callback permit release even on refusal.
         let callback = (in_flight, callback);
-        let destination = (&state, target, &backing);
-        let Some(worker) = prepare_worker(guard, live_after_wait, destination, operation) else {
+        let destination = MountWorkerDestination {
+            lease: &state,
+            target,
+            backing: &backing,
+        };
+        let matches = MountWorkerDestination::matches_guard;
+        let Some(worker) = prepare_worker(guard, live_after_wait, destination, operation, matches)
+        else {
             return failure("stale-lease", STALE_LEASE);
         };
         let Some(store) = &backing.store else {
@@ -1003,66 +1024,71 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
             .retain(callback)
             .run_matching(
                 state.admit_effect(),
-                |permit, ((state, _, _), _, _)| permit.belongs_to(&state.callbacks),
-                |_, _, ((state, target, backing), operation, class)| {
-                    let (backing, backend) = target.backend_on(backing, operation);
-                    let is_sync = matches!(class, OperationClass::Sync);
-                    #[cfg(test)]
-                    tokio::runtime::Handle::current()
-                        .block_on(pause_worker_for_test(&state.effect_test_gate));
-                    let result = match backend {
-                        Backend::SystemProjection(operation) => {
-                            admin_projection::execute(&backing.home, store, operation)
-                        },
-                        Backend::InvalidPath => {
-                            return failure("invalid-path", "storage mount path must be canonical");
-                        },
-                        Backend::ReadOnlyPublication => {
-                            return failure(
-                                "read-only",
-                                "capsule publications require the capsule registry",
-                            );
-                        },
-                        Backend::Filesystem(LeaseTarget::OwnerRoot(owner), operation) => {
-                            let filesystem = AstridFilesystem::new(store.content(), owner.into());
-                            execute_blocking(&filesystem, operation)
-                        },
-                        Backend::Filesystem(
-                            LeaseTarget::WorkspaceBranch(owner, workspace),
-                            operation,
-                        ) => {
-                            let branches = WorkspaceBranchStore::new(store.content());
-                            let filesystem = branches.filesystem(owner.into(), workspace);
-                            execute_blocking(&filesystem, operation)
-                        },
-                        Backend::Filesystem(
-                            LeaseTarget::Subtree(BoundSubtree::FleetShared(uid)),
-                            operation,
-                        ) => {
-                            let filesystem = AstridFilesystem::new_fleet_shared(
-                                store.content(),
-                                StateOwner::Fleet(uid),
-                            );
-                            execute_blocking(&filesystem, operation)
-                        },
-                        Backend::Filesystem(
-                            LeaseTarget::Subtree(BoundSubtree::PrincipalHome(uid)),
-                            operation,
-                        ) => execute_home_mount(store.content(), uid, operation),
-                    };
-                    if result.is_ok() && (is_mutation || is_sync) {
-                        state.dirty.store(is_mutation, Ordering::Release);
-                    }
-                    match result {
-                        Ok(success) => StorageFilesystemOutcomeV1::Success(success),
-                        Err(error) => map_filesystem_error(&error),
-                    }
+                |permit, (destination, _, _)| permit.belongs_to(&destination.lease.callbacks),
+                |_, _, (destination, operation, class)| {
+                    execute_prepared_filesystem(&destination, store, operation, class)
                 },
             )
             .unwrap_or_else(|| failure("stale-lease", STALE_LEASE))
     })
     .await
     .unwrap_or_else(|error| failure("internal", &format!("filesystem worker failed: {error}")))
+}
+
+fn execute_prepared_filesystem(
+    destination: &MountWorkerDestination<'_>,
+    store: &astrid_storage::RuntimePrincipalStore,
+    operation: StorageFilesystemOperationV1,
+    class: OperationClass,
+) -> StorageFilesystemOutcomeV1 {
+    let MountWorkerDestination {
+        lease: state,
+        target,
+        backing,
+    } = destination;
+    let is_mutation = matches!(class, OperationClass::Write);
+    let (backing, backend) = target.backend_on(*backing, operation);
+    let is_sync = matches!(class, OperationClass::Sync);
+    #[cfg(test)]
+    tokio::runtime::Handle::current().block_on(pause_worker_for_test(&state.effect_test_gate));
+    let result = match backend {
+        Backend::SystemProjection(operation) => {
+            admin_projection::execute(&backing.home, store, operation)
+        },
+        Backend::InvalidPath => {
+            return failure("invalid-path", "storage mount path must be canonical");
+        },
+        Backend::ReadOnlyPublication => {
+            return failure(
+                "read-only",
+                "capsule publications require the capsule registry",
+            );
+        },
+        Backend::Filesystem(LeaseTarget::OwnerRoot(owner), operation) => {
+            let filesystem = AstridFilesystem::new(store.content(), owner.into());
+            execute_blocking(&filesystem, operation)
+        },
+        Backend::Filesystem(LeaseTarget::WorkspaceBranch(owner, workspace), operation) => {
+            let branches = WorkspaceBranchStore::new(store.content());
+            let filesystem = branches.filesystem(owner.into(), workspace);
+            execute_blocking(&filesystem, operation)
+        },
+        Backend::Filesystem(LeaseTarget::Subtree(BoundSubtree::FleetShared(uid)), operation) => {
+            let filesystem =
+                AstridFilesystem::new_fleet_shared(store.content(), StateOwner::Fleet(uid));
+            execute_blocking(&filesystem, operation)
+        },
+        Backend::Filesystem(LeaseTarget::Subtree(BoundSubtree::PrincipalHome(uid)), operation) => {
+            execute_home_mount(store.content(), uid, operation)
+        },
+    };
+    if result.is_ok() && (is_mutation || is_sync) {
+        state.dirty.store(is_mutation, Ordering::Release);
+    }
+    match result {
+        Ok(success) => StorageFilesystemOutcomeV1::Success(success),
+        Err(error) => map_filesystem_error(&error),
+    }
 }
 
 fn execute_home_mount(

@@ -705,12 +705,25 @@ def defects():
         (
             "serialized worker accepts a stale lease after its wait",
             LEASE_CALLBACK,
-            lambda source: replace_once(source, "guard.is_none() || !live_after_wait", "guard.is_none()"),
+            lambda source: replace_once(source, "        if !live_after_wait { return None; }\n", ""),
         ),
         (
             "serialized worker accepts a missing serialization guard",
             LEASE_CALLBACK,
-            lambda source: replace_once(source, "guard.is_none() || !live_after_wait", "!live_after_wait"),
+            lambda source: replace_once(
+                source,
+                "        let held = guard.as_ref()?;\n        if !matches(held, &target) { return None; }\n",
+                "        if let Some(held) = &guard {\n            if !matches(held, &target) { return None; }\n        }\n",
+            ),
+        ),
+        (
+            "serialized worker accepts another backing's guard",
+            LEASE_CALLBACK,
+            lambda source: replace_once(
+                source,
+                "        let held = guard.as_ref()?;\n        if !matches(held, &target) { return None; }\n",
+                "        guard.as_ref()?;\n",
+            ),
         ),
         (
             "filesystem operation is redirected to backing capacity",

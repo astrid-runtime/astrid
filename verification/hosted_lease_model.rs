@@ -88,10 +88,10 @@ fn decoded_mount_effect_uses_issued_destination<L, T, B, Compare>(
 
 // The admission-selected effect reaches the worker only if its fresh permit
 // belongs to the original lease. The original callback permit stays retained.
-fn decoded_mount_path_runs_with_its_own_permit<G>(
+fn decoded_mount_path_runs_with_its_own_permit(
     request: u64, token: u64, expected: u64,
     lease: Destinations<u64, u64, u64>, operation: StorageFilesystemOperationV1,
-    live: bool, writable: bool, guard: Option<G>, live_after_wait: bool,
+    live: bool, writable: bool, guard: Option<u64>, live_after_wait: bool,
     retained: Option<u64>, fresh: Option<u64>,
 ) -> (result: Option<(u64, u64, u64, u64, StorageFilesystemOperationV1, OperationClass)>)
     ensures
@@ -100,7 +100,7 @@ fn decoded_mount_path_runs_with_its_own_permit<G>(
             && retained.is_some() && fresh == Some(lease.parts().0)
             && (if storage_callback::access_class(operation) == OperationClass::Read {
                 guard.is_none()
-            } else { guard.is_some() && live_after_wait })),
+            } else { guard == Some(lease.parts().2) && live_after_wait })),
         result matches Some((permit, old_permit, target, backing, effect, class)) ==>
             permit == lease.parts().0 && retained == Some(old_permit) && target == lease.parts().1
                 && backing == lease.parts().2 && effect == operation
@@ -113,14 +113,17 @@ fn decoded_mount_path_runs_with_its_own_permit<G>(
     );
     let Some(Effect::Filesystem(owner, target, backing, effect, _)) = effect else { return None; };
     let Some(retained) = retained else { return None; };
-    let Some(worker) = storage_callback::prepare_worker(guard, live_after_wait, (owner, target, backing), effect)
+    let Some(worker) = storage_callback::prepare_worker(guard, live_after_wait, (owner, target, backing), effect,
+        |held: &u64, selected: &(u64, u64, u64)| -> (matches: bool)
+            ensures matches == (*held == selected.2)
+        { *held == selected.2 })
         else { return None; };
     worker.retain(retained).run_matching(
         fresh,
         |permit: &u64, selected: &((u64, u64, u64), StorageFilesystemOperationV1, OperationClass)|
             -> (matches: bool) ensures matches == (*permit == selected.0.0)
         { *permit == selected.0.0 },
-        |permit: &u64, held: &(Option<G>, u64), selected: ((u64, u64, u64), StorageFilesystemOperationV1, OperationClass)|
+        |permit: &u64, held: &(Option<u64>, u64), selected: ((u64, u64, u64), StorageFilesystemOperationV1, OperationClass)|
             -> (out: (u64, u64, u64, u64, StorageFilesystemOperationV1, OperationClass))
             ensures out == (*permit, held.1, selected.0.1, selected.0.2, selected.1, selected.2)
         { (*permit, held.1, selected.0.1, selected.0.2, selected.1, selected.2) },
@@ -580,7 +583,8 @@ impl<T,B> RuntimeLease<T,B> {
     {
         if let Some(Effect::Filesystem(_, scope, _, op, _)) =
                 self.effect((), clock, authenticated, writable, operation) {
-            if let Some(worker) = storage_callback::prepare_worker(guard, live_after_wait, scope, op) {
+            if let Some(worker) = storage_callback::prepare_worker(guard, live_after_wait, scope, op,
+                |_, _| -> (matches: bool) ensures matches { true }) {
                 return Some(worker.run(sink));
             }
         }

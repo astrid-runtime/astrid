@@ -310,17 +310,24 @@ impl OperationClass {
 }
 
 /// Queue a filesystem worker only with the fence required by this operation.
-pub(crate) fn prepare_worker<G,T>(guard: Option<G>, live_after_wait: bool,
-    target: T, operation: Operation) -> (work: Option<Worker<Option<G>, (T, Operation, OperationClass)>>)
+pub(crate) fn prepare_worker<G,T,Matches>(guard: Option<G>, live_after_wait: bool,
+    target: T, operation: Operation, matches: Matches)
+    -> (work: Option<Worker<Option<G>, (T, Operation, OperationClass)>>)
+    where Matches: FnOnce(&G, &T) -> bool,
+    requires guard matches Some(held) ==> matches.requires((&held, &target)),
     ensures
-        work.is_some() == (if access_class(operation) == OperationClass::Read {
-            guard.is_none()
-        } else { guard.is_some() && live_after_wait }),
+        access_class(operation) == OperationClass::Read ==> work.is_some() == guard.is_none(),
+        access_class(operation) != OperationClass::Read && (!live_after_wait || guard.is_none())
+            ==> work.is_none(),
+        access_class(operation) != OperationClass::Read && live_after_wait
+            ==> (guard matches Some(held) ==> matches.ensures((&held, &target), work.is_some())),
         work matches Some(worker) ==> worker.binding() == (guard, (target, operation, access_class(operation))),
 {
     let class = operation_class(&operation);
     if class.requires_serialization() {
-        if guard.is_none() || !live_after_wait { return None; }
+        if !live_after_wait { return None; }
+        let held = guard.as_ref()?;
+        if !matches(held, &target) { return None; }
     } else if guard.is_some() { return None; }
     Some(Worker::new(guard, (target, operation, class)))
 }
