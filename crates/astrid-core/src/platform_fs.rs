@@ -460,30 +460,37 @@ pub(crate) fn read_private_file_to_string(path: &Path) -> io::Result<String> {
     }
 }
 
-/// Read a bounded private record from the same file handle that is validated.
+/// Read a bounded private file and identify the validated directory used to open it.
 ///
 /// # Errors
 ///
-/// Returns an error if opening, validating, or reading the file fails, or if
-/// the file exceeds the supplied byte limit.
-pub fn read_private_file_bytes(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
-    #[cfg(windows)]
-    {
-        windows::read_private_file_bytes(path, limit)
-    }
+/// Returns an error on an invalid path, privacy violation, or failed or oversized read.
+#[cfg(any(unix, windows))]
+pub fn read_private_file_with_directory_identity(
+    path: &Path,
+    limit: u64,
+) -> io::Result<(DirectoryIdentity, Vec<u8>)> {
     #[cfg(unix)]
     {
-        let mut file = open_file_no_follow_unix(path)?;
+        use std::os::unix::fs::MetadataExt as _;
+
+        let parent = path.parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "private file has no parent")
+        })?;
+        let directory = open_directory_no_follow_unix(parent)?;
+        validate_open_private_directory_unix(&directory, parent)?;
+        let mut file = open_file_in_directory_unix(&directory, path)?;
         validate_open_private_file_unix(&file, path)?;
-        read_private_bounded(&mut file, limit)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (path, limit);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "private host-file validation is unavailable on this target",
+        let bytes = read_private_bounded(&mut file, limit)?;
+        let metadata = directory.metadata()?;
+        Ok((
+            DirectoryIdentity::from_unix_inode(metadata.dev(), metadata.ino()),
+            bytes,
         ))
+    }
+    #[cfg(windows)]
+    {
+        windows::read_private_file_with_directory_identity(path, limit)
     }
 }
 
@@ -770,24 +777,32 @@ pub(crate) fn validate_open_private_file_unix(file: &std::fs::File, path: &Path)
 
 #[cfg(unix)]
 fn open_file_no_follow_unix(path: &Path) -> io::Result<std::fs::File> {
-    use nix::fcntl::{OFlag, openat};
-    use nix::sys::stat::Mode;
-
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("private file has no parent: {}", path.display()),
         )
     })?;
+    let directory = open_directory_no_follow_unix(parent)?;
+    open_file_in_directory_unix(&directory, path)
+}
+
+#[cfg(unix)]
+fn open_file_in_directory_unix(
+    directory: &std::fs::File,
+    path: &Path,
+) -> io::Result<std::fs::File> {
+    use nix::fcntl::{OFlag, openat};
+    use nix::sys::stat::Mode;
+
     let name = path.file_name().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("private file has no name: {}", path.display()),
         )
     })?;
-    let directory = open_directory_no_follow_unix(parent)?;
     let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK;
-    openat(&directory, name, flags, Mode::from_bits_truncate(0o600))
+    openat(directory, name, flags, Mode::from_bits_truncate(0o600))
         .map(std::fs::File::from)
         .map_err(nix_io_error)
 }
@@ -947,3 +962,24 @@ fn nix_io_error(error: nix::errno::Errno) -> io::Error {
 #[cfg(test)]
 #[path = "platform_fs/tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[test]
+fn private_record_open_stays_in_the_held_directory_after_rename() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("root");
+    let retained = scratch.path().join("retained");
+    ensure_private_directory(&root).unwrap();
+    let record = root.join("record");
+    atomic_write_private_file(&record, b"original").unwrap();
+    let directory = open_directory_no_follow_unix(&root).unwrap();
+    validate_open_private_directory_unix(&directory, &root).unwrap();
+
+    std::fs::rename(&root, &retained).unwrap();
+    ensure_private_directory(&root).unwrap();
+    atomic_write_private_file(&record, b"replacement").unwrap();
+
+    let mut file = open_file_in_directory_unix(&directory, &record).unwrap();
+    validate_open_private_file_unix(&file, &record).unwrap();
+    assert_eq!(read_private_bounded(&mut file, 32).unwrap(), b"original");
+}
