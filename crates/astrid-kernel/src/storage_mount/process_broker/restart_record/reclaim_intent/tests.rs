@@ -219,6 +219,32 @@ fn unix_reclaim_relocates_the_recorded_empty_root_and_replays_the_fence() {
     assert!(!retired.join(super::super::OWNER_MOUNTPOINT).exists());
     assert!(retired.join(super::super::RECORD_NAME).is_file());
     assert!(directory.join(name(projection)).is_file());
+    assert_unix_receipt_replay(&directory, &retired, projection, &snapshot);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn assert_unix_receipt_replay(
+    directory: &Path,
+    retired: &Path,
+    projection: uuid::Uuid,
+    snapshot: &DrainedReceipts,
+) {
+    use super::super::ProviderRole;
+    let workspace = retired.join(ProviderRole::Workspace.receipt_name());
+    let owner = retired.join(ProviderRole::Owner.receipt_name());
+    let launch = retired.join(super::super::RECORD_NAME);
+    platform_fs::atomic_write_private_file(&owner, b"changed").unwrap();
+    let resume = || resume_unix_receipts(directory, projection, || Ok(()));
+    assert!(resume().is_err());
+    assert!(!workspace.exists());
+    assert_eq!(std::fs::read(&owner).unwrap(), b"changed");
+    assert!(launch.is_file());
+    platform_fs::atomic_write_private_file(&owner, &snapshot.owner).unwrap();
+    assert_eq!(resume().unwrap(), Some(ReclaimProgress::ReceiptsRemoved));
+    assert_eq!(resume().unwrap(), Some(ReclaimProgress::ReceiptsRemoved));
+    assert_eq!(std::fs::read_dir(retired).unwrap().count(), 0);
+    assert!(directory.join(name(projection)).is_file());
+    assert!(directory.join(drained_name(projection)).is_file());
 }
 
 #[cfg(windows)]

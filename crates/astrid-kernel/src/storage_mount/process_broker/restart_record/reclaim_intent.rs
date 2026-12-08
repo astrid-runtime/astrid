@@ -112,7 +112,6 @@ impl DrainedReceipts {
         })
     }
 
-    #[cfg(any(windows, test))]
     fn validate(&self, projection: uuid::Uuid, intent: Option<&[u8]>) -> io::Result<LaunchRecord> {
         use super::ProviderRole;
 
@@ -178,6 +177,8 @@ pub(super) enum ReclaimProgress {
     MountpointsRemoved,
     #[cfg(windows)]
     RootRemoved,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    ReceiptsRemoved,
 }
 
 pub(super) fn observe(directory: &Path, projection: uuid::Uuid) -> io::Result<ReclaimProgress> {
@@ -264,11 +265,14 @@ pub(super) fn reclaim_unmounted_unix(
         }
         Ok(())
     };
+    if let Some(progress) = resume_unix_receipts(directory, projection, verify_mount_boundary)? {
+        return Ok(progress);
+    }
     verify_mount_boundary()?;
     let inspection = PrivateProjectionInspection::try_open(directory)?;
     let sync = || inspection.open_writer()?.sync();
     if resume_moved(directory, projection, sync)? == ReclaimProgress::Moved {
-        return drain_unix_mountpoints(directory, projection, verify_mount_boundary);
+        return drain_and_remove_unix_receipts(directory, projection, verify_mount_boundary);
     }
 
     let source = projection.simple().to_string();
@@ -300,7 +304,93 @@ pub(super) fn reclaim_unmounted_unix(
     if resume_moved(directory, projection, sync)? != ReclaimProgress::Moved {
         return Err(io::Error::other("reclaim move was not observed"));
     }
-    drain_unix_mountpoints(directory, projection, verify_mount_boundary)
+    drain_and_remove_unix_receipts(directory, projection, verify_mount_boundary)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn drain_and_remove_unix_receipts(
+    directory: &Path,
+    projection: uuid::Uuid,
+    verify_mount_boundary: impl Fn() -> io::Result<()>,
+) -> io::Result<ReclaimProgress> {
+    drain_unix_mountpoints(directory, projection, &verify_mount_boundary)?;
+    resume_unix_receipts(directory, projection, verify_mount_boundary)?
+        .ok_or_else(|| io::Error::other("durable Unix receipt checkpoint disappeared"))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn resume_unix_receipts(
+    directory: &Path,
+    projection: uuid::Uuid,
+    verify_mount_boundary: impl Fn() -> io::Result<()>,
+) -> io::Result<Option<ReclaimProgress>> {
+    use super::ProviderRole;
+
+    verify_mount_boundary()?;
+    let (parent_id, snapshot) = match platform_fs::read_private_file_with_directory_identity(
+        &directory.join(drained_name(projection)),
+        DrainedReceipts::MAX_BYTES,
+    ) {
+        Ok(observed) => observed,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let (intent_parent, intent) = platform_fs::read_private_file_with_directory_identity(
+        &directory.join(name(projection)),
+        MAX_INTENT_BYTES,
+    )?;
+    if intent_parent != parent_id
+        || platform_fs::private_directory_identity(directory)? != parent_id
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "reclaim parent changed",
+        ));
+    }
+    let receipts: DrainedReceipts = serde_json::from_slice(&snapshot).map_err(io::Error::other)?;
+    let record = receipts.validate(projection, Some(&intent))?;
+    match std::fs::symlink_metadata(directory.join(projection.simple().to_string())) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+        Err(error) => return Err(error),
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "original projection name is occupied",
+            ));
+        },
+    }
+    PrivateProjectionInspection::try_open(directory)?
+        .open_writer()?
+        .sync()?;
+    let retired = directory.join(moved_name(projection));
+    for (leaf, bytes) in [
+        (
+            ProviderRole::Workspace.receipt_name(),
+            Some(receipts.workspace.as_slice()),
+        ),
+        (
+            ProviderRole::Owner.receipt_name(),
+            Some(receipts.owner.as_slice()),
+        ),
+        (
+            ProviderRole::Shared.receipt_name(),
+            receipts.shared.as_deref(),
+        ),
+        (super::RECORD_NAME, Some(receipts.launch.as_slice())),
+    ] {
+        if let Some(bytes) = bytes {
+            verify_mount_boundary()?;
+            platform_fs::remove_matching_private_file(&retired, record.root_identity, leaf, bytes)?;
+        }
+    }
+    verify_mount_boundary()?;
+    if !platform_fs::observe_private_directory_inventory(&retired, record.root_identity, &[])? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected survivor after receipt retirement",
+        ));
+    }
+    Ok(Some(ReclaimProgress::ReceiptsRemoved))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
