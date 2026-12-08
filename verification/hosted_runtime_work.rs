@@ -366,6 +366,19 @@ fn failed_endpoint_preserves_mount_cleanup_error<E, Manifest, Directory>(
 
 // The replacement observed by the registry does not authorize path cleanup
 // for a different lease, even after the old lease has fully drained.
+fn refuse_replaced_mount_registry_slot<Cleanup, Remove>(
+    current: u64, retired: u64, replaced: String, cleanup: Cleanup, remove: Remove,
+) -> (result: Result<bool, String>)
+    where Cleanup: FnOnce(&u64) -> Result<(), String>, Remove: FnOnce(&u64, &u64) -> Result<(), String>,
+    requires current != retired,
+    ensures result == Err(replaced),
+{
+    let observation = crate::mount_retirement::RegistryObservation::observe(Some(current), &retired,
+        |left: &u64, right: &u64| -> (matches: bool) ensures matches == (*left == *right)
+        { *left == *right });
+    crate::mount_retirement::cleanup_before_removal(&retired, &retired, observation, replaced, cleanup, remove)
+}
+
 fn finish_drained_mount<I, L, Cleanup, Remove>(
     state: &mut State, remaining: usize, id: I, lease: &L, observation: crate::mount_retirement::RegistryObservation, replaced: String, cleanup: Cleanup, remove: Remove,
 ) -> (result: (I, Result<bool, String>))

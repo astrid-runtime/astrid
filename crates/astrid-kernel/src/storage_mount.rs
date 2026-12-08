@@ -786,10 +786,13 @@ fn remove_retired_lease(
     let _issues = kernel.map(|kernel| kernel.pending_mount_issues.lock());
     let observation = match kernel {
         None => RegistryObservation::Selected,
-        Some(kernel) => match kernel.storage_mounts.get(&id) {
-            None => RegistryObservation::Absent,
-            Some(current) if Arc::ptr_eq(current.value(), state) => RegistryObservation::Selected,
-            Some(_) => RegistryObservation::Replacement,
+        Some(kernel) => {
+            let current = kernel.storage_mounts.get(&id);
+            RegistryObservation::observe(
+                current.as_ref().map(dashmap::mapref::one::Ref::value),
+                &state,
+                |left, right| Arc::ptr_eq(left, right),
+            )
         },
     };
     lease_authority::retirement::cleanup_before_removal(

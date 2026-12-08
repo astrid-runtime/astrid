@@ -177,6 +177,11 @@ def defects():
             ),
         ),
         (
+            "mount registry observation lets a replacement pass the identity check",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            lambda text: replace_once(text, "            Some(_) => Self::Replacement,\n", "            Some(_) => Self::Selected,\n"),
+        ),
+        (
             "mount shutdown receipt mismatch disappears from the report",
             Path("verification/hosted_shutdown_collection.rs"),
             lambda text: replace_once(text, "    crate::mount_shutdown::record_retirement(&mut failures, wrong);\n", ""),

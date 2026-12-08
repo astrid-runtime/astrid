@@ -47,6 +47,22 @@ pub(crate) fn retirement_target<L, E, Missing>(
 pub(crate) enum RegistryObservation { Absent, Selected, Replacement }
 
 impl RegistryObservation {
+    /// Classify the slot while its registry access guard is still held.
+    pub(crate) fn observe<L, Matches>(current: Option<L>, selected: &L, matches: Matches)
+        -> (observation: Self)
+        where Matches: FnOnce(&L, &L) -> bool,
+        requires current matches Some(lease) ==> matches.requires((&lease, selected)),
+        ensures
+            (observation is Absent) == current.is_none(),
+            current matches Some(lease) ==> matches.ensures((&lease, selected), observation is Selected),
+    {
+        match current {
+            None => Self::Absent,
+            Some(lease) if matches(&lease, selected) => Self::Selected,
+            Some(_) => Self::Replacement,
+        }
+    }
+
     pub(crate) fn select<E>(self, replaced: E) -> (result: Result<bool, E>)
         ensures result == match self {
             Self::Absent => Ok(false),
