@@ -112,6 +112,25 @@ pub(crate) fn remove_after<E, Remove: FnOnce() -> Result<(), E>>(
     }
 }
 
+/// Transfer the accepted stream only with the issuing kernel and a permit.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn admit_connection<K, S, P, Admit>(kernel: Option<K>, stream: S, admit: Admit)
+    -> (result: Result<(K, S, P), S>)
+    where Admit: FnOnce() -> Option<P>,
+    requires kernel.is_some() ==> admit.requires(()),
+    ensures match result {
+        Ok((owner, accepted, permit)) => kernel == Some(owner) && accepted == stream
+            && admit.ensures((), Some(permit)),
+        Err(unused) => unused == stream && (kernel.is_none() || admit.ensures((), None)),
+    },
+{
+    let Some(kernel) = kernel else { return Err(stream); };
+    match admit() {
+        Some(permit) => Ok((kernel, stream, permit)),
+        None => Err(stream),
+    }
+}
+
 /// Close the native transport before making exit observable to waiters.
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) fn close_before_release<L, E, Close, Signal>(

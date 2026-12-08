@@ -7,6 +7,19 @@ use crate::storage_filesystem::StorageFilesystemOperationV1;
 
 verus! {
 
+fn accepted_connection_keeps_kernel_stream_and_permit(
+    kernel: u64, stream: u64, permit: Option<u64>,
+) -> (result: Result<(u64, u64, u64), u64>)
+    ensures result == match permit {
+        Some(value) => Ok((kernel, stream, value)),
+        None => Err(stream),
+    },
+{
+    crate::mount_retirement::admit_connection(
+        Some(kernel), stream, || -> (out: Option<u64>) ensures out == permit { permit },
+    )
+}
+
 // An accepted count consumes the leading bytes of the slice offered to the
 // transport. Resume from the checked suffix on each subsequent write.
 fn mount_reply_write_trace(prefix: &[u8; 4], body: &[u8], counts: &[usize])

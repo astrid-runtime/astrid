@@ -541,7 +541,9 @@ that same sequence to async retirement. The listener task owns the native
 handle and the only completion sender. It drops the pending accept future,
 seals admission, and joins all connection tasks before dropping the handle
 and releasing the sender. Every accepted connection also carries a
-permit on its own lease's connection gate. A connection owns its socket ahead
+permit on its own lease's connection gate. The checked admission adapter
+forwards the original accepted stream only with the issuing kernel and the
+permit returned by that gate. A connection owns its socket ahead
 of that permit in Rust drop order and calls the checked close sequence on
 orderly exit. Revocation waits for drained
 callbacks, listener completion and all connection permits before removing
