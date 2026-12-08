@@ -50,7 +50,7 @@ use lease_authority::callback::{
 };
 use lease_authority::destination::Backend;
 use lease_authority::retirement::RegistryObservation;
-use lease_authority::worker::Worker;
+use lease_authority::worker::{Queued, Worker};
 use lease_authority::{
     LeaseAuthority, LeaseTarget, resolve_owner,
     subtree::{BoundSubtree, Subtree},
@@ -115,18 +115,22 @@ struct MountWorkerDestination<'a> {
     backing: &'a MountBacking,
 }
 
-// The async waiter owns only the join handle. The task owns its payload even
-// when that handle is dropped, and Tokio drops the payload if it never starts.
+// The async waiter owns only the join handle. A queued task owns one
+// aggregate whose work resources drop before the last callback permit.
 fn spawn_mount_worker<P, R>(
     payload: P,
-    run: impl FnOnce(P) -> R + Send + 'static,
+    callback: OwnedWorkPermit,
+    run: impl FnOnce(P, OwnedWorkPermit) -> R + Send + 'static,
 ) -> tokio::task::JoinHandle<R>
 where
     P: Send + 'static,
     R: Send + 'static,
 {
-    lease_authority::worker::handoff(payload, |payload| {
-        tokio::task::spawn_blocking(move || run(payload))
+    lease_authority::worker::handoff(Queued::new(payload, callback), |work| {
+        tokio::task::spawn_blocking(move || {
+            let (payload, callback) = work.into_parts();
+            run(payload, callback)
+        })
     })
 }
 
@@ -479,8 +483,9 @@ pub(crate) async fn sync_lease(
         .clone()
         .ok_or_else(|| "native principal store is unavailable".to_owned())?;
     spawn_mount_worker(
-        (state, guard, callback, store),
-        |(state, guard, callback, store)| {
+        (state, guard, store),
+        callback,
+        |(state, guard, store), callback| {
             #[cfg(test)]
             tokio::runtime::Handle::current()
                 .block_on(pause_worker_for_test(&state.mutation_test_gate));
@@ -1034,7 +1039,7 @@ async fn execute_volume(
     state.renew();
     let state = Arc::clone(state);
     let backing = Arc::clone(backing);
-    spawn_mount_worker((state, backing, callback), |(state, backing, callback)| {
+    spawn_mount_worker((state, backing), callback, |(state, backing), callback| {
         let Some(worker) = Worker::new((), (&state, &backing))
             .retain_matching(callback, |permit, (state, _)| {
                 permit.belongs_to(&state.callbacks)
@@ -1076,12 +1081,11 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
     // Keep the admitted backing used to acquire the guard with the effect.
     let backing = Arc::clone(backing);
     let in_flight = is_mutation.then(|| InFlightMutation::begin(&state));
-    // Keep accounting ahead of callback permit release even if the task never starts.
-    let callback = (in_flight, callback);
-    let payload = (state, backing, callback, guard, target, operation);
+    let payload = (state, backing, guard, in_flight, target, operation);
     spawn_mount_worker(
         payload,
-        move |(state, backing, callback, guard, target, operation)| {
+        callback,
+        move |(state, backing, guard, in_flight, target, operation), callback| {
             let destination = MountWorkerDestination {
                 lease: &state,
                 target,
@@ -1102,7 +1106,7 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
                     .block_on(pause_worker_for_test(&state.mutation_test_gate));
             }
             let Some(worker) = worker
-                .retain_matching(callback, |(_, permit), (destination, _, _)| {
+                .retain_matching((in_flight, callback), |(_, permit), (destination, _, _)| {
                     permit.belongs_to(&destination.lease.callbacks)
                 })
             else {

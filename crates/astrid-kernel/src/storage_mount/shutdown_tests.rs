@@ -144,6 +144,20 @@ async fn a_different_listener_exit_cannot_authorize_mount_cleanup() {
 
 #[test]
 fn aborting_a_queued_mount_worker_releases_its_lock_and_permit() {
+    struct ObservePermitDuringDrop {
+        gate: Arc<RuntimeWork>,
+        still_counted: Arc<AtomicBool>,
+    }
+
+    impl Drop for ObservePermitDuringDrop {
+        fn drop(&mut self) {
+            let mut drain = std::pin::pin!(self.gate.close_and_drain());
+            let context = &mut std::task::Context::from_waker(std::task::Waker::noop());
+            self.still_counted
+                .store(drain.as_mut().poll(context).is_pending(), Ordering::Release);
+        }
+    }
+
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .max_blocking_threads(1)
@@ -166,7 +180,12 @@ fn aborting_a_queued_mount_worker_releases_its_lock_and_permit() {
         let mutex = Arc::new(tokio::sync::Mutex::new(()));
         let permit = gate.admit_owned_if(|| true).unwrap();
         let guard = Arc::clone(&mutex).lock_owned().await;
-        let task = spawn_mount_worker((guard, permit), |_| {
+        let still_counted = Arc::new(AtomicBool::new(false));
+        let probe = ObservePermitDuringDrop {
+            gate: Arc::clone(&gate),
+            still_counted: Arc::clone(&still_counted),
+        };
+        let task = spawn_mount_worker((guard, probe), permit, |_, _| {
             panic!("the blocking worker must be cancelled before it starts");
         });
         let mut drain = std::pin::pin!(gate.close_and_drain());
@@ -180,6 +199,8 @@ fn aborting_a_queued_mount_worker_releases_its_lock_and_permit() {
         task.abort();
         resume.send(()).unwrap();
         blocker.await.unwrap();
+        tokio::time::timeout(deadline, drain).await.unwrap();
+        assert!(mutex.try_lock().is_ok());
         assert!(
             tokio::time::timeout(deadline, task)
                 .await
@@ -187,8 +208,7 @@ fn aborting_a_queued_mount_worker_releases_its_lock_and_permit() {
                 .unwrap_err()
                 .is_cancelled()
         );
-        tokio::time::timeout(deadline, drain).await.unwrap();
-        assert!(mutex.try_lock().is_ok());
+        assert!(still_counted.load(Ordering::Acquire));
         assert!(gate.admit_if(|| true).is_none());
     });
 }

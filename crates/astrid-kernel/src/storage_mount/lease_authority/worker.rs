@@ -12,6 +12,28 @@ pub(crate) fn handoff<P, H, Spawn>(payload: P, spawn: Spawn) -> (handle: H)
     spawn(payload)
 }
 
+/// Queued work owns its resources ahead of the permit in Rust drop order.
+pub(crate) struct Queued<P, C> {
+    payload: P,
+    callback: C,
+}
+
+impl<P, C> Queued<P, C> {
+    pub(crate) closed spec fn binding(self) -> (P, C) { (self.payload, self.callback) }
+
+    pub(crate) fn new(payload: P, callback: C) -> (work: Self)
+        ensures work.binding() == (payload, callback),
+    {
+        Self { payload, callback }
+    }
+
+    pub(crate) fn into_parts(self) -> (parts: (P, C))
+        ensures parts == self.binding(),
+    {
+        (self.payload, self.callback)
+    }
+}
+
 /// Only a successful backend completion produces a receipt for this mount.
 pub(crate) fn sync_receipt<I, E, Lease, Complete>(
     id: I, lease: &Lease, completion: Result<(), E>, complete: Complete,

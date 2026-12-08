@@ -349,7 +349,13 @@ Each issued mount has a distinct lifecycle fence. The callback retains the
 owned permit on that fence while waiting for serialization and transfers it
 into the blocking worker. The filesystem worker, volume worker and
 administrative sync check that the retained callback permit belongs to the
-selected lease. They independently acquire a second permit at backend entry,
+selected lease. The queued task owns one aggregate with its work resources
+ahead of the callback permit in Rust drop order. The checked handoff preserves
+both operands when the task starts. If cancelled before start, the aggregate
+drops the serialization guard and mutation accounting before releasing the
+callback permit. A native regression observes drain before joining the
+cancelled task and checks that the serialization lock is available.
+The workers independently acquire a second permit at backend entry,
 after serialization and before using the issued target. A denied worker does
 not call the backend or update the dirty bit. Explicit revocation, requester
 retirement and idle expiry seal the fence and drain without holding either the
