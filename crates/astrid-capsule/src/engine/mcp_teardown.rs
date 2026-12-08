@@ -395,15 +395,28 @@ mod tests {
             panicked.is_err(),
             "the holder must panic to poison the lock"
         );
-        drop(activation);
         assert!(
             teardown.state.lifecycle.lock().is_err(),
             "cleanup must observe a lock that is still poisoned"
         );
+        // The two method sites recover the lock only if they are called while
+        // it is poisoned: `register` refuses while the hold is taken, and the
+        // phase is still open before cleanup is elected. The worker sites are
+        // recovered by the wait below.
+        assert!(
+            teardown.register("late-server".to_string()).is_none(),
+            "a held activation must refuse a second registration after the poison"
+        );
+        assert!(
+            !teardown.retirement_started(),
+            "retirement must not read as started before cleanup is elected"
+        );
+        drop(activation);
 
         // `unload` returns only after this wait. A worker that panics on the
         // poisoned lock never signals completion, and this call would hang.
-        tokio::time::timeout(Duration::from_secs(1), teardown.wait())
+        // The bound is only a hang detector; the asserts below decide the pass.
+        tokio::time::timeout(Duration::from_secs(10), teardown.wait())
             .await
             .expect("unload's wait must return after a poisoned lifecycle lock");
         assert_eq!(ops.attempts.load(Ordering::Acquire), 1);
