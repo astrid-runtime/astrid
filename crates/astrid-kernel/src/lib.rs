@@ -1937,7 +1937,7 @@ impl Kernel {
         ))
         .await?;
 
-        if let Err(error) = admit_runtime_readiness(&id, capsule.runtime_mut(), activation).await {
+        if let Err(error) = capsule.admit_readiness(&id, activation).await {
             capsule.cleanup_rejected().await;
             return Err(error);
         }
@@ -2176,7 +2176,7 @@ impl Kernel {
                 manifest_path.display()
             );
         }
-        if let Err(error) = admit_runtime_readiness(id, capsule.runtime_mut(), activation).await {
+        if let Err(error) = capsule.admit_readiness(id, activation).await {
             capsule.cleanup_rejected().await;
             return Err(error);
         }
@@ -4253,18 +4253,6 @@ async fn activate_and_wait_ready(
     }
 }
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-async fn admit_runtime_readiness(
-    id: &astrid_capsule_types::CapsuleId,
-    capsule: &mut dyn astrid_capsule::capsule::Capsule,
-    activation: Option<&capsule_restart::InstallRoute<'_>>,
-) -> anyhow::Result<()> {
-    let _permit = activation
-        .map(capsule_restart::InstallRoute::permit)
-        .transpose()?;
-    activate_and_wait_ready(id, capsule).await
-}
-
 /// Attempts to restart a failed capsule, respecting backoff and max retries.
 ///
 /// Records ONE restart attempt (advancing backoff and the retry count) per call
@@ -5901,14 +5889,24 @@ mod tests {
             .unwrap();
         let current = registry.runtime_id_for(&principal, &id).unwrap();
         let activated = Arc::new(AtomicBool::new(false));
-        let mut candidate = NeverReadyCapsule {
-            id: id.clone(),
-            manifest: CapsuleManifest::default(),
-            activated: Arc::clone(&activated),
-        };
+        let work = Arc::new(runtime_work::RuntimeWork::default());
+        let mut candidate = capsule_candidate::CapsuleCandidate::new(
+            tokio::runtime::Handle::current(),
+            work.admit_owned().unwrap(),
+            Box::new(NeverReadyCapsule {
+                id: id.clone(),
+                manifest: CapsuleManifest::default(),
+                activated: Arc::clone(&activated),
+            }),
+            None,
+        );
 
-        assert!(activate_and_wait_ready(&id, &mut candidate).await.is_err());
+        assert!(candidate.admit_readiness(&id, None).await.is_err());
         assert!(activated.load(Ordering::Acquire));
+        let publication =
+            candidate.transfer::<()>(|_| panic!("timed-out candidate reached registry"));
+        assert!(publication.is_err());
+        candidate.cleanup().await.unwrap();
         assert_eq!(registry.runtime_id_for(&principal, &id), Some(current));
     }
 

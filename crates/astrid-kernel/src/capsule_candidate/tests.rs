@@ -116,6 +116,9 @@ async fn candidate_cleanup_keeps_shutdown_and_device_revocation_waiting_after_ca
             }),
             Some(astrid_capsule_install::InstallPermit::Registered(session)),
         );
+        let publication =
+            candidate.transfer::<()>(|_| panic!("unready candidate reached registry"));
+        assert!(publication.is_err());
         let timeout = std::time::Duration::from_secs(3);
         if let Cancellation::DropOutsideExecutor = cancellation {
             std::thread::spawn(move || drop(candidate)).join().unwrap();
@@ -125,7 +128,10 @@ async fn candidate_cleanup_keeps_shutdown_and_device_revocation_waiting_after_ca
         } else {
             let cancel_activation = matches!(cancellation, Cancellation::Activation);
             let waiter = if cancel_activation {
-                tokio::spawn(async move { candidate.runtime_mut().activate().await.unwrap() })
+                tokio::spawn(async move {
+                    let id = candidate.runtime().id().clone();
+                    candidate.admit_readiness(&id, None).await.unwrap();
+                })
             } else {
                 tokio::spawn(async move { candidate.cleanup().await.unwrap() })
             };

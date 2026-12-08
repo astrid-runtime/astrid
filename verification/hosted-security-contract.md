@@ -367,8 +367,11 @@ activation remain open.
 
 An unpublished initial or replacement candidate now owns its runtime, a
 kernel work permit and the admitted install device permit from before runtime
-construction and engine load. The production ownership transition transfers the exact runtime to
-the synchronous registry operation. On normal rejection the slot retains the
+construction and engine load. The candidate records readiness only after its own
+activation and readiness wait succeed. The checked production ownership transition
+refuses an unready candidate and retains its runtime and permits for cleanup.
+For a ready candidate it transfers the exact runtime to the synchronous registry
+operation. On normal rejection the slot retains the
 returned runtime and its original permit. The native registry's rejection
 contract supplies that runtime. Trusted synchronous registry and lifecycle
 callbacks must return normally for this ownership argument. An abandoned candidate

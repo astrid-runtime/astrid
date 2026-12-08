@@ -12,23 +12,29 @@ pub(super) fn take<T, P>(slot: &mut Option<(T, P)>) -> (owned: Option<(T, P)>)
 
 pub(super) fn transfer<T, P, R, E, F: FnOnce(T) -> Result<R, (T, E)>>(
     slot: &mut Option<(T, P)>,
+    ready: bool,
     publish: F,
-) -> (result: Result<R, E>)
+) -> (result: Result<Option<R>, E>)
     requires
         old(slot).is_some(),
-        publish.requires(((old(slot)->0).0,)),
+        ready ==> publish.requires(((old(slot)->0).0,)),
     ensures
-        match result {
-            Ok(value) => final(slot).is_none()
+        !ready ==> result == Ok(None) && *final(slot) == *old(slot),
+        ready ==> match result {
+            Ok(None) => false,
+            Ok(Some(value)) => final(slot).is_none()
                 && publish.ensures(((old(slot)->0).0,), Ok(value)),
             Err(error) => final(slot).is_some()
                 && (final(slot)->0).1 == (old(slot)->0).1
                 && publish.ensures(((old(slot)->0).0,), Err(((final(slot)->0).0, error))),
         },
 {
+    if !ready {
+        return Ok(None);
+    }
     let (runtime, permit) = take(slot).expect("candidate is unpublished");
     match publish(runtime) {
-        Ok(value) => Ok(value),
+        Ok(value) => Ok(Some(value)),
         Err((runtime, error)) => {
             *slot = Some((runtime, permit));
             Err(error)

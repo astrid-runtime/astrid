@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "an unready capsule candidate can reach registry publication",
+            Path("crates/astrid-kernel/src/capsule_candidate/ownership.rs"),
+            lambda text: replace_once(text, "    if !ready {\n        return Ok(None);\n    }\n", ""),
+        ),
+        (
             "startup consumes readiness from a different runtime generation",
             Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
             lambda text: replace_once(text, "if same_generation(current, self.generation) { Some(&self.receiver) } else { None }", "Some(&self.receiver)"),

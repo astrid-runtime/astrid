@@ -16,6 +16,7 @@ struct Admission {
 pub(super) struct CapsuleCandidate {
     executor: tokio::runtime::Handle,
     pending: Option<(Runtime, Admission)>,
+    ready: bool,
 }
 
 impl CapsuleCandidate {
@@ -27,6 +28,7 @@ impl CapsuleCandidate {
     ) -> Self {
         Self {
             executor,
+            ready: false,
             pending: Some((
                 runtime,
                 Admission {
@@ -39,12 +41,14 @@ impl CapsuleCandidate {
 
     #[cfg(test)]
     pub(super) fn for_test(kernel: &crate::Kernel, runtime: Runtime) -> Self {
-        Self::new(
+        let mut candidate = Self::new(
             tokio::runtime::Handle::current(),
             kernel.runtime_work.admit_owned().unwrap(),
             runtime,
             None,
-        )
+        );
+        candidate.ready = true;
+        candidate
     }
 
     pub(super) fn runtime(&self) -> &dyn Capsule {
@@ -55,7 +59,7 @@ impl CapsuleCandidate {
             .as_ref()
     }
 
-    pub(super) fn runtime_mut(&mut self) -> &mut dyn Capsule {
+    fn runtime_mut(&mut self) -> &mut dyn Capsule {
         self.pending
             .as_mut()
             .expect("candidate is unpublished")
@@ -76,13 +80,29 @@ impl CapsuleCandidate {
         Ok(self)
     }
 
-    /// Transfer the exact candidate synchronously to the registry. On refusal
-    /// the registry returns it, leaving cleanup with the same owner.
-    pub(super) fn transfer<T, E>(
+    pub(super) async fn admit_readiness(
         &mut self,
-        register: impl FnOnce(Runtime) -> Result<T, (Runtime, E)>,
-    ) -> Result<T, E> {
-        ownership::transfer(&mut self.pending, register)
+        id: &astrid_capsule_types::CapsuleId,
+        activation: Option<&crate::capsule_restart::InstallRoute<'_>>,
+    ) -> anyhow::Result<()> {
+        self.ready = false;
+        let _permit = activation
+            .map(crate::capsule_restart::InstallRoute::permit)
+            .transpose()?;
+        crate::activate_and_wait_ready(id, self.runtime_mut()).await?;
+        self.ready = true;
+        Ok(())
+    }
+
+    /// Transfer a ready candidate synchronously to the registry. On refusal
+    /// the registry returns it, leaving cleanup with the same owner.
+    pub(super) fn transfer<T>(
+        &mut self,
+        register: impl FnOnce(Runtime) -> Result<T, (Runtime, anyhow::Error)>,
+    ) -> anyhow::Result<T> {
+        ownership::transfer(&mut self.pending, self.ready, register)?.ok_or_else(|| {
+            anyhow::anyhow!("candidate activation and readiness are required before publication")
+        })
     }
 
     /// Await cleanup when possible. Cancellation of this wait leaves the
