@@ -14,6 +14,11 @@ def defects():
     storage = "recovery_observes_acknowledged_markers"
     return [
         (
+            "cancelled guest sleep marks progress",
+            Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs"),
+            lambda text: replace_once(text, "    if !completed {\n        return Err(cancelled);", "    if !completed {\n        *yielded = true;\n        return Err(cancelled);"),
+        ),
+        (
             "ambient entropy accepts a changed output length",
             Path("crates/astrid-capsule/src/engine/wasm/host/sys/entropy_admission.rs"),
             lambda text: replace_once(text, "    if buffer.len() != length { return Err(invalid_fill()); }\n", ""),

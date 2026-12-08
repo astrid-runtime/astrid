@@ -16,8 +16,8 @@ use crate::engine::wasm::bindings::astrid::sys::host::{
 use crate::engine::wasm::host::util;
 use crate::engine::wasm::host_state::HostState;
 
-/// Cap on a single `sleep-ns` request (60 seconds in nanoseconds).
-const SLEEP_NS_CAP: u64 = 60_000_000_000;
+#[cfg(test)]
+use sleep_admission::SLEEP_NS_CAP;
 
 #[cfg(test)]
 std::thread_local! {
@@ -148,9 +148,8 @@ impl sys::Host for HostState {
     }
 
     fn sleep_ns(&mut self, duration_ns: u64) -> Result<(), ErrorCode> {
-        if duration_ns > SLEEP_NS_CAP {
-            return Err(ErrorCode::TooLarge);
-        }
+        let duration_ns =
+            sleep_admission::sleep_duration(duration_ns).ok_or(ErrorCode::TooLarge)?;
         let cancel = self.effective_cancel_token();
         if cancel.is_cancelled() {
             return Err(ErrorCode::Cancelled);
@@ -170,20 +169,19 @@ impl sys::Host for HostState {
             }
         })?;
         let duration = std::time::Duration::from_nanos(duration_ns);
-        if !sleep::wait(
+        let completed = sleep::wait(
             &self.runtime_handle,
             &self.blocking_semaphore,
             &cancel,
             device.as_ref(),
             duration,
-        ) {
-            Err(ErrorCode::Cancelled)
-        } else {
-            if duration_ns > 0 {
-                self.recv_yielded = true;
-            }
-            Ok(())
-        }
+        );
+        sleep_admission::complete_sleep(
+            completed,
+            duration_ns,
+            &mut self.recv_yielded,
+            ErrorCode::Cancelled,
+        )
     }
 
     fn random_bytes(&mut self, length: u64) -> Result<Vec<u8>, ErrorCode> {
@@ -280,6 +278,9 @@ mod ready_device_tests;
 
 #[path = "sys/sleep.rs"]
 mod sleep;
+
+#[path = "sys/sleep_admission.rs"]
+mod sleep_admission;
 
 #[path = "sys/entropy_admission.rs"]
 mod entropy_admission;
