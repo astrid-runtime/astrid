@@ -310,7 +310,7 @@ fn resume_receipt_removal(
         )
     };
     use super::super::restart_identity::{
-        ReclaimRootAction, classify_reclaim_root, retire_reclaim_records,
+        ReclaimRootAction, classify_reclaim_root, retire_after_root_absence, retire_reclaim_records,
     };
 
     let root = open_retired()?;
@@ -327,29 +327,31 @@ fn resume_receipt_removal(
             ));
         },
     }
-    inspection.open_writer()?.sync()?;
-    if open_retired()?.is_some() {
-        return Err(io::Error::other("retired name appeared after removal"));
-    }
-    // Delete the checkpoint last. Its presence allows startup to retry if
-    // interrupted after the intent is unlinked but before either parent fence.
-    let intent_bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
-    let intent_target = (intent_leaf, intent_bytes.as_slice());
-    let checkpoint_target = (drained_name(projection), snapshot.as_slice());
     let sync_parent = || inspection.open_writer()?.sync();
-    retire_reclaim_records(
-        &intent_target,
-        &checkpoint_target,
-        |(leaf, bytes): &(String, &[u8])| {
-            platform_fs::CapturedDirectory::remove_matching_private_file_under(
-                directory,
-                parent,
-                OsStr::new(leaf),
-                bytes,
+    retire_after_root_absence(
+        sync_parent,
+        || Ok(open_retired()?.is_none()),
+        || {
+            // The checkpoint stays discoverable until intent removal is durable.
+            let intent_bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
+            let intent_target = (intent_leaf, intent_bytes.as_slice());
+            let checkpoint_target = (drained_name(projection), snapshot.as_slice());
+            retire_reclaim_records(
+                &intent_target,
+                &checkpoint_target,
+                |(leaf, bytes): &(String, &[u8])| {
+                    platform_fs::CapturedDirectory::remove_matching_private_file_under(
+                        directory,
+                        parent,
+                        OsStr::new(leaf),
+                        bytes,
+                    )
+                },
+                sync_parent,
+                sync_parent,
             )
         },
-        sync_parent,
-        sync_parent,
+        io::Error::other("retired name appeared after removal"),
     )?;
     Ok(Some(ReclaimProgress::RootRemoved))
 }
@@ -549,6 +551,39 @@ mod tests {
             classify_reclaim_root(false, true),
             ReclaimRootAction::FinishAbsentRoot
         ));
+    }
+
+    #[test]
+    fn terminal_replay_needs_absence_observed_after_successful_root_fence() {
+        use super::super::super::restart_identity::retire_after_root_absence;
+        use std::cell::RefCell;
+
+        let calls = RefCell::new(Vec::new());
+        let replay = |sync_result, observed| {
+            retire_after_root_absence(
+                || {
+                    calls.borrow_mut().push("sync");
+                    sync_result
+                },
+                || {
+                    calls.borrow_mut().push("observe");
+                    observed
+                },
+                || {
+                    calls.borrow_mut().push("retire");
+                    Ok(())
+                },
+                "occupied",
+            )
+        };
+        assert_eq!(replay(Err("sync failed"), Ok(true)), Err("sync failed"));
+        assert_eq!(calls.replace(Vec::new()), ["sync"]);
+        for (observed, expected) in [(Ok(false), "occupied"), (Err("unknown"), "unknown")] {
+            assert_eq!(replay(Ok(()), observed), Err(expected));
+            assert_eq!(calls.replace(Vec::new()), ["sync", "observe"]);
+        }
+        assert_eq!(replay(Ok(()), Ok(true)), Ok(()));
+        assert_eq!(calls.into_inner(), ["sync", "observe", "retire"]);
     }
 
     #[test]

@@ -15,6 +15,16 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart deletes recovery records without observing root absence",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "let observed = observe_absence();", "let observed = Ok(true);"),
+        ),
+        (
+            "restart deletes recovery records without a successful root fence",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "let synced = fence();", "let synced = Ok(());"),
+        ),
+        (
             "restart deletes its drain checkpoint without a successful intent fence",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(text, "let intent_sync_result = fence_intent();", "let intent_sync_result = Ok(());"),

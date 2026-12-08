@@ -297,6 +297,37 @@ pub(super) fn classify_reclaim_root(root_present: bool, intent_present: bool)
     }
 }
 
+/// Admit terminal record removal only after fencing and rechecking root absence.
+#[cfg(any(windows, test, verus_keep_ghost))]
+pub(super) fn retire_after_root_absence<E, Fence, Observe, Retire>(
+    fence: Fence, observe_absence: Observe, retire: Retire, occupied: E,
+) -> (result: Result<(), E>)
+    where Fence: FnOnce() -> Result<(), E>, Observe: FnOnce() -> Result<bool, E>,
+        Retire: FnOnce() -> Result<(), E>,
+    requires fence.requires(()), observe_absence.requires(()), retire.requires(()),
+    ensures
+        result.is_ok() ==> (
+            (exists|out: Result<(), E>| out.is_ok() && fence.ensures((), out))
+            && (exists|out: Result<bool, E>| out == Ok(true) && observe_absence.ensures((), out))
+            && retire.ensures((), result)
+        ),
+{
+    let synced = fence();
+    assert(fence.ensures((), synced));
+    let ghost sync_outcome = synced;
+    synced?;
+    assert(sync_outcome.is_ok());
+    let observed = observe_absence();
+    assert(observe_absence.ensures((), observed));
+    let ghost absence_outcome = observed;
+    if observed? {
+        assert(absence_outcome == Ok(true));
+        retire()
+    } else {
+        Err(occupied)
+    }
+}
+
 /// Keep the drain checkpoint discoverable until removal of the intent is durable.
 #[cfg(any(windows, test, verus_keep_ghost))]
 pub(super) fn retire_reclaim_records<T, E, Remove, FenceIntent, FenceCheckpoint>(

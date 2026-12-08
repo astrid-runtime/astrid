@@ -399,8 +399,10 @@ rechecking process exit. Replay checks the original and retired names relative
 to the recorded parent. The checked decision allows removing a present root
 only with its matching reclaim intent. The native adapter matches the captured
 root identity, compares each receipt on its deletion handle, flushes the empty
-root, removes it, and fences and rechecks the parent. The checked record
-sequence invokes exact intent removal, requires the parent flush to succeed,
+root, and removes it. The checked terminal sequence calls the parent fence
+and requires a subsequent positive absence observation for both names before
+entering the record cleanup. The checked record sequence invokes exact intent
+removal, requires the parent flush to succeed,
 then invokes exact checkpoint removal and the final parent flush. A failed
 removal or flush returns its error and stops the sequence. If interrupted
 between record removals, checkpoint-only replay requires both
