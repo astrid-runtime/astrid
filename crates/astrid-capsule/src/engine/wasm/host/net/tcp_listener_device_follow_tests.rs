@@ -458,7 +458,7 @@ fn finish_permit_entry(
 
 /// Each listener entry queues for its blocking permit before it binds a device
 /// session. `retire` finishes inside [`PARK_BOUND`] while that permit is still
-/// held; the call completes once the permit is released.
+/// held. The call must also finish inside that bound once the permit is released.
 async fn retire_finishes_during_permit_wait(entry: PermitEntry) {
     let mut prepared = prepare_permit_entry(entry).await;
     let poll_rep = match entry {
@@ -495,8 +495,9 @@ async fn retire_finishes_during_permit_wait(entry: PermitEntry) {
     // `retire` blocked inside `block_in_place`, and dropping the task does not
     // unblock that worker.
     drop(held);
-    let ended = call
+    let ended = tokio::time::timeout(PARK_BOUND, call)
         .await
+        .unwrap_or_else(|_| panic!("{site} blocked past the park bound"))
         .unwrap_or_else(|error| panic!("{site} task: {error}"));
     ended.unwrap_or_else(|error| panic!("{site} did not finish after the permit: {error}"));
     retired
