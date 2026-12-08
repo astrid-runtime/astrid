@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart accepts an attachment under a shared propagation parent",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "    !duplicate_child && !self_parent && parent_shared == Some(false) && !duplicate_parent\n}", "    !duplicate_child && !self_parent && !duplicate_parent\n}"),
+        ),
+        (
             "restart removes a recorded Unix mountpoint without fresh mount evidence",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(text, "let checked = check();", "let checked = Ok(());"),

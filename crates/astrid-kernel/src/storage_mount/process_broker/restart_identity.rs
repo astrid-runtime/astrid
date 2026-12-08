@@ -125,6 +125,17 @@ pub(super) fn confirm_linux_mount_id<E, Open>(
     }
 }
 
+/// Allow only a unique attachment with a distinct, unique, nonshared parent.
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+pub(super) fn permits_nonshared_attachment(
+    duplicate_child: bool, self_parent: bool, parent_shared: Option<bool>, duplicate_parent: bool,
+) -> (allowed: bool)
+    ensures allowed == (!duplicate_child && !self_parent && parent_shared == Some(false)
+        && !duplicate_parent),
+{
+    !duplicate_child && !self_parent && parent_shared == Some(false) && !duplicate_parent
+}
+
 /// An unrelated row is harmless. Every row inside the tree needs an exact owner.
 #[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
 pub(super) fn may_keep_mount_row(in_subtree: bool, exact_owner: bool) -> (accepted: bool)

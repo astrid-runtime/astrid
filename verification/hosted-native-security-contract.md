@@ -437,6 +437,9 @@ the opened directory to equal the ID selected from the exact FUSE row.
 An unavailable descriptor observation leaves the path unowned. The
 traversal and native source evidence remain adapter obligations. This
 classification is diagnostic pending a mount-identity-bound detach operation.
+The Linux mount table also identifies the attachment parent. A checked
+predicate rejects unknown, duplicate, self-parented, or shared attachment
+parents because a shared parent can propagate unmounts across peers.
 
 Native mount callbacks decode a V1 operation directly or translate a V2 request
 to that operation. The request reader allocates a body buffer only after a

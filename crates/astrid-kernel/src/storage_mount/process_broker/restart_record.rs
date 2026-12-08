@@ -401,19 +401,27 @@ fn observe_mounted_provider_ownership(
     mounts: &MountTable,
     providers: &[&ProviderReceipt],
 ) {
+    #[cfg(target_os = "linux")]
+    let mut nonshared_attachments = true;
     let owned: Vec<_> = providers
         .iter()
         .filter_map(|receipt| {
             let path = canonical_root.join(receipt.role.mountpoint_name());
             #[cfg(target_os = "linux")]
-            let matches = mounts.process_projection_mount_id(
-                &path,
-                astrid_core::storage_provider::StorageMountId::from_uuid(receipt.mount_id),
-            );
-            #[cfg(target_os = "linux")]
-            let matches =
-                super::restart_identity::confirm_linux_mount_id(matches, || opened_mount_id(&path))
-                    .unwrap_or(false);
+            let matches = {
+                let expected = mounts.process_projection_mount_id(
+                    &path,
+                    astrid_core::storage_provider::StorageMountId::from_uuid(receipt.mount_id),
+                );
+                let matches = super::restart_identity::confirm_linux_mount_id(expected, || {
+                    opened_mount_id(&path)
+                })
+                .unwrap_or(false);
+                if matches && let Some(id) = expected {
+                    nonshared_attachments &= mounts.mount_has_nonshared_parent(id);
+                }
+                matches
+            };
             #[cfg(target_os = "macos")]
             let matches = mounts.matches_fskit_resource(
                 &path,
@@ -424,6 +432,11 @@ fn observe_mounted_provider_ownership(
         .collect();
     let paths: Vec<_> = owned.iter().map(std::path::PathBuf::as_path).collect();
     let fully_owned = mounts.subtree_has_only_owned_mounts(canonical_root, &paths);
+    #[cfg(target_os = "linux")]
+    tracing::debug!(
+        root = %canonical_root.display(), nonshared_attachments,
+        "Observed whether retained mounts have nonshared attachment parents"
+    );
     tracing::debug!(
         root = %canonical_root.display(), ?owned, fully_owned,
         "Compared retained mount sources with recorded provider roles"
