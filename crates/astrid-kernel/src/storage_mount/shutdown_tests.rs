@@ -322,11 +322,17 @@ async fn shutdown_waits_for_a_mount_with_a_missing_reservation_to_roll_back() {
     shutdown_waits_for_mount_publication(PendingPublication::Missing).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn shutdown_waits_for_publication_with_a_mismatched_requester_to_roll_back() {
+    shutdown_waits_for_mount_publication(PendingPublication::MismatchedRequester).await;
+}
+
 #[derive(Clone, Copy)]
 enum PendingPublication {
     Present,
     Retired,
     Missing,
+    MismatchedRequester,
 }
 
 async fn shutdown_waits_for_mount_publication(reservation: PendingPublication) {
@@ -368,6 +374,16 @@ async fn shutdown_waits_for_mount_publication(reservation: PendingPublication) {
             assert_eq!(pending.len(), 1);
             pending.clear();
         },
+        PendingPublication::MismatchedRequester => {
+            let mut pending = kernel.pending_mount_issues.lock();
+            assert_eq!(pending.len(), 1);
+            let replacement = PrincipalId::new("replacement-requester").unwrap();
+            *pending.values_mut().next().unwrap() =
+                lease_authority::reservation::Reservation::Preparing(Requester::new(
+                    &replacement,
+                    None,
+                ));
+        },
     }
 
     let mut shutdown = std::pin::pin!(kernel.shutdown(None));
@@ -384,7 +400,9 @@ async fn shutdown_waits_for_mount_publication(reservation: PendingPublication) {
         .unwrap();
     if matches!(
         reservation,
-        PendingPublication::Retired | PendingPublication::Missing
+        PendingPublication::Retired
+            | PendingPublication::Missing
+            | PendingPublication::MismatchedRequester
     ) {
         assert!(matches!(result, Err(error) if error.contains("requester retired")));
         assert!(!local_transport::endpoint_is_present(&endpoint).unwrap());
