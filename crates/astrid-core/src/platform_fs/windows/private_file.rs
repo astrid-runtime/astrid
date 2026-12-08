@@ -1,5 +1,6 @@
 //! Recoverable single-file reads and writes for private Astrid state.
 
+use super::directory_capability::validate_relative_component;
 use super::error::with_context;
 use super::executable::{acquire_private_file_transaction_lock, recovery_error};
 use super::io::{
@@ -55,6 +56,13 @@ pub(in crate::platform_fs) fn read_private_file_to_string(path: &Path) -> io::Re
 /// or staging, flushing, or publishing fails.
 pub fn atomic_create_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     validate_local_absolute_path(path)?;
+    let name = path.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "private file has no final component",
+        )
+    })?;
+    validate_relative_component(name)?;
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "private file has no parent"))?;
@@ -65,10 +73,12 @@ pub fn atomic_create_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let publish = guard
         .verify_contract(BoundaryContract::ExactPrivateDirectory)
         .and_then(|()| rename_guarded_handle(&staged, &guard, path, false));
-    if publish.is_err() {
-        let _ = mark_handle_for_deletion(staged.as_raw_handle().cast());
-    }
-    publish
+    publish.map_err(
+        |error| match mark_handle_for_deletion(staged.as_raw_handle().cast()) {
+            Ok(()) => error,
+            Err(cleanup) => with_context(error, format!("remove staged private file: {cleanup}")),
+        },
+    )
 }
 
 pub(in crate::platform_fs) fn atomic_write_private_file(

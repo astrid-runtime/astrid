@@ -914,13 +914,9 @@ fn requires_mutation_serialization(operation: &StorageFilesystemOperationV1) -> 
 fn write_private_manifest(path: &Path, lease: &StorageMountLeaseV1) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(lease).map_err(io::Error::other)?;
     bytes.push(b'\n');
-    #[cfg(windows)]
-    {
-        astrid_core::platform_fs::atomic_create_private_file(path, &bytes)
-    }
-    #[cfg(not(windows))]
-    {
-        astrid_core::platform_fs::atomic_write_private_file(path, &bytes)
+    cfg_select! {
+        windows => astrid_core::platform_fs::atomic_create_private_file(path, &bytes),
+        _ => astrid_core::platform_fs::atomic_write_private_file(path, &bytes),
     }
 }
 
