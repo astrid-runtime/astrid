@@ -18,3 +18,20 @@ async fn random_bytes_returns_exact_bounded_length() {
         ));
     }
 }
+
+#[test]
+fn a_failed_entropy_fill_discards_the_partially_written_buffer() {
+    let mut attempts = 0;
+    let result = entropy_admission::fill_random(
+        32,
+        || "buffer size changed",
+        |buffer| {
+            attempts += 1;
+            assert_eq!(buffer.len(), 32);
+            buffer[0] = 0x42;
+            Err("entropy unavailable")
+        },
+    );
+    assert_eq!(attempts, 1);
+    assert_eq!(result, Err("entropy unavailable"));
+}
