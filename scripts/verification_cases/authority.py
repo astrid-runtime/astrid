@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart record swaps workspace and owner directory identities",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "    (workspace, owner, shared)\n}", "    (owner, workspace, shared)\n}"),
+        ),
+        (
             "restart directory recheck accepts a mismatched record",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(text, "if record_matches { confirm(held_identity) } else { Ok(false) }", "if record_matches { confirm(held_identity) } else { Ok(true) }"),
@@ -32,7 +37,7 @@ def defects():
         (
             "retained launch record accepts a different projection root",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
-            lambda text: replace_once(text, "version == 2 && projection == root_projection && parent_pid > 1 && valid_start_identity\n        && recorded_directory_matches\n}", "version == 2 && parent_pid > 1 && valid_start_identity\n        && recorded_directory_matches\n}"),
+            lambda text: replace_once(text, "version == RECORD_VERSION && projection == root_projection && parent_pid > 1 && valid_start_identity\n        && recorded_directory_matches\n}", "version == RECORD_VERSION && parent_pid > 1 && valid_start_identity\n        && recorded_directory_matches\n}"),
         ),
         (
             "provider readiness accepts a different mount",

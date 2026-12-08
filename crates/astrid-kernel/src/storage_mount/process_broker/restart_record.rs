@@ -6,13 +6,14 @@ use astrid_core::platform_fs::{DirectoryIdentity, private_directory_identity};
 
 use super::PreparedProcessMount;
 use super::process_identity::parent_start_identity;
-use super::restart_identity::{ParentObservation, classify_parent};
+use super::restart_identity::{
+    ParentObservation, RECORD_VERSION, classify_parent, mountpoint_identities,
+};
 
 pub(super) const RECORD_NAME: &str = "launch-custody.json";
 pub(super) const WORKSPACE_MOUNTPOINT: &str = "workspace";
 pub(super) const OWNER_MOUNTPOINT: &str = "owner";
 pub(super) const SHARED_MOUNTPOINT: &str = "shared";
-const RECORD_VERSION: u8 = 3;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,14 +25,19 @@ struct MountpointIdentities {
 
 impl MountpointIdentities {
     fn capture(layout: &PreparedProcessMount) -> io::Result<Self> {
-        Ok(Self {
-            workspace: private_directory_identity(&layout.workspace)?,
-            home: private_directory_identity(&layout.home)?,
-            fleet_shared: layout
+        let (workspace, home, fleet_shared) = mountpoint_identities(
+            private_directory_identity(&layout.workspace)?,
+            private_directory_identity(&layout.home)?,
+            layout
                 .fleet_shared
                 .as_deref()
                 .map(private_directory_identity)
                 .transpose()?,
+        );
+        Ok(Self {
+            workspace,
+            home,
+            fleet_shared,
         })
     }
 }

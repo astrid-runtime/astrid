@@ -4,6 +4,8 @@ use vstd::prelude::*;
 
 verus! {
 
+pub(super) const RECORD_VERSION: u8 = 3;
+
 pub(super) fn matches(
     version: u8,
     projection: u128,
@@ -13,12 +15,21 @@ pub(super) fn matches(
     recorded_directory_matches: bool,
 ) -> (matches: bool)
     ensures matches == (
-        version == 2 && projection == root_projection && parent_pid > 1 && valid_start_identity
+        version == RECORD_VERSION && projection == root_projection && parent_pid > 1 && valid_start_identity
         && recorded_directory_matches
     ),
 {
-    version == 2 && projection == root_projection && parent_pid > 1 && valid_start_identity
+    version == RECORD_VERSION && projection == root_projection && parent_pid > 1 && valid_start_identity
         && recorded_directory_matches
+}
+
+/// Attach identities in the same order as the prepared mountpoints.
+pub(super) fn mountpoint_identities<I>(
+    workspace: I, owner: I, shared: Option<I>,
+) -> (identities: (I, I, Option<I>))
+    ensures identities == (workspace, owner, shared),
+{
+    (workspace, owner, shared)
 }
 
 /// Recheck the identity returned by the held read after the record matches.

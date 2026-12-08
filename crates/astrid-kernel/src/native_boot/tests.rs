@@ -94,10 +94,20 @@ async fn native_boot_preserves_classified_and_unclassified_projection_roots() {
     for root in [&classified, &unclassified] {
         astrid_core::platform_fs::ensure_private_directory(root).unwrap();
     }
+    let workspace = classified.join("workspace");
+    let owner = classified.join("owner");
+    for path in [&workspace, &owner] {
+        astrid_core::platform_fs::ensure_private_directory(path).unwrap();
+    }
     let record = classified.join("launch-custody.json");
     let payload = serde_json::to_vec(&serde_json::json!({
-        "version": 2,
+        "version": 3,
         "projection": id,
+        "mountpoints": {
+            "workspace": astrid_core::platform_fs::private_directory_identity(&workspace).unwrap(),
+            "home": astrid_core::platform_fs::private_directory_identity(&owner).unwrap(),
+            "fleet_shared": null,
+        },
         "root_identity": astrid_core::platform_fs::private_directory_identity(&classified).unwrap(),
         "parent_pid": std::process::id(),
         "parent_start": "retained-start-instance",

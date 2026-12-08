@@ -310,9 +310,12 @@ constant-time challenge comparison. Readiness identifies the responding launch
 and does not establish continued child liveness at cache publication.
 
 Native boot holds the home singleton while inspecting retained projection
-launch records. The checked identity decision requires version 2, the exact
+launch records. The checked identity decision requires version 3, the exact
 UUID parsed from the canonical root name, a daemon PID above 1, a valid
 start identity, and equality to the observed native directory identity. The
+writer captures the prepared workspace, owner, and optional Fleet shared
+directories before issuing leases. Checked construction preserves each
+captured identity in its original role. The
 adapter supplies the UUID parse, start-identity validation, and native
 directory comparison. It obtains the directory identity and opens the
 bounded record under the same directory handle or Windows path guard. If
