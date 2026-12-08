@@ -170,6 +170,33 @@ async fn check_mount_for_launch_failure(fail_at: usize, fleet: bool) {
 }
 
 #[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_projection_request_does_not_cancel_counted_rollback() {
+    let fixture = ProjectionFailureFixture::open(false).await;
+    fixture.broker.install_test_launcher(0);
+    let uid = fixture.uid;
+    let waiter = {
+        let broker = Arc::clone(&fixture.broker);
+        tokio::spawn(async move { mount_for_result(&broker, uid).await })
+    };
+    wait_for_cleanup_fence(&fixture.broker).await;
+    waiter.abort();
+    assert!(matches!(waiter.await, Err(error) if error.is_cancelled()));
+
+    let mut drain = std::pin::pin!(fixture.kernel.runtime_work.close());
+    std::future::poll_fn(|cx| {
+        assert!(drain.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    fixture.broker.release_test_launch_wedge().await;
+    tokio::time::timeout(std::time::Duration::from_secs(20), drain)
+        .await
+        .expect("shutdown drain must finish after rollback");
+    assert_projection_cleaned(&fixture, "cancelled projection request").await;
+}
+
+#[cfg(unix)]
 async fn wait_for_cleanup_fence(broker: &KernelProcessStorageMountBroker) {
     let deadline = tokio::time::Instant::now()
         .checked_add(std::time::Duration::from_secs(8))
