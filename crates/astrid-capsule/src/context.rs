@@ -115,12 +115,15 @@ impl ProcessStorageMount {
         }
     }
 
-    /// Explicitly await provider unmount, lease revocation, and projection
-    /// cleanup. This consumes the guard so its `Drop` fallback is not run a
-    /// second time.
+    /// Await provider unmount, lease revocation, and projection cleanup.
+    /// Once started, cleanup owns its task independently of this waiter.
     pub async fn close_async(mut self) {
         if let Some(cleanup) = self.cleanup.take() {
-            cleanup().await;
+            match tokio::spawn(async move { cleanup().await }).await {
+                Ok(()) => {},
+                Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+                Err(error) => tracing::warn!(%error, "Process mount cleanup task was cancelled"),
+            }
         }
     }
 }
@@ -987,3 +990,6 @@ impl CapsuleContext {
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod workspace_cleanup_tests;
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod process_storage_mount_tests;
