@@ -385,7 +385,13 @@ changes to the projection's own namespace. Boot reopens the bounded intent and d
 moved root only if the exact recorded directory and launch bytes still match.
 Windows moves the captured handle to a deterministic sibling name without
 replacing an occupant, and fences the parent namespace. On replay the checked decision requires the fence for a validated moved root. The adapter rechecks the root and intent after the fence and preserves errors for retry. Unix retains the
-observation path. Physical detachment and final deletion remain open.
+observation path. Windows replay uses the matched retired root to open each expected mountpoint
+relative to its retained handle. The checked role selector preserves each
+directory's recorded identity. A child with that identity can be removed
+only by the native empty-directory operation. Already absent children allow
+retry, and the root namespace is flushed around the batch. The launch, provider,
+and reclaim records survive the operation. Physical detachment and removal of
+the remaining records and root remain open.
 
 Native mount callbacks decode a V1 operation directly or translate a V2 request
 to that operation. The request reader allocates a body buffer only after a

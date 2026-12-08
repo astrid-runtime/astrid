@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart reclaims workspace with the owner directory identity",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "[(workspace.0, Some(workspace.1)), (owner.0, Some(owner.1)), shared]", "[(workspace.0, Some(owner.1)), (owner.0, Some(workspace.1)), shared]"),
+        ),
+        (
             "restart skips the durability fence for a moved projection",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(text, "    moved\n}", "    false\n}"),

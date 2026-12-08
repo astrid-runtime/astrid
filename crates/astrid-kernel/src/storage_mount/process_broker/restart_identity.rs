@@ -253,6 +253,19 @@ pub(super) fn must_refence_reclaim(moved: bool) -> (required: bool)
     moved
 }
 
+/// Carry each recorded identity to its exact mountpoint role.
+#[cfg(any(windows, verus_keep_ghost))]
+pub(super) fn reclaim_child_targets<N, I>(
+    workspace: (N, I), owner: (N, I), shared: (N, Option<I>),
+) -> (targets: [(N, Option<I>); 3])
+    ensures
+        targets@[0] == (workspace.0, Some(workspace.1)),
+        targets@[1] == (owner.0, Some(owner.1)),
+        targets@[2] == shared,
+{
+    [(workspace.0, Some(workspace.1)), (owner.0, Some(owner.1)), shared]
+}
+
 /// Keep an unavailable lookup distinct from a positive observation of PID reuse.
 pub(super) fn classify_process(
     expected: &str, observed: Option<&str>, pid_absent: bool, exited: bool,

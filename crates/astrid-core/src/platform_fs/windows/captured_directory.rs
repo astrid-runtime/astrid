@@ -214,23 +214,64 @@ impl CapturedDirectory {
         let Self {
             file, parent, name, ..
         } = self;
-        delete_empty_directory(&file)?;
-        drop(file);
-        // A duplicate may keep the same native file object delete-pending.
-        // Only a missing child is proof of namespace removal; an existing
-        // child, DELETE_PENDING, or any other error is not success.
-        match open_directory_identity_relative_with_access(
-            parent.as_raw_handle().cast(),
-            &name,
-            false,
-            0,
+        remove_empty_relative(file, &parent, &name)
+    }
+
+    /// Remove an empty direct child only if it has the recorded native identity.
+    /// A missing name is accepted for retry. The retained root and child handles
+    /// deny delete sharing while the name and identity are checked.
+    /// # Errors
+    /// Returns an error on replacement, redirects, unsafe ACLs, nonempty
+    /// directories, or a native error other than a missing child name.
+    pub fn remove_recorded_empty_child(
+        &self,
+        name: &OsStr,
+        expected: DirectoryIdentity,
+    ) -> io::Result<()> {
+        let name = super::directory_capability::validate_relative_component(name)?;
+        super::acl::validate_private_acl_handle(
+            self.file.as_raw_handle().cast(),
+            true,
+            "reclaim root",
+        )?;
+        let handle = match open_directory_identity_relative_with_access(
+            self.file.as_raw_handle().cast(),
+            name,
+            true,
+            DELETE | FILE_LIST_DIRECTORY,
         ) {
-            Err(error) if child_name_absent(&error) => Ok(()),
-            Err(error) => Err(with_context(error, "captured directory removal not proven")),
-            Ok(_) => Err(io::Error::other(
-                "captured directory name still exists after removal",
-            )),
+            Ok((handle, _)) => handle,
+            Err(error) if child_name_absent(&error) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        super::acl::validate_private_acl_handle(handle.0, true, "reclaim mountpoint")?;
+        let child = into_std_file(handle);
+        if query_directory_identity(&child)? != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "reclaim mountpoint identity changed",
+            ));
         }
+        remove_empty_relative(child, &self.file, name)
+    }
+}
+
+fn remove_empty_relative(file: File, parent: &File, name: &OsStr) -> io::Result<()> {
+    delete_empty_directory(&file)?;
+    drop(file);
+    // A duplicate can leave the directory delete-pending. Only an actual
+    // missing name under the retained parent proves namespace removal.
+    match open_directory_identity_relative_with_access(
+        parent.as_raw_handle().cast(),
+        name,
+        false,
+        0,
+    ) {
+        Err(error) if child_name_absent(&error) => Ok(()),
+        Err(error) => Err(with_context(error, "captured directory removal not proven")),
+        Ok(_) => Err(io::Error::other(
+            "captured directory name still exists after removal",
+        )),
     }
 }
 

@@ -94,6 +94,49 @@ pub(super) fn resume(directory: &Path, projection: uuid::Uuid) -> io::Result<Rec
 }
 
 #[cfg(windows)]
+pub(super) fn reclaim_mountpoints(
+    directory: &Path,
+    projection: uuid::Uuid,
+) -> io::Result<ReclaimProgress> {
+    let progress = resume(directory, projection)?;
+    if progress != ReclaimProgress::Moved {
+        return Ok(progress);
+    }
+    let destination = directory.join(moved_name(projection));
+    let record = super::read_launch_at(&destination, projection)?;
+    let (_, intent) = platform_fs::read_private_file_with_directory_identity(
+        &directory.join(name(projection)),
+        MAX_INTENT_BYTES,
+    )?;
+    if serde_json::to_vec(&record).map_err(io::Error::other)? != intent {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "reclaim record changed",
+        ));
+    }
+    let root = platform_fs::CapturedDirectory::open(&destination)?;
+    if root.identity() != record.root_identity {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "reclaim root changed",
+        ));
+    }
+    let fence = root.open_paired_flush()?;
+    fence.flush()?;
+    for (name, identity) in super::super::restart_identity::reclaim_child_targets(
+        (super::WORKSPACE_MOUNTPOINT, record.mountpoints.workspace),
+        (super::OWNER_MOUNTPOINT, record.mountpoints.home),
+        (super::SHARED_MOUNTPOINT, record.mountpoints.fleet_shared),
+    ) {
+        if let Some(identity) = identity {
+            root.remove_recorded_empty_child(OsStr::new(name), identity)?;
+        }
+    }
+    fence.flush()?;
+    Ok(progress)
+}
+
+#[cfg(windows)]
 pub(super) fn move_original(directory: &Path, record: &LaunchRecord) -> io::Result<()> {
     if resume(directory, record.projection)? == ReclaimProgress::Moved {
         return Ok(());
@@ -215,6 +258,24 @@ mod tests {
             ReclaimProgress::Moved
         );
         assert!(destination.join(super::super::RECORD_NAME).exists());
+        let owner = destination.join(super::super::OWNER_MOUNTPOINT);
+        let payload = owner.join("unexpected");
+        std::fs::write(&payload, b"preserve").unwrap();
+        assert!(reclaim_mountpoints(&directory, projection).is_err());
+        assert!(
+            !destination
+                .join(super::super::WORKSPACE_MOUNTPOINT)
+                .exists()
+        );
+        assert_eq!(std::fs::read(&payload).unwrap(), b"preserve");
+        std::fs::remove_file(payload).unwrap();
+        assert_eq!(
+            reclaim_mountpoints(&directory, projection).unwrap(),
+            ReclaimProgress::Moved
+        );
+        assert!(!owner.exists());
+        assert!(destination.join(super::super::RECORD_NAME).exists());
+        assert!(directory.join(name(projection)).exists());
     }
 
     #[test]
