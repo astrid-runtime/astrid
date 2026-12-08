@@ -641,11 +641,41 @@ fn ensure_private_directory_unix(path: &Path) -> io::Result<()> {
     validate_private_directory_unix(path)
 }
 
+/// Read the identity of the same directory handle used to validate privacy.
+///
+/// # Errors
+///
+/// Returns an error when the directory cannot be opened or validated.
+#[cfg(any(unix, windows))]
+pub fn private_directory_identity(path: &Path) -> io::Result<DirectoryIdentity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let directory = open_directory_no_follow_unix(path)?;
+        validate_open_private_directory_unix(&directory, path)?;
+        let metadata = directory.metadata()?;
+        Ok(DirectoryIdentity::from_unix_inode(
+            metadata.dev(),
+            metadata.ino(),
+        ))
+    }
+    #[cfg(windows)]
+    {
+        windows::private_directory_identity(path)
+    }
+}
+
 #[cfg(unix)]
 fn validate_private_directory_unix(path: &Path) -> io::Result<()> {
+    let directory = open_directory_no_follow_unix(path)?;
+    validate_open_private_directory_unix(&directory, path)
+}
+
+#[cfg(unix)]
+fn validate_open_private_directory_unix(directory: &std::fs::File, path: &Path) -> io::Result<()> {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
-    let directory = open_directory_no_follow_unix(path)?;
     let metadata = directory.metadata()?;
     if metadata.uid() != nix::unistd::getuid().as_raw() {
         return Err(io::Error::new(
@@ -663,7 +693,7 @@ fn validate_private_directory_unix(path: &Path) -> io::Result<()> {
         ));
     }
     #[cfg(target_os = "macos")]
-    macos_acl::validate(&directory)?;
+    macos_acl::validate(directory)?;
     Ok(())
 }
 

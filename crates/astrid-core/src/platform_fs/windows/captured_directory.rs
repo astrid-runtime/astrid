@@ -241,6 +241,14 @@ pub(super) fn child_name_absent(error: &io::Error) -> bool {
     error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.cast_signed())
 }
 
+pub(in crate::platform_fs) fn private_directory_identity(
+    path: &Path,
+) -> io::Result<DirectoryIdentity> {
+    let guard = TrustedPathGuard::capture(path)?;
+    guard.verify_contract(super::path::BoundaryContract::ExactPrivateDirectory)?;
+    query_directory_identity(&duplicate_directory_handle(guard.authority_handle())?)
+}
+
 fn duplicate_directory_handle(handle: HANDLE) -> io::Result<File> {
     // SAFETY: the caller retains its TrustedPathGuard through this duplication.
     // The borrowed view does not take ownership; try_clone_to_owned duplicates

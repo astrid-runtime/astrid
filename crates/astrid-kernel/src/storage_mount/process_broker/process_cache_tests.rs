@@ -148,6 +148,12 @@ async fn check_mount_for_launch_failure(fail_at: usize, fleet: bool) {
         serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
     let directory_id = uuid::Uuid::parse_str(projection.file_name().to_str().unwrap()).unwrap();
     assert_eq!(record["projection"], serde_json::json!(directory_id));
+    assert_eq!(
+        record["root_identity"],
+        serde_json::json!(
+            astrid_core::platform_fs::private_directory_identity(&projection.path()).unwrap()
+        )
+    );
     assert_eq!(record["parent_pid"], std::process::id());
     assert_eq!(
         record["parent_start"],

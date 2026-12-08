@@ -11,6 +11,7 @@ pub(super) const RECORD_NAME: &str = "launch-custody.json";
 struct LaunchRecord {
     version: u8,
     projection: uuid::Uuid,
+    root_identity: astrid_core::platform_fs::DirectoryIdentity,
     parent_pid: u32,
     parent_start: String,
 }
@@ -39,8 +40,9 @@ pub(super) fn record_launch(
     parent_start: &str,
 ) -> io::Result<()> {
     let record = LaunchRecord {
-        version: 1,
+        version: 2,
         projection,
+        root_identity: astrid_core::platform_fs::private_directory_identity(root)?,
         parent_pid,
         parent_start: parent_start.to_owned(),
     };
@@ -98,14 +100,16 @@ fn read_launch(root: &Path) -> io::Result<LaunchRecord> {
                 "invalid projection directory name",
             )
         })?;
-    astrid_core::platform_fs::validate_private_directory(root)?;
+    let root_identity = astrid_core::platform_fs::private_directory_identity(root)?;
     let bytes = astrid_core::platform_fs::read_private_file_bytes(
         &root.join(RECORD_NAME),
         MAX_RECORD_BYTES,
     )?;
     let record: LaunchRecord = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-    if record.version != 1
+    if record.version != 2
         || record.projection != projection
+        || record.root_identity != root_identity
+        || astrid_core::platform_fs::private_directory_identity(root)? != root_identity
         || record.parent_pid <= 1
         || record.parent_start.is_empty()
         || record.parent_start.chars().any(char::is_control)
@@ -138,7 +142,8 @@ mod tests {
         assert_eq!(
             reopened,
             serde_json::json!({
-                "version": 1,
+                "version": 2,
+                "root_identity": astrid_core::platform_fs::private_directory_identity(&root).unwrap(),
                 "projection": projection,
                 "parent_pid": 42,
                 "parent_start": "start-instance",
@@ -160,6 +165,26 @@ mod tests {
         assert_eq!(read_launch(&root).unwrap().projection, projection);
         assert!(root.is_dir());
     }
+    #[test]
+    fn copied_record_does_not_classify_a_replacement_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let projection = uuid::Uuid::new_v4();
+        let root = directory.path().join(projection.simple().to_string());
+        astrid_core::platform_fs::ensure_private_directory(&root).unwrap();
+        record_launch(&root, projection, 42, "start-instance").unwrap();
+        let retained = directory.path().join("retained");
+        std::fs::rename(&root, &retained).unwrap();
+        astrid_core::platform_fs::ensure_private_directory(&root).unwrap();
+        let copied = std::fs::read(retained.join(RECORD_NAME)).unwrap();
+        astrid_core::platform_fs::atomic_write_private_file(&root.join(RECORD_NAME), &copied)
+            .unwrap();
+        assert!(
+            matches!(read_launch(&root), Err(error) if error.kind() == io::ErrorKind::InvalidData)
+        );
+        assert!(retained.join(RECORD_NAME).is_file());
+        assert!(root.join(RECORD_NAME).is_file());
+    }
+
     #[test]
     fn observes_the_live_writer_and_preserves_its_record_after_exit() {
         const PROBE_PATH: &str = "ASTRID_PROJECTION_RECORD_EXIT_PROBE";
