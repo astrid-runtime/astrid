@@ -364,7 +364,12 @@ daemon, workspace provider, owner provider and applicable Fleet provider are
 gone. Missing, malformed or unreadable receipts cannot satisfy that decision.
 The native process lookup supplies point-in-time
 evidence. All retained resources remain in place. Verified provider custody,
-physical detachment and restart-time removal remain open.
+physical detachment and restart-time removal remain open. On Unix, after observing process
+exit and a mount-free subtree, the adapter checks emptiness through each opened
+original child directory, relative to the recorded private root. Missing,
+replaced, nonempty, or cross-mount directories supply no positive evidence.
+The checked combination requires every applicable role. These observations
+do not authorize deletion and do not retain custody across a later action.
 
 Native mount callbacks decode a V1 operation directly or translate a V2 request
 to that operation. The request reader allocates a body buffer only after a

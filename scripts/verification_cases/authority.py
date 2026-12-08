@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart treats a nonempty Fleet mountpoint as empty",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "workspace && owner && shared.unwrap_or(true)", "workspace && owner"),
+        ),
+        (
             "restart ignores the missing Fleet provider observation",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(text, "        && (!has_shared || provider_instance_is_gone(shared))\n", ""),

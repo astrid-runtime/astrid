@@ -229,6 +229,16 @@ pub(super) fn all_recorded_processes_gone(
         && (!has_shared || provider_instance_is_gone(shared))
 }
 
+/// Require both private original directories and the Fleet directory when present.
+#[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
+pub(super) fn original_mountpoints_empty(
+    workspace: bool, owner: bool, shared: Option<bool>,
+) -> (empty: bool)
+    ensures empty == (workspace && owner && (!shared.is_some() || shared == Some(true))),
+{
+    workspace && owner && shared.unwrap_or(true)
+}
+
 /// Keep an unavailable lookup distinct from a positive observation of PID reuse.
 pub(super) fn classify_process(
     expected: &str, observed: Option<&str>, pid_absent: bool, exited: bool,

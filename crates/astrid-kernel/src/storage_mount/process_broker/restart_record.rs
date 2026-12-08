@@ -108,6 +108,26 @@ impl LaunchRecord {
         )
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn has_original_empty_mountpoints(&self, root: &Path) -> bool {
+        let empty = |name, identity| {
+            astrid_core::platform_fs::observe_empty_private_child_directory(
+                root,
+                self.root_identity,
+                name,
+                identity,
+            )
+            .is_ok_and(|empty| empty)
+        };
+        super::restart_identity::original_mountpoints_empty(
+            empty(WORKSPACE_MOUNTPOINT, self.mountpoints.workspace),
+            empty(OWNER_MOUNTPOINT, self.mountpoints.home),
+            self.mountpoints
+                .fleet_shared
+                .map(|identity| empty(SHARED_MOUNTPOINT, identity)),
+        )
+    }
+
     fn observe_parent(&self) -> ProcessObservation {
         observe_process(self.parent_pid, &self.parent_start)
     }
@@ -330,7 +350,7 @@ fn report_process_lifetime(
     record: &LaunchRecord,
     #[cfg(any(target_os = "linux", target_os = "macos"))] mounts: &MountTable,
     #[cfg(any(target_os = "linux", target_os = "macos"))] canonical_root: &Path,
-) -> ProcessObservation {
+) -> (ProcessObservation, bool) {
     let observe_provider = |role: ProviderRole| {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if mounts.at(&canonical_root.join(role.receipt_name())) != MountObservation::Absent {
@@ -364,7 +384,7 @@ fn report_process_lifetime(
         parent_observation = ?daemon, all_processes_gone,
         "Observed retained projection process lifetime"
     );
-    daemon
+    (daemon, all_processes_gone)
 }
 
 /// Inspect surviving launch records while native boot owns the home singleton.
@@ -411,7 +431,7 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
             let result = read_launch(&root);
             match result {
                 Ok(record) => {
-                    let daemon = report_process_lifetime(
+                    let (daemon, all_processes_gone) = report_process_lifetime(
                         &root,
                         &record,
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -423,6 +443,15 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
                     if !record.report_native_mounts(&canonical_root, &mounts) {
                         continue;
                     }
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    if all_processes_gone {
+                        let original_empty_mountpoints =
+                            record.has_original_empty_mountpoints(&root);
+                        tracing::debug!(
+                            projection = %record.projection, original_empty_mountpoints,
+                            "Inspected original unmounted projection directories"
+                        );
+                    }
                     tracing::warn!(
                     projection = %record.projection,
                     parent_pid = record.parent_pid,
@@ -431,7 +460,7 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
                     fleet_shared = ?record.mountpoints.fleet_shared.map(|identity| {
                         record.observe_mountpoint(&root, SHARED_MOUNTPOINT, identity)
                     }),
-                    parent_observation = ?daemon,
+                    parent_observation = ?daemon, all_processes_gone,
                     "Found a retained process projection launch at startup"
                     );
                 },
@@ -789,6 +818,30 @@ mod tests {
         assert_eq!(
             classify_process("recorded", Some("replacement"), true, false),
             ProcessObservation::DifferentInstance,
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn restart_checks_emptiness_on_the_original_mountpoint() {
+        let directory = tempfile::tempdir().unwrap();
+        let projection = uuid::Uuid::new_v4();
+        let root = directory.path().join(projection.simple().to_string());
+        astrid_core::platform_fs::ensure_private_directory(&root).unwrap();
+        let layout = prepare_test_layout(&root);
+        record_launch(&root, projection, 42, "start-instance", &layout).unwrap();
+        let record = read_launch(&root).unwrap();
+        assert!(record.has_original_empty_mountpoints(&root));
+        let payload = layout.workspace.join("unrecorded-data");
+        std::fs::write(&payload, b"preserve").unwrap();
+        assert!(!record.has_original_empty_mountpoints(&root));
+        std::fs::rename(&layout.workspace, root.join("retained")).unwrap();
+        assert!(!record.has_original_empty_mountpoints(&root));
+        astrid_core::platform_fs::ensure_private_directory(&layout.workspace).unwrap();
+        assert!(!record.has_original_empty_mountpoints(&root));
+        assert_eq!(
+            std::fs::read(root.join("retained/unrecorded-data")).unwrap(),
+            b"preserve"
         );
     }
 
