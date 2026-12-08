@@ -3,6 +3,16 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Signal shutdown only after sealing both admission gates for this lease.
+pub(crate) fn seal_before_signal<L, Seal, Signal>(lease: &L, seal: Seal, signal: Signal)
+    where Seal: FnOnce(&L), Signal: FnOnce(&L),
+    requires seal.requires((lease,)), seal.ensures((lease,), ()) ==> signal.requires((lease,)),
+    ensures seal.ensures((lease,), ()), signal.ensures((lease,), ()),
+{
+    seal(lease);
+    signal(lease);
+}
+
 /// Refuse a receipt for a different subject before counting retirement as done.
 pub(crate) fn check_retirement<I: Eq, R, E, Subject: FnOnce(&R) -> I, Mismatch: FnOnce() -> E>(
     expected: &I, receipt: Result<R,E>, subject: Subject, mismatch: Mismatch,

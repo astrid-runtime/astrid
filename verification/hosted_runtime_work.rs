@@ -4,6 +4,14 @@ use vstd::prelude::*;
 
 verus! {
 
+fn mount_shutdown_signal_uses_the_sealed_lease<L, Seal, Signal>(lease: &L, seal: Seal, signal: Signal)
+    where Seal: FnOnce(&L), Signal: FnOnce(&L),
+    requires seal.requires((lease,)), seal.ensures((lease,), ()) ==> signal.requires((lease,)),
+    ensures seal.ensures((lease,), ()), signal.ensures((lease,), ()),
+{
+    crate::mount_shutdown::seal_before_signal(lease, seal, signal)
+}
+
 // The exact mount receives the completion update after a successful sync.
 fn complete_mount_sync<I, L, E, Complete>(id: I, lease: &L, complete: Complete)
     -> (result: Result<I, E>)

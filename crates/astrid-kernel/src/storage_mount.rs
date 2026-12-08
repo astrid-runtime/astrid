@@ -201,10 +201,17 @@ impl StorageMountLeaseState {
     }
 
     fn seal_callbacks(&self) {
-        self.callbacks.seal();
-        #[cfg(any(unix, windows))]
-        self.connections.seal();
-        self.shutdown_tx.send_replace(true);
+        lease_authority::shutdown::seal_before_signal(
+            self,
+            |lease| {
+                lease.callbacks.seal();
+                #[cfg(any(unix, windows))]
+                lease.connections.seal();
+            },
+            |lease| {
+                lease.shutdown_tx.send_replace(true);
+            },
+        );
     }
 
     fn accept_callback(&self) -> Option<OwnedWorkPermit> {

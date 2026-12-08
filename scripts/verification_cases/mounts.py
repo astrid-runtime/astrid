@@ -335,6 +335,11 @@ def defects():
             lambda text: replace_once(text, "if current_matches && first_matches {\n", "if current_matches || first_matches {\n"),
         ),
         (
+            "mount shutdown signal precedes admission sealing",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+            lambda text: replace_once(text, "    seal(lease);\n    signal(lease);", "    signal(lease);\n    seal(lease);"),
+        ),
+        (
             "mount retirement leaves connection work undrained",
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(
