@@ -620,12 +620,19 @@ async fn assert_old_credential_refuses_callback_effects(
             assert!(
                 matches!(
                     outcome,
-                    StorageFilesystemOutcomeV1::Failure(ref error) if error.code == "unauthorized"
+                    StorageFilesystemOutcomeV1::Failure(ref error)
+                        if error.code == "unauthorized"
+                            && error.message == "storage mount lease token is invalid"
                 ),
                 "v{version} {kind} with the old credential returned {outcome:?}"
             );
         }
     }
+
+    assert_eq!(
+        request_v1(&mut legacy, &fresh.lease_token, Operation::Sync).await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done),
+    );
 }
 
 fn run_mount_subprocess(

@@ -1098,4 +1098,28 @@ fn issued_replacement_rejects_previous_mount_credential<L>(
     )
 }
 
+// Compose re-issuance, admission refusal, and response conversion. A native
+// digest mismatch is a premise and Base64 is unreachable in this trace.
+fn replacement_mount_replies_to_old_credential_with_exact_refusal<L>(
+    request: u64, lease: L, operation: StorageFilesystemOperationV1,
+    replacement: u64, replacement_digest: [u8; 32], previous: u64, previous_digest: [u8; 32],
+    failure: crate::mount_wire_reply::StorageFilesystemFailureV1,
+) -> (reply: (L, (u64, crate::mount_wire_reply::StorageFilesystemOutcomeV2)))
+    requires replacement_digest@ != previous_digest@,
+    ensures reply == (lease, (request, crate::mount_wire_reply::StorageFilesystemOutcomeV2::Failure(failure))),
+{
+    use crate::mount_wire_reply::*;
+    let (received, admission) = issued_replacement_rejects_previous_mount_credential(
+        request, &lease, operation, replacement, replacement_digest, previous, previous_digest,
+    ).unwrap();
+    assert(admission is Unauthorized);
+    let reply = storage_callback::convert_reply(received, StorageFilesystemOutcomeV1::Failure(failure),
+        |outcome: StorageFilesystemOutcomeV1| -> (converted: StorageFilesystemOutcomeV2)
+            ensures outcome matches StorageFilesystemOutcomeV1::Failure(error)
+                ==> converted == StorageFilesystemOutcomeV2::Failure(error)
+        { outcome.into_v2(|_| String::new()) },
+    );
+    storage_callback::BoundReply::new(lease, reply).into_parts()
+}
+
 }
