@@ -314,9 +314,11 @@ launch records. The checked identity decision requires version 2, the exact
 UUID parsed from the canonical root name, a daemon PID above 1, a valid
 start identity, and equality to the observed native directory identity. The
 adapter supplies the UUID parse, start-identity validation, and native
-directory comparison. After the checked decision it also reopens the root
-and confirms the same native identity. It reads the record from the same private file handle it
-validates. The checked boot decision classifies the host observation as
+directory comparison. It obtains the directory identity and opens the
+bounded record under the same directory handle or Windows path guard. If
+the record matches, the checked confirmation passes that exact identity to
+the native recheck and preserves its result. The recheck reopens the named
+root and compares it to the identity from the held read. The checked boot decision classifies the host observation as
 an exact start-identity match, a different identity, or an unavailable
 lookup. A lookup error supplies no evidence of a replacement process. All
 records and unclassified roots remain in place. Verified provider exit,

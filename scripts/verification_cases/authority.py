@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart directory recheck accepts a mismatched record",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "if record_matches { confirm(held_identity) } else { Ok(false) }", "if record_matches { confirm(held_identity) } else { Ok(true) }"),
+        ),
+        (
             "retained launch record accepts a replacement native directory",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(text, "&& recorded_directory_matches\n}", "\n}"),

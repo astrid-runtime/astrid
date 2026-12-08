@@ -21,6 +21,18 @@ pub(super) fn matches(
         && recorded_directory_matches
 }
 
+/// Recheck the identity returned by the held read after the record matches.
+pub(super) fn confirm_directory<I, E, Confirm: FnOnce(&I) -> Result<bool, E>>(
+    record_matches: bool, held_identity: &I, confirm: Confirm,
+) -> (result: Result<bool, E>)
+    requires record_matches ==> confirm.requires((held_identity,)),
+    ensures
+        !record_matches ==> result == Ok(false),
+        record_matches ==> confirm.ensures((held_identity,), result),
+{
+    if record_matches { confirm(held_identity) } else { Ok(false) }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ParentObservation {
     SameInstance,

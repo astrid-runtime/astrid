@@ -99,15 +99,21 @@ fn read_launch(root: &Path) -> io::Result<LaunchRecord> {
             MAX_RECORD_BYTES,
         )?;
     let record: LaunchRecord = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-    if !super::restart_identity::matches(
+    let record_matches = super::restart_identity::matches(
         record.version,
         record.projection.as_u128(),
         projection.as_u128(),
         record.parent_pid,
         !record.parent_start.is_empty() && !record.parent_start.chars().any(char::is_control),
         record.root_identity == root_identity,
-    ) || astrid_core::platform_fs::private_directory_identity(root)? != root_identity
-    {
+    );
+    if !super::restart_identity::confirm_directory(
+        record_matches,
+        &root_identity,
+        |held: &astrid_core::platform_fs::DirectoryIdentity| -> io::Result<bool> {
+            Ok(astrid_core::platform_fs::private_directory_identity(root)? == *held)
+        },
+    )? {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "projection launch record identity mismatch",
