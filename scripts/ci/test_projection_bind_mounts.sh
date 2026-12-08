@@ -3,7 +3,7 @@
 set -euo pipefail
 
 python3 scripts/test_cargo_test_executable.py
-for package in astrid-core astrid-storage; do
+for package in astrid-core astrid-storage astrid-kernel; do
   test_target="${package//-/_}"
   test_binary=$(cargo test --locked -p "$package" --lib --no-run --message-format=json | python3 scripts/ci/cargo_test_executable.py "$test_target")
   sudo unshare --mount --propagation private -- "$test_binary" \
