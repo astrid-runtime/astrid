@@ -27,6 +27,20 @@ async fn approved_device_profile_requests_recheck_a_removed_grant() {
 }
 
 #[tokio::test]
+async fn approved_device_profile_requests_recheck_a_retiring_caller() {
+    check_live_denial(
+        async |kernel, caller| {
+            kernel
+                .capabilities
+                .begin_principal_retirement(caller.clone())
+                .await;
+        },
+        "agent is retiring",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn approved_device_profile_requests_deny_an_unreadable_caller_profile() {
     check_live_denial(
         async |kernel, caller| {

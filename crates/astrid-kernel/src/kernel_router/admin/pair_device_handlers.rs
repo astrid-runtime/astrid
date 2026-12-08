@@ -526,7 +526,7 @@ async fn pair_device_redeem_reserved(
 }
 
 /// The caller must still hold the operation's capability under the admin lock.
-fn recheck_profile_action(
+async fn recheck_profile_action(
     kernel: &Arc<crate::Kernel>,
     authorization: Option<&AuthorizedRequest>,
     target: &PrincipalId,
@@ -558,7 +558,16 @@ fn recheck_profile_action(
     };
     check
         .require(required_cap)
-        .map_err(|error| PairIssueError::Unauthorized(error.to_string()))
+        .map_err(|error| PairIssueError::Unauthorized(error.to_string()))?;
+    // Admission refuses a caller whose retirement has already begun. The
+    // profile can remain on disk and enabled, so the grant check above is
+    // not this fence.
+    if kernel.capabilities.is_principal_retiring(caller).await {
+        return Err(PairIssueError::Unauthorized(format!(
+            "permission denied for principal {caller}: agent is retiring"
+        )));
+    }
+    Ok(())
 }
 
 /// List the paired devices on `principal`'s profile as fingerprint-level
@@ -574,6 +583,7 @@ pub(super) async fn pair_device_list(
 ) -> AdminResponseBody {
     let _guard = kernel.admin_write_lock.lock().await;
     let result = recheck_profile_action(kernel, authorization, principal)
+        .await
         .map(|()| list_profile_devices(kernel, principal));
     if let Some(context) = context {
         super::request_authorization::record_pair_profile_outcome(kernel, context, &result).await;
@@ -700,7 +710,7 @@ async fn revoke_with_publication_barrier(
         },
     };
     let _guard = kernel.admin_write_lock.lock().await;
-    let result = match recheck_profile_action(kernel, authorization, principal) {
+    let result = match recheck_profile_action(kernel, authorization, principal).await {
         Ok(()) => Ok(revoke_locked(kernel, principal, &key_id, confirm).await),
         Err(error) => Err(error),
     };
