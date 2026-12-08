@@ -381,62 +381,115 @@ pub(super) fn record_provider(
 }
 
 #[cfg(target_os = "linux")]
-fn opened_mount_id(path: &Path) -> io::Result<std::num::NonZeroU64> {
+fn open_projection_mount(path: &Path) -> io::Result<std::fs::File> {
     use nix::fcntl::{OFlag, open};
     use nix::sys::stat::Mode;
 
-    let file = open(
+    open(
         path,
         OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
         Mode::empty(),
     )
     .map(std::fs::File::from)
-    .map_err(|error| io::Error::from_raw_os_error(error as i32))?;
-    astrid_core::platform_fs::linux_mount_id(&file)
+    .map_err(|error| io::Error::from_raw_os_error(error as i32))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// Keep the descriptor alive with the evidence derived from it, so a later
+/// operation can use the same mount object instead of reopening its path.
+#[cfg(target_os = "linux")]
+struct CapturedProviderMount {
+    path: std::path::PathBuf,
+    file: std::fs::File,
+    id: std::num::NonZeroU64,
+}
+
+#[cfg(target_os = "linux")]
+impl CapturedProviderMount {
+    fn open(path: std::path::PathBuf, expected: std::num::NonZeroU64) -> io::Result<Self> {
+        let file = open_projection_mount(&path)?;
+        if !super::restart_identity::confirm_linux_mount_id(Some(expected), || {
+            astrid_core::platform_fs::linux_mount_id(&file)
+        })? {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "retained projection mount changed",
+            ));
+        }
+        Ok(Self {
+            path,
+            file,
+            id: expected,
+        })
+    }
+
+    fn confirms_snapshot(
+        &self,
+        mounts: &MountTable,
+        lease: astrid_core::storage_provider::StorageMountId,
+    ) -> bool {
+        mounts.process_projection_mount_id(&self.path, lease) == Some(self.id)
+            && mounts.mount_has_nonshared_parent(self.id)
+            && super::restart_identity::confirm_linux_mount_id(Some(self.id), || {
+                astrid_core::platform_fs::linux_mount_id(&self.file)
+            })
+            .unwrap_or(false)
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn observe_mounted_provider_ownership(
     canonical_root: &Path,
     mounts: &MountTable,
     providers: &[&ProviderReceipt],
 ) {
-    #[cfg(target_os = "linux")]
-    let mut nonshared_attachments = true;
+    use astrid_core::storage_provider::StorageMountId;
+
     let owned: Vec<_> = providers
         .iter()
         .filter_map(|receipt| {
             let path = canonical_root.join(receipt.role.mountpoint_name());
-            #[cfg(target_os = "linux")]
-            let matches = {
-                let expected = mounts.process_projection_mount_id(
+            let lease = StorageMountId::from_uuid(receipt.mount_id);
+            let expected = mounts.process_projection_mount_id(&path, lease)?;
+            CapturedProviderMount::open(path, expected)
+                .ok()
+                .map(|capture| (capture, lease))
+        })
+        .collect();
+    let paths: Vec<_> = owned
+        .iter()
+        .map(|(capture, _)| capture.path.as_path())
+        .collect();
+    let fully_owned = mounts.subtree_has_only_owned_mounts(canonical_root, &paths);
+    let nonshared_attachments = !owned.is_empty()
+        && owned
+            .iter()
+            .all(|(capture, lease)| capture.confirms_snapshot(mounts, *lease));
+    tracing::debug!(
+        root = %canonical_root.display(), ?paths, fully_owned, nonshared_attachments,
+        "Compared captured Linux mounts with recorded provider roles and propagation"
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn observe_mounted_provider_ownership(
+    canonical_root: &Path,
+    mounts: &MountTable,
+    providers: &[&ProviderReceipt],
+) {
+    let owned: Vec<_> = providers
+        .iter()
+        .filter_map(|receipt| {
+            let path = canonical_root.join(receipt.role.mountpoint_name());
+            mounts
+                .matches_fskit_resource(
                     &path,
-                    astrid_core::storage_provider::StorageMountId::from_uuid(receipt.mount_id),
-                );
-                let matches = super::restart_identity::confirm_linux_mount_id(expected, || {
-                    opened_mount_id(&path)
-                })
-                .unwrap_or(false);
-                if matches && let Some(id) = expected {
-                    nonshared_attachments &= mounts.mount_has_nonshared_parent(id);
-                }
-                matches
-            };
-            #[cfg(target_os = "macos")]
-            let matches = mounts.matches_fskit_resource(
-                &path,
-                &super::super::private_mount_resource_root().join(receipt.mount_id.to_string()),
-            );
-            matches.then_some(path)
+                    &super::super::private_mount_resource_root().join(receipt.mount_id.to_string()),
+                )
+                .then_some(path)
         })
         .collect();
     let paths: Vec<_> = owned.iter().map(std::path::PathBuf::as_path).collect();
     let fully_owned = mounts.subtree_has_only_owned_mounts(canonical_root, &paths);
-    #[cfg(target_os = "linux")]
-    tracing::debug!(
-        root = %canonical_root.display(), nonshared_attachments,
-        "Observed whether retained mounts have nonshared attachment parents"
-    );
     tracing::debug!(
         root = %canonical_root.display(), ?owned, fully_owned,
         "Compared retained mount sources with recorded provider roles"

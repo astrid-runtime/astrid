@@ -455,7 +455,6 @@ fn observes_windows_pid_absence_after_releasing_the_child_handle() {
 #[test]
 #[ignore = "requires a private mount namespace with CAP_SYS_ADMIN"]
 fn bind_mount_restart_observes_descriptor_identity_and_attachment_parent() {
-    use super::super::restart_identity::confirm_linux_mount_id;
     use astrid_core::platform_fs::mount_test_fixtures::{BindMount, require_private_namespace};
     use std::process::Command;
 
@@ -465,16 +464,21 @@ fn bind_mount_restart_observes_descriptor_identity_and_attachment_parent() {
     let child = parent.join("workspace");
     std::fs::create_dir(&child).unwrap();
     let _parent_mount = BindMount::attach(&parent).unwrap();
-    let parent_id = opened_mount_id(&parent).unwrap();
-    let confirms =
-        |expected| confirm_linux_mount_id(Some(expected), || opened_mount_id(&child)).unwrap();
-    assert!(confirms(parent_id));
+    let opened_mount_id = |path: &Path| {
+        astrid_core::platform_fs::linux_mount_id(&open_projection_mount(path).unwrap()).unwrap()
+    };
+    let parent_id = opened_mount_id(&parent);
+    assert_eq!(opened_mount_id(&child), parent_id);
 
     let mut child_mount = BindMount::attach(&child).unwrap();
-    let mounted_id = opened_mount_id(&child).unwrap();
+    let mounted_id = opened_mount_id(&child);
     assert_ne!(mounted_id, parent_id);
-    assert!(confirms(mounted_id));
-    assert!(!confirms(parent_id));
+    assert!(CapturedProviderMount::open(child.clone(), parent_id).is_err());
+    let captured = CapturedProviderMount::open(child.clone(), mounted_id).unwrap();
+    assert_eq!(
+        astrid_core::platform_fs::linux_mount_id(&captured.file).unwrap(),
+        mounted_id
+    );
     let mounts = MountTable::read().unwrap();
     assert_eq!(mounts.at(&child), MountObservation::Mounted);
     assert!(mounts.mount_has_nonshared_parent(mounted_id));
@@ -502,9 +506,10 @@ fn bind_mount_restart_observes_descriptor_identity_and_attachment_parent() {
             .unwrap()
             .success()
     );
+    drop(captured);
     child_mount.unmount().unwrap();
-    assert!(confirms(parent_id));
-    assert!(!confirms(mounted_id));
+    assert!(CapturedProviderMount::open(child.clone(), mounted_id).is_err());
+    assert_eq!(opened_mount_id(&child), parent_id);
     assert_eq!(
         MountTable::read().unwrap().at(&child),
         MountObservation::Absent

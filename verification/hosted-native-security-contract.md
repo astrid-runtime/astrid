@@ -435,6 +435,8 @@ checked row predicate accepts an in-tree row only for an exact owned path.
 On Linux the checked descriptor confirmation requires the mount ID read from
 the opened directory to equal the ID selected from the exact FUSE row.
 An unavailable descriptor observation leaves the path unowned. The
+Linux adapter holds that same descriptor through subtree classification and
+checks its mount ID again when checking snapshot attachment evidence. The
 traversal and native source evidence remain adapter obligations. This
 classification is diagnostic pending a mount-identity-bound detach operation.
 The Linux mount table also identifies the attachment parent. A checked
