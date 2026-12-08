@@ -106,6 +106,10 @@ jobs:
           cargo test --locked -p astrid-mcp --lib \
             reinstalled_package_withholds_release_from_the_previous_installation
 
+      - name: Check native mount revocation, cancellation and restart
+        run: |
+          cargo test --locked -p astrid-kernel --lib storage_mount::
+
   fuel-ledger:
     name: Verify hosted authority transitions
     needs: [defects, linux-native-containment]
