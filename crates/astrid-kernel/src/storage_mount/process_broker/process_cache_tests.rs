@@ -218,6 +218,44 @@ async fn check_mount_for_launch_failure(fail_at: usize, fleet: bool) {
 }
 
 #[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_launch_rollback_retains_cleanup_for_the_same_projection() {
+    let fixture = ProjectionFailureFixture::open(false).await;
+    fixture.broker.install_test_launcher(0);
+    let uid = fixture.uid;
+    let launched = {
+        let broker = Arc::clone(&fixture.broker);
+        tokio::spawn(async move { mount_for_result(&broker, uid).await })
+    };
+
+    wait_for_cleanup_fence(&fixture.broker).await;
+    launched.abort();
+    assert!(matches!(launched.await, Err(error) if error.is_cancelled()));
+    assert!(cleanup_fence_is_held(&fixture.broker).await);
+    assert_eq!(fixture.kernel.storage_mounts.len(), 2);
+
+    let (key, projection) = {
+        let cache = fixture.broker.projections.lock().await;
+        let (key, projection) = cache.first_key_value().unwrap();
+        (*key, Arc::clone(projection))
+    };
+    fixture.broker.release_test_launch_wedge().await;
+    let guard = fixture.broker.projections.lock().await;
+    let (cached, guard) = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        admit_cached_process_projection(&fixture.broker.projections, guard, key),
+    )
+    .await
+    .expect("cleanup retry must finish")
+    .expect("cleanup retry must succeed");
+    assert!(cached.is_none());
+    drop(guard);
+    assert!(!projection.cleanup_failed.load(Ordering::Acquire));
+    assert_eq!(fixture.broker.launch_calls(), 1);
+    assert_projection_cleaned(&fixture, "cancelled launch rollback").await;
+}
+
+#[cfg(unix)]
 async fn wait_for_cleanup_fence(broker: &KernelProcessStorageMountBroker) {
     let deadline = tokio::time::Instant::now()
         .checked_add(std::time::Duration::from_secs(8))
