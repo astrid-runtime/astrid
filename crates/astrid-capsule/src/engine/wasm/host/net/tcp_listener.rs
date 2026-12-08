@@ -258,6 +258,15 @@ impl Pollable for TcpListenerReadiness {
             },
             ReadinessAccept::Stream(stream, peer_addr) => {
                 self.publish_reserved(&pending, &mut slot, stream, peer_addr);
+                // Reserved. A retirement that then wins this poll must not
+                // audit the open note as `unaccepted`.
+                if slot.is_some() {
+                    PollCallerStamp::drop_open_listener_note(
+                        &self.binding.poll_caller,
+                        &listener_endpoint(listener.as_ref()),
+                    );
+                }
+                PollCallerStamp::run_after_reserved(&self.binding.poll_caller);
             },
         }
     }

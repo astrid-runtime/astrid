@@ -48,6 +48,10 @@ pub(crate) struct PollCallerStamp {
     /// retirement first and would drop the future before that accept.
     #[cfg(test)]
     before_select: Option<PostAcceptHook>,
+    /// Runs once after a readiness accept reserves its socket. Tests only.
+    /// It must not yield: the poll entry selects retirement first.
+    #[cfg(test)]
+    after_reserved: Option<PostAcceptHook>,
     /// Fires when a listener poll reaches the pre-accept park. Armed by tests
     /// that must observe the park even if the session release is missing.
     #[cfg(test)]
@@ -117,6 +121,8 @@ impl PollCallerStamp {
             post_accept: None,
             #[cfg(test)]
             before_select: None,
+            #[cfg(test)]
+            after_reserved: None,
             #[cfg(test)]
             parked: None,
             #[cfg(test)]
@@ -306,6 +312,23 @@ impl PollCallerStamp {
         });
     }
 
+    /// Drop the open note for `endpoint`, if this poll still has one.
+    ///
+    /// A reserved socket is no longer an unnamed stop. Leaving the note would
+    /// make a later retirement audit that listener as `unaccepted`.
+    pub(crate) fn drop_open_listener_note(stamp: &Mutex<Self>, endpoint: &str) {
+        let mut guard = stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(index) = guard
+            .listener_notes
+            .iter()
+            .rposition(|note| note.endpoint == endpoint && note.discarded_peer.is_none())
+        {
+            guard.listener_notes.remove(index);
+        }
+    }
+
     /// Pair `peer` with the note for `endpoint` that does not yet have one.
     ///
     /// A discard already recorded for that listener stays. A peer with no
@@ -363,6 +386,38 @@ impl PollCallerStamp {
     /// The hook is taken first, so it cannot re-enter this stamp lock. It is
     /// synchronous on purpose: awaiting here lets the poll entry's retirement
     /// select drop the readiness future before a completed accept is observed.
+    /// Arm [`Self::run_after_reserved`] for the next reserved readiness accept.
+    #[cfg(test)]
+    pub(crate) fn arm_after_reserved(stamp: &Mutex<Self>, hook: impl Fn() + Send + Sync + 'static) {
+        let mut guard = stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.after_reserved = Some(std::sync::Arc::new(hook));
+    }
+
+    /// Run the test hook after a readiness accept reserves its socket.
+    ///
+    /// Taken before it runs, so the hook can lock this stamp. Synchronous:
+    /// a yield lets the poll entry's retirement select drop the future.
+    pub(crate) fn run_after_reserved(stamp: &Mutex<Self>) {
+        #[cfg(test)]
+        {
+            let hook = {
+                let mut guard = stamp
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.after_reserved.take()
+            };
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        #[cfg(not(test))]
+        {
+            let _ = stamp;
+        }
+    }
+
     pub(crate) fn run_before_readiness_select(stamp: &Mutex<Self>) {
         #[cfg(test)]
         {

@@ -882,3 +882,61 @@ async fn completed_accept_is_named_when_already_retired() {
     .expect("retire device");
     let _ = (prepared.listener, pollable);
 }
+
+/// One listener reserves its queued client, then retirement wins the poll.
+///
+/// The open note is dropped with the reservation, so this poll records no
+/// retirement denial. Keeping the note would audit the peer as `unaccepted`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reserved_socket_is_not_a_retirement_denial() {
+    let mut prepared = prepare().await;
+    let pollable = HostTcpListener::subscribe_readiness(
+        &mut prepared.state,
+        Resource::new_borrow(prepared.rep),
+    )
+    .expect("readiness");
+    let sessions = prepared.state.device_sessions.clone();
+    let principal = prepared.principal.clone();
+    let key = prepared.key.clone();
+    let stamp = std::sync::Arc::clone(&prepared.state.poll_caller);
+    PollCallerStamp::arm_after_reserved(&prepared.state.poll_caller, move || {
+        signal_device_retirement(sessions.clone(), principal.clone(), key.clone());
+        PollCallerStamp::retire_live(&stamp);
+    });
+    let poll_rep = pollable.rep();
+    let listener_rep = prepared.rep;
+    let mut state = prepared.state;
+    let call = tokio::spawn(async move {
+        let result = tokio::task::block_in_place(|| {
+            PollHost::poll(&mut state, vec![Resource::new_borrow(poll_rep)])
+        });
+        (state, result)
+    });
+    let (state, result) = tokio::time::timeout(PARK_BOUND, call)
+        .await
+        .expect("reserved readiness did not finish")
+        .expect("poll task");
+    assert!(
+        matches!(result, Err(PollErrorCode::Unknown(ref message)) if message == "caller device is not current"),
+        "retirement after reserve returned {result:?}"
+    );
+    assert!(
+        pending_published(&state, listener_rep),
+        "the reserved socket was dropped"
+    );
+    assert_eq!(
+        prepared.audit.endpoint_denials(),
+        Vec::<(String, String, String)>::new(),
+        "reserved socket was audited as a retirement denial"
+    );
+    tokio::time::timeout(
+        PARK_BOUND,
+        state
+            .device_sessions
+            .retire(&prepared.principal, &prepared.key),
+    )
+    .await
+    .expect("retire did not finish after the poll dropped the session")
+    .expect("retire device");
+    let _ = (prepared.listener, pollable);
+}
