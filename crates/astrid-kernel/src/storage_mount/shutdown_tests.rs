@@ -1,6 +1,79 @@
 use super::*;
 
 #[tokio::test]
+async fn retired_mount_cannot_remove_a_replaced_registry_slot() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = Arc::new(crate::test_kernel_with_home(home).await);
+    let caller = PrincipalId::default();
+    let mount = |name| {
+        issue_lease(
+            &kernel,
+            caller.clone(),
+            true,
+            StorageProviderViewV1::Admin,
+            StorageFilesystemTargetV1::OwnerRoot,
+            StorageProviderAccessV1::ReadOnly,
+            "test-provider".to_owned(),
+            temporary.path().join(name),
+        )
+    };
+    let original = mount("original").await.unwrap();
+    let successor = mount("successor").await.unwrap();
+    let original_state = Arc::clone(
+        kernel
+            .storage_mounts
+            .get(&original.mount_id)
+            .unwrap()
+            .value(),
+    );
+    let successor_state = Arc::clone(
+        kernel
+            .storage_mounts
+            .get(&successor.mount_id)
+            .unwrap()
+            .value(),
+    );
+    {
+        let _issues = kernel.pending_mount_issues.lock();
+        kernel
+            .storage_mounts
+            .insert(original.mount_id, Arc::clone(&successor_state));
+    }
+
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        retire_lease(Some(&kernel), &original_state),
+    )
+    .await
+    .unwrap();
+    let original_manifest_preserved = original_state
+        .resource_path
+        .join(LEASE_MANIFEST_NAME)
+        .is_file();
+    let successor_preserved = {
+        let _issues = kernel.pending_mount_issues.lock();
+        kernel
+            .storage_mounts
+            .insert(original.mount_id, Arc::clone(&original_state))
+            .is_some_and(|previous| Arc::ptr_eq(&previous, &successor_state))
+    };
+    let successor_endpoint_live =
+        local_transport::endpoint_is_present(&successor.callback_path).unwrap();
+    retire_lease(Some(&kernel), &original_state).await.unwrap();
+    revoke_lease(&kernel, &caller, true, successor.mount_id)
+        .await
+        .unwrap();
+
+    assert!(
+        result
+            .unwrap_err()
+            .contains("was replaced during retirement")
+    );
+    assert!(original_manifest_preserved && successor_preserved && successor_endpoint_live);
+}
+
+#[tokio::test]
 async fn listener_exit_waiter_ignores_values_until_sender_closure() {
     let (sender, receiver) = watch::channel(());
     let mut waiter = std::pin::pin!(wait_for_mount_listener_exit(receiver));
