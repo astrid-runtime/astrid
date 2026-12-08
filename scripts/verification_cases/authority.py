@@ -15,6 +15,11 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "startup consumes readiness from a different runtime generation",
+            Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
+            lambda text: replace_once(text, "if same_generation(current, self.generation) { Some(&self.receiver) } else { None }", "Some(&self.receiver)"),
+        ),
+        (
             "guest readiness accepts a different runtime generation",
             Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
             lambda text: replace_once(text, "if matches { Some(send(&self.sender)) } else { None }", "Some(send(&self.sender))"),

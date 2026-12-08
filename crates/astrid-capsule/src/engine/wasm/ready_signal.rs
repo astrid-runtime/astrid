@@ -8,6 +8,47 @@ pub(super) struct ReadySignal<S> {
     sender: S,
 }
 
+pub(super) struct ReadyReceiver<R> {
+    generation: Option<u64>,
+    receiver: R,
+}
+
+pub(super) fn bind_channel<S, R>(
+    generation: Option<u64>,
+    endpoints: (S, R),
+) -> (bound: (ReadySignal<S>, ReadyReceiver<R>))
+    ensures
+        bound.0.binding() == (generation, endpoints.0),
+        bound.1.binding() == (generation, endpoints.1),
+{
+    let (sender, receiver) = endpoints;
+    (ReadySignal::new(generation, sender), ReadyReceiver { generation, receiver })
+}
+
+impl<R> ReadyReceiver<R> {
+    pub(super) closed spec fn binding(&self) -> (Option<u64>, R) {
+        (self.generation, self.receiver)
+    }
+
+    pub(super) fn for_generation(&self, current: Option<u64>) -> (receiver: Option<&R>)
+        ensures
+            receiver.is_some() == (current == self.binding().0),
+            receiver matches Some(value) ==> *value == self.binding().1,
+    {
+        if same_generation(current, self.generation) { Some(&self.receiver) } else { None }
+    }
+}
+
+fn same_generation(current: Option<u64>, installed: Option<u64>) -> (matches: bool)
+    ensures matches == (current == installed),
+{
+    match (current, installed) {
+        (Some(current), Some(expected)) => current == expected,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 impl<S> ReadySignal<S> {
     pub(super) closed spec fn binding(&self) -> (Option<u64>, S) {
         (self.generation, self.sender)
@@ -26,11 +67,7 @@ impl<S> ReadySignal<S> {
             result.is_some() == (current == self.binding().0),
             result matches Some(value) ==> send.ensures((&self.binding().1,), value),
     {
-        let matches = match (current, self.generation) {
-            (Some(current), Some(expected)) => current == expected,
-            (None, None) => true,
-            _ => false,
-        };
+        let matches = same_generation(current, self.generation);
         if matches { Some(send(&self.sender)) } else { None }
     }
 }
@@ -45,6 +82,25 @@ fn readiness_uses_the_matching_generation_and_sender(
         |channel: &u64| -> (published: u64) ensures published == *channel
         { *channel },
     )
+}
+
+#[cfg(verus_keep_ghost)]
+fn readiness_channel_preserves_both_endpoints(
+    installed: Option<u64>, active: Option<u64>, sender: u64, receiver: u64,
+) -> (endpoints: (Option<u64>, Option<u64>))
+    ensures endpoints ==
+        if installed == active { (Some(sender), Some(receiver)) } else { (None, None) },
+{
+    let (tx, rx) = bind_channel(installed, (sender, receiver));
+    let published = tx.publish(active,
+        |channel: &u64| -> (selected: u64) ensures selected == *channel
+        { *channel },
+    );
+    let observed = match rx.for_generation(active) {
+        Some(channel) => Some(*channel),
+        None => None,
+    };
+    (published, observed)
 }
 
 }

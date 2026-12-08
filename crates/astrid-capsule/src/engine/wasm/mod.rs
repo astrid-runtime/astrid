@@ -255,7 +255,7 @@ pub struct WasmEngine {
     /// it clones the receivers under their locks so concurrent callers wait
     /// independently without changing the stored receivers' seen versions.
     /// `wait_ready` reports Ready only once EVERY worker has signaled.
-    ready_rxs: Vec<tokio::sync::Mutex<tokio::sync::watch::Receiver<bool>>>,
+    ready_rxs: Vec<readiness::WorkerReadiness>,
     /// Cancellation token for cooperative shutdown of blocking host functions.
     /// Triggered during `unload()` before aborting the run handle.
     cancel_token: Option<tokio_util::sync::CancellationToken>,
@@ -2561,7 +2561,7 @@ impl ExecutionEngine for WasmEngine {
             // `worker_count > 1` is gated to net_bind capsules with NO
             // interceptors (see `worker_count`), so the interceptor install is a
             // no-op whenever N > 1.
-            let mut ready_rxs: Vec<tokio::sync::watch::Receiver<bool>> = Vec::new();
+            let mut ready_rxs = Vec::new();
             if has_run {
                 // Auto-subscribe interceptor topics for run-loop capsules.
                 // Events arrive via the IPC channel the run loop already reads
@@ -2602,11 +2602,11 @@ impl ExecutionEngine for WasmEngine {
                 }
 
                 for (store_arc, _inst) in &run_stores {
-                    let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
                     // Async-mutex `lock()` cannot fail (no poisoning).
                     let mut s = store_arc.lock().await;
                     let state = s.data_mut();
-                    state.ready_tx = Some(ready_signal::ReadySignal::new(state.runtime_generation, ready_tx));
+                    let (ready_tx, ready_rx) = readiness::worker_channel(state.runtime_generation);
+                    state.ready_tx = Some(ready_tx);
                     // Interceptor bindings are metadata under the new ABI. The
                     // kernel dispatches matching IPC messages to
                     // `astrid-hook-trigger` directly (no capsule-side receiver
@@ -2788,7 +2788,7 @@ impl ExecutionEngine for WasmEngine {
         }
 
         if has_run {
-            self.ready_rxs = ready_rxs.into_iter().map(tokio::sync::Mutex::new).collect();
+            self.ready_rxs = ready_rxs;
 
             // ONE activation edge for the capsule; every worker takes its own
             // `subscribe()` receiver below, so a single publish releases all N.
@@ -3014,7 +3014,11 @@ impl ExecutionEngine for WasmEngine {
     }
 
     async fn wait_ready(&self, timeout: std::time::Duration) -> crate::capsule::ReadyStatus {
-        readiness::wait_ready(&self.ready_rxs, timeout).await
+        let generation = self
+            .runtime_id
+            .as_ref()
+            .map(crate::registry::RuntimeId::generation);
+        readiness::wait_ready(&self.ready_rxs, generation, timeout).await
     }
 
     fn take_inbound_rx(
