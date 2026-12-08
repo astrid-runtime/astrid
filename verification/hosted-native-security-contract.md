@@ -327,8 +327,10 @@ lookup. A lookup error supplies no evidence of a replacement process. The
 checked mountpoint observation calls the native adapter with the recorded
 root, relative name, and exact child identity. It distinguishes a positive
 match, a mismatch, and an unavailable lookup. The Unix adapter opens the
-child relative to the verified root and checks the mount boundary. Windows
-supplies an unavailable observation. On Linux and macOS the boot scanner takes a
+child relative to the verified root and checks the mount boundary. The
+Windows adapter opens the child relative to the guarded root, rejects reparse
+points, validates its private ACL, and compares the native file ID. Missing
+or failed observations supply no identity match. On Linux and macOS the boot scanner takes a
 mount-table snapshot before opening the retained root or its record. The
 checked read gate invokes the reader on the exact retained root only if
 the snapshot reports both paths absent. The subsequent checked probe
