@@ -505,7 +505,11 @@ impl PersistentProcessRegistry {
             return Ok(e.into());
         }
         let mut rx = r.exit_rx;
-        confirmed_exit(tokio::time::timeout(timeout, wait_for_exit(&mut rx)).await).map(Into::into)
+        confirmed_exit(
+            tokio::time::timeout(timeout, wait_for_exit(&mut rx)).await,
+            r.os_pid,
+        )
+        .map(Into::into)
     }
 
     /// Request termination, then remove the id once the monitor confirms exit.
@@ -524,8 +528,10 @@ impl PersistentProcessRegistry {
             exit
         } else {
             let mut rx = r.exit_rx;
+            // has_changed returns Err when all senders are gone. The pinned
+            // Tokio release does not expose Receiver::is_closed.
             if rx.has_changed().is_err() {
-                confirmed_exit(Ok(*rx.borrow()))?
+                confirmed_exit(Ok(*rx.borrow()), r.os_pid)?
             } else {
                 let _ = send_signal(r.os_pid, HostSignal::Term);
                 match tokio::time::timeout(grace, wait_for_exit(&mut rx)).await {
@@ -533,15 +539,16 @@ impl PersistentProcessRegistry {
                         let monitor_open = rx.has_changed().is_ok();
                         let recorded = *rx.borrow();
                         if recorded.is_some() || !monitor_open {
-                            confirmed_exit(Ok(recorded))?
+                            confirmed_exit(Ok(recorded), r.os_pid)?
                         } else {
                             let _ = send_signal(r.os_pid, HostSignal::Kill);
                             confirmed_exit(
                                 tokio::time::timeout(MAX_STOP_GRACE, wait_for_exit(&mut rx)).await,
+                                r.os_pid,
                             )?
                         }
                     },
-                    observation => confirmed_exit(observation)?,
+                    observation => confirmed_exit(observation, r.os_pid)?,
                 }
             }
         };
@@ -669,10 +676,13 @@ fn reject_spawn(mut p: SpawnParams, err: ErrorCode) -> Result<String, ErrorCode>
 
 fn confirmed_exit(
     observation: Result<Option<entry::ExitRecord>, tokio::time::error::Elapsed>,
+    os_pid: u32,
 ) -> Result<entry::ExitRecord, ErrorCode> {
     match observation {
         Ok(Some(exit)) => Ok(exit),
-        Ok(None) => Err(ErrorCode::Unknown("exit channel closed".to_string())),
+        Ok(None) => Err(ErrorCode::Unknown(format!(
+            "process {os_pid} exit channel closed"
+        ))),
         Err(_) => Err(ErrorCode::WaitTimeout),
     }
 }

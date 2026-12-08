@@ -476,14 +476,14 @@ async fn failed_exit_observations_are_errors() {
     let (tx, mut rx) = tokio::sync::watch::channel(None);
     let elapsed = tokio::time::timeout(Duration::ZERO, super::wait_for_exit(&mut rx)).await;
     assert!(matches!(
-        super::confirmed_exit(elapsed),
+        super::confirmed_exit(elapsed, 42),
         Err(ErrorCode::WaitTimeout)
     ));
 
     drop(tx);
     let closed = super::wait_for_exit(&mut rx).await;
     assert!(matches!(
-        super::confirmed_exit(Ok(closed)),
+        super::confirmed_exit(Ok(closed), 42),
         Err(ErrorCode::Unknown(_))
     ));
 }
@@ -506,6 +506,29 @@ async fn stop_with_a_closed_monitor_keeps_the_unconfirmed_entry() {
 
     let result = registry.stop(&id, &principal, "cap", None).await;
     assert!(matches!(result, Err(ErrorCode::Unknown(_))));
+    assert!(registry.lock().contains_key(&key));
+    registry.shutdown();
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_timeout_keeps_the_unconfirmed_entry() {
+    use crate::engine::wasm::bindings::astrid::process1_1_0::host::ErrorCode;
+
+    let registry = PersistentProcessRegistry::new(tokio::runtime::Handle::current());
+    let principal = PrincipalId::new("owner").unwrap();
+    let (child, stdout, stderr, pid) = spawn_raw("exec sleep 60");
+    let id = registry
+        .spawn(params(&principal, "cap", child, stdout, stderr, pid, 1))
+        .unwrap();
+    let key = registry.resolve(&id, &principal, "cap").unwrap().key;
+    let (_sender, receiver) = tokio::sync::watch::channel(None);
+    registry.lock().get_mut(&key).unwrap().exit_rx = receiver;
+
+    let grace = Duration::from_secs(1);
+    let started = tokio::time::Instant::now();
+    let result = registry.stop(&id, &principal, "cap", Some(grace)).await;
+    assert!(matches!(result, Err(ErrorCode::WaitTimeout)));
+    assert!(started.elapsed() >= grace + super::MAX_STOP_GRACE);
     assert!(registry.lock().contains_key(&key));
     registry.shutdown();
 }

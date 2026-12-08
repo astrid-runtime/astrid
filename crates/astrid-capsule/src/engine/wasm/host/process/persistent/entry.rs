@@ -170,6 +170,7 @@ pub(super) fn spawn_monitor(
     core: Arc<Mutex<ProcessCore>>,
     exit_tx: watch::Sender<Option<ExitRecord>>,
 ) -> tokio::task::JoinHandle<()> {
+    let os_pid = child.id();
     runtime.spawn(async move {
         let record = match child.wait().await {
             Ok(status) => ExitRecord {
@@ -177,7 +178,7 @@ pub(super) fn spawn_monitor(
                 signal: exit_signal(&status),
             },
             Err(error) => {
-                tracing::warn!(%error, "Failed to observe persistent child exit");
+                tracing::warn!(?os_pid, %error, "Failed to observe persistent child exit");
                 return;
             },
         };
