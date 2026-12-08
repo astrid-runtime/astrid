@@ -4,9 +4,10 @@
 //! `astrid:io/poll` publishes the live principal, runtime generation, and
 //! device session here before the wasmtime future runs. Each store owns a
 //! fresh stamp so a preserved resource table is admitted against the store
-//! that polls it. A non-listener poll keeps the session until that call returns. A listener
-//! drops it when device retirement wins the accept, and before parking on
-//! cancellation, so an idle guest cannot stall device retirement.
+//! that polls it. A listener drops the session when device retirement wins
+//! the accept, and before parking on cancellation. Any other parked poll
+//! drops it when retirement wins that wait. Either way an idle guest cannot
+//! stall device retirement until the call returns.
 
 use std::sync::{Arc, Mutex};
 

@@ -31,11 +31,14 @@ use crate::engine::wasm::host_state::HostState;
 /// capsules but never raise it above this hard ceiling.
 const MAX_POLL_LIST: usize = 256;
 
+/// Guest error when the published device session is retired during a wait.
+const CALLER_DEVICE_NOT_CURRENT: &str = "caller device is not current";
+
 fn publish_poll_caller(state: &HostState) -> PollDeviceHold {
     // Take the session before the pollable future runs. `Pollable::ready`
     // cannot see `HostState`. A listener drops it when retirement wins, or
-    // before a cancel park. Other polls hold it until this call returns.
-    // `Ok(None)` stays admitted.
+    // before a cancel park. Any other poll drops it the same way, and again
+    // when this call returns. `Ok(None)` stays admitted.
     let device = state.begin_device_operation();
     let stamp = std::sync::Arc::clone(&state.poll_caller);
     crate::engine::wasm::host_state::PollCallerStamp::publish(
@@ -93,14 +96,16 @@ impl astrid_poll::Host for HostState {
         let runtime_handle = self.runtime_handle.clone();
         let blocking_semaphore = self.blocking_semaphore.clone();
         let cancel = self.effective_cancel_token();
+        let stamp = std::sync::Arc::clone(&self.poll_caller);
+        let table = &mut self.resource_table;
         let result = match util::bounded_block_on_cancellable(
             &runtime_handle,
             &blocking_semaphore,
             &cancel,
-            wasi_async_poll::Host::poll(&mut self.resource_table, pollables),
+            wait_until_ready_or_retired(stamp, wasi_async_poll::Host::poll(table, pollables)),
         ) {
             None => Err(ErrorCode::Cancelled),
-            Some(inner) => inner.map_err(map_inner_err),
+            Some(inner) => inner,
         };
 
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -131,6 +136,27 @@ impl astrid_poll::Host for HostState {
     }
 }
 
+/// End a parked poll when the published device retires.
+///
+/// Retirement is biased over readiness. A caller with no device watches a
+/// future that never fires, so this does not change that wait. The session
+/// itself stays in the stamp until [`PollCallerStamp::retire_live`] or the
+/// call's [`PollDeviceHold`] drops it.
+async fn wait_until_ready_or_retired<T>(
+    stamp: std::sync::Arc<std::sync::Mutex<crate::engine::wasm::host_state::PollCallerStamp>>,
+    wait: impl std::future::Future<Output = Result<T, wasmtime::Error>>,
+) -> Result<T, ErrorCode> {
+    let retirement = crate::engine::wasm::host_state::PollCallerStamp::watch_retirement(&stamp);
+    tokio::select! {
+        biased;
+        () = retirement => {
+            crate::engine::wasm::host_state::PollCallerStamp::retire_live(&stamp);
+            Err(ErrorCode::Unknown(CALLER_DEVICE_NOT_CURRENT.to_string()))
+        }
+        result = wait => result.map_err(map_inner_err),
+    }
+}
+
 /// A listener readiness that retirement completed is not a ready index.
 fn device_retirement_denial<T>(
     state: &HostState,
@@ -139,9 +165,7 @@ fn device_retirement_denial<T>(
     if result.is_ok()
         && crate::engine::wasm::host_state::PollCallerStamp::ended_by_retirement(&state.poll_caller)
     {
-        return Err(ErrorCode::Unknown(
-            "caller device is not current".to_string(),
-        ));
+        return Err(ErrorCode::Unknown(CALLER_DEVICE_NOT_CURRENT.to_string()));
     }
     result
 }
@@ -179,14 +203,16 @@ impl astrid_poll::HostPollable for HostState {
         let runtime_handle = self.runtime_handle.clone();
         let blocking_semaphore = self.blocking_semaphore.clone();
         let cancel = self.effective_cancel_token();
+        let stamp = std::sync::Arc::clone(&self.poll_caller);
+        let table = &mut self.resource_table;
         let result = match util::bounded_block_on_cancellable(
             &runtime_handle,
             &blocking_semaphore,
             &cancel,
-            wasi_async_poll::HostPollable::block(&mut self.resource_table, self_),
+            wait_until_ready_or_retired(stamp, wasi_async_poll::HostPollable::block(table, self_)),
         ) {
             None => Err(ErrorCode::Cancelled),
-            Some(inner) => inner.map_err(map_inner_err),
+            Some(inner) => inner,
         };
 
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);

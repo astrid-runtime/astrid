@@ -872,3 +872,77 @@ async fn denied_accept_releases_a_reserved_socket() {
 async fn denied_poll_accept_releases_a_reserved_socket() {
     denied_call_releases_reserved_socket(true).await;
 }
+
+struct NeverReady {
+    entered: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl wasmtime_wasi::p2::Pollable for NeverReady {
+    async fn ready(&mut self) {
+        self.entered.notify_one();
+        std::future::pending::<()>().await;
+    }
+}
+
+async fn retirement_ends_parked_non_listener(block: bool) {
+    let mut prepared = prepare_idle().await;
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let resource = prepared
+        .state
+        .resource_table
+        .push(NeverReady {
+            entered: Arc::clone(&entered),
+        })
+        .expect("never-ready pollable");
+    let pollable = wasmtime_wasi::p2::subscribe(&mut prepared.state.resource_table, resource)
+        .expect("never-ready subscription");
+    let poll_rep = pollable.rep();
+    let sessions = prepared.state.device_sessions.clone();
+    let principal = prepared.principal.clone();
+    let key = prepared.key.clone();
+    let mut state = prepared.state;
+    let call = tokio::spawn(async move {
+        tokio::task::block_in_place(|| {
+            if block {
+                HostPollable::block(&mut state, Resource::<Pollable>::new_borrow(poll_rep))
+            } else {
+                PollHost::poll(&mut state, vec![Resource::new_borrow(poll_rep)]).map(|_| ())
+            }
+        })
+    });
+    tokio::time::timeout(PARK_BOUND, entered.notified())
+        .await
+        .expect("non-listener poll did not park");
+    let retired = tokio::spawn(async move {
+        sessions
+            .retire(&principal, &key)
+            .await
+            .expect("retire device");
+    });
+    let (retired, call) = tokio::time::timeout(PARK_BOUND, async { tokio::join!(retired, call) })
+        .await
+        .expect("device retirement and the parked non-listener poll did not both finish");
+    retired.expect("retire task");
+    let result = call.expect("poll task");
+    assert!(
+        matches!(result, Err(PollErrorCode::Unknown(ref message)) if message == "caller device is not current"),
+        "parked non-listener poll returned {result:?}"
+    );
+    assert_eq!(
+        prepared.audit.counts(),
+        (0, 0),
+        "a non-listener poll must not record a listener denial"
+    );
+    let _ = pollable;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retirement_ends_parked_non_listener_poll() {
+    retirement_ends_parked_non_listener(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retirement_ends_parked_non_listener_block() {
+    retirement_ends_parked_non_listener(true).await;
+}
