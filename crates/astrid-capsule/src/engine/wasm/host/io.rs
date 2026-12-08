@@ -33,9 +33,9 @@ const MAX_POLL_LIST: usize = 256;
 
 fn publish_poll_caller(state: &HostState) -> PollDeviceHold {
     // Take the session before the pollable future runs. `Pollable::ready`
-    // cannot see `HostState`. The hold keeps that session until this call
-    // returns, so device retirement cannot finish during accept and does not
-    // outlive the poll. `Ok(None)` stays admitted.
+    // cannot see `HostState`. A listener drops it when retirement wins, or
+    // before a cancel park. Other polls hold it until this call returns.
+    // `Ok(None)` stays admitted.
     let device = state.begin_device_operation();
     let stamp = std::sync::Arc::clone(&state.poll_caller);
     crate::engine::wasm::host_state::PollCallerStamp::publish(
@@ -127,8 +127,23 @@ impl astrid_poll::Host for HostState {
             ),
         }
 
-        result
+        device_retirement_denial(self, result)
     }
+}
+
+/// A listener readiness that retirement completed is not a ready index.
+fn device_retirement_denial<T>(
+    state: &HostState,
+    result: Result<T, ErrorCode>,
+) -> Result<T, ErrorCode> {
+    if result.is_ok()
+        && crate::engine::wasm::host_state::PollCallerStamp::ended_by_retirement(&state.poll_caller)
+    {
+        return Err(ErrorCode::Unknown(
+            "caller device is not current".to_string(),
+        ));
+    }
+    result
 }
 
 impl astrid_poll::HostPollable for HostState {
@@ -195,7 +210,7 @@ impl astrid_poll::HostPollable for HostState {
             ),
         }
 
-        result
+        device_retirement_denial(self, result)
     }
 
     fn drop(&mut self, rep: Resource<Pollable>) -> WResult<()> {

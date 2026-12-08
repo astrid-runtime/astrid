@@ -2,24 +2,29 @@
 //!
 //! `TcpListenerBinding::refusal` stays the principal and generation compare.
 //! Beside it, a caller that presents a device must still hold the registration
-//! captured on the message. The returned session is held across accept so
-//! device retirement cannot finish during the effect. The listener is not
-//! pinned to the registration captured at bind: another live device of the
-//! same principal is admitted when its own registration is current.
+//! captured on the message. A fresh accept races that session against the
+//! wait and drops it when retirement wins, so an idle guest cannot stall
+//! device retirement. Reserved delivery does not wait: it holds the session
+//! across the short recheck. The listener is not pinned to the registration
+//! captured at bind: another live device of the same principal is admitted
+//! when its own registration is current.
+
+use std::sync::Arc;
 
 use astrid_core::profile::device_sessions::DeviceSession;
 
 use super::{HostState, TcpListenerBinding, record_net_denied};
 use crate::audit_sink::HostAuditEvent;
 use crate::engine::wasm::bindings::astrid::net::host::ErrorCode;
+use crate::engine::wasm::host_state::PollCallerStamp;
 
 const STALE_DEVICE_REGISTRATION: &str = "listener caller device registration is not active";
 
 /// Admit one listener effect, or audit a single denial.
 ///
-/// `Ok(None)` is a caller with no device. `Ok(Some)` must be held until the
-/// effect returns. The check does not compare the live registration with one
-/// captured at bind.
+/// `Ok(None)` is a caller with no device. `Ok(Some)` is raced with a fresh
+/// accept, or held across a reserved delivery. The check does not compare
+/// the live registration with one captured at bind.
 pub(super) fn admit_listener_device(
     state: &HostState,
     binding: &TcpListenerBinding,
@@ -39,6 +44,11 @@ pub(super) fn admit_listener_device(
     }
 }
 
+/// One denial for a fresh accept that retirement ended before a socket was taken.
+pub(super) fn record_listener_device_denial(state: &HostState, local_addr: &str, peer_addr: &str) {
+    deny(state, local_addr, peer_addr, STALE_DEVICE_REGISTRATION);
+}
+
 fn deny(state: &HostState, local_addr: &str, peer_addr: &str, reason: &str) {
     record_net_denied(
         state,
@@ -48,4 +58,113 @@ fn deny(state: &HostState, local_addr: &str, peer_addr: &str, reason: &str) {
         },
         reason,
     );
+}
+
+/// Outcome of a fresh `accept` raced with device retirement.
+pub(super) enum RacedListenerAccept {
+    Accepted(std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)>),
+    Retired,
+}
+
+/// Outcome of a fresh `poll-accept` raced with device retirement.
+pub(super) enum RacedPollAccept {
+    Accepted(std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)>),
+    TimedOut,
+    Retired,
+}
+
+/// Socket taken by readiness, or a stop that must not be published.
+pub(super) enum ReadinessAccept {
+    Stream(tokio::net::TcpStream, std::net::SocketAddr),
+    Stop,
+}
+
+/// Fresh accept.
+///
+/// `None` keeps today's wait. A session is dropped before this returns,
+/// including when retirement wins, so `retire` can finish while the host call
+/// is still inside `block_on`.
+pub(super) async fn race_listener_accept(
+    device: Option<DeviceSession>,
+    binding: &TcpListenerBinding,
+    listener: Arc<tokio::net::TcpListener>,
+) -> RacedListenerAccept {
+    pause_for_test(binding).await;
+    match device {
+        Some(device) => {
+            let outcome = device.while_live(listener.accept()).await;
+            drop(device);
+            match outcome {
+                Some(result) => RacedListenerAccept::Accepted(result),
+                None => RacedListenerAccept::Retired,
+            }
+        },
+        None => RacedListenerAccept::Accepted(listener.accept().await),
+    }
+}
+
+/// Fresh `poll-accept`. Timeout stays a timeout. Retirement is not a timeout.
+pub(super) async fn race_poll_accept(
+    device: Option<DeviceSession>,
+    binding: &TcpListenerBinding,
+    listener: Arc<tokio::net::TcpListener>,
+    timeout: std::time::Duration,
+) -> RacedPollAccept {
+    pause_for_test(binding).await;
+    let wait = async move { wait_for_accept(listener, timeout).await };
+    match device {
+        Some(device) => {
+            let outcome = device.while_live(wait).await;
+            drop(device);
+            outcome.unwrap_or(RacedPollAccept::Retired)
+        },
+        None => wait.await,
+    }
+}
+
+async fn wait_for_accept(
+    listener: Arc<tokio::net::TcpListener>,
+    timeout: std::time::Duration,
+) -> RacedPollAccept {
+    match tokio::time::timeout(timeout, listener.accept()).await {
+        Ok(result) => RacedPollAccept::Accepted(result),
+        Err(_elapsed) => RacedPollAccept::TimedOut,
+    }
+}
+
+/// Readiness accept.
+///
+/// Cancellation and retirement both stop without a socket. Retirement also
+/// drops the stamp's session so a parked poll does not hold the registry.
+pub(super) async fn accept_for_readiness(
+    binding: &TcpListenerBinding,
+    cancel: &tokio_util::sync::CancellationToken,
+    listener: &tokio::net::TcpListener,
+) -> ReadinessAccept {
+    pause_for_test(binding).await;
+    let retirement = PollCallerStamp::watch_retirement(&binding.poll_caller);
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => ReadinessAccept::Stop,
+        () = retirement => {
+            PollCallerStamp::retire_live(&binding.poll_caller);
+            ReadinessAccept::Stop
+        },
+        result = listener.accept() => match result {
+            Ok((stream, _peer)) if cancel.is_cancelled() || !binding.admits_poll() => {
+                drop(stream);
+                PollCallerStamp::retire_live(&binding.poll_caller);
+                ReadinessAccept::Stop
+            },
+            Ok((stream, peer)) => ReadinessAccept::Stream(stream, peer),
+            Err(_error) => ReadinessAccept::Stop,
+        },
+    }
+}
+
+async fn pause_for_test(binding: &TcpListenerBinding) {
+    #[cfg(test)]
+    binding.pause_before_accept().await;
+    #[cfg(not(test))]
+    let _ = binding;
 }

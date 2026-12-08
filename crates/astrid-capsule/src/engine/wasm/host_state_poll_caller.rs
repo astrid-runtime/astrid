@@ -4,9 +4,9 @@
 //! `astrid:io/poll` publishes the live principal, runtime generation, and
 //! device session here before the wasmtime future runs. Each store owns a
 //! fresh stamp so a preserved resource table is admitted against the store
-//! that polls it. The session stays in the stamp until that poll returns:
-//! dropping it inside the admission check would let device retirement finish
-//! during accept, and keeping it afterwards would stall a later retirement.
+//! that polls it. A non-listener poll keeps the session until that call returns. A listener
+//! drops it when device retirement wins the accept, and before parking on
+//! cancellation, so an idle guest cannot stall device retirement.
 
 use std::sync::{Arc, Mutex};
 
@@ -23,11 +23,14 @@ pub(crate) struct PollCallerStamp {
 ///
 /// `Absent` is a caller with neither fingerprint nor registration, so it is
 /// not a device effect. `Denied` is a captured registration that is not the
-/// active one. `Live` is the session `retire` waits on.
+/// active one, or a session released before a long park. `Live` is the
+/// session `retire` waits on. `Retired` means that session was dropped because
+/// retirement won the wait.
 enum PollDevice {
     Absent,
     Denied,
     Live(DeviceSession),
+    Retired,
 }
 
 impl PollCallerStamp {
@@ -94,9 +97,73 @@ impl PollCallerStamp {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match &guard.device {
             PollDevice::Absent => true,
-            PollDevice::Denied => false,
+            PollDevice::Denied | PollDevice::Retired => false,
             PollDevice::Live(session) => !session.is_retired(),
         }
+    }
+
+    /// Drop a live session before a park that can outlive the caller.
+    ///
+    /// Retirement becomes `Retired`. A session that is still current becomes
+    /// `Denied`: `Absent` would look admitted to the next check. Principal
+    /// and generation stay.
+    pub(crate) fn release_for_park(stamp: &Mutex<Self>) {
+        let mut guard = stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let retired = match &guard.device {
+            PollDevice::Live(session) => Some(session.is_retired()),
+            PollDevice::Absent | PollDevice::Denied | PollDevice::Retired => None,
+        };
+        if let Some(retired) = retired {
+            guard.device = if retired {
+                PollDevice::Retired
+            } else {
+                PollDevice::Denied
+            };
+        }
+    }
+
+    /// Drop the live session after retirement has been signalled.
+    ///
+    /// A session that is still current stays, so a caller change that only
+    /// drops the socket is not reported as device retirement.
+    pub(crate) fn retire_live(stamp: &Mutex<Self>) {
+        let mut guard = stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let retired = match &guard.device {
+            PollDevice::Live(session) => session.is_retired(),
+            PollDevice::Absent | PollDevice::Denied | PollDevice::Retired => false,
+        };
+        if retired {
+            guard.device = PollDevice::Retired;
+        }
+    }
+
+    /// Retirement watch for the published session, or a future that never fires.
+    ///
+    /// The watch is a clone. Dropping it does not release the stamp's session.
+    pub(crate) fn watch_retirement(
+        stamp: &Mutex<Self>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        let guard = stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &guard.device {
+            PollDevice::Live(session) => session.watch_retired(),
+            PollDevice::Absent | PollDevice::Denied | PollDevice::Retired => {
+                Box::pin(std::future::pending())
+            },
+        }
+    }
+
+    /// Whether readiness ended because the caller's device retired.
+    pub(crate) fn ended_by_retirement(stamp: &Mutex<Self>) -> bool {
+        let guard = stamp
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        matches!(guard.device, PollDevice::Retired)
     }
 
     /// Drop the session once the poll that published it has returned.

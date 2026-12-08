@@ -20,7 +20,10 @@ use wasmtime_wasi::p2::{DynPollable, Pollable, subscribe};
 
 use astrid_core::profile::device_sessions::DeviceSession;
 
-use super::tcp_listener_device::admit_listener_device;
+use super::tcp_listener_device::{
+    RacedListenerAccept, RacedPollAccept, ReadinessAccept, accept_for_readiness,
+    admit_listener_device, race_listener_accept, race_poll_accept, record_listener_device_denial,
+};
 use super::{
     HostState, MAX_ACTIVE_STREAMS, PendingTcpAccepted, PendingTcpConnection, TcpListenerBinding,
     TcpListenerSlot, audit_net_accept, map_io_err,
@@ -151,7 +154,7 @@ impl TcpListenerBinding {
     }
 
     #[cfg(test)]
-    async fn pause_before_accept(&self) {
+    pub(super) async fn pause_before_accept(&self) {
         if let Some(gate) = &self.accept_gate {
             gate.pause().await;
         }
@@ -273,34 +276,28 @@ impl Pollable for TcpListenerReadiness {
         let mut slot = pending.connection.lock().await;
         if !self.binding.admits_poll() {
             drop(slot);
+            // The stamp's session would otherwise pin device retirement for
+            // as long as this future stays parked on the instance token.
             // Completing here would wake the guest with nothing to accept.
             // Stay pending until this listener is cancelled. Do not drain a
             // connection that a later admitted poll can still take.
+            crate::engine::wasm::host_state::PollCallerStamp::release_for_park(
+                &self.binding.poll_caller,
+            );
             self.cancel_token.cancelled().await;
             return;
         }
         if slot.is_some() {
             return;
         }
-        #[cfg(test)]
-        self.binding.pause_before_accept().await;
-        let accepted = tokio::select! {
-            biased;
-            () = self.cancel_token.cancelled() => None,
-            result = listener.accept() => Some(result),
-        };
-        let Some(Ok((stream, peer_addr))) = accepted else {
-            return;
-        };
-        // This connection is already off the kernel queue. Completing the
-        // watch tells the guest; parking here would wait for instance
-        // teardown after the socket was dropped. The pre-accept branch stays
-        // pending so a later admitted poll can still take a queued socket.
-        if self.cancel_token.is_cancelled() || !self.binding.admits_poll() {
-            drop(stream);
-            return;
+        // Retirement ends the wait and drops the stamp session. A caller
+        // change still drops the socket and does not publish it.
+        match accept_for_readiness(&self.binding, &self.cancel_token, listener.as_ref()).await {
+            ReadinessAccept::Stop => return,
+            ReadinessAccept::Stream(stream, peer_addr) => {
+                self.publish_reserved(&pending, &mut slot, stream, peer_addr);
+            },
         }
-        self.publish_reserved(&pending, &mut slot, stream, peer_addr);
     }
 }
 
@@ -423,8 +420,9 @@ impl HostState {
         if accepted.reserved {
             self.pause_reserved_delivery(binding);
         }
-        // Checked again after accept. The pre-accept session is still held by
-        // the caller, so retirement cannot finish in the gap this recheck closes.
+        // Checked again after accept. A fresh accept has already dropped its
+        // session; this recheck binds a new one. Reserved delivery still holds
+        // the pre-accept session across this short recheck.
         let _rechecked =
             match admit_listener_device(self, binding, &accepted.local_addr, &accepted.peer_addr) {
                 Ok(device) => device,
@@ -447,24 +445,27 @@ impl HostState {
         &mut self,
         listener: Arc<tokio::net::TcpListener>,
         binding: &TcpListenerBinding,
+        device: Option<DeviceSession>,
     ) -> Result<DeliveredTcp, ErrorCode> {
         self.recv_yielded = true;
+        let endpoint = listener_endpoint(&listener);
         let runtime = self.runtime_handle.clone();
         let semaphore = self.blocking_semaphore.clone();
         let cancel = self.effective_cancel_token();
-        #[cfg(test)]
-        let pause_binding = binding.clone();
-        #[cfg(not(test))]
-        let _ = binding;
+        let binding = binding.clone();
         let accepted =
             util::bounded_block_on_cancellable(&runtime, &semaphore, &cancel, async move {
-                #[cfg(test)]
-                pause_binding.pause_before_accept().await;
-                listener.accept().await
+                race_listener_accept(device, &binding, listener).await
             });
         match accepted {
-            Some(Ok((stream, peer_addr))) => Ok(DeliveredTcp::fresh(stream, peer_addr)),
-            Some(Err(error)) => Err(map_io_err(error)),
+            Some(RacedListenerAccept::Accepted(Ok((stream, peer_addr)))) => {
+                Ok(DeliveredTcp::fresh(stream, peer_addr))
+            },
+            Some(RacedListenerAccept::Accepted(Err(error))) => Err(map_io_err(error)),
+            Some(RacedListenerAccept::Retired) => {
+                record_listener_device_denial(self, &endpoint, UNACCEPTED_PEER);
+                Err(ErrorCode::CapabilityDenied)
+            },
             None => Err(ErrorCode::Closed),
         }
     }
@@ -473,27 +474,30 @@ impl HostState {
         &mut self,
         listener: Arc<tokio::net::TcpListener>,
         binding: &TcpListenerBinding,
+        device: Option<DeviceSession>,
         timeout_ms: u64,
     ) -> Result<Option<DeliveredTcp>, ErrorCode> {
         self.recv_yielded = true;
+        let endpoint = listener_endpoint(&listener);
         let runtime = self.runtime_handle.clone();
         let semaphore = self.blocking_semaphore.clone();
         let cancel = self.effective_cancel_token();
         let timeout = std::time::Duration::from_millis(timeout_ms);
-        #[cfg(test)]
-        let pause_binding = binding.clone();
-        #[cfg(not(test))]
-        let _ = binding;
+        let binding = binding.clone();
         let accepted =
             util::bounded_block_on_cancellable(&runtime, &semaphore, &cancel, async move {
-                #[cfg(test)]
-                pause_binding.pause_before_accept().await;
-                tokio::time::timeout(timeout, listener.accept()).await
+                race_poll_accept(device, &binding, listener, timeout).await
             });
         match accepted {
-            Some(Ok(Ok((stream, peer_addr)))) => Ok(Some(DeliveredTcp::fresh(stream, peer_addr))),
-            Some(Ok(Err(error))) => Err(map_io_err(error)),
-            Some(Err(_)) => Ok(None),
+            Some(RacedPollAccept::Accepted(Ok((stream, peer_addr)))) => {
+                Ok(Some(DeliveredTcp::fresh(stream, peer_addr)))
+            },
+            Some(RacedPollAccept::Accepted(Err(error))) => Err(map_io_err(error)),
+            Some(RacedPollAccept::TimedOut) => Ok(None),
+            Some(RacedPollAccept::Retired) => {
+                record_listener_device_denial(self, &endpoint, UNACCEPTED_PEER);
+                Err(ErrorCode::CapabilityDenied)
+            },
             None => Err(ErrorCode::Closed),
         }
     }
@@ -549,14 +553,16 @@ fn allocate_tcp_readiness(
 impl HostTcpListener for HostState {
     fn accept(&mut self, self_: Resource<TcpListener>) -> Result<Resource<TcpStream>, ErrorCode> {
         self.rearm_resumed_invocation_token();
-        let ((listener, pending, _, binding), _device) = self.admitted_tcp_listener(self_.rep())?;
+        let ((listener, pending, _, binding), device) = self.admitted_tcp_listener(self_.rep())?;
         let accepted = match self.admit_tcp_accept(pending)? {
             TcpAcceptAdmission::Full => return Err(ErrorCode::Quota),
             TcpAcceptAdmission::Reserved(connection) => {
+                // Delivery does not wait. Hold the session across that recheck.
+                let _device = device;
                 self.recv_yielded = true;
                 DeliveredTcp::reserved(connection)
             },
-            TcpAcceptAdmission::Fresh => self.accept_fresh_tcp(listener, &binding)?,
+            TcpAcceptAdmission::Fresh => self.accept_fresh_tcp(listener, &binding, device)?,
         };
         self.deliver_tcp_accept(&binding, accepted)
     }
@@ -567,10 +573,11 @@ impl HostTcpListener for HostState {
         timeout_ms: u64,
     ) -> Result<Option<Resource<TcpStream>>, ErrorCode> {
         self.rearm_resumed_invocation_token();
-        let ((listener, pending, _, binding), _device) = self.admitted_tcp_listener(self_.rep())?;
+        let ((listener, pending, _, binding), device) = self.admitted_tcp_listener(self_.rep())?;
         match self.admit_tcp_accept(pending)? {
             TcpAcceptAdmission::Full => return Err(ErrorCode::Quota),
             TcpAcceptAdmission::Reserved(connection) => {
+                let _device = device;
                 self.recv_yielded = true;
                 return self
                     .deliver_tcp_accept(&binding, DeliveredTcp::reserved(connection))
@@ -578,7 +585,7 @@ impl HostTcpListener for HostState {
             },
             TcpAcceptAdmission::Fresh => {},
         }
-        self.poll_fresh_tcp(listener, &binding, timeout_ms)?
+        self.poll_fresh_tcp(listener, &binding, device, timeout_ms)?
             .map(|accepted| self.deliver_tcp_accept(&binding, accepted))
             .transpose()
     }
