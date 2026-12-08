@@ -265,6 +265,31 @@ async fn launch_handshake_failure_releases_projection_lock_before_stop() {
     .expect("projection lock must be free while STOP handles a handshake failure");
     drop(guard);
 
+    let roots = fixture.kernel.astrid_home.run_dir().join("process-storage");
+    let root = std::fs::read_dir(roots)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("provider-workspace.json")).unwrap())
+            .unwrap();
+    assert_eq!(receipt["version"], 1);
+    assert_eq!(
+        receipt["projection"],
+        serde_json::json!(
+            uuid::Uuid::parse_str(root.file_name().unwrap().to_str().unwrap()).unwrap()
+        )
+    );
+    let pid = u32::try_from(receipt["pid"].as_u64().unwrap()).unwrap();
+    assert_eq!(
+        receipt["start"],
+        serde_json::json!(parent_start_identity(pid).unwrap())
+    );
+    assert!(!root.join("provider-owner.json").exists());
+    assert!(receipt.get("token").is_none());
+
     let calls_before_retry = fixture.broker.launch_calls();
     let retry = {
         let broker = Arc::clone(&fixture.broker);
