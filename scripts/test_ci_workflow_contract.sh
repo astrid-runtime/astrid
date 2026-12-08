@@ -24,12 +24,49 @@ end
 fail("workflow root must be a mapping") unless workflow.is_a?(Hash)
 
 audit_steps = workflow.fetch("jobs").fetch("audit").fetch("steps")
-unless audit_steps.any? { |step| step["run"] == "cargo audit --file Cargo.lock" }
-  fail("security audit must inspect Cargo.lock directly")
+
+# The audit job inspects every lockfile git tracks, not only the root one:
+# the e2e fixtures are separate workspaces. The step must enumerate the
+# files itself, pass each one quoted, and fail when it finds none, so a
+# discovery miss cannot audit nothing and stay green.
+def audit_error(steps)
+  runs = steps.map { |step| step["run"] if step["run"].to_s.include?("cargo audit --file") }.compact
+  return "security audit must run cargo audit --file" if runs.empty?
+  return "security audit must run cargo audit --file in exactly one step" if runs.length != 1
+  run = runs.first
+  return "security audit must enumerate tracked lockfiles with git ls-files" unless run.include?("git ls-files")
+  return "security audit must select Cargo.lock paths explicitly" unless run.include?("Cargo\\.lock")
+  return 'security audit must pass each lockfile quoted: cargo audit --file "$lock"' unless run.include?('cargo audit --file "$lock"')
+  return "security audit must fail when no lockfile is found" unless run.match?(/exit 1/)
+  if steps.any? { |step| step.fetch("uses", "").to_s.start_with?("rustsec/audit-check@") }
+    return "security audit must not depend on check-publication permissions"
+  end
+  nil
 end
-if audit_steps.any? { |step| step.fetch("uses", "").start_with?("rustsec/audit-check@") }
-  fail("security audit must not depend on check-publication permissions")
+
+audit_message = audit_error(audit_steps)
+fail(audit_message) if audit_message
+
+# Mutated parsed workflows must fail through the same validator (not a mirror check).
+spoof_root = Marshal.load(Marshal.dump(audit_steps))
+spoof_root.each do |step|
+  step["run"] = "cargo audit --file Cargo.lock" if step["run"].to_s.include?("cargo audit --file")
 end
+fail("root-only audit spoof must fail the contract") if audit_error(spoof_root).nil?
+
+spoof_open = Marshal.load(Marshal.dump(audit_steps))
+spoof_open.each do |step|
+  next unless step["run"].to_s.include?("cargo audit --file")
+  step["run"] = "for lock in $(git ls-files | grep -E '(^|/)Cargo\\.lock$'); do cargo audit --file \"$lock\"; done"
+end
+fail("unguarded audit loop spoof must fail the contract") if audit_error(spoof_open).nil?
+
+spoof_unquoted = Marshal.load(Marshal.dump(audit_steps))
+spoof_unquoted.each do |step|
+  next unless step["run"].to_s.include?("cargo audit --file")
+  step["run"] = "git ls-files | grep -E '(^|/)Cargo\\.lock$' || exit 1\nfor lock in $(git ls-files); do cargo audit --file $lock; done"
+end
+fail("unquoted audit loop spoof must fail the contract") if audit_error(spoof_unquoted).nil?
 
 concurrency = workflow.fetch("concurrency") do
   fail("missing top-level concurrency block")
