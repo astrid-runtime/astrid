@@ -219,3 +219,96 @@ async fn dropping_a_store_releases_an_unsigned_adapter_connection() {
     drop(state);
     assert_eq!(net.load(Ordering::Relaxed), 0);
 }
+
+/// Production load copies the context publisher into every store it builds.
+/// A hand-built `HostState` does not exercise that copy: dropping either
+/// clone leaves this connect off the accounting observer.
+#[tokio::test]
+async fn context_publisher_reaches_the_store_built_by_load() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::engine::ExecutionEngine;
+    use crate::engine::wasm::WasmEngine;
+
+    let wasm = wat::parse_str("(component)").expect("component");
+    let capsule_dir = tempfile::tempdir().expect("capsule dir");
+    let workspace = tempfile::tempdir().expect("workspace");
+    std::fs::write(
+        capsule_dir.path().join("Capsule.toml"),
+        "[package]\nname = \"lifecycle-handoff\"\nversion = \"1.0.0\"\n\n[[component]]\nid = \"main\"\nfile = \"component.wasm\"\n",
+    )
+    .expect("manifest");
+    std::fs::write(capsule_dir.path().join("component.wasm"), &wasm).expect("component");
+    let wasm_hash = blake3::hash(&wasm).to_hex().to_string();
+    std::fs::write(
+        capsule_dir.path().join("meta.json"),
+        serde_json::json!({"wasm_hash": wasm_hash}).to_string(),
+    )
+    .expect("metadata");
+    std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(workspace.path())
+        .status()
+        .expect("git init keeps load off the operator home");
+
+    let manifest = crate::discovery::load_manifest(&capsule_dir.path().join("Capsule.toml"))
+        .expect("manifest loads");
+    let limits = crate::engine::wasm::limits::CapsuleRuntimeLimits {
+        instance_pool_size: 2,
+        ..crate::engine::wasm::limits::CapsuleRuntimeLimits::default()
+    };
+    let mut engine = WasmEngine::new(
+        manifest,
+        capsule_dir.path().to_path_buf(),
+        crate::FuelLedger::default(),
+        crate::FuelRateLimiter::default(),
+        crate::MemoryLedger::default(),
+        limits,
+        crate::engine::wasm::limits::HttpLimits::default(),
+    );
+    let (bus, publisher, registration) = astrid_events::EventBus::with_client_lifecycle(128);
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&hits);
+    registration.observe("context-store-handoff", move |event| {
+        let astrid_events::AstridEvent::Ipc { message, .. } = event else {
+            return;
+        };
+        if message.topic.as_str() == "client.v1.connect" {
+            seen.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    let kv = astrid_storage::ScopedKvStore::new(
+        Arc::new(astrid_storage::MemoryKvStore::new()),
+        "lifecycle-handoff",
+    )
+    .expect("kv");
+    let ctx = crate::context::CapsuleContext::new(
+        PrincipalId::new("lifecycle-handoff").expect("principal"),
+        workspace.path().to_path_buf(),
+        None,
+        kv,
+        Arc::new(bus),
+        None,
+    )
+    .with_client_lifecycle(publisher);
+    engine.load(&ctx).await.expect("production factory loads");
+    let (state, _other) = engine
+        .pool
+        .as_ref()
+        .expect("pooled capsule")
+        .two_factory_states();
+    let principal = PrincipalId::new("claude-code").expect("principal");
+    register_and_emit_connect(&state, 7, principal.clone());
+    assert_eq!(hits.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        state
+            .client_connections
+            .get(&7)
+            .expect("recorded connect")
+            .as_str(),
+        principal.as_str()
+    );
+    drop(state);
+    engine.unload().await.expect("unload");
+}
