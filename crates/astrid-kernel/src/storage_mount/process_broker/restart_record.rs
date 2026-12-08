@@ -86,24 +86,17 @@ impl LaunchRecord {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn report_native_mounts(&self, root: &Path, table: Option<&MountTable>) -> bool {
-        // Resolve only the recorded root. Looking up a child through the
-        // filesystem can block when its userspace provider has gone away.
-        let canonical = std::fs::canonicalize(root).ok();
-        let observe = |name| {
-            table
-                .zip(canonical.as_ref())
-                .map(|(table, root)| table.at(&root.join(name)))
-        };
+    fn report_native_mounts(&self, canonical_root: &Path, table: &MountTable) -> bool {
+        // Keep all decisions in this pass on the same root and snapshot.
+        // Resolving a path again could enter an intervening provider mount.
+        let observe = |name| table.at(&canonical_root.join(name));
         let workspace = observe(WORKSPACE_MOUNTPOINT);
         let owner_home = observe(OWNER_MOUNTPOINT);
         let fleet_shared = self
             .mountpoints
             .fleet_shared
             .map(|_| observe(SHARED_MOUNTPOINT));
-        let subtree_mounted = table
-            .zip(canonical.as_ref())
-            .map(|(table, root)| table.has_mount_in_subtree(root));
+        let subtree_mounted = table.has_mount_in_subtree(canonical_root);
         tracing::warn!(
             projection = %self.projection,
             ?subtree_mounted,
@@ -112,10 +105,10 @@ impl LaunchRecord {
             ?fleet_shared,
             "Observed retained projection paths in the native mount table"
         );
-        subtree_mounted == Some(false)
-            && workspace == Some(MountObservation::Absent)
-            && owner_home == Some(MountObservation::Absent)
-            && fleet_shared.is_none_or(|status| status == Some(MountObservation::Absent))
+        !subtree_mounted
+            && workspace == MountObservation::Absent
+            && owner_home == MountObservation::Absent
+            && fleet_shared.is_none_or(|status| status == MountObservation::Absent)
     }
 
     fn observe_parent(&self) -> ProcessObservation {
@@ -393,7 +386,7 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
                         );
                     }
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    if !record.report_native_mounts(&root, Some(&mounts)) {
+                    if !record.report_native_mounts(&canonical_root, &mounts) {
                         continue;
                     }
                     tracing::warn!(
