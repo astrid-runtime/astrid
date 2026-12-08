@@ -718,3 +718,50 @@ async fn occupied_dynamic_name_is_refused_before_verification() {
         .expect("original remains");
     assert_eq!(current.config().command.as_deref(), Some("echo"));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn startup_handshake_uses_the_bounded_catalog_fetch() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let pid_file = temp.path().join("descendant.pid");
+    let executable = std::env::current_exe().expect("current test executable");
+    let config = reluctant_fixture_config(&executable, &pid_file);
+    let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+    let registration = manager
+        .register("alias", config)
+        .await
+        .expect("register the real fixture");
+    // Two bytes still pay for the retained `[]` and leave a two-byte page
+    // budget. The fixture's empty tools page is larger, so this startup must
+    // fail closed. A one-byte limit never reaches `tools/list`.
+    let mut cleanup = LiveFixtureGuard::new({
+        let manager = Arc::clone(&manager);
+        let registration = Arc::clone(&registration);
+        tokio::spawn(async move {
+            // The limit does not cross `spawn`, and the handshake future is
+            // boxed so this task stays under the large-future lint.
+            Box::pin(crate::catalog_fetch::with_frame_limit(2, async move {
+                manager.connect_server(&registration, handler(), None).await
+            }))
+            .await
+        })
+    });
+    let descendant = wait_for_descendant_pid(&pid_file).await;
+    cleanup.watch(descendant);
+    let result = tokio::time::timeout(Duration::from_secs(30), cleanup.take_task())
+        .await
+        .expect("handshake finishes")
+        .expect("connect task");
+    let error = result.expect_err("the bounded catalog fetch must reject the empty page");
+    assert!(
+        error
+            .to_string()
+            .contains("MCP tool catalog exceeds the aggregate stdio frame budget"),
+        "startup did not apply the frame budget: {error}"
+    );
+    assert!(
+        manager.registration("alias").await.is_none(),
+        "a catalog that exceeds the startup budget must not stay registered"
+    );
+    assert_process_terminated(descendant);
+}
