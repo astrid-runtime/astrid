@@ -15,6 +15,8 @@ mod process_identity;
 #[cfg(any(unix, windows))]
 use process_identity::parent_start_identity;
 #[cfg(any(unix, windows))]
+mod cleanup_progress;
+#[cfg(any(unix, windows))]
 mod process_cleanup;
 #[cfg(any(unix, windows))]
 mod process_stop;

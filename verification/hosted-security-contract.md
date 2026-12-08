@@ -862,6 +862,9 @@ The native socket, private input, paired-device removal, and runtime/storage ref
 The process projection cache checks that the last released reference still
 belongs to the cached projection before starting final cleanup. Both ordinary
 cleanup and retry check the successful cleanup observation and exact cached
-allocation before removing the row. Rust supplies the reference count and
-pointer identity under the cache lock. Provider completion and physical
-resource cleanup remain native adapter obligations.
+allocation before removing the row. The cleanup state carries checked stage
+tokens from provider stop through unmount and lease revocation to root removal.
+The cache receives success only after those observations succeed. Rust supplies
+the reference count and pointer identity under the cache lock. The native
+adapters still supply the observations, including physical provider exit and
+resource removal.

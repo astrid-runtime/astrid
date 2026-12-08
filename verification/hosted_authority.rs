@@ -948,3 +948,6 @@ mod audit_principal_uid;
 
 #[path = "../crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs"]
 mod process_projection_release;
+
+#[path = "../crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"]
+mod process_cleanup_progress;

@@ -3,8 +3,8 @@
 use std::path::Path;
 use std::time::Duration;
 
-use super::process_stop::stop_process_provider;
 use super::{Arc, Kernel, PathBuf, PrincipalId, StorageMountId};
+use super::{cleanup_progress, process_stop::stop_process_provider};
 use crate::storage_mount::retire_projection_mounts;
 
 #[cfg(test)]
@@ -47,25 +47,29 @@ pub(super) async fn cleanup_projection_state(
     if state.cleaned {
         return true;
     }
-    if !stop_projection_providers(&mut state).await {
+    let Some(providers) = cleanup_progress::stopped(stop_projection_providers(&mut state).await)
+    else {
         return false;
-    }
-    if !unmount_projection_mounts(&state).await {
+    };
+    let Some(unmounted) =
+        cleanup_progress::unmounted(&providers, unmount_projection_mounts(&state).await)
+    else {
         return false;
-    }
+    };
     let Some(kernel) = state.kernel.upgrade() else {
         tracing::error!("kernel shut down before process storage projection leases were revoked");
         return false;
     };
-    if !revoke_projection_leases(&kernel, &state).await {
+    let Some(revoked) =
+        cleanup_progress::revoked(&unmounted, revoke_projection_leases(&kernel, &state).await)
+    else {
         return false;
-    }
-    if let Err(error) = std::fs::remove_dir_all(&state.mount_root) {
+    };
+    let removed = std::fs::remove_dir_all(&state.mount_root).map_err(|error| {
         tracing::error!(%error, "failed to remove process storage projection root");
-        return false;
-    }
-    state.cleaned = true;
-    true
+    });
+    state.cleaned = cleanup_progress::complete(&revoked, removed.is_ok());
+    state.cleaned
 }
 
 async fn stop_projection_providers(state: &mut ProjectionCleanupState) -> bool {
