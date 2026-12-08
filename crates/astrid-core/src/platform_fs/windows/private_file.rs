@@ -56,13 +56,7 @@ pub(in crate::platform_fs) fn read_private_file_to_string(path: &Path) -> io::Re
 /// or staging, flushing, or publishing fails.
 pub fn atomic_create_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     validate_local_absolute_path(path)?;
-    let name = path.file_name().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "private file has no final component",
-        )
-    })?;
-    validate_relative_component(name)?;
+    validate_relative_component(validate_destination_name(path)?)?;
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "private file has no parent"))?;
@@ -81,17 +75,7 @@ pub fn atomic_create_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     )
 }
 
-pub(in crate::platform_fs) fn atomic_write_private_file(
-    path: &Path,
-    bytes: &[u8],
-) -> io::Result<()> {
-    validate_local_absolute_path(path)?;
-    let parent = path.parent().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "private Windows file has no parent directory",
-        )
-    })?;
+fn validate_destination_name(path: &Path) -> io::Result<&OsStr> {
     let target_name = path.file_name().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -108,6 +92,21 @@ pub(in crate::platform_fs) fn atomic_write_private_file(
             "private file name conflicts with Astrid recovery metadata",
         ));
     }
+    Ok(target_name)
+}
+
+pub(in crate::platform_fs) fn atomic_write_private_file(
+    path: &Path,
+    bytes: &[u8],
+) -> io::Result<()> {
+    validate_local_absolute_path(path)?;
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "private Windows file has no parent directory",
+        )
+    })?;
+    validate_destination_name(path)?;
     let guard = TrustedPathGuard::capture(parent)?;
     guard.verify_contract(BoundaryContract::ExactPrivateDirectory)?;
     let _transaction_lock = acquire_private_file_transaction_lock(parent, &guard)?;

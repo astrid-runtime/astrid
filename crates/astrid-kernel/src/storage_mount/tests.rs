@@ -518,7 +518,7 @@ async fn private_mount_manifest_and_callback_endpoint_are_owner_scoped() {
     };
 
     let manifest_path = private_root.join("lease.json");
-    write_private_manifest(&manifest_path, &lease).unwrap();
+    publish_issued_manifest(&manifest_path, &lease).unwrap();
     let listener = bind_private_listener(&lease.callback_path).unwrap();
 
     astrid_core::platform_fs::validate_private_file(&manifest_path).unwrap();

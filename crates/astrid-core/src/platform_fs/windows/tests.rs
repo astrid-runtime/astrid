@@ -774,9 +774,15 @@ fn new_private_file_publication_leaves_only_the_live_file() {
 
     let error = atomic_create_private_file(&path, b"replacement").unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
-    let stream = root.path().join("lease.json:unexpected");
-    let error = atomic_create_private_file(&stream, b"stream").unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    for name in [
+        "lease.json:unexpected",
+        ".ASTRID-PRIVATE.future",
+        PRIVATE_FILE_TRANSACTION_JOURNAL,
+        PRIVATE_FILE_TRANSACTION_LOCK,
+    ] {
+        let error = atomic_create_private_file(&root.path().join(name), b"invalid").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
     assert_eq!(std::fs::read(&path).unwrap(), b"published");
     std::fs::remove_file(path).unwrap();
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
