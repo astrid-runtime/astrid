@@ -275,7 +275,8 @@ async fn launch_handshake_failure_releases_projection_lock_before_stop() {
     let receipt: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("provider-workspace.json")).unwrap())
             .unwrap();
-    assert_eq!(receipt["version"], 1);
+    assert_eq!(receipt["version"], 2);
+    assert_eq!(receipt["role"], "workspace");
     assert_eq!(
         receipt["projection"],
         serde_json::json!(
