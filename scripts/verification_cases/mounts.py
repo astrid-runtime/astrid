@@ -18,6 +18,16 @@ from .common import (
 def consumer_defects():
     retirement = Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs")
     yield (
+        "mount callback reply can lose its backend error",
+        LEASE_CALLBACK,
+        lambda text: replace_once(
+            text,
+            "result matches Err(error) ==> failure.ensures((error,), reply),",
+            "result matches Err(error) ==> true,",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    yield (
         "mount filesystem completion can omit its dirty update",
         LEASE_CALLBACK,
         lambda text: replace_once(

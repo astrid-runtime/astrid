@@ -1176,10 +1176,9 @@ fn execute_prepared_filesystem(
             state.dirty.store(dirty, Ordering::Release);
         }
     });
-    match result {
-        Ok(success) => StorageFilesystemOutcomeV1::Success(success),
-        Err(error) => map_filesystem_error(&error),
-    }
+    lease_authority::callback::render_result(result, StorageFilesystemOutcomeV1::Success, |error| {
+        map_filesystem_error(&error)
+    })
 }
 
 fn execute_home_mount(

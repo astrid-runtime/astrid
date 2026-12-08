@@ -343,7 +343,10 @@ checked synchronous handoff invokes its sink with the admitted work and a
 borrow of the guard. The sink performs the filesystem operation and publishes
 the dirty bit before returning. A checked completion passes the selected dirty
 update to the native atomic store adapter and returns the exact backend
-result. Failed operations and reads pass no update. The trace consumer connects
+result. Failed operations and reads pass no update. The checked renderer passes
+that result's exact payload to the corresponding success or error adapter.
+Native error formatting and wire encoding remain adapter obligations.
+The trace consumer connects
 the sink's result to the issued scope and operation under the observed phase,
 liveness and credential conditions.
 

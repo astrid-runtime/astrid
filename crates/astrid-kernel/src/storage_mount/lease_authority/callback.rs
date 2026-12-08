@@ -5,6 +5,24 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Render the selected result through its matching wire adapter.
+pub(crate) fn render_result<S, E, Reply, Success, Failure>(
+    result: Result<S, E>, success: Success, failure: Failure,
+) -> (reply: Reply)
+    where Success: FnOnce(S) -> Reply, Failure: FnOnce(E) -> Reply,
+    requires
+        result matches Ok(value) ==> success.requires((value,)),
+        result matches Err(error) ==> failure.requires((error,)),
+    ensures
+        result matches Ok(value) ==> success.ensures((value,), reply),
+        result matches Err(error) ==> failure.ensures((error,), reply),
+{
+    match result {
+        Ok(value) => success(value),
+        Err(error) => failure(error),
+    }
+}
+
 /// Advance only over the bytes reported written by a successful poll.
 pub(crate) fn reply_remainder(bytes: &[u8], written: usize) -> (out: Option<&[u8]>)
     ensures
