@@ -111,24 +111,32 @@ mod tests {
         )
     }
 
-    #[tokio::test]
-    async fn read_authority_inspects_but_cannot_manage_another_lease() {
-        let temporary = tempfile::tempdir().unwrap();
-        let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
-        let kernel = std::sync::Arc::new(crate::test_kernel_with_home(home).await);
-        let owner = PrincipalId::default();
-        let lease = crate::storage_mount::issue_lease(
-            &kernel,
+    async fn issue_admin_mount(
+        kernel: &Arc<crate::Kernel>,
+        owner: &PrincipalId,
+        root: &std::path::Path,
+    ) -> astrid_core::storage_filesystem::StorageMountLeaseV1 {
+        crate::storage_mount::issue_lease(
+            kernel,
             owner.clone(),
             true,
             astrid_core::storage_provider::StorageProviderViewV1::Admin,
             astrid_core::storage_filesystem::StorageFilesystemTargetV1::OwnerRoot,
             astrid_core::storage_provider::StorageProviderAccessV1::ReadOnly,
-            "read-capability-test".to_owned(),
-            temporary.path().join("mount"),
+            "admin-mount-test".to_owned(),
+            root.join("mount"),
         )
         .await
-        .unwrap();
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn read_authority_inspects_but_cannot_manage_another_lease() {
+        let temporary = tempfile::tempdir().unwrap();
+        let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+        let kernel = Arc::new(crate::test_kernel_with_home(home).await);
+        let owner = PrincipalId::default();
+        let lease = issue_admin_mount(&kernel, &owner, temporary.path()).await;
 
         let reader = PrincipalId::new("reader").unwrap();
         let authorization = AuthorizedRequest {
@@ -184,7 +192,15 @@ mod tests {
         )
         .await;
         assert!(denied(&revoke));
+    }
 
+    #[tokio::test]
+    async fn owner_revoke_reports_cleanup_failure_then_confirms_removal() {
+        let temporary = tempfile::tempdir().unwrap();
+        let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+        let kernel = Arc::new(crate::test_kernel_with_home(home).await);
+        let owner = PrincipalId::default();
+        let lease = issue_admin_mount(&kernel, &owner, temporary.path()).await;
         let retained = lease.resource_path.join("retained");
         std::fs::write(&retained, b"keep").unwrap();
         let blocked = dispatch(

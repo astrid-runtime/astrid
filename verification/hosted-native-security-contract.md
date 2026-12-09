@@ -936,9 +936,13 @@ token and compares that digest with the replacement's issued digest. The
 proof obtains the installed digest from the checked issuance helper, then
 follows the original V2 request ID, credential and operation through
 decoding and admission. Distinct digest bytes yield an unauthorized result
-on the live replacement before dispatch chooses an operation. The proof
-assumes native hash and token generation behavior and correctness of the
-constant-time comparison.
+on the live replacement before dispatch chooses an operation. The restart
+consumer also carries the confirmed revocation ID through fresh table
+admission and checks the missing-ID refusal. For the old credential on the
+replacement listener, it calls the production V2 refusal renderer and checks
+the listener and request ID, the `unauthorized` code and the exact diagnostic.
+The proof assumes native hash and token generation behavior and correctness
+of the constant-time comparison.
 After acknowledgement, the old gate remains sealed and empty for any
 number of later attempts to admit a backend operation or poll a reply.
 Before sealing, the checked reply classifier permits only the exact fixed
