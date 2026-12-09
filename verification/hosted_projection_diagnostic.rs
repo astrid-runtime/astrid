@@ -65,4 +65,14 @@ fn recovery_uses_exact_inventory<I, N: ?Sized, Observe: FnOnce(&I, &N) -> Option
     crate::process_restart_identity::observe_inventory(root, names, observe)
 }
 
+fn recovery_observes_exact_empty_child<I, N: ?Sized, Observe: FnOnce(&I, &N, &I) -> Option<bool>>(
+    root: &I, name: &N, child: &I, observe: Observe,
+) -> (result: (bool, Option<bool>))
+    requires observe.requires((root, name, child)),
+    ensures observe.ensures((root, name, child), result.1),
+        result.0 == (result.1 == Some(true)),
+{
+    crate::process_restart_identity::observe_empty_mountpoint(root, name, child, observe)
+}
+
 }

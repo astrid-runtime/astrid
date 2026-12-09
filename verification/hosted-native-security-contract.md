@@ -379,8 +379,10 @@ original child directory, relative to the recorded private root. Missing,
 replaced, nonempty, or cross-mount directories supply no positive evidence.
 On Windows the guarded relative directory open rejects reparse points. The
 adapter checks private ACLs, compares the full file identity and reads the
-directory through the same handle. The checked combination requires every
-applicable role on both platforms. The root inventory comparison uses the same held directory for its native
+directory through the same handle. The checked emptiness decision passes the
+recorded root identity, child name, and child identity to that adapter. It
+requires a positive observation for every applicable role on both platforms.
+The root inventory comparison uses the same held directory for its native
 identity and its name enumeration. It requires the launch record, the
 workspace and owner mountpoints and their provider receipts, and includes
 the Fleet mountpoint and receipt only for Fleet projections. The native

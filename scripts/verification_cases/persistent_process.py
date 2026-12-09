@@ -13,6 +13,14 @@ def defects():
         ),
         Path("verification/hosted_projection_diagnostic.rs"),
     )
+    yield (
+        "restart emptiness loses the exact native child observation",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(
+            source, "ensures observe.ensures((root, name, child), result.1),", "ensures",
+        ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
     persistent = Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent")
     process_trace = Path("verification/hosted_process_selection.rs")
     disposal = persistent / "reap.rs"

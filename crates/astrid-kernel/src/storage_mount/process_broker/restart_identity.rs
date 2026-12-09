@@ -291,6 +291,18 @@ pub(super) fn all_recorded_processes_gone(
         && (!has_shared || provider_instance_is_gone(shared))
 }
 
+/// Accept emptiness only from an observation of the exact recorded child.
+pub(super) fn observe_empty_mountpoint<I, N: ?Sized, Observe: FnOnce(&I, &N, &I) -> Option<bool>>(
+    root: &I, name: &N, child: &I, observe: Observe,
+) -> (result: (bool, Option<bool>))
+    requires observe.requires((root, name, child)),
+    ensures observe.ensures((root, name, child), result.1),
+        result.0 == (result.1 == Some(true)),
+{
+    let observation = observe(root, name, child);
+    (observation == Some(true), observation)
+}
+
 /// Require both private original directories and the Fleet directory when present.
 pub(super) fn original_mountpoints_empty(
     workspace: bool, owner: bool, shared: Option<bool>,

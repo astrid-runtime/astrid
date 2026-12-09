@@ -112,14 +112,19 @@ impl LaunchRecord {
     }
 
     fn has_original_empty_mountpoints(&self, root: &Path) -> bool {
-        let empty = |name, identity| {
-            astrid_core::platform_fs::observe_empty_private_child_directory(
-                root,
-                self.root_identity,
+        let empty = |name: &str, identity| {
+            super::restart_identity::observe_empty_mountpoint(
+                &self.root_identity,
                 name,
-                identity,
+                &identity,
+                |parent: &DirectoryIdentity, name: &str, child: &DirectoryIdentity| {
+                    astrid_core::platform_fs::observe_empty_private_child_directory(
+                        root, *parent, name, *child,
+                    )
+                    .ok()
+                },
             )
-            .is_ok_and(|empty| empty)
+            .0
         };
         super::restart_identity::original_mountpoints_empty(
             empty(WORKSPACE_MOUNTPOINT, self.mountpoints.workspace),
