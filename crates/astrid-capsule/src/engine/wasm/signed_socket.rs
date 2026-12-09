@@ -83,13 +83,29 @@ impl SignedSocket {
         if live.session.is_retired() || state.client_lifecycle.is_none() {
             return false;
         }
-        // Holding live across both the event and installation orders the
+        // Holding `live` across publication and installation orders the
         // matching disconnect before device retirement can acknowledge.
-        // `client_lifecycle` is checked above so `SignedLifecycle::connect`
-        // is not reached without its publisher.
-        live.lifecycle.get_or_init(|| {
+        // `OnceLock::get_or_try_init` is still unstable (`once_cell_try`), so
+        // a refusal returns before `set` and leaves the slot empty. A later
+        // attempt can still install. `Drop` of an uninstalled owner would
+        // emit a disconnect for a connect the bus never accepted.
+        if live.lifecycle.get().is_some() {
+            return true;
+        }
+        let Some(lifecycle) =
             SignedLifecycle::connect(state, self.authority.identity.principal.clone())
-        });
+        else {
+            tracing::warn!(
+                principal = %self.authority.identity.principal,
+                "signed client lifecycle connect was not published"
+            );
+            return false;
+        };
+        if let Err(rejected) = live.lifecycle.set(lifecycle) {
+            // A concurrent register won the slot after publishing its own
+            // connect. Drop the loser so that extra connect is balanced.
+            drop(rejected);
+        }
         true
     }
 

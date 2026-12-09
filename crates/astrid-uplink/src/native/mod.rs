@@ -207,6 +207,8 @@ pub struct NativeUplink {
     /// Kernel event bus.
     pub event_bus: Arc<EventBus>,
     /// Authority to publish listener lifecycle on [`Self::event_bus`].
+    /// The daemon builds this from `Kernel::client_lifecycle_publisher`.
+    /// It is not the capsule context field or the host-state copy.
     pub client_lifecycle: Arc<ClientLifecyclePublisher>,
     /// Daemon shutdown signal.
     pub shutdown: tokio::sync::watch::Receiver<bool>,
@@ -553,7 +555,7 @@ struct ConnectedClient<'a> {
 
 impl Drop for ConnectedClient<'_> {
     fn drop(&mut self) {
-        publish_lifecycle(
+        publish_listener_transition(
             self.publisher,
             self.bus,
             Topic::client_disconnect(),
@@ -592,7 +594,7 @@ async fn serve_connection(
         publisher: &publisher,
         principal: &principal,
     };
-    publish_lifecycle(
+    publish_listener_transition(
         &publisher,
         &event_bus,
         Topic::client_connect(),
@@ -915,13 +917,32 @@ fn message_frame(message: &IpcMessage) -> std::io::Result<serde_json::Value> {
     Ok(frame)
 }
 
-pub(crate) fn publish_lifecycle(
+fn publish_listener_transition(
     publisher: &ClientLifecyclePublisher,
     event_bus: &EventBus,
     topic: Topic,
     principal: &str,
     reason: Option<&str>,
 ) {
+    if !publish_lifecycle(publisher, event_bus, topic, principal, reason) {
+        tracing::warn!(principal, "listener lifecycle publish was refused");
+    }
+}
+
+/// Return value of [`ClientLifecyclePublisher::publish`].
+///
+/// `true` means the bus accepted the publisher and `publish_authorized` ran.
+/// The lifecycle observer is notified only for lifecycle topics, which are the
+/// only topics production callers send. A private-prompt or audit-topic event
+/// can still return `true` without notifying that observer.
+#[must_use]
+pub(crate) fn publish_lifecycle(
+    publisher: &ClientLifecyclePublisher,
+    event_bus: &EventBus,
+    topic: Topic,
+    principal: &str,
+    reason: Option<&str>,
+) -> bool {
     let payload = match reason {
         Some(reason) => IpcPayload::Disconnect {
             reason: Some(reason.to_owned()),
@@ -929,7 +950,7 @@ pub(crate) fn publish_lifecycle(
         None => IpcPayload::Connect,
     };
     let message = IpcMessage::new(topic, payload, uuid::Uuid::nil()).with_principal(principal);
-    publisher.publish(event_bus, EventMetadata::new(EVENT_SOURCE), message);
+    publisher.publish(event_bus, EventMetadata::new(EVENT_SOURCE), message)
 }
 
 #[cfg(all(test, unix))]

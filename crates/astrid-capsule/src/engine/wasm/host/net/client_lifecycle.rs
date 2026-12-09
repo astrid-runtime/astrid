@@ -49,8 +49,7 @@ pub(super) fn register_and_emit_connect(state: &HostState, rep: u32, principal: 
     let Some(publisher) = state.client_lifecycle.as_ref() else {
         return;
     };
-    state.client_connections.insert(rep, principal.clone());
-    publish_lifecycle(
+    let published = publish_lifecycle(
         publisher,
         &state.event_bus,
         state.capsule_uuid,
@@ -58,6 +57,17 @@ pub(super) fn register_and_emit_connect(state: &HostState, rep: u32, principal: 
         IpcPayload::RawJson(serde_json::json!({})),
         &principal,
     );
+    if !published {
+        tracing::warn!(
+            principal = %principal,
+            "client lifecycle connect was not published"
+        );
+    }
+    // Record only a connect the bus accepted. A later disconnect is emitted
+    // from this map, so a refused publish must not leave an entry behind.
+    if published {
+        state.client_connections.insert(rep, principal);
+    }
 }
 
 /// Emit `client.v1.disconnect` for the inbound connection at stream resource
@@ -78,14 +88,19 @@ fn publish_disconnect(state: &HostState, principal: &PrincipalId) {
     let Some(publisher) = state.client_lifecycle.as_ref() else {
         return;
     };
-    publish_lifecycle(
+    if !publish_lifecycle(
         publisher,
         &state.event_bus,
         state.capsule_uuid,
         Topic::client_disconnect(),
         IpcPayload::RawJson(serde_json::json!({ "reason": "socket closed" })),
         principal,
-    );
+    ) {
+        tracing::warn!(
+            principal = %principal,
+            "client lifecycle disconnect was not published"
+        );
+    }
 }
 
 /// Pair outstanding accepts with disconnects when the Store discards its table.
@@ -107,38 +122,50 @@ pub(crate) struct SignedLifecycle {
 }
 
 impl SignedLifecycle {
-    pub(crate) fn connect(state: &HostState, principal: PrincipalId) -> Self {
-        let publisher = state.client_lifecycle.as_ref().expect(
-            "signed lifecycle connect requires the host lifecycle publisher guarded by register_connection",
-        );
-        let owner = Self {
-            publisher: Arc::clone(publisher),
-            bus: state.event_bus.clone(),
-            capsule: state.capsule_uuid,
-            principal,
-        };
-        publish_lifecycle(
-            &owner.publisher,
-            &owner.bus,
-            owner.capsule,
+    /// Returns `None` when this store has no publisher or the bus refused it.
+    ///
+    /// The owner is built only after a successful publish, so `Drop` cannot
+    /// emit a disconnect for a connect the bus never accepted.
+    #[must_use]
+    pub(crate) fn connect(state: &HostState, principal: PrincipalId) -> Option<Self> {
+        let publisher = Arc::clone(state.client_lifecycle.as_ref()?);
+        let bus = state.event_bus.clone();
+        let capsule = state.capsule_uuid;
+        let accepted = publish_lifecycle(
+            &publisher,
+            &bus,
+            capsule,
             Topic::client_connect(),
             IpcPayload::RawJson(serde_json::json!({})),
-            &owner.principal,
+            &principal,
         );
-        owner
+        // `then`, not `then_some`: the owner is built only after acceptance.
+        // `then_some` builds it first, and a refusal drops it, which emits a
+        // disconnect for a connect the bus never accepted.
+        accepted.then(|| Self {
+            publisher,
+            bus,
+            capsule,
+            principal,
+        })
     }
 }
 
 impl Drop for SignedLifecycle {
     fn drop(&mut self) {
-        publish_lifecycle(
+        if !publish_lifecycle(
             &self.publisher,
             &self.bus,
             self.capsule,
             Topic::client_disconnect(),
             IpcPayload::RawJson(serde_json::json!({ "reason": "socket closed" })),
             &self.principal,
-        );
+        ) {
+            tracing::warn!(
+                principal = %self.principal,
+                "signed client lifecycle disconnect was not published"
+            );
+        }
     }
 }
 
@@ -146,6 +173,14 @@ impl Drop for SignedLifecycle {
 /// host-verified `principal`. The host is trusted, so this bypasses the
 /// guest-facing publish capability/quota gates — but the principal is never
 /// guest-controlled, so the anti-forge boundary is preserved.
+///
+/// Return value of [`ClientLifecyclePublisher::publish`].
+///
+/// `true` means the bus accepted the publisher and `publish_authorized` ran.
+/// The lifecycle observer is notified only for lifecycle topics, which are the
+/// only topics production callers send. A private-prompt or audit-topic event
+/// can still return `true` without notifying that observer.
+#[must_use]
 pub(crate) fn publish_lifecycle(
     publisher: &ClientLifecyclePublisher,
     bus: &astrid_events::EventBus,
@@ -153,14 +188,14 @@ pub(crate) fn publish_lifecycle(
     topic: Topic,
     payload: IpcPayload,
     principal: &PrincipalId,
-) {
+) -> bool {
     let message =
         InternalIpcMessage::new(topic, payload, capsule).with_principal(principal.as_str());
     publisher.publish(
         bus,
         EventMetadata::new(EVENT_SOURCE).with_session_id(capsule),
         message,
-    );
+    )
 }
 
 #[cfg(test)]
