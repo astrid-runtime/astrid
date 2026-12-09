@@ -527,8 +527,9 @@ impl PersistentProcessRegistry {
     /// exit; the entry stays. `unknown` when the monitor lost the child:
     /// nothing is signalled, no exit is invented, and
     /// [`release`](Self::release) accepts the row. A row whose monitor closed
-    /// without recording anything stays running: `stop` reports
-    /// `wait-timeout`, `release` refuses it, and the idle sweep removes it.
+    /// without recording anything stays running: `stop` reports `unknown`
+    /// because its exit channel is closed, `release` refuses it, and the idle
+    /// sweep removes it.
     pub(in crate::engine::wasm::host::process) async fn stop(
         &self,
         id: &str,
