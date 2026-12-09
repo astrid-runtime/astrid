@@ -5,6 +5,12 @@ from pathlib import Path
 from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
+    yield (
+        "mount worker loses fresh admission for the selected effect",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(source, "            acquire.ensures((&self.binding().1,), result.0@),", "            true,"),
+        Path("verification/hosted_runtime_work.rs"),
+    )
     consumer = Path("verification/hosted_lease_model.rs")
     yield (
         "sealed mount listener loses exact refused stream closure",

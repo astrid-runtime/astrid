@@ -216,11 +216,12 @@ async fn execute_volume(
             return failure("stale-lease", STALE_LEASE);
         };
         worker
-            .run_matching(
-                state.admit_effect(),
+            .acquire_and_run(
+                |(state, _)| state.admit_effect(),
                 |permit, (state, _)| permit.belongs_to(&state.callbacks),
                 |_, _, (_, backing)| volume_info::read(&backing.home),
             )
+            .1
             .unwrap_or_else(|| failure("stale-lease", STALE_LEASE))
     })
     .await
@@ -281,13 +282,14 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
                 return failure("stale-lease", STALE_LEASE);
             };
             worker
-                .run_matching(
-                    state.admit_effect(),
+                .acquire_and_run(
+                    |(destination, _, _)| destination.lease.admit_effect(),
                     |permit, (destination, _, _)| permit.belongs_to(&destination.lease.callbacks),
                     |_, _, (destination, operation, class)| {
                         execute_prepared_filesystem(&destination, operation, class)
                     },
                 )
+                .1
                 .unwrap_or_else(|| failure("stale-lease", STALE_LEASE))
         },
     )

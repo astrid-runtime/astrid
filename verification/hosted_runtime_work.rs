@@ -953,4 +953,23 @@ fn seal_after_mount_reply_progress<T, W, F>(
     Some((write_result, flush_result))
 }
 
+fn worker_acquires_fresh_admission_at_its_destination<G, E, P, R, Acquire, Match, Sink>(
+    guard: G, effect: E, acquire: Acquire, matches: Match, sink: Sink,
+) -> (result: (Ghost<Option<P>>, Option<R>))
+    where Acquire: FnOnce(&E) -> Option<P>, Match: FnOnce(&P, &E) -> bool,
+        Sink: FnOnce(&P, &G, E) -> R,
+    requires acquire.requires((&effect,)),
+        forall |permit: P| acquire.ensures((&effect,), Some(permit)) ==>
+            matches.requires((&permit, &effect)) && sink.requires((&permit, &guard, effect)),
+    ensures acquire.ensures((&effect,), result.0@),
+        result.0@.is_none() ==> result.1.is_none(),
+        match (result.0@, result.1) {
+            (Some(permit), Some(value)) => matches.ensures((&permit, &effect), true)
+                && sink.ensures((&permit, &guard, effect), value),
+            _ => true,
+        },
+{
+    crate::worker::Worker::new(guard, effect).acquire_and_run(acquire, matches, sink)
+}
+
 }

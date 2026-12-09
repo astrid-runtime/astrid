@@ -130,6 +130,32 @@ impl<G, E> Worker<G, E> {
         sink(&self.guard, self.effect)
     }
 
+    /// Acquire fresh admission for this worker's selected effect immediately before running it.
+    pub(crate) fn acquire_and_run<P, R, Acquire, Match, Sink>(
+        self, acquire: Acquire, matches: Match, sink: Sink,
+    ) -> (result: (Ghost<Option<P>>, Option<R>))
+        where Acquire: FnOnce(&E) -> Option<P>, Match: FnOnce(&P, &E) -> bool,
+            Sink: FnOnce(&P, &G, E) -> R,
+        requires
+            acquire.requires((&self.binding().1,)),
+            forall |permit: P| acquire.ensures((&self.binding().1,), Some(permit)) ==>
+                matches.requires((&permit, &self.binding().1))
+                && sink.requires((&permit, &self.binding().0, self.binding().1)),
+        ensures
+            acquire.ensures((&self.binding().1,), result.0@),
+            result.0@.is_none() ==> result.1.is_none(),
+            match (result.0@, result.1) {
+                (Some(permit), Some(value)) => matches.ensures((&permit, &self.binding().1), true)
+                    && sink.ensures((&permit, &self.binding().0, self.binding().1), value),
+                _ => true,
+            },
+    {
+        let admission = acquire(&self.effect);
+        let ghost observed = admission;
+        let result = self.run_matching(admission, matches, sink);
+        (Ghost(observed), result)
+    }
+
     /// Run the sink only while holding fresh admission for the effect.
     pub(crate) fn run_matching<P, R, F, M>(
         self, admission: Option<P>, matches: M, sink: F,

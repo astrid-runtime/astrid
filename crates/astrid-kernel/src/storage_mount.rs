@@ -501,8 +501,8 @@ pub(crate) async fn sync_lease(
             })
             .ok_or_else(|| STALE_LEASE.to_owned())?;
         worker
-            .run_matching(
-                state.admit_effect(),
+            .acquire_and_run(
+                |(destination, _, _)| destination.lease.admit_effect(),
                 |permit, (destination, _, _)| permit.belongs_to(&destination.lease.callbacks),
                 |_, _, (destination, _, _)| {
                     let lease = destination.lease;
@@ -519,6 +519,7 @@ pub(crate) async fn sync_lease(
                     )
                 },
             )
+            .1
             .unwrap_or_else(|| Err(STALE_LEASE.to_owned()))
     })
     .await
