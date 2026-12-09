@@ -95,9 +95,11 @@ pub(super) async fn cleanup_projection_state(
         tracing::error!("kernel shut down before process storage projection leases were revoked");
         return false;
     };
-    let subject = unmounted.subject();
-    let revocation =
-        retire_projection_mounts(&kernel, subject.branch, subject.owner, subject.shared).await;
+    let revocation = unmounted
+        .retirement_request(|subject| {
+            retire_projection_mounts(&kernel, subject.branch, subject.owner, subject.shared)
+        })
+        .await;
     let revoked = match cleanup_progress::revoked(unmounted, revocation) {
         Ok(receipt) => receipt,
         Err(error) => {

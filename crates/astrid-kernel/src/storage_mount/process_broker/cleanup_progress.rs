@@ -21,10 +21,16 @@ impl<R> StoppedProviders<R> {
 impl<R> UnmountedProjection<R> {
     pub(super) closed spec fn root(&self) -> R { self.root }
 
-    pub(super) fn subject(&self) -> (subject: &R)
-        ensures *subject == self.root(),
+    pub(super) closed spec fn subject_ref(&self) -> &R { &self.root }
+
+    /// Construct the retirement operation from the exact detached subject.
+    pub(super) fn retirement_request<'a, F, Build: FnOnce(&'a R) -> F>(
+        &'a self, build: Build,
+    ) -> (request: F)
+        requires forall|subject: &R| *subject == self.root() ==> build.requires((subject,)),
+        ensures *self.subject_ref() == self.root(), build.ensures((self.subject_ref(),), request),
     {
-        &self.root
+        build(&self.root)
     }
 }
 

@@ -29,10 +29,8 @@ def defects():
         Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
         lambda text: replace_once(
             text,
-            "impl<R> UnmountedProjection<R> {\n    pub(super) closed spec fn root(&self) -> R { self.root }\n"
-            "\n    pub(super) fn subject(&self) -> (subject: &R)\n        ensures *subject == self.root(),",
-            "impl<R> UnmountedProjection<R> {\n    pub(super) closed spec fn root(&self) -> R { self.root }\n"
-            "\n    pub(super) fn subject(&self) -> (subject: &R)\n        ensures true,",
+            "        ensures *self.subject_ref() == self.root(), build.ensures((self.subject_ref(),), request),",
+            "        ensures true,",
         ),
         Path("verification/hosted_projection_diagnostic.rs"),
     )

@@ -346,8 +346,14 @@ fn detached_projection_keeps_exact_lease_roles(
     let shared_detach = if shared.is_some() { Some(Ok(())) } else { None };
     let stopped = stopped((root, workspace, owner, shared), true, true, shared_stop).unwrap();
     let detached = unmounted(stopped, &Ok::<(), ()>(()), &Ok(()), shared_detach.as_ref()).unwrap();
-    let subject = detached.subject();
-    crate::mount_shutdown::projection_ids(subject.1, subject.2, subject.3)
+    detached.retirement_request(
+        |subject: &(u64, u64, Option<u64>, Option<u64>)| -> (roles: [Option<u64>; 3])
+            requires *subject == (root, workspace, owner, shared),
+            ensures roles@[0] == Some(workspace), roles@[1] == owner, roles@[2] == shared,
+        {
+            crate::mount_shutdown::projection_ids(subject.1, subject.2, subject.3)
+        },
+    )
 }
 
 fn authorized_catalog_read<P, R, F: FnOnce(([u8; 32], P)) -> R>(
