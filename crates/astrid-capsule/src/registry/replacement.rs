@@ -68,6 +68,11 @@ impl CapsuleRegistry {
     }
 
     /// Atomically publish a preallocated principal generation.
+    ///
+    /// The reservation must be strictly newer than `expected` and must not
+    /// already name an installed runtime. The current generation, an older
+    /// reservation, and any live identity are refused before the registry
+    /// changes.
     pub fn replace_principal_runtime_reserved(
         &mut self,
         expected: &RuntimeId,

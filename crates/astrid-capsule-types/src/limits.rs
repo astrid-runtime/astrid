@@ -216,8 +216,8 @@ impl CapsuleRuntimeLimits {
 
     /// Restart-preparation cap and detached reload, unload, and removal slots.
     ///
-    /// Candidate preparation compiles components on the blocking pool, so this
-    /// tracks [`Self::blocking_concurrency`]. The floor is 2: one restart
+    /// Candidate preparation may compile components, so this tracks
+    /// [`Self::blocking_concurrency`]. The floor is 2: one restart
     /// blocked on a view lock, or one lifecycle request waiting out its
     /// deadline, must not occupy the only slot.
     #[must_use]
