@@ -16,16 +16,6 @@ from .common import (
 
 
 def consumer_defects():
-    yield (
-        "a completed mount refusal ignores monotonic expiry",
-        Path("verification/hosted_lease_model.rs"),
-        lambda text: replace_once(
-            text,
-            "deadline.observe_then_poll(false, now, flush)",
-            "deadline.observe_then_poll(true, now, flush)",
-        ),
-        Path("verification/hosted_lease_model.rs"),
-    )
     retirement = Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs")
     yield (
         "fresh boot lookup may lose the acknowledged retired identifier",
@@ -85,7 +75,7 @@ def consumer_defects():
             "ensures bound.binding() == (lease, reply),",
             "ensures bound.binding().1 == reply,",
         ),
-        Path("verification/hosted_lease_model.rs"),
+        Path("verification/hosted_mount_reply.rs"),
     )
     yield (
         "V2 mount reply can change the written length",
@@ -95,7 +85,7 @@ def consumer_defects():
             "out == StorageFilesystemOutcomeV2::Success(StorageFilesystemSuccessV2::Written(length)),",
             "out is Success,",
         ),
-        Path("verification/hosted_lease_model.rs"),
+        Path("verification/hosted_mount_reply.rs"),
     )
     yield (
         "mount callback reply can lose its backend error",
@@ -105,7 +95,7 @@ def consumer_defects():
             "result matches Err(error) ==> failure.ensures((error,), reply),",
             "result matches Err(error) ==> true,",
         ),
-        Path("verification/hosted_lease_model.rs"),
+        Path("verification/hosted_mount_reply.rs"),
     )
     yield (
         "mount filesystem completion can omit its dirty update",

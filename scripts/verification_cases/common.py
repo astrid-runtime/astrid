@@ -256,6 +256,7 @@ INPUTS = [
     LEASE_RESERVATION,
     Path("verification/hosted_lease_model.rs"),
     Path("verification/hosted_mount_listener.rs"),
+    Path("verification/hosted_mount_reply.rs"),
     Path("verification/hosted_wal_physical_model.rs"),
     Path("verification/hosted_wal_binding.rs"),
     Path("verification/hosted_wal_stream.rs"),

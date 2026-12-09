@@ -228,23 +228,23 @@ def consumer_defects():
     )
     yield (
         "mount refusal flush ignores expiry",
-        Path("verification/hosted_lease_model.rs"),
+        Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
             source,
-            "    deadline.observe_then_poll(false, now, flush)",
-            "    deadline.observe_then_poll(true, now, flush)",
+            "        deadline.observe_then_poll(false, now, flush)",
+            "        deadline.observe_then_poll(true, now, flush)",
         ),
-        Path("verification/hosted_lease_model.rs"),
+        Path("verification/hosted_mount_reply.rs"),
     )
     yield (
         "mount reply flush skips frame completion",
-        Path("verification/hosted_lease_model.rs"),
+        Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
             source,
             "    if !complete { return None; }\n    let result = gate.while_open(flush)?;",
             "    let result = gate.while_open(flush)?;",
         ),
-        Path("verification/hosted_lease_model.rs"),
+        Path("verification/hosted_mount_reply.rs"),
     )
     yield (
         "mount reply can accept a count beyond the offered prefix",
@@ -255,7 +255,7 @@ def consumer_defects():
             "            result matches Ok(cursor) ==> 0 < written as int <= self.offered_len()",
             "            result matches Ok(cursor) ==> 0 < written as int",
         ),
-        Path("verification/hosted_lease_model.rs"),
+        Path("verification/hosted_mount_reply.rs"),
     )
     yield (
         "projection snapshot accepts an unresolved shared role",

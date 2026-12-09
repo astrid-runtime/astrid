@@ -325,6 +325,7 @@ mod model;
 #[path = "hosted_lease_model.rs"]
 mod lease_model;
 mod hosted_mount_listener;
+mod hosted_mount_reply;
 
 #[path = "../crates/astrid-storage/src/principal_state/guest_authority.rs"]
 mod guest_authority;
