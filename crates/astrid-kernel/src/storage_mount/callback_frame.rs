@@ -6,10 +6,9 @@ use std::task::Poll;
 
 use astrid_core::local_transport::LocalStream;
 use astrid_core::storage_filesystem::{
-    STORAGE_FILESYSTEM_MAX_IO_BYTES, STORAGE_FILESYSTEM_PROTOCOL_V1,
-    STORAGE_FILESYSTEM_PROTOCOL_V2, StorageFilesystemOperationV1, StorageFilesystemOperationV2,
-    StorageFilesystemOutcomeV1, StorageFilesystemReplyVersion, StorageFilesystemRequestV1,
-    StorageFilesystemRequestV2,
+    STORAGE_FILESYSTEM_MAX_IO_BYTES, STORAGE_FILESYSTEM_PROTOCOL_V1, StorageFilesystemOperationV1,
+    StorageFilesystemOperationV2, StorageFilesystemOutcomeV1, StorageFilesystemReplyVersion,
+    StorageFilesystemRequestV1, StorageFilesystemRequestV2,
 };
 use base64::Engine as _;
 use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
@@ -54,38 +53,40 @@ pub(super) async fn read_request(
     let protocol = serde_json::from_slice::<ProtocolProbe>(&bytes)
         .map_err(io::Error::other)?
         .protocol_version;
-    if protocol == STORAGE_FILESYSTEM_PROTOCOL_V2 {
-        let request = serde_json::from_slice::<StorageFilesystemRequestV2>(&bytes)
-            .map_err(io::Error::other)?;
-        let (request_id, lease_token, operation) =
-            super::lease_authority::callback::decode_envelope(
-                request.request_id,
-                request.lease_token,
-                request.operation,
-                decode_operation_v2,
-            )?;
-        Ok(Some(CallbackRequest {
-            request: StorageFilesystemRequestV1 {
+    let response_version = StorageFilesystemReplyVersion::from_request_protocol(protocol)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unsupported storage filesystem protocol",
+            )
+        })?;
+    let request = match response_version {
+        StorageFilesystemReplyVersion::V1 => {
+            serde_json::from_slice::<StorageFilesystemRequestV1>(&bytes)
+                .map_err(io::Error::other)?
+        },
+        StorageFilesystemReplyVersion::V2 => {
+            let request = serde_json::from_slice::<StorageFilesystemRequestV2>(&bytes)
+                .map_err(io::Error::other)?;
+            let (request_id, lease_token, operation) =
+                super::lease_authority::callback::decode_envelope(
+                    request.request_id,
+                    request.lease_token,
+                    request.operation,
+                    decode_operation_v2,
+                )?;
+            StorageFilesystemRequestV1 {
                 protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
                 request_id,
                 lease_token,
                 operation,
-            },
-            response_version: StorageFilesystemReplyVersion::V2,
-        }))
-    } else if protocol == STORAGE_FILESYSTEM_PROTOCOL_V1 {
-        let request = serde_json::from_slice::<StorageFilesystemRequestV1>(&bytes)
-            .map_err(io::Error::other)?;
-        Ok(Some(CallbackRequest {
-            request,
-            response_version: StorageFilesystemReplyVersion::V1,
-        }))
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unsupported storage filesystem protocol",
-        ))
-    }
+            }
+        },
+    };
+    Ok(Some(CallbackRequest {
+        request,
+        response_version,
+    }))
 }
 
 fn decode_operation_v2(

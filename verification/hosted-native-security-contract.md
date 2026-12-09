@@ -941,9 +941,11 @@ consumer also carries the confirmed revocation ID through fresh table
 admission and checks the missing-ID refusal. For the old credential on the
 replacement listener, it calls the shared production reply builder for the
 selected V1 or V2 response. It checks the protocol version, listener and
-request ID, the `unauthorized` code and the exact diagnostic. The proof
-takes the response version as input. Native frame decoding selects it
-and native transport performs delivery.
+request ID, the `unauthorized` code and the exact diagnostic. The native
+reader and proof use the same selector to map the decoded protocol number
+to the request parser and reply version. Every other number is refused
+before dispatch. JSON decoding and transport delivery remain native
+adapter obligations.
 The proof assumes native hash and token generation behavior and correctness
 of the constant-time comparison.
 After acknowledgement, the old gate remains sealed and empty for any

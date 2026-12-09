@@ -227,6 +227,20 @@ def consumer_defects():
         Path("verification/hosted_lease_model.rs"),
     )
     yield (
+        "mount request protocol loses its checked reply version",
+        Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
+        lambda source: replace_once(
+            source,
+            "        ensures version == match protocol {\n"
+            "            STORAGE_FILESYSTEM_PROTOCOL_V1 => Some(Self::V1),\n"
+            "            STORAGE_FILESYSTEM_PROTOCOL_V2 => Some(Self::V2),\n"
+            "            _ => None,\n"
+            "        },",
+            "        ensures true,",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
         "mount V2 envelope loses the original request correlation",
         Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
         lambda source: replace_once(

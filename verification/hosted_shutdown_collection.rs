@@ -186,6 +186,39 @@ fn acknowledged_revocation_refuses_old_authority_after_restart<V>(
     ))
 }
 
+// Connect the decoded protocol number to the same envelope constructor as
+// native dispatch. Unsupported versions cannot enter the reply path.
+fn decoded_protocol_selects_restart_refusal<V>(
+    callbacks: &crate::runtime_work_state::State,
+    connections: &crate::runtime_work_state::State,
+    requested: u64, lease: u64, exit: &Result<V, ()>,
+    pending: Option<u64>, live: Option<u64>, missing: u64,
+    request: String, replacement: u64, replacement_digest: [u8; 32],
+    previous: u64, previous_digest: [u8; 32],
+    operation: crate::storage_filesystem::StorageFilesystemOperationV1,
+    protocol: u16,
+) -> (result: Option<(u64, crate::mount_wire_reply::StorageFilesystemReply)>)
+    requires callbacks.parts() == (true, 0usize),
+        connections.parts() == (true, 0usize), exit.is_err(),
+        replacement_digest@ != previous_digest@,
+    ensures result.is_some() == (pending.is_none() && live.is_none() && (
+            protocol == crate::mount_wire_reply::STORAGE_FILESYSTEM_PROTOCOL_V1
+            || protocol == crate::mount_wire_reply::STORAGE_FILESYSTEM_PROTOCOL_V2)),
+        result matches Some((listener, reply)) ==> listener == replacement
+            && crate::lease_model::exact_credential_refusal(reply,
+                if protocol == crate::mount_wire_reply::STORAGE_FILESYSTEM_PROTOCOL_V1 {
+                    crate::mount_wire_reply::StorageFilesystemReplyVersion::V1
+                } else {
+                    crate::mount_wire_reply::StorageFilesystemReplyVersion::V2
+                }, request),
+{
+    let version = crate::mount_wire_reply::StorageFilesystemReplyVersion::from_request_protocol(protocol)?;
+    acknowledged_revocation_refuses_old_authority_after_restart(
+        callbacks, connections, requested, lease, exit, pending, live, missing,
+        request, replacement, replacement_digest, previous, previous_digest, operation, version,
+    )
+}
+
 // Model an arbitrary sequence of completed retirements. Later successes
 // cannot erase failures, which reach the shutdown reporter in input order.
 fn mount_retirement_failure_order<E: Copy, Report: FnOnce(Vec<E>) -> String>(

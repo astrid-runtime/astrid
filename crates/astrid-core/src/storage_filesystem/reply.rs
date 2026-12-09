@@ -123,6 +123,24 @@ pub enum StorageFilesystemReplyVersion {
     V2,
 }
 
+impl StorageFilesystemReplyVersion {
+    /// Select the response version for a decoded request protocol number.
+    #[must_use]
+    pub fn from_request_protocol(protocol: u16) -> (version: Option<Self>)
+        ensures version == match protocol {
+            STORAGE_FILESYSTEM_PROTOCOL_V1 => Some(Self::V1),
+            STORAGE_FILESYSTEM_PROTOCOL_V2 => Some(Self::V2),
+            _ => None,
+        },
+    {
+        match protocol {
+            STORAGE_FILESYSTEM_PROTOCOL_V1 => Some(Self::V1),
+            STORAGE_FILESYSTEM_PROTOCOL_V2 => Some(Self::V2),
+            _ => None,
+        }
+    }
+}
+
 /// Correlated response envelope for the selected callback protocol.
 pub enum StorageFilesystemReply {
     /// Version-one envelope.
