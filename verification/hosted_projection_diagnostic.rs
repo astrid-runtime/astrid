@@ -183,7 +183,7 @@ fn all_projection_mounts_must_detach(
     check.observe(&workspace);
     check.observe(&home);
     if let Some(observation) = shared { check.observe(&observation); }
-    unmounted(providers, check).is_some()
+    unmounted(providers, check, ()).is_some()
 }
 
 fn authorized_catalog_read<P, R, F: FnOnce(([u8; 32], P)) -> R>(

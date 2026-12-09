@@ -255,7 +255,7 @@ fn poll_restart_credential_refusal(
 
 // A mismatched retirement receipt is still a refusal at root cleanup.
 fn mismatched_projection_retirement_cannot_remove_root(
-    detached: &crate::process_cleanup_progress::UnmountedProjection,
+    detached: crate::process_cleanup_progress::UnmountedProjection<u64>,
     expected: u64, received: u64, mismatch: String,
 ) -> (outcome: Result<(), String>)
     requires expected != received,
@@ -276,7 +276,7 @@ fn mismatched_projection_retirement_cannot_remove_root(
         { errors.pop().unwrap() },
     );
     let receipt = revoked(detached, retirement)?;
-    remove_root(&receipt, &expected, |_| Ok(()))
+    remove_root(receipt, |_| Ok(()))
 }
 
 // Model an arbitrary sequence of completed retirements. Later successes

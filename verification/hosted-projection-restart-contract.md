@@ -276,3 +276,10 @@ inspection preserves an earlier failure, and a failed inspection blocks
 creation of the unmounted receipt. Lease retirement requires that receipt
 after provider shutdown. The native iterator supplies the projection's
 mountpoints and the OS adapters supply their detachment observations.
+
+The detachment receipt captures the projection root from the locked
+cleanup state. The lease retirement gate carries that root into the
+revocation receipt, and the removal operation consumes the receipt.
+Native removal receives the captured root directly. Its filesystem
+behavior and the mapping from the cleanup state to the observed native
+mountpoints remain adapter obligations.

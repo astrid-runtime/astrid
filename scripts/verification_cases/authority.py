@@ -191,7 +191,7 @@ def defects():
         (
             "projection root cleanup loses the exact root operand",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
-            lambda text: replace_once(text, "ensures remove.ensures((root,), result),", "ensures true,"),
+            lambda text: replace_once(text, "ensures remove.ensures((previous.root(),), result),", "ensures true,"),
         ),
         (
             "projection unmount accepts a still-mounted path at the deadline",
@@ -216,7 +216,7 @@ def defects():
         (
             "process projection cleanup proceeds without confirmed unmount",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
-            lambda text: replace_once(text, "if observed.complete { Some(UnmountedProjection { _private: () }) } else { None }", "Some(UnmountedProjection { _private: () })"),
+            lambda text: replace_once(text, "if observed.complete { Some(UnmountedProjection { root }) } else { None }", "Some(UnmountedProjection { root })"),
         ),
         (
             "process projection cleanup removes a different cached projection",

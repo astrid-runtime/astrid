@@ -79,8 +79,9 @@ pub(super) async fn cleanup_projection_state(
     else {
         return false;
     };
+    let detachment = unmount_projection_mounts(&state).await;
     let Some(unmounted) =
-        cleanup_progress::unmounted(&providers, unmount_projection_mounts(&state).await)
+        cleanup_progress::unmounted(&providers, detachment, state.mount_root.as_path())
     else {
         return false;
     };
@@ -90,7 +91,7 @@ pub(super) async fn cleanup_projection_state(
     };
     let revocation =
         retire_projection_mounts(&kernel, state.branch_id, state.owner_id, state.shared_id).await;
-    let revoked = match cleanup_progress::revoked(&unmounted, revocation) {
+    let revoked = match cleanup_progress::revoked(unmounted, revocation) {
         Ok(receipt) => receipt,
         Err(error) => {
             tracing::error!(
@@ -101,10 +102,7 @@ pub(super) async fn cleanup_projection_state(
             return false;
         },
     };
-    let removed =
-        cleanup_progress::remove_root(&revoked, state.mount_root.as_path(), |root: &Path| {
-            std::fs::remove_dir_all(root)
-        });
+    let removed = cleanup_progress::remove_root(revoked, std::fs::remove_dir_all);
     if let Err(error) = removed {
         tracing::error!(%error, "failed to remove process storage projection root");
         return false;

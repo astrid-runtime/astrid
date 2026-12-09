@@ -4,8 +4,16 @@ use vstd::prelude::*;
 verus! {
 
 pub(super) struct StoppedProviders { _private: () }
-pub(super) struct UnmountedProjection { _private: () }
-pub(super) struct RevokedProjection { _private: () }
+pub(super) struct UnmountedProjection<R> { root: R }
+pub(super) struct RevokedProjection<R> { root: R }
+
+impl<R> UnmountedProjection<R> {
+    pub(super) closed spec fn root(&self) -> R { self.root }
+}
+
+impl<R> RevokedProjection<R> {
+    pub(super) closed spec fn root(&self) -> R { self.root }
+}
 
 /// Couple the provider observation to the cache's cleanup fence.
 pub(super) fn publication_state<E>(observed: Result<(), E>) -> (state: (bool, Result<(), E>))
@@ -40,33 +48,34 @@ impl DetachmentCheck {
     }
 }
 
-pub(super) fn unmounted(
-    _previous: &StoppedProviders, observed: DetachmentCheck,
-) -> (step: Option<UnmountedProjection>)
+pub(super) fn unmounted<R>(
+    _previous: &StoppedProviders, observed: DetachmentCheck, root: R,
+) -> (step: Option<UnmountedProjection<R>>)
     ensures step.is_some() == observed.all_confirmed(),
+        step matches Some(receipt) ==> receipt.root() == root,
 {
-    if observed.complete { Some(UnmountedProjection { _private: () }) } else { None }
+    if observed.complete { Some(UnmountedProjection { root }) } else { None }
 }
 
-pub(super) fn revoked<E>(
-    _previous: &UnmountedProjection, observed: Result<(), E>,
-) -> (step: Result<RevokedProjection, E>)
+pub(super) fn revoked<R, E>(
+    previous: UnmountedProjection<R>, observed: Result<(), E>,
+) -> (step: Result<RevokedProjection<R>, E>)
     ensures match observed {
-        Ok(()) => step.is_ok(),
+        Ok(()) => step matches Ok(receipt) && receipt.root() == previous.root(),
         Err(error) => step == Err(error),
     },
 {
     observed?;
-    Ok(RevokedProjection { _private: () })
+    Ok(RevokedProjection { root: previous.root })
 }
 
-pub(super) fn remove_root<P: ?Sized, E, Remove: FnOnce(&P) -> Result<(),E>>(
-    _previous: &RevokedProjection, root: &P, remove: Remove,
-) -> (result: Result<(),E>)
-    requires remove.requires((root,)),
-    ensures remove.ensures((root,), result),
+pub(super) fn remove_root<R, E, Remove: FnOnce(R) -> Result<(), E>>(
+    previous: RevokedProjection<R>, remove: Remove,
+) -> (result: Result<(), E>)
+    requires remove.requires((previous.root(),)),
+    ensures remove.ensures((previous.root(),), result),
 {
-    remove(root)
+    remove(previous.root)
 }
 
 /// An unmount command error can be benign only when a fresh probe sees absence.
@@ -138,19 +147,20 @@ fn cleanup_requires_each_native_observation(
     let Some(step) = stopped(providers) else { return false; };
     let mut detachment = DetachmentCheck::new();
     detachment.observe(&if mounts { Ok(()) } else { Err(()) });
-    let Some(step) = unmounted(&step, detachment) else { return false; };
-    let Ok(step) = revoked(&step, if leases { Ok(()) } else { Err(()) }) else { return false; };
-    remove_root(&step, &root, |observed: &bool| -> (out: Result<(),()>)
+    let Some(step) = unmounted(&step, detachment, &root) else { return false; };
+    let Ok(step) = revoked(step, if leases { Ok(()) } else { Err(()) }) else { return false; };
+    remove_root(step, |observed: &bool| -> (out: Result<(),()>)
         ensures out.is_ok() == *observed
     { if *observed { Ok(()) } else { Err(()) } }).is_ok()
 }
 
 #[cfg(verus_keep_ghost)]
-fn cleanup_removes_the_exact_root(lease_stage: &RevokedProjection, root: u64)
+fn cleanup_removes_the_exact_root(lease_stage: RevokedProjection<&u64>, root: u64)
     -> (result: Result<(),u64>)
+    requires *lease_stage.root() == root,
     ensures result == Err(root),
 {
-    remove_root(lease_stage, &root, |selected: &u64| -> (out: Result<(),u64>)
+    remove_root(lease_stage, |selected: &u64| -> (out: Result<(),u64>)
         ensures out == Err(*selected)
     { Err(*selected) })
 }
