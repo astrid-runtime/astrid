@@ -160,6 +160,31 @@ fn failed_projection_teardown_fences_original_row<P, Failed: FnOnce(&P)>(
     crate::process_projection_release::complete_teardown(selected, false, failed)
 }
 
+// The same observed result gates both the retry fence and final eviction.
+fn projection_teardown_uses_one_outcome<Failed, Evict>(
+    selected: u64, current: Option<u64>, cleanup_ok: bool, failed: Failed, evict: Evict,
+) -> (evicted: bool)
+    where Failed: FnOnce(&u64), Evict: FnOnce(Option<u64>, &u64, &u64),
+    requires !cleanup_ok ==> failed.requires((&selected,)),
+        cleanup_ok && current == Some(selected) ==> evict.requires((current, &selected, &selected)),
+    ensures evicted == (cleanup_ok && current == Some(selected)),
+        !cleanup_ok ==> failed.ensures((&selected,), ()),
+        evicted ==> evict.ensures((current, &selected, &selected), ()),
+{
+    use crate::process_projection_release::{complete_teardown, evict_if_closed};
+    if !complete_teardown(&selected, cleanup_ok, failed) {
+        return false;
+    }
+    evict_if_closed(
+        current, &selected, &selected, cleanup_ok,
+        |cache: &Option<u64>, key: &u64, row: &u64| -> (same: bool)
+            requires *cache == current, *key == selected, *row == selected,
+            ensures same == (current == Some(selected))
+        { *cache == Some(*row) },
+        evict,
+    )
+}
+
 // A completed teardown can evict only the row observed under the cache lock.
 fn projection_eviction_uses_completed_row<Evict>(
     key: u64, selected: u64, current: Option<u64>, cleanup_ok: bool, evict: Evict,

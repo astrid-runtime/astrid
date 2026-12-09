@@ -730,11 +730,16 @@ pub(crate) async fn retry_failed_projection(
     key: ProcessProjectionKey,
 ) -> bool {
     let cleanup_ok = (projection.cleanup)().await;
-    if !cleanup_ok {
-        return false;
+    if cleanup_ok {
+        evict_cleaned_projection(
+            &mut *projections.lock().await,
+            &key,
+            projection,
+            cleanup_ok,
+            true,
+        );
     }
-    evict_cleaned_projection(&mut *projections.lock().await, &key, projection, true);
-    true
+    cleanup_ok
 }
 
 #[cfg(any(unix, windows))]
@@ -742,6 +747,7 @@ fn evict_cleaned_projection(
     projections: &mut ProjectionMap,
     key: &ProcessProjectionKey,
     projection: &Arc<CachedProcessProjection>,
+    cleanup_ok: bool,
     clear_fence: bool,
 ) {
     // Both callbacks run synchronously under the caller's cache guard.
@@ -749,7 +755,7 @@ fn evict_cleaned_projection(
         projections,
         key,
         projection,
-        true,
+        cleanup_ok,
         |cache, key, selected| cache.get(key).is_some_and(|row| Arc::ptr_eq(row, selected)),
         |cache, key, selected| {
             cache.remove(key);
@@ -909,6 +915,7 @@ pub(crate) fn projection_mount(
                 &mut *projections.lock().await,
                 &key,
                 &cleanup_projection,
+                cleanup_ok,
                 false,
             );
         })

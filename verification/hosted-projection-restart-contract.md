@@ -293,7 +293,9 @@ count, the checked decrement consumes one reference, and only the last
 reference to the selected cache row can start teardown. The checked close gate
 passes that original row to the fence callback while the cache guard is
 still held. A failed teardown passes the same row to the retry fence
-and refuses eviction.
+and refuses eviction. A successful teardown passes that same observed
+result into the checked eviction gate. Eviction also requires the installed
+cache row to match the original allocation.
 
 The Windows residual-junction cleanup passes one mountpoint to the
 checked inspection and unlink sequence. An inactive observation skips
