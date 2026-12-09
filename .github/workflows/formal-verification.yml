@@ -114,9 +114,19 @@ jobs:
         run: |
           test_binary=$(cargo test --locked -p astrid-kernel --lib --no-run --message-format=json |
             python3 scripts/ci/cargo_test_executable.py astrid_kernel)
+          prefix=storage_mount::process_broker::restart_record::tests::bind_mount_restart_
+          discovered=$("$test_binary" "$prefix" --ignored --list)
+          for suffix in scan_preserves_mounted_projection \
+            observes_descriptor_identity_and_attachment_parent \
+            detaches_only_the_held_mount_in_a_private_namespace; do
+            expected="${prefix}${suffix}"
+            if ! grep -Fxq -- "$expected: test" <<< "$discovered"; then
+              echo "::error::Required Linux restart test was not discovered: $expected"
+              exit 1
+            fi
+          done
           sudo unshare --mount --propagation private -- "$test_binary" \
-            storage_mount::process_broker::restart_record::tests::bind_mount_restart_ \
-            --ignored --nocapture --test-threads=1
+            "$prefix" --ignored --nocapture --test-threads=1
 
   fuel-ledger:
     name: Verify hosted authority transitions
