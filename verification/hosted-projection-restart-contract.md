@@ -165,5 +165,10 @@ The scanner retains the projection while the owner provider is live, even
 after the broker and workspace provider exit. After the final child exits,
 the scanner reclaims the recorded unmounted root and preserves an unrelated
 entry. The fixture runs on macOS and Linux with stand-in child processes.
-A complete daemon boot with active filesystem providers and mounted-provider
-detachment remain end-to-end validation work.
+The Linux bind-mount variant runs the same scanner after all recorded
+processes exit while the workspace is still mounted. It checks that the
+launch record remains and that no reclaim intent is written. Removing the
+fixture mount lets the next scan reclaim the root through the normal
+startup path. The test requires the existing private mount-namespace
+runner. A complete daemon boot with active filesystem providers and
+mounted-provider detachment remain end-to-end validation work.
