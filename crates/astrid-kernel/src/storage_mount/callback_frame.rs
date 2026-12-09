@@ -14,7 +14,7 @@ use base64::Engine as _;
 use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 use super::lease_authority::callback::{
-    BoundReply, ReplyCursor, ReplyFrameError, reply_frame_prefix,
+    BoundReply, ReplyCursor, ReplyFrameError, ReplyWriteError, reply_frame_prefix,
 };
 use super::{MAX_CALLBACK_FRAME_BYTES, STALE_LEASE, StorageMountLeaseState};
 
@@ -167,16 +167,13 @@ pub(super) async fn write_response<W: AsyncWrite + Unpin>(
     let mut cursor = ReplyCursor::new(&prefix, &bytes);
     while let Some(remaining) = cursor.next() {
         let written = poll_reply(lease, requires_live, stream.write(remaining)).await?;
-        let Some(advanced) = cursor.advance(written) else {
-            if written > remaining.len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "mount callback writer reported writing past the supplied buffer",
-                ));
-            }
-            return Err(io::ErrorKind::WriteZero.into());
-        };
-        cursor = advanced;
+        cursor = cursor.accept_write(written).map_err(|error| match error {
+            ReplyWriteError::Zero => io::ErrorKind::WriteZero.into(),
+            ReplyWriteError::Overrun => io::Error::new(
+                io::ErrorKind::InvalidData,
+                "mount callback writer reported writing past the supplied buffer",
+            ),
+        })?;
     }
     poll_reply(lease, requires_live, stream.flush()).await
 }

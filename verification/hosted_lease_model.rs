@@ -242,6 +242,17 @@ fn decoded_volume_query_uses_its_own_backing(
     )
 }
 
+// The transport cannot claim body bytes were written while the prefix
+// remains the only offered slice, even if the combined frame is larger.
+fn first_mount_reply_write_rejects_overrun<'a>(
+    prefix: &'a [u8; 4], body: &'a [u8], written: usize,
+) -> (result: Result<storage_callback::ReplyCursor<'a>, storage_callback::ReplyWriteError>)
+    requires written > 4,
+    ensures result matches Err(storage_callback::ReplyWriteError::Overrun),
+{
+    storage_callback::ReplyCursor::new(prefix, body).accept_write(written)
+}
+
 // An accepted count consumes the leading bytes of the slice offered to the
 // transport. Resume from the checked suffix on each subsequent write.
 fn mount_reply_write_trace(prefix: &[u8; 4], body: &[u8], counts: &[usize])

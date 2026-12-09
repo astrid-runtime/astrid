@@ -61,6 +61,10 @@ pub(crate) struct ReplyCursor<'a> {
     body: &'a [u8],
 }
 
+/// Invalid progress from the transport while a reply is still pending.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) enum ReplyWriteError { Zero, Overrun }
+
 impl<'a> ReplyCursor<'a> {
     pub(crate) closed spec fn remaining(self) -> Seq<u8> {
         self.prefix@ + self.body@
@@ -86,6 +90,18 @@ impl<'a> ReplyCursor<'a> {
         if !self.prefix.is_empty() { Some(self.prefix) }
         else if !self.body.is_empty() { Some(self.body) }
         else { None }
+    }
+
+    /// Advance by exactly the progress reported for the offered slice.
+    #[cfg(any(unix, windows, verus_keep_ghost))]
+    pub(crate) fn accept_write(self, written: usize) -> (result: Result<Self, ReplyWriteError>)
+        ensures (result matches Err(ReplyWriteError::Zero)) == (written == 0),
+            (result matches Err(ReplyWriteError::Overrun)) == (written as int > self.offered_len()),
+            result matches Ok(cursor) ==> 0 < written as int <= self.offered_len()
+                && cursor.remaining() == self.remaining().skip(written as int),
+    {
+        if written == 0 { return Err(ReplyWriteError::Zero); }
+        self.advance(written).ok_or(ReplyWriteError::Overrun)
     }
 
     pub(crate) fn advance(self, written: usize) -> (out: Option<Self>)

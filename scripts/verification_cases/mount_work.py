@@ -227,6 +227,17 @@ def consumer_defects():
         Path("verification/hosted_lease_model.rs"),
     )
     yield (
+        "mount reply can accept a count beyond the offered prefix",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
+        lambda source: replace_once(
+            source,
+            "            (result matches Err(ReplyWriteError::Overrun)) == (written as int > self.offered_len()),\n"
+            "            result matches Ok(cursor) ==> 0 < written as int <= self.offered_len()",
+            "            result matches Ok(cursor) ==> 0 < written as int",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    yield (
         "projection snapshot accepts an unresolved shared role",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
         lambda source: replace_once(
