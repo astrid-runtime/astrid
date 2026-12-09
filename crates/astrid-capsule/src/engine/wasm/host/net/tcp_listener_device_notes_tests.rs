@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use wasmtime::component::Resource;
 
 use super::MAX_ACTIVE_STREAMS;
+use super::tcp_listener_device::UNACCEPTED_PEER;
 use super::tcp_listener_device_follow_tests::{
     release_after_retire_is_signalled, signal_device_retirement,
 };
@@ -18,6 +19,7 @@ use crate::engine::wasm::bindings::astrid::io::poll::{
     ErrorCode as PollErrorCode, Host as PollHost, HostPollable, Pollable,
 };
 use crate::engine::wasm::bindings::astrid::net::host::{Host as _, HostTcpListener};
+use crate::engine::wasm::host_state::LISTENER_CALLER_DEVICE_NOT_CURRENT;
 use crate::engine::wasm::host_state::PollCallerStamp;
 
 fn arm_retirement_after_reserved(prepared: &mut super::tcp_listener_device_tests::Prepared) {
@@ -455,16 +457,25 @@ fn assert_shared_listener_denials(
     let [first_row, second_row] = denials else {
         panic!("expected one denial for each shared listener, got {denials:?}");
     };
-    for (recorded_endpoint, peer, reason) in denials {
+    for (recorded_endpoint, _, reason) in denials {
         assert_eq!(recorded_endpoint, endpoint);
-        assert_eq!(reason, "listener caller device is not current");
-        assert!(
-            peers.contains(&peer.as_str()) || peer == "unaccepted",
-            "denial named an unexpected peer: {peer}"
-        );
+        assert_eq!(reason, LISTENER_CALLER_DEVICE_NOT_CURRENT);
     }
-    assert_ne!(
-        first_row.1, second_row.1,
-        "denials must describe distinct dispositions"
+    let [first_peer, second_peer] = peers;
+    // Both clients enter the shared accept queue before either gate opens.
+    // Retirement follows the first completed accept, so that peer must
+    // appear regardless of which listener produced its audit row.
+    let other = if first_row.1 == first_peer {
+        second_row.1.as_str()
+    } else {
+        assert_eq!(
+            second_row.1, first_peer,
+            "first accepted peer was not recorded"
+        );
+        first_row.1.as_str()
+    };
+    assert!(
+        other == second_peer || other == UNACCEPTED_PEER,
+        "second listener recorded an unexpected disposition: {other}"
     );
 }
