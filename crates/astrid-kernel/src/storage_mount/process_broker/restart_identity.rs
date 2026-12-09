@@ -23,7 +23,7 @@ pub(super) fn matches(
         && recorded_directory_matches
 }
 
-#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+#[cfg(any(unix, test, verus_keep_ghost))]
 #[derive(Clone, Copy)]
 pub(super) struct SharedReceiptPresence {
     pub(super) recorded: bool,
@@ -31,7 +31,7 @@ pub(super) struct SharedReceiptPresence {
 }
 
 /// Require a valid launch and an exact receipt envelope before trusting a checkpoint.
-#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn matches_drained_checkpoint(
     launch_valid: bool, launch_within_limit: bool, shared: SharedReceiptPresence, intent_matches: bool,
 ) -> (accepted: bool)
@@ -42,7 +42,7 @@ pub(super) fn matches_drained_checkpoint(
 }
 
 /// Pass the exact saved role and bytes to decoding only within the limit.
-#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn validate_bounded_checkpoint_receipt<Role, R, E, Decode, TooLarge>(
     role: Role, bytes: &[u8], limit: u64, decode: Decode, too_large: TooLarge,
 ) -> (result: Result<R, E>)
@@ -61,7 +61,7 @@ pub(super) fn validate_bounded_checkpoint_receipt<Role, R, E, Decode, TooLarge>(
 }
 
 /// Retain receipt bytes only after the process recorded in them is known gone.
-#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn retain_exited_receipt<'a, B, Observe>(
     pid: u32, start: &'a str, bytes: B, observe: Observe,
 ) -> (result: Option<B>)
@@ -79,7 +79,7 @@ pub(super) fn retain_exited_receipt<'a, B, Observe>(
 }
 
 /// Bind the retained launch bytes to the intent and to the recorded daemon exit.
-#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn retain_exited_launch<'a, B, Observe>(
     pid: u32, start: &'a str, bytes: B, canonical: &[u8], intent: &[u8], observe: Observe,
 ) -> (result: Option<B>)
@@ -97,7 +97,7 @@ pub(super) fn retain_exited_launch<'a, B, Observe>(
 }
 
 /// Read mandatory provider receipts and the shared receipt only when applicable.
-#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn capture_reclaim_provider_receipts<Role: Copy, B, E, Read>(
     workspace: Role, owner: Role, shared: Option<Role>, read: Read,
 ) -> (result: Result<(B, B, Option<B>), E>)
@@ -123,7 +123,7 @@ pub(super) fn capture_reclaim_provider_receipts<Role: Copy, B, E, Read>(
 }
 
 /// An observed intent must share the checkpoint's captured parent.
-#[cfg(any(windows, target_os = "linux", target_os = "macos", verus_keep_ghost))]
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn select_checkpoint_intent<B, E, Changed: FnOnce() -> E>(
     intent: Option<(bool, B)>, changed: Changed,
 ) -> (result: Result<Option<B>, E>)
@@ -216,6 +216,7 @@ pub(super) fn matches_mount_source(
     }
 }
 
+#[cfg(any(unix, test, verus_keep_ghost))]
 #[expect(clippy::arithmetic_side_effects, reason = "Verus proves the cursor is below the slice length")]
 fn record_bytes_equal(value: &[u8], expected: &[u8]) -> (equal: bool)
     ensures equal == (value@ == expected@),
@@ -241,6 +242,7 @@ fn record_bytes_equal(value: &[u8], expected: &[u8]) -> (equal: bool)
 }
 
 /// Fence matching bytes, create a missing record, and refuse a conflict.
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn persist_observed_reclaim_record<T, E, Sync, Write, Conflict>(
     target: T, expected: &[u8], existing: Option<&[u8]>,
     sync: Sync, write: Write, conflict: Conflict,
@@ -664,6 +666,7 @@ pub(super) fn persist_before_reclaim_move<T, E, Persist, Move>(
 }
 
 /// Select the sole recorded name observed in the parent namespace.
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn select_reclaim_root<P>(
     source: P, moved: P, source_exists: bool, moved_exists: bool,
 ) -> (selected: Option<(P, bool)>)
@@ -681,6 +684,7 @@ pub(super) fn select_reclaim_root<P>(
 }
 
 /// Validate just the unambiguous root selected from the parent namespace.
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn validate_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
     source: P, moved: P, source_exists: bool, moved_exists: bool, read: Read,
 ) -> (result: Option<(R, bool)>)
@@ -701,6 +705,7 @@ pub(super) fn validate_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
 }
 
 /// Classify the selected root only after its record matches the intent.
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn classify_reopened_reclaim_root<E, Conflict: FnOnce() -> E>(
     observed: &[u8], intended: &[u8], relocated: bool, conflict: Conflict,
 ) -> (result: Result<bool, E>)
@@ -758,7 +763,7 @@ pub(super) fn resume_reclaim_move<T, E, Before, Fence, After, Changed>(
 }
 
 /// Carry each recorded identity to its exact mountpoint role.
-#[cfg(any(windows, target_os = "linux", target_os = "macos", verus_keep_ghost))]
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn reclaim_child_targets<N, I>(
     workspace: (N, I), owner: (N, I), shared: (N, Option<I>),
 ) -> (targets: [(N, Option<I>); 3])
