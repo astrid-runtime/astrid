@@ -900,10 +900,9 @@ pub(crate) fn projection_mount(
                 }
             }
             let cleanup_ok = (cleanup_projection.cleanup)().await;
-            if !cleanup_ok {
-                cleanup_projection
-                    .cleanup_failed
-                    .store(true, Ordering::Release);
+            if !projection_release::complete_teardown(&cleanup_projection, cleanup_ok, |selected| {
+                selected.cleanup_failed.store(true, Ordering::Release);
+            }) {
                 return;
             }
             evict_cleaned_projection(

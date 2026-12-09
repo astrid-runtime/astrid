@@ -150,6 +150,16 @@ fn last_projection_release_fences_its_original_row<Fence: FnOnce(&u64)>(
     )
 }
 
+// A failed teardown fences its original row and does not authorize eviction.
+fn failed_projection_teardown_fences_original_row<P, Failed: FnOnce(&P)>(
+    selected: &P, failed: Failed,
+) -> (evict: bool)
+    requires failed.requires((selected,)),
+    ensures !evict, failed.ensures((selected,), ()),
+{
+    crate::process_projection_release::complete_teardown(selected, false, failed)
+}
+
 // A completed teardown can evict only the row observed under the cache lock.
 fn projection_eviction_uses_completed_row<Evict>(
     key: u64, selected: u64, current: Option<u64>, cleanup_ok: bool, evict: Evict,

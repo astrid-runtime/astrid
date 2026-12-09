@@ -7,6 +7,12 @@ from .common import edit_function, replace_once
 def defects():
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "Failed projection teardown may omit its retry fence",
+        projection_release,
+        lambda text: replace_once(text, "        failed(selected);", ""),
+        projection_release,
+    )
+    yield (
         "Projection reference admission may wrap at capacity",
         projection_release,
         lambda text: replace_once(text, "    previous.checked_add(1)", "    Some(previous.wrapping_add(1))"),

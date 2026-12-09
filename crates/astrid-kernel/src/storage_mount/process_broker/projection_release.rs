@@ -83,6 +83,20 @@ pub(super) fn retain_then_publish<P, E, R, Retain, Publish>(
     Ok(publish(selected))
 }
 
+/// Preserve a failed teardown as a retry fence on the original row.
+pub(super) fn complete_teardown<P: ?Sized, Failed: FnOnce(&P)>(
+    selected: &P, cleanup_ok: bool, failed: Failed,
+) -> (can_evict: bool)
+    requires !cleanup_ok ==> failed.requires((selected,)),
+    ensures can_evict == cleanup_ok,
+        !cleanup_ok ==> failed.ensures((selected,), ()),
+{
+    if !cleanup_ok {
+        failed(selected);
+    }
+    cleanup_ok
+}
+
 /// Remove only the observed cache row after successful cleanup.
 pub(super) fn evict_if_closed<M, K, P: ?Sized, Matches, Evict>(
     cache: M, key: &K, selected: &P, cleanup_ok: bool, matches: Matches, evict: Evict,
