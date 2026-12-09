@@ -41,6 +41,19 @@ pub(super) fn deliver<C, Send: FnOnce(C) -> Result<(), C>>(
     }
 }
 
+/// Report the original callback's execution result to the close waiter.
+pub(super) fn run_and_report<C, P, Run, Report>(callback: C, run: Run, report: Report)
+    where Run: FnOnce(C) -> Result<(), P>, Report: FnOnce(Result<(), P>),
+    requires
+        run.requires((callback,)),
+        forall|outcome: Result<(), P>| run.ensures((callback,), outcome) ==> report.requires((outcome,)),
+    ensures exists|outcome: Result<(), P>| run.ensures((callback,), outcome)
+        && report.ensures((outcome,), ()),
+{
+    let outcome = run(callback);
+    report(outcome);
+}
+
 /// A close succeeds only after the worker explicitly reports completion.
 pub(super) fn completion<P>(report: Option<Result<(), P>>) -> (outcome: Result<(), Option<P>>)
     ensures outcome == match report {

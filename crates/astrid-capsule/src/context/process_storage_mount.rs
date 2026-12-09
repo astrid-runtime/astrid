@@ -173,13 +173,20 @@ fn drive_mount_cleanup(
     let Ok(cleanup) = callbacks.recv() else {
         return;
     };
-    // Borrow the runtime so a panic inside the callback does not drop it
-    // while its context is still entered.
-    let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime.block_on(cleanup());
-    }));
-    drop(runtime);
-    let _ = done.send(report);
+    cleanup_guard::run_and_report(
+        cleanup,
+        |cleanup| {
+            // Keep the runtime alive until its context has exited, even if cleanup panics.
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                runtime.block_on(cleanup());
+            }));
+            drop(runtime);
+            outcome
+        },
+        |outcome| {
+            let _ = done.send(outcome);
+        },
+    );
 }
 
 async fn run_cleanup_inline(cleanup: Option<ProcessStorageMountCleanup>) {

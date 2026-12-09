@@ -30,12 +30,13 @@ live fallback executor. The readiness signal relies on the native thread and
 channel semantics. The production guard wrapper passes the exact original
 callback, guard, and completion function to the native closure builder.
 The checked channel decision returns that same guarded callback to inline
-cleanup if the receiving worker disconnects. After delivery, the checked
-completion decision accepts only an explicit success report, returns the
-exact panic payload for the waiter to resume, and rejects a missing report.
-After handoff, the callback
-owns the kernel and shutdown admission through completion even when the
-waiter is cancelled. The async closure and scheduler behavior remain
+cleanup if the receiving worker disconnects. The checked worker sequence
+passes the exact received callback to execution and reports its exact
+outcome. The native executor catches panics and drops its runtime before
+returning that outcome. The checked waiter accepts only an explicit success
+report, returns the exact panic payload for the waiter to resume, and rejects
+a missing report. After handoff, the callback owns the kernel and shutdown
+admission through completion even when the waiter is cancelled. The async closure and scheduler behavior remain
 native obligations.
 A native test holds the callback open after cancelling the waiter and
 checks that shutdown still waits. If the cleanup itself is dropped or
