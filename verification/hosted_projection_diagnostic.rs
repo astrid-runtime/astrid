@@ -287,7 +287,7 @@ fn junction_detachment_needs_fresh_inspection<E>(
 
 // The optional shared mount cannot erase an earlier workspace or home failure.
 fn all_projection_mounts_must_detach(
-    providers: &crate::process_cleanup_progress::StoppedProviders,
+    providers: crate::process_cleanup_progress::StoppedProviders<()>,
     workspace: Result<(), u64>, home: Result<(), u64>, shared: Option<Result<(), u64>>,
 ) -> (admitted: bool)
     ensures admitted == (workspace.is_ok() && home.is_ok()
@@ -298,7 +298,21 @@ fn all_projection_mounts_must_detach(
     check.observe(&workspace);
     check.observe(&home);
     if let Some(observation) = shared { check.observe(&observation); }
-    unmounted(providers, check, ()).is_some()
+    unmounted(providers, check).is_some()
+}
+
+// Stop, detachment and revocation carry the original root into native removal.
+fn stopped_projection_keeps_its_root_through_removal<R, E, Remove: FnOnce(R) -> Result<(), E>>(
+    root: R, remove: Remove,
+) -> (result: Result<(), E>)
+    requires remove.requires((root,)),
+    ensures remove.ensures((root,), result),
+{
+    use crate::process_cleanup_progress::{DetachmentCheck, remove_root, revoked, stopped, unmounted};
+    let providers = stopped(root, true, true, None).unwrap();
+    let detached = unmounted(providers, DetachmentCheck::new()).unwrap();
+    let retired = revoked(detached, Ok::<(), ()>(())).unwrap();
+    remove_root(retired, remove)
 }
 
 fn authorized_catalog_read<P, R, F: FnOnce(([u8; 32], P)) -> R>(

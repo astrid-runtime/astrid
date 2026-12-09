@@ -3,9 +3,13 @@ use vstd::prelude::*;
 
 verus! {
 
-pub(super) struct StoppedProviders { _private: () }
+pub(super) struct StoppedProviders<R> { root: R }
 pub(super) struct UnmountedProjection<R> { root: R }
 pub(super) struct RevokedProjection<R> { root: R }
+
+impl<R> StoppedProviders<R> {
+    pub(super) closed spec fn root(&self) -> R { self.root }
+}
 
 impl<R> UnmountedProjection<R> {
     pub(super) closed spec fn root(&self) -> R { self.root }
@@ -23,12 +27,13 @@ pub(super) fn publication_state<E>(observed: Result<(), E>) -> (state: (bool, Re
 }
 
 /// Both mandatory providers and any issued Fleet provider must have stopped.
-pub(super) fn stopped(workspace: bool, owner: bool, shared: Option<bool>)
-    -> (step: Option<StoppedProviders>)
+pub(super) fn stopped<R>(root: R, workspace: bool, owner: bool, shared: Option<bool>)
+    -> (step: Option<StoppedProviders<R>>)
     ensures step.is_some() == (workspace && owner && shared != Some(false)),
+        step matches Some(receipt) ==> receipt.root() == root,
 {
     if workspace && owner && shared != Some(false) {
-        Some(StoppedProviders { _private: () })
+        Some(StoppedProviders { root })
     } else {
         None
     }
@@ -55,12 +60,12 @@ impl DetachmentCheck {
 }
 
 pub(super) fn unmounted<R>(
-    _previous: &StoppedProviders, observed: DetachmentCheck, root: R,
+    previous: StoppedProviders<R>, observed: DetachmentCheck,
 ) -> (step: Option<UnmountedProjection<R>>)
     ensures step.is_some() == observed.all_confirmed(),
-        step matches Some(receipt) ==> receipt.root() == root,
+        step matches Some(receipt) ==> receipt.root() == previous.root(),
 {
-    if observed.complete { Some(UnmountedProjection { root }) } else { None }
+    if observed.complete { Some(UnmountedProjection { root: previous.root }) } else { None }
 }
 
 pub(super) fn revoked<R, E>(
@@ -160,10 +165,10 @@ fn cleanup_requires_each_native_observation(
 ) -> (cleaned: bool)
     ensures cleaned == (workspace && owner && shared != Some(false) && mounts && leases && root),
 {
-    let Some(step) = stopped(workspace, owner, shared) else { return false; };
+    let Some(step) = stopped(&root, workspace, owner, shared) else { return false; };
     let mut detachment = DetachmentCheck::new();
     detachment.observe(&if mounts { Ok(()) } else { Err(()) });
-    let Some(step) = unmounted(&step, detachment, &root) else { return false; };
+    let Some(step) = unmounted(step, detachment) else { return false; };
     let Ok(step) = revoked(step, if leases { Ok(()) } else { Err(()) }) else { return false; };
     let removed = remove_root(step, |observed: &bool| -> (out: Result<(),()>)
         ensures out.is_ok() == *observed

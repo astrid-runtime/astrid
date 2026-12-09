@@ -7,6 +7,16 @@ from .common import edit_function, replace_once
 def defects():
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "Projection detachment loses the original stopped root",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
+        lambda text: replace_once(
+            text,
+            "        step matches Some(receipt) ==> receipt.root() == root,",
+            "        true,",
+        ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "Projection cleanup may proceed despite a Fleet provider stop failure",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
         lambda text: replace_once(text, "    if workspace && owner && shared != Some(false) {",

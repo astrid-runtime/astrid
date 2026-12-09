@@ -79,9 +79,7 @@ pub(super) async fn cleanup_projection_state(
         return false;
     };
     let detachment = unmount_projection_mounts(&state).await;
-    let Some(unmounted) =
-        cleanup_progress::unmounted(&providers, detachment, state.mount_root.as_path())
-    else {
+    let Some(unmounted) = cleanup_progress::unmounted(providers, detachment) else {
         return false;
     };
     let Some(kernel) = state.kernel.upgrade() else {
@@ -111,14 +109,19 @@ pub(super) async fn cleanup_projection_state(
 
 async fn stop_projection_providers(
     state: &mut ProjectionCleanupState,
-) -> Option<cleanup_progress::StoppedProviders> {
+) -> Option<cleanup_progress::StoppedProviders<PathBuf>> {
     let branch_stopped = stop_running_provider(&mut state.branch).await;
     let owner_stopped = stop_running_provider(&mut state.owner).await;
     let shared_stopped = match state.shared.as_mut() {
         Some(shared) => Some(stop_running_provider(shared).await),
         None => None,
     };
-    let stopped = cleanup_progress::stopped(branch_stopped, owner_stopped, shared_stopped);
+    let stopped = cleanup_progress::stopped(
+        state.mount_root.clone(),
+        branch_stopped,
+        owner_stopped,
+        shared_stopped,
+    );
     if stopped.is_none() {
         tracing::error!(
             branch_stopped,
