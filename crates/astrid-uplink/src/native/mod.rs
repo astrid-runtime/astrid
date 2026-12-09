@@ -10,6 +10,7 @@ mod framing;
 mod grant_reply_tests;
 mod handshake;
 mod input;
+mod lifecycle;
 mod output;
 pub mod private_elicit;
 mod readiness;
@@ -49,6 +50,11 @@ use handshake::AuthenticatedIdentity;
 #[cfg(all(test, unix))]
 use input::input_chat_session;
 use input::{PendingInput, complete_pending, handle_connection_input, wait_pending};
+#[cfg(feature = "test-support")]
+pub(crate) use lifecycle::publish_lifecycle;
+#[cfg(all(test, unix))]
+use lifecycle::test_lifecycle_parts;
+use lifecycle::{ConnectedClient, LifecycleBus};
 #[cfg(all(test, unix))]
 use output::forward_outbound;
 use output::{drain_outbound_on_shutdown, forward_connection_egress};
@@ -661,45 +667,6 @@ async fn process_inbound(
     process_validated_inbound(event_bus, identity, principal, receiver, validated, None).await
 }
 
-struct LifecycleBus {
-    bus: Arc<EventBus>,
-    publisher: Arc<ClientLifecyclePublisher>,
-}
-
-struct ConnectedClient<'a> {
-    bus: &'a EventBus,
-    publisher: &'a ClientLifecyclePublisher,
-    principal: &'a str,
-}
-
-impl<'a> ConnectedClient<'a> {
-    fn connect(
-        bus: &'a EventBus,
-        publisher: &'a ClientLifecyclePublisher,
-        principal: &'a str,
-    ) -> Self {
-        publish_listener_transition(publisher, bus, Topic::client_connect(), principal, None);
-        Self {
-            bus,
-            publisher,
-            principal,
-        }
-    }
-}
-
-impl Drop for ConnectedClient<'_> {
-    fn drop(&mut self) {
-        publish_listener_transition(
-            self.publisher,
-            self.bus,
-            Topic::client_disconnect(),
-            self.principal,
-            Some("socket closed"),
-        );
-        tracing::info!(principal = %self.principal, "local client disconnected");
-    }
-}
-
 async fn serve_connection(
     stream: LocalStream,
     identity: AuthenticatedIdentity,
@@ -976,46 +943,4 @@ fn message_frame(message: &IpcMessage) -> std::io::Result<serde_json::Value> {
             );
     }
     Ok(frame)
-}
-
-fn publish_listener_transition(
-    publisher: &ClientLifecyclePublisher,
-    event_bus: &EventBus,
-    topic: Topic,
-    principal: &str,
-    reason: Option<&str>,
-) {
-    if !publish_lifecycle(publisher, event_bus, topic, principal, reason) {
-        tracing::warn!(principal, "listener lifecycle publish was refused");
-    }
-}
-
-/// Return value of [`ClientLifecyclePublisher::publish`].
-///
-/// `true` means the bus accepted the publisher and `publish_authorized` ran.
-/// The lifecycle observer is notified only for lifecycle topics, which are the
-/// only topics production callers send. A private-prompt or audit-topic event
-/// can still return `true` without notifying that observer.
-#[must_use]
-pub(crate) fn publish_lifecycle(
-    publisher: &ClientLifecyclePublisher,
-    event_bus: &EventBus,
-    topic: Topic,
-    principal: &str,
-    reason: Option<&str>,
-) -> bool {
-    let payload = match reason {
-        Some(reason) => IpcPayload::Disconnect {
-            reason: Some(reason.to_owned()),
-        },
-        None => IpcPayload::Connect,
-    };
-    let message = IpcMessage::new(topic, payload, uuid::Uuid::nil()).with_principal(principal);
-    publisher.publish(event_bus, EventMetadata::new(EVENT_SOURCE), message)
-}
-
-#[cfg(all(test, unix))]
-fn test_lifecycle_parts() -> (Arc<EventBus>, Arc<ClientLifecyclePublisher>) {
-    let (bus, publisher, _registration) = EventBus::with_client_lifecycle(1024);
-    (Arc::new(bus), publisher)
 }
