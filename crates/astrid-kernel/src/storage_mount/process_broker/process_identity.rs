@@ -47,7 +47,7 @@ pub(super) fn parent_start_identity(pid: u32) -> Option<String> {
 
 /// Observe a positive Windows PID absent from a complete process snapshot.
 /// An inaccessible process, failed enumeration, or empty snapshot is inconclusive.
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub(super) fn parent_pid_is_absent(pid: u32) -> bool {
     use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
     use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE};
@@ -97,7 +97,7 @@ pub(super) fn parent_start_identity(pid: u32) -> Option<String> {
     windows_creation_identity(&handle)
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub(super) fn parent_start_and_exit(pid: u32) -> Option<(String, bool)> {
     use std::os::windows::io::AsRawHandle as _;
     use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};

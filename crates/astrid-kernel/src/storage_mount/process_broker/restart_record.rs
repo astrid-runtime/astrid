@@ -6,14 +6,16 @@ use astrid_core::platform_fs::{DirectoryIdentity, private_directory_identity};
 
 use super::PreparedProcessMount;
 use super::process_identity::parent_start_identity;
+#[cfg(any(unix, test))]
 use super::restart_identity::{
-    MountpointObservation, PROVIDER_RECEIPT_VERSION, ProcessObservation, ProviderReceiptFields,
-    RECORD_VERSION, all_recorded_processes_gone, classify_process, matches_provider,
-    mountpoint_identities,
+    MountpointObservation, ProcessObservation, ProviderReceiptFields, all_recorded_processes_gone,
+    classify_process, matches_provider,
 };
+use super::restart_identity::{PROVIDER_RECEIPT_VERSION, RECORD_VERSION, mountpoint_identities};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::restart_mount_table::{MountObservation, MountTable};
 
+#[cfg(any(unix, test))]
 #[path = "restart_record/reclaim_intent.rs"]
 mod reclaim_intent;
 
@@ -60,6 +62,7 @@ struct LaunchRecord {
     parent_start: String,
 }
 
+#[cfg(any(unix, test))]
 impl LaunchRecord {
     fn observe_mountpoint(
         &self,
@@ -152,9 +155,9 @@ impl LaunchRecord {
         };
         let expected = &names[..count];
         #[cfg(windows)]
-        let windows_names = match reclaim_intent::with_private_transaction_lock(root, expected) {
-            Some(names) => names,
-            None => return false,
+        let Some(windows_names) = reclaim_intent::with_private_transaction_lock(root, expected)
+        else {
+            return false;
         };
         #[cfg(windows)]
         let expected = windows_names.as_slice();
@@ -183,7 +186,7 @@ fn observe_process(pid: u32, expected_start: &str) -> ProcessObservation {
     classify_process(expected_start, observed.as_deref(), pid_absent, false)
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn observe_process(pid: u32, expected_start: &str) -> ProcessObservation {
     let observed = super::process_identity::parent_start_and_exit(pid);
     let pid_absent = observed.is_none() && super::process_identity::parent_pid_is_absent(pid);
@@ -214,6 +217,7 @@ pub(super) fn record_launch(
     astrid_core::platform_fs::atomic_write_private_file(&root.join(RECORD_NAME), &bytes)
 }
 
+#[cfg(any(unix, test))]
 const MAX_PROVIDER_RECEIPT_BYTES: u64 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -255,6 +259,7 @@ struct ProviderReceipt {
     start: String,
 }
 
+#[cfg(any(unix, test))]
 fn read_provider_receipt(
     root: &Path,
     record: &LaunchRecord,
@@ -263,6 +268,7 @@ fn read_provider_receipt(
     read_provider_receipt_bytes(root, record, role).map(|(receipt, _)| receipt)
 }
 
+#[cfg(any(unix, test))]
 fn read_provider_receipt_bytes(
     root: &Path,
     record: &LaunchRecord,
@@ -276,6 +282,7 @@ fn read_provider_receipt_bytes(
     Ok((receipt, bytes))
 }
 
+#[cfg(any(unix, test))]
 fn decode_provider_receipt(
     record: &LaunchRecord,
     role: ProviderRole,
@@ -307,6 +314,7 @@ fn decode_provider_receipt(
     Ok(receipt)
 }
 
+#[cfg(any(unix, test))]
 fn inspect_provider_receipt(
     root: &Path,
     record: &LaunchRecord,
@@ -506,6 +514,7 @@ fn observe_mounted_provider_ownership(
     );
 }
 
+#[cfg(any(unix, test))]
 fn report_process_lifetime(
     root: &Path,
     record: &LaunchRecord,
@@ -553,6 +562,7 @@ fn report_process_lifetime(
     (daemon, all_processes_gone)
 }
 
+#[cfg(any(unix, test))]
 fn prepare_reclaim(
     directory: &Path,
     root: &Path,
@@ -601,6 +611,7 @@ fn prepare_reclaim(
 
 /// Inspect surviving launch records while native boot owns the home singleton.
 /// Resource removal requires separate provider and filesystem evidence.
+#[cfg(any(unix, test))]
 pub(crate) fn inspect_previous_launches(run: &Path) {
     let directory = run.join("process-storage");
     let inspect = || -> io::Result<()> {
@@ -711,6 +722,7 @@ fn inspect_mount_table(run: &Path) -> io::Result<(std::path::PathBuf, MountTable
     Ok((canonical, mounts))
 }
 
+#[cfg(any(unix, test))]
 fn observe_reclaim_entry(
     directory: &Path,
     name: &std::ffi::OsStr,
@@ -739,6 +751,7 @@ fn observe_reclaim_entry(
     true
 }
 
+#[cfg(any(unix, test))]
 fn report_reclaim_intent(
     directory: &Path,
     projection: uuid::Uuid,
@@ -761,6 +774,7 @@ fn report_reclaim_intent(
     }
 }
 
+#[cfg(any(unix, test))]
 fn persist_reclaim(directory: &Path, record: &LaunchRecord) -> io::Result<()> {
     #[cfg(windows)]
     {

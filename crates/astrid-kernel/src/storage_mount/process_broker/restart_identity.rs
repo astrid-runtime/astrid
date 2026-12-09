@@ -25,6 +25,7 @@ pub(super) fn matches(
 
 pub(super) const PROVIDER_RECEIPT_VERSION: u8 = 2;
 
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) struct ProviderReceiptFields {
     pub(super) version: u8,
     pub(super) role: u8,
@@ -34,6 +35,7 @@ pub(super) struct ProviderReceiptFields {
 }
 
 /// Match a decoded provider receipt to the selected launch and held directory.
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn matches_provider(
     receipt: &ProviderReceiptFields,
     expected_role: Option<u8>,
@@ -153,6 +155,7 @@ pub(super) fn mountpoint_identities<I>(
     (workspace, owner, shared)
 }
 
+#[cfg(any(unix, test, verus_keep_ghost))]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum MountpointObservation {
     RecordedDirectory,
@@ -161,6 +164,7 @@ pub(super) enum MountpointObservation {
 }
 
 /// Classify a native lookup without promoting missing evidence to a match.
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn classify_mountpoint(observation: Option<bool>) -> (result: MountpointObservation)
     ensures
         result is RecordedDirectory <==> observation == Some(true),
@@ -175,6 +179,7 @@ pub(super) fn classify_mountpoint(observation: Option<bool>) -> (result: Mountpo
 }
 
 /// Pass the exact recorded root, relative name and child to the adapter.
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn observe_mountpoint<I, N: ?Sized, Observe: FnOnce(&I, &N, &I) -> Option<bool>>(
     root: &I, name: &N, child: &I, observe: Observe,
 ) -> (result: (MountpointObservation, Option<bool>))
@@ -190,6 +195,7 @@ pub(super) fn observe_mountpoint<I, N: ?Sized, Observe: FnOnce(&I, &N, &I) -> Op
 }
 
 /// Observe inventory on the recorded root using the exact expected names.
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn observe_inventory<I, N: ?Sized, Observe: FnOnce(&I, &N) -> Option<bool>>(
     root: &I, names: &N, observe: Observe,
 ) -> (result: (bool, Option<bool>))
@@ -238,6 +244,7 @@ pub(super) fn confirm_directory<I, E, Confirm: FnOnce(&I) -> Result<bool, E>>(
     if record_matches { confirm(held_identity) } else { Ok(false) }
 }
 
+#[cfg(any(unix, test, verus_keep_ghost))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ProcessObservation {
     SameInstance,
@@ -247,6 +254,7 @@ pub(super) enum ProcessObservation {
     Unavailable,
 }
 
+#[cfg(any(unix, test, verus_keep_ghost))]
 impl ProcessObservation {
     pub(super) open spec fn gone(self) -> bool {
         self is DifferentInstance || self is AbsentAtObservation || self is ExitedInstance
@@ -259,10 +267,12 @@ impl ProcessObservation {
     }
 }
 
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) open spec fn observed_gone(observation: Option<ProcessObservation>) -> bool {
     observation matches Some(process) && process.gone()
 }
 
+#[cfg(any(unix, test, verus_keep_ghost))]
 fn provider_instance_is_gone(observation: Option<ProcessObservation>) -> (gone: bool)
     ensures gone == observed_gone(observation),
 {
@@ -273,6 +283,7 @@ fn provider_instance_is_gone(observation: Option<ProcessObservation>) -> (gone: 
 }
 
 /// Require positive evidence for the original daemon and each applicable provider.
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn all_recorded_processes_gone(
     daemon: &ProcessObservation,
     workspace: Option<ProcessObservation>,
@@ -292,6 +303,7 @@ pub(super) fn all_recorded_processes_gone(
 }
 
 /// Accept emptiness only from an observation of the exact recorded child.
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn observe_empty_mountpoint<I, N: ?Sized, Observe: FnOnce(&I, &N, &I) -> Option<bool>>(
     root: &I, name: &N, child: &I, observe: Observe,
 ) -> (result: (bool, Option<bool>))
@@ -304,6 +316,7 @@ pub(super) fn observe_empty_mountpoint<I, N: ?Sized, Observe: FnOnce(&I, &N, &I)
 }
 
 /// Require both private original directories and the Fleet directory when present.
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn original_mountpoints_empty(
     workspace: bool, owner: bool, shared: Option<bool>,
 ) -> (empty: bool)
@@ -313,6 +326,7 @@ pub(super) fn original_mountpoints_empty(
 }
 
 /// Select the local reclaim preparation only after the previous launch is quiescent.
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn may_prepare_reclaim(gone: bool, empty: bool, inventory: bool) -> (eligible: bool)
     ensures eligible == (gone && empty && inventory),
 {
@@ -320,6 +334,7 @@ pub(super) fn may_prepare_reclaim(gone: bool, empty: bool, inventory: bool) -> (
 }
 
 /// Forward the selected record to persistence only after the last observation.
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn prepare_reclaim_intent<T, R, Check: FnOnce(&T) -> bool, Persist: FnOnce(T) -> R>(
     target: T, gone: bool, empty: bool, inventory: bool, check: Check, persist: Persist,
 ) -> (result: Option<R>)
@@ -338,7 +353,7 @@ pub(super) fn prepare_reclaim_intent<T, R, Check: FnOnce(&T) -> bool, Persist: F
 }
 
 /// Fence the intent before moving the exact root named by the record.
-#[cfg(any(windows, test, verus_keep_ghost))]
+#[cfg(any(test, verus_keep_ghost))]
 pub(super) fn persist_before_reclaim_move<T, E, Persist, Move>(
     target: T, persist: Persist, move_root: Move,
 ) -> (result: Result<(), E>)
@@ -356,6 +371,7 @@ pub(super) fn persist_before_reclaim_move<T, E, Persist, Move>(
 }
 
 /// Select the sole recorded name observed in the parent namespace.
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn select_reclaim_root<P>(
     source: P, moved: P, source_exists: bool, moved_exists: bool,
 ) -> (selected: Option<(P, bool)>)
@@ -374,7 +390,7 @@ pub(super) fn select_reclaim_root<P>(
 
 /// A prepared reclaim has no move to commit. A validated moved root needs the fence.
 /// A moved root may resume only after fencing and observing the same target again.
-#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
 pub(super) fn resume_reclaim_move<T, E, Before, Fence, After, Changed>(
     target: &T, before: Before, fence: Fence, after: After, changed: Changed,
 ) -> (result: Result<bool, E>)
@@ -412,7 +428,7 @@ pub(super) fn reclaim_child_targets<N, I>(
 }
 
 /// Persist completion only when the moved root contains the exact retained records.
-#[cfg(any(windows, verus_keep_ghost))]
+#[cfg(any(all(windows, test), verus_keep_ghost))]
 pub(super) fn may_record_mountpoints_removed(exact_inventory: bool) -> (permitted: bool)
     ensures permitted == exact_inventory,
 {
@@ -468,14 +484,14 @@ pub(super) fn move_under_rechecked_boundary<E, Before, Move, After>(
 }
 
 /// A saved checkpoint alone can retire records, but cannot authorize deleting a root.
-#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
 pub(super) enum ReclaimRootAction {
     RemoveRecordedRoot,
     FinishAbsentRoot,
     Preserve,
 }
 
-#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
 pub(super) fn classify_reclaim_root(root_present: bool, intent_present: bool)
     -> (action: ReclaimRootAction)
     ensures
@@ -491,7 +507,7 @@ pub(super) fn classify_reclaim_root(root_present: bool, intent_present: bool)
 }
 
 /// Admit terminal record removal only after fencing and rechecking root absence.
-#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
 pub(super) fn retire_after_root_absence<E, Fence, Observe, Retire>(
     fence: Fence, observe_absence: Observe, retire: Retire, occupied: E,
 ) -> (result: Result<(), E>)
@@ -522,7 +538,7 @@ pub(super) fn retire_after_root_absence<E, Fence, Observe, Retire>(
 }
 
 /// Keep the drain checkpoint discoverable until removal of the intent is durable.
-#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
 pub(super) fn retire_reclaim_records<T, E, Remove, FenceIntent, FenceCheckpoint>(
     intent: &T, checkpoint: &T, remove: Remove, fence_intent: FenceIntent,
     fence_checkpoint: FenceCheckpoint,
@@ -568,6 +584,7 @@ pub(super) fn retire_reclaim_records<T, E, Remove, FenceIntent, FenceCheckpoint>
 }
 
 /// Keep an unavailable lookup distinct from a positive observation of PID reuse.
+#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn classify_process(
     expected: &str, observed: Option<&str>, pid_absent: bool, exited: bool,
 ) -> (result: ProcessObservation)

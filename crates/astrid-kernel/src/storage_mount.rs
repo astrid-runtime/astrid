@@ -69,6 +69,10 @@ use filesystem::{CallbackFilesystem, PrefixedFilesystem, execute_blocking};
 use lease_token::{generate_lease_token, token_matches};
 #[cfg(any(unix, windows))]
 mod process_broker;
+#[cfg(any(unix, windows))]
+pub(crate) use process_broker::KernelProcessStorageMountBroker;
+#[cfg(unix)]
+pub(crate) use process_broker::inspect_previous_launches;
 #[cfg(all(test, any(unix, windows)))]
 pub(super) use process_broker::process_launch::validate_process_provider_ready;
 #[cfg(all(test, any(unix, windows)))]
@@ -76,8 +80,6 @@ pub(super) use process_broker::{
     CachedProcessProjection, ProcessProjectionKey, cached_projection_mount,
     platform_process_provider_name, retry_failed_projection,
 };
-#[cfg(any(unix, windows))]
-pub(crate) use process_broker::{KernelProcessStorageMountBroker, inspect_previous_launches};
 
 const MAX_CALLBACK_FRAME_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) type LiveMounts = Arc<dashmap::DashMap<StorageMountId, Arc<StorageMountLeaseState>>>;

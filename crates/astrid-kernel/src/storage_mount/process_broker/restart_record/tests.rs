@@ -1,5 +1,20 @@
 use super::*;
 
+#[cfg(windows)]
+#[test]
+fn windows_recovery_scanner_preserves_an_unclassified_root() {
+    let temporary = tempfile::tempdir().unwrap();
+    let run = temporary.path();
+    let directory = run.join("process-storage");
+    astrid_core::platform_fs::ensure_private_directory(&directory).unwrap();
+    let root = directory.join(uuid::Uuid::new_v4().simple().to_string());
+    astrid_core::platform_fs::ensure_private_directory(&root).unwrap();
+
+    inspect_previous_launches(run);
+
+    assert!(root.is_dir());
+}
+
 #[test]
 fn reclaim_move_uses_the_written_target_and_refuses_after_write_failure() {
     use super::super::restart_identity::persist_before_reclaim_move;
