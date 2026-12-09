@@ -94,7 +94,7 @@ async fn listener_exit_waiter_ignores_values_until_sender_closure() {
 }
 
 #[tokio::test]
-async fn cancelled_mount_listener_releases_transport_and_exit_sender() {
+async fn cancelled_mount_listener_releases_its_accepted_connection() {
     let temporary = tempfile::tempdir().unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
     let kernel = crate::test_kernel_with_home(home).await;
@@ -135,19 +135,56 @@ async fn cancelled_mount_listener_releases_transport_and_exit_sender() {
     })
     .await;
 
+    let deadline = std::time::Duration::from_secs(5);
+    let mut stream = tokio::select! {
+        () = &mut listener => panic!("listener exited before cancellation"),
+        result = tokio::time::timeout(deadline, async {
+            let mut stream = local_transport::connect(&path).await.unwrap();
+            let response = request_v1(
+                &mut stream,
+                &lease.lease_token,
+                StorageFilesystemOperationV1::Sync,
+            )
+            .await;
+            assert!(matches!(response, StorageFilesystemOutcomeV1::Success(_)));
+            stream
+        }) => result.expect("listener must accept and serve the connection"),
+    };
+
     drop(listener);
-    let lease_id = tokio::time::timeout(std::time::Duration::from_secs(5), observer)
-        .await
-        .unwrap();
+    let lease_id = tokio::time::timeout(deadline, observer).await.unwrap();
     assert_eq!(lease_id, lease.mount_id);
+    let mut trailing = [0_u8; 1];
+    let read = tokio::time::timeout(deadline, stream.read(&mut trailing))
+        .await
+        .expect("cancelling the listener must close the accepted connection");
+    assert!(
+        matches!(read, Ok(0))
+            || matches!(
+                read,
+                Err(ref error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::BrokenPipe
+                            | std::io::ErrorKind::ConnectionReset
+                            | std::io::ErrorKind::NotConnected
+                    )
+            ),
+        "expected transport closure, got {read:?}"
+    );
     let outcome = local_transport::connect_outcome(&path).await.unwrap();
     assert!(matches!(
         outcome,
         local_transport::ConnectOutcome::Stale | local_transport::ConnectOutcome::Absent
     ));
-    revoke_lease(&kernel, &caller, true, lease.mount_id)
-        .await
-        .unwrap();
+    let receipt = tokio::time::timeout(
+        deadline,
+        revoke_lease(&kernel, &caller, true, lease.mount_id),
+    )
+    .await
+    .expect("the cancelled listener's connection must drain")
+    .unwrap();
+    assert_eq!(receipt.mount_id(), lease.mount_id);
 }
 
 #[tokio::test]
