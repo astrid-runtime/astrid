@@ -429,6 +429,7 @@ mod tests {
         assert!(result.status.success(), "{result:?}");
 
         assert!(native_projection_mount_is_active(&junction).expect("inspect junction"));
+        assert!(!native_projection_mount_is_active(&target).expect("inspect junction target"));
         std::fs::remove_dir(&junction).expect("detach junction");
         assert!(!native_projection_mount_is_active(&junction).expect("inspect detached path"));
         assert!(target.is_dir());
