@@ -156,6 +156,36 @@ fn acknowledged_revocation_refuses_old_id_after_restart<V, L, Authorize>(
     Some(render_revocation_lookup_refusal(confirmed, true, missing, missing, authorize))
 }
 
+// After a confirmed revocation and fresh boot, the old ID is missing and
+// the old callback credential cannot use the newly issued listener.
+fn acknowledged_revocation_refuses_old_authority_after_restart<V>(
+    callbacks: &crate::runtime_work_state::State,
+    connections: &crate::runtime_work_state::State,
+    requested: u64, lease: u64, exit: &Result<V, ()>,
+    pending: Option<u64>, live: Option<u64>, missing: u64,
+    request: u64, replacement: u64, replacement_digest: [u8; 32],
+    previous: u64, previous_digest: [u8; 32],
+    operation: crate::storage_filesystem::StorageFilesystemOperationV1,
+    failure: crate::mount_wire_reply::StorageFilesystemFailureV1,
+) -> (result: Option<(u64, (u64, crate::mount_wire_reply::StorageFilesystemOutcomeV2))>)
+    requires callbacks.parts() == (true, 0usize),
+        connections.parts() == (true, 0usize), exit.is_err(),
+        replacement_digest@ != previous_digest@,
+    ensures result == if pending.is_none() && live.is_none() {
+        Some((replacement, (request, crate::mount_wire_reply::StorageFilesystemOutcomeV2::Failure(failure))))
+    } else { None },
+{
+    let old_lookup = acknowledged_revocation_refuses_old_id_after_restart(
+        callbacks, connections, requested, lease, exit, pending, live, missing,
+        |entry: u64| -> (result: Result<u64, u64>) ensures result == Ok(entry) { Ok(entry) },
+    )?;
+    assert(old_lookup == Err(missing));
+    Some(crate::lease_model::replacement_mount_replies_to_old_credential_with_exact_refusal(
+        request, replacement, operation, replacement, replacement_digest,
+        previous, previous_digest, failure,
+    ))
+}
+
 // Model an arbitrary sequence of completed retirements. Later successes
 // cannot erase failures, which reach the shutdown reporter in input order.
 fn mount_retirement_failure_order<E: Copy, Report: FnOnce(Vec<E>) -> String>(

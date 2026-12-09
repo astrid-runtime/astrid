@@ -215,6 +215,16 @@ def consumer_defects():
         consumer,
     )
     yield (
+        "mount callback reply loses the original request correlation",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
+        lambda source: replace_once(
+            source,
+            "ensures reply.0 == request, convert.ensures((outcome,), reply.1),",
+            "ensures convert.ensures((outcome,), reply.1),",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    yield (
         "mount boot loses the reason for refusing fresh tables",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
         lambda source: replace_once(

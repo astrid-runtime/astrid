@@ -936,7 +936,7 @@ fn issued_replacement_rejects_previous_mount_credential<L>(
 
 // Compose re-issuance, admission refusal, and response conversion. A native
 // digest mismatch is a premise and Base64 is unreachable in this trace.
-fn replacement_mount_replies_to_old_credential_with_exact_refusal<L>(
+pub(super) fn replacement_mount_replies_to_old_credential_with_exact_refusal<L>(
     request: u64, lease: L, operation: StorageFilesystemOperationV1,
     replacement: u64, replacement_digest: [u8; 32], previous: u64, previous_digest: [u8; 32],
     failure: crate::mount_wire_reply::StorageFilesystemFailureV1,
