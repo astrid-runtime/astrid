@@ -89,11 +89,10 @@ The checked handoff preserves the persistence result, including any error. The p
 projection writer fences the file and parent on the selected backend. An exact
 retry reuses the record and a divergent record is refused. The intent survives
 changes to the projection's own namespace. When boot reopens the bounded
-intent, the checked root selector calls the production record reader on the
-only observed root and refuses ambiguous observations. Boot distinguishes a prepared root from a
-moved root only if the exact recorded directory and launch bytes still match.
-The checked selector passes the sole observed name to launch-record validation
-and refuses to select a path when both names are present or both are absent.
+intent, the checked root selector passes the sole observed name to the
+production launch-record reader. It refuses to select a path when both names
+are present or both are absent. The checked byte comparison classifies that
+validated root as prepared or moved only if the launch bytes match the intent.
 On Windows the checked sequence forwards the same parent and record to the
 move only after the intent writer succeeds. A write failure returns its
 original error before the move. Windows moves the captured handle to a

@@ -78,8 +78,8 @@ def defects():
         "restart record persistence loses its conflict refusal",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,
-            "result matches Err(error) && conflict.ensures((), error)",
-            "true"),
+            "        } else {\n            result matches Err(error) && conflict.ensures((), error)\n",
+            "        } else {\n            true\n"),
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
@@ -125,6 +125,14 @@ def defects():
             "    ensures selected.is_some() == (source_exists != moved_exists),",
         ),
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+    )
+    yield (
+        "reopened restart root loses its intent byte mismatch refusal",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "(observed@ != intended@ ==> (result matches Err(error) && conflict.ensures((), error))),",
+            "true,"),
+        Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
         "initial mount capture loses the selected path and descriptor identity",

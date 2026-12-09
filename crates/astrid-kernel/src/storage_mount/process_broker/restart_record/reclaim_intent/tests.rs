@@ -582,6 +582,12 @@ fn reclaim_intent_survives_projection_rename_and_refuses_changed_record() {
     assert!(observe(&directory, projection).is_err());
     std::fs::remove_dir(&root).unwrap();
     record.parent_start = "replacement".to_owned();
+    let altered = serde_json::to_vec(&record).unwrap();
+    platform_fs::atomic_write_private_file(&renamed.join(super::super::RECORD_NAME), &altered)
+        .unwrap();
+    let error = observe(&directory, projection).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(error.to_string(), "reclaim root differs from intent");
     assert_eq!(
         persist(&directory, &record).unwrap_err().kind(),
         io::ErrorKind::AlreadyExists

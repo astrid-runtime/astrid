@@ -555,6 +555,22 @@ pub(super) fn validate_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
     Some((read(root), relocated))
 }
 
+/// Classify the selected root only after its record matches the intent.
+pub(super) fn classify_reopened_reclaim_root<E, Conflict: FnOnce() -> E>(
+    observed: &[u8], intended: &[u8], relocated: bool, conflict: Conflict,
+) -> (result: Result<bool, E>)
+    requires observed@ != intended@ ==> conflict.requires(()),
+    ensures
+        (observed@ == intended@ ==> result == Ok(relocated)),
+        (observed@ != intended@ ==> (result matches Err(error) && conflict.ensures((), error))),
+{
+    if record_bytes_equal(observed, intended) {
+        Ok(relocated)
+    } else {
+        Err(conflict())
+    }
+}
+
 /// A prepared reclaim has no move to commit. A validated moved root needs the fence.
 /// A moved root may resume only after fencing and observing the same target again.
 #[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]

@@ -208,12 +208,18 @@ pub(super) fn observe(directory: &Path, projection: uuid::Uuid) -> io::Result<Re
     )
     .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "ambiguous reclaim root"))?;
     let observed = observed?;
-    if serde_json::to_vec(&observed).map_err(io::Error::other)? != contents {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "reclaim root differs from intent",
-        ));
-    }
+    let observed_bytes = serde_json::to_vec(&observed).map_err(io::Error::other)?;
+    let moved = super::super::restart_identity::classify_reopened_reclaim_root(
+        &observed_bytes,
+        &contents,
+        moved,
+        || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "reclaim root differs from intent",
+            )
+        },
+    )?;
     Ok(if moved {
         ReclaimProgress::Moved
     } else {

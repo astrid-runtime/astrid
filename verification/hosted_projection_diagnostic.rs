@@ -385,6 +385,17 @@ fn replay_validates_only_the_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
     )
 }
 
+fn reopened_reclaim_root_requires_the_exact_intent_bytes<E: Copy>(
+    observed: &[u8], intended: &[u8], relocated: bool, conflict: E,
+) -> (result: Result<bool, E>)
+    ensures result == if observed@ == intended@ { Ok(relocated) } else { Err(conflict) },
+{
+    crate::process_restart_identity::classify_reopened_reclaim_root(
+        observed, intended, relocated,
+        || -> (error: E) ensures error == conflict { conflict },
+    )
+}
+
 fn retained_mount_capture_binds_path_and_descriptor<P: ?Sized, D, E, Open, Read>(
     path: &P, selected: core::num::NonZeroU64, open: Open, read: Read,
 ) -> (result: Result<Option<D>, E>)
