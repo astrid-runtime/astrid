@@ -732,12 +732,15 @@ pub(crate) async fn admit_cached_process_projection<'cache>(
 
 #[cfg(any(unix, windows))]
 fn retain_cached_projection(projection: &CachedProcessProjection) -> Result<(), String> {
-    if projection.closing.load(Ordering::Acquire) {
-        return Err("native process storage projection is closing".to_owned());
-    }
-    (projection.observe_providers)()?;
-    projection.refs.fetch_add(1, Ordering::AcqRel);
-    Ok(())
+    projection_release::retain_live_projection(
+        projection,
+        projection.closing.load(Ordering::Acquire),
+        || "native process storage projection is closing".to_owned(),
+        |selected| (selected.observe_providers)(),
+        |selected| {
+            selected.refs.fetch_add(1, Ordering::AcqRel);
+        },
+    )
 }
 
 #[cfg(any(unix, windows))]

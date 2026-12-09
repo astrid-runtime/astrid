@@ -247,3 +247,12 @@ retry through the startup scanner on an unmounted projection.
 
 A complete daemon boot with active filesystem providers and
 mounted-provider detachment remain end-to-end validation work.
+
+Cached projection reuse passes the selected row to the checked retain
+function while holding the cache guard. A closing row is refused before
+provider observation. A failed observation returns its exact error before
+reference retention. A successful observation passes that same row to the
+native reference increment. The native adapter checks the retained child
+handles under the projection state lock. Provider exit after a successful
+observation remains possible, and the proof relies on the native cache
+guard and atomic reference accounting.

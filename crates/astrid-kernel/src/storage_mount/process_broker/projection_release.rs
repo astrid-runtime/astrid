@@ -17,6 +17,27 @@ pub(super) fn reuse_projection<P>(selected: Option<P>, cleanup_failed: bool)
     if cleanup_failed { None } else { selected }
 }
 
+/// Retain the selected projection only after observing its providers.
+pub(super) fn retain_live_projection<P: ?Sized, E, Closed, Observe, Retain>(
+    selected: &P, closing: bool, closed: Closed, observe: Observe, retain: Retain,
+) -> (result: Result<(), E>)
+    where Closed: FnOnce() -> E, Observe: FnOnce(&P) -> Result<(), E>, Retain: FnOnce(&P),
+    requires closing ==> closed.requires(()),
+        !closing ==> observe.requires((selected,)),
+        !closing && observe.ensures((selected,), Ok(())) ==> retain.requires((selected,)),
+    ensures if closing { result matches Err(error) && closed.ensures((), error) } else {
+        observe.ensures((selected,), result)
+            && (result.is_ok() ==> retain.ensures((selected,), ()))
+    },
+{
+    if closing {
+        return Err(closed());
+    }
+    observe(selected)?;
+    retain(selected);
+    Ok(())
+}
+
 pub(super) fn remove_closed_projection(cleanup_ok: bool, matches_cache: bool) -> (remove: bool)
     ensures remove == (cleanup_ok && matches_cache),
 {

@@ -18,6 +18,25 @@ fn fenced_projection_cannot_be_reused<P, E>(entry: P, failure: E)
     crate::process_projection_release::reuse_projection(Some(entry), fenced)
 }
 
+// The cache guard supplies the selected row. A closing row or failed
+// provider observation cannot complete the retain operation.
+fn provider_failure_refuses_cached_retain<P, E, Retain>(
+    selected: &P, closing: bool, closed: E, failure: E, retain: Retain,
+) -> (result: Result<(), E>)
+    where Retain: FnOnce(&P),
+    ensures result == if closing { Err(closed) } else { Err(failure) },
+{
+    crate::process_projection_release::retain_live_projection(
+        selected, closing,
+        || -> (error: E) ensures error == closed { closed },
+        |row: &P| -> (observed: Result<(), E>)
+            requires row == selected,
+            ensures observed == Err(failure),
+        { Err(failure) },
+        retain,
+    )
+}
+
 // Cleanup removes only the selected entry, even if another entry is already healthy.
 fn cleanup_does_not_remove_replacement_projection(cleanup_ok: bool) -> (remove: bool)
     ensures !remove,
