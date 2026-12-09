@@ -237,6 +237,11 @@ def defects():
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
+        "projection cleanup can acknowledge an unremoved root",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
+        lambda source: replace_once(source, "*cleaned |= removal.is_ok();", "*cleaned = true;"),
+    )
+    yield (
         "projection root cleanup loses the retirement refusal",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
         lambda source: replace_once(

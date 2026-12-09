@@ -78,6 +78,16 @@ pub(super) fn remove_root<R, E, Remove: FnOnce(R) -> Result<(), E>>(
     remove(previous.root)
 }
 
+/// Record completion only after the captured root was removed.
+pub(super) fn record_root_cleanup<E>(
+    cleaned: &mut bool, removal: Result<(), E>,
+) -> (result: Result<(), E>)
+    ensures result == removal, *final(cleaned) == (*old(cleaned) || removal.is_ok()),
+{
+    *cleaned |= removal.is_ok();
+    removal
+}
+
 /// An unmount command error can be benign only when a fresh probe sees absence.
 pub(super) fn after_unmount_error<E>(still_mounted: bool, error: E) -> (result: Result<(),E>)
     ensures result == if still_mounted { Err(error) } else { Ok(()) },
@@ -149,9 +159,12 @@ fn cleanup_requires_each_native_observation(
     detachment.observe(&if mounts { Ok(()) } else { Err(()) });
     let Some(step) = unmounted(&step, detachment, &root) else { return false; };
     let Ok(step) = revoked(step, if leases { Ok(()) } else { Err(()) }) else { return false; };
-    remove_root(step, |observed: &bool| -> (out: Result<(),()>)
+    let removed = remove_root(step, |observed: &bool| -> (out: Result<(),()>)
         ensures out.is_ok() == *observed
-    { if *observed { Ok(()) } else { Err(()) } }).is_ok()
+    { if *observed { Ok(()) } else { Err(()) } });
+    let mut cleaned = false;
+    let _ = record_root_cleanup(&mut cleaned, removed);
+    cleaned
 }
 
 #[cfg(verus_keep_ghost)]
