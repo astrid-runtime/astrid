@@ -187,6 +187,16 @@ def defects():
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
+        "projection eviction loses the selected cleanup row",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs"),
+        lambda source: replace_once(
+            source,
+            "        evicted ==> evict.ensures((selected,), ()),",
+            "        true,",
+        ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "cached mount close loses the original registry identity",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs"),
         lambda source: replace_once(

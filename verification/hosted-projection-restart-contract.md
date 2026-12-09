@@ -283,3 +283,10 @@ revocation receipt, and the removal operation consumes the receipt.
 Native removal receives the captured root directly. Its filesystem
 behavior and the mapping from the cleanup state to the observed native
 mountpoints remain adapter obligations.
+
+The final handle release and the failed-cleanup retry use the same
+checked cache eviction operation. The remove callback receives the
+selected row only after successful cleanup and a matching observation.
+The cache mutex spans the native pointer comparison and keyed removal,
+so a replacement row remains in the cache. Retry clears the selected
+row's cleanup fence only within that removal callback.

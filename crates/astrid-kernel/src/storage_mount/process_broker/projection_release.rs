@@ -55,6 +55,22 @@ pub(super) fn retain_then_publish<P, E, R, Retain, Publish>(
     Ok(publish(selected))
 }
 
+/// Remove only the observed cache row after successful cleanup.
+pub(super) fn evict_if_closed<P: ?Sized, Evict>(
+    selected: &P, cleanup_ok: bool, matches_cache: bool, evict: Evict,
+) -> (evicted: bool)
+    where Evict: FnOnce(&P),
+    requires cleanup_ok && matches_cache ==> evict.requires((selected,)),
+    ensures evicted == (cleanup_ok && matches_cache),
+        evicted ==> evict.ensures((selected,), ()),
+{
+    if !remove_closed_projection(cleanup_ok, matches_cache) {
+        return false;
+    }
+    evict(selected);
+    true
+}
+
 pub(super) fn remove_closed_projection(cleanup_ok: bool, matches_cache: bool) -> (remove: bool)
     ensures remove == (cleanup_ok && matches_cache),
 {

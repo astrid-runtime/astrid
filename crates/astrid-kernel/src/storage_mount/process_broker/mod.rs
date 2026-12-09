@@ -670,10 +670,10 @@ pub(crate) async fn retry_failed_projection(
     let matches_cache = projections
         .get(&key)
         .is_some_and(|current| Arc::ptr_eq(current, projection));
-    if projection_release::remove_closed_projection(cleanup_ok, matches_cache) {
+    projection_release::evict_if_closed(projection, cleanup_ok, matches_cache, |selected| {
         projections.remove(&key);
-        projection.cleanup_failed.store(false, Ordering::Release);
-    }
+        selected.cleanup_failed.store(false, Ordering::Release);
+    });
     true
 }
 
@@ -806,9 +806,14 @@ pub(crate) fn projection_mount(
             let matches_cache = projections
                 .get(&key)
                 .is_some_and(|current| Arc::ptr_eq(current, &cleanup_projection));
-            if projection_release::remove_closed_projection(cleanup_ok, matches_cache) {
-                projections.remove(&key);
-            }
+            projection_release::evict_if_closed(
+                &cleanup_projection,
+                cleanup_ok,
+                matches_cache,
+                |_| {
+                    projections.remove(&key);
+                },
+            );
         })
     };
     let mut mount = astrid_capsule::context::ProcessStorageMount::new_async(
