@@ -801,6 +801,14 @@ wakes of two waiters after a third waiter cancels, before polling either
 remaining waiter again. Delivery of notifications for arbitrary scheduler
 interleavings remains a platform refinement obligation.
 
+The listener cancellation regression holds an admitted filesystem mutation
+inside the native worker, drops the serving future and drains its accepted
+connection while the worker is still held. It checks that the worker
+retains the backing mutex and mutation count and that revocation waits
+until the worker finishes. The Linux native containment job runs the full
+storage mount suite. Both Windows filesystem matrix targets select the
+cancellation regression explicitly.
+
 The replacement kernel and the restart test fixture use the same
 `new_mount_authority` constructor for empty lease and pending issue tables.
 The constructor accepts no persisted mount data. The checked constructor
