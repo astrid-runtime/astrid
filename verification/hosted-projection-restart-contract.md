@@ -305,3 +305,8 @@ row to the sealing loop if an issued slot cannot be resolved safely.
 The verifier follows a valid workspace observation and a shared row
 with a foreign lease ID through this builder. No usable partial
 snapshot is returned.
+
+The native retirement loop consumes a sealed snapshot. Its constructor
+runs the production sealing loop over each selected allocation and then
+hands off the same ordered set. Projection cleanup, requester retirement
+and kernel shutdown all use that constructor.

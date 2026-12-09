@@ -629,7 +629,7 @@ async fn retire_projection_mounts(
         };
         lease_authority::shutdown::select_projection_snapshot(branch, owner, shared, lookup)?
     };
-    let sealed = lease_authority::shutdown::seal_snapshot(snapshot, |lease| {
+    let sealed = lease_authority::shutdown::prepare_retirement(snapshot, |lease| {
         StorageMountLeaseState::seal_callbacks(lease);
     });
     retire_mount_snapshot(kernel, sealed).await
@@ -689,18 +689,17 @@ pub(crate) async fn drain_shutdown_mounts(
     drained: crate::runtime_work::DrainedWork<'_>,
 ) -> astrid_storage::StorageResult<()> {
     let sealed = drained.select(&kernel.runtime_work, kernel, |kernel| {
-        lease_authority::shutdown::select_and_seal(
-            kernel,
-            |kernel| {
-                let _issues = kernel.pending_mount_issues.lock();
-                kernel
-                    .storage_mounts
-                    .iter()
-                    .map(|entry| Arc::clone(entry.value()))
-                    .collect()
-            },
-            |lease| StorageMountLeaseState::seal_callbacks(lease),
-        )
+        let snapshot = {
+            let _issues = kernel.pending_mount_issues.lock();
+            kernel
+                .storage_mounts
+                .iter()
+                .map(|entry| Arc::clone(entry.value()))
+                .collect()
+        };
+        lease_authority::shutdown::prepare_retirement(snapshot, |lease| {
+            StorageMountLeaseState::seal_callbacks(lease);
+        })
     });
     retire_mount_snapshot(kernel, sealed)
         .await
@@ -711,10 +710,10 @@ pub(crate) async fn drain_shutdown_mounts(
 /// Drain all entries even when cleanup fails for an earlier lease.
 async fn retire_mount_snapshot(
     kernel: &Kernel,
-    leases: Vec<Arc<StorageMountLeaseState>>,
+    leases: lease_authority::shutdown::SealedSnapshot<Arc<StorageMountLeaseState>>,
 ) -> Result<(), String> {
     let mut failures = Vec::new();
-    for lease in leases {
+    for lease in leases.into_leases() {
         let id = lease.issued.scope.id;
         let outcome = lease_authority::shutdown::check_retirement(
             &id,

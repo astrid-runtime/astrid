@@ -256,6 +256,7 @@ pub(crate) enum RequesterKey<'a> { Registered([u8; 32]), Management(&'a str) }
 
 impl RequesterKey<'_> {
     /// Hand the live lease to the sealing adapter only when it is selected.
+    #[cfg(verus_keep_ghost)]
     pub(crate) fn seal_matching<L, Seal: FnOnce(&L)>(
         self, alias: &str, uid: Option<[u8; 32]>, scope: RequesterRetirement,
         lease: L, seal: Seal,

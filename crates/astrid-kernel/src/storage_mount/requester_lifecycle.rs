@@ -296,17 +296,17 @@ async fn retire_matching(
         }
         let mut retired = Vec::new();
         for lease in kernel.storage_mounts.iter() {
-            if let Some(sealed) = lease.issued.scope.requester.key().seal_matching(
+            if lease.issued.scope.requester.key().retires(
                 alias.as_str(),
                 uid.map(|id| *id.as_bytes()),
                 scope,
-                lease.value(),
-                |state| state.seal_callbacks(),
             ) {
-                retired.push(Arc::clone(sealed));
+                retired.push(Arc::clone(lease.value()));
             }
         }
-        retired
+        super::lease_authority::shutdown::prepare_retirement(retired, |lease| {
+            StorageMountLeaseState::seal_callbacks(lease);
+        })
     };
     retire_mount_snapshot(kernel, retired).await
 }

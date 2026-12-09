@@ -195,7 +195,7 @@ def defects():
             "        forall|i: int| 0 <= i < sealed@.len() ==> seal.ensures((&sealed[i],), ()),",
             "        sealed@ == leases@,",
         ),
-        Path("verification/hosted_shutdown_collection.rs"),
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
     )
     yield (
         "projection eviction loses the selected cleanup row",

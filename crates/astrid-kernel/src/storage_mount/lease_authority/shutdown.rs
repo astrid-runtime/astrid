@@ -196,7 +196,32 @@ pub(crate) open spec fn option_entries<L>(slot: Option<L>) -> Seq<L> {
     match slot { Some(lease) => seq![lease], None => Seq::empty() }
 }
 
+/// A complete snapshot whose admission gates have been sealed.
+pub(crate) struct SealedSnapshot<L> { leases: Vec<L> }
+
+impl<L> SealedSnapshot<L> {
+    pub(crate) closed spec fn entries(&self) -> Seq<L> { self.leases@ }
+
+    pub(crate) fn into_leases(self) -> (leases: Vec<L>)
+        ensures leases@ == self.entries(),
+    {
+        self.leases
+    }
+}
+
+/// Seal each selected allocation before handing the snapshot to retirement.
+pub(crate) fn prepare_retirement<L, Seal: Fn(&L)>(
+    leases: Vec<L>, seal: Seal,
+) -> (snapshot: SealedSnapshot<L>)
+    requires forall|i: int| 0 <= i < leases@.len() ==> seal.requires((&leases[i],)),
+    ensures snapshot.entries() == leases@,
+        forall|i: int| 0 <= i < leases@.len() ==> seal.ensures((&leases[i],), ()),
+{
+    SealedSnapshot { leases: seal_snapshot(leases, seal) }
+}
+
 /// Seal exactly the mounts returned by the kernel's snapshot adapter.
+#[cfg(verus_keep_ghost)]
 pub(crate) fn select_and_seal<K, L, Snapshot: FnOnce(K) -> Vec<L>, Seal: Fn(&L)>(
     kernel: K,
     snapshot: Snapshot,

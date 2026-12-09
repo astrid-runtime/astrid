@@ -290,7 +290,7 @@ fn seal_all_observed_projection_leases<Seal>(
         assert(leases@[i] == leases[i]);
         assert(branch == Some(leases[i]) || owner == Some(leases[i]) || shared == Some(leases[i]));
     };
-    seal_snapshot(leases, seal)
+    prepare_retirement(leases, seal).into_leases()
 }
 
 // A registry entry with the wrong embedded ID cannot join the snapshot.
