@@ -61,20 +61,25 @@ fn render_explicit_revocation<E: Copy>(
     )
 }
 
-// An explicit revocation of a drained lease returns its requested mount ID
-// only when the selected registry removal is confirmed.
-fn render_native_revocation_after_cleanup<V>(
+// A different listener, an open callback gate, or an unconfirmed removal
+// must never reach the administrative success renderer.
+fn render_native_revocation<V>(
     callbacks: &crate::runtime_work_state::State,
     connections: &crate::runtime_work_state::State,
-    requested: u64, lease: u64, exit: &Result<V, ()>, removed: bool, removal_error: String,
+    requested: u64, lease: u64, listener: u64, exit: &Result<V, ()>,
+    callback_matches: bool, connection_matches: bool, removed: bool,
+    drain_error: String, removal_error: String,
 ) -> (reply: Result<u64, String>)
-    requires callbacks.parts() == (true, 0usize),
-        connections.parts() == (true, 0usize), exit.is_err(),
-    ensures reply == if removed { Ok(requested) } else { Err(removal_error) },
+    ensures reply == if callbacks.parts() != (true, 0usize)
+        || connections.parts() != (true, 0usize) || !callback_matches
+        || !connection_matches || exit.is_ok() || listener != lease {
+        Err(drain_error)
+    } else if removed { Ok(requested) } else { Err(removal_error) },
 {
     let receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
-        callbacks, connections, true, true, requested, lease, lease, exit, Some(lease),
-        String::new(), String::new(), Ok(()), removed, removal_error,
+        callbacks, connections, callback_matches, connection_matches,
+        requested, lease, listener, exit, Some(lease),
+        drain_error, String::new(), Ok(()), removed, removal_error,
     );
     let checked = crate::mount_shutdown::check_retirement(
         &requested, receipt,
