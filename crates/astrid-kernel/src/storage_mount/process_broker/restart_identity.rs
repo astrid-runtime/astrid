@@ -401,17 +401,28 @@ pub(super) fn reclaim_paths_clear(intent_clear: bool, original_clear: bool, move
     intent_clear && original_clear && moved_clear
 }
 
-/// A replay candidate can be claimed only after the mount checks pass.
+/// Run replay for the selected projection after a clear boundary and a fresh claim.
 #[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
-pub(super) fn claim_clear_reclaim<T, Claim: FnOnce(T) -> bool>(
-    projection: T, paths_clear: bool, claim: Claim,
-) -> (selected: bool)
+pub(super) fn replay_clear_reclaim<T: Copy, R, Claim, Replay>(
+    projection: T, paths_clear: bool, claim: Claim, replay: Replay,
+) -> (result: Option<R>)
+    where Claim: FnOnce(T) -> bool, Replay: FnOnce(T) -> R,
     requires paths_clear ==> claim.requires((projection,)),
+        paths_clear && claim.ensures((projection,), true) ==> replay.requires((projection,)),
     ensures
-        !paths_clear ==> !selected,
-        paths_clear ==> claim.ensures((projection,), selected),
+        !paths_clear ==> result.is_none(),
+        paths_clear ==> claim.ensures((projection,), result.is_some()),
+        result matches Some(value) ==> replay.ensures((projection,), value),
 {
-    paths_clear && claim(projection)
+    if !paths_clear {
+        return None;
+    }
+    let claimed = claim(projection);
+    assert(claim.ensures((projection,), claimed));
+    if !claimed {
+        return None;
+    }
+    Some(replay(projection))
 }
 
 /// Forward the selected record to persistence only after the last observation.

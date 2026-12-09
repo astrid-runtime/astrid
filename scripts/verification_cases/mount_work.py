@@ -71,7 +71,7 @@ def consumer_defects():
         "projection replay loses the selected claim result",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,
-            "        paths_clear ==> claim.ensures((projection,), selected),",
+            "        paths_clear ==> claim.ensures((projection,), result.is_some()),",
             "        paths_clear ==> true,"),
         Path("verification/hosted_projection_diagnostic.rs"),
     )

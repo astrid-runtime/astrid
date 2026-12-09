@@ -744,23 +744,20 @@ fn observe_reclaim_entry(
         return false;
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if !super::restart_identity::claim_clear_reclaim(
+    let _ = super::restart_identity::replay_clear_reclaim(
         projection,
         reclaim_observation_clear(canonical_directory, mounts, projection),
         |projection| seen_reclaims.insert(projection),
-    ) {
-        return true;
-    }
-    #[cfg(windows)]
-    if !seen_reclaims.insert(projection) {
-        return true;
-    }
-    report_reclaim_intent(
-        directory,
-        projection,
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        canonical_directory,
+        |projection| report_reclaim_intent(directory, projection, canonical_directory),
     );
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        #[cfg(windows)]
+        if !seen_reclaims.insert(projection) {
+            return true;
+        }
+        report_reclaim_intent(directory, projection);
+    }
     true
 }
 
