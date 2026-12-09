@@ -257,51 +257,56 @@ async fn another_leases_drain_evidence_cannot_authorize_mount_cleanup() {
         .await
         .unwrap();
     let peer_exit = wait_for_mount_listener_exit(peer_state.as_ref()).await;
-    let drain = MountDrain {
-        callbacks: target_state.callbacks.close_and_drain().await,
-        listener: peer_exit,
-        connections: target_state.connections.close_and_drain().await,
-    };
-    let outcome = remove_retired_lease(Some(&kernel), &target_state, drain);
-    let manifest_preserved = target_state
-        .resource_path
-        .join(LEASE_MANIFEST_NAME)
-        .is_file();
-    let target_registered = kernel.storage_mounts.contains_key(&target.mount_id);
-    revoke_lease(&kernel, &caller, true, target.mount_id)
+    // Keep the target listener alive so its autonomous retirement cannot
+    // race the assertions. Supply the target identity in the single-gate
+    // mismatch cases to isolate each gate check.
+    let target_exit = target_state.as_ref();
+    let foreign_receipts = [
+        MountDrain {
+            callbacks: target_state.callbacks.close_and_drain().await,
+            listener: peer_exit,
+            connections: target_state.connections.close_and_drain().await,
+        },
+        MountDrain {
+            callbacks: peer_state.callbacks.close_and_drain().await,
+            listener: target_exit,
+            connections: target_state.connections.close_and_drain().await,
+        },
+        MountDrain {
+            callbacks: target_state.callbacks.close_and_drain().await,
+            listener: target_exit,
+            connections: peer_state.connections.close_and_drain().await,
+        },
+    ];
+    for drain in foreign_receipts {
+        let error = remove_retired_lease(Some(&kernel), &target_state, drain)
+            .expect_err("foreign evidence must refuse lease cleanup");
+        assert!(
+            error.contains("drain evidence for another lease"),
+            "{error}"
+        );
+        assert!(
+            target_state
+                .resource_path
+                .join(LEASE_MANIFEST_NAME)
+                .is_file()
+        );
+        assert!(Arc::ptr_eq(
+            kernel
+                .storage_mounts
+                .get(&target.mount_id)
+                .expect("target stays registered")
+                .value(),
+            &target_state,
+        ));
+    }
+
+    let confirmed = revoke_lease(&kernel, &caller, true, target.mount_id)
         .await
-        .unwrap();
-
-    assert!(
-        outcome
-            .unwrap_err()
-            .contains("drain evidence for another lease")
-    );
-    assert!(manifest_preserved && target_registered);
-
-    let target_exit = wait_for_mount_listener_exit(target_state.as_ref()).await;
-    let foreign_callback = MountDrain {
-        callbacks: peer_state.callbacks.close_and_drain().await,
-        listener: target_exit,
-        connections: target_state.connections.close_and_drain().await,
-    };
-    assert!(foreign_callback.acknowledge(&target_state).is_none());
-
-    let foreign_connection = MountDrain {
-        callbacks: target_state.callbacks.close_and_drain().await,
-        listener: target_exit,
-        connections: peer_state.connections.close_and_drain().await,
-    };
-    assert!(foreign_connection.acknowledge(&target_state).is_none());
-
-    let matching = MountDrain {
-        callbacks: target_state.callbacks.close_and_drain().await,
-        listener: target_exit,
-        connections: target_state.connections.close_and_drain().await,
-    };
-    let (confirmed_id, confirmed_lease) = matching.acknowledge(&target_state).unwrap();
-    assert_eq!(confirmed_id, target.mount_id);
-    assert!(Arc::ptr_eq(confirmed_lease, &target_state));
+        .expect("matching evidence retires the original lease");
+    assert_eq!(confirmed.mount_id, target.mount_id);
+    assert!(!kernel.storage_mounts.contains_key(&target.mount_id));
+    assert!(!target_state.resource_path.exists());
 }
 
 #[test]

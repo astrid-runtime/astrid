@@ -75,7 +75,11 @@ failures intact. The composed proof checks that every rejected receipt becomes
 an error in snapshot order. The checked selector refuses a drain
 from another gate without running the selection callback. The native mount
 regression observes the original lease and its resources remain live on
-refusal, then retires them with the owning gate's receipt.
+refusal, then retires them with the owning gate's receipt. The per-lease
+retirement adapter also refuses a listener exit, callback drain, or connection
+drain belonging to another lease. The native regression checks that each
+refusal preserves the registered allocation and manifest until all three
+observations match.
 A native test holds the callback open after cancelling the waiter and
 checks that shutdown still waits. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked
