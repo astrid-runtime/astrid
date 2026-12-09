@@ -296,6 +296,23 @@ fn mount_reply_write_trace(prefix: &[u8; 4], body: &[u8], counts: &[usize])
     Some((complete, Ghost(sent)))
 }
 
+// Even a completely written frame still needs an open work gate at flush.
+fn mount_reply_flush_requires_complete_frame<R, Flush>(
+    prefix: &[u8; 4], body: &[u8], counts: &[usize],
+    gate: &crate::runtime_work_state::State, flush: Flush,
+) -> (receipt: Option<(R, Ghost<Seq<u8>>)>)
+    where Flush: FnOnce() -> R,
+    requires !gate.parts().0 ==> flush.requires(()),
+    ensures receipt matches Some((result, sent)) ==>
+        !gate.parts().0 && sent@ == prefix@ + body@ && flush.ensures((), result),
+        gate.parts().0 ==> receipt.is_none(),
+{
+    let (complete, sent) = mount_reply_write_trace(prefix, body, counts)?;
+    if !complete { return None; }
+    let result = gate.while_open(flush)?;
+    Some((result, sent))
+}
+
 fn callback_frame_prefix_round_trips(length: usize, limit: usize) -> (accepted: Option<usize>)
     ensures accepted == if length <= limit && length as int <= u32::MAX as int {
         Some(length)

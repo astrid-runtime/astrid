@@ -227,6 +227,16 @@ def consumer_defects():
         Path("verification/hosted_lease_model.rs"),
     )
     yield (
+        "mount reply flush skips frame completion",
+        Path("verification/hosted_lease_model.rs"),
+        lambda source: replace_once(
+            source,
+            "    if !complete { return None; }\n    let result = gate.while_open(flush)?;",
+            "    let result = gate.while_open(flush)?;",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    yield (
         "mount reply can accept a count beyond the offered prefix",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
         lambda source: replace_once(
