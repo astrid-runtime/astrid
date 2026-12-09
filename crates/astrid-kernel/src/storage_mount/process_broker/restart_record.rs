@@ -424,15 +424,18 @@ struct CapturedProviderMount {
 #[cfg(target_os = "linux")]
 impl CapturedProviderMount {
     fn open(path: std::path::PathBuf, expected: std::num::NonZeroU64) -> io::Result<Self> {
-        let file = open_projection_mount(&path)?;
-        if !super::restart_identity::confirm_linux_mount_id(Some(expected), || {
-            astrid_core::platform_fs::linux_mount_id(&file)
-        })? {
-            return Err(io::Error::new(
+        let file = super::restart_identity::capture_linux_mount(
+            path.as_path(),
+            expected,
+            open_projection_mount,
+            astrid_core::platform_fs::linux_mount_id,
+        )?
+        .ok_or_else(|| {
+            io::Error::new(
                 io::ErrorKind::InvalidData,
                 "retained projection mount changed",
-            ));
-        }
+            )
+        })?;
         Ok(Self {
             path,
             file,

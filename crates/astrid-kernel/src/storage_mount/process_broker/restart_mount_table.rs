@@ -368,6 +368,41 @@ mod tests {
     }
 
     #[test]
+    fn initial_mount_capture_keeps_only_the_matching_descriptor() {
+        use super::super::restart_identity::capture_linux_mount;
+        use std::num::NonZeroU64;
+
+        let mount = NonZeroU64::new(25).unwrap();
+        let path = Path::new("/projection/workspace");
+        let opened = |selected: &Path| {
+            assert_eq!(selected, path);
+            Ok::<_, &str>(String::from("retained descriptor"))
+        };
+        let matched = capture_linux_mount(path, mount, opened, |descriptor| {
+            assert_eq!(descriptor, "retained descriptor");
+            Ok(mount)
+        });
+        assert_eq!(matched.unwrap().as_deref(), Some("retained descriptor"));
+        assert_eq!(
+            capture_linux_mount(path, mount, opened, |_| Ok(NonZeroU64::MIN)),
+            Ok(None)
+        );
+        assert_eq!(
+            capture_linux_mount(path, mount, opened, |_| Err("stat failed")),
+            Err("stat failed")
+        );
+        assert_eq!(
+            capture_linux_mount(
+                path,
+                mount,
+                |_| Err("open failed"),
+                |_: &String| { panic!("no descriptor to inspect") }
+            ),
+            Err("open failed")
+        );
+    }
+
+    #[test]
     fn retained_mount_confirmation_requires_every_observation() {
         use super::super::restart_identity::confirms_retained_mount;
         use std::num::NonZeroU64;

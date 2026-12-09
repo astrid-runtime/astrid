@@ -102,6 +102,16 @@ def defects():
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
+        "initial mount capture loses the selected path and descriptor identity",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "Ok(Some(descriptor)) => open.ensures((path,), Ok(descriptor))\n"
+            "            && (exists|observed: core::num::NonZeroU64|\n"
+            "                read.ensures((&descriptor,), Ok(observed)) && observed.get() == selected.get()),",
+            "Ok(Some(_)) => true,"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "retained mount confirmation loses its descriptor evidence",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(

@@ -127,6 +127,40 @@ pub(super) fn confirm_linux_mount_id<E, Open>(
     }
 }
 
+/// Retain the opened mount only when that descriptor reports the selected ID.
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+pub(super) fn capture_linux_mount<P: ?Sized, D, E, Open, Read>(
+    path: &P, selected: core::num::NonZeroU64, open: Open, read: Read,
+) -> (result: Result<Option<D>, E>)
+    where Open: FnOnce(&P) -> Result<D, E>,
+        Read: FnOnce(&D) -> Result<core::num::NonZeroU64, E>,
+    requires open.requires((path,)),
+        forall|descriptor: D| open.ensures((path,), Ok(descriptor)) ==> read.requires((&descriptor,)),
+    ensures match result {
+        Ok(Some(descriptor)) => open.ensures((path,), Ok(descriptor))
+            && (exists|observed: core::num::NonZeroU64|
+                read.ensures((&descriptor,), Ok(observed)) && observed.get() == selected.get()),
+        Ok(None) => exists|descriptor: D, observed: core::num::NonZeroU64|
+            open.ensures((path,), Ok(descriptor)) && read.ensures((&descriptor,), Ok(observed))
+            && observed.get() != selected.get(),
+        Err(error) => open.ensures((path,), Err(error))
+            || (exists|descriptor: D| open.ensures((path,), Ok(descriptor))
+                && read.ensures((&descriptor,), Err(error))),
+    },
+{
+    let opened = open(path);
+    assert(open.ensures((path,), opened));
+    let descriptor = opened?;
+    let observation = read(&descriptor);
+    assert(read.ensures((&descriptor,), observation));
+    let observed = observation?;
+    if observed.get() == selected.get() {
+        Ok(Some(descriptor))
+    } else {
+        Ok(None)
+    }
+}
+
 /// Combine snapshot identity, attachment policy, and the retained descriptor.
 #[cfg(any(target_os = "linux", test, verus_keep_ghost))]
 pub(super) fn confirms_retained_mount<D, E, Read>(

@@ -311,6 +311,20 @@ fn replay_validates_only_the_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
     Some((read(root), relocated))
 }
 
+fn retained_mount_capture_binds_path_and_descriptor<P: ?Sized, D, E, Open, Read>(
+    path: &P, selected: core::num::NonZeroU64, open: Open, read: Read,
+) -> (result: Result<Option<D>, E>)
+    where Open: FnOnce(&P) -> Result<D, E>,
+        Read: FnOnce(&D) -> Result<core::num::NonZeroU64, E>,
+    requires open.requires((path,)),
+        forall|descriptor: D| open.ensures((path,), Ok(descriptor)) ==> read.requires((&descriptor,)),
+    ensures result matches Ok(Some(descriptor)) ==> open.ensures((path,), Ok(descriptor))
+        && (exists|observed: core::num::NonZeroU64|
+            read.ensures((&descriptor,), Ok(observed)) && observed.get() == selected.get()),
+{
+    crate::process_restart_identity::capture_linux_mount(path, selected, open, read)
+}
+
 fn retained_mount_confirmation_requires_the_selected_descriptor<D, E, Read>(
     selected: core::num::NonZeroU64, snapshot: Option<core::num::NonZeroU64>,
     nonshared: bool, descriptor: &D, read: Read,

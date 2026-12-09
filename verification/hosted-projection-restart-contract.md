@@ -152,9 +152,9 @@ native Linux execution, and OS crash durability remain refinement obligations.
 Unix startup also compares the whole observed projection subtree to the
 unstacked provider sources identified by the exited processes' receipts. The
 checked row predicate accepts an in-tree row only for an exact owned path.
-On Linux the checked descriptor confirmation requires the mount ID read from
-the opened directory to equal the ID selected from the exact FUSE row.
-An unavailable descriptor observation leaves the path unowned. The
+On Linux the checked capture opens the selected path and retains that exact
+descriptor only when it reports the mount ID selected from the FUSE row.
+A failed open or descriptor observation leaves the path unowned. The
 Linux adapter holds that same descriptor through subtree classification and
 checks its mount ID again when checking snapshot attachment evidence. The
 checked confirmation requires the selected snapshot ID, a nonshared
