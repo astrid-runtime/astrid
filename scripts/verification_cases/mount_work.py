@@ -225,6 +225,16 @@ def consumer_defects():
         consumer,
     )
     yield (
+        "mount receipt loses the confirmed registry removal requirement",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(
+            source,
+            "ensures remove.ensures((id, lease), result.is_ok()),",
+            "ensures result.is_ok() ==> true,",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "mount cleanup loses the preceding failure",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda source: replace_once(

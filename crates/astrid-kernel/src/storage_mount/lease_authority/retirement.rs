@@ -156,6 +156,19 @@ impl RegistryObservation {
     }
 }
 
+/// Confirm that the registry removed the selected mount key and allocation.
+pub(crate) fn confirm_registry_removal<I, L, E, Remove, Missing>(
+    id: &I, lease: &L, remove: Remove, missing: Missing,
+) -> (result: Result<(), E>)
+    where Remove: FnOnce(&I, &L) -> bool, Missing: FnOnce() -> E,
+    requires remove.requires((id, lease)),
+        remove.ensures((id, lease), false) ==> missing.requires(()),
+    ensures remove.ensures((id, lease), result.is_ok()),
+        result matches Err(error) ==> missing.ensures((), error),
+{
+    if remove(id, lease) { Ok(()) } else { Err(missing()) }
+}
+
 /// Clean the selected lease before releasing its registry slot. A failed
 /// cleanup preserves the slot so another retirement attempt can retry it.
 pub(crate) fn cleanup_before_removal<I, L, Cleanup, Remove>(

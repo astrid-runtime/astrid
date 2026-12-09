@@ -335,6 +335,27 @@ fn refuse_replaced_mount_registry_slot<Cleanup, Remove>(
     crate::mount_retirement::cleanup_before_removal(&retired, &retired, observation, replaced, cleanup, remove)
 }
 
+fn unconfirmed_native_removal_refuses_mount_receipt(
+    id: u64, lease: u64, missing: String,
+) -> (receipt: Result<u64, String>)
+    ensures receipt == Err(missing),
+{
+    use crate::mount_retirement::{RegistryObservation, cleanup_and_acknowledge, confirm_registry_removal};
+    cleanup_and_acknowledge(id, &lease, RegistryObservation::Selected, String::new(),
+        |_: &u64| -> (out: Result<(), String>) ensures out.is_ok() { Ok(()) },
+        |key: &u64, selected: &u64| -> (out: Result<(), String>)
+            requires *key == id, *selected == lease
+            ensures out == Err(missing)
+        {
+            confirm_registry_removal(key, selected,
+                |actual: &u64, allocation: &u64| -> (removed: bool)
+                    requires *actual == id, *allocation == lease
+                    ensures !removed
+                { false },
+                || -> (error: String) ensures error == missing { missing })
+        })
+}
+
 fn finish_selected_mount_receipt<I, L, Cleanup, Remove>(id: I, lease: &L,
     cleanup: Cleanup, remove: Remove) -> (receipt: Result<I, String>)
     where Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L) -> Result<(), String>,

@@ -843,15 +843,20 @@ fn remove_retired_lease(
                 .map_err(|error| format!("clean up storage mount {id}: {error}"))
         },
         |id, retired| {
-            if let Some(kernel) = kernel
-                && kernel
-                    .storage_mounts
-                    .remove_if(id, |_, current| Arc::ptr_eq(current, retired))
-                    .is_none()
-            {
-                return Err(format!("storage mount {id} removal was not confirmed"));
-            }
-            Ok(())
+            let Some(kernel) = kernel else {
+                return Ok(());
+            };
+            lease_authority::retirement::confirm_registry_removal(
+                id,
+                retired,
+                |key, selected| {
+                    kernel
+                        .storage_mounts
+                        .remove_if(key, |_, current| Arc::ptr_eq(current, selected))
+                        .is_some()
+                },
+                || format!("storage mount {id} removal was not confirmed"),
+            )
         },
     )
     .map(|mount_id| MountRevocation { mount_id })

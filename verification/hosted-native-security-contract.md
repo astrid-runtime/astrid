@@ -610,8 +610,11 @@ checks that a pending transaction leaves the lock, recovery journal and
 manifest available, and that cleanup can complete after the journal is removed. The cleanup and acknowledgement
 use the same checked subject. A successful acknowledgement identifies the
 drained lease, and the selected registry entry requires both native cleanup
-and exact removal to succeed. Registry exclusion, filesystem cleanup and the platform's
-error classification remain native adapter obligations.
+and exact removal to succeed. The checked removal adapter forwards the mount
+key and allocation to conditional removal. If the registry reports no
+removal, it preserves the refusal and no receipt is issued. Registry
+exclusion, filesystem cleanup and the platform's error classification remain
+native adapter obligations.
 The orderly shutdown proof consumer drains the issuance gate, then seals
 the callback and connection gates of every lease in the snapshot before
 draining any lease. It establishes that no new issuance can enter and
