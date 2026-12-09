@@ -7,6 +7,13 @@ pub(super) struct StoppedProviders { _private: () }
 pub(super) struct UnmountedProjection { _private: () }
 pub(super) struct RevokedProjection { _private: () }
 
+/// Couple the provider observation to the cache's cleanup fence.
+pub(super) fn publication_state<E>(observed: Result<(), E>) -> (state: (bool, Result<(), E>))
+    ensures state.0 == observed.is_err(), state.1 == observed,
+{
+    (observed.is_err(), observed)
+}
+
 pub(super) fn stopped(observed: bool) -> (step: Option<StoppedProviders>)
     ensures step.is_some() == observed,
 {

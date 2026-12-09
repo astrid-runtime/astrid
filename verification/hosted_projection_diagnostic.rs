@@ -9,6 +9,14 @@ use vstd::{
 
 verus! {
 
+// A provider observation failure keeps the cache entry fenced for rollback.
+fn failed_provider_observation_installs_projection_cleanup_fence<E>(error: E)
+    -> (state: (bool, Result<(), E>))
+    ensures state == (true, Err(error)),
+{
+    crate::process_cleanup_progress::publication_state(Err(error))
+}
+
 fn authorized_catalog_read<P, R, F: FnOnce(([u8; 32], P)) -> R>(
     alias: &[u8],
     owner: &[u8; 32],

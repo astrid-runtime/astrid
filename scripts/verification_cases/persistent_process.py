@@ -187,6 +187,16 @@ def defects():
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
+        "provider observation loses the projection cleanup fence",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
+        lambda source: replace_once(
+            source,
+            "ensures state.0 == observed.is_err(), state.1 == observed,",
+            "ensures state.1 == observed,",
+        ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "drained checkpoint loses its exact shared receipt requirement",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,

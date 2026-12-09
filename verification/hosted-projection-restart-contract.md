@@ -1,5 +1,13 @@
 # Hosted projection restart contract
 
+Before admitting a new process projection, the broker observes the workspace,
+owner and optional shared providers while holding the projection-cache lock.
+The checked transition carries that observation result unchanged and sets the
+cleanup fence exactly when the result is an error. Production installs a
+fenced entry for rollback on error and releases the cache lock before awaiting
+teardown. The host process observations establish liveness at the time of
+each poll. Scheduler behavior and cache locking remain native obligations.
+
 The Unix daemon holds the home singleton while inspecting retained projection
 launch records. The Windows recovery adapter is exercised by native tests.
 Production Windows daemon startup is outside the currently supported boot

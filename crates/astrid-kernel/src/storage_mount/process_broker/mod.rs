@@ -605,7 +605,8 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
             mount_root: mount_root.clone(),
             cleaned: false,
         };
-        let publication = cleanup_state.require_running_providers();
+        let (cleanup_failed, publication) =
+            cleanup_progress::publication_state(cleanup_state.require_running_providers());
         let cleanup_state = Arc::new(tokio::sync::Mutex::new(cleanup_state));
         let cleanup_state_for_projection = Arc::clone(&cleanup_state);
         let cleanup: ProjectionCleanup = Arc::new(move || {
@@ -623,7 +624,7 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
             fleet_shared_mountpoint,
             refs: AtomicU64::new(0),
             closing: AtomicBool::new(false),
-            cleanup_failed: AtomicBool::new(publication.is_err()),
+            cleanup_failed: AtomicBool::new(cleanup_failed),
             cleanup,
         });
         projections.insert(key, Arc::clone(&projection));
