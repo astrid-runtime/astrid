@@ -157,10 +157,11 @@ parents because a shared parent can propagate unmounts across peers.
 
 ## Native scanner regression
 
-The production scanner preserves a recorded unmounted root while its sampled
-process identity is live. A macOS regression then exits and reaps the child,
-runs the scanner again, and observes that the recorded root and intent are
-removed while an unrelated directory is retained. The fixture supplies
-provider receipts for the same child process and exercises scanner behavior
-with real process observations. Distinct provider processes, full daemon boot,
-and native mounted-provider detachment remain end-to-end validation work.
+The startup scanner regression uses distinct child processes for the broker
+and both providers. The production writer records each provider's identity.
+The scanner retains the projection while the owner provider is live, even
+after the broker and workspace provider exit. After the final child exits,
+the scanner reclaims the recorded unmounted root and preserves an unrelated
+entry. The fixture runs on macOS and Linux with stand-in child processes.
+A complete daemon boot with active filesystem providers and mounted-provider
+detachment remain end-to-end validation work.

@@ -408,19 +408,40 @@ fn observes_pid_absence_after_reaping_a_child() {
 #[tokio::test]
 async fn startup_scan_reclaims_only_the_projection_with_exited_processes() {
     use astrid_core::platform_fs::{atomic_write_private_file, ensure_private_directory};
+    use astrid_core::storage_filesystem::{
+        STORAGE_FILESYSTEM_SERVICE_LAUNCH_SCHEMA_V1, StorageMountLeaseV1,
+        StorageProviderParentLifetimeV1, StorageProviderServiceLaunchV1,
+    };
+    use astrid_core::storage_provider::{
+        StorageMountId, StorageProviderAccessV1, StorageProviderViewV1,
+    };
     use std::process::Stdio;
+
+    async fn exit(child: &mut tokio::process::Child) {
+        drop(child.stdin.take());
+        let status = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(status.success());
+    }
 
     let temporary = tempfile::tempdir().unwrap();
     let run = temporary.path();
     let parent = run.join("process-storage");
     ensure_private_directory(&parent).unwrap();
-    let mut child = tokio::process::Command::new("/bin/cat")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let pid = child.id().unwrap();
+    let spawn = || {
+        tokio::process::Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    };
+    let mut broker = spawn();
+    let mut workspace = spawn();
+    let mut owner = spawn();
+    let pid = broker.id().unwrap();
     let start = parent_start_identity(pid).unwrap();
 
     let projection = uuid::Uuid::new_v4();
@@ -431,41 +452,49 @@ async fn startup_scan_reclaims_only_the_projection_with_exited_processes() {
     atomic_write_private_file(&unrelated.join("keep"), b"untouched").unwrap();
     let layout = prepare_test_layout(&root);
     record_launch(&root, projection, pid, &start, &layout).unwrap();
-    let record = read_launch(&root).unwrap();
-    for role in [ProviderRole::Workspace, ProviderRole::Owner] {
-        let receipt = ProviderReceipt {
-            version: PROVIDER_RECEIPT_VERSION,
-            role,
-            projection,
-            root_identity: record.root_identity,
-            mount_id: uuid::Uuid::new_v4(),
-            pid,
-            start: start.clone(),
+    for (provider, mountpoint) in [(&workspace, layout.workspace), (&owner, layout.home)] {
+        let resource_path = run.join("unused-provider-resource");
+        let launch = StorageProviderServiceLaunchV1 {
+            schema: STORAGE_FILESYSTEM_SERVICE_LAUNCH_SCHEMA_V1,
+            lease: StorageMountLeaseV1 {
+                mount_id: StorageMountId::new(),
+                view: StorageProviderViewV1::Admin,
+                access: StorageProviderAccessV1::ReadOnly,
+                callback_path: resource_path.join("unused-callback"),
+                resource_path: resource_path.clone(),
+                lease_token: String::new(),
+                expires_at_epoch_secs: u64::MAX,
+            },
+            mountpoint,
+            control_path: resource_path.join("unused-control"),
+            parent: StorageProviderParentLifetimeV1 {
+                pid,
+                start_identity: Some(start.clone()),
+                token: String::new(),
+            },
         };
-        atomic_write_private_file(
-            &root.join(role.receipt_name()),
-            &serde_json::to_vec(&receipt).unwrap(),
-        )
-        .unwrap();
+        record_provider(provider, &launch).unwrap();
     }
 
+    let intent = parent.join(reclaim_intent::name(projection));
     inspect_previous_launches(run);
     assert!(root.is_dir());
-    assert!(!parent.join(reclaim_intent::name(projection)).exists());
+    assert!(!intent.exists());
 
-    drop(child.stdin.take());
-    let status = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(status.success());
+    exit(&mut broker).await;
+    exit(&mut workspace).await;
+    inspect_previous_launches(run);
+    assert!(root.is_dir(), "the owner provider is still live");
+    assert!(!intent.exists());
+
+    exit(&mut owner).await;
     inspect_previous_launches(run);
     assert!(
         !root.exists(),
         "the recorded empty projection must be reclaimed"
     );
     assert!(!parent.join(reclaim_intent::moved_name(projection)).exists());
-    assert!(!parent.join(reclaim_intent::name(projection)).exists());
+    assert!(!intent.exists());
     assert_eq!(std::fs::read(unrelated.join("keep")).unwrap(), b"untouched");
 }
 
@@ -651,8 +680,8 @@ fn bind_mount_restart_detaches_only_the_held_mount_in_a_private_namespace() {
     std::fs::create_dir(&sibling).unwrap();
     let _parent_mount = BindMount::attach(&parent).unwrap();
     let _sibling_mount = BindMount::attach(&sibling).unwrap();
-    let sibling_fd = open_projection_mount(&sibling).unwrap();
-    let sibling_id = astrid_core::platform_fs::linux_mount_id(&sibling_fd).unwrap();
+    let retained_neighbor = open_projection_mount(&sibling).unwrap();
+    let sibling_id = astrid_core::platform_fs::linux_mount_id(&retained_neighbor).unwrap();
 
     assert!(
         Command::new("mount")
