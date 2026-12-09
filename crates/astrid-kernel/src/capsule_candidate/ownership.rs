@@ -13,15 +13,21 @@ pub(crate) fn take<T, P>(slot: &mut Option<(T, P)>) -> (owned: Option<(T, P)>)
 /// Recover custody locally when the native worker cannot accept it.
 pub(crate) fn handoff_or_retain<T, Send: FnOnce(T) -> Result<(), T>>(
     owned: T,
+    ready: bool,
     send: Send,
 ) -> (retained: Option<T>)
     requires
-        send.requires((owned,)),
+        ready ==> send.requires((owned,)),
         forall|returned: T| send.ensures((owned,), Err(returned)) ==> returned == owned,
     ensures
         retained.is_none() ==> exists|sent: Result<(), T>| sent.is_ok() && send.ensures((owned,), sent),
-        retained.is_some() ==> retained == Some(owned) && send.ensures((owned,), Err(owned)),
+        !ready ==> retained == Some(owned),
+        ready && retained.is_some() ==> retained == Some(owned)
+            && send.ensures((owned,), Err(owned)),
 {
+    if !ready {
+        return Some(owned);
+    }
     let delivery = send(owned);
     match delivery {
         Ok(()) => {

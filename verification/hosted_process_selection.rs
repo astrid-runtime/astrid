@@ -356,10 +356,21 @@ fn failed_projection_worker_handoff_returns_original_custody<M, P>(mount: M, per
     let owned = crate::capsule_candidate_ownership::take(&mut pending).unwrap();
     crate::capsule_candidate_ownership::handoff_or_retain(
         owned,
+        true,
         |owned: (M, P)| -> (sent: Result<(), (M, P)>)
             ensures sent == Err(owned),
         { Err(owned) },
     )
+}
+
+fn unready_projection_worker_cannot_accept_custody<T, Send: FnOnce(T) -> Result<(), T>>(
+    custody: T,
+    send: Send,
+) -> (retained: Option<T>)
+    requires forall|returned: T| send.ensures((custody,), Err(returned)) ==> returned == custody,
+    ensures retained == Some(custody),
+{
+    crate::capsule_candidate_ownership::handoff_or_retain(custody, false, send)
 }
 
 }

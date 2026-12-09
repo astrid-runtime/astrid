@@ -158,6 +158,13 @@ def defects():
         candidate,
     )
     yield (
+        "An unready projection worker may accept cleanup custody",
+        candidate,
+        lambda s: replace_once(s, "    if !ready {\n        return Some(owned);",
+                               "    if false {\n        return Some(owned);"),
+        candidate,
+    )
+    yield (
         "Rejected runtime registration may lose the cleanup owner",
         candidate,
         lambda text: replace_once(text, "            *slot = Some((runtime, permit));", ""),

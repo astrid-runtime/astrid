@@ -146,15 +146,26 @@ fn cleanup_channel_transfers_or_returns_the_original_custody() {
     let mount_address = std::ptr::from_ref(mount.as_ref());
 
     let (send, receive) = std::sync::mpsc::channel();
+    let (mount, retained_admission) =
+        send_to_cleanup_worker(&send, false, (mount, Arc::clone(&admission)))
+            .expect("unready worker must not take custody");
+    assert!(std::ptr::eq(mount_address, mount.as_ref()));
+    assert!(Arc::ptr_eq(&admission, &retained_admission));
+    assert!(matches!(
+        receive.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    ));
+
+    let (send, receive) = std::sync::mpsc::channel();
     drop(receive);
     let (mount, recovered_admission) =
-        send_to_cleanup_worker(&send, (mount, Arc::clone(&admission)))
+        send_to_cleanup_worker(&send, true, (mount, Arc::clone(&admission)))
             .expect("disconnected cleanup channel must return custody");
     assert!(std::ptr::eq(mount_address, mount.as_ref()));
     assert!(Arc::ptr_eq(&admission, &recovered_admission));
 
     let (send, receive) = std::sync::mpsc::channel();
-    assert!(send_to_cleanup_worker(&send, (mount, recovered_admission)).is_none());
+    assert!(send_to_cleanup_worker(&send, true, (mount, recovered_admission)).is_none());
     let (mount, delivered_admission) = receive.recv().expect("cleanup worker acquired custody");
     assert!(std::ptr::eq(mount_address, mount.as_ref()));
     assert!(Arc::ptr_eq(&admission, &delivered_admission));

@@ -18,12 +18,14 @@ take cannot acquire either value. Abandonment passes that pair into the
 teardown worker, which holds the admission until cleanup returns. A native
 test drops the caller's runtime and observes that shutdown still waits for
 the cleanup worker. The checked send decision returns the original mount,
-kernel and admission to fallback if the channel refuses delivery. A worker
-spawn error bypasses the send and gives fallback the original values directly.
-A required native test exercises both outcomes through the production
-channel adapter and compares the identities of the delivered and recovered
-values. Worker startup and fallback scheduling remain native refinement
-obligations.
+kernel and admission to fallback if the channel refuses delivery. The
+dedicated thread builds its Tokio runtime before signaling readiness.
+A spawn error or a closed readiness channel bypasses the send and gives
+fallback the original values directly. A required native test exercises
+successful delivery, disconnection, and an unready worker through the
+production adapter. It compares the identities of the delivered and
+recovered values. The readiness signal relies on the native thread and
+channel semantics, and fallback scheduling remains a refinement obligation.
 
 The Unix daemon holds the home singleton while inspecting retained projection
 launch records. The Windows recovery adapter is exercised by native tests.

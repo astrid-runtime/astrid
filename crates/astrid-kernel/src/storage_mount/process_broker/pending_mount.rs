@@ -57,7 +57,8 @@ impl Drop for PendingMount {
 /// after its first poll. The kernel and the permit stay on this stack until
 /// that wait returns. The admitting runtime is the fallback only when this
 /// thread cannot start, exits before it takes the mount, or cannot build its
-/// own runtime.
+/// own runtime. Custody stays with the caller until the worker confirms
+/// its runtime is ready.
 fn finish_undelivered_mount(
     mount: astrid_capsule::context::ProcessStorageMount,
     kernel: Arc<Kernel>,
@@ -65,20 +66,20 @@ fn finish_undelivered_mount(
     executor: &tokio::runtime::Handle,
 ) {
     let (send, receive) = std::sync::mpsc::channel();
-    let fallback = executor.clone();
+    let (ready, readiness) = std::sync::mpsc::sync_channel(0);
     let spawned = std::thread::Builder::new()
         .name("astrid-pending-mount-cleanup".to_owned())
         .spawn(move || {
-            let Ok((mount, kernel, work)) = receive.recv() else {
-                return;
-            };
-            // Keep the runtime outside the callback so a panic in teardown
-            // does not drop it while its context is entered.
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
             else {
-                fallback.spawn(await_undelivered_mount(mount, kernel, work));
+                return;
+            };
+            if ready.send(()).is_err() {
+                return;
+            }
+            let Ok((mount, kernel, work)) = receive.recv() else {
                 return;
             };
             // `block_on` panics leave the runtime context entered. Catch the
@@ -92,17 +93,21 @@ fn finish_undelivered_mount(
             }
         });
     let owned = (mount, kernel, work);
-    let retained = match spawned {
-        Ok(_worker) => send_to_cleanup_worker(&send, owned),
-        Err(_) => Some(owned),
-    };
+    // Only runtime construction runs before this receive. The worker needs
+    // neither the launching runtime nor the mount to announce readiness.
+    let ready = spawned.is_ok() && readiness.recv().is_ok();
+    let retained = send_to_cleanup_worker(&send, ready, owned);
     if let Some((mount, kernel, work)) = retained {
         executor.spawn(await_undelivered_mount(mount, kernel, work));
     }
 }
 
-fn send_to_cleanup_worker<T>(sender: &std::sync::mpsc::Sender<T>, custody: T) -> Option<T> {
-    ownership::handoff_or_retain(custody, |custody| {
+fn send_to_cleanup_worker<T>(
+    sender: &std::sync::mpsc::Sender<T>,
+    ready: bool,
+    custody: T,
+) -> Option<T> {
+    ownership::handoff_or_retain(custody, ready, |custody| {
         sender.send(custody).map_err(|error| error.0)
     })
 }
