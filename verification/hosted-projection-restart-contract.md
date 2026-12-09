@@ -62,6 +62,8 @@ callback that returns an unsuccessful teardown, the checked guard decision
 drops the original guard without marking it complete. A native kernel
 regression drives the projection close adapter and observes that it retains the
 failed cache entry. The retained shutdown finalizer reports the interruption.
+The composed proof follows the unsuccessful outcome through the guard decision
+and error classification to retained finalization with successful storage close.
 A native test holds the callback open after cancelling the waiter and
 checks that shutdown still waits. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked

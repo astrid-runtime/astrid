@@ -106,6 +106,33 @@ fn capsule_waiter_preserves_cleanup_panic<C, P, Run>(
     );
 }
 
+// An unsuccessful projection cannot disappear behind successful storage finalization.
+fn unsuccessful_projection_survives_retained_shutdown<E>(error: E, completed: bool)
+    -> (result: Result<(), E>)
+    ensures result == if completed { Ok(()) } else { Err(error) },
+{
+    let interrupted = crate::process_storage_cleanup_guard::finish_if_completed(
+        completed,
+        (),
+        |_: ()| -> (interrupted: bool) ensures !interrupted { false },
+        |_: ()| -> (interrupted: bool) ensures interrupted { true },
+    );
+    let projection = crate::mount_shutdown::projection_cleanup_result(
+        interrupted,
+        || -> (cause: E) ensures cause == error { error },
+    );
+    let mounts = crate::mount_shutdown::combine_producer_results(
+        Ok(()), projection, |first: E, _: E| first,
+    );
+    let producers = crate::mount_shutdown::combine_producer_results(
+        mounts, Ok(()), |first: E, _: E| first,
+    );
+    crate::retained_shutdown_outcome::finish(
+        Ok(()), producers.err(), |first: E, _: E| first,
+        |prior: E| -> (reported: E) ensures reported == prior { prior },
+    )
+}
+
 // A bit per failing stage gives the report a distinguishable error value
 // for every combination of successful and failed shutdown operations.
 fn shutdown_failure_coverage(mount: bool, projection: bool, mcp: bool, pack: bool, close: bool)

@@ -23,19 +23,15 @@ pub(super) fn retain<C, G, F, Wrap, Finish>(
 }
 
 /// Release custody as complete only after an affirmative teardown outcome.
-pub(super) fn finish_if_completed<G, Finish: FnOnce(G), Abort: FnOnce(G)>(
+pub(super) fn finish_if_completed<G, R, Finish: FnOnce(G) -> R, Abort: FnOnce(G) -> R>(
     completed: bool, guard: G, finish: Finish, abort: Abort,
-)
+) -> (outcome: R)
     requires completed ==> finish.requires((guard,)),
         !completed ==> abort.requires((guard,)),
-    ensures completed ==> finish.ensures((guard,), ()),
-        !completed ==> abort.ensures((guard,), ()),
+    ensures completed ==> finish.ensures((guard,), outcome),
+        !completed ==> abort.ensures((guard,), outcome),
 {
-    if completed {
-        finish(guard);
-    } else {
-        abort(guard);
-    }
+    if completed { finish(guard) } else { abort(guard) }
 }
 
 /// An unready or disconnected worker leaves the exact guarded callback with the caller.
