@@ -140,10 +140,14 @@ async fn stop_running_provider(provider: &mut RunningProvider) -> bool {
     stopped
 }
 
-async fn unmount_projection_mounts(state: &ProjectionCleanupState) -> bool {
-    let mut ok = true;
+async fn unmount_projection_mounts(
+    state: &ProjectionCleanupState,
+) -> cleanup_progress::DetachmentCheck {
+    let mut check = cleanup_progress::DetachmentCheck::new();
     for mountpoint in projection_mountpoints(state) {
-        if let Err(error) = ensure_unmounted(mountpoint).await {
+        let outcome = ensure_unmounted(mountpoint).await;
+        check.observe(&outcome);
+        if let Err(error) = outcome {
             cfg_select! {
                 windows => {
                     tracing::error!(
@@ -160,10 +164,9 @@ async fn unmount_projection_mounts(state: &ProjectionCleanupState) -> bool {
                     );
                 }
             }
-            ok = false;
         }
     }
-    ok
+    check
 }
 
 fn projection_mountpoints(state: &ProjectionCleanupState) -> impl Iterator<Item = &Path> {

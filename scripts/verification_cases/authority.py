@@ -216,7 +216,7 @@ def defects():
         (
             "process projection cleanup proceeds without confirmed unmount",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
-            lambda text: replace_once(text, "if observed { Some(UnmountedProjection { _private: () }) } else { None }", "Some(UnmountedProjection { _private: () })"),
+            lambda text: replace_once(text, "if observed.complete { Some(UnmountedProjection { _private: () }) } else { None }", "Some(UnmountedProjection { _private: () })"),
         ),
         (
             "process projection cleanup removes a different cached projection",

@@ -269,3 +269,10 @@ report detachment. A still-active observation waits or times out, and an
 inspection error is returned. The checked sequence assumes
 the native path still identifies the observed directory entry when unlink
 runs and relies on Windows to leave the junction target intact.
+
+The production teardown loop records the result for the workspace, home
+and any shared mount in one checked detachment state. Each successful
+inspection preserves an earlier failure, and a failed inspection blocks
+creation of the unmounted receipt. Lease retirement requires that receipt
+after provider shutdown. The native iterator supplies the projection's
+mountpoints and the OS adapters supply their detachment observations.

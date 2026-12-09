@@ -237,6 +237,16 @@ def defects():
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
+        "projection detachment loses the earlier mount observation",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
+        lambda source: replace_once(
+            source,
+            "        ensures final(self).all_confirmed() == (old(self).all_confirmed() && outcome.is_ok()),",
+            "        ensures final(self).all_confirmed() ==> outcome.is_ok(),",
+        ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "Windows junction confirmation loses the fresh absence observation",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
         lambda source: replace_once(

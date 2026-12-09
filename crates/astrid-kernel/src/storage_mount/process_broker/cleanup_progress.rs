@@ -20,12 +20,32 @@ pub(super) fn stopped(observed: bool) -> (step: Option<StoppedProviders>)
     if observed { Some(StoppedProviders { _private: () }) } else { None }
 }
 
+/// Accumulate detachment observations without discarding an earlier refusal.
+#[derive(Clone, Copy)]
+pub(super) struct DetachmentCheck { complete: bool }
+
+impl DetachmentCheck {
+    pub(super) closed spec fn all_confirmed(&self) -> bool { self.complete }
+
+    pub(super) fn new() -> (check: Self)
+        ensures check.all_confirmed(),
+    {
+        Self { complete: true }
+    }
+
+    pub(super) fn observe<E>(&mut self, outcome: &Result<(), E>)
+        ensures final(self).all_confirmed() == (old(self).all_confirmed() && outcome.is_ok()),
+    {
+        self.complete &= outcome.is_ok();
+    }
+}
+
 pub(super) fn unmounted(
-    _previous: &StoppedProviders, observed: bool,
+    _previous: &StoppedProviders, observed: DetachmentCheck,
 ) -> (step: Option<UnmountedProjection>)
-    ensures step.is_some() == observed,
+    ensures step.is_some() == observed.all_confirmed(),
 {
-    if observed { Some(UnmountedProjection { _private: () }) } else { None }
+    if observed.complete { Some(UnmountedProjection { _private: () }) } else { None }
 }
 
 pub(super) fn revoked(
@@ -112,7 +132,9 @@ fn cleanup_requires_each_native_observation(
     ensures cleaned == (providers && mounts && leases && root),
 {
     let Some(step) = stopped(providers) else { return false; };
-    let Some(step) = unmounted(&step, mounts) else { return false; };
+    let mut detachment = DetachmentCheck::new();
+    detachment.observe(&if mounts { Ok(()) } else { Err(()) });
+    let Some(step) = unmounted(&step, detachment) else { return false; };
     let Some(step) = revoked(&step, leases) else { return false; };
     remove_root(&step, &root, |observed: &bool| -> (out: Result<(),()>)
         ensures out.is_ok() == *observed

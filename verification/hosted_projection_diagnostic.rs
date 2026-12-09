@@ -170,6 +170,22 @@ fn junction_detachment_needs_fresh_inspection<E>(
     observed matches Ok(UnmountPoll::Complete)
 }
 
+// The optional shared mount cannot erase an earlier workspace or home failure.
+fn all_projection_mounts_must_detach(
+    providers: &crate::process_cleanup_progress::StoppedProviders,
+    workspace: Result<(), u64>, home: Result<(), u64>, shared: Option<Result<(), u64>>,
+) -> (admitted: bool)
+    ensures admitted == (workspace.is_ok() && home.is_ok()
+        && (shared matches Some(observation) ==> observation.is_ok())),
+{
+    use crate::process_cleanup_progress::{DetachmentCheck, unmounted};
+    let mut check = DetachmentCheck::new();
+    check.observe(&workspace);
+    check.observe(&home);
+    if let Some(observation) = shared { check.observe(&observation); }
+    unmounted(providers, check).is_some()
+}
+
 fn authorized_catalog_read<P, R, F: FnOnce(([u8; 32], P)) -> R>(
     alias: &[u8],
     owner: &[u8; 32],
