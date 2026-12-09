@@ -128,20 +128,25 @@ fn mounted_or_already_claimed_reclaim_is_not_replayed<T: Copy, R, Replay: FnOnce
     Some(replay(projection))
 }
 
-fn reclaim_replays_after_intent_persistence<T: Copy, E: Copy, R, Replay: FnOnce(T) -> R>(
+fn reclaim_replays_after_intent_persistence<T: Copy, E: Copy, R, Persist, Replay>(
     projection: T, gone: bool, empty: bool, inventory: bool,
     intent_clear: bool, original_clear: bool, moved_clear: bool,
-    persistence: Result<(), E>, replay: Replay,
+    persistence: Result<(), E>, persist: Persist, replay: Replay,
 ) -> (result: Option<Result<R, E>>)
-    requires persistence.is_ok() ==> replay.requires((projection,)),
+    where Persist: FnOnce(T) -> Result<(), E>, Replay: FnOnce(T) -> R,
+    requires
+        persist.requires((projection,)),
+        forall |receipt: Result<(), E>| persist.ensures((projection,), receipt) ==> receipt == persistence,
+        persistence.is_ok() ==> replay.requires((projection,)),
     ensures
         result.is_some() == (gone && empty && inventory && intent_clear && original_clear && moved_clear),
+        result.is_some() ==> persist.ensures((projection,), persistence),
         result matches Some(Ok(value)) ==> persistence.is_ok() && replay.ensures((projection,), value),
         result matches Some(Err(error)) ==> persistence == Err(error),
 {
     let persisted = reclaim_refuses_a_mounted_path(
         projection, gone, empty, inventory, intent_clear, original_clear, moved_clear,
-        |_: T| -> (result: Result<(), E>) ensures result == persistence { persistence },
+        persist,
     )?;
     Some(crate::process_restart_identity::replay_persisted_reclaim(projection, persisted, replay))
 }
