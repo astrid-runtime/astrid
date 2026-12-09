@@ -331,14 +331,14 @@ def defects():
         Path("verification/hosted_shutdown_collection.rs"),
     )
     yield (
-        "projection detachment loses the earlier mount observation",
+        "projection detachment ignores workspace refusal",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
         lambda source: replace_once(
             source,
-            "        ensures final(self).all_confirmed() == (old(self).all_confirmed() && outcome.is_ok()),",
-            "        ensures final(self).all_confirmed() ==> outcome.is_ok(),",
+            "    if workspace.is_ok() && owner.is_ok() && shared_detached {",
+            "    if owner.is_ok() && shared_detached {",
         ),
-        Path("verification/hosted_projection_diagnostic.rs"),
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
     )
     yield (
         "Windows junction confirmation loses the fresh absence observation",

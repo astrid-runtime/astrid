@@ -293,12 +293,7 @@ fn all_projection_mounts_must_detach(
     ensures admitted == (workspace.is_ok() && home.is_ok()
         && (shared matches Some(observation) ==> observation.is_ok())),
 {
-    use crate::process_cleanup_progress::{DetachmentCheck, unmounted};
-    let mut check = DetachmentCheck::new();
-    check.observe(&workspace);
-    check.observe(&home);
-    if let Some(observation) = shared { check.observe(&observation); }
-    unmounted(providers, check).is_some()
+    crate::process_cleanup_progress::unmounted(providers, &workspace, &home, shared).is_some()
 }
 
 // Stop, detachment and revocation carry the original root into native removal.
@@ -308,9 +303,9 @@ fn stopped_projection_keeps_its_root_through_removal<R, E, Remove: FnOnce(R) -> 
     requires remove.requires((root,)),
     ensures remove.ensures((root,), result),
 {
-    use crate::process_cleanup_progress::{DetachmentCheck, remove_root, revoked, stopped, unmounted};
+    use crate::process_cleanup_progress::{remove_root, revoked, stopped, unmounted};
     let providers = stopped(root, true, true, None).unwrap();
-    let detached = unmounted(providers, DetachmentCheck::new()).unwrap();
+    let detached = unmounted(providers, &Ok::<(), ()>(()), &Ok(()), None).unwrap();
     let retired = revoked(detached, Ok::<(), ()>(())).unwrap();
     remove_root(retired, remove)
 }
@@ -321,9 +316,9 @@ fn detached_projection_keeps_exact_lease_roles(
 ) -> (ids: [Option<u64>; 3])
     ensures ids@[0] == Some(workspace), ids@[1] == owner, ids@[2] == shared,
 {
-    use crate::process_cleanup_progress::{DetachmentCheck, stopped, unmounted};
+    use crate::process_cleanup_progress::{stopped, unmounted};
     let stopped = stopped((root, workspace, owner, shared), true, true, None).unwrap();
-    let detached = unmounted(stopped, DetachmentCheck::new()).unwrap();
+    let detached = unmounted(stopped, &Ok::<(), ()>(()), &Ok(()), None).unwrap();
     let subject = detached.subject();
     crate::mount_shutdown::projection_ids(subject.1, subject.2, subject.3)
 }

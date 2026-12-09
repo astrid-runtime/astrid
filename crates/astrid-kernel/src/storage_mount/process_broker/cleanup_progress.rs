@@ -45,33 +45,21 @@ pub(super) fn stopped<R>(root: R, workspace: bool, owner: bool, shared: Option<b
     }
 }
 
-/// Accumulate detachment observations without discarding an earlier refusal.
-#[derive(Clone, Copy)]
-pub(super) struct DetachmentCheck { complete: bool }
-
-impl DetachmentCheck {
-    pub(super) closed spec fn all_confirmed(&self) -> bool { self.complete }
-
-    pub(super) fn new() -> (check: Self)
-        ensures check.all_confirmed(),
-    {
-        Self { complete: true }
-    }
-
-    pub(super) fn observe<E>(&mut self, outcome: &Result<(), E>)
-        ensures final(self).all_confirmed() == (old(self).all_confirmed() && outcome.is_ok()),
-    {
-        self.complete &= outcome.is_ok();
-    }
-}
-
-pub(super) fn unmounted<R>(
-    previous: StoppedProviders<R>, observed: DetachmentCheck,
+/// Require a positive detachment observation for every issued provider role.
+pub(super) fn unmounted<R, E>(
+    previous: StoppedProviders<R>, workspace: &Result<(), E>, owner: &Result<(), E>,
+    shared: Option<Result<(), E>>,
 ) -> (step: Option<UnmountedProjection<R>>)
-    ensures step.is_some() == observed.all_confirmed(),
+    ensures step.is_some() == (workspace.is_ok() && owner.is_ok()
+            && (shared matches Some(observation) ==> observation.is_ok())),
         step matches Some(receipt) ==> receipt.root() == previous.root(),
 {
-    if observed.complete { Some(UnmountedProjection { root: previous.root }) } else { None }
+    let shared_detached = match shared { Some(observation) => observation.is_ok(), None => true };
+    if workspace.is_ok() && owner.is_ok() && shared_detached {
+        Some(UnmountedProjection { root: previous.root })
+    } else {
+        None
+    }
 }
 
 pub(super) fn revoked<R, E>(
@@ -172,9 +160,8 @@ fn cleanup_requires_each_native_observation(
     ensures cleaned == (workspace && owner && shared != Some(false) && mounts && leases && root),
 {
     let Some(step) = stopped(&root, workspace, owner, shared) else { return false; };
-    let mut detachment = DetachmentCheck::new();
-    detachment.observe(&if mounts { Ok(()) } else { Err(()) });
-    let Some(step) = unmounted(step, detachment) else { return false; };
+    let workspace_mount = if mounts { Ok(()) } else { Err(()) };
+    let Some(step) = unmounted(step, &workspace_mount, &Ok(()), None) else { return false; };
     let Ok(step) = revoked(step, if leases { Ok(()) } else { Err(()) }) else { return false; };
     let removed = remove_root(step, |observed: &bool| -> (out: Result<(),()>)
         ensures out.is_ok() == *observed

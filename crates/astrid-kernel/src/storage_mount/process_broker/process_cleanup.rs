@@ -85,8 +85,7 @@ pub(super) async fn cleanup_projection_state(
     let Some(providers) = stop_projection_providers(&mut state).await else {
         return false;
     };
-    let detachment = unmount_projection_mounts(&state).await;
-    let Some(unmounted) = cleanup_progress::unmounted(providers, detachment) else {
+    let Some(unmounted) = unmount_projection_mounts(&state, providers).await else {
         return false;
     };
     let Some(kernel) = state.kernel.upgrade() else {
@@ -165,42 +164,27 @@ async fn stop_running_provider(provider: &mut RunningProvider) -> bool {
 
 async fn unmount_projection_mounts(
     state: &ProjectionCleanupState,
-) -> cleanup_progress::DetachmentCheck {
-    let mut check = cleanup_progress::DetachmentCheck::new();
-    for mountpoint in projection_mountpoints(state) {
-        let outcome = ensure_unmounted(mountpoint).await;
-        check.observe(&outcome);
-        if let Err(error) = outcome {
-            cfg_select! {
-                windows => {
-                    tracing::error!(
-                        %error,
-                        mountpoint = %mountpoint.display(),
-                        "projection mountpoint is still a reparse point after the unmount step"
-                    );
-                }
-                _ => {
-                    tracing::error!(
-                        %error,
-                        mountpoint = %mountpoint.display(),
-                        "failed to unmount process storage projection"
-                    );
-                }
-            }
-        }
-    }
-    check
+    stopped: cleanup_progress::StoppedProviders<ProjectionRetirementSubject>,
+) -> Option<cleanup_progress::UnmountedProjection<ProjectionRetirementSubject>> {
+    let workspace = unmount_projection_mountpoint(&state.branch.mountpoint).await;
+    let owner = unmount_projection_mountpoint(&state.owner.mountpoint).await;
+    let shared = match state.shared.as_ref() {
+        Some(provider) => Some(unmount_projection_mountpoint(&provider.mountpoint).await),
+        None => None,
+    };
+    cleanup_progress::unmounted(stopped, &workspace, &owner, shared)
 }
 
-fn projection_mountpoints(state: &ProjectionCleanupState) -> impl Iterator<Item = &Path> {
-    std::iter::once(state.branch.mountpoint.as_path())
-        .chain(std::iter::once(state.owner.mountpoint.as_path()))
-        .chain(
-            state
-                .shared
-                .as_ref()
-                .map(|provider| provider.mountpoint.as_path()),
-        )
+async fn unmount_projection_mountpoint(mountpoint: &Path) -> Result<(), String> {
+    let outcome = ensure_unmounted(mountpoint).await;
+    if let Err(error) = &outcome {
+        tracing::error!(
+            %error,
+            mountpoint = %mountpoint.display(),
+            "failed to unmount process storage projection"
+        );
+    }
+    outcome
 }
 
 async fn ensure_unmounted(mountpoint: &Path) -> Result<(), String> {
