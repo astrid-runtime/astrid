@@ -170,8 +170,10 @@ if the checkpoint is missing. Unix terminal replay uses the shared checked root 
 snapshot before each removal. The checked mutation decision requires the
 parent, intent, original tree, relocated tree, and checkpoint to be clear in
 that snapshot. Replay then calls the shared checked parent fence, absence
-observation, and ordered record retirement. The Unix provider adapter
-checks bytes and identity before unlinking under the private parent.
+observation, and ordered record retirement. Terminal intent and checkpoint
+removal pass the captured parent identity, exact name, and exact bytes as one
+target through the mount guard. The Unix adapter checks bytes and identity
+before unlinking under the private parent.
 Source-name stability within the private namespace during rename and removal,
 native Linux execution, and OS crash durability remain refinement obligations.
 

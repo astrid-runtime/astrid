@@ -306,6 +306,20 @@ fn checkpoint_conflict_never_selects_the_writer<T, E, Write>(
     )
 }
 
+fn restart_receipt_removal_binds_parent_name_and_bytes<P, E, Check, Remove>(
+    parent: P, name: &[u8], bytes: &[u8], check: Check, remove: Remove,
+) -> (result: Result<(), E>)
+    where Check: FnOnce() -> Result<(), E>,
+        Remove: FnOnce((P, &[u8], &[u8])) -> Result<(), E>,
+    requires check.requires(()), remove.requires(((parent, name, bytes),)),
+    ensures result.is_ok() ==> check.ensures((), Ok(()))
+        && remove.ensures(((parent, name, bytes),), result),
+{
+    crate::process_restart_identity::mutate_after_mount_check(
+        (parent, name, bytes), check, remove,
+    )
+}
+
 fn restart_checkpoint_persists_only_the_checked_payload<T, E, Check, Persist>(
     target: T, check: Check, persist: Persist,
 ) -> (result: Result<(), E>)

@@ -465,12 +465,18 @@ fn resume_unix_receipts(
         || {
             let intent_bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
             retire_reclaim_records(
-                &(intent_leaf, intent_bytes.as_slice()),
-                &(checkpoint_leaf, snapshot.as_slice()),
-                |target: &(String, &[u8])| {
-                    mutate_after_mount_check(target, &verify_mount_boundary, |(leaf, bytes)| {
-                        platform_fs::remove_matching_private_file(directory, parent_id, leaf, bytes)
-                    })
+                &(parent_id, intent_leaf, intent_bytes.as_slice()),
+                &(parent_id, checkpoint_leaf, snapshot.as_slice()),
+                |target: &(_, String, &[u8])| {
+                    mutate_after_mount_check(
+                        target,
+                        &verify_mount_boundary,
+                        |(parent, leaf, bytes)| {
+                            platform_fs::remove_matching_private_file(
+                                directory, *parent, leaf, bytes,
+                            )
+                        },
+                    )
                 },
                 || parent.open_writer()?.sync(),
                 || parent.open_writer()?.sync(),
