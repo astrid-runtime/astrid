@@ -128,7 +128,7 @@ fn send_to_cleanup_worker<T>(
 
 struct CleanupAdmission {
     kernel: Arc<Kernel>,
-    _work: OwnedWorkPermit,
+    work: Option<OwnedWorkPermit>,
     finished: bool,
 }
 
@@ -136,7 +136,7 @@ impl CleanupAdmission {
     fn new(kernel: Arc<Kernel>, work: OwnedWorkPermit) -> Self {
         Self {
             kernel,
-            _work: work,
+            work: Some(work),
             finished: false,
         }
     }
@@ -144,12 +144,19 @@ impl CleanupAdmission {
 
 impl Drop for CleanupAdmission {
     fn drop(&mut self) {
-        if !self.finished {
-            // Publish the failure before dropping the permit that wakes shutdown.
-            self.kernel
-                .projection_cleanup_interrupted
-                .store(true, std::sync::atomic::Ordering::Release);
-        }
+        let Some(work) = self.work.take() else {
+            return;
+        };
+        crate::storage_mount::lease_authority::shutdown::release_projection_cleanup(
+            work,
+            self.finished,
+            || {
+                self.kernel
+                    .projection_cleanup_interrupted
+                    .store(true, std::sync::atomic::Ordering::Release);
+            },
+            drop,
+        );
     }
 }
 

@@ -28,7 +28,9 @@ recovered values. A second required test injects runtime construction
 failure in the worker and observes that shutdown waits for cleanup on a
 live fallback executor. The readiness signal relies on the native thread and
 channel semantics. A cleanup task dropped before observing completion
-records interruption before releasing its shutdown admission. Ordered
+records interruption before releasing its shutdown admission. The checked
+release function calls the interruption recorder before releasing the
+original permit. Ordered
 shutdown reads that observation after draining and preserves the error in
 retained finalization. The verifier checks the production classification
 and composes it with mount and MCP drain, pack, and close outcomes. A native test drops an unpolled fallback executor

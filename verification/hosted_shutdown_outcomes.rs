@@ -3,6 +3,20 @@ use vstd::prelude::*;
 
 verus! {
 
+// Compose cancellation recording with release of the exact admitted permit.
+fn interrupted_projection_records_before_release<P, Record: FnOnce(), Release: FnOnce(P)>(
+    permit: P,
+    record: Record,
+    release: Release,
+)
+    requires
+        record.requires(()),
+        record.ensures((), ()) ==> release.requires((permit,)),
+    ensures record.ensures((), ()), release.ensures((permit,), ()),
+{
+    crate::mount_shutdown::release_projection_cleanup(permit, false, record, release);
+}
+
 // A bit per failing stage gives the report a distinguishable error value
 // for every combination of successful and failed shutdown operations.
 fn shutdown_failure_coverage(mount: bool, projection: bool, mcp: bool, pack: bool, close: bool)

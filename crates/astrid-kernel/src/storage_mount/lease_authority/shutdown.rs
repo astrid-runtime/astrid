@@ -68,6 +68,26 @@ pub(crate) fn finish_retirement<E, Report: FnOnce(Vec<E>) -> String>(
     }
 }
 
+/// Record an incomplete cleanup before releasing the admission that gates shutdown.
+pub(crate) fn release_projection_cleanup<P, Record: FnOnce(), Release: FnOnce(P)>(
+    permit: P,
+    finished: bool,
+    record: Record,
+    release: Release,
+)
+    requires
+        !finished ==> record.requires(()),
+        (finished || record.ensures((), ())) ==> release.requires((permit,)),
+    ensures
+        !finished ==> record.ensures((), ()),
+        release.ensures((permit,), ()),
+{
+    if !finished {
+        record();
+    }
+    release(permit);
+}
+
 /// An observed interruption prevents shutdown from reporting cleanup success.
 pub(crate) fn projection_cleanup_result<E, Error: FnOnce() -> E>(
     interrupted: bool,
