@@ -94,7 +94,7 @@ async fn listener_exit_waiter_ignores_values_until_sender_closure() {
 }
 
 #[tokio::test]
-async fn cancelled_mount_listener_releases_its_accepted_connection() {
+async fn cancelled_mount_listener_drains_its_admitted_worker() {
     let temporary = tempfile::tempdir().unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
     let kernel = crate::test_kernel_with_home(home).await;
@@ -105,13 +105,19 @@ async fn cancelled_mount_listener_releases_its_accepted_connection() {
         true,
         StorageProviderViewV1::Admin,
         StorageFilesystemTargetV1::OwnerRoot,
-        StorageProviderAccessV1::ReadOnly,
+        StorageProviderAccessV1::ReadWrite,
         "test-provider".to_owned(),
         temporary.path().join("mount"),
     )
     .await
     .unwrap();
     let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+
+    let gate = Arc::new(WorkerTestGate {
+        entered: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    *state.effect_test_gate.lock().unwrap() = Some(Arc::clone(&gate));
 
     // The issued listener stays live. Use a separate endpoint so the test
     // controls cancellation without adding a production task-abort handle.
@@ -123,7 +129,7 @@ async fn cancelled_mount_listener_releases_its_accepted_connection() {
     let (_shutdown, shutdown_rx) = watch::channel(false);
     let mut listener = Box::pin(serve_listener(
         Arc::downgrade(&kernel),
-        state,
+        Arc::clone(&state),
         MountedListener { socket, exit },
         shutdown_rx,
     ));
@@ -137,23 +143,64 @@ async fn cancelled_mount_listener_releases_its_accepted_connection() {
 
     let deadline = std::time::Duration::from_secs(5);
     let mut stream = tokio::select! {
-        () = &mut listener => panic!("listener exited before cancellation"),
-        result = tokio::time::timeout(deadline, async {
-            let mut stream = local_transport::connect(&path).await.unwrap();
-            let response = request_v1(
-                &mut stream,
-                &lease.lease_token,
-                StorageFilesystemOperationV1::Sync,
-            )
-            .await;
-            assert!(matches!(response, StorageFilesystemOutcomeV1::Success(_)));
-            stream
-        }) => result.expect("listener must accept and serve the connection"),
+        () = &mut listener => panic!("listener exited before accepting the connection"),
+        result = tokio::time::timeout(deadline, local_transport::connect(&path)) => {
+            result.expect("connect must finish").unwrap()
+        },
     };
-
+    let worker_started = {
+        let request = request_v1(
+            &mut stream,
+            &lease.lease_token,
+            create("cancelled-listener.bin"),
+        );
+        tokio::select! {
+            biased;
+            reached = tokio::time::timeout(deadline, gate.entered.acquire()) => {
+                if let Ok(Ok(permit)) = reached {
+                    permit.forget();
+                    true
+                } else {
+                    false
+                }
+            },
+            () = &mut listener => false,
+            _ = request => false,
+        }
+    };
     drop(listener);
+    let mut revoke = std::pin::pin!(revoke_lease(&kernel, &caller, true, lease.mount_id));
+    let acknowledgement =
+        std::future::poll_fn(|context| std::task::Poll::Ready(revoke.as_mut().poll(context))).await;
+    gate.release.add_permits(1);
+    assert!(
+        worker_started,
+        "the filesystem worker must have entered the held operation"
+    );
+    assert!(
+        acknowledgement.is_pending(),
+        "revocation must wait for the worker"
+    );
     let lease_id = tokio::time::timeout(deadline, observer).await.unwrap();
     assert_eq!(lease_id, lease.mount_id);
+    assert_cancelled_mount_stream_closed(&mut stream, deadline).await;
+    let outcome = local_transport::connect_outcome(&path).await.unwrap();
+    assert!(matches!(
+        outcome,
+        local_transport::ConnectOutcome::Stale | local_transport::ConnectOutcome::Absent
+    ));
+    let receipt = tokio::time::timeout(deadline, revoke)
+        .await
+        .expect("the cancelled listener's connection must drain")
+        .unwrap();
+    assert_eq!(receipt.mount_id(), lease.mount_id);
+    assert!(state.dirty.load(Ordering::Acquire));
+}
+
+async fn assert_cancelled_mount_stream_closed(
+    stream: &mut LocalStream,
+    deadline: std::time::Duration,
+) {
     let mut trailing = [0_u8; 1];
     let read = tokio::time::timeout(deadline, stream.read(&mut trailing))
         .await
@@ -172,19 +219,6 @@ async fn cancelled_mount_listener_releases_its_accepted_connection() {
             ),
         "expected transport closure, got {read:?}"
     );
-    let outcome = local_transport::connect_outcome(&path).await.unwrap();
-    assert!(matches!(
-        outcome,
-        local_transport::ConnectOutcome::Stale | local_transport::ConnectOutcome::Absent
-    ));
-    let receipt = tokio::time::timeout(
-        deadline,
-        revoke_lease(&kernel, &caller, true, lease.mount_id),
-    )
-    .await
-    .expect("the cancelled listener's connection must drain")
-    .unwrap();
-    assert_eq!(receipt.mount_id(), lease.mount_id);
 }
 
 #[tokio::test]
