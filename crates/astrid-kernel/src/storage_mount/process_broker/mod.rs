@@ -44,6 +44,7 @@ pub(crate) struct ProcessProjectionKey {
 }
 
 pub(crate) struct CachedProcessProjection {
+    pub(super) observe_providers: Box<dyn Fn() -> Result<(), String> + Send + Sync>,
     pub(crate) workspace_mountpoint: PathBuf,
     pub(crate) home_mountpoint: PathBuf,
     pub(crate) fleet_shared_mountpoint: Option<PathBuf>,
@@ -581,6 +582,12 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
             Box::pin(async move { cleanup_projection_state(cleanup_state).await })
         });
         let projection = Arc::new(CachedProcessProjection {
+            observe_providers: Box::new(move || {
+                cleanup_state
+                    .try_lock()
+                    .map_err(|_| "native process storage provider state is busy".to_owned())?
+                    .require_running_providers()
+            }),
             workspace_mountpoint,
             // The lease target is the fixed `home` owner subtree, so the
             // provider exposes that subtree directly at its mountpoint.
@@ -602,7 +609,7 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
             let _ = retry_failed_projection(&projection, &self.projections, key).await;
             return Err(error);
         }
-        retain_cached_projection(&projection)?;
+        projection.refs.store(1, Ordering::Release);
         drop(projections);
         Ok(projection_mount(
             projection,
@@ -692,6 +699,7 @@ fn retain_cached_projection(projection: &CachedProcessProjection) -> Result<(), 
     if projection.closing.load(Ordering::Acquire) {
         return Err("native process storage projection is closing".to_owned());
     }
+    (projection.observe_providers)()?;
     projection.refs.fetch_add(1, Ordering::AcqRel);
     Ok(())
 }

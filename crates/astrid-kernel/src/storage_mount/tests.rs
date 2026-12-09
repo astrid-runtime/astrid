@@ -660,6 +660,7 @@ async fn process_projection_cache_reuses_one_pair_until_last_close() {
     let cleanup_count = Arc::new(AtomicU64::new(0));
     let cleanup_count_for_projection = Arc::clone(&cleanup_count);
     let projection = Arc::new(CachedProcessProjection {
+        observe_providers: Box::new(|| Ok(())),
         workspace_mountpoint: PathBuf::from("/private/workspace"),
         home_mountpoint: PathBuf::from("/private/home"),
         fleet_shared_mountpoint: None,
@@ -726,6 +727,7 @@ async fn last_close_refuses_remount_while_projection_is_closing() {
     let release = Arc::new(tokio::sync::Notify::new());
     let entered = Arc::new(tokio::sync::Notify::new());
     let projection = Arc::new(CachedProcessProjection {
+        observe_providers: Box::new(|| Ok(())),
         workspace_mountpoint: PathBuf::from("/private/workspace-close"),
         home_mountpoint: PathBuf::from("/private/home-close"),
         fleet_shared_mountpoint: None,
@@ -778,6 +780,7 @@ async fn failed_projection_cleanup_retries_before_new_mount() {
     let attempts = Arc::new(AtomicU64::new(0));
     let attempts_for_projection = Arc::clone(&attempts);
     let projection = Arc::new(CachedProcessProjection {
+        observe_providers: Box::new(|| Ok(())),
         workspace_mountpoint: PathBuf::from("/private/workspace-retry"),
         home_mountpoint: PathBuf::from("/private/home-retry"),
         fleet_shared_mountpoint: None,
