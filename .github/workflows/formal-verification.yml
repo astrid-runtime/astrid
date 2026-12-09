@@ -17,6 +17,8 @@ jobs:
     name: Verify hosted authority mutations (shard ${{ matrix.shard }})
     strategy:
       fail-fast: false
+      # Keep runner capacity available for native checks and other PRs.
+      max-parallel: 6
       matrix:
         shard: [
           1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
