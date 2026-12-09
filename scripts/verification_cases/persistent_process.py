@@ -7,6 +7,12 @@ from .common import edit_function, replace_once
 def defects():
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "Unsuccessful projection teardown may release shutdown custody as complete",
+        Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
+        lambda text: replace_once(text, "        abort(guard);", "        finish(guard);"),
+        Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
+    )
+    yield (
         "The cleanup completion contract loses the panic payload",
         Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
         lambda text: replace_once(

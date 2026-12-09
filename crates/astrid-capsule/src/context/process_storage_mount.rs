@@ -12,6 +12,9 @@ pub type ProcessStorageMountCleanupFuture =
 /// Owned process-projection teardown callback.
 pub type ProcessStorageMountCleanup = Box<dyn FnOnce() -> ProcessStorageMountCleanupFuture + Send>;
 
+type TrackedCleanupFuture = std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>;
+type TrackedCleanup = Box<dyn FnOnce() -> TrackedCleanupFuture + Send>;
+
 /// Native filesystem projection held by a spawned child process.
 ///
 /// The paths are private run-time mountpoints issued by the kernel.  They are
@@ -27,7 +30,7 @@ pub struct ProcessStorageMount {
     /// This is never the acting principal's HOME and is only populated when
     /// Fleet ownership grants the process a separate shared view.
     pub fleet_shared_root: Option<PathBuf>,
-    cleanup: Option<ProcessStorageMountCleanup>,
+    cleanup: Option<TrackedCleanup>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -54,6 +57,20 @@ impl ProcessStorageMount {
         + Send
         + 'static,
     ) -> Self {
+        Self::new_tracked(workspace_root, home_root, move || {
+            Box::pin(async move {
+                cleanup().await;
+                true
+            })
+        })
+    }
+
+    /// Construct a projection whose cleanup reports whether teardown completed.
+    pub fn new_tracked(
+        workspace_root: PathBuf,
+        home_root: PathBuf,
+        cleanup: impl FnOnce() -> TrackedCleanupFuture + Send + 'static,
+    ) -> Self {
         Self {
             workspace_root,
             home_root,
@@ -78,8 +95,9 @@ impl ProcessStorageMount {
             |cleanup, guard, finish| {
                 Box::new(move || {
                     Box::pin(async move {
-                        cleanup().await;
-                        finish(guard);
+                        let completed = cleanup().await;
+                        cleanup_guard::finish_if_completed(completed, guard, finish, drop);
+                        completed
                     })
                 })
             },
@@ -123,7 +141,7 @@ impl ProcessStorageMount {
     pub(super) async fn finish_close(
         mut self,
         ready_rx: tokio::sync::oneshot::Receiver<()>,
-        callback_tx: std::sync::mpsc::Sender<ProcessStorageMountCleanup>,
+        callback_tx: std::sync::mpsc::Sender<TrackedCleanup>,
         done_rx: tokio::sync::oneshot::Receiver<CleanupReport>,
     ) {
         // Keep cleanup on the mount until readiness resolves so the drop
@@ -151,7 +169,7 @@ type CleanupReport = Result<(), Box<dyn std::any::Any + Send>>;
 
 fn spawn_cleanup_thread(
     ready: tokio::sync::oneshot::Sender<()>,
-    callbacks: std::sync::mpsc::Receiver<ProcessStorageMountCleanup>,
+    callbacks: std::sync::mpsc::Receiver<TrackedCleanup>,
     done: tokio::sync::oneshot::Sender<CleanupReport>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
@@ -161,7 +179,7 @@ fn spawn_cleanup_thread(
 
 fn drive_mount_cleanup(
     ready: tokio::sync::oneshot::Sender<()>,
-    callbacks: std::sync::mpsc::Receiver<ProcessStorageMountCleanup>,
+    callbacks: std::sync::mpsc::Receiver<TrackedCleanup>,
     done: tokio::sync::oneshot::Sender<CleanupReport>,
 ) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -191,26 +209,23 @@ fn drive_mount_cleanup(
 
 pub(super) fn execute_mount_cleanup(
     runtime: tokio::runtime::Runtime,
-    cleanup: ProcessStorageMountCleanup,
+    cleanup: TrackedCleanup,
 ) -> CleanupReport {
     // Keep runtime teardown outside the cleanup unwind while preserving the panic payload.
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime.block_on(cleanup());
+        let _ = runtime.block_on(cleanup());
     }));
     drop(runtime);
     outcome
 }
 
-fn run_detached_mount_cleanup(
-    runtime: tokio::runtime::Runtime,
-    cleanup: ProcessStorageMountCleanup,
-) {
+fn run_detached_mount_cleanup(runtime: tokio::runtime::Runtime, cleanup: TrackedCleanup) {
     if execute_mount_cleanup(runtime, cleanup).is_err() {
         tracing::error!("detached process storage mount cleanup panicked");
     }
 }
 
-async fn run_cleanup_inline(cleanup: Option<ProcessStorageMountCleanup>) {
+async fn run_cleanup_inline(cleanup: Option<TrackedCleanup>) {
     if let Some(cleanup) = cleanup {
         cleanup().await;
     }
@@ -219,12 +234,12 @@ async fn run_cleanup_inline(cleanup: Option<ProcessStorageMountCleanup>) {
 // Use a dedicated executor even when Drop occurs inside a runtime. That
 // runtime may already be closing and discard tasks without polling them.
 pub(super) fn schedule_drop_cleanup(
-    cleanup: ProcessStorageMountCleanup,
+    cleanup: TrackedCleanup,
     build_runtime: impl FnOnce() -> std::io::Result<tokio::runtime::Runtime> + Send + 'static,
 ) {
     let fallback = tokio::runtime::Handle::try_current().ok();
     let worker_fallback = fallback.clone();
-    let (send, receive) = std::sync::mpsc::channel::<ProcessStorageMountCleanup>();
+    let (send, receive) = std::sync::mpsc::channel::<TrackedCleanup>();
     let worker = std::thread::Builder::new()
         .name("astrid-storage-mount-cleanup".to_owned())
         .spawn(move || {
@@ -244,10 +259,7 @@ pub(super) fn schedule_drop_cleanup(
     }
 }
 
-fn spawn_drop_fallback(
-    fallback: Option<tokio::runtime::Handle>,
-    cleanup: ProcessStorageMountCleanup,
-) {
+fn spawn_drop_fallback(fallback: Option<tokio::runtime::Handle>, cleanup: TrackedCleanup) {
     if let Some(handle) = fallback {
         handle.spawn(async move { cleanup().await });
     }

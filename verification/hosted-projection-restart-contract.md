@@ -57,6 +57,10 @@ report, returns the exact panic payload for the waiter to resume, and rejects
 a missing report. After handoff, the callback owns the kernel and shutdown
 admission through completion even when the waiter is cancelled. The async closure and scheduler behavior remain
 native obligations.
+Native mount teardown separately reports whether its work completed. For a
+callback that returns an unsuccessful teardown, the checked guard decision
+drops the original guard without marking it complete. A native kernel
+regression verifies that the draining kernel observes the interruption.
 A native test holds the callback open after cancelling the waiter and
 checks that shutdown still waits. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked

@@ -887,7 +887,7 @@ pub(crate) fn projection_mount(
     let home_mountpoint = projection.home_mountpoint.clone();
     let fleet_shared_mountpoint = projection.fleet_shared_mountpoint.clone();
     let cleanup_projection = Arc::clone(&projection);
-    let cleanup = move || -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    let cleanup = move || -> Pin<Box<dyn Future<Output = bool> + Send>> {
         Box::pin(async move {
             {
                 let projections = projections.lock().await;
@@ -903,7 +903,7 @@ pub(crate) fn projection_mount(
                             current_refs,
                             "process projection released without a counted reference"
                         );
-                        return;
+                        return false;
                     },
                 };
                 let matches_cache = projections
@@ -915,14 +915,14 @@ pub(crate) fn projection_mount(
                     matches_cache,
                     |selected| selected.closing.store(true, Ordering::Release),
                 ) {
-                    return;
+                    return true;
                 }
             }
             let cleanup_ok = (cleanup_projection.cleanup)().await;
             if !projection_release::complete_teardown(&cleanup_projection, cleanup_ok, |selected| {
                 selected.cleanup_failed.store(true, Ordering::Release);
             }) {
-                return;
+                return false;
             }
             evict_cleaned_projection(
                 &mut *projections.lock().await,
@@ -931,9 +931,10 @@ pub(crate) fn projection_mount(
                 cleanup_ok,
                 false,
             );
+            true
         })
     };
-    let mut mount = astrid_capsule::context::ProcessStorageMount::new_async(
+    let mut mount = astrid_capsule::context::ProcessStorageMount::new_tracked(
         workspace_mountpoint,
         home_mountpoint,
         cleanup,

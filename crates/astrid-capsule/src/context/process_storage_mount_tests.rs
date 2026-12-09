@@ -101,6 +101,7 @@ async fn failed_drop_worker_runtime_schedules_cleanup_on_the_caller() {
                 completed
                     .send(std::thread::current().id())
                     .expect("report cleanup executor");
+                true
             })
         }),
         || Err(std::io::Error::other("injected worker runtime failure")),

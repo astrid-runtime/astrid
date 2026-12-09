@@ -276,6 +276,35 @@ async fn lost_fallback_executor_reports_interrupted_projection_cleanup() {
 }
 
 #[tokio::test]
+async fn unsuccessful_projection_teardown_records_interruption_before_draining() {
+    let temporary = tempfile::tempdir().expect("temporary runtime home");
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let admission = CleanupAdmission::new(
+        Arc::clone(&kernel),
+        kernel.runtime_work.admit_owned().expect("mount admission"),
+    );
+    let mount = astrid_capsule::context::ProcessStorageMount::new_tracked(
+        "workspace".into(),
+        "owner".into(),
+        || Box::pin(async { false }),
+    );
+
+    await_undelivered_mount(mount, admission).await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        kernel.runtime_work.close(),
+    )
+    .await
+    .expect("cleanup releases admission");
+    assert!(
+        kernel
+            .projection_cleanup_interrupted
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+}
+
+#[tokio::test]
 async fn cancelled_cleanup_waiter_keeps_worker_counted_after_handoff() {
     let temporary = tempfile::tempdir().expect("temporary runtime home");
     let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
