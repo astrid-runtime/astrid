@@ -49,14 +49,25 @@ fn renewal_keeps_exact_checked_cutoffs(end: u64, elapsed: u64)
     state
 }
 
-fn observed_expiry_survives_later_clock_renewal(expires: u64, next: u64)
-    -> (state: storage_callback::IdleDeadline<u64>)
+fn observed_expiry_survives_later_clock_renewals(
+    expires: u64, samples: &[(bool, Option<u64>, Option<(u64, u64)>)],
+) -> (state: storage_callback::IdleDeadline<u64>)
     ensures state.monotonic.is_none(), state.epoch_secs == expires,
 {
     let mut state = storage_callback::IdleDeadline { monotonic: Some(0u64), epoch_secs: expires };
     let live = state.observe(false, Some(0));
     assert(!live);
-    state.renew(true, Some(0), || Some((next, next)));
+    let mut i = 0;
+    while i < samples.len()
+        invariant i <= samples.len(), state.monotonic.is_none(), state.epoch_secs == expires,
+        decreases samples.len() - i,
+    {
+        let (within_idle, wall, replacement) = samples[i];
+        state.renew(within_idle, wall, || replacement);
+        let live = state.observe(within_idle, wall);
+        assert(!live);
+        i += 1;
+    }
     state
 }
 

@@ -43,6 +43,17 @@ def consumer_defects():
         ),
         Path("verification/hosted_mount_admission.rs"),
     )
+    yield (
+        "expired mount renewal loses terminal expiry",
+        LEASE_CALLBACK,
+        lambda source: replace_once(
+            source,
+            "final(self).monotonic.is_some() ==> old(self).monotonic.is_some()\n"
+            "                && (ClockObservation { within_idle, now, expires: old(self).epoch_secs }).valid(),",
+            "true,",
+        ),
+        Path("verification/hosted_mount_listener.rs"),
+    )
     consumer = Path("verification/hosted_lease_model.rs")
     yield (
         "sealed mount listener loses exact refused stream closure",

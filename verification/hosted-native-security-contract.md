@@ -410,7 +410,10 @@ mint operation. The adapter supplies the native clock observations and holds
 the gate mutex while evaluating them. A separate checked composition allows
 an already-admitted operation to renew the deadline after sealing, then
 confirms that a subsequent live observation still cannot mint a new permit
-or change the sealed gate's count. The proof also checks the fence transitions
+or change the sealed gate's count. Once a deadline observation expires a
+lease, any finite sequence of later renewal attempts and clock observations
+leaves that deadline expired and preserves its recorded wall-clock cutoff.
+The proof also checks the fence transitions
 for sealing both before and
 after the second admission. The regressions exercise cancellation of a
 blocking worker's waiter and cancellation of a revocation that is draining
