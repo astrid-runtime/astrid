@@ -364,7 +364,7 @@ fn execute_home_mount(
     execute_blocking(&filesystem, operation)
 }
 
-fn entry(value: &FilesystemEntry) -> StorageFilesystemEntryV1 {
+pub(super) fn entry(value: &FilesystemEntry) -> StorageFilesystemEntryV1 {
     StorageFilesystemEntryV1 {
         name: value.name().to_owned(),
         kind: match value.kind() {
@@ -390,7 +390,7 @@ fn map_filesystem_error(error: &FilesystemError) -> StorageFilesystemOutcomeV1 {
     failure(code, &error.to_string())
 }
 
-fn failure(code: &str, message: &str) -> StorageFilesystemOutcomeV1 {
+pub(super) fn failure(code: &str, message: &str) -> StorageFilesystemOutcomeV1 {
     StorageFilesystemOutcomeV1::Failure(StorageFilesystemFailureV1 {
         code: code.to_owned(),
         message: message.chars().take(1024).collect(),

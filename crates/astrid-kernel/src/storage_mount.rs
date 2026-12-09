@@ -10,15 +10,20 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use astrid_core::PrincipalId;
 use astrid_core::local_transport::{self, LocalListener};
 use astrid_core::storage_filesystem::{
-    STORAGE_FILESYSTEM_SERVICE_LAUNCH_SCHEMA_V1, STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1,
-    StorageFilesystemOperationV1, StorageFilesystemTargetV1, StorageMountLeaseV1,
-    StorageProviderParentLifetimeV1, StorageProviderServiceLaunchV1, StorageProviderServiceReadyV1,
+    STORAGE_FILESYSTEM_MAX_IO_BYTES, STORAGE_FILESYSTEM_SERVICE_LAUNCH_SCHEMA_V1,
+    STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1, StorageFilesystemEntryKindV1,
+    StorageFilesystemOperationV1, StorageFilesystemOutcomeV1, StorageFilesystemSuccessV1,
+    StorageFilesystemTargetV1, StorageMountLeaseV1, StorageProviderParentLifetimeV1,
+    StorageProviderServiceLaunchV1, StorageProviderServiceReadyV1,
     storage_provider_service_ready_challenge,
 };
 use astrid_core::storage_provider::{
     StorageMountId, StorageProviderAccessV1, StorageProviderViewV1,
 };
-use astrid_storage::{AstridFilesystem, OwnerSubtreeFilesystem, StateOwner, WorkspaceBranchStore};
+use astrid_storage::{
+    AstridFilesystem, FilesystemEntry, FilesystemEntryKind, FilesystemError, FilesystemPath,
+    OwnerSubtreeFilesystem, StateOwner, WorkspaceBranchStore,
+};
 use serde_json::json;
 #[cfg(test)]
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -32,6 +37,7 @@ mod callback_frame;
 mod callback_service;
 #[cfg(any(unix, windows))]
 use callback_service::{MountedListener, serve_listener};
+use callback_service::{entry, failure};
 #[cfg(any(unix, windows))]
 mod listener_preparation;
 #[cfg(any(unix, windows))]
@@ -54,7 +60,7 @@ mod filesystem;
 mod lease_token;
 mod volume_info;
 use expiry::LeaseExpiry;
-use filesystem::PrefixedFilesystem;
+use filesystem::{CallbackFilesystem, PrefixedFilesystem, execute_blocking};
 use lease_token::generate_lease_token;
 #[cfg(any(unix, windows))]
 mod process_broker;

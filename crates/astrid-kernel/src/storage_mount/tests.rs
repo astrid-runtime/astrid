@@ -1,6 +1,7 @@
 #[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 
+use astrid_core::local_transport::LocalStream;
 use astrid_core::storage_filesystem::{
     STORAGE_FILESYSTEM_MAX_IO_BYTES, STORAGE_FILESYSTEM_PROTOCOL_V1,
     STORAGE_FILESYSTEM_PROTOCOL_V2, StorageFilesystemEntryKindV1, StorageFilesystemEntryV1,
@@ -11,11 +12,8 @@ use astrid_core::storage_filesystem::{
 };
 use base64::Engine as _;
 
-use astrid_storage::{FilesystemEntry, FilesystemError, FilesystemPath};
-
 use super::callback_frame::{CallbackRequest, CallbackResponse, response_v2};
 use super::callback_service::dispatch_request;
-use super::filesystem::CallbackFilesystem;
 use super::*;
 
 #[cfg(unix)]
