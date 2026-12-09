@@ -581,16 +581,31 @@ pub(super) fn resume_reclaim_move<T, E, Before, Fence, After, Changed>(
         After: FnOnce(&T) -> Result<bool, E>, Changed: FnOnce() -> E,
     requires before.requires((target,)), fence.requires((target,)),
         after.requires((target,)), changed.requires(()),
-    ensures
-        result == Ok(false) ==> before.ensures((target,), Ok(false)),
-        result == Ok(true) ==> fence.ensures((target,), Ok(()))
+    ensures match result {
+        Ok(false) => before.ensures((target,), Ok(false)),
+        Ok(true) => fence.ensures((target,), Ok(()))
             && before.ensures((target,), Ok(true)) && after.ensures((target,), Ok(true)),
+        Err(error) => before.ensures((target,), Err(error))
+            || (before.ensures((target,), Ok(true)) && (
+                fence.ensures((target,), Err(error))
+                || (fence.ensures((target,), Ok(())) && (
+                    after.ensures((target,), Err(error))
+                    || (after.ensures((target,), Ok(false)) && changed.ensures((), error))
+                ))
+            )),
+    },
 {
-    if !before(target)? {
+    let first = before(target);
+    assert(before.ensures((target,), first));
+    if !first? {
         return Ok(false);
     }
-    fence(target)?;
-    if after(target)? {
+    let synced = fence(target);
+    assert(fence.ensures((target,), synced));
+    synced?;
+    let second = after(target);
+    assert(after.ensures((target,), second));
+    if second? {
         Ok(true)
     } else {
         Err(changed())

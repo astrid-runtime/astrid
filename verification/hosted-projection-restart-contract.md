@@ -99,8 +99,9 @@ original error before the move. Windows moves the captured handle to a
 deterministic sibling name without replacing an occupant and fences the parent
 namespace. A replay reports a moved root only after the parent fence succeeds
 and the native adapter re-observes the same projection and intent. A prepared
-root returns without a fence, and a changed root or failed observation
-preserves the error for retry. Unix retains the observation path. Windows replay
+root returns without a fence. The checked move-replay sequence preserves the
+first observation or fence error and reports the explicit refusal if the
+second observation finds a changed root. Unix retains the observation path. Windows replay
 uses the matched retired root to open each expected mountpoint relative to
 its retained handle. The checked role selector preserves each
 directory's recorded identity. A child with that identity can be removed

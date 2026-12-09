@@ -365,6 +365,30 @@ fn only_a_fenced_observed_move_can_resume<T, E, Before, Fence, After, Changed>(
     crate::process_restart_identity::resume_reclaim_move(target, before, fence, after, changed)
 }
 
+fn resumed_reclaim_move_preserves_the_first_error<E: Copy>(
+    first: Result<bool, E>, synced: Result<(), E>, second: Result<bool, E>, changed: E,
+) -> (result: Result<bool, E>)
+    ensures result == match first {
+        Err(error) => Err(error),
+        Ok(false) => Ok(false),
+        Ok(true) => match synced {
+            Err(error) => Err(error),
+            Ok(()) => match second {
+                Ok(false) => Err(changed),
+                outcome => outcome,
+            },
+        },
+    },
+{
+    crate::process_restart_identity::resume_reclaim_move(
+        &(),
+        |_| -> (outcome: Result<bool, E>) ensures outcome == first { first },
+        |_| -> (outcome: Result<(), E>) ensures outcome == synced { synced },
+        |_| -> (outcome: Result<bool, E>) ensures outcome == second { second },
+        || -> (error: E) ensures error == changed { changed },
+    )
+}
+
 fn replay_validates_only_the_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
     source: P, moved: P, source_exists: bool, moved_exists: bool, read: Read,
 ) -> (result: Option<(R, bool)>)

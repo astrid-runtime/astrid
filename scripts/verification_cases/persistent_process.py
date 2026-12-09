@@ -108,8 +108,16 @@ def defects():
         "restart replay loses the parent fence before accepting a move",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(
-            source, "result == Ok(true) ==> fence.ensures((target,), Ok(()))", "result == Ok(true) ==> true",
+            source, "Ok(true) => fence.ensures((target,), Ok(()))", "Ok(true) => true",
         ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
+        "restart move replay loses the original observation or fence error",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "Err(error) => before.ensures((target,), Err(error))",
+            "Err(error) => true || before.ensures((target,), Err(error))"),
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
