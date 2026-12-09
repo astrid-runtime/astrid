@@ -195,7 +195,6 @@ pub(super) fn spawn_monitor(
                 signal: exit_signal(&status),
             },
             Err(error) => {
-                tracing::warn!(?os_pid, %error, "Failed to observe persistent child exit");
                 // Publish before this task returns so a concurrent stop or reap
                 // sees the terminal phase before it can signal `os_pid`.
                 {
@@ -208,6 +207,7 @@ pub(super) fn spawn_monitor(
                     state.stdin = None;
                     state.stdin_open = false;
                 }
+                tracing::warn!(?os_pid, %error, "Failed to observe persistent child exit");
                 // `wait` failed, so this pid may already have been reaped and
                 // recycled. Dropping `child` would run `kill_on_drop` and
                 // SIGKILL whatever now owns it. Forget the handle instead.
