@@ -52,6 +52,14 @@ def consumer_defects():
         Path("verification/hosted_mount_listener.rs"),
     )
     yield (
+        "mount reply skips observing the sampled deadline",
+        Path("verification/hosted_mount_listener.rs"),
+        lambda source: replace_once(source,
+            "    let live = if open { deadline.observe(within_idle, now) } else { false };",
+            "    let live = open;"),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
         "mount admission loses the minted permit identity",
         Path("crates/astrid-kernel/src/runtime_work/state.rs"),
         lambda source: replace_once(
