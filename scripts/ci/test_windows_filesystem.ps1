@@ -107,14 +107,20 @@ Invoke-NativeCargoTest -CargoArgs @(
     "--", "--nocapture"
 )
 
-$CancellationTest = "storage_mount::tests::shutdown_tests::cancelled_mount_listener_drains_its_admitted_worker"
-$CancellationArgs = @(
-    "test", "--locked", "--target", $Target,
-    "-p", "astrid-kernel", "--lib", $CancellationTest,
-    "--", "--exact"
+$RequiredMountTests = @(
+    "storage_mount::tests::shutdown_tests::cancelled_mount_listener_drains_its_admitted_worker",
+    "storage_mount::tests::shutdown_tests::failed_mount_cleanup_retains_the_sealed_lease_for_retry",
+    "storage_mount::tests::checked_mount_cleanup_preserves_manifest_while_transaction_needs_recovery"
 )
-$DiscoveredTests = Invoke-NativeCargoTest -CargoArgs ($CancellationArgs + "--list")
-if ($DiscoveredTests -cnotcontains "${CancellationTest}: test") {
-    throw "Required Windows cancellation test was not discovered: $CancellationTest"
+foreach ($Test in $RequiredMountTests) {
+    $TestArgs = @(
+        "test", "--locked", "--target", $Target,
+        "-p", "astrid-kernel", "--lib", $Test,
+        "--", "--exact"
+    )
+    $DiscoveredTests = Invoke-NativeCargoTest -CargoArgs ($TestArgs + "--list")
+    if ($DiscoveredTests -cnotcontains "${Test}: test") {
+        throw "Required Windows mount test was not discovered: $Test"
+    }
+    Invoke-NativeCargoTest -CargoArgs $TestArgs
 }
-Invoke-NativeCargoTest -CargoArgs $CancellationArgs
