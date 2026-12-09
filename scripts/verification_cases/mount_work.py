@@ -11,6 +11,16 @@ def consumer_defects():
         lambda source: replace_once(source, "            acquire.ensures((&self.binding().1,), result.0@),", "            true,"),
         Path("verification/hosted_runtime_work.rs"),
     )
+    yield (
+        "mount admission loses the minted permit identity",
+        Path("crates/astrid-kernel/src/runtime_work/state.rs"),
+        lambda source: replace_once(
+            source,
+            "permit matches Some(value) ==> live.ensures((), true) && mint.ensures((), value),",
+            "permit.is_some() ==> live.ensures((), true),",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
     consumer = Path("verification/hosted_lease_model.rs")
     yield (
         "sealed mount listener loses exact refused stream closure",

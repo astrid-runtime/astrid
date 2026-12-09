@@ -402,7 +402,10 @@ retirement and idle expiry seal the fence and drain without holding either the
 mutation lock or the issuance lock. Cleanup removes only the matching lease
 under the issuance lock that excludes reuse of its ID. The listener can finish
 cleanup if the revocation request is dropped after it seals the fence. Verus
-checks the production fence state transitions for sealing both before and
+checks the production permit-minting transition. A live, open gate below
+capacity returns the selected permit and increments its count by one. A
+closed, expired, or saturated gate preserves its count and returns no permit.
+The proof also checks the fence transitions for sealing both before and
 after the second admission. The regressions exercise cancellation of a
 blocking worker's waiter and cancellation of a revocation that is draining
 an admitted read.

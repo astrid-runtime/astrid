@@ -521,15 +521,21 @@ fn close_before_mount_effect(state: &mut State)
     assert(drained);
 }
 
-fn expired_mount_admission_keeps_count(state: &mut State, live: bool) -> (admitted: bool)
-    requires old(state).parts().1 < usize::MAX,
+fn mount_gate_mints_only_the_selected_permit<T>(
+    state: &mut State, live: bool, selected: T,
+) -> (permit: Option<T>)
     ensures
-        admitted == (!old(state).parts().0 && live),
+        permit == (if !old(state).parts().0 && old(state).parts().1 < usize::MAX && live {
+            Some(selected)
+        } else { None }),
         final(state).parts().0 == old(state).parts().0,
         final(state).parts().1 as int == old(state).parts().1 as int
-            + if admitted { 1int } else { 0int },
+            + if permit.is_some() { 1int } else { 0int },
 {
-    state.admit_if(|| -> (accepted: bool) ensures accepted == live { live })
+    state.admit_permit(
+        || -> (accepted: bool) ensures accepted == live { live },
+        || -> (value: T) ensures value == selected { selected },
+    )
 }
 
 // The blocking worker retains both counts even if the asynchronous waiter
