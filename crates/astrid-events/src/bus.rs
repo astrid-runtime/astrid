@@ -60,15 +60,6 @@ where
 /// Default channel capacity for the event bus.
 pub(crate) const DEFAULT_CHANNEL_CAPACITY: usize = 1024;
 
-/// How many consecutive non-matching events a topic-filtered subscriber may
-/// drain before yielding to the scheduler. A subscriber filtering a backlog
-/// under a broadcast storm would otherwise hold its worker for this many
-/// synchronous iterations (`broadcast::recv` returns buffered items without
-/// awaiting). Kept small to bound that monopolization, but not 1 — yielding on
-/// every event would slow the drain enough to risk self-induced lag. Normal
-/// operation rarely reaches it: `recv().await` parks between events when the
-/// channel isn't backlogged.
-
 /// Counter: events published to the bus, labelled by the bounded
 /// `event_kind` (`AstridEvent::event_type`, a closed `&'static str` set).
 pub(crate) const METRIC_BUS_EVENTS_PUBLISHED_TOTAL: &str = "astrid_bus_events_published_total";

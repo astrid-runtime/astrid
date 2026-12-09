@@ -8,6 +8,14 @@ use tracing::warn;
 use super::METRIC_BUS_RECEIVER_LAGGED_TOTAL;
 use crate::AstridEvent;
 
+/// How many consecutive non-matching events a topic-filtered subscriber may
+/// drain before yielding to the scheduler. A subscriber filtering a backlog
+/// under a broadcast storm would otherwise hold its worker for this many
+/// synchronous iterations (`broadcast::recv` returns buffered items without
+/// awaiting). Kept small to bound that monopolization, but not 1 — yielding on
+/// every event would slow the drain enough to risk self-induced lag. Normal
+/// operation rarely reaches it: `recv().await` parks between events when the
+/// channel isn't backlogged.
 const YIELD_AFTER_SKIPPED: usize = 32;
 
 /// Receiver for events from the event bus.
