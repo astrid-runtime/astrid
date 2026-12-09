@@ -253,6 +253,13 @@ fn drained_receipt_snapshot_binds_exact_bytes_and_exited_instances() {
     let workspace = write_test_receipt(&root, &record, ProviderRole::Workspace);
     assert!(DrainedReceipts::capture(&root, projection, &intent, |_, _| true).is_err());
     let owner = write_test_receipt(&root, &record, ProviderRole::Owner);
+    assert!(
+        DrainedReceipts::capture(&root, projection, b"different intent", |_, _| {
+            panic!("mismatched intent reached process observation")
+        })
+        .is_err()
+    );
+    assert!(DrainedReceipts::capture(&root, projection, &intent, |pid, _| pid != 42).is_err());
     assert!(DrainedReceipts::capture(&root, projection, &intent, |pid, _| pid == 42).is_err());
     let receipts = DrainedReceipts::capture(&root, projection, &intent, |_, _| true).unwrap();
     assert_eq!(receipts.launch, intent);

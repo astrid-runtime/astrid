@@ -409,6 +409,19 @@ fn replay_validates_only_the_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
     )
 }
 
+fn checkpoint_capture_requires_matching_intent_and_daemon_exit<'a, B, Observe>(
+    pid: u32, start: &'a str, bytes: B, canonical: &[u8], intent: &[u8], observe: Observe,
+) -> (result: Option<B>)
+    where Observe: FnOnce(u32, &'a str) -> bool,
+    requires canonical@ == intent@ ==> observe.requires((pid, start)),
+    ensures result matches Some(saved) ==>
+        saved == bytes && canonical@ == intent@ && observe.ensures((pid, start), true),
+{
+    crate::process_restart_identity::retain_exited_launch(
+        pid, start, bytes, canonical, intent, observe,
+    )
+}
+
 fn checkpoint_capture_requires_exit_of_the_recorded_provider<'a, B, Observe>(
     pid: u32, start: &'a str, bytes: B, observe: Observe,
 ) -> (result: Option<B>)

@@ -135,10 +135,21 @@ def defects():
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
     )
     yield (
+        "reclaim launch capture loses its canonical intent binding",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "canonical@ != intent@ ==> result.is_none(),\n"
+            "        canonical@ == intent@ ==> observe.ensures((pid, start), result.is_some()),\n"
+            "        result matches Some(saved) ==> saved == bytes && canonical@ == intent@,",
+            "canonical@ == intent@ ==> observe.ensures((pid, start), result.is_some()),\n"
+            "        result matches Some(saved) ==> saved == bytes,"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "drained receipt capture loses the recorded process observation",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,
-            "observe.ensures((pid, start), result.is_some()),",
+            "        observe.ensures((pid, start), result.is_some()),",
             "true,"),
         Path("verification/hosted_projection_diagnostic.rs"),
     )

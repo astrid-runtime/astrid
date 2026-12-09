@@ -144,8 +144,10 @@ removes only empty directories, flushes the root, and accepts an absent
 child when replaying. The final inventory must contain only the recorded receipt names.
 The durable Unix checkpoint retains the exact authorized bytes after the
 recorded processes have exited and the mountpoints have been removed.
-Provider capture passes the receipt's PID and start identity to the checked
-exit gate, which retains the original bytes only after a positive observation. The
+Launch capture requires canonical intent agreement before querying the
+recorded daemon's exit. Provider capture passes each receipt's PID and start
+identity to the checked exit gate. Both retain the original bytes only after
+a positive observation. The
 checked checkpoint validation requires the selected launch identity, a
 bounded launch record, the exact presence of a Fleet receipt, and a matching
 intent when present. Each provider receipt must fit its own byte limit before

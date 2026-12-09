@@ -82,14 +82,21 @@ impl DrainedReceipts {
         use super::ProviderRole;
 
         let (record, launch) = super::read_launch_bytes_at(root, projection)?;
-        if serde_json::to_vec(&record).map_err(io::Error::other)? != expected_intent
-            || !process_is_gone(record.parent_pid, &record.parent_start)
-        {
-            return Err(io::Error::new(
+        let canonical = serde_json::to_vec(&record).map_err(io::Error::other)?;
+        let launch = super::super::restart_identity::retain_exited_launch(
+            record.parent_pid,
+            &record.parent_start,
+            launch,
+            &canonical,
+            expected_intent,
+            &process_is_gone,
+        )
+        .ok_or_else(|| {
+            io::Error::new(
                 io::ErrorKind::InvalidData,
                 "reclaim launch record or process observation changed",
-            ));
-        }
+            )
+        })?;
         let read = |role| -> io::Result<Vec<u8>> {
             let (receipt, bytes) = super::read_provider_receipt_bytes(root, &record, role)?;
             super::super::restart_identity::retain_exited_receipt(

@@ -73,6 +73,24 @@ pub(super) fn retain_exited_receipt<'a, B, Observe>(
     }
 }
 
+/// Bind the retained launch bytes to the intent and to the recorded daemon exit.
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+pub(super) fn retain_exited_launch<'a, B, Observe>(
+    pid: u32, start: &'a str, bytes: B, canonical: &[u8], intent: &[u8], observe: Observe,
+) -> (result: Option<B>)
+    where Observe: FnOnce(u32, &'a str) -> bool,
+    requires canonical@ == intent@ ==> observe.requires((pid, start)),
+    ensures
+        canonical@ != intent@ ==> result.is_none(),
+        canonical@ == intent@ ==> observe.ensures((pid, start), result.is_some()),
+        result matches Some(saved) ==> saved == bytes && canonical@ == intent@,
+{
+    if !record_bytes_equal(canonical, intent) {
+        return None;
+    }
+    retain_exited_receipt(pid, start, bytes, observe)
+}
+
 pub(super) const PROVIDER_RECEIPT_VERSION: u8 = 2;
 
 #[cfg(any(unix, test, verus_keep_ghost))]
