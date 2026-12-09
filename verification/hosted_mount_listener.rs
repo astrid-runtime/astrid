@@ -281,4 +281,29 @@ fn poll_success_on_live_observation<R, Send: FnOnce() -> R>(
     )
 }
 
+// The native transport adapter completes a refused poll with a terminal
+// error. It forwards a permitted transport result, including Pending.
+fn bound_mount_success_transport_result<L, Q, R, Poll, Deny>(
+    state: &crate::runtime_work_state::State, lease: L, request: Q,
+    outcome: crate::mount_wire_reply::StorageFilesystemSuccessV2, live: bool,
+    stale_message: &str, poll: Poll, deny: Deny,
+) -> (result: R)
+    where Poll: FnOnce(L, Q, crate::mount_wire_reply::StorageFilesystemOutcomeV2) -> R,
+        Deny: FnOnce() -> R,
+    requires
+        !state.parts().0 && live ==> poll.requires(
+            (lease, request, crate::mount_wire_reply::StorageFilesystemOutcomeV2::Success(outcome)),
+        ),
+        state.parts().0 || !live ==> deny.requires(()),
+    ensures
+        !state.parts().0 && live ==> poll.ensures(
+            (lease, request, crate::mount_wire_reply::StorageFilesystemOutcomeV2::Success(outcome)),
+            result,
+        ),
+        state.parts().0 || !live ==> deny.ensures((), result),
+{
+    let observed = poll_bound_mount_success(state, lease, request, outcome, live, stale_message, poll);
+    crate::storage_callback::transport_poll_result(observed, deny)
+}
+
 }

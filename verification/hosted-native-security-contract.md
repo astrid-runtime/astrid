@@ -808,6 +808,13 @@ count and invokes the notifier on the final release from a nonempty sealed
 gate. Delivery for arbitrary scheduler interleavings remains a platform
 refinement obligation.
 
+For a successful mount reply, the checked composition passes the original
+lease, request identity and payload to a transport poll only after the open
+gate and current deadline observation permit it. It then forwards the
+transport result unchanged or obtains the terminal refusal from the
+denial adapter. The native caller maps that refusal to permission denied
+and supplies the mapped gate, clock sample and socket poll.
+
 The listener cancellation regression holds an admitted filesystem mutation
 inside the native worker, drops the serving future and drains its accepted
 connection while the worker is still held. It checks that the worker
