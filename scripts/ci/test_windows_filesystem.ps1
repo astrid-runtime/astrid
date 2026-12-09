@@ -125,3 +125,9 @@ foreach ($Test in $RequiredMountTests) {
     }
     Invoke-NativeCargoTest -CargoArgs $TestArgs
 }
+
+Invoke-NativeCargoTest -CargoArgs @(
+    "test", "--locked", "--target", $Target,
+    "-p", "astrid-kernel", "--lib", "native_projection_inspect",
+    "--", "--nocapture"
+)
