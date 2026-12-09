@@ -548,7 +548,8 @@ async fn hosted_private_reply_requires_scope_and_the_waiters_immutable_owner() {
         })),
     );
     let token = Arc::new(SessionToken::generate());
-    let bus = Arc::new(EventBus::new());
+    let (event_bus, client_lifecycle, _registration) = EventBus::with_client_lifecycle(1024);
+    let bus = Arc::new(event_bus);
     let mut connected = bus.subscribe_topic(Topic::client_connect().as_str());
     let (shutdown, rx) = tokio::sync::watch::channel(false);
     let server = NativeUplink {
@@ -558,6 +559,7 @@ async fn hosted_private_reply_requires_scope_and_the_waiters_immutable_owner() {
         session_token: token.clone(),
         home: native.home.clone(),
         event_bus: Arc::clone(&bus),
+        client_lifecycle,
         shutdown: rx,
     }
     .spawn_with_principal_binding(

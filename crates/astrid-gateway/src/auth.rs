@@ -317,6 +317,15 @@ fn decode_bearer_uid(
     Ok(Some(uid))
 }
 
+fn parse_bearer_epoch(bytes: &[u8]) -> Result<u64, GatewayError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| GatewayError::Unauthorized)?;
+    let epoch: u64 = text.parse().map_err(|_| GatewayError::Unauthorized)?;
+    if text != epoch.to_string() {
+        return Err(GatewayError::Unauthorized);
+    }
+    Ok(epoch)
+}
+
 /// Verify a signed bearer and resolve its original caller.
 pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, GatewayError> {
     // One slice beyond the largest wire format bounds allocation and rejects extra fields.
@@ -367,15 +376,8 @@ pub fn verify_bearer(state: &GatewayState, raw: &str) -> Result<CallerContext, G
     }
 
     let principal_str = std::str::from_utf8(&p_bytes).map_err(|_| GatewayError::Unauthorized)?;
-    let issued_str = std::str::from_utf8(&i_bytes).map_err(|_| GatewayError::Unauthorized)?;
-    let expires_str = std::str::from_utf8(&e_bytes).map_err(|_| GatewayError::Unauthorized)?;
-    let issued_at_epoch: u64 = issued_str.parse().map_err(|_| GatewayError::Unauthorized)?;
-    let expires_at_epoch: u64 = expires_str
-        .parse()
-        .map_err(|_| GatewayError::Unauthorized)?;
-    if issued_str != issued_at_epoch.to_string() || expires_str != expires_at_epoch.to_string() {
-        return Err(GatewayError::Unauthorized);
-    }
+    let issued_at_epoch = parse_bearer_epoch(&i_bytes)?;
+    let expires_at_epoch = parse_bearer_epoch(&e_bytes)?;
 
     // Reconstruct the signed message for the bearer's generation. Current
     // tokens bind both the optional key id and request-owner nonce. Legacy
