@@ -194,7 +194,7 @@ fn observe_process(pid: u32, expected_start: &str) -> ProcessObservation {
         expected_start,
         observed.as_ref().map(|(start, _)| start.as_str()),
         pid_absent,
-        observed.is_some_and(|(_, exited)| exited),
+        observed.as_ref().is_some_and(|(_, exited)| *exited),
     )
 }
 
