@@ -445,12 +445,12 @@ impl CapturedProviderMount {
         mounts: &MountTable,
         lease: astrid_core::storage_provider::StorageMountId,
     ) -> bool {
-        mounts.process_projection_mount_id(&self.path, lease) == Some(self.id)
-            && mounts.mount_has_nonshared_parent(self.id)
-            && super::restart_identity::confirm_linux_mount_id(Some(self.id), || {
-                astrid_core::platform_fs::linux_mount_id(&self.file)
-            })
-            .unwrap_or(false)
+        super::restart_identity::confirms_retained_mount(
+            self.id,
+            mounts.process_projection_mount_id(&self.path, lease),
+            mounts.mount_has_nonshared_parent(self.id),
+            || astrid_core::platform_fs::linux_mount_id(&self.file),
+        )
     }
 }
 

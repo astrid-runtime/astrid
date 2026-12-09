@@ -149,6 +149,8 @@ the opened directory to equal the ID selected from the exact FUSE row.
 An unavailable descriptor observation leaves the path unowned. The
 Linux adapter holds that same descriptor through subtree classification and
 checks its mount ID again when checking snapshot attachment evidence. The
+checked confirmation requires the selected snapshot ID, a nonshared
+attachment, and a matching observation from that retained descriptor. The
 traversal and native source evidence remain adapter obligations. This
 classification is diagnostic pending a mount-identity-bound detach operation.
 The Linux mount table also identifies the attachment parent. A checked

@@ -368,6 +368,47 @@ mod tests {
     }
 
     #[test]
+    fn retained_mount_confirmation_requires_every_observation() {
+        use super::super::restart_identity::confirms_retained_mount;
+        use std::num::NonZeroU64;
+
+        let selected = NonZeroU64::new(25).unwrap();
+        let different = NonZeroU64::new(26).unwrap();
+        assert!(confirms_retained_mount(
+            selected,
+            Some(selected),
+            true,
+            || Ok::<_, ()>(selected)
+        ));
+        assert!(!confirms_retained_mount(
+            selected,
+            Some(selected),
+            true,
+            || Ok::<_, ()>(different)
+        ));
+        assert!(!confirms_retained_mount(
+            selected,
+            Some(selected),
+            true,
+            || Err("unavailable")
+        ));
+        for (snapshot, nonshared) in [
+            (None, true),
+            (Some(different), true),
+            (Some(selected), false),
+        ] {
+            assert!(!confirms_retained_mount(
+                selected,
+                snapshot,
+                nonshared,
+                || -> Result<_, ()> {
+                    panic!("must not query the descriptor when the snapshot refuses it")
+                }
+            ));
+        }
+    }
+
+    #[test]
     fn detachment_parent_must_be_present_unique_and_nonshared() {
         let id = std::num::NonZeroU64::new(25).unwrap();
         let target = "25 24 0:3 / /projection/workspace rw - fuse.astrid source rw\n";

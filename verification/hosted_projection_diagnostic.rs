@@ -142,4 +142,17 @@ fn replay_validates_only_the_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
     Some((read(root), relocated))
 }
 
+fn retained_mount_confirmation_requires_the_selected_descriptor<E, Read>(
+    selected: core::num::NonZeroU64, snapshot: Option<core::num::NonZeroU64>,
+    nonshared: bool, read: Read,
+) -> (confirmed: bool)
+    where Read: FnOnce() -> Result<core::num::NonZeroU64, E>,
+    requires (snapshot matches Some(id) && id.get() == selected.get()) && nonshared ==> read.requires(()),
+    ensures confirmed ==> (snapshot matches Some(id) && id.get() == selected.get()) && nonshared
+        && (exists|result: Result<core::num::NonZeroU64, E>|
+            read.ensures((), result) && (result matches Ok(id) && id.get() == selected.get())),
+{
+    crate::process_restart_identity::confirms_retained_mount(selected, snapshot, nonshared, read)
+}
+
 }

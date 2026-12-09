@@ -61,6 +61,18 @@ def defects():
         ),
         Path("verification/hosted_projection_diagnostic.rs"),
     )
+    yield (
+        "retained mount confirmation loses its descriptor evidence",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(
+            source,
+            "ensures confirmed ==> (snapshot matches Some(id) && id.get() == selected.get()) && nonshared\n"
+            "        && (exists|result: Result<core::num::NonZeroU64, E>|\n"
+            "            read.ensures((), result) && (result matches Ok(id) && id.get() == selected.get())),",
+            "ensures confirmed ==> (snapshot matches Some(id) && id.get() == selected.get()) && nonshared,",
+        ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
     persistent = Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent")
     process_trace = Path("verification/hosted_process_selection.rs")
     disposal = persistent / "reap.rs"

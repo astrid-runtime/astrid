@@ -127,6 +127,27 @@ pub(super) fn confirm_linux_mount_id<E, Open>(
     }
 }
 
+/// Combine snapshot identity, attachment policy, and the retained descriptor.
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+pub(super) fn confirms_retained_mount<E, Read>(
+    selected: core::num::NonZeroU64,
+    snapshot: Option<core::num::NonZeroU64>,
+    nonshared: bool,
+    read: Read,
+) -> (confirmed: bool)
+    where Read: FnOnce() -> Result<core::num::NonZeroU64, E>,
+    requires (snapshot matches Some(id) && id.get() == selected.get()) && nonshared ==> read.requires(()),
+    ensures confirmed ==> (snapshot matches Some(id) && id.get() == selected.get()) && nonshared
+        && (exists|result: Result<core::num::NonZeroU64, E>|
+            read.ensures((), result) && (result matches Ok(id) && id.get() == selected.get())),
+{
+    let Some(observed) = snapshot else { return false };
+    if observed.get() != selected.get() || !nonshared {
+        return false;
+    }
+    confirm_linux_mount_id(Some(selected), read).unwrap_or_default()
+}
+
 /// Allow only a unique attachment with a distinct, unique, nonshared parent.
 #[cfg(any(target_os = "linux", test, verus_keep_ghost))]
 pub(super) fn permits_nonshared_attachment(
