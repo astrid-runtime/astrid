@@ -7,6 +7,16 @@ from .common import edit_function, replace_once
 def defects():
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "The cleanup completion contract loses the panic payload",
+        Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
+        lambda text: replace_once(
+            text,
+            "        Some(Err(payload)) => Err(Some(payload)),\n        None => Err(None),\n    },",
+            "        Some(Err(_)) => outcome,\n        None => Err(None),\n    },",
+        ),
+        Path("verification/hosted_shutdown_outcomes.rs"),
+    )
+    yield (
         "The drop fallback contract loses original admission",
         Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
         lambda text: replace_once(text, "        None => fallback.ensures((callback,), ()),", "        None => true,"),

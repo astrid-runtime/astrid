@@ -86,6 +86,26 @@ fn failed_capsule_delivery_preserves_guard_through_drop_fallback<C, G, R, Fallba
     );
 }
 
+// Compose worker execution and waiter decoding without substituting the panic.
+fn capsule_waiter_preserves_cleanup_panic<C, P, Run>(
+    callback: C, payload: P, run: Run,
+)
+    where Run: FnOnce(C) -> Result<(), P>,
+    requires run.requires((callback,)),
+        forall|outcome: Result<(), P>| run.ensures((callback,), outcome) ==> outcome == Err(payload),
+{
+    crate::process_storage_cleanup_guard::run_and_report(
+        callback,
+        run,
+        |outcome: Result<(), P>|
+            requires outcome == Err(payload),
+        {
+            let decoded = crate::process_storage_cleanup_guard::completion(Some(outcome));
+            assert(decoded == Err(Some(payload)));
+        },
+    );
+}
+
 // A bit per failing stage gives the report a distinguishable error value
 // for every combination of successful and failed shutdown operations.
 fn shutdown_failure_coverage(mount: bool, projection: bool, mcp: bool, pack: bool, close: bool)

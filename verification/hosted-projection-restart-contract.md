@@ -47,7 +47,8 @@ or disconnects. The checked worker sequence
 passes the exact received callback to execution and reports its exact
 outcome. Both native worker paths catch callback panics before disposing of
 their runtime. The detached worker logs failure and the waited worker returns
-the panic payload. The checked waiter accepts only an explicit success
+the panic payload. The composed proof follows that exact payload from
+execution through worker reporting and the waiter's completion decision. The checked waiter accepts only an explicit success
 report, returns the exact panic payload for the waiter to resume, and rejects
 a missing report. After handoff, the callback owns the kernel and shutdown
 admission through completion even when the waiter is cancelled. The async closure and scheduler behavior remain
