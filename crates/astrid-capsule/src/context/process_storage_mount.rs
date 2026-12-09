@@ -214,13 +214,16 @@ fn schedule_drop_cleanup(cleanup: ProcessStorageMountCleanup) {
             let Ok(cleanup) = receive.recv() else {
                 return;
             };
-            match tokio::runtime::Builder::new_current_thread()
+            let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-            {
-                Ok(runtime) => runtime.block_on(cleanup()),
-                Err(_) => spawn_drop_fallback(worker_fallback, cleanup),
-            }
+                .ok();
+            cleanup_guard::execute_drop(
+                cleanup,
+                runtime,
+                |runtime, cleanup| runtime.block_on(cleanup()),
+                |cleanup| spawn_drop_fallback(worker_fallback, cleanup),
+            );
         });
     let ready = worker.is_ok();
     if let Some(cleanup) = cleanup_guard::deliver(cleanup, ready, |cleanup| {

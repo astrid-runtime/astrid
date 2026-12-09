@@ -34,8 +34,9 @@ regression polls the production close path with readiness withheld, cancels
 it, then observes callback and guard completion through the drop fallback
 with no delivery to the worker. The mount's drop fallback attempts a dedicated
 thread first and transfers the original guarded callback with the checked
-handoff. If thread or runtime creation fails, it tries the captured caller
-runtime when available. The native regression drops an entered caller
+handoff. The checked executor decision gives that exact callback to the new
+runtime when available, or to the fallback when construction fails. The
+native fallback tries the captured caller runtime when available. The native regression drops an entered caller
 runtime without polling it and observes cleanup and guard completion.
 Progress requires at least one executor to be available. The checked channel
 decision returns that same guarded callback to inline cleanup if the worker is unready

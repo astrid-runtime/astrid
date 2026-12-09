@@ -45,6 +45,25 @@ pub(super) fn deliver<C, Send: FnOnce(C) -> Result<(), C>>(
     }
 }
 
+/// Move the guarded callback into the independent executor or its local fallback.
+pub(super) fn execute_drop<C, R, Run, Fallback>(
+    callback: C, runtime: Option<R>, execute: Run, fallback: Fallback,
+)
+    where Run: FnOnce(R, C), Fallback: FnOnce(C),
+    requires
+        runtime matches Some(executor) ==> execute.requires((executor, callback)),
+        runtime.is_none() ==> fallback.requires((callback,)),
+    ensures match runtime {
+        Some(executor) => execute.ensures((executor, callback), ()),
+        None => fallback.ensures((callback,), ()),
+    },
+{
+    match runtime {
+        Some(executor) => execute(executor, callback),
+        None => fallback(callback),
+    }
+}
+
 /// Report the original callback's execution result to the close waiter.
 pub(super) fn run_and_report<C, P, Run, Report>(callback: C, run: Run, report: Report)
     where Run: FnOnce(C) -> Result<(), P>, Report: FnOnce(Result<(), P>),
