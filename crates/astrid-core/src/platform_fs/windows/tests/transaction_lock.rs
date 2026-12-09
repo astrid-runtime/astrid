@@ -5,6 +5,7 @@ use crate::platform_fs::retire_private_file_transaction_lock;
 
 #[test]
 fn transaction_lock_retirement_preserves_active_or_unexpected_state() {
+    let _serial = super::serial_test_guard();
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("retiring");
     crate::platform_fs::ensure_private_directory(&path).unwrap();

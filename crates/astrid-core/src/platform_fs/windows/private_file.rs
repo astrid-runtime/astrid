@@ -134,8 +134,11 @@ fn remove_empty_private_file(
     check_transaction: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let name = guarded_child_name(guard, path)?;
-    let handle = match open_guarded_child_locked(guard, name, DELETE | GENERIC_READ | READ_CONTROL)
-    {
+    let handle = match open_guarded_child_locked(
+        guard,
+        name,
+        DELETE | FILE_READ_ATTRIBUTES | READ_CONTROL,
+    ) {
         Ok(handle) => handle,
         Err(error)
             if error.raw_os_error()
