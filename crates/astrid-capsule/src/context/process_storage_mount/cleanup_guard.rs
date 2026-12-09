@@ -41,4 +41,19 @@ pub(super) fn deliver<C, Send: FnOnce(C) -> Result<(), C>>(
     }
 }
 
+/// A close succeeds only after the worker explicitly reports completion.
+pub(super) fn completion<P>(report: Option<Result<(), P>>) -> (outcome: Result<(), Option<P>>)
+    ensures outcome == match report {
+        Some(Ok(())) => Ok(()),
+        Some(Err(payload)) => Err(Some(payload)),
+        None => Err(None),
+    },
+{
+    match report {
+        Some(Ok(())) => Ok(()),
+        Some(Err(payload)) => Err(Some(payload)),
+        None => Err(None),
+    }
+}
+
 }

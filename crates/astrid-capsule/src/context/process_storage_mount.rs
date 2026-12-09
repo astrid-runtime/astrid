@@ -132,10 +132,10 @@ impl ProcessStorageMount {
             return;
         }
 
-        match done_rx.await {
-            Ok(Ok(())) => {},
-            Ok(Err(payload)) => std::panic::resume_unwind(payload),
-            Err(_) => panic!("process mount cleanup ended without reporting completion"),
+        match cleanup_guard::completion(done_rx.await.ok()) {
+            Ok(()) => {},
+            Err(Some(payload)) => std::panic::resume_unwind(payload),
+            Err(None) => panic!("process mount cleanup ended without reporting completion"),
         }
     }
 }
