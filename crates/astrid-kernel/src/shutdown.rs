@@ -196,15 +196,14 @@ impl Kernel {
 
     #[cfg(any(unix, windows))]
     fn check_projection_cleanup(&self) -> astrid_storage::StorageResult<()> {
-        if self
+        let interrupted = self
             .projection_cleanup_interrupted
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return Err(astrid_storage::StorageError::Internal(
+            .load(std::sync::atomic::Ordering::Acquire);
+        crate::storage_mount::projection_cleanup_result(interrupted, || {
+            astrid_storage::StorageError::Internal(
                 "process storage projection cleanup was interrupted before completion".into(),
-            ));
-        }
-        Ok(())
+            )
+        })
     }
 
     #[cfg(unix)]

@@ -155,6 +155,12 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "Projection cleanup interruption can be reported as success",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+            lambda text: replace_once(text, "    if interrupted { Err(error()) } else { Ok(()) }",
+                                      "    if false { Err(error()) } else { Ok(()) }"),
+        ),
+        (
             "mount callback admits a declared frame above its limit",
             LEASE_CALLBACK,
             lambda text: replace_once(

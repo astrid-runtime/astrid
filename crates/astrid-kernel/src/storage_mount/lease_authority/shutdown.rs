@@ -68,6 +68,19 @@ pub(crate) fn finish_retirement<E, Report: FnOnce(Vec<E>) -> String>(
     }
 }
 
+/// An observed interruption prevents shutdown from reporting cleanup success.
+pub(crate) fn projection_cleanup_result<E, Error: FnOnce() -> E>(
+    interrupted: bool,
+    error: Error,
+) -> (result: Result<(), E>)
+    requires interrupted ==> error.requires(()),
+    ensures
+        !interrupted ==> result == Ok(()),
+        interrupted ==> (result matches Err(cause) && error.ensures((), cause)),
+{
+    if interrupted { Err(error()) } else { Ok(()) }
+}
+
 /// Preserve a single producer error and report both when both fail.
 pub(crate) fn combine_producer_results<E, Both: FnOnce(E,E) -> E>(
     mounts: Result<(),E>, mcp: Result<(),E>, both: Both,

@@ -30,7 +30,8 @@ live fallback executor. The readiness signal relies on the native thread and
 channel semantics. A cleanup task dropped before observing completion
 records interruption before releasing its shutdown admission. Ordered
 shutdown reads that observation after draining and preserves the error in
-retained finalization. A native test drops an unpolled fallback executor
+retained finalization. The verifier checks the production classification
+and composes it with mount and MCP drain, pack, and close outcomes. A native test drops an unpolled fallback executor
 and exercises this error through the finalizer. Eventual native cleanup
 after losing that executor remains a refinement obligation.
 

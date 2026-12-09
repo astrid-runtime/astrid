@@ -728,6 +728,8 @@ async fn retire_mount_snapshot(
 
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use lease_authority::shutdown::combine_producer_results;
+#[cfg(any(unix, windows))]
+pub(crate) use lease_authority::shutdown::projection_cleanup_result;
 
 async fn retire_lease(
     kernel: Option<&Kernel>,
