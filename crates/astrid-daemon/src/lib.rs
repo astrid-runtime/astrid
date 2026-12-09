@@ -365,6 +365,7 @@ async fn run_with_args(
                 blocking_concurrency = limits.blocking_concurrency,
                 io_concurrency = limits.io_concurrency,
                 instance_pool_size = limits.instance_pool_size,
+                restart_quiesce_secs = limits.restart_quiesce_timeout.as_secs(),
                 http_timeout_secs = http.default_total_timeout.as_secs(),
                 "Resolved native boot limits"
             );

@@ -354,6 +354,10 @@ mod tests {
         assert!((config.budget.session_max_usd - 100.0).abs() < f64::EPSILON);
         assert_eq!(config.timeouts.request_secs, 120);
         assert_eq!(config.timeouts.daemon_ready_secs, 600);
+        assert_eq!(
+            config.timeouts.restart_quiesce_secs,
+            crate::quiesce::default_restart_quiesce_secs()
+        );
     }
 
     #[test]
