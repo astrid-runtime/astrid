@@ -338,4 +338,35 @@ fn retained_mount_confirmation_requires_the_selected_descriptor<D, E, Read>(
     crate::process_restart_identity::confirms_retained_mount(selected, snapshot, nonshared, descriptor, read)
 }
 
+// Follow the retained descriptor from the path open through both ID reads.
+fn retained_mount_recheck_uses_the_captured_descriptor<P: ?Sized, D, E, Open, Read, Recheck>(
+    path: &P, selected: core::num::NonZeroU64, snapshot: Option<core::num::NonZeroU64>,
+    nonshared: bool, open: Open, read: Read, recheck: Recheck,
+) -> (result: Result<Option<(D, bool)>, E>)
+    where Open: FnOnce(&P) -> Result<D, E>,
+        Read: FnOnce(&D) -> Result<core::num::NonZeroU64, E>,
+        Recheck: FnOnce(&D) -> Result<core::num::NonZeroU64, E>,
+    requires open.requires((path,)),
+        forall|descriptor: D| open.ensures((path,), Ok(descriptor))
+            ==> read.requires((&descriptor,)) && recheck.requires((&descriptor,)),
+    ensures result matches Ok(Some((descriptor, confirmed))) ==>
+        open.ensures((path,), Ok(descriptor))
+        && (exists|initial: core::num::NonZeroU64|
+            read.ensures((&descriptor,), Ok(initial)) && initial.get() == selected.get())
+        && (confirmed ==> nonshared
+            && (snapshot matches Some(id) && id.get() == selected.get())
+            && (exists|observed: core::num::NonZeroU64|
+                recheck.ensures((&descriptor,), Ok(observed)) && observed.get() == selected.get())),
+{
+    let Some(descriptor) = retained_mount_capture_binds_path_and_descriptor(
+        path, selected, open, read,
+    )? else {
+        return Ok(None);
+    };
+    let confirmed = retained_mount_confirmation_requires_the_selected_descriptor(
+        selected, snapshot, nonshared, &descriptor, recheck,
+    );
+    Ok(Some((descriptor, confirmed)))
+}
+
 }

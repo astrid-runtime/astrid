@@ -160,7 +160,9 @@ checks its mount ID again when checking snapshot attachment evidence. The
 checked confirmation requires the selected snapshot ID, a nonshared
 attachment, and a matching observation. Production passes the retained
 descriptor directly to this helper, and the checked observation takes that
-same descriptor as its argument. Traversal and native source evidence remain
+same descriptor as its argument. A composed proof follows the descriptor
+through both checked reads and ties both observations to the selected mount
+ID. Traversal and native source evidence remain
 adapter obligations. This classification is diagnostic pending a
 mount-identity-bound detach operation.
 The Linux mount table also identifies the attachment parent. A checked
