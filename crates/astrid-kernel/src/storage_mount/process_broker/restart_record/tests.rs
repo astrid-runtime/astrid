@@ -404,6 +404,71 @@ fn observes_pid_absence_after_reaping_a_child() {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn startup_scan_reclaims_only_the_projection_with_exited_processes() {
+    use astrid_core::platform_fs::{atomic_write_private_file, ensure_private_directory};
+    use std::process::Stdio;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let run = temporary.path();
+    let parent = run.join("process-storage");
+    ensure_private_directory(&parent).unwrap();
+    let mut child = tokio::process::Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pid = child.id().unwrap();
+    let start = parent_start_identity(pid).unwrap();
+
+    let projection = uuid::Uuid::new_v4();
+    let root = parent.join(projection.simple().to_string());
+    let unrelated = parent.join("unrelated");
+    ensure_private_directory(&root).unwrap();
+    ensure_private_directory(&unrelated).unwrap();
+    atomic_write_private_file(&unrelated.join("keep"), b"untouched").unwrap();
+    let layout = prepare_test_layout(&root);
+    record_launch(&root, projection, pid, &start, &layout).unwrap();
+    let record = read_launch(&root).unwrap();
+    for role in [ProviderRole::Workspace, ProviderRole::Owner] {
+        let receipt = ProviderReceipt {
+            version: PROVIDER_RECEIPT_VERSION,
+            role,
+            projection,
+            root_identity: record.root_identity,
+            mount_id: uuid::Uuid::new_v4(),
+            pid,
+            start: start.clone(),
+        };
+        atomic_write_private_file(
+            &root.join(role.receipt_name()),
+            &serde_json::to_vec(&receipt).unwrap(),
+        )
+        .unwrap();
+    }
+
+    inspect_previous_launches(run);
+    assert!(root.is_dir());
+    assert!(!parent.join(reclaim_intent::name(projection)).exists());
+
+    drop(child.stdin.take());
+    let status = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status.success());
+    inspect_previous_launches(run);
+    assert!(
+        !root.exists(),
+        "the recorded empty projection must be reclaimed"
+    );
+    assert!(!parent.join(reclaim_intent::moved_name(projection)).exists());
+    assert!(!parent.join(reclaim_intent::name(projection)).exists());
+    assert_eq!(std::fs::read(unrelated.join("keep")).unwrap(), b"untouched");
+}
+
 #[test]
 fn observes_the_live_writer_and_preserves_its_record_after_exit() {
     const PROBE_PATH: &str = "ASTRID_PROJECTION_RECORD_EXIT_PROBE";

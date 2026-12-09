@@ -2,7 +2,8 @@
 
 The Unix daemon holds the home singleton while inspecting retained projection
 launch records. The Windows recovery adapter is exercised by native tests.
-Production Windows daemon startup is outside the currently supported boot paths. The checked identity decision requires version 3, the exact
+Production Windows daemon startup is outside the currently supported boot
+paths. The checked identity decision requires version 3, the exact
 UUID parsed from the canonical root name, a daemon PID above 1, a valid
 start identity, and equality to the observed native directory identity. The
 writer captures the prepared workspace, owner, and optional Fleet shared
@@ -153,3 +154,13 @@ classification is diagnostic pending a mount-identity-bound detach operation.
 The Linux mount table also identifies the attachment parent. A checked
 predicate rejects unknown, duplicate, self-parented, or shared attachment
 parents because a shared parent can propagate unmounts across peers.
+
+## Native scanner regression
+
+The production scanner preserves a recorded unmounted root while its sampled
+process identity is live. A macOS regression then exits and reaps the child,
+runs the scanner again, and observes that the recorded root and intent are
+removed while an unrelated directory is retained. The fixture supplies
+provider receipts for the same child process and exercises scanner behavior
+with real process observations. Distinct provider processes, full daemon boot,
+and native mounted-provider detachment remain end-to-end validation work.
