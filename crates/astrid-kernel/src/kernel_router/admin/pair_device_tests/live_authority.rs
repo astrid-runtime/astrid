@@ -66,6 +66,12 @@ async fn check_live_policy(update: impl FnOnce(&mut PrincipalProfile), reason: &
     .await;
 }
 
+/// A liveness bound for work that must resume once the administration lock is
+/// released, not a latency budget. A loaded host may need several seconds for
+/// the profile reads and audit writes these operations perform; an operation
+/// that never resumes still fails here.
+const QUEUED_OPERATION_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+
 async fn check_live_denial(mutate: impl AsyncFnOnce(&Arc<Kernel>, &PrincipalId), reason: &str) {
     let (_dir, kernel) = fixture().await;
     let caller = pid("device_manager");
@@ -133,11 +139,10 @@ async fn check_live_denial(mutate: impl AsyncFnOnce(&Arc<Kernel>, &PrincipalId),
         &target,
         Some(&list_context),
     ));
-    let (listing, removal) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        tokio::join!(list, revoke)
-    })
-    .await
-    .expect("queued device operations finish after the admin lock is released");
+    let (listing, removal) =
+        tokio::time::timeout(QUEUED_OPERATION_BOUND, async { tokio::join!(list, revoke) })
+            .await
+            .expect("queued device operations finish after the admin lock is released");
     for result in [listing, removal] {
         assert!(
             matches!(&result, AdminResponseBody::Error(error) if error.contains(reason)),
@@ -154,7 +159,7 @@ async fn check_live_denial(mutate: impl AsyncFnOnce(&Arc<Kernel>, &PrincipalId),
 async fn assert_denied_profile_audits(kernel: &Kernel, audit: &mut astrid_events::EventReceiver) {
     let mut methods = Vec::new();
     for _ in 0..2 {
-        let audit = tokio::time::timeout(std::time::Duration::from_secs(2), audit.recv())
+        let audit = tokio::time::timeout(QUEUED_OPERATION_BOUND, audit.recv())
             .await
             .expect("device profile outcome audit")
             .expect("audit subscription remains open");

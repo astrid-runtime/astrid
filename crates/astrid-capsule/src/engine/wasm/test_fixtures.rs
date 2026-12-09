@@ -94,6 +94,8 @@ pub(crate) fn minimal_host_state(rt: tokio::runtime::Handle) -> HostState {
             .expect("fixture identity binding");
     }
 
+    let (event_bus, client_lifecycle, _registration) =
+        astrid_events::EventBus::with_client_lifecycle(128);
     HostState {
         wasi_ctx: wasmtime_wasi::WasiCtxBuilder::new().build(),
         resource_table: wasmtime::component::ResourceTable::new(),
@@ -143,7 +145,8 @@ pub(crate) fn minimal_host_state(rt: tokio::runtime::Handle) -> HostState {
         invocation_env_overlay: None,
         kv,
         kv_backend,
-        event_bus: astrid_events::EventBus::with_capacity(128),
+        event_bus,
+        client_lifecycle: Some(client_lifecycle),
         route_admission_gate: astrid_events::RouteAdmissionGate::default(),
         ipc_limiter: Arc::new(astrid_events::ipc::IpcRateLimiter::new()),
         config: HashMap::new(),

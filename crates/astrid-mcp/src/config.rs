@@ -251,6 +251,8 @@ impl ServerConfig {
     /// - The binary cannot be read
     /// - The hash does not match the expected value
     pub fn verify_binary(&self) -> McpResult<()> {
+        #[cfg(test)]
+        note_binary_verification();
         let Some(expected) = &self.binary_hash else {
             return Ok(()); // No hash configured, skip verification
         };
@@ -493,6 +495,21 @@ impl ServersConfig {
     pub fn auto_start_servers(&self) -> Vec<&ServerConfig> {
         self.servers.values().filter(|s| s.auto_start).collect()
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static BINARY_VERIFICATIONS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn note_binary_verification() {
+    BINARY_VERIFICATIONS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+pub(crate) fn take_binary_verifications() -> u32 {
+    BINARY_VERIFICATIONS.with(|count| count.replace(0))
 }
 
 #[cfg(test)]
