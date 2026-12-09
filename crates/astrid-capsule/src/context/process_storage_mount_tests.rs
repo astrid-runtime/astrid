@@ -15,12 +15,20 @@ async fn mount_cleanup_survives_cancellation_of_its_waiter() {
 
     let waiter = tokio::spawn(mount.close_async());
     let budget = std::time::Duration::from_secs(3);
-    tokio::time::timeout(budget, start).await.unwrap().unwrap();
+    expect_cleanup_signal(
+        tokio::time::timeout(budget, start).await,
+        "process mount cleanup start",
+        budget,
+    );
     waiter.abort();
     assert!(waiter.await.unwrap_err().is_cancelled());
 
     release.send(()).unwrap();
-    tokio::time::timeout(budget, finish).await.unwrap().unwrap();
+    expect_cleanup_signal(
+        tokio::time::timeout(budget, finish).await,
+        "process mount cleanup completion",
+        budget,
+    );
 }
 
 #[tokio::test]
@@ -88,5 +96,17 @@ fn expect_std_signal(result: Result<(), std::sync::mpsc::RecvTimeoutError>, step
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
             panic!("{step} failed: channel closed");
         },
+    }
+}
+
+fn expect_cleanup_signal(
+    result: Result<Result<(), tokio::sync::oneshot::error::RecvError>, tokio::time::error::Elapsed>,
+    step: &str,
+    budget: std::time::Duration,
+) {
+    match result {
+        Ok(Ok(())) => {},
+        Ok(Err(_)) => panic!("{step} failed: channel closed"),
+        Err(_) => panic!("{step} failed: timed out after {budget:?}"),
     }
 }
