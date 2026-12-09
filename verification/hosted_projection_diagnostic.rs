@@ -297,6 +297,21 @@ fn all_projection_mounts_must_detach(
     crate::process_cleanup_progress::unmounted(providers, &workspace, &home, shared.as_ref()).is_some()
 }
 
+// Native detachment derives its mountpoint inputs from the stop receipt.
+fn stopped_projection_preserves_detachment_inputs<P>(
+    workspace: P, owner: P, shared: Option<P>,
+) -> (receipt: crate::process_cleanup_progress::StoppedProviders<(P, P, Option<P>)>)
+    ensures receipt.root() == (workspace, owner, shared),
+        receipt.has_shared() == shared.is_some(),
+{
+    use crate::process_cleanup_progress::stopped;
+    let shared_stop = if shared.is_some() { Some(true) } else { None };
+    let receipt = stopped((workspace, owner, shared), true, true, shared_stop).unwrap();
+    let subject = receipt.subject();
+    assert(*subject == (workspace, owner, shared));
+    receipt
+}
+
 // Missing Fleet evidence cannot be mistaken for a projection without Fleet.
 fn issued_fleet_mount_needs_an_observation(root: u64) -> (admitted: bool)
     ensures !admitted,

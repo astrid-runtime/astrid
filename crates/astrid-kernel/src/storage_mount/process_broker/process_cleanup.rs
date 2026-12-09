@@ -73,6 +73,9 @@ struct ProjectionRetirementSubject {
     branch: StorageMountId,
     owner: Option<StorageMountId>,
     shared: Option<StorageMountId>,
+    workspace_mountpoint: PathBuf,
+    owner_mountpoint: PathBuf,
+    shared_mountpoint: Option<PathBuf>,
 }
 
 pub(super) async fn cleanup_projection_state(
@@ -85,7 +88,7 @@ pub(super) async fn cleanup_projection_state(
     let Some(providers) = stop_projection_providers(&mut state).await else {
         return false;
     };
-    let Some(unmounted) = unmount_projection_mounts(&state, providers).await else {
+    let Some(unmounted) = unmount_projection_mounts(providers).await else {
         return false;
     };
     let Some(kernel) = state.kernel.upgrade() else {
@@ -130,6 +133,12 @@ async fn stop_projection_providers(
             branch: state.branch_id,
             owner: state.owner_id,
             shared: state.shared_id,
+            workspace_mountpoint: state.branch.mountpoint.clone(),
+            owner_mountpoint: state.owner.mountpoint.clone(),
+            shared_mountpoint: state
+                .shared
+                .as_ref()
+                .map(|provider| provider.mountpoint.clone()),
         },
         branch_stopped,
         owner_stopped,
@@ -163,13 +172,13 @@ async fn stop_running_provider(provider: &mut RunningProvider) -> bool {
 }
 
 async fn unmount_projection_mounts(
-    state: &ProjectionCleanupState,
     stopped: cleanup_progress::StoppedProviders<ProjectionRetirementSubject>,
 ) -> Option<cleanup_progress::UnmountedProjection<ProjectionRetirementSubject>> {
-    let workspace = unmount_projection_mountpoint(&state.branch.mountpoint).await;
-    let owner = unmount_projection_mountpoint(&state.owner.mountpoint).await;
-    let shared = match state.shared.as_ref() {
-        Some(provider) => Some(unmount_projection_mountpoint(&provider.mountpoint).await),
+    let subject = stopped.subject();
+    let workspace = unmount_projection_mountpoint(&subject.workspace_mountpoint).await;
+    let owner = unmount_projection_mountpoint(&subject.owner_mountpoint).await;
+    let shared = match subject.shared_mountpoint.as_deref() {
+        Some(mountpoint) => Some(unmount_projection_mountpoint(mountpoint).await),
         None => None,
     };
     cleanup_progress::unmounted(stopped, &workspace, &owner, shared.as_ref())

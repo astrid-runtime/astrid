@@ -10,6 +10,12 @@ pub(super) struct RevokedProjection<R> { root: R }
 impl<R> StoppedProviders<R> {
     pub(super) closed spec fn root(&self) -> R { self.root }
     pub(super) closed spec fn has_shared(&self) -> bool { self.shared_issued }
+
+    pub(super) fn subject(&self) -> (subject: &R)
+        ensures *subject == self.root(),
+    {
+        &self.root
+    }
 }
 
 impl<R> UnmountedProjection<R> {

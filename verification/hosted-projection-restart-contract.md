@@ -320,8 +320,8 @@ the original root to native removal. The detachment gate requires separate succe
 observations. The stop receipt records whether the Fleet provider was
 present, so the detachment gate refuses missing Fleet evidence for that
 projection and refuses a mismatched extra observation. The
-native code obtains those observations from the corresponding mountpoints
-and OS adapters.
+native code captures the role mountpoints in the stop receipt under the
+cleanup lock. The OS adapters receive those exact paths for detachment.
 
 The detachment receipt captures the projection root from the locked
 cleanup state. The lease retirement gate carries that root into the

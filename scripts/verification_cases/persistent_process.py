@@ -7,6 +7,18 @@ from .common import edit_function, replace_once
 def defects():
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "Projection stop receipt loses its exact mountpoint operands",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
+        lambda text: replace_once(
+            text,
+            "pub(super) closed spec fn has_shared(&self) -> bool { self.shared_issued }\n\n"
+            "    pub(super) fn subject(&self) -> (subject: &R)\n        ensures *subject == self.root(),",
+            "pub(super) closed spec fn has_shared(&self) -> bool { self.shared_issued }\n\n"
+            "    pub(super) fn subject(&self) -> (subject: &R)\n        ensures true,",
+        ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "Projection detachment accepts missing Fleet evidence",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
         lambda text: replace_once(text, " && previous.shared_issued == shared.is_some() {", " {"),
@@ -15,7 +27,13 @@ def defects():
     yield (
         "Detached projection lease selection loses its original subject",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
-        lambda text: replace_once(text, "        ensures *subject == self.root(),", "        ensures true,"),
+        lambda text: replace_once(
+            text,
+            "impl<R> UnmountedProjection<R> {\n    pub(super) closed spec fn root(&self) -> R { self.root }\n"
+            "\n    pub(super) fn subject(&self) -> (subject: &R)\n        ensures *subject == self.root(),",
+            "impl<R> UnmountedProjection<R> {\n    pub(super) closed spec fn root(&self) -> R { self.root }\n"
+            "\n    pub(super) fn subject(&self) -> (subject: &R)\n        ensures true,",
+        ),
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
