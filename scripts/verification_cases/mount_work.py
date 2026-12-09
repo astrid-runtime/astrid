@@ -64,6 +64,15 @@ def consumer_defects():
         Path("verification/hosted_runtime_work.rs"),
     )
     yield (
+        "mount listener exit loses the endpoint close receipt",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(source,
+            "    ensures exists|receipt: Receipt| close.ensures((listener,), receipt)\n"
+            "        && signal.ensures((exit, receipt), ()),",
+            "    ensures true,"),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
         "mount acknowledgement loses the listener exit observation guarantee",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda source: replace_once(source,

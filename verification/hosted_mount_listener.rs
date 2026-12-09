@@ -20,6 +20,21 @@ fn listener_exit_evidence_names_the_closed_lease(lease: u64, wait: Result<(), ()
     crate::mount_retirement::observe_listener_exit(lease, &wait)
 }
 
+// Orderly listener retirement closes its own endpoint before releasing its
+// exit sender. The native adapters supply the handle destruction semantics.
+fn listener_exit_sender_follows_endpoint_close<S, E, Receipt, Close, Release>(
+    endpoint: S, sender: E, close: Close, release: Release,
+)
+    where Close: FnOnce(S) -> Receipt, Release: FnOnce(E, Receipt),
+    requires close.requires((endpoint,)),
+        forall|receipt: Receipt| close.ensures((endpoint,), receipt)
+            ==> release.requires((sender, receipt)),
+    ensures exists|receipt: Receipt| close.ensures((endpoint,), receipt)
+        && release.ensures((sender, receipt), ()),
+{
+    crate::mount_retirement::close_before_release(endpoint, sender, close, release);
+}
+
 fn renewal_overflow_closes_the_existing_deadline() -> (state: storage_callback::IdleDeadline<u64>)
     ensures state.monotonic.is_none(), state.epoch_secs == u64::MAX,
 {
