@@ -126,7 +126,7 @@ pub(super) fn admit_bound_listener(
     state: &mut HostState,
     binding: &TcpListenerBinding,
     pending: &Arc<PendingTcpConnection>,
-    local_addr: &str,
+    listener: &tokio::net::TcpListener,
     peer_addr: &str,
     permit: &crate::engine::wasm::host::util::BlockingPermit,
 ) -> Result<Option<DeviceSession>, ErrorCode> {
@@ -136,7 +136,7 @@ pub(super) fn admit_bound_listener(
         .refusal(&state.effective_principal(), state.runtime_generation)
         .is_some()
     {
-        return admit_listener_device(state, binding, local_addr, peer_addr);
+        return admit_listener_device(state, binding, &listener_endpoint(listener), peer_addr);
     }
     match state.begin_listener_device() {
         Ok(session) => Ok(session),
@@ -144,7 +144,7 @@ pub(super) fn admit_bound_listener(
             let released = release_reserved_listener_socket(state, pending, permit);
             deny(
                 state,
-                local_addr,
+                &listener_endpoint(listener),
                 released.as_deref().unwrap_or(peer_addr),
                 reason,
             );
@@ -162,13 +162,13 @@ pub(super) fn admit_bound_listener(
 pub(super) fn record_binding_refusal(
     state: &HostState,
     binding: &TcpListenerBinding,
-    local_addr: &str,
+    listener: &tokio::net::TcpListener,
 ) -> Result<(), ErrorCode> {
     let Some(reason) = binding.refusal(&state.effective_principal(), state.runtime_generation)
     else {
         return Ok(());
     };
-    deny(state, local_addr, UNACCEPTED_PEER, reason);
+    deny(state, &listener_endpoint(listener), UNACCEPTED_PEER, reason);
     Err(ErrorCode::CapabilityDenied)
 }
 

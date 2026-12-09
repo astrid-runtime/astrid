@@ -327,9 +327,8 @@ impl HostState {
         permit: &util::BlockingPermit,
     ) -> Result<(TcpListenerParts, Option<DeviceSession>), ErrorCode> {
         let parts = self.tcp_listener_slot(rep)?;
-        let endpoint = listener_endpoint(&parts.0);
         let device =
-            admit_bound_listener(self, &parts.3, &parts.1, &endpoint, UNACCEPTED_PEER, permit)?;
+            admit_bound_listener(self, &parts.3, &parts.1, &parts.0, UNACCEPTED_PEER, permit)?;
         Ok((parts, device))
     }
 
@@ -534,7 +533,7 @@ impl HostTcpListener for HostState {
     fn accept(&mut self, self_: Resource<TcpListener>) -> Result<Resource<TcpStream>, ErrorCode> {
         self.rearm_resumed_invocation_token();
         let (listener, _, _, binding) = self.tcp_listener_slot(self_.rep())?;
-        record_binding_refusal(self, &binding, &listener_endpoint(&listener))?;
+        record_binding_refusal(self, &binding, &listener)?;
         // A caller the binding admits, already cancelled, closes here with no
         // session and no denial. The permit stays held through the fresh-accept
         // wait; the semaphore is not reentrant.
@@ -567,7 +566,7 @@ impl HostTcpListener for HostState {
     ) -> Result<Option<Resource<TcpStream>>, ErrorCode> {
         self.rearm_resumed_invocation_token();
         let (listener, _, _, binding) = self.tcp_listener_slot(self_.rep())?;
-        record_binding_refusal(self, &binding, &listener_endpoint(&listener))?;
+        record_binding_refusal(self, &binding, &listener)?;
         let Some(permit) = take_blocking_permit(self) else {
             return Err(ErrorCode::Closed);
         };
