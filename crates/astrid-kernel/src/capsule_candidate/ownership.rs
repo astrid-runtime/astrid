@@ -1,10 +1,10 @@
-//! Exclusive handoff of an unpublished runtime and its drain admission.
+//! Exclusive handoff of unpublished resources and their drain admissions.
 
 use vstd::prelude::*;
 
 verus! {
 
-pub(super) fn take<T, P>(slot: &mut Option<(T, P)>) -> (owned: Option<(T, P)>)
+pub(crate) fn take<T, P>(slot: &mut Option<(T, P)>) -> (owned: Option<(T, P)>)
     ensures owned == *old(slot), final(slot).is_none(),
 {
     slot.take()

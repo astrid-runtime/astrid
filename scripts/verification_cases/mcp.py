@@ -143,6 +143,14 @@ def defects():
     )
     candidate = Path("crates/astrid-kernel/src/capsule_candidate/ownership.rs")
     yield (
+        "projection custody can keep its mount and admission after taking them",
+        candidate,
+        lambda s: replace_once(
+            s, "ensures owned == *old(slot), final(slot).is_none(),", "ensures owned == *old(slot),",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "Rejected runtime registration may lose the cleanup owner",
         candidate,
         lambda text: replace_once(text, "            *slot = Some((runtime, permit));", ""),

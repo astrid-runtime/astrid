@@ -11,6 +11,15 @@ remove only the exact entry selected for teardown. The host process
 observations establish liveness at the time of
 each poll. Scheduler behavior and cache locking remain native obligations.
 
+An undelivered projection retains its mount and the original shutdown
+admission in one custody slot. Claim and abandonment both use the checked
+take operation. It returns the exact pair and empties the slot, so a second
+take cannot acquire either value. Abandonment passes that pair into the
+teardown worker, which holds the admission until cleanup returns. A native
+test drops the caller's runtime and observes that shutdown still waits for
+the cleanup worker. Native channel, thread and scheduler handoff, including
+failure to start the worker, remain refinement obligations.
+
 The Unix daemon holds the home singleton while inspecting retained projection
 launch records. The Windows recovery adapter is exercised by native tests.
 Production Windows daemon startup is outside the currently supported boot

@@ -1,13 +1,16 @@
 //! Custody of a process storage mount the caller has not taken yet.
 
 use super::{Arc, Kernel};
+use crate::{capsule_candidate::ownership, runtime_work::OwnedWorkPermit};
 
 /// Own an undelivered mount and its shutdown admission until the caller
 /// actually takes the result from the channel.
 pub(super) struct PendingMount {
-    mount: Option<astrid_capsule::context::ProcessStorageMount>,
+    pending: Option<(
+        astrid_capsule::context::ProcessStorageMount,
+        OwnedWorkPermit,
+    )>,
     kernel: Arc<Kernel>,
-    work: Option<crate::runtime_work::OwnedWorkPermit>,
     executor: tokio::runtime::Handle,
 }
 
@@ -15,37 +18,31 @@ impl PendingMount {
     pub(super) fn new(
         mount: astrid_capsule::context::ProcessStorageMount,
         kernel: Arc<Kernel>,
-        work: crate::runtime_work::OwnedWorkPermit,
+        work: OwnedWorkPermit,
         executor: tokio::runtime::Handle,
     ) -> Self {
         Self {
-            mount: Some(mount),
+            pending: Some((mount, work)),
             kernel,
-            work: Some(work),
             executor,
         }
     }
 
     pub(super) fn claim(mut self) -> astrid_capsule::context::ProcessStorageMount {
-        self.mount.take().expect("pending process mount")
+        let (mount, work) = ownership::take(&mut self.pending).expect("pending process mount");
+        drop(work);
+        mount
     }
 }
 
 impl Drop for PendingMount {
     fn drop(&mut self) {
-        let Some(mount) = self.mount.take() else {
+        let Some((mount, work)) = ownership::take(&mut self.pending) else {
             return;
         };
         // Move the existing admission into teardown and release it only after
         // the undelivered mount has closed.
-        finish_undelivered_mount(
-            mount,
-            Arc::clone(&self.kernel),
-            self.work
-                .take()
-                .expect("pending mount retains its admission"),
-            &self.executor,
-        );
+        finish_undelivered_mount(mount, Arc::clone(&self.kernel), work, &self.executor);
     }
 }
 
@@ -64,7 +61,7 @@ impl Drop for PendingMount {
 fn finish_undelivered_mount(
     mount: astrid_capsule::context::ProcessStorageMount,
     kernel: Arc<Kernel>,
-    work: crate::runtime_work::OwnedWorkPermit,
+    work: OwnedWorkPermit,
     executor: &tokio::runtime::Handle,
 ) {
     let (send, receive) = std::sync::mpsc::channel();
@@ -112,7 +109,7 @@ fn finish_undelivered_mount(
 async fn await_undelivered_mount(
     mount: astrid_capsule::context::ProcessStorageMount,
     kernel: Arc<Kernel>,
-    work: crate::runtime_work::OwnedWorkPermit,
+    work: OwnedWorkPermit,
 ) {
     mount.close_async().await;
     drop(kernel);

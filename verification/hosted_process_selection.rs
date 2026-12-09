@@ -334,4 +334,16 @@ fn reap_requests_only_the_detached_token<Cancel: FnOnce(u64)>(token: u64, cancel
 {
     crate::process_reap::request_termination(token, cancel);
 }
+// Claim and undelivered cleanup consume the same custody slot. A later
+// cleanup observation cannot take the mount or its admission a second time.
+fn pending_projection_custody_is_consumed_once<M, P>(
+    slot: &mut Option<(M, P)>,
+) -> (out: Option<(M, P)>)
+    ensures out == *old(slot), final(slot).is_none(),
+{
+    let owned = crate::capsule_candidate_ownership::take(slot);
+    let again = crate::capsule_candidate_ownership::take(slot);
+    assert(again.is_none());
+    owned
+}
 }

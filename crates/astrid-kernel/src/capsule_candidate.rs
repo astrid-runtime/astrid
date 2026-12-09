@@ -4,7 +4,7 @@ use astrid_capsule::{capsule::Capsule, error::CapsuleResult};
 
 use crate::runtime_work::OwnedWorkPermit;
 
-mod ownership;
+pub(crate) mod ownership;
 
 type Runtime = Box<dyn Capsule>;
 
