@@ -131,7 +131,8 @@ jobs:
   fuel-ledger:
     name: Verify hosted authority transitions
     needs: [defects, linux-native-containment]
-    if: ${{ always() }}
+    # Report dependency failures while allowing superseded workflow runs to stop.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
