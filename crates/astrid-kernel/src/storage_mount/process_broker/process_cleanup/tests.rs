@@ -240,10 +240,32 @@ async fn cleanup_retries_after_failed_root_removal() {
     };
     assert!(!first, "first pass must fail closed on root removal");
     assert!(
-        cleanup_projection_state(cleanup_state).await,
+        mount_root.exists(),
+        "failed removal must leave the root for retry"
+    );
+    assert!(
+        !cleanup_state.lock().await.cleaned,
+        "failed removal cannot record completion"
+    );
+    for mount_id in [branch_lease.mount_id, owner_lease.mount_id] {
+        assert!(
+            !kernel.storage_mounts.contains_key(&mount_id),
+            "the original lease {mount_id} must already be retired"
+        );
+    }
+    assert!(
+        cleanup_projection_state(Arc::clone(&cleanup_state)).await,
         "retry must succeed after idempotent revoke and restored root mode"
     );
     assert!(!mount_root.exists(), "projection root must be removed");
+    assert!(
+        cleanup_state.lock().await.cleaned,
+        "retry records completion"
+    );
+    assert!(
+        cleanup_projection_state(cleanup_state).await,
+        "another cleanup observes completion"
+    );
     revoke_lease_if_present(&kernel, &caller, true, branch_lease.mount_id)
         .await
         .unwrap();
