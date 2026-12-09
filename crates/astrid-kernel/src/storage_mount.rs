@@ -909,7 +909,10 @@ fn rollback_private_listener(listener: LocalListener, resource_path: &Path, call
 fn cleanup_resource(resource_path: &Path, callback_path: &Path) {
     let _ = local_transport::remove_endpoint(callback_path);
     #[cfg(windows)]
-    if astrid_core::platform_fs::retire_private_file_transaction_lock(resource_path).is_err() {
+    if let Err(error) =
+        astrid_core::platform_fs::retire_private_file_transaction_lock(resource_path)
+    {
+        tracing::warn!(directory = %resource_path.display(), %error, "storage mount transaction lock retirement deferred");
         return;
     }
     let _ = std::fs::remove_file(resource_path.join(LEASE_MANIFEST_NAME));

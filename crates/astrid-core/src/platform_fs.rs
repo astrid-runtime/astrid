@@ -573,6 +573,7 @@ pub fn atomic_write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// directory whose owner has closed admission to new transactions. Use this
 /// only while retiring that directory. Normal readers and writers need the
 /// persistent lock name to serialize transactions.
+/// A missing directory is already retired.
 ///
 /// # Errors
 /// Returns an error if the directory or lock fails private validation, the
