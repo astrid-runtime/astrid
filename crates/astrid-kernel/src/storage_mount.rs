@@ -926,6 +926,10 @@ fn write_private_manifest(path: &Path, lease: &StorageMountLeaseV1) -> io::Resul
 
 fn cleanup_resource(resource_path: &Path, callback_path: &Path) {
     let _ = local_transport::remove_endpoint(callback_path);
+    #[cfg(windows)]
+    if astrid_core::platform_fs::retire_private_file_transaction_lock(resource_path).is_err() {
+        return;
+    }
     let _ = std::fs::remove_file(resource_path.join(LEASE_MANIFEST_NAME));
     let _ = std::fs::remove_dir(resource_path);
     // The parent is shared across leases (and Unix daemon processes). Another
