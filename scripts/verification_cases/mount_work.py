@@ -60,6 +60,14 @@ def consumer_defects():
         Path("verification/hosted_mount_listener.rs"),
     )
     yield (
+        "projection reclaim ignores a mounted original tree",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "    intent_clear && original_clear && moved_clear",
+            "    intent_clear && moved_clear"),
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+    )
+    yield (
         "mount admission loses the minted permit identity",
         Path("crates/astrid-kernel/src/runtime_work/state.rs"),
         lambda source: replace_once(

@@ -167,8 +167,11 @@ the scanner reclaims the recorded unmounted root and preserves an unrelated
 entry. The fixture runs on macOS and Linux with stand-in child processes.
 The Linux bind-mount variant runs the same scanner after all recorded
 processes exit while the workspace is still mounted. It checks that the
-launch record remains and that no reclaim intent is written. Removing the
-fixture mount lets the next scan reclaim the root through the normal
+launch record remains and that no reclaim intent is written. The verifier
+checks the production predicate that requires a clear intent path and no
+mount in either the original or moved tree before persisting an intent.
+The native adapter supplies the mount observations. Removing the fixture
+mount lets the next scan reclaim the root through the normal
 startup path. The test requires the existing private mount-namespace
 runner. A complete daemon boot with active filesystem providers and
 mounted-provider detachment remain end-to-end validation work.

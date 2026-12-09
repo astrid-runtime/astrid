@@ -798,9 +798,11 @@ fn reclaim_observation_clear(
     mounts: &MountTable,
     projection: uuid::Uuid,
 ) -> bool {
-    mounts.at(&directory.join(reclaim_intent::name(projection))) == MountObservation::Absent
-        && !mounts.has_mount_in_subtree(&directory.join(projection.simple().to_string()))
-        && !mounts.has_mount_in_subtree(&directory.join(reclaim_intent::moved_name(projection)))
+    super::restart_identity::reclaim_paths_clear(
+        mounts.at(&directory.join(reclaim_intent::name(projection))) == MountObservation::Absent,
+        !mounts.has_mount_in_subtree(&directory.join(projection.simple().to_string())),
+        !mounts.has_mount_in_subtree(&directory.join(reclaim_intent::moved_name(projection))),
+    )
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

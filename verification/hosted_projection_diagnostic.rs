@@ -91,6 +91,23 @@ fn reclaim_persists_the_checked_record<T, R, Check: FnOnce(&T) -> bool, Persist:
     )
 }
 
+fn reclaim_refuses_a_mounted_path<T, R, Persist: FnOnce(T) -> R>(
+    record: T, gone: bool, empty: bool, inventory: bool,
+    intent_clear: bool, original_clear: bool, moved_clear: bool, persist: Persist,
+) -> (result: Option<R>)
+    requires persist.requires((record,)),
+    ensures
+        result.is_some() ==> gone && empty && inventory && intent_clear && original_clear && moved_clear,
+        result matches Some(value) ==> persist.ensures((record,), value),
+{
+    use crate::process_restart_identity::{prepare_reclaim_intent, reclaim_paths_clear};
+    prepare_reclaim_intent(record, gone, empty, inventory,
+        |_: &T| -> (clear: bool) ensures clear == (intent_clear && original_clear && moved_clear)
+        { reclaim_paths_clear(intent_clear, original_clear, moved_clear) },
+        persist,
+    )
+}
+
 fn reclaim_move_requires_recorded_intent<T, E, Persist, Move>(
     target: T, persist: Persist, move_root: Move,
 ) -> (result: Result<(), E>)

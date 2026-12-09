@@ -354,6 +354,15 @@ pub(super) fn may_prepare_reclaim(gone: bool, empty: bool, inventory: bool) -> (
     gone && empty && inventory
 }
 
+/// Permit Unix replay only with a clear intent path and both clear root trees.
+#[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
+pub(super) fn reclaim_paths_clear(intent_clear: bool, original_clear: bool, moved_clear: bool)
+    -> (clear: bool)
+    ensures clear == (intent_clear && original_clear && moved_clear),
+{
+    intent_clear && original_clear && moved_clear
+}
+
 /// Forward the selected record to persistence only after the last observation.
 #[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn prepare_reclaim_intent<T, R, Check: FnOnce(&T) -> bool, Persist: FnOnce(T) -> R>(
