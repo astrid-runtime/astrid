@@ -657,18 +657,20 @@ fn refuse_wrong_mount_gate<G, E, P, R, F, M>(
 
 // The scheduler can let revoke seal after effect admission and before the
 // worker enters its sink. Neither admission count can disappear on sealing.
-fn finish_admitted_mount_effect<G, P, E, R, F>(
-    state: &mut State, peers: usize, guard: G, callback: P, effect: E, sink: F,
+fn finish_admitted_mount_effect<G, P, E, R, F, Notify>(
+    state: &mut State, peers: usize, guard: G, callback: P, effect: E, sink: F, notify: Notify,
 ) -> (result: R)
-    where F: FnOnce(&(), &(G, P), E) -> R,
+    where F: FnOnce(&(), &(G, P), E) -> R, Notify: FnOnce(),
     requires
         peers as int + 2 <= usize::MAX,
         !old(state).parts().0,
         old(state).parts().1 as int == peers as int + 1,
         sink.requires((&(), &(guard, callback), effect)),
+        peers == 0 ==> notify.requires(()),
     ensures
         final(state).parts() == (true, peers),
         sink.ensures((&(), &(guard, callback), effect), result),
+        peers == 0 ==> notify.ensures((), ()),
 {
     let permit = state.admit_permit(|| -> (accepted: bool) ensures accepted { true }, || ());
     assert(permit.is_some());
@@ -678,12 +680,12 @@ fn finish_admitted_mount_effect<G, P, E, R, F>(
     let result = crate::worker::Worker::new(guard, effect)
         .retain(callback)
         .run_matching(permit, |_, _| -> (matches: bool) ensures matches { true }, sink);
-    let after_effect = state.release_for_drain();
-    assert(after_effect == Some(false));
+    let after_effect = state.release_and_notify(|| ());
+    assert(after_effect == Some(()));
     let drain = state.observe_drain();
     assert(drain.is_none());
-    let after_callback = state.release_for_drain();
-    assert(after_callback == Some(peers == 0));
+    let after_callback = state.release_and_notify(notify);
+    assert(after_callback == Some(()));
     let drain = state.observe_drain();
     assert(drain.is_some() == (peers == 0));
     result.unwrap()
@@ -740,7 +742,7 @@ fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Q, Cleanup, Remove, S: ?Si
         result.3.0 == request_id,
         !(result.3.1 is Accepted),
 {
-    let completed = finish_admitted_mount_effect(state, peers, guard, callback, effect, sink);
+    let completed = finish_admitted_mount_effect(state, peers, guard, callback, effect, sink, || ());
     let (receipt, cleanup) = finish_mount_connections(
         connections, state, connection_count, peers, revoked_id, revoked, observation, replaced, cleanup, remove,
     );
