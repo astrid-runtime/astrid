@@ -24,7 +24,11 @@ readonly ARCHIVE="${TEST_ROOT}/${RELEASE_ASSET}"
 readonly OLD_BIN_DIR="${RELEASE_ROOT}/astrid-${RELEASE_VERSION}-x86_64-unknown-linux-gnu"
 
 cleanup() {
+  local exit_status=$?
   set +e
+  if (( exit_status != 0 )); then
+    dump_daemon_logs
+  fi
   if [[ -x "${CURRENT_BIN_DIR}/astrid" ]]; then
     (
       cd -- "${WORKSPACE}" 2>/dev/null || exit 0
@@ -44,6 +48,7 @@ cleanup() {
       rm -rf -- "${TEST_ROOT}"
       ;;
   esac
+  return "${exit_status}"
 }
 trap cleanup EXIT
 
@@ -355,7 +360,6 @@ printf '%s\n' 'disposable legacy CoW bytes' \
 run_old_bounded 20s stop >/dev/null 2>&1 || true
 
 if ! run_current_bounded 90s start; then
-  dump_daemon_logs
   fail "current daemon could not start after migrating the published v0.10.4 home"
 fi
 
@@ -368,7 +372,6 @@ run_current agent create upgrade-restart-probe --yes
 run_current agent create upgrade-second-alias --yes
 run_current_bounded 20s stop
 if ! run_current_bounded 90s start; then
-  dump_daemon_logs
   fail "current daemon could not restart after post-upgrade writes"
 fi
 run_current agent list --format json >"${TEST_ROOT}/agents-after-restart.json"
