@@ -860,15 +860,14 @@ The native socket, private input, paired-device removal, and runtime/storage ref
 
 
 The process projection cache checks that the last released reference still
-belongs to the cached projection before starting final cleanup. Both ordinary
-cleanup and retry check the successful cleanup observation and exact cached
-allocation before removing the row. Launch rollback uses the same checked
-retry path after inserting its fence and releasing the cache lock. The cleanup state carries checked stage
-tokens from provider stop through unmount and lease revocation to root removal.
-The cache receives success only after those observations succeed. Rust supplies
-the reference count and pointer identity under the cache lock. The native
-adapters still supply the observations, including physical provider exit and
-resource removal.
+belongs to the cached projection before starting final cleanup. Final
+release and retry pass the exact registry key and allocation to the same
+lookup and eviction code under the cache mutex. A later replacement survives.
+Launch rollback uses the retry path after inserting its fence and releasing
+the cache lock. Cached reuse checks provider liveness before incrementing
+the selected projection's references and constructing its handle.
+Native mutex, pointer identity and atomic reference behavior supply the
+adapter correspondence. A provider may exit after a successful observation.
 
 The checked provider-stop decision requires an observed reap of the owned
 child before reporting shutdown, even when STOP was acknowledged. A reap
@@ -877,22 +876,34 @@ endpoint is absent or stale. The OS wait and endpoint classification remain
 native observations.
 
 
-Projection revocation supplies the exact branch ID and any issued owner and
-shared IDs to the checked snapshot-and-seal boundary. The native catalog
-lookup skips missing entries for idempotence and checks each present row's
-embedded mount ID against the requested ID. The checked snapshot retains each
-resolved lease in role order for sealing before asynchronous retirement
-begins. The native registry supplies the lookup observations.
+Projection revocation supplies the exact workspace and any issued home and
+shared IDs to the checked snapshot builder. A missing row represents no
+remaining live allocation. A row with a different embedded lease ID
+refuses the entire snapshot before sealing. The common native retirement
+loop takes a sealed snapshot and checks each returned receipt. It reports
+an earlier cleanup failure even after later retirements succeed. The native
+registry supplies lookup and identity observations.
 
-The unmount confirmation decision succeeds only on a native absence
-observation. An unmount command error is preserved while the mount remains
-visible. If a successful command leaves the mount visible, the decision keeps
-polling until the deadline and then fails closed. The Windows inspection
-currently checks path metadata after provider exit. Relating that observation
-to WinFsp detachment remains a separate obligation.
+The teardown state requires stopped providers, then successful detachment
+of every projection mountpoint before lease retirement. A subsequent
+success cannot erase an earlier detachment failure. Windows junction cleanup
+passes the same path to inspection, conditional unlink and the fresh
+detachment check. An unmount error is preserved while the mount remains
+visible. Successful unlink still requires a fresh absence observation.
+Path identity across these operations, OS inspection and physical
+WinFsp detachment remain native obligations.
 
+The revocation receipt carries the root captured from the locked cleanup
+state. Root removal consumes that receipt, and cleanup acknowledgement
+requires successful removal at that root. Filesystem removal, path identity
+across host renames and physical cleanup durability remain native obligations.
 
-The root-removal step runs only with the completed lease-retirement stage
-and dispatches the projection's exact stored path. The native callback
-supplies the filesystem result. Path-to-directory identity across host
-renames and the durability of physical cleanup remain native obligations.
+The native projection regressions exercise an invalid later registry row
+with no preceding seal, and an earlier cleanup failure with continued
+retirement and a successful retry. Linux containment and native Windows
+CI require those tests to be present. The acknowledged revocation restart
+regression runs on Linux and checks the old ID and credential after a fresh
+kernel boot. These regressions and the checked decisions cover the stated
+paths. Whole-runtime effect completeness and adapter refinement remain
+open. See the [projection restart contract](hosted-projection-restart-contract.md)
+for restart-specific obligations.
