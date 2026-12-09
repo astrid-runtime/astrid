@@ -1,5 +1,20 @@
 use super::*;
 
+#[cfg(windows)]
+#[test]
+fn windows_recovery_scanner_preserves_an_unclassified_root() {
+    let temporary = tempfile::tempdir().unwrap();
+    let run = temporary.path();
+    let directory = run.join("process-storage");
+    astrid_core::platform_fs::ensure_private_directory(&directory).unwrap();
+    let root = directory.join(uuid::Uuid::new_v4().simple().to_string());
+    astrid_core::platform_fs::ensure_private_directory(&root).unwrap();
+
+    inspect_previous_launches(run);
+
+    assert!(root.is_dir());
+}
+
 #[test]
 fn restart_requires_a_known_exit_for_every_applicable_provider() {
     use ProcessObservation::{DifferentInstance, SameInstance, Unavailable};

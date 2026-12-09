@@ -9,6 +9,7 @@ use super::process_identity::parent_start_identity;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::restart_mount_table::{MountObservation, MountTable};
 
+#[cfg(any(unix, test))]
 #[path = "restart_record/reclaim_intent.rs"]
 mod reclaim_intent;
 
@@ -51,6 +52,7 @@ struct LaunchRecord {
     parent_start: String,
 }
 
+#[cfg(any(unix, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProcessObservation {
     SameInstance,
@@ -61,6 +63,7 @@ enum ProcessObservation {
     Unavailable,
 }
 
+#[cfg(any(unix, test))]
 impl ProcessObservation {
     fn original_instance_is_gone(self) -> bool {
         match self {
@@ -73,6 +76,7 @@ impl ProcessObservation {
     }
 }
 
+#[cfg(any(unix, test))]
 fn all_recorded_processes_gone(
     daemon: ProcessObservation,
     workspace: Option<ProcessObservation>,
@@ -89,6 +93,7 @@ fn all_recorded_processes_gone(
         && (!has_shared || gone(shared))
 }
 
+#[cfg(any(unix, test))]
 #[derive(Debug, PartialEq, Eq)]
 enum MountpointObservation {
     RecordedDirectory,
@@ -96,6 +101,7 @@ enum MountpointObservation {
     Unavailable,
 }
 
+#[cfg(any(unix, test))]
 impl LaunchRecord {
     fn observe_mountpoint(
         &self,
@@ -176,9 +182,9 @@ impl LaunchRecord {
         };
         let expected = &names[..count];
         #[cfg(windows)]
-        let windows_names = match reclaim_intent::with_private_transaction_lock(root, expected) {
-            Some(names) => names,
-            None => return false,
+        let Some(windows_names) = reclaim_intent::with_private_transaction_lock(root, expected)
+        else {
+            return false;
         };
         #[cfg(windows)]
         let expected = windows_names.as_slice();
@@ -207,7 +213,7 @@ fn observe_process(pid: u32, expected_start: &str) -> ProcessObservation {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn observe_process(pid: u32, expected_start: &str) -> ProcessObservation {
     match super::process_identity::parent_start_and_exit(pid) {
         Some((start, _)) if start != expected_start => ProcessObservation::DifferentInstance,
@@ -240,6 +246,7 @@ pub(super) fn record_launch(
 }
 
 const PROVIDER_RECEIPT_VERSION: u8 = 2;
+#[cfg(any(unix, test))]
 const MAX_PROVIDER_RECEIPT_BYTES: u64 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -281,6 +288,7 @@ struct ProviderReceipt {
     start: String,
 }
 
+#[cfg(any(unix, test))]
 fn read_provider_receipt(
     root: &Path,
     record: &LaunchRecord,
@@ -289,6 +297,7 @@ fn read_provider_receipt(
     read_provider_receipt_bytes(root, record, role).map(|(receipt, _)| receipt)
 }
 
+#[cfg(any(unix, test))]
 fn read_provider_receipt_bytes(
     root: &Path,
     record: &LaunchRecord,
@@ -302,6 +311,7 @@ fn read_provider_receipt_bytes(
     Ok((receipt, bytes))
 }
 
+#[cfg(any(unix, test))]
 fn decode_provider_receipt(
     record: &LaunchRecord,
     role: ProviderRole,
@@ -328,6 +338,7 @@ fn decode_provider_receipt(
     Ok(receipt)
 }
 
+#[cfg(any(unix, test))]
 fn inspect_provider_receipt(
     root: &Path,
     record: &LaunchRecord,
@@ -519,6 +530,7 @@ fn observe_mounted_provider_ownership(
     );
 }
 
+#[cfg(any(unix, test))]
 fn report_process_lifetime(
     root: &Path,
     record: &LaunchRecord,
@@ -566,6 +578,7 @@ fn report_process_lifetime(
 
 /// Inspect surviving launch records while native boot owns the home singleton.
 /// Resource removal requires separate provider and filesystem evidence.
+#[cfg(any(unix, test))]
 pub(crate) fn inspect_previous_launches(run: &Path) {
     let directory = run.join("process-storage");
     let inspect = || -> io::Result<()> {
@@ -677,6 +690,7 @@ fn inspect_mount_table(run: &Path) -> io::Result<(std::path::PathBuf, MountTable
     Ok((canonical, mounts))
 }
 
+#[cfg(any(unix, test))]
 fn prepare_reclaim(
     directory: &Path,
     root: &Path,
@@ -703,6 +717,7 @@ fn prepare_reclaim(
     }
 }
 
+#[cfg(any(unix, test))]
 fn report_reclaim_intent(
     directory: &Path,
     projection: uuid::Uuid,
@@ -725,6 +740,7 @@ fn report_reclaim_intent(
     }
 }
 
+#[cfg(any(unix, test))]
 fn persist_reclaim(directory: &Path, record: &LaunchRecord) -> io::Result<()> {
     reclaim_intent::persist(directory, record)?;
     #[cfg(windows)]
