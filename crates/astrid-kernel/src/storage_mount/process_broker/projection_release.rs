@@ -38,6 +38,23 @@ pub(super) fn retain_live_projection<P: ?Sized, E, Closed, Observe, Retain>(
     Ok(())
 }
 
+/// Publish a mount handle only after retaining the exact selected projection.
+pub(super) fn retain_then_publish<P, E, R, Retain, Publish>(
+    selected: P, retain: Retain, publish: Publish,
+) -> (result: Result<R, E>)
+    where Retain: FnOnce(&P) -> Result<(), E>, Publish: FnOnce(P) -> R,
+    requires retain.requires((&selected,)),
+        retain.ensures((&selected,), Ok(())) ==> publish.requires((selected,)),
+    ensures match result {
+        Ok(handle) => retain.ensures((&selected,), Ok(()))
+            && publish.ensures((selected,), handle),
+        Err(error) => retain.ensures((&selected,), Err(error)),
+    },
+{
+    retain(&selected)?;
+    Ok(publish(selected))
+}
+
 pub(super) fn remove_closed_projection(cleanup_ok: bool, matches_cache: bool) -> (remove: bool)
     ensures remove == (cleanup_ok && matches_cache),
 {

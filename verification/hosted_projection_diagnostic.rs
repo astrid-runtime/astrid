@@ -59,6 +59,35 @@ fn healthy_cached_retain_uses_observed_projection<P, E, Retain>(
     ))
 }
 
+// The returned handle is constructed from the admitted cache allocation.
+fn cached_handle_uses_exact_retained_projection<E>(
+    entry: u64, observation: Result<(), E>, closed: E,
+) -> (result: Result<u64, E>)
+    ensures result == match observation {
+        Ok(()) => Ok(entry),
+        Err(error) => Err(error),
+    },
+{
+    crate::process_projection_release::retain_then_publish(
+        entry,
+        |selected: &u64| -> (result: Result<(), E>)
+            requires *selected == entry,
+            ensures result == observation,
+        {
+            crate::process_projection_release::retain_live_projection(
+                selected, false,
+                || -> (error: E) ensures error == closed { closed },
+                |subject: &u64| -> (result: Result<(), E>)
+                    requires *subject == entry,
+                    ensures result == observation,
+                { observation },
+                |_: &u64| (),
+            )
+        },
+        |selected: u64| -> (published: u64) ensures published == selected { selected },
+    )
+}
+
 // Cleanup removes only the selected entry, even if another entry is already healthy.
 fn cleanup_does_not_remove_replacement_projection(cleanup_ok: bool) -> (remove: bool)
     ensures !remove,

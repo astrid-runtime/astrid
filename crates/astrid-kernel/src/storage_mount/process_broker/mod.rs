@@ -757,9 +757,14 @@ fn retain_locked_projection(
     >,
     key: ProcessProjectionKey,
 ) -> Result<astrid_capsule::context::ProcessStorageMount, String> {
-    retain_cached_projection(&projection)?;
-    drop(projections);
-    Ok(projection_mount(projection, cache, key))
+    projection_release::retain_then_publish(
+        projection,
+        |selected| retain_cached_projection(selected),
+        |selected| {
+            drop(projections);
+            projection_mount(selected, cache, key)
+        },
+    )
 }
 
 #[cfg(any(unix, windows))]

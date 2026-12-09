@@ -252,7 +252,10 @@ Cached projection reuse passes the selected row to the checked retain
 function while holding the cache guard. A closing row is refused before
 provider observation. A failed observation returns its exact error before
 reference retention. A successful observation passes that same row to the
-native reference increment. The native adapter checks the retained child
+native reference increment. The checked publication step then passes
+that same retained row to the mount handle constructor. Failure returns
+the original retain error without publishing a handle. The native adapter
+checks the retained child
 handles under the projection state lock. Provider exit after a successful
 observation remains possible, and the proof relies on the native cache
 guard and atomic reference accounting.
