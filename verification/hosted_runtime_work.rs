@@ -470,7 +470,7 @@ fn refuse_mismatched_mount_drain<T>(callback_gate: &State, connection_gate: &Sta
 fn native_mount_revocation_receipt<V>(
     callbacks: &State, connections: &State, callback_matches: bool, connection_matches: bool,
     id: u64, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
-    drain_error: String, replaced: String, cleanup: Result<(), String>, removal: Result<(), String>,
+    drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool, removal_error: String,
 ) -> (receipt: Result<u64, String>)
     ensures receipt == if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
         || !callback_matches || !connection_matches || exit.is_ok() || listener != lease { Err(drain_error) } else {
@@ -479,13 +479,13 @@ fn native_mount_revocation_receipt<V>(
             Some(other) if other != lease => Err(replaced),
             Some(_) => match cleanup {
                 Err(error) => Err(error),
-                Ok(()) => match removal { Err(error) => Err(error), Ok(()) => Ok(id) },
+                Ok(()) => if removed { Ok(id) } else { Err(removal_error) },
             },
         }
     },
 {
     use crate::mount_retirement::{
-        RegistryObservation, cleanup_and_acknowledge, observe_listener_exit, select_listener_exit,
+        RegistryObservation, cleanup_and_acknowledge, confirm_registry_removal, observe_listener_exit, select_listener_exit,
     };
     let (listener, observed) = select_listener_exit(&listener,
         |_: &u64| -> (observed: &Result<V, ()>) ensures observed == exit { exit });
@@ -505,14 +505,22 @@ fn native_mount_revocation_receipt<V>(
     let observation = RegistryObservation::observe(current, &retired,
         |left: &u64, right: &u64| -> (matches: bool) ensures matches == (*left == *right)
         { *left == *right });
+    let ghost expected_error = removal_error;
     cleanup_and_acknowledge(confirmed, &retired, observation, replaced,
         |selected: &u64| -> (out: Result<(), String>) requires *selected == lease
             ensures out == cleanup
         { cleanup },
         |receipt_id: &u64, selected: &u64| -> (out: Result<(), String>)
             requires *receipt_id == id, *selected == lease
-            ensures out == removal
-        { removal },
+            ensures match out { Ok(()) => removed, Err(error) => !removed && error == expected_error }
+        {
+            confirm_registry_removal(receipt_id, selected,
+                |key: &u64, allocation: &u64| -> (observed: bool)
+                    requires *key == id, *allocation == lease
+                    ensures observed == removed
+                { removed },
+                || -> (error: String) ensures error == expected_error { removal_error })
+        },
     )
 }
 
