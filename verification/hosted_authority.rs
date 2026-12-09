@@ -324,6 +324,7 @@ mod model;
 
 #[path = "hosted_lease_model.rs"]
 mod lease_model;
+mod hosted_mount_listener;
 
 #[path = "../crates/astrid-storage/src/principal_state/guest_authority.rs"]
 mod guest_authority;
@@ -880,6 +881,7 @@ mod invocation;
 #[path = "../crates/astrid-kernel/src/runtime_work/state.rs"]
 mod runtime_work_state;
 mod hosted_runtime_work;
+mod hosted_shutdown_outcomes;
 mod hosted_shutdown_collection;
 
 #[path = "../crates/astrid-kernel/src/kernel_router/install/env_edit.rs"]

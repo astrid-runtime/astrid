@@ -45,7 +45,7 @@ def consumer_defects():
             "ensures selected.0 == lease, select.ensures((lease,), selected.1),",
             "ensures selected.0 == lease,",
         ),
-        Path("verification/hosted_lease_model.rs"),
+        Path("verification/hosted_mount_listener.rs"),
     )
     yield (
         "mount shutdown can forget its connection fence",
@@ -65,7 +65,7 @@ def consumer_defects():
             "ensures matches.ensures((&admitted.2, &lease), task.is_some()),",
             "ensures true,",
         ),
-        Path("verification/hosted_lease_model.rs"),
+        Path("verification/hosted_mount_listener.rs"),
     )
     yield (
         "mount reply writer loses the dispatch lease binding",
@@ -335,7 +335,7 @@ def defects():
         ),
         (
             "shutdown producer receipt is lost before successful storage finalization",
-            Path("verification/hosted_runtime_work.rs"),
+            Path("verification/hosted_shutdown_outcomes.rs"),
             lambda text: replace_once(
                 text,
                 "        crate::retained_shutdown_outcome::record(&mut pending, error, |previous, _| previous);\n",
