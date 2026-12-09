@@ -908,3 +908,28 @@ async fn undelivered_mount_cleanup_survives_owning_runtime_drop() {
         "the kernel is released once, after cleanup"
     );
 }
+
+#[tokio::test]
+async fn saturated_projection_reference_count_refuses_another_handle() {
+    let projection = projection_with_cleanup(
+        Arc::new(|| Box::pin(async { panic!("failed retain cannot trigger cleanup") })),
+        false,
+    );
+    projection.refs.store(u64::MAX, Ordering::Release);
+    let key = test_key(0xC7);
+    let cache = Arc::new(tokio::sync::Mutex::new(ProjectionMap::new()));
+    let mut guard = cache.lock().await;
+    guard.insert(key, Arc::clone(&projection));
+
+    let Err(error) =
+        retain_locked_projection(Arc::clone(&projection), guard, Arc::clone(&cache), key)
+    else {
+        panic!("a saturated row cannot issue a new mount handle");
+    };
+    assert!(error.contains("reference count is exhausted"), "{error}");
+    assert_eq!(projection.refs.load(Ordering::Acquire), u64::MAX);
+    assert!(Arc::ptr_eq(
+        cache.lock().await.get(&key).expect("projection retained"),
+        &projection,
+    ));
+}
