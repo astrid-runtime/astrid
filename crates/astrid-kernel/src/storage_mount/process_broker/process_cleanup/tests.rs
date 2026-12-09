@@ -584,7 +584,6 @@ fn bind_ready_control_socket() -> (tempfile::TempDir, PathBuf, tokio::task::Join
     (socket_root, control_path, listener_task)
 }
 
-#[cfg(unix)]
 fn assert_launch_leases(launch: &RollbackLaunch, present: bool, reason: &str) {
     for mount_id in [
         launch.branch_lease.mount_id,
