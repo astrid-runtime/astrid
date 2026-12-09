@@ -75,8 +75,7 @@ pub(super) async fn cleanup_projection_state(
     if state.cleaned {
         return true;
     }
-    let Some(providers) = cleanup_progress::stopped(stop_projection_providers(&mut state).await)
-    else {
+    let Some(providers) = stop_projection_providers(&mut state).await else {
         return false;
     };
     let detachment = unmount_projection_mounts(&state).await;
@@ -110,23 +109,25 @@ pub(super) async fn cleanup_projection_state(
     state.cleaned
 }
 
-async fn stop_projection_providers(state: &mut ProjectionCleanupState) -> bool {
+async fn stop_projection_providers(
+    state: &mut ProjectionCleanupState,
+) -> Option<cleanup_progress::StoppedProviders> {
     let branch_stopped = stop_running_provider(&mut state.branch).await;
     let owner_stopped = stop_running_provider(&mut state.owner).await;
     let shared_stopped = match state.shared.as_mut() {
-        Some(shared) => stop_running_provider(shared).await,
-        None => true,
+        Some(shared) => Some(stop_running_provider(shared).await),
+        None => None,
     };
-    if branch_stopped && owner_stopped && shared_stopped {
-        return true;
+    let stopped = cleanup_progress::stopped(branch_stopped, owner_stopped, shared_stopped);
+    if stopped.is_none() {
+        tracing::error!(
+            branch_stopped,
+            owner_stopped,
+            ?shared_stopped,
+            "native process storage provider teardown failed; retaining private mount resources"
+        );
     }
-    tracing::error!(
-        branch_stopped,
-        owner_stopped,
-        shared_stopped,
-        "native process storage provider teardown failed; retaining private mount resources"
-    );
-    false
+    stopped
 }
 
 async fn stop_running_provider(provider: &mut RunningProvider) -> bool {

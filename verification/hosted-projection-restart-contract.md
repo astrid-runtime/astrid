@@ -311,8 +311,10 @@ The production teardown loop records the result for the workspace, home
 and any shared mount in one checked detachment state. Each successful
 inspection preserves an earlier failure, and a failed inspection blocks
 creation of the unmounted receipt. Lease retirement requires that receipt
-after provider shutdown. The native iterator supplies the projection's
-mountpoints and the OS adapters supply their detachment observations.
+after provider shutdown. The checked stop gate requires positive stop
+observations from workspace and owner, plus the Fleet provider when issued.
+The native code supplies each role's stop observation, the projection's
+mountpoint iterator, and the OS detachment observations.
 
 The detachment receipt captures the projection root from the locked
 cleanup state. The lease retirement gate carries that root into the

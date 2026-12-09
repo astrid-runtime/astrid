@@ -7,6 +7,13 @@ from .common import edit_function, replace_once
 def defects():
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "Projection cleanup may proceed despite a Fleet provider stop failure",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
+        lambda text: replace_once(text, "    if workspace && owner && shared != Some(false) {",
+                                  "    if workspace && owner {"),
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
+    )
+    yield (
         "Projection retry may clear its fence before cache removal",
         projection_release,
         lambda text: replace_once(

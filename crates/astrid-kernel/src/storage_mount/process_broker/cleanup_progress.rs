@@ -22,10 +22,16 @@ pub(super) fn publication_state<E>(observed: Result<(), E>) -> (state: (bool, Re
     (observed.is_err(), observed)
 }
 
-pub(super) fn stopped(observed: bool) -> (step: Option<StoppedProviders>)
-    ensures step.is_some() == observed,
+/// Both mandatory providers and any issued Fleet provider must have stopped.
+pub(super) fn stopped(workspace: bool, owner: bool, shared: Option<bool>)
+    -> (step: Option<StoppedProviders>)
+    ensures step.is_some() == (workspace && owner && shared != Some(false)),
 {
-    if observed { Some(StoppedProviders { _private: () }) } else { None }
+    if workspace && owner && shared != Some(false) {
+        Some(StoppedProviders { _private: () })
+    } else {
+        None
+    }
 }
 
 /// Accumulate detachment observations without discarding an earlier refusal.
@@ -150,11 +156,11 @@ pub(super) fn inspect_unmount<P: ?Sized, E, Inspect, Deadline>(
 
 #[cfg(verus_keep_ghost)]
 fn cleanup_requires_each_native_observation(
-    providers: bool, mounts: bool, leases: bool, root: bool,
+    workspace: bool, owner: bool, shared: Option<bool>, mounts: bool, leases: bool, root: bool,
 ) -> (cleaned: bool)
-    ensures cleaned == (providers && mounts && leases && root),
+    ensures cleaned == (workspace && owner && shared != Some(false) && mounts && leases && root),
 {
-    let Some(step) = stopped(providers) else { return false; };
+    let Some(step) = stopped(workspace, owner, shared) else { return false; };
     let mut detachment = DetachmentCheck::new();
     detachment.observe(&if mounts { Ok(()) } else { Err(()) });
     let Some(step) = unmounted(&step, detachment, &root) else { return false; };
