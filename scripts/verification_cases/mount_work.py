@@ -227,6 +227,17 @@ def consumer_defects():
         Path("verification/hosted_lease_model.rs"),
     )
     yield (
+        "projection snapshot row loses its requested lease identity",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+        lambda source: replace_once(
+            source,
+            "            && if id == *expected { result == Ok(Some(value)) }\n"
+            "               else { result matches Err(error) && mismatch.ensures((), error) },",
+            "            && true,",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
         "mount refusal envelope can bypass the live lease check",
         Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
         lambda source: replace_once(

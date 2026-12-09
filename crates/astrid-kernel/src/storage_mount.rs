@@ -618,16 +618,15 @@ async fn retire_projection_mounts(
     let snapshot = {
         let _issues = kernel.pending_mount_issues.lock();
         let lookup = |id: StorageMountId| {
-            let Some(row) = kernel.storage_mounts.get(&id) else {
-                return Ok(None);
-            };
-            lease_authority::shutdown::check_retirement(
+            lease_authority::shutdown::check_projection_row(
                 &id,
-                Ok(Arc::clone(row.value())),
+                kernel
+                    .storage_mounts
+                    .get(&id)
+                    .map(|row| Arc::clone(row.value())),
                 |lease| lease.issued.scope.id,
                 || format!("storage mount registry row {id} has a different lease identity"),
             )
-            .map(Some)
         };
         let branch = lease_authority::shutdown::projection_slot(ids[0], lookup)?;
         let owner = lease_authority::shutdown::projection_slot(ids[1], lookup)?;

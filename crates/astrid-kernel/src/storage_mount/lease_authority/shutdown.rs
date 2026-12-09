@@ -113,6 +113,30 @@ pub(crate) fn projection_slot<I, L, E, Read: FnOnce(I) -> Result<Option<L>,E>>(
     }
 }
 
+/// Bind an observed registry allocation to the requested mount identity.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn check_projection_row<I: Eq, L, E, Subject, Mismatch>(
+    expected: &I, row: Option<L>, subject: Subject, mismatch: Mismatch,
+) -> (result: Result<Option<L>, E>)
+    where Subject: FnOnce(&L) -> I, Mismatch: FnOnce() -> E,
+    requires vstd::laws_eq::obeys_concrete_eq::<I>(),
+        row matches Some(ref value) ==> subject.requires((value,)),
+        row matches Some(ref value) ==> forall|id: I| subject.ensures((value,), id)
+            && id != *expected ==> mismatch.requires(()),
+    ensures match row {
+        None => result == Ok(None),
+        Some(value) => exists|id: I| subject.ensures((&value,), id)
+            && if id == *expected { result == Ok(Some(value)) }
+               else { result matches Err(error) && mismatch.ensures((), error) },
+    },
+{
+    let Some(value) = row else { return Ok(None); };
+    match check_retirement(expected, Ok(value), subject, mismatch) {
+        Ok(selected) => Ok(Some(selected)),
+        Err(error) => Err(error),
+    }
+}
+
 /// Append every present lease in role order after a successful snapshot.
 pub(crate) fn projection_snapshot<L>(branch: Option<L>, owner: Option<L>, shared: Option<L>)
     -> (snapshot: Vec<L>)

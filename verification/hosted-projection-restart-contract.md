@@ -295,5 +295,7 @@ Projection retirement resolves the workspace, home and optional shared
 lease IDs in role order. The proof composes those lookups with the
 production snapshot builder and sealing loop. A slot with no issued ID
 contributes no lease, and every returned allocation is sealed before
-the asynchronous retirement loop begins. Native lookup must still
-bind each returned allocation to the requested registry identity.
+the asynchronous retirement loop begins. The checked row adapter
+compares the allocation's embedded lease ID with the requested registry
+key and refuses a mismatch. Native code supplies the observed row and
+extracts its immutable identity.

@@ -293,6 +293,32 @@ fn seal_all_observed_projection_leases<Seal>(
     seal_snapshot(leases, seal)
 }
 
+// A registry entry with the wrong embedded ID cannot join the snapshot.
+fn projection_slot_keeps_requested_identity(
+    requested: Option<u64>, observed: Option<(u64, u64)>, mismatch: u64,
+) -> (result: Result<Option<(u64, u64)>, u64>)
+    ensures result == match (requested, observed) {
+        (Some(id), Some(row)) => if row.0 == id { Ok(Some(row)) } else { Err(mismatch) },
+        _ => Ok(None),
+    },
+{
+    use crate::mount_shutdown::{check_projection_row, projection_slot};
+    projection_slot(requested,
+        |id: u64| -> (selected: Result<Option<(u64, u64)>, u64>)
+            requires requested == Some(id),
+            ensures selected == match observed {
+                Some(row) => if row.0 == id { Ok(Some(row)) } else { Err(mismatch) },
+                None => Ok(None),
+            },
+        {
+            check_projection_row(&id, observed,
+                |row: &(u64, u64)| -> (subject: u64) ensures subject == row.0 { row.0 },
+                || -> (error: u64) ensures error == mismatch { mismatch },
+            )
+        },
+    )
+}
+
 // A mismatched retirement receipt is still a refusal at root cleanup.
 fn mismatched_projection_retirement_cannot_remove_root(
     detached: crate::process_cleanup_progress::UnmountedProjection<u64>,
