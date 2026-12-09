@@ -106,11 +106,22 @@ async fn unmount_projection_mounts(state: &ProjectionCleanupState) -> bool {
     let mut ok = true;
     for mountpoint in projection_mountpoints(state) {
         if let Err(error) = ensure_unmounted(mountpoint).await {
-            tracing::error!(
-                %error,
-                mountpoint = %mountpoint.display(),
-                "failed to unmount process storage projection"
-            );
+            cfg_select! {
+                windows => {
+                    tracing::error!(
+                        %error,
+                        mountpoint = %mountpoint.display(),
+                        "projection mountpoint is still a reparse point after the unmount step"
+                    );
+                }
+                _ => {
+                    tracing::error!(
+                        %error,
+                        mountpoint = %mountpoint.display(),
+                        "failed to unmount process storage projection"
+                    );
+                }
+            }
             ok = false;
         }
     }
@@ -165,10 +176,16 @@ async fn ensure_unmounted(mountpoint: &Path) -> Result<(), String> {
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err(format!(
-                "projection mountpoint remains mounted: {}",
-                mountpoint.display()
-            ));
+            return Err(cfg_select! {
+                windows => format!(
+                    "projection mountpoint is still a reparse point after the unmount step: {}",
+                    mountpoint.display()
+                ),
+                _ => format!(
+                    "projection mountpoint remains mounted: {}",
+                    mountpoint.display()
+                ),
+            });
         }
         tokio::time::sleep(UNMOUNT_CONFIRM_INTERVAL).await;
     }
