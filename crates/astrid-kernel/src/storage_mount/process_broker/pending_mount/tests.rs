@@ -277,30 +277,73 @@ async fn lost_fallback_executor_reports_interrupted_projection_cleanup() {
 
 #[tokio::test]
 async fn unsuccessful_projection_teardown_records_interruption_before_draining() {
+    use super::super::{
+        CachedProcessProjection, ProcessProjectionKey, ProjectionMap, projection_mount,
+    };
+    use astrid_storage::principal_state::RuntimeLifecycleGuard;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
     let temporary = tempfile::tempdir().expect("temporary runtime home");
     let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let finalizer = RuntimeLifecycleGuard::acquire(&home).expect("runtime lifecycle guard");
     let kernel = crate::test_kernel_with_home(home).await;
     let admission = CleanupAdmission::new(
         Arc::clone(&kernel),
         kernel.runtime_work.admit_owned().expect("mount admission"),
     );
-    let mount = astrid_capsule::context::ProcessStorageMount::new_tracked(
-        "workspace".into(),
-        "owner".into(),
-        || Box::pin(async { false }),
-    );
+    let principal_uid = astrid_core::PrincipalUid::from_bytes([0x61; 32]);
+    let key = ProcessProjectionKey {
+        principal_uid,
+        owner: super::super::StateOwner::Principal(principal_uid),
+        branch: astrid_core::WorkspaceUid::from_bytes([0x62; 16]),
+        read_write: true,
+    };
+    let projection = Arc::new(CachedProcessProjection {
+        observe_providers: Box::new(|| Ok(())),
+        workspace_mountpoint: temporary.path().join("workspace"),
+        home_mountpoint: temporary.path().join("owner"),
+        fleet_shared_mountpoint: None,
+        refs: AtomicU64::new(1),
+        closing: AtomicBool::new(false),
+        cleanup_failed: AtomicBool::new(false),
+        cleanup: Arc::new(|| Box::pin(async { false })),
+    });
+    let cache = Arc::new(tokio::sync::Mutex::new(ProjectionMap::from([(
+        key,
+        Arc::clone(&projection),
+    )])));
+    let mount = projection_mount(Arc::clone(&projection), Arc::clone(&cache), key);
 
     await_undelivered_mount(mount, admission).await;
-    tokio::time::timeout(
+    assert!(projection.cleanup_failed.load(Ordering::Acquire));
+    assert!(projection.closing.load(Ordering::Acquire));
+    assert!(Arc::ptr_eq(
+        cache
+            .lock()
+            .await
+            .get(&key)
+            .expect("retain failed projection"),
+        &projection
+    ));
+
+    let shutdown = tokio::time::timeout(
         std::time::Duration::from_secs(3),
-        kernel.runtime_work.close(),
+        kernel.shutdown_retain_pending(None),
     )
     .await
-    .expect("cleanup releases admission");
+    .expect("cleanup releases admission")
+    .expect("retain shutdown custody");
+    let receipt = shutdown
+        .handoff_for_finalization()
+        .expect("finalization receipt");
+    let error = finalizer
+        .finish_retained(receipt)
+        .expect_err("shutdown reports failed projection cleanup");
     assert!(
-        kernel
-            .projection_cleanup_interrupted
-            .load(std::sync::atomic::Ordering::Acquire)
+        error
+            .to_string()
+            .contains("process storage projection cleanup was interrupted"),
+        "{error}"
     );
 }
 
