@@ -2,6 +2,16 @@
 
 use super::*;
 
+fn listener_lifecycle(
+    bus: &Arc<EventBus>,
+    publisher: Arc<ClientLifecyclePublisher>,
+) -> LifecycleBus {
+    LifecycleBus {
+        bus: Arc::clone(bus),
+        publisher,
+    }
+}
+
 #[derive(Debug)]
 struct BlockedDelivery(Arc<tokio::sync::Semaphore>);
 
@@ -114,7 +124,7 @@ impl astrid_events::EventDeliveryAdmitter for BlockedPromptDelivery {
 
 #[tokio::test]
 async fn socket_answers_delivered_approval_while_ordinary_input_is_blocked() {
-    let bus = Arc::new(EventBus::new());
+    let (bus, publisher) = test_lifecycle_parts();
     let registry = egress::Registry::install(&bus);
     let owner = RequestOwnerId::generate();
     let identity = AuthenticatedIdentity {
@@ -137,7 +147,7 @@ async fn socket_answers_delivered_approval_while_ordinary_input_is_blocked() {
     let task = tokio::spawn(serve_connection(
         server,
         identity,
-        bus.clone(),
+        listener_lifecycle(&bus, publisher),
         receiver,
         watch,
         admission,
@@ -510,7 +520,7 @@ impl astrid_events::EventDeliveryAdmitter for PendingDelivery {
 #[tokio::test]
 async fn pending_socket_admission_drains_egress_and_releases_on_eof_or_shutdown() {
     for shutdown_requested in [false, true] {
-        let bus = Arc::new(EventBus::new());
+        let (bus, publisher) = test_lifecycle_parts();
         let registry = egress::Registry::install(&bus);
         let identity = AuthenticatedIdentity {
             principal: PrincipalId::new("alice").unwrap(),
@@ -536,7 +546,7 @@ async fn pending_socket_admission_drains_egress_and_releases_on_eof_or_shutdown(
         let task = tokio::spawn(serve_connection(
             server,
             identity,
-            bus.clone(),
+            listener_lifecycle(&bus, publisher),
             receiver,
             watch,
             admission,
@@ -1011,7 +1021,7 @@ async fn active_cancellation_preserves_blocked_management_and_human_reply() {
 
 #[tokio::test]
 async fn socket_cancels_active_turn_with_both_other_input_slots_blocked() {
-    let bus = Arc::new(EventBus::new());
+    let (bus, publisher) = test_lifecycle_parts();
     let registry = egress::Registry::install(&bus);
     let identity = AuthenticatedIdentity {
         principal: PrincipalId::new("alice").unwrap(),
@@ -1049,7 +1059,7 @@ async fn socket_cancels_active_turn_with_both_other_input_slots_blocked() {
     let task = tokio::spawn(serve_connection(
         server,
         identity,
-        bus.clone(),
+        listener_lifecycle(&bus, publisher),
         receiver,
         watch,
         admission,
@@ -1188,7 +1198,7 @@ async fn ready_cancellation_settles_buffered_prompt_before_management_frame() {
 }
 
 async fn assert_buffered_prompt_after_cancel(extra_frame: bool) {
-    let bus = Arc::new(EventBus::new());
+    let (bus, publisher) = test_lifecycle_parts();
     let registry = egress::Registry::install(&bus);
     let identity = AuthenticatedIdentity {
         principal: PrincipalId::new("alice").unwrap(),
@@ -1224,7 +1234,7 @@ async fn assert_buffered_prompt_after_cancel(extra_frame: bool) {
     let task = tokio::spawn(serve_connection(
         server,
         identity,
-        bus.clone(),
+        listener_lifecycle(&bus, publisher),
         receiver,
         watch,
         admission,
