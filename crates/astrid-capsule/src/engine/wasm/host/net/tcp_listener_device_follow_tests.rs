@@ -518,7 +518,7 @@ async fn permit_wait_does_not_hold_the_device_session() {
 /// Poll `retire` once, with this task's waker, so the signal is sent while
 /// `release` still holds the session. A noop waker would not wake the poll
 /// that waits for the session to drop.
-async fn release_after_retire_is_signalled<T>(
+pub(super) async fn release_after_retire_is_signalled<T>(
     retire: impl std::future::Future<Output = T>,
     release: impl FnOnce(),
 ) -> T {
@@ -646,7 +646,7 @@ async fn listener_effect_retired_before_the_race_is_denied() {
 ///
 /// `retire` sends the signal before its first await. Polling once leaves the
 /// session marked retired while the poll that holds it can still finish.
-fn signal_device_retirement(
+pub(super) fn signal_device_retirement(
     sessions: astrid_core::profile::device_sessions::DeviceSessions,
     principal: astrid_core::PrincipalId,
     key: astrid_core::profile::DeviceKeyId,

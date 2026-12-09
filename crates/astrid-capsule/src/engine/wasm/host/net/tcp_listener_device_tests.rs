@@ -26,6 +26,8 @@ pub(super) struct AcceptAudit {
     allowed: Mutex<usize>,
     /// Local endpoint, peer, and reason.
     refusals: Mutex<Vec<(String, String, String)>>,
+    /// Peer and reason of each `NetAccept` failure.
+    pub(super) failures: Mutex<Vec<(String, String)>>,
 }
 
 impl HostAuditSink for AcceptAudit {
@@ -58,7 +60,11 @@ impl HostAuditSink for AcceptAudit {
                     peer_addr.to_owned(),
                     reason.to_owned(),
                 )),
-            _ => {},
+            HostAuditOutcome::Failed(reason) => self
+                .failures
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((peer_addr.to_owned(), reason.to_owned())),
         }
     }
 }

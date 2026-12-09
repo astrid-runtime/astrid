@@ -8,28 +8,17 @@ use std::sync::atomic::Ordering;
 use wasmtime::component::Resource;
 
 use super::MAX_ACTIVE_STREAMS;
+use super::tcp_listener_device_follow_tests::{
+    release_after_retire_is_signalled, signal_device_retirement,
+};
 use super::tcp_listener_device_tests::{
-    PARK_BOUND, arm_gate, pending_published, prepare, prepare_idle,
+    PARK_BOUND, arm_gate, pending_published, prepare, prepare_idle, reserve_queued,
 };
 use crate::engine::wasm::bindings::astrid::io::poll::{
-    ErrorCode as PollErrorCode, Host as PollHost,
+    ErrorCode as PollErrorCode, Host as PollHost, HostPollable, Pollable,
 };
 use crate::engine::wasm::bindings::astrid::net::host::{Host as _, HostTcpListener};
 use crate::engine::wasm::host_state::PollCallerStamp;
-
-fn signal_device_retirement(
-    sessions: astrid_core::profile::device_sessions::DeviceSessions,
-    principal: astrid_core::PrincipalId,
-    key: astrid_core::profile::DeviceKeyId,
-) {
-    let mut retire = std::pin::pin!(sessions.retire(&principal, &key));
-    let waker = std::task::Waker::noop();
-    let mut context = std::task::Context::from_waker(waker);
-    match std::future::Future::poll(retire.as_mut(), &mut context) {
-        std::task::Poll::Ready(result) => result.expect("retire device"),
-        std::task::Poll::Pending => {},
-    }
-}
 
 fn arm_retirement_after_reserved(prepared: &mut super::tcp_listener_device_tests::Prepared) {
     let sessions = prepared.state.device_sessions.clone();
@@ -110,6 +99,13 @@ async fn quota_closed_accept_is_not_a_retirement_denial() {
         .state
         .capsule_net_stream_count
         .store(MAX_ACTIVE_STREAMS, Ordering::Release);
+    let peer = prepared
+        .client
+        .as_ref()
+        .expect("queued client")
+        .local_addr()
+        .expect("peer address")
+        .to_string();
     let pollable = HostTcpListener::subscribe_readiness(
         &mut prepared.state,
         Resource::new_borrow(prepared.rep),
@@ -143,6 +139,16 @@ async fn quota_closed_accept_is_not_a_retirement_denial() {
         "quota close charged another stream"
     );
     assert_eq!(
+        prepared
+            .audit
+            .failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone(),
+        vec![(peer, "network stream quota exceeded".to_string())],
+        "quota close must still record the failed accept"
+    );
+    assert_eq!(
         prepared.audit.endpoint_denials(),
         Vec::<(String, String, String)>::new(),
         "quota-closed accept was audited as unaccepted"
@@ -156,6 +162,151 @@ async fn quota_closed_accept_is_not_a_retirement_denial() {
     .await
     .expect("retire did not finish after the poll dropped the session")
     .expect("retire device");
+    let _ = (prepared.listener, prepared.client, pollable);
+}
+
+/// Two readiness subscriptions, one queued client, the stream quota full.
+///
+/// The lower subscription accepts, and the quota closes the socket, so the
+/// slot stays empty. Nothing is reserved when the upper subscription meets
+/// retirement. Remembering the dropped note until the next publish is the
+/// only thing that keeps that accepted peer out of the denial.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn second_subscription_does_not_deny_a_quota_closed_accept() {
+    let mut prepared = prepare().await;
+    prepared
+        .state
+        .capsule_net_stream_count
+        .store(MAX_ACTIVE_STREAMS, Ordering::Release);
+    let listener_rep = prepared.rep;
+    let peer = prepared
+        .client
+        .as_ref()
+        .expect("queued client")
+        .local_addr()
+        .expect("peer address")
+        .to_string();
+    let mut reps = Vec::new();
+    for _ in 0..2 {
+        reps.push(
+            HostTcpListener::subscribe_readiness(
+                &mut prepared.state,
+                Resource::new_borrow(listener_rep),
+            )
+            .expect("readiness")
+            .rep(),
+        );
+    }
+    assert!(reps[0] < reps[1], "lower subscription is not visited first");
+    arm_retirement_after_reserved(&mut prepared);
+    let mut state = prepared.state;
+    let call = tokio::spawn(async move {
+        let resources = reps.into_iter().map(Resource::new_borrow).collect();
+        let result = tokio::task::block_in_place(|| PollHost::poll(&mut state, resources));
+        (state, result)
+    });
+    let (state, result) = tokio::time::timeout(PARK_BOUND, call)
+        .await
+        .expect("second subscription did not finish")
+        .expect("poll task");
+    assert!(
+        matches!(result, Err(PollErrorCode::Unknown(ref message)) if message == "caller device is not current"),
+        "retirement after a quota close returned {result:?}"
+    );
+    assert!(
+        !pending_published(&state, listener_rep),
+        "quota close reserved a socket"
+    );
+    assert_eq!(
+        state.capsule_net_stream_count.load(Ordering::Acquire),
+        MAX_ACTIVE_STREAMS,
+        "quota close charged another stream"
+    );
+    assert_eq!(
+        prepared
+            .audit
+            .failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone(),
+        vec![(peer, "network stream quota exceeded".to_string())],
+        "quota close must still record the failed accept"
+    );
+    assert_eq!(
+        prepared.audit.endpoint_denials(),
+        Vec::<(String, String, String)>::new(),
+        "quota-closed accept was audited as a retirement denial"
+    );
+    tokio::time::timeout(
+        PARK_BOUND,
+        state
+            .device_sessions
+            .retire(&prepared.principal, &prepared.key),
+    )
+    .await
+    .expect("retire did not finish after the poll dropped the session")
+    .expect("retire device");
+    let _ = (prepared.listener, prepared.client);
+}
+
+/// A reservation outlives the poll that made it, and so does its bookkeeping.
+///
+/// `ready` publishes a fresh caller before it polls, which forgets the
+/// listeners dropped in the earlier poll. Only the held slot then says the
+/// peer was accepted. Retirement signalled in that ready's pause must end
+/// the watch, report not ready as for an idle listener, and record nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ready_retirement_keeps_an_earlier_poll_reservation_out_of_the_denial() {
+    let mut prepared = prepare().await;
+    reserve_queued(&mut prepared.state, prepared.rep);
+    let pollable = HostTcpListener::subscribe_readiness(
+        &mut prepared.state,
+        Resource::new_borrow(prepared.rep),
+    )
+    .expect("readiness");
+    let poll_rep = pollable.rep();
+    let stamp = std::sync::Arc::clone(&prepared.state.poll_caller);
+    PollCallerStamp::arm_ready_pause(&stamp);
+    let sessions = prepared.state.device_sessions.clone();
+    let principal = prepared.principal.clone();
+    let key = prepared.key.clone();
+    let listener_rep = prepared.rep;
+    let mut state = prepared.state;
+    let call = tokio::spawn(async move {
+        let ready = tokio::task::block_in_place(|| {
+            HostPollable::ready(&mut state, Resource::<Pollable>::new_borrow(poll_rep))
+        });
+        (state, ready)
+    });
+    tokio::time::timeout(PARK_BOUND, PollCallerStamp::wait_ready_pause(&stamp))
+        .await
+        .expect("ready did not publish the device session");
+    let retired = release_after_retire_is_signalled(
+        async move {
+            sessions
+                .retire(&principal, &key)
+                .await
+                .expect("retire device");
+        },
+        || PollCallerStamp::release_ready_pause(&stamp),
+    );
+    let ((), ended) = tokio::time::timeout(PARK_BOUND, async { tokio::join!(retired, call) })
+        .await
+        .expect("retire and ready did not both finish");
+    let (state, ready) = ended.expect("ready task");
+    assert!(
+        !ready,
+        "a reserved socket let readiness report ready under retirement"
+    );
+    assert!(
+        pending_published(&state, listener_rep),
+        "retirement released the reserved socket early"
+    );
+    assert_eq!(
+        prepared.audit.endpoint_denials(),
+        Vec::<(String, String, String)>::new(),
+        "a socket reserved by an earlier poll was audited as unaccepted"
+    );
     let _ = (prepared.listener, prepared.client, pollable);
 }
 
