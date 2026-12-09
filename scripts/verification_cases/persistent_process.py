@@ -7,6 +7,12 @@ from .common import edit_function, replace_once
 def defects():
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "Detached projection lease selection loses its original subject",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
+        lambda text: replace_once(text, "        ensures *subject == self.root(),", "        ensures true,"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "Projection detachment loses the original stopped root",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
         lambda text: replace_once(

@@ -13,6 +13,12 @@ impl<R> StoppedProviders<R> {
 
 impl<R> UnmountedProjection<R> {
     pub(super) closed spec fn root(&self) -> R { self.root }
+
+    pub(super) fn subject(&self) -> (subject: &R)
+        ensures *subject == self.root(),
+    {
+        &self.root
+    }
 }
 
 impl<R> RevokedProjection<R> {

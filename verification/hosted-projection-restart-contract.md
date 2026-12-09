@@ -313,8 +313,10 @@ inspection preserves an earlier failure, and a failed inspection blocks
 creation of the unmounted receipt. Lease retirement requires that receipt
 after provider shutdown. The checked stop gate requires positive stop
 observations from workspace and owner, plus the Fleet provider when issued.
-The stop receipt captures the original root under the cleanup lock.
-Detachment and revocation carry it forward to native removal. The native
+The stop receipt captures the original root and the workspace, owner,
+and optional Fleet lease IDs under the cleanup lock. Detachment passes
+those exact IDs to lease retirement. On success the receipt also passes
+the original root to native removal. The native
 code supplies the role observations, mountpoint iterator, and OS detachment
 observations.
 

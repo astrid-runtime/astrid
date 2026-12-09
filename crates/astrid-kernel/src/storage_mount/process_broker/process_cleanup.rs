@@ -68,6 +68,13 @@ impl ProjectionCleanupState {
     }
 }
 
+struct ProjectionRetirementSubject {
+    root: PathBuf,
+    branch: StorageMountId,
+    owner: Option<StorageMountId>,
+    shared: Option<StorageMountId>,
+}
+
 pub(super) async fn cleanup_projection_state(
     cleanup_state: Arc<tokio::sync::Mutex<ProjectionCleanupState>>,
 ) -> bool {
@@ -86,8 +93,9 @@ pub(super) async fn cleanup_projection_state(
         tracing::error!("kernel shut down before process storage projection leases were revoked");
         return false;
     };
+    let subject = unmounted.subject();
     let revocation =
-        retire_projection_mounts(&kernel, state.branch_id, state.owner_id, state.shared_id).await;
+        retire_projection_mounts(&kernel, subject.branch, subject.owner, subject.shared).await;
     let revoked = match cleanup_progress::revoked(unmounted, revocation) {
         Ok(receipt) => receipt,
         Err(error) => {
@@ -99,7 +107,8 @@ pub(super) async fn cleanup_projection_state(
             return false;
         },
     };
-    let removed = cleanup_progress::remove_root(revoked, std::fs::remove_dir_all);
+    let removed =
+        cleanup_progress::remove_root(revoked, |subject| std::fs::remove_dir_all(subject.root));
     if let Err(error) = cleanup_progress::record_root_cleanup(&mut state.cleaned, removed) {
         tracing::error!(%error, "failed to remove process storage projection root");
         return false;
@@ -109,7 +118,7 @@ pub(super) async fn cleanup_projection_state(
 
 async fn stop_projection_providers(
     state: &mut ProjectionCleanupState,
-) -> Option<cleanup_progress::StoppedProviders<PathBuf>> {
+) -> Option<cleanup_progress::StoppedProviders<ProjectionRetirementSubject>> {
     let branch_stopped = stop_running_provider(&mut state.branch).await;
     let owner_stopped = stop_running_provider(&mut state.owner).await;
     let shared_stopped = match state.shared.as_mut() {
@@ -117,7 +126,12 @@ async fn stop_projection_providers(
         None => None,
     };
     let stopped = cleanup_progress::stopped(
-        state.mount_root.clone(),
+        ProjectionRetirementSubject {
+            root: state.mount_root.clone(),
+            branch: state.branch_id,
+            owner: state.owner_id,
+            shared: state.shared_id,
+        },
         branch_stopped,
         owner_stopped,
         shared_stopped,

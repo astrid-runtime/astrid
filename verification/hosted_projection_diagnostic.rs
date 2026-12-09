@@ -315,6 +315,19 @@ fn stopped_projection_keeps_its_root_through_removal<R, E, Remove: FnOnce(R) -> 
     remove_root(retired, remove)
 }
 
+// Retirement observes the lease roles bound to the original stopped projection.
+fn detached_projection_keeps_exact_lease_roles(
+    root: u64, workspace: u64, owner: Option<u64>, shared: Option<u64>,
+) -> (ids: [Option<u64>; 3])
+    ensures ids@[0] == Some(workspace), ids@[1] == owner, ids@[2] == shared,
+{
+    use crate::process_cleanup_progress::{DetachmentCheck, stopped, unmounted};
+    let stopped = stopped((root, workspace, owner, shared), true, true, None).unwrap();
+    let detached = unmounted(stopped, DetachmentCheck::new()).unwrap();
+    let subject = detached.subject();
+    crate::mount_shutdown::projection_ids(subject.1, subject.2, subject.3)
+}
+
 fn authorized_catalog_read<P, R, F: FnOnce(([u8; 32], P)) -> R>(
     alias: &[u8],
     owner: &[u8; 32],
