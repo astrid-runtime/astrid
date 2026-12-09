@@ -290,3 +290,10 @@ selected row only after successful cleanup and a matching observation.
 The cache mutex spans the native pointer comparison and keyed removal,
 so a replacement row remains in the cache. Retry clears the selected
 row's cleanup fence only within that removal callback.
+
+Projection retirement resolves the workspace, home and optional shared
+lease IDs in role order. The proof composes those lookups with the
+production snapshot builder and sealing loop. A slot with no issued ID
+contributes no lease, and every returned allocation is sealed before
+the asynchronous retirement loop begins. Native lookup must still
+bind each returned allocation to the requested registry identity.

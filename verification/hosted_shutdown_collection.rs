@@ -253,6 +253,46 @@ fn poll_restart_credential_refusal(
     )
 }
 
+// Snapshot all issued roles before retiring any one of them. An absent
+// registry entry contributes no allocation. Every retained row is sealed.
+fn seal_all_observed_projection_leases<Seal>(
+    branch_id: u64, owner_id: Option<u64>, shared_id: Option<u64>,
+    branch: Option<u64>, owner: Option<u64>, shared: Option<u64>, seal: Seal,
+) -> (sealed: Vec<u64>)
+    where Seal: Fn(&u64),
+    requires owner_id.is_none() ==> owner.is_none(),
+        shared_id.is_none() ==> shared.is_none(),
+        forall|row: u64| (branch == Some(row) || owner == Some(row) || shared == Some(row))
+            ==> seal.requires((&row,)),
+    ensures sealed@ == crate::mount_shutdown::option_entries(branch)
+            + crate::mount_shutdown::option_entries(owner) + crate::mount_shutdown::option_entries(shared),
+        forall|i: int| 0 <= i < sealed@.len() ==> seal.ensures((&sealed[i],), ()),
+{
+    use crate::mount_shutdown::*;
+    let ids = projection_ids(branch_id, owner_id, shared_id);
+    let selected_branch = projection_slot(ids[0],
+        |id: u64| -> (record: Result<Option<u64>, ()>)
+            requires id == branch_id,
+            ensures record == Ok(branch)
+        { Ok(branch) }).unwrap();
+    let selected_owner = projection_slot(ids[1],
+        |id: u64| -> (record: Result<Option<u64>, ()>)
+            requires owner_id == Some(id),
+            ensures record == Ok(owner)
+        { Ok(owner) }).unwrap();
+    let selected_shared = projection_slot(ids[2],
+        |id: u64| -> (record: Result<Option<u64>, ()>)
+            requires shared_id == Some(id),
+            ensures record == Ok(shared)
+        { Ok(shared) }).unwrap();
+    let leases = projection_snapshot(selected_branch, selected_owner, selected_shared);
+    assert forall|i: int| 0 <= i < leases@.len() implies seal.requires((&leases[i],)) by {
+        assert(leases@[i] == leases[i]);
+        assert(branch == Some(leases[i]) || owner == Some(leases[i]) || shared == Some(leases[i]));
+    };
+    seal_snapshot(leases, seal)
+}
+
 // A mismatched retirement receipt is still a refusal at root cleanup.
 fn mismatched_projection_retirement_cannot_remove_root(
     detached: crate::process_cleanup_progress::UnmountedProjection<u64>,
