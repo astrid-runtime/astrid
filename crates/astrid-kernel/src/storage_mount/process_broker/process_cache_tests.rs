@@ -704,11 +704,24 @@ async fn cancelled_request_returns_at_the_first_abandon_check() {
 /// That retry is the await between the checks that releases the projection
 /// lock. Holding the lock across the retry's re-acquire, aborting the caller,
 /// then releasing the lock is the same sequence as the first return, at the
-/// second acquisition.
+/// second acquisition. The pre-lease pause is not taken on that return. It is
+/// there so a missing check cannot slip through: shutdown refuses the branch
+/// lease, which would otherwise finish with no provider and no mount, and the
+/// pause holds the admission instead.
 #[cfg(unix)]
 async fn cancelled_request_returns_at_the_second_abandon_check() {
     let fixture = ProjectionFailureFixture::open(false).await;
     fixture.broker.install_test_launcher(0);
+    let (entered, pause) = tokio::sync::oneshot::channel();
+    let (_resume, wait) = tokio::sync::oneshot::channel();
+    *fixture.broker.launch_pause.lock().expect("launch pause") = Some(LaunchPause {
+        stage: LaunchStage::BeforeLease,
+        entered,
+        resume: wait,
+    });
+    // The pause must stay parked. Reaching it means admission was not refused
+    // at the second check.
+    let _pause = pause;
     let key = bound_projection_key(&fixture).await;
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
     let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
