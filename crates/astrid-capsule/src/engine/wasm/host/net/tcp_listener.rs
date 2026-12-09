@@ -14,7 +14,7 @@ use std::sync::atomic::Ordering;
 mod stream_table;
 
 use async_trait::async_trait;
-use wasmtime::component::{Resource, ResourceTableError};
+use wasmtime::component::Resource;
 use wasmtime_wasi::p2::{DynPollable, Pollable, subscribe};
 
 use astrid_core::profile::device_sessions::DeviceSession;
@@ -615,7 +615,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use wasmtime::component::Resource;
+    use wasmtime::component::{Resource, ResourceTableError};
 
     use super::*;
     use crate::engine::wasm::bindings::astrid::net::host::{
