@@ -280,7 +280,12 @@ fn drained_receipt_snapshot_binds_exact_bytes_and_exited_instances() {
         "drained receipt checkpoint differs from reclaim intent"
     );
     reopened.shared = None;
-    let oversized = vec![b' '; super::super::MAX_PROVIDER_RECEIPT_BYTES as usize + 1];
+    let oversized = vec![
+        b' ';
+        usize::try_from(super::super::MAX_PROVIDER_RECEIPT_BYTES)
+            .unwrap()
+            .strict_add(1)
+    ];
     let saved_workspace = std::mem::replace(&mut reopened.workspace, oversized);
     let Err(oversized_receipt) = reopened.validate(projection, Some(&intent)) else {
         panic!("oversized provider receipt was accepted");
@@ -451,9 +456,9 @@ fn assert_unix_receipt_replay(
     platform_fs::atomic_write_private_file(&intent, &supplied_intent).unwrap();
 
     let retained_parent = directory.with_extension("retained");
-    let checks = std::cell::Cell::new(0);
+    let checks = std::cell::Cell::new(0u8);
     let replaced = resume_unix_receipts(directory, projection, || {
-        checks.set(checks.get() + 1);
+        checks.set(checks.get().strict_add(1));
         if checks.get() == 2 {
             std::fs::rename(directory, &retained_parent)?;
             platform_fs::ensure_private_directory(directory)?;

@@ -521,9 +521,10 @@ fn drained_checkpoint_requires_the_selected_launch_and_shared_receipt(
         && shared == expects_shared && intent_matches
     ),
 {
-    use crate::process_restart_identity::{matches, matches_drained_checkpoint};
+    use crate::process_restart_identity::{SharedReceiptPresence, matches, matches_drained_checkpoint};
     let launch_valid = matches(version, recorded, selected, pid, valid_start, true);
-    matches_drained_checkpoint(launch_valid, within_limit, shared, expects_shared, intent_matches)
+    matches_drained_checkpoint(launch_valid, within_limit,
+        SharedReceiptPresence { recorded: shared, expected: expects_shared }, intent_matches)
 }
 
 fn reopened_reclaim_root_requires_the_exact_intent_bytes<E: Copy>(

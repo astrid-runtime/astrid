@@ -191,7 +191,7 @@ def defects():
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,
             "ensures accepted == (launch_valid && launch_within_limit\n"
-            "        && has_shared_receipt == expects_shared_receipt && intent_matches),",
+            "        && shared.recorded == shared.expected && intent_matches),",
             "ensures accepted ==> launch_valid && launch_within_limit && intent_matches,"),
         Path("verification/hosted_projection_diagnostic.rs"),
     )

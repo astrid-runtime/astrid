@@ -150,8 +150,10 @@ impl DrainedReceipts {
         if !super::super::restart_identity::matches_drained_checkpoint(
             launch_valid,
             self.launch.len() as u64 <= super::MAX_RECORD_BYTES,
-            self.shared.is_some(),
-            record.mountpoints.fleet_shared.is_some(),
+            super::super::restart_identity::SharedReceiptPresence {
+                recorded: self.shared.is_some(),
+                expected: record.mountpoints.fleet_shared.is_some(),
+            },
             matches_intent,
         ) {
             return Err(io::Error::new(
@@ -398,17 +400,7 @@ fn resume_unix_receipts(
         Err(error) => return Err(error),
     };
     let intent_leaf = name(projection);
-    let intent = match platform_fs::read_private_file_with_directory_identity(
-        &directory.join(&intent_leaf),
-        MAX_INTENT_BYTES,
-    ) {
-        Ok((intent_parent, intent)) => Some((intent_parent == parent_id, intent)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
-    let intent = super::super::restart_identity::select_checkpoint_intent(intent, || {
-        io::Error::new(io::ErrorKind::InvalidData, "reclaim parent changed")
-    })?;
+    let intent = read_unix_checkpoint_intent(directory, &intent_leaf, parent_id)?;
     let receipts: DrainedReceipts = serde_json::from_slice(&snapshot).map_err(io::Error::other)?;
     let record = receipts.validate(projection, intent.as_deref())?;
     let parent = PrivateProjectionInspection::try_open(directory)?;
@@ -488,6 +480,25 @@ fn resume_unix_receipts(
         ),
     )?;
     Ok(Some(ReclaimProgress::RootRemoved))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn read_unix_checkpoint_intent(
+    directory: &Path,
+    intent_leaf: &str,
+    parent_id: platform_fs::DirectoryIdentity,
+) -> io::Result<Option<Vec<u8>>> {
+    let intent = match platform_fs::read_private_file_with_directory_identity(
+        &directory.join(intent_leaf),
+        MAX_INTENT_BYTES,
+    ) {
+        Ok((intent_parent, intent)) => Some((intent_parent == parent_id, intent)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    super::super::restart_identity::select_checkpoint_intent(intent, || {
+        io::Error::new(io::ErrorKind::InvalidData, "reclaim parent changed")
+    })
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -23,17 +23,22 @@ pub(super) fn matches(
         && recorded_directory_matches
 }
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+#[derive(Clone, Copy)]
+pub(super) struct SharedReceiptPresence {
+    pub(super) recorded: bool,
+    pub(super) expected: bool,
+}
+
 /// Require a valid launch and an exact receipt envelope before trusting a checkpoint.
 #[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
 pub(super) fn matches_drained_checkpoint(
-    launch_valid: bool, launch_within_limit: bool, has_shared_receipt: bool,
-    expects_shared_receipt: bool, intent_matches: bool,
+    launch_valid: bool, launch_within_limit: bool, shared: SharedReceiptPresence, intent_matches: bool,
 ) -> (accepted: bool)
     ensures accepted == (launch_valid && launch_within_limit
-        && has_shared_receipt == expects_shared_receipt && intent_matches),
+        && shared.recorded == shared.expected && intent_matches),
 {
-    launch_valid && launch_within_limit
-        && has_shared_receipt == expects_shared_receipt && intent_matches
+    launch_valid && launch_within_limit && shared.recorded == shared.expected && intent_matches
 }
 
 /// Pass the exact saved role and bytes to decoding only within the limit.
