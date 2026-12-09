@@ -306,4 +306,36 @@ fn bound_mount_success_transport_result<L, Q, R, Poll, Deny>(
     crate::storage_callback::transport_poll_result(observed, deny)
 }
 
+// A supplied clock sample is checked against the same idle deadline used
+// by the native reply adapter. A sealed gate leaves the deadline untouched.
+fn mount_success_samples_deadline<Q, R, Poll, Deny>(
+    state: &crate::runtime_work_state::State,
+    deadline: &mut storage_callback::IdleDeadline<u64>, within_idle: bool, now: Option<u64>,
+    lease: u64, request: Q, outcome: crate::mount_wire_reply::StorageFilesystemSuccessV2,
+    stale_message: &str, poll: Poll, deny: Deny,
+) -> (result: R)
+    where Poll: FnOnce(u64, Q, crate::mount_wire_reply::StorageFilesystemOutcomeV2) -> R,
+        Deny: FnOnce() -> R,
+    requires
+        poll.requires((lease, request, crate::mount_wire_reply::StorageFilesystemOutcomeV2::Success(outcome))),
+        deny.requires(()),
+    ensures
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+        state.parts().0 ==> final(deadline).monotonic == old(deadline).monotonic,
+        !state.parts().0 ==> {
+            let live = old(deadline).monotonic.is_some() && (storage_callback::ClockObservation {
+                within_idle, now, expires: old(deadline).epoch_secs,
+            }).valid();
+            &&& final(deadline).monotonic == if live { old(deadline).monotonic } else { None }
+            &&& if live {
+                poll.ensures((lease, request, crate::mount_wire_reply::StorageFilesystemOutcomeV2::Success(outcome)), result)
+            } else { deny.ensures((), result) }
+        },
+        state.parts().0 ==> deny.ensures((), result),
+{
+    let open = state.while_open(|| ()).is_some();
+    let live = if open { deadline.observe(within_idle, now) } else { false };
+    bound_mount_success_transport_result(state, lease, request, outcome, live, stale_message, poll, deny)
+}
+
 }

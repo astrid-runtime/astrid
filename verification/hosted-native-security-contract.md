@@ -813,7 +813,10 @@ lease, request identity and payload to a transport poll only after the open
 gate and current deadline observation permit it. It then forwards the
 transport result unchanged or obtains the terminal refusal from the
 denial adapter. The native caller maps that refusal to permission denied
-and supplies the mapped gate, clock sample and socket poll.
+and supplies the mapped gate, clock sample and socket poll. The proof
+feeds the supplied clock sample through the checked idle deadline. A
+sealed gate leaves the deadline untouched, and an expired observation on
+an open gate clears the monotonic cutoff and withholds the reply.
 
 The listener cancellation regression holds an admitted filesystem mutation
 inside the native worker, drops the serving future and drains its accepted
