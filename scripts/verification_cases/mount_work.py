@@ -44,6 +44,14 @@ def consumer_defects():
         Path("verification/hosted_mount_listener.rs"),
     )
     yield (
+        "mount reply loses the exact transport refusal result",
+        LEASE_CALLBACK,
+        lambda source: replace_once(source,
+            "        None => deny.ensures((), result),",
+            "        None => true,"),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
         "mount admission loses the minted permit identity",
         Path("crates/astrid-kernel/src/runtime_work/state.rs"),
         lambda source: replace_once(
