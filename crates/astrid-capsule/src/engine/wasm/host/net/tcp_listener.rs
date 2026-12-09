@@ -232,15 +232,14 @@ impl Pollable for TcpListenerReadiness {
         // post-accept admission check.
         let mut slot = pending.connection.lock().await;
         if !self.binding.admits_poll() {
-            // An earlier subscription in this poll already reserved the socket.
-            // Noting retirement here would audit that held peer as `unaccepted`.
-            if slot.is_some() {
-                return;
-            }
+            // An earlier subscription, or an earlier poll, already accepted for
+            // this listener. Retirement must not audit that peer as
+            // `unaccepted`. The refusal itself is handled as for any other.
+            let reserved = slot.is_some();
             drop(slot);
             // Retirement completes the watch. Any other refusal stays pending
             // so a later admitted poll can still take a queued socket.
-            if retirement_stopped_unadmitted_poll(&self.binding, listener.as_ref()) {
+            if retirement_stopped_unadmitted_poll(&self.binding, listener.as_ref(), reserved) {
                 return;
             }
             self.cancel_token.cancelled().await;

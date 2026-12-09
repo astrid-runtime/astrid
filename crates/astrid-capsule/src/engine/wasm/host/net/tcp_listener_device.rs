@@ -350,20 +350,27 @@ pub(super) async fn accept_for_readiness(
 /// other listeners. Device retirement has already finished the session, so
 /// the watch completes and the poll entry can name this listener. `true`
 /// means that retirement.
+///
+/// `reserved` says the slot holds a socket that an earlier subscription or
+/// poll already accepted. That peer was accepted, so retirement records no
+/// denial for it. The watch completes either way.
 pub(super) fn retirement_stopped_unadmitted_poll(
     binding: &TcpListenerBinding,
     listener: &tokio::net::TcpListener,
+    reserved: bool,
 ) -> bool {
     PollCallerStamp::retire_live(&binding.poll_caller);
     if !PollCallerStamp::ended_by_retirement(&binding.poll_caller) {
         PollCallerStamp::note_listener_park(&binding.poll_caller);
         return false;
     }
-    PollCallerStamp::note_listener_endpoint(
-        &binding.poll_caller,
-        binding.listener_rep,
-        listener_endpoint(listener),
-    );
+    if !reserved {
+        PollCallerStamp::note_listener_endpoint(
+            &binding.poll_caller,
+            binding.listener_rep,
+            listener_endpoint(listener),
+        );
+    }
     true
 }
 
