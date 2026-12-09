@@ -167,7 +167,17 @@ fn select_shutdown_mounts<K, L, Snapshot: FnOnce(K) -> Vec<L>, Seal: Fn(&L)>(
             exists|leases: Vec<L>| snapshot.ensures((kernel,), leases) && mounts@ == leases@,
             forall|i: int| 0 <= i < mounts@.len() ==> seal.ensures((&mounts[i],), ()),
     { crate::mount_shutdown::select_and_seal(source, snapshot, seal) };
-    Some(drained.select(kernel, select))
+    drained.select_matching(true, kernel, select)
+}
+
+// A different gate cannot select mounts even when the receipt is a valid drain.
+fn foreign_shutdown_drain_cannot_select_mounts<K, L, Select: FnOnce(K) -> L>(
+    lifecycle: &State, kernel: K, select: Select,
+) -> (selected: Option<L>)
+    ensures selected.is_none(),
+{
+    let Some(drained) = lifecycle.observe_drain() else { return None; };
+    drained.select_matching(false, kernel, select)
 }
 
 // Shutdown closes issuance, finishes outstanding issuances, then closes

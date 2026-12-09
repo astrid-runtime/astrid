@@ -64,6 +64,9 @@ regression drives the projection close adapter and observes that it retains the
 failed cache entry. The retained shutdown finalizer reports the interruption.
 The composed proof follows the unsuccessful outcome through the guard decision
 and error classification to retained finalization with successful storage close.
+The mount shutdown adapter checks the native lifecycle gate identity before
+selecting and sealing a mount snapshot. The checked selector refuses a drain
+from another gate without running the selection callback.
 A native test holds the callback open after cancelling the waiter and
 checks that shutdown still waits. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked

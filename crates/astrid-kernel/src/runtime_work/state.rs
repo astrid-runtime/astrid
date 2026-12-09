@@ -46,6 +46,18 @@ impl DrainObservation {
         select(self.acknowledge(subject))
     }
 
+    /// Consume this drain only for the gate the native adapter identified.
+    #[cfg(any(not(target_family = "wasm"), verus_keep_ghost))]
+    pub(super) fn select_matching<T, R, Select: FnOnce(T) -> R>(
+        self, matches_gate: bool, subject: T, select: Select,
+    ) -> (result: Option<R>)
+        requires matches_gate ==> select.requires((subject,)),
+        ensures result.is_some() == matches_gate,
+            result matches Some(selected) ==> select.ensures((subject,), selected),
+    {
+        if matches_gate { Some(self.select(subject, select)) } else { None }
+    }
+
     /// Consume an additional, independently checked drain without changing
     /// the retirement subject selected by the first observation.
     #[cfg(any(unix, windows, verus_keep_ghost))]

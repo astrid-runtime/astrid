@@ -701,6 +701,11 @@ pub(crate) async fn drain_shutdown_mounts(
             StorageMountLeaseState::seal_callbacks(lease);
         })
     });
+    let sealed = sealed.ok_or_else(|| {
+        astrid_storage::StorageError::Internal(
+            "mount shutdown received a foreign lifecycle drain".into(),
+        )
+    })?;
     retire_mount_snapshot(kernel, sealed)
         .await
         .map_err(astrid_storage::StorageError::Internal)

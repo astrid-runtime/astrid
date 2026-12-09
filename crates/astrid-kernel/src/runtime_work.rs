@@ -49,9 +49,9 @@ impl DrainedWork<'_> {
         gate: &RuntimeWork,
         subject: T,
         select: impl FnOnce(T) -> R,
-    ) -> R {
-        assert!(std::ptr::eq(self.gate, gate));
-        self.observation.select(subject, select)
+    ) -> Option<R> {
+        self.observation
+            .select_matching(std::ptr::eq(self.gate, gate), subject, select)
     }
 
     #[cfg(any(test, not(any(unix, windows))))]
@@ -186,16 +186,15 @@ mod tests {
         let other = RuntimeWork::default();
         let called = std::cell::Cell::new(false);
         let drain = gate.close_and_drain().await;
-        let mismatch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            drain.select(&other, &other, |_| called.set(true));
-        }));
-        assert!(mismatch.is_err());
+        let mismatch = drain.select(&other, &other, |_| called.set(true));
+        assert!(mismatch.is_none());
         assert!(!called.get());
 
         let selected = gate
             .close_and_drain()
             .await
-            .select(&gate, &gate, |gate| gate);
+            .select(&gate, &gate, |gate| gate)
+            .expect("same gate selects its original subject");
         assert!(std::ptr::eq(selected, &raw const gate));
     }
 

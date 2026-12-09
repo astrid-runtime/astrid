@@ -16,6 +16,15 @@ from .common import (
 
 
 def consumer_defects():
+    yield (
+        "Foreign lifecycle drain may select a kernel mount snapshot",
+        Path("crates/astrid-kernel/src/runtime_work/state.rs"),
+        lambda text: replace_once(
+            text, "if matches_gate { Some(self.select(subject, select)) } else { None }",
+            "Some(self.select(subject, select))",
+        ),
+        Path("crates/astrid-kernel/src/runtime_work/state.rs"),
+    )
     retirement = Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs")
     yield (
         "fresh boot lookup may lose the acknowledged retired identifier",
