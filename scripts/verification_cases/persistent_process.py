@@ -7,6 +7,16 @@ from .common import edit_function, replace_once
 def defects():
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "Projection retry may clear its fence before cache removal",
+        projection_release,
+        lambda text: replace_once(
+            text,
+            "    remove(cache, key, selected);\n    if clear_fence {\n        clear(selected);\n    }",
+            "    if clear_fence {\n        clear(selected);\n    }\n    remove(cache, key, selected);",
+        ),
+        projection_release,
+    )
+    yield (
         "Failed projection teardown may omit its retry fence",
         projection_release,
         lambda text: replace_once(text, "        failed(selected);", ""),

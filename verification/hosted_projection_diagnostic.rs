@@ -204,6 +204,20 @@ fn projection_eviction_uses_completed_row<Evict>(
     )
 }
 
+// The matching cache row is removed before its retry fence can be cleared.
+fn projection_eviction_orders_retry_fence_clear<M, P, Remove, Clear>(
+    cache: M, key: u64, selected: &P, remove: Remove, clear: Clear,
+)
+    where Remove: FnOnce(M, &u64, &P), Clear: FnOnce(&P),
+    requires remove.requires((cache, &key, selected)),
+        remove.ensures((cache, &key, selected), ()) ==> clear.requires((selected,)),
+    ensures remove.ensures((cache, &key, selected), ()), clear.ensures((selected,), ()),
+{
+    crate::process_projection_release::remove_then_clear_fence(
+        cache, &key, selected, true, remove, clear,
+    );
+}
+
 // Cleanup removes only the selected entry, even if another entry is already healthy.
 fn cleanup_does_not_remove_replacement_projection(cleanup_ok: bool) -> (remove: bool)
     ensures !remove,

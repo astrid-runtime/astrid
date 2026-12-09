@@ -758,10 +758,16 @@ fn evict_cleaned_projection(
         cleanup_ok,
         |cache, key, selected| cache.get(key).is_some_and(|row| Arc::ptr_eq(row, selected)),
         |cache, key, selected| {
-            cache.remove(key);
-            if clear_fence {
-                selected.cleanup_failed.store(false, Ordering::Release);
-            }
+            projection_release::remove_then_clear_fence(
+                cache,
+                key,
+                selected,
+                clear_fence,
+                |cache, key, _| {
+                    cache.remove(key);
+                },
+                |selected| selected.cleanup_failed.store(false, Ordering::Release),
+            );
         },
     );
 }

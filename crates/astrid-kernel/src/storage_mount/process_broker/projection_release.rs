@@ -115,6 +115,22 @@ pub(super) fn evict_if_closed<M, K, P: ?Sized, Matches, Evict>(
     true
 }
 
+/// A retry may clear its fence only after removing its selected cache row.
+pub(super) fn remove_then_clear_fence<M, K, P: ?Sized, Remove, Clear>(
+    cache: M, key: &K, selected: &P, clear_fence: bool, remove: Remove, clear: Clear,
+)
+    where Remove: FnOnce(M, &K, &P), Clear: FnOnce(&P),
+    requires remove.requires((cache, key, selected)),
+        clear_fence && remove.ensures((cache, key, selected), ()) ==> clear.requires((selected,)),
+    ensures remove.ensures((cache, key, selected), ()),
+        clear_fence ==> clear.ensures((selected,), ()),
+{
+    remove(cache, key, selected);
+    if clear_fence {
+        clear(selected);
+    }
+}
+
 pub(super) fn remove_closed_projection(cleanup_ok: bool, matches_cache: bool) -> (remove: bool)
     ensures remove == (cleanup_ok && matches_cache),
 {
