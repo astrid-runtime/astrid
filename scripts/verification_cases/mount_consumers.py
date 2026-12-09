@@ -1,0 +1,177 @@
+"""Mount retirement and callback mutations detected by downstream proofs."""
+
+from pathlib import Path
+
+from .common import LEASE_CALLBACK, replace_once
+
+
+def consumer_defects():
+    yield (
+        "Failed native mount cleanup may produce a successful retirement receipt",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda text: replace_once(text, "    retirement_receipt(id, outcome)", "    let _ = outcome;\n    Ok(id)"),
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+    )
+    yield (
+        "Mount cleanup may ignore failure to remove the endpoint",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda text: replace_once(text, "    let prepared = remove_after(endpoint, root, prepare);",
+                                  "    let prepared = remove_after(Ok(()), root, prepare);"),
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+    )
+    yield (
+        "Checked mount retirement may drop a mismatched receipt error",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+        lambda text: replace_once(text, "    record_retirement(failures, checked);", "    let _ = checked;"),
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+    )
+    yield (
+        "Sealed retirement traversal may skip the first lease",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+        lambda text: replace_once(
+            text, "if index < self.leases.len() { Some(&self.leases[index]) } else { None }",
+            "if index != 0 && index < self.leases.len() { Some(&self.leases[index]) } else { None }",
+        ),
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+    )
+    yield (
+        "Foreign lifecycle drain may select a kernel mount snapshot",
+        Path("crates/astrid-kernel/src/runtime_work/state.rs"),
+        lambda text: replace_once(
+            text, "if matches_gate { Some(self.select(subject, select)) } else { None }",
+            "Some(self.select(subject, select))",
+        ),
+        Path("crates/astrid-kernel/src/runtime_work/state.rs"),
+    )
+    retirement = Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs")
+    yield (
+        "fresh boot lookup may lose the acknowledged retired identifier",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda text: replace_once(
+            text,
+            "Ok(confirmed) => confirmed == id && cleanup.ensures((lease,), Ok(()))",
+            "Ok(confirmed) => cleanup.ensures((lease,), Ok(()))",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    yield (
+        "mount cleanup loses the identity confirmed by retirement",
+        retirement,
+        lambda text: replace_once(
+            text,
+            "Ok(confirmed) => confirmed == id && cleanup.ensures((lease,), Ok(()))",
+            "Ok(confirmed) => cleanup.ensures((lease,), Ok(()))",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
+        "mount listener may wait on an unrelated exit receiver",
+        retirement,
+        lambda text: replace_once(
+            text,
+            "ensures selected.0 == lease, select.ensures((lease,), selected.1),",
+            "ensures selected.0 == lease,",
+        ),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
+        "mount shutdown can forget its connection fence",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+        lambda text: replace_once(
+            text,
+            "ensures callbacks.ensures((lease,), ()), connections.ensures((lease,), ()),",
+            "ensures callbacks.ensures((lease,), ()),",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
+        "mount connection can start on another lease's permit",
+        retirement,
+        lambda text: replace_once(
+            text,
+            "ensures matches.ensures((&admitted.2, &lease), task.is_some()),",
+            "ensures true,",
+        ),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
+        "mount reply writer loses the dispatch lease binding",
+        LEASE_CALLBACK,
+        lambda text: replace_once(
+            text,
+            "ensures bound.binding() == (lease, reply),",
+            "ensures bound.binding().1 == reply,",
+        ),
+        Path("verification/hosted_mount_reply.rs"),
+    )
+    yield (
+        "V2 mount reply can change the written length",
+        Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
+        lambda text: replace_once(
+            text,
+            "out == StorageFilesystemOutcomeV2::Success(StorageFilesystemSuccessV2::Written(length)),",
+            "out is Success,",
+        ),
+        Path("verification/hosted_mount_reply.rs"),
+    )
+    yield (
+        "mount callback reply can lose its backend error",
+        LEASE_CALLBACK,
+        lambda text: replace_once(
+            text,
+            "result matches Err(error) ==> failure.ensures((error,), reply),",
+            "result matches Err(error) ==> true,",
+        ),
+        Path("verification/hosted_mount_reply.rs"),
+    )
+    yield (
+        "mount filesystem completion can omit its dirty update",
+        LEASE_CALLBACK,
+        lambda text: replace_once(
+            text,
+            "ensures outcome == result, account.ensures((self.dirty_after(result.is_ok()),), ()),",
+            "ensures outcome == result,",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    yield (
+        "mount sync loses its selected backing on flush failure",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda text: replace_once(
+            text,
+            "receipt matches Err(error) ==> flush.ensures((target, backing), Err(error)),",
+            "receipt matches Err(error) ==> true,",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
+        "mount dispatch loses the identity of the decoded request",
+        LEASE_CALLBACK,
+        lambda text: replace_once(
+            text,
+            "ensures request == match read {\n        Ok(value) => value,\n        Err(_) => None,\n    },",
+            "ensures match read {\n        Ok(value) => request.is_some() == value.is_some(),\n        Err(_) => request.is_none(),\n    },",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    yield (
+        "mount close no longer supplies the receipt consumed by release",
+        retirement,
+        lambda text: replace_once(
+            text,
+            "forall|receipt: Receipt| close.ensures((listener,), receipt)\n            ==> signal.requires((exit, receipt)),",
+            "forall|receipt: Receipt| signal.requires((exit, receipt)),",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    for name, before, after in [
+        ("can substitute the supplied credential", "id == request_id && credential == token", "id == request_id"),
+        ("can substitute the request ID", "id == request_id && credential == token", "credential == token"),
+        ("can discard the payload error", "Err(error) => decode.ensures((operation,), Err(error)),", "Err(_) => true,"),
+    ]:
+        yield (
+            f"v2 mount decoding {name}",
+            LEASE_CALLBACK,
+            lambda text, before=before, after=after: replace_once(text, before, after),
+            Path("verification/hosted_lease_model.rs"),
+        )

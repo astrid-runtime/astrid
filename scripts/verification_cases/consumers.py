@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from . import audit_recovery, authority, device_authority, file_descriptor, file_open, http, mcp, mount_work, mounts, persistent_process, retirement, runtime_residency, storage, storage_journal_checkpoint, storage_recovery, workspace_commit
+from . import audit_recovery, authority, device_authority, file_descriptor, file_open, http, mcp, mount_consumers, mount_work, persistent_process, retirement, runtime_residency, storage, storage_journal_checkpoint, storage_recovery, workspace_commit
 from .common import (
     AUTHORITY,
     MODEL,
@@ -37,7 +37,7 @@ def consumer_defects():
     yield from file_descriptor.defects()
     yield from file_open.defects()
     yield from retirement.defects()
-    yield from mounts.consumer_defects()
+    yield from mount_consumers.consumer_defects()
     yield from mcp.defects()
     native_address = Path("crates/astrid-vfs/src/host_address.rs")
     for label, before, after in [
