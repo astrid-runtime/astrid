@@ -21,16 +21,20 @@ pub struct ClientLifecyclePublisher(Arc<()>);
 impl ClientLifecyclePublisher {
     /// Publish one lifecycle transition.
     ///
-    /// A publisher this bus did not issue publishes nothing, including the
-    /// ordinary broadcast. A matching publisher notifies the lifecycle registry
-    /// and still broadcasts the IPC event.
-    pub fn publish(&self, bus: &EventBus, metadata: EventMetadata, message: IpcMessage) {
+    /// Returns `false` when this bus did not issue the publisher. Nothing is
+    /// broadcast in that case. `true` means this bus accepted the publisher and
+    /// `publish_authorized` ran. The lifecycle observer is notified only for
+    /// lifecycle topics, which are the only topics production callers send. A
+    /// private-prompt or audit-topic event is dropped inside that call while
+    /// `true` is still returned.
+    #[must_use]
+    pub fn publish(&self, bus: &EventBus, metadata: EventMetadata, message: IpcMessage) -> bool {
         if !bus
             .client_lifecycle_authority
             .as_ref()
             .is_some_and(|authority| Arc::ptr_eq(authority, &self.0))
         {
-            return;
+            return false;
         }
         let event = AstridEvent::Ipc { metadata, message };
         let _ = bus.publish_reserved_guarded(
@@ -41,6 +45,7 @@ impl ClientLifecyclePublisher {
             None,
             || Some(()),
         );
+        true
     }
 }
 
@@ -178,11 +183,17 @@ mod tests {
         assert!(received.try_recv().is_some());
         assert_eq!(hits.load(Ordering::Relaxed), 0);
 
-        foreign.publish(&bus, metadata.clone(), message.clone());
+        assert!(
+            !foreign.publish(&bus, metadata.clone(), message.clone()),
+            "a publisher from another bus must be refused"
+        );
         assert!(received.try_recv().is_none());
         assert_eq!(hits.load(Ordering::Relaxed), 0);
 
-        publisher.publish(&bus, metadata, message);
+        assert!(
+            publisher.publish(&bus, metadata, message),
+            "the issuing bus must accept its publisher"
+        );
         assert!(received.try_recv().is_some());
         assert_eq!(hits.load(Ordering::Relaxed), 1);
     }

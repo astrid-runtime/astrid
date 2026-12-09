@@ -43,29 +43,36 @@ pub use socket_client::{SocketClient, proxy_socket_path, readiness_path, token_p
 #[doc(hidden)]
 pub mod test_support {
     /// Publish a native listener connect through the production lifecycle helper.
+    ///
+    /// Returns whether the bus accepted the publisher.
+    #[must_use]
     pub fn publish_listener_opened(
         publisher: &astrid_events::ClientLifecyclePublisher,
         event_bus: &astrid_events::EventBus,
         principal: &str,
-    ) {
-        publish_listener_lifecycle(publisher, event_bus, principal, true);
+    ) -> bool {
+        publish_listener_lifecycle(publisher, event_bus, principal, true)
     }
 
     /// Publish a native listener disconnect through the production lifecycle helper.
+    ///
+    /// Returns whether the bus accepted the publisher.
+    #[must_use]
     pub fn publish_listener_closed(
         publisher: &astrid_events::ClientLifecyclePublisher,
         event_bus: &astrid_events::EventBus,
         principal: &str,
-    ) {
-        publish_listener_lifecycle(publisher, event_bus, principal, false);
+    ) -> bool {
+        publish_listener_lifecycle(publisher, event_bus, principal, false)
     }
 
+    #[must_use]
     fn publish_listener_lifecycle(
         publisher: &astrid_events::ClientLifecyclePublisher,
         event_bus: &astrid_events::EventBus,
         principal: &str,
         opened: bool,
-    ) {
+    ) -> bool {
         let (topic, reason) = if opened {
             (astrid_types::Topic::client_connect(), None)
         } else {
@@ -74,6 +81,6 @@ pub mod test_support {
                 Some("socket closed"),
             )
         };
-        crate::native::publish_lifecycle(publisher, event_bus, topic, principal, reason);
+        crate::native::publish_lifecycle(publisher, event_bus, topic, principal, reason)
     }
 }

@@ -750,8 +750,9 @@ pub struct CapsuleContext {
     pub process_storage_mount_broker: Option<Arc<dyn ProcessStorageMountBroker>>,
     pub kv: ScopedKvStore,
     pub event_bus: Arc<EventBus>,
-    /// Listener lifecycle authority minted with this runtime's bus.
-    pub client_lifecycle: Option<Arc<ClientLifecyclePublisher>>,
+    /// Written by the kernel capsule runtime in `capsule_runtime.rs`.
+    /// Engine load copies it into host state in `engine/wasm/mod.rs`.
+    pub(crate) client_lifecycle: Option<Arc<ClientLifecyclePublisher>>,
     /// Private secret replies. Enable only with an authenticated responder.
     /// Unset contexts retain the existing CLI/TUI elicitation transport.
     pub secret_elicits: Option<Arc<crate::elicitation::PendingSecretElicits>>,
