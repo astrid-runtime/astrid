@@ -274,3 +274,54 @@ async fn lost_fallback_executor_reports_interrupted_projection_cleanup() {
         "{error}"
     );
 }
+
+#[tokio::test]
+async fn cancelled_cleanup_waiter_reports_interruption_after_worker_handoff() {
+    let temporary = tempfile::tempdir().expect("temporary runtime home");
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let admission = CleanupAdmission::new(
+        Arc::clone(&kernel),
+        kernel.runtime_work.admit_owned().expect("mount admission"),
+    );
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let (completed_tx, completed_rx) = tokio::sync::oneshot::channel();
+    let mount = astrid_capsule::context::ProcessStorageMount::new_async(
+        "workspace".into(),
+        "owner".into(),
+        move || {
+            Box::pin(async move {
+                started_tx.send(()).expect("cleanup started");
+                release_rx.await.expect("cleanup released");
+                completed_tx.send(()).expect("cleanup completed");
+            })
+        },
+    );
+
+    let budget = std::time::Duration::from_secs(3);
+    let cleanup = tokio::spawn(await_undelivered_mount(mount, admission));
+    tokio::time::timeout(budget, started_rx)
+        .await
+        .expect("cleanup worker accepted custody")
+        .expect("cleanup start signal");
+    cleanup.abort();
+    assert!(cleanup.await.expect_err("waiter cancelled").is_cancelled());
+    tokio::time::timeout(budget, kernel.runtime_work.close())
+        .await
+        .expect("cancelled waiter releases its admission");
+    assert!(
+        kernel
+            .projection_cleanup_interrupted
+            .load(std::sync::atomic::Ordering::Acquire),
+        "drain must observe interruption when the cancelled waiter cannot attest completion"
+    );
+
+    release_tx
+        .send(())
+        .expect("detached callback still owns teardown");
+    tokio::time::timeout(budget, completed_rx)
+        .await
+        .expect("detached cleanup finishes")
+        .expect("cleanup completion signal");
+}
