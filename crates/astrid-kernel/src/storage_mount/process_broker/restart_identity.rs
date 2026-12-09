@@ -502,10 +502,9 @@ pub(super) fn remove_after_mount_check<T, E, Check, Remove>(
     where Check: FnOnce() -> Result<(), E>, Remove: FnOnce(T) -> Result<(), E>,
     requires check.requires(()), remove.requires((target,)),
     ensures
-        result.is_ok() ==> (exists|out: Result<(), E>| out.is_ok() && check.ensures((), out)),
-        (exists|out: Result<(), E>| out.is_ok() && check.ensures((), out))
-            || check.ensures((), result),
-        result.is_ok() ==> remove.ensures((target,), result),
+        result.is_ok() ==> check.ensures((), Ok(())) && remove.ensures((target,), result),
+        result matches Err(error) ==> check.ensures((), Err(error))
+            || check.ensures((), Ok(())) && remove.ensures((target,), Err(error)),
 {
     let checked = check();
     assert(check.ensures((), checked));

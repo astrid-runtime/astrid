@@ -131,9 +131,11 @@ uses a no-replace sibling rename beneath the held private
 parent and checks the recorded identity before and after. It fences and
 reopens the moved record on replay. Unix then passes each recorded role and
 identity to the checked removal sequence only after a new clear mount
-observation. The adapter checks the child under the matched root, removes
-only empty directories, flushes the root, and accepts an absent child when
-replaying. The final inventory must contain only the recorded receipt names.
+observation. The checked removal sequence returns a mount-check failure
+before calling removal, or forwards the removal result for the exact
+recorded child. The adapter checks the child under the matched root,
+removes only empty directories, flushes the root, and accepts an absent
+child when replaying. The final inventory must contain only the recorded receipt names.
 The durable Unix checkpoint retains the exact authorized bytes after the
 recorded processes have exited and the mountpoints have been removed. Unix
 terminal replay uses the shared checked root decision, checks the mount

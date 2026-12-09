@@ -166,6 +166,24 @@ fn reclaim_move_requires_recorded_intent<T, E, Persist, Move>(
     crate::process_restart_identity::persist_before_reclaim_move(target, persist, move_root)
 }
 
+fn restart_removal_preserves_the_first_error<T: Copy, E: Copy, Remove>(
+    target: T, boundary: Result<(), E>, removal: Result<(), E>, remove: Remove,
+) -> (result: Result<(), E>)
+    where Remove: FnOnce(T) -> Result<(), E>,
+    requires
+        remove.requires((target,)),
+        forall |receipt: Result<(), E>| remove.ensures((target,), receipt) ==> receipt == removal,
+    ensures
+        result == match boundary { Ok(()) => removal, Err(error) => Err(error) },
+        boundary.is_ok() ==> remove.ensures((target,), result),
+{
+    crate::process_restart_identity::remove_after_mount_check(
+        target,
+        || -> (observed: Result<(), E>) ensures observed == boundary { boundary },
+        remove,
+    )
+}
+
 fn restart_move_preserves_the_first_error<E: Copy>(
     before: Result<(), E>, moved: Result<(), E>, after: Result<(), E>,
 ) -> (result: Result<(), E>)
