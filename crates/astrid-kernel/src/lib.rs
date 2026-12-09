@@ -404,6 +404,9 @@ pub struct Kernel {
     /// overlapping all-principal discovery/load sweeps.
     full_reload_in_flight: AtomicBool,
     /// Bounds detached management lifecycle operations, including drains.
+    ///
+    /// Sized by [`astrid_capsule_types::CapsuleRuntimeLimits::lifecycle_parallelism`],
+    /// which stays at least 2 even when blocking host concurrency is 1.
     lifecycle_request_slots: Arc<tokio::sync::Semaphore>,
     /// Serializes per-principal capsule load/warm operations.
     ///
@@ -1395,8 +1398,8 @@ impl Kernel {
             full_reload_in_flight: AtomicBool::new(false),
             lifecycle_request_slots: Arc::new(tokio::sync::Semaphore::new(
                 runtime_limits
-                    .blocking_concurrency
-                    .clamp(1, tokio::sync::Semaphore::MAX_PERMITS),
+                    .lifecycle_parallelism()
+                    .min(tokio::sync::Semaphore::MAX_PERMITS),
             )),
             capsule_load_lock: Mutex::new(()),
             active_restarts: DashMap::new(),
@@ -3553,8 +3556,8 @@ pub(crate) async fn test_kernel_with_home_and_limits(
         full_reload_in_flight: AtomicBool::new(false),
         lifecycle_request_slots: Arc::new(tokio::sync::Semaphore::new(
             runtime_limits
-                .blocking_concurrency
-                .clamp(1, tokio::sync::Semaphore::MAX_PERMITS),
+                .lifecycle_parallelism()
+                .min(tokio::sync::Semaphore::MAX_PERMITS),
         )),
         capsule_load_lock: Mutex::new(()),
         active_restarts: DashMap::new(),
@@ -4333,9 +4336,10 @@ fn schedule_failed_capsule_restarts(
         astrid_runtime::JoinHandle<()>,
     >,
 ) {
-    // Candidate preparation can compile components. Use the daemon's
-    // resolved blocking capacity to bound overlapping preparations.
-    let capacity = kernel.runtime_limits.blocking_concurrency;
+    // Candidate preparation can compile components, so the cap tracks
+    // blocking host concurrency. The derived floor stays at 2 so one
+    // blocked restart cannot occupy the only slot.
+    let capacity = kernel.runtime_limits.lifecycle_parallelism();
     for (principal, id_str, runtime_id, _) in failures {
         if in_flight.len() >= capacity {
             break;

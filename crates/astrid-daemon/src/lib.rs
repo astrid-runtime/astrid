@@ -125,7 +125,9 @@ pub struct Args {
 
     /// Override the blocking host-call concurrency ceiling for capsules (KV,
     /// fs, identity, sys, sockets). Highest-precedence override; defaults to a
-    /// host-derived value (≈ cores - 2).
+    /// host-derived value (≈ cores - 2). Restart preparation and detached
+    /// reload, unload, and removal admission derive from this ceiling and
+    /// stay at least 2.
     #[arg(long, value_parser = parse_nonzero_concurrency)]
     pub host_blocking_concurrency: Option<usize>,
 

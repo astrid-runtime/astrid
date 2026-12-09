@@ -485,7 +485,9 @@ timeout_secs = 300
 [capsule]
 # Max concurrent BLOCKING host calls (KV, fs, identity, sys, sockets, the
 # net/process security gates). These pin a tokio worker, so keep this near the
-# core count. Host default ≈ cores - 2.
+# core count. Host default ≈ cores - 2. Restart preparation and detached
+# reload, unload, and removal admission derive from this ceiling and stay at
+# least 2.
 # host_blocking_concurrency = 6
 
 # Max concurrent ASYNC-I/O host calls (HTTP, ipc::recv) — calls that .await real

@@ -710,6 +710,8 @@ pub struct CapsuleSection {
     /// `block_on`: KV, identity, sys, fs, the net/process security gates, DNS,
     /// sockets). `None` → roughly `cores - 2`. Keep this near the worker-pool
     /// size; too high and blocking host work starves the tokio scheduler.
+    /// Restart preparation and detached reload, unload, and removal admission
+    /// derive from the resolved ceiling and stay at least 2.
     pub host_blocking_concurrency: Option<usize>,
     /// Ceiling on concurrent **async-I/O** host calls (HTTP, `ipc::recv` —
     /// calls that `.await` real I/O and free the worker). `None` →

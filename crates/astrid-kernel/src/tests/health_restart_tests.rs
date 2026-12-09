@@ -100,6 +100,63 @@ async fn held_health_restart_does_not_block_another_runtime_or_duplicate_itself(
     assert!(in_flight.is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn blocking_concurrency_of_one_still_admits_two_restarts_and_slots() {
+    let (_d, home) = scratch_home();
+    let limits = astrid_capsule_types::CapsuleRuntimeLimits::resolve(Some(1), None, None);
+    let kernel = test_kernel_with_home_and_limits(home, limits).await;
+    assert_eq!(kernel.runtime_limits.blocking_concurrency, 1);
+    assert_eq!(kernel.lifecycle_request_slots.available_permits(), 2);
+
+    let principal = PrincipalId::default();
+    let uid = kernel.principal_directory.uid_for(&principal).unwrap();
+    let [first_runtime, second_runtime] = register_failed_runtimes(
+        &kernel,
+        &principal,
+        uid,
+        ["floor-restart-a", "floor-restart-b"],
+    )
+    .await;
+    let failures = vec![
+        (
+            principal.clone(),
+            "floor-restart-a".to_owned(),
+            first_runtime.clone(),
+            "failed".into(),
+        ),
+        (
+            principal,
+            "floor-restart-b".to_owned(),
+            second_runtime.clone(),
+            "failed".into(),
+        ),
+    ];
+    let mut trackers = std::collections::HashMap::new();
+    for runtime in [&first_runtime, &second_runtime] {
+        let mut tracker = RestartTracker::new();
+        tracker.last_attempt = astrid_runtime::time::Instant::now()
+            .checked_sub(RestartTracker::MAX_BACKOFF)
+            .unwrap();
+        trackers.insert(restart_tracker_key(runtime), tracker);
+    }
+    let mut in_flight = std::collections::HashMap::new();
+    schedule_failed_capsule_restarts(&kernel, &failures, &mut trackers, &mut in_flight);
+    assert_eq!(
+        in_flight.len(),
+        2,
+        "a blocking ceiling of 1 must not collapse the restart cap"
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while in_flight.values().any(|task| !task.is_finished()) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both restarts must finish");
+    reap_finished_health_restarts(&mut in_flight).await;
+    assert!(in_flight.is_empty());
+}
+
 async fn register_failed_runtimes<const N: usize>(
     kernel: &Kernel,
     principal: &PrincipalId,
