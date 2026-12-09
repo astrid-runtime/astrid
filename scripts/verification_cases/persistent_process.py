@@ -124,7 +124,7 @@ def defects():
             "    },",
             "    ensures selected.is_some() == (source_exists != moved_exists),",
         ),
-        Path("verification/hosted_projection_diagnostic.rs"),
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
     )
     yield (
         "initial mount capture loses the selected path and descriptor identity",

@@ -380,10 +380,9 @@ fn replay_validates_only_the_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
         None => source_exists == moved_exists,
     },
 {
-    let (root, relocated) = crate::process_restart_identity::select_reclaim_root(
-        source, moved, source_exists, moved_exists,
-    )?;
-    Some((read(root), relocated))
+    crate::process_restart_identity::validate_selected_reclaim_root(
+        source, moved, source_exists, moved_exists, read,
+    )
 }
 
 fn retained_mount_capture_binds_path_and_descriptor<P: ?Sized, D, E, Open, Read>(

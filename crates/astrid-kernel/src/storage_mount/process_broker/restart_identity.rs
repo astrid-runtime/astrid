@@ -519,7 +519,6 @@ pub(super) fn persist_before_reclaim_move<T, E, Persist, Move>(
 }
 
 /// Select the sole recorded name observed in the parent namespace.
-#[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn select_reclaim_root<P>(
     source: P, moved: P, source_exists: bool, moved_exists: bool,
 ) -> (selected: Option<(P, bool)>)
@@ -534,6 +533,26 @@ pub(super) fn select_reclaim_root<P>(
         (false, true) => Some((moved, true)),
         _ => None,
     }
+}
+
+/// Validate just the unambiguous root selected from the parent namespace.
+pub(super) fn validate_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
+    source: P, moved: P, source_exists: bool, moved_exists: bool, read: Read,
+) -> (result: Option<(R, bool)>)
+    requires
+        source_exists && !moved_exists ==> read.requires((source,)),
+        !source_exists && moved_exists ==> read.requires((moved,)),
+    ensures match result {
+        Some((value, relocated)) => if relocated {
+            !source_exists && moved_exists && read.ensures((moved,), value)
+        } else {
+            source_exists && !moved_exists && read.ensures((source,), value)
+        },
+        None => source_exists == moved_exists,
+    },
+{
+    let (root, relocated) = select_reclaim_root(source, moved, source_exists, moved_exists)?;
+    Some((read(root), relocated))
 }
 
 /// A prepared reclaim has no move to commit. A validated moved root needs the fence.
