@@ -237,3 +237,32 @@ fn bind_mount_private_record_read_rejects_a_mounted_leaf() {
     let _mount = BindMount::attach(&receipt).unwrap();
     assert!(super::read_private_file_with_directory_identity(&receipt, 64).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn private_observations_require_the_named_directory() {
+    let scratch = tempfile::tempdir().unwrap();
+    let parent = scratch.path().join("private");
+    ensure_private_directory(&parent).unwrap();
+    ensure_private_directory(&parent.join("child")).unwrap();
+    let parent_id = private_directory_identity(&parent).unwrap();
+    let child_id = private_directory_identity(&parent.join("child")).unwrap();
+    let missing = parent.join("missing");
+
+    assert_eq!(
+        private_directory_identity(&missing).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        observe_private_directory_inventory(&missing, parent_id, &["child"])
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        observe_private_child_directory(&missing, parent_id, "child", child_id)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+}
