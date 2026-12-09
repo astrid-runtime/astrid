@@ -55,6 +55,24 @@ pub(super) fn validate_bounded_checkpoint_receipt<Role, R, E, Decode, TooLarge>(
     decode(role, bytes)
 }
 
+/// Retain receipt bytes only after the process recorded in them is known gone.
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+pub(super) fn retain_exited_receipt<'a, B, Observe>(
+    pid: u32, start: &'a str, bytes: B, observe: Observe,
+) -> (result: Option<B>)
+    where Observe: FnOnce(u32, &'a str) -> bool,
+    requires observe.requires((pid, start)),
+    ensures
+        observe.ensures((pid, start), result.is_some()),
+        result matches Some(saved) ==> saved == bytes,
+{
+    if observe(pid, start) {
+        Some(bytes)
+    } else {
+        None
+    }
+}
+
 pub(super) const PROVIDER_RECEIPT_VERSION: u8 = 2;
 
 #[cfg(any(unix, test, verus_keep_ghost))]

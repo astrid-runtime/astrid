@@ -135,6 +135,14 @@ def defects():
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
     )
     yield (
+        "drained receipt capture loses the recorded process observation",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "observe.ensures((pid, start), result.is_some()),",
+            "true,"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "drained provider receipt loses exact role and byte provenance",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,

@@ -92,13 +92,18 @@ impl DrainedReceipts {
         }
         let read = |role| -> io::Result<Vec<u8>> {
             let (receipt, bytes) = super::read_provider_receipt_bytes(root, &record, role)?;
-            if !process_is_gone(receipt.pid, &receipt.start) {
-                return Err(io::Error::new(
+            super::super::restart_identity::retain_exited_receipt(
+                receipt.pid,
+                &receipt.start,
+                bytes,
+                &process_is_gone,
+            )
+            .ok_or_else(|| {
+                io::Error::new(
                     io::ErrorKind::InvalidData,
                     "reclaim provider is not known to have exited",
-                ));
-            }
-            Ok(bytes)
+                )
+            })
         };
         Ok(Self {
             launch,

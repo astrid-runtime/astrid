@@ -409,6 +409,18 @@ fn replay_validates_only_the_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
     )
 }
 
+fn checkpoint_capture_requires_exit_of_the_recorded_provider<'a, B, Observe>(
+    pid: u32, start: &'a str, bytes: B, observe: Observe,
+) -> (result: Option<B>)
+    where Observe: FnOnce(u32, &'a str) -> bool,
+    requires observe.requires((pid, start)),
+    ensures
+        result matches Some(saved) ==> saved == bytes && observe.ensures((pid, start), true),
+        result.is_none() ==> observe.ensures((pid, start), false),
+{
+    crate::process_restart_identity::retain_exited_receipt(pid, start, bytes, observe)
+}
+
 fn checkpoint_receipt_passes_the_original_role_and_bytes<Role, R, E: Copy, Decode>(
     role: Role, bytes: &[u8], limit: u64, decode: Decode, oversized: E,
 ) -> (result: Result<R, E>)
