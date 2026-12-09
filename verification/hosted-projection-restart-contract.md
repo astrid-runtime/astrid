@@ -119,10 +119,11 @@ and requires a subsequent positive absence observation for both names before
 entering the record cleanup. A failed fence or absence lookup returns its
 original error. An occupied root returns the explicit refusal, and only a
 positive absence observation passes through the result of record cleanup.
-The checked record sequence invokes exact intent
-removal, requires the parent flush to succeed,
-then invokes exact checkpoint removal and the final parent flush. A failed
-removal or flush returns its error and stops the sequence. If interrupted
+The checked record sequence removes the exact intent, flushes the parent,
+then removes the exact checkpoint and flushes the parent again. The composed
+proof checks the result from the parent fence before the absence observation
+through the final flush. It preserves the first error, including a refused
+intent flush before checkpoint removal. If interrupted
 between record removals, checkpoint-only replay requires both
 root names to be absent. Native Windows execution and crash durability of the
 OS operations and mounted-provider detachment remain open. For an already

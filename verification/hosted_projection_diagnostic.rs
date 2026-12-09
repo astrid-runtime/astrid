@@ -186,6 +186,62 @@ fn restart_record_retirement_requires_positive_absence<E: Copy>(
     )
 }
 
+// Compose the two helpers used by both native recovery paths.
+fn restart_records_retire_after_fenced_absence<E: Copy>(
+    root_fence: Result<(), E>, absence: Result<bool, E>, occupied: E,
+    intent_removal: Result<(), E>, intent_fence: Result<(), E>,
+    checkpoint_removal: Result<(), E>, checkpoint_fence: Result<(), E>,
+) -> (result: Result<(), E>)
+    ensures result == match root_fence {
+        Err(error) => Err(error),
+        Ok(()) => match absence {
+            Err(error) => Err(error),
+            Ok(false) => Err(occupied),
+            Ok(true) => match intent_removal {
+                Err(error) => Err(error),
+                Ok(()) => match intent_fence {
+                    Err(error) => Err(error),
+                    Ok(()) => match checkpoint_removal {
+                        Err(error) => Err(error),
+                        Ok(()) => checkpoint_fence,
+                    },
+                },
+            },
+        },
+    },
+{
+    let retire_records = || -> (outcome: Result<(), E>)
+        ensures outcome == match intent_removal {
+            Err(error) => Err(error),
+            Ok(()) => match intent_fence {
+                Err(error) => Err(error),
+                Ok(()) => match checkpoint_removal {
+                    Err(error) => Err(error),
+                    Ok(()) => checkpoint_fence,
+                },
+            },
+        },
+        {
+            crate::process_restart_identity::retire_reclaim_records(
+                &true,
+                &false,
+                |intent: &bool| -> (outcome: Result<(), E>)
+                    ensures outcome == if *intent { intent_removal } else { checkpoint_removal }
+                    {
+                        if *intent { intent_removal } else { checkpoint_removal }
+                    },
+                || -> (outcome: Result<(), E>) ensures outcome == intent_fence { intent_fence },
+                || -> (outcome: Result<(), E>) ensures outcome == checkpoint_fence { checkpoint_fence },
+            )
+        };
+    crate::process_restart_identity::retire_after_root_absence(
+        || -> (outcome: Result<(), E>) ensures outcome == root_fence { root_fence },
+        || -> (outcome: Result<bool, E>) ensures outcome == absence { absence },
+        retire_records,
+        occupied,
+    )
+}
+
 fn restart_removal_preserves_the_first_error<T: Copy, E: Copy, Remove>(
     target: T, boundary: Result<(), E>, removal: Result<(), E>, remove: Remove,
 ) -> (result: Result<(), E>)

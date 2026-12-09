@@ -58,6 +58,14 @@ def defects():
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
+        "restart checkpoint error loses the successful intent fence requirement",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "((exists|out: Result<(), E>| out.is_ok() && fence_intent.ensures((), out)) && (",
+            "(true && ("),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "restart removal loses the exact boundary or removal error",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,
