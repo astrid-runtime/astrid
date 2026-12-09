@@ -34,6 +34,14 @@ def defects():
             Path("verification/hosted_projection_diagnostic.rs"),
         )
     yield (
+        "restart intent persistence loses its error before replay",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "        Err(error) => result == Err(error),\n    },\n{\n    persistence?;",
+            "        Err(_) => true,\n    },\n{\n    persistence?;"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "restart move loses the receipt for the selected root",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source, "move_root.ensures((target,), result)", "true"),

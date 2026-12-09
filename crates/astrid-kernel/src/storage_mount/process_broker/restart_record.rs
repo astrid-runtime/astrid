@@ -597,15 +597,20 @@ fn prepare_reclaim(
     ) else {
         return;
     };
-    if let Err(error) = result {
+    let replay = super::restart_identity::replay_persisted_reclaim(
+        record.projection,
+        result,
+        |projection| {
+            report_reclaim_intent(
+                directory,
+                projection,
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                canonical_directory,
+            );
+        },
+    );
+    if let Err(error) = replay {
         tracing::warn!(%error, projection = %record.projection, "Failed to persist projection reclaim intent");
-    } else {
-        report_reclaim_intent(
-            directory,
-            record.projection,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            canonical_directory,
-        );
     }
 }
 

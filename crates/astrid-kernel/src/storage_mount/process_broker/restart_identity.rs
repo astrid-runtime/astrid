@@ -396,6 +396,21 @@ pub(super) fn prepare_reclaim_intent<T, R, Check: FnOnce(&T) -> bool, Persist: F
     Some(persist(target))
 }
 
+/// Begin replay only after the selected reclaim intent has been persisted.
+#[cfg(any(unix, test, verus_keep_ghost))]
+pub(super) fn replay_persisted_reclaim<T, E, R, Replay: FnOnce(T) -> R>(
+    target: T, persistence: Result<(), E>, replay: Replay,
+) -> (result: Result<R, E>)
+    requires persistence.is_ok() ==> replay.requires((target,)),
+    ensures match persistence {
+        Ok(()) => result matches Ok(value) && replay.ensures((target,), value),
+        Err(error) => result == Err(error),
+    },
+{
+    persistence?;
+    Ok(replay(target))
+}
+
 /// Fence the intent before moving the exact root named by the record.
 #[cfg(any(test, verus_keep_ghost))]
 pub(super) fn persist_before_reclaim_move<T, E, Persist, Move>(
