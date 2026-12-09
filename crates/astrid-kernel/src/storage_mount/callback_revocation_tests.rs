@@ -192,15 +192,17 @@ async fn cancelled_revocation_still_drains_an_admitted_read() {
 }
 
 #[tokio::test]
-async fn mount_reply_withholds_the_body_after_expiry_or_revocation() {
+async fn mount_reply_stops_writing_after_expiry_or_revocation() {
     let temporary = tempfile::tempdir().unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
     let kernel = crate::test_kernel_with_home(home).await;
     let caller = PrincipalId::default();
-    for (expire, v2, capacity) in [
+    for (expire, v2, prefix_bytes) in [
+        (true, false, 0),
         (true, false, 2),
         (true, true, 4),
         (false, false, 4),
+        (false, true, 0),
         (false, true, 2),
     ] {
         let lease = issue_lease(
@@ -235,20 +237,23 @@ async fn mount_reply_withholds_the_body_after_expiry_or_revocation() {
         } else {
             CallbackResponse::V1(response)
         };
-        // Backpressure parks the writer after accepting part or all of the length.
-        let (mut writer, mut reader) = tokio::io::duplex(capacity);
+        // A zero prefix leaves the response unpolled. Otherwise backpressure
+        // parks the writer after accepting part or all of the length.
+        let (mut writer, mut reader) = tokio::io::duplex(prefix_bytes.max(1));
         {
             let mut write = std::pin::pin!(write_response(
                 &mut writer,
                 lease_authority::callback::BoundReply::new(state.as_ref(), response),
             ));
-            std::future::poll_fn(|cx| {
-                assert!(write.as_mut().poll(cx).is_pending());
-                std::task::Poll::Ready(())
-            })
-            .await;
-            let mut written = vec![0; capacity];
-            reader.read_exact(&mut written).await.unwrap();
+            if prefix_bytes != 0 {
+                std::future::poll_fn(|cx| {
+                    assert!(write.as_mut().poll(cx).is_pending());
+                    std::task::Poll::Ready(())
+                })
+                .await;
+                let mut written = vec![0; prefix_bytes];
+                reader.read_exact(&mut written).await.unwrap();
+            }
             if expire {
                 state.expiry.elapse_idle_for_test();
             } else {
