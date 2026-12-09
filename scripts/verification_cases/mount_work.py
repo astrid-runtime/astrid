@@ -20,6 +20,14 @@ def consumer_defects():
         Path("verification/hosted_mount_listener.rs"),
     )
     yield (
+        "mount sync swaps target and backing",
+        Path("verification/hosted_runtime_work.rs"),
+        lambda source: replace_once(source,
+            "                destination.0.1, destination.0.2,",
+            "                destination.0.2, destination.0.1,"),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "mount admission loses the minted permit identity",
         Path("crates/astrid-kernel/src/runtime_work/state.rs"),
         lambda source: replace_once(
