@@ -355,6 +355,23 @@ impl<T> IdleDeadline<T> {
         live
     }
 
+    pub(crate) fn observe_then_poll<R, Poll: FnOnce() -> R>(
+        &mut self, within_idle: bool, now: Option<u64>, poll: Poll,
+    ) -> (result: Option<R>)
+        requires old(self).monotonic.is_some() && (ClockObservation {
+            within_idle, now, expires: old(self).epoch_secs,
+        }).valid() ==> poll.requires(()),
+        ensures
+            result.is_some() == (old(self).monotonic.is_some() && (ClockObservation {
+                within_idle, now, expires: old(self).epoch_secs,
+            }).valid()),
+            final(self).epoch_secs == old(self).epoch_secs,
+            final(self).monotonic == if result.is_some() { old(self).monotonic } else { None },
+            result matches Some(value) ==> poll.ensures((), value),
+    {
+        if self.observe(within_idle, now) { Some(poll()) } else { None }
+    }
+
     pub(crate) fn renew<Next>(&mut self, within_idle: bool, now: Option<u64>, next: Next)
         where Next: FnOnce() -> Option<(T, u64)>,
         requires old(self).monotonic.is_some() && (ClockObservation {

@@ -927,7 +927,9 @@ def defects():
         (
             "mount renewal revives an expired lease",
             LEASE_CALLBACK,
-            lambda text: replace_once(text, "        if self.observe(within_idle, now) {", "        if true {"),
+            lambda text: replace_once(text,
+                "        if self.observe(within_idle, now) {\n            if let Some((monotonic, epoch_secs)) = next() {",
+                "        if true {\n            if let Some((monotonic, epoch_secs)) = next() {"),
         ),
         (
             "mount clock ignores monotonic idle expiration",

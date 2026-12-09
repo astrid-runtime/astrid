@@ -334,7 +334,9 @@ fn mount_success_samples_deadline<Q, R, Poll, Deny>(
         state.parts().0 ==> deny.ensures((), result),
 {
     let open = state.while_open(|| ()).is_some();
-    let live = if open { deadline.observe(within_idle, now) } else { false };
+    let live = if open {
+        deadline.observe_then_poll(within_idle, now, || ()).is_some()
+    } else { false };
     bound_mount_success_transport_result(state, lease, request, outcome, live, stale_message, poll, deny)
 }
 

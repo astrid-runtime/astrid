@@ -55,8 +55,8 @@ def consumer_defects():
         "mount reply skips observing the sampled deadline",
         Path("verification/hosted_mount_listener.rs"),
         lambda source: replace_once(source,
-            "    let live = if open { deadline.observe(within_idle, now) } else { false };",
-            "    let live = open;"),
+            "deadline.observe_then_poll(within_idle, now, || ()).is_some()",
+            "true"),
         Path("verification/hosted_mount_listener.rs"),
     )
     yield (
