@@ -66,7 +66,9 @@ The composed proof follows the unsuccessful outcome through the guard decision
 and error classification to retained finalization with successful storage close.
 The mount shutdown adapter checks the native lifecycle gate identity before
 selecting and sealing a mount snapshot. The checked selector refuses a drain
-from another gate without running the selection callback.
+from another gate without running the selection callback. The native mount
+regression observes the original lease and its resources remain live on
+refusal, then retires them with the owning gate's receipt.
 A native test holds the callback open after cancelling the waiter and
 checks that shutdown still waits. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked

@@ -1,6 +1,50 @@
-//! Retained runtime finalization after a native mount cleanup failure.
+//! Native mount retirement and retained runtime finalization.
 
 use super::*;
+
+#[tokio::test]
+async fn foreign_lifecycle_drain_preserves_live_mount_until_own_gate_drains() {
+    let temporary = tempfile::tempdir().expect("temporary runtime home");
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .expect("issue a native mount");
+
+    let foreign = crate::runtime_work::RuntimeWork::default();
+    let error = drain_shutdown_mounts(&kernel, foreign.close_and_drain().await)
+        .await
+        .expect_err("foreign drain must be refused");
+    assert!(
+        error.to_string().contains("foreign lifecycle drain"),
+        "{error}"
+    );
+    assert!(
+        kernel
+            .storage_mounts
+            .get(&lease.mount_id)
+            .expect("lease remains registered")
+            .is_live()
+    );
+    assert!(lease.resource_path.exists());
+
+    let own_drain = kernel.runtime_work.close_and_drain().await;
+    drain_shutdown_mounts(&kernel, own_drain)
+        .await
+        .expect("retire the mount with its own drain");
+    assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
+    assert!(!lease.resource_path.exists());
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retained_shutdown_reports_mount_cleanup_error_and_drains_other_leases() {
