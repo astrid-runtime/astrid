@@ -170,3 +170,54 @@ fn cleanup_channel_transfers_or_returns_the_original_custody() {
     assert!(std::ptr::eq(mount_address, mount.as_ref()));
     assert!(Arc::ptr_eq(&admission, &delivered_admission));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn cleanup_runtime_start_failure_keeps_fallback_counted() {
+    let temporary = tempfile::tempdir().expect("temporary runtime home");
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let mount = astrid_capsule::context::ProcessStorageMount::new_async(
+        "workspace".into(),
+        "owner".into(),
+        move || {
+            Box::pin(async move {
+                started_tx.send(()).expect("fallback cleanup started");
+                release_rx.await.expect("fallback cleanup released");
+            })
+        },
+    );
+    let work = kernel.runtime_work.admit_owned().expect("mount admission");
+    schedule_undelivered_mount(
+        mount,
+        Arc::clone(&kernel),
+        work,
+        &tokio::runtime::Handle::current(),
+        || {
+            Err(std::io::Error::other(
+                "injected cleanup runtime startup failure",
+            ))
+        },
+    );
+
+    let budget = std::time::Duration::from_secs(3);
+    tokio::time::timeout(budget, started_rx)
+        .await
+        .expect("fallback cleanup starts")
+        .expect("startup notification");
+    let mut drain = std::pin::pin!(kernel.runtime_work.close());
+    std::future::poll_fn(|cx| {
+        assert!(
+            drain.as_mut().poll(cx).is_pending(),
+            "fallback still owns admission"
+        );
+        std::task::Poll::Ready(())
+    })
+    .await;
+
+    release_tx.send(()).expect("release fallback cleanup");
+    tokio::time::timeout(budget, drain)
+        .await
+        .expect("fallback releases admission after cleanup");
+}

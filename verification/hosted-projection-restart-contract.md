@@ -24,8 +24,11 @@ A spawn error or a closed readiness channel bypasses the send and gives
 fallback the original values directly. A required native test exercises
 successful delivery, disconnection, and an unready worker through the
 production adapter. It compares the identities of the delivered and
-recovered values. The readiness signal relies on the native thread and
-channel semantics, and fallback scheduling remains a refinement obligation.
+recovered values. A second required test injects runtime construction
+failure in the worker and observes that shutdown waits for cleanup on a
+live fallback executor. The readiness signal relies on the native thread and
+channel semantics. Cancellation or loss of the fallback executor remains a
+refinement obligation.
 
 The Unix daemon holds the home singleton while inspecting retained projection
 launch records. The Windows recovery adapter is exercised by native tests.

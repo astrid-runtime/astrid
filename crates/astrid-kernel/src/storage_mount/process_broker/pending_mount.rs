@@ -42,7 +42,17 @@ impl Drop for PendingMount {
         };
         // Move the existing admission into teardown and release it only after
         // the undelivered mount has closed.
-        finish_undelivered_mount(mount, Arc::clone(&self.kernel), work, &self.executor);
+        schedule_undelivered_mount(
+            mount,
+            Arc::clone(&self.kernel),
+            work,
+            &self.executor,
+            || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+            },
+        );
     }
 }
 
@@ -59,21 +69,19 @@ impl Drop for PendingMount {
 /// thread cannot start, exits before it takes the mount, or cannot build its
 /// own runtime. Custody stays with the caller until the worker confirms
 /// its runtime is ready.
-fn finish_undelivered_mount(
+fn schedule_undelivered_mount(
     mount: astrid_capsule::context::ProcessStorageMount,
     kernel: Arc<Kernel>,
     work: OwnedWorkPermit,
     executor: &tokio::runtime::Handle,
+    build_runtime: impl FnOnce() -> std::io::Result<tokio::runtime::Runtime> + Send + 'static,
 ) {
     let (send, receive) = std::sync::mpsc::channel();
     let (ready, readiness) = std::sync::mpsc::sync_channel(0);
     let spawned = std::thread::Builder::new()
         .name("astrid-pending-mount-cleanup".to_owned())
         .spawn(move || {
-            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            else {
+            let Ok(runtime) = build_runtime() else {
                 return;
             };
             if ready.send(()).is_err() {
