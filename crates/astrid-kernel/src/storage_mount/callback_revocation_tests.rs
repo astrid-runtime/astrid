@@ -271,6 +271,88 @@ async fn mount_reply_withholds_the_body_after_expiry_or_revocation() {
     }
 }
 
+#[tokio::test]
+async fn revocation_refuses_to_resume_a_pending_mount_reply_flush() {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    #[derive(Default)]
+    struct PendingFlush {
+        bytes: Vec<u8>,
+        flush_polls: usize,
+    }
+
+    impl tokio::io::AsyncWrite for PendingFlush {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.bytes.extend_from_slice(bytes);
+            Poll::Ready(Ok(bytes.len()))
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.flush_polls += 1;
+            if self.flush_polls == 1 {
+                context.waker().wake_by_ref();
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    let response = CallbackResponse::V1(StorageFilesystemResponseV1 {
+        protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
+        request_id: "pending-flush".to_owned(),
+        outcome: StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done),
+    });
+    let mut writer = PendingFlush::default();
+    {
+        let mut write = std::pin::pin!(write_response(
+            &mut writer,
+            lease_authority::callback::BoundReply::new(state.as_ref(), response),
+        ));
+        std::future::poll_fn(|context| {
+            assert!(write.as_mut().poll(context).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        revoke_lease(&kernel, &caller, false, lease.mount_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            write.await.unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+    let length = u32::from_be_bytes(writer.bytes[..4].try_into().unwrap()) as usize;
+    assert_eq!(writer.bytes.len(), length + 4);
+    assert_eq!(writer.flush_polls, 1);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn revoking_a_mount_wakes_an_idle_connection() {

@@ -428,11 +428,13 @@ observes expiration. Every subsequent non-stale output poll requires a live
 deadline even before that tick.
 The checked fence transition consumes a supplied poll only when open.
 Its composition admits one prefix poll, seals the same fence, and
-refuses the body poll. The native regressions exercise both V1 and V2 with a partial or complete
-length prefix accepted before either expiry or revocation. They also observe
-revocation waking a connection parked on a read from the local socket.
-Bytes accepted before sealing, response encoding, mutex and timer
-correspondence, and durable backend execution remain outside these
+refuses the body poll. Native regressions exercise both V1 and V2 with a
+partial or complete length prefix accepted before expiry or revocation.
+Another regression lets the transport accept the complete frame, parks the
+first flush, and verifies that revocation prevents a second flush poll.
+The suite also observes revocation waking a connection parked on a read from
+the local socket. Bytes accepted before sealing, response encoding, mutex and
+timer correspondence, and durable backend execution remain outside these
 transport checks.
 
 A mount sync reaches the lease's issued content store. The physical flush
