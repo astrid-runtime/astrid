@@ -537,14 +537,26 @@ mod tests {
         assert!(err_msg.contains("does not contain a valid slice for the current architecture"));
     }
 
-    /// Connect double that publishes only after the test releases it.
+    /// How a paused connect settles once the test releases it.
+    #[derive(Clone, Copy)]
+    enum ConnectRelease {
+        /// Publish the registration, as a successful connection does.
+        Publish,
+        /// Return this error and do not publish.
+        Fail(&'static str),
+    }
+
+    /// Connect double that settles only after the test releases it.
     ///
-    /// Disconnect observes that publication. Cleanup that runs before release
-    /// sees an absent server and cannot be counted as reclaiming it.
+    /// [`ConnectRelease::Publish`] lets disconnect observe that publication.
+    /// Cleanup that runs before release sees an absent server and cannot be
+    /// counted as reclaiming it. [`ConnectRelease::Fail`] returns after that
+    /// same release, so retirement can already be in progress.
     struct PausingConnect {
         server_id: String,
         entered: Notify,
         release: Notify,
+        outcome: ConnectRelease,
         publication: Arc<PausedPublication>,
     }
 
@@ -569,14 +581,19 @@ mod tests {
             assert_eq!(config.name, self.server_id);
             self.entered.notify_one();
             self.release.notified().await;
-            assert!(
-                self.publication
-                    .running
-                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok(),
-                "the connection publishes its registration once"
-            );
-            Ok(())
+            match self.outcome {
+                ConnectRelease::Publish => {
+                    assert!(
+                        self.publication
+                            .running
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_ok(),
+                        "the connection publishes its registration once"
+                    );
+                    Ok(())
+                },
+                ConnectRelease::Fail(message) => Err(message.to_string()),
+            }
         }
     }
 
@@ -597,7 +614,9 @@ mod tests {
         }
     }
 
-    async fn load_pausing_activation() -> (
+    async fn load_pausing_activation(
+        outcome: ConnectRelease,
+    ) -> (
         tempfile::TempDir,
         McpHostEngine,
         Arc<PausingConnect>,
@@ -636,6 +655,7 @@ mod tests {
             server_id: server_id.clone(),
             entered: Notify::new(),
             release: Notify::new(),
+            outcome,
             publication: Arc::new(PausedPublication {
                 server_id: server_id.clone(),
                 running: AtomicBool::new(false),
@@ -662,7 +682,8 @@ mod tests {
 
     #[tokio::test]
     async fn activation_retired_during_connect_fails_and_disconnects_publication() {
-        let (_root, mut engine, probe, teardown, server_id) = load_pausing_activation().await;
+        let (_root, mut engine, probe, teardown, server_id) =
+            load_pausing_activation(ConnectRelease::Publish).await;
         let activation = engine.activate();
         tokio::pin!(activation);
 
@@ -679,14 +700,14 @@ mod tests {
             teardown.retirement_started(),
             "retirement must begin while connect is still pending"
         );
-        tokio::time::timeout(Duration::from_secs(10), teardown.wait_until_cleanup_parks())
-            .await
-            .expect("cleanup must park while the activation guard is held");
         assert_eq!(
             teardown.server_id().as_deref(),
             Some(server_id.as_str()),
             "the guard must already hold the registration before connect resolves"
         );
+        tokio::time::timeout(Duration::from_secs(10), teardown.wait_until_cleanup_parks())
+            .await
+            .expect("cleanup must park while the activation guard is held");
         assert!(
             probe
                 .publication
@@ -722,6 +743,56 @@ mod tests {
         assert!(
             !probe.publication.running.load(Ordering::Acquire),
             "cleanup must disconnect the registration the connection published"
+        );
+        assert_eq!(teardown.server_id(), None);
+    }
+
+    #[tokio::test]
+    async fn activation_retired_during_failed_connect_reports_both_causes() {
+        let (_root, mut engine, probe, teardown, server_id) =
+            load_pausing_activation(ConnectRelease::Fail("stdio handshake rejected")).await;
+        let activation = engine.activate();
+        tokio::pin!(activation);
+
+        tokio::select! {
+            biased;
+            result = &mut activation => {
+                panic!("activation finished before connect paused: {result:?}");
+            }
+            () = probe.entered.notified() => {}
+        }
+
+        teardown.start();
+        assert!(
+            teardown.retirement_started(),
+            "retirement must begin while the failing connect is still pending"
+        );
+        probe.release.notify_one();
+        let error = tokio::time::timeout(Duration::from_secs(10), activation)
+            .await
+            .expect("activation must finish once the failing connect is released")
+            .expect_err("a connect failure during retirement must fail the attempt")
+            .to_string();
+        assert!(
+            error.contains("MCP runtime generation was retired during activation"),
+            "{error}"
+        );
+        assert!(
+            error.contains("Failed to connect MCP host engine: stdio handshake rejected"),
+            "{error}"
+        );
+        assert_eq!(
+            probe
+                .publication
+                .disconnected
+                .lock()
+                .expect("disconnect record")
+                .clone(),
+            vec![server_id]
+        );
+        assert!(
+            !probe.publication.running.load(Ordering::Acquire),
+            "a failed connect must not publish a registration"
         );
         assert_eq!(teardown.server_id(), None);
     }

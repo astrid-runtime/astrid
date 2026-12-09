@@ -2,7 +2,7 @@
 mod cleanup;
 use async_trait::async_trait;
 use cleanup::{Activation, Phase};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::Notify;
 
 use astrid_mcp::{McpRegistration, SecureMcpClient};
@@ -69,21 +69,13 @@ impl ActivationGuard {
         let Some(hold) = self.hold.as_ref() else {
             return;
         };
-        let mut lifecycle = self
-            .state
-            .lifecycle
-            .lock()
-            .expect("MCP teardown lock poisoned");
+        let mut lifecycle = self.state.lock_lifecycle();
         let Lifecycle { phase, active, .. } = &mut *lifecycle;
         cleanup::publish_hook_registration(phase, hold, active, &mut self.pending);
     }
 
     pub(super) fn record(&self, target: Box<dyn RetirementTarget>) {
-        let mut lifecycle = self
-            .state
-            .lifecycle
-            .lock()
-            .expect("MCP teardown lock poisoned");
+        let mut lifecycle = self.state.lock_lifecycle();
         if !matches!(lifecycle.phase, Phase::Open(_)) {
             target.begin();
         }
@@ -103,6 +95,20 @@ impl Drop for ActivationGuard {
             drop(lifecycle);
             self.state.activation_released.notify_waiters();
         }
+    }
+}
+
+impl TeardownState {
+    /// Recover the lifecycle lock when a holder has panicked.
+    ///
+    /// `Drop` still has to clear the activation hold, and the cleanup worker
+    /// still has to disconnect the registration and signal completion.
+    /// Leaving the poison in place kills that worker, so `unload` waits
+    /// forever on a completion signal that never arrives.
+    fn lock_lifecycle(&self) -> MutexGuard<'_, Lifecycle> {
+        self.lifecycle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -135,11 +141,7 @@ impl McpTeardown {
     }
 
     pub(super) fn register(&self, server_id: String) -> Option<ActivationGuard> {
-        let mut state = self
-            .state
-            .lifecycle
-            .lock()
-            .expect("MCP teardown lock poisoned");
+        let mut state = self.state.lock_lifecycle();
         let Lifecycle {
             phase,
             activation_held,
@@ -156,41 +158,21 @@ impl McpTeardown {
     }
 
     pub(super) fn hook_registration(&self) -> Option<McpRegistration> {
-        let state = self
-            .state
-            .lifecycle
-            .lock()
-            .expect("MCP teardown lock poisoned");
+        let state = self.state.lock_lifecycle();
         cleanup::hook_registration(&state.phase, state.activation_held, &state.active).cloned()
     }
 
     pub(super) fn server_id(&self) -> Option<String> {
-        self.state
-            .lifecycle
-            .lock()
-            .expect("MCP teardown lock poisoned")
-            .phase
-            .target()
+        self.state.lock_lifecycle().phase.target()
     }
 
     pub(super) fn retirement_started(&self) -> bool {
-        !matches!(
-            self.state
-                .lifecycle
-                .lock()
-                .expect("MCP teardown lock poisoned")
-                .phase,
-            Phase::Open(_)
-        )
+        !matches!(self.state.lock_lifecycle().phase, Phase::Open(_))
     }
 
     pub(super) fn start(&self) {
         let work = {
-            let mut state = self
-                .state
-                .lifecycle
-                .lock()
-                .expect("MCP teardown lock poisoned");
+            let mut state = self.state.lock_lifecycle();
             let Some(work) = state.phase.begin() else {
                 return;
             };
@@ -202,33 +184,32 @@ impl McpTeardown {
         };
         let state = Arc::clone(&self.state);
         astrid_runtime::spawn(async move {
+            // Subscribe before testing the hold so the worker wakes even if
+            // activation releases it before the worker polls the notification.
+            // The worker then parks until the activation guard settles. This
+            // loop does not time that park out. The only bound is the
+            // activation timeout fixed in `activate_and_wait_ready`
+            // (`crates/astrid-kernel/src/lib.rs`). A forgotten activation
+            // future parks cleanup until that function's timeout. The wait is
+            // component hardening: `activate` takes `&mut self` and engines
+            // are owned values, so the kernel's cancel and unload paths
+            // cannot overlap a live activation today.
             loop {
                 let released = state.activation_released.notified();
-                if !state
-                    .lifecycle
-                    .lock()
-                    .expect("MCP teardown lock poisoned")
-                    .activation_held
-                {
+                if !state.lock_lifecycle().activation_held {
                     break;
                 }
                 #[cfg(test)]
                 state.waiting_for_activation.notify_one();
                 released.await;
             }
-            let registrations = std::mem::take(
-                &mut state
-                    .lifecycle
-                    .lock()
-                    .expect("MCP teardown lock poisoned")
-                    .registrations,
-            );
+            let registrations = std::mem::take(&mut state.lock_lifecycle().registrations);
             let mut result = Ok(());
             for target in registrations {
                 result = result.and(target.retire().await);
             }
             let completed = {
-                let mut lifecycle = state.lifecycle.lock().expect("MCP teardown lock poisoned");
+                let mut lifecycle = state.lock_lifecycle();
                 let held = lifecycle.activation_held;
                 let completion =
                     cleanup::report_retirement(&mut lifecycle.phase, held, work, result);
@@ -251,13 +232,7 @@ impl McpTeardown {
         self.start();
         loop {
             let completed = self.state.completed.notified();
-            let result = self
-                .state
-                .lifecycle
-                .lock()
-                .expect("MCP teardown lock poisoned")
-                .completion
-                .clone();
+            let result = self.state.lock_lifecycle().completion.clone();
             if let Some(result) = result {
                 return result;
             }
@@ -389,5 +364,29 @@ mod tests {
         assert_eq!(left, Err("native cleanup unconfirmed".to_owned()));
         assert_eq!(right, left);
         assert!(teardown.register("late-server".to_owned()).is_none());
+    }
+
+    #[tokio::test]
+    async fn retirement_completes_after_a_poisoned_lifecycle_lock() {
+        let teardown = McpTeardown::new();
+        let activation = teardown.register("capsule:held".to_owned()).unwrap();
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        activation.record(Box::new(PendingRetirement {
+            entered,
+            release: Arc::clone(&release),
+        }));
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = teardown.state.lifecycle.lock().expect("lock before poison");
+            panic!("poison the teardown lock");
+        }));
+        assert!(panicked.is_err());
+        assert!(teardown.state.lifecycle.lock().is_err());
+        drop(activation);
+        release.notify_one();
+        let result = tokio::time::timeout(Duration::from_secs(1), teardown.wait())
+            .await
+            .expect("retirement must report completion after recovering the poisoned lock");
+        assert_eq!(result, Err("native cleanup unconfirmed".to_owned()));
     }
 }

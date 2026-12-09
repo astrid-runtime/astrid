@@ -1,6 +1,8 @@
 //! Lifetime of signed device sessions served by the local daemon.
 
 use std::collections::HashSet;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 
 use tokio::sync::watch;
@@ -539,6 +541,18 @@ impl DeviceSession {
             .clone()
             .wait_for(|retired| *retired)
             .await;
+    }
+
+    /// Clone of the retirement watch.
+    ///
+    /// The original session stays with the caller. `DeviceSessions::retire`
+    /// finishes only after that session and this future have both been dropped.
+    #[must_use]
+    pub fn watch_retired(&self) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        let mut signal = self.0.clone();
+        Box::pin(async move {
+            let _ = signal.wait_for(|retired| *retired).await;
+        })
     }
 }
 
