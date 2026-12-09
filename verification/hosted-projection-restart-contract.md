@@ -29,8 +29,10 @@ failure in the worker and observes that shutdown waits for cleanup on a
 live fallback executor. The readiness signal relies on the native thread and
 channel semantics. The production guard wrapper passes the exact original
 callback, guard, and completion function to the native closure builder.
-The checked channel decision returns that same guarded callback to inline
-cleanup if the receiving worker disconnects. The checked worker sequence
+The mount owns this callback while waiting for worker readiness, including
+if cancellation invokes its drop fallback. The checked channel decision
+returns that same guarded callback to inline cleanup if the worker is unready
+or disconnects. The checked worker sequence
 passes the exact received callback to execution and reports its exact
 outcome. The native executor catches panics and drops its runtime before
 returning that outcome. The checked waiter accepts only an explicit success

@@ -23,6 +23,12 @@ def defects():
         Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
     )
     yield (
+        "An unready capsule cleanup worker may lose the guarded callback",
+        Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
+        lambda text: replace_once(text, "        return Some(callback);", "        return None;"),
+        Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
+    )
+    yield (
         "A disconnected capsule cleanup worker may lose the callback",
         Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
         lambda text: replace_once(text, "        Err(failed) => Some(failed),", "        Err(_failed) => None,"),

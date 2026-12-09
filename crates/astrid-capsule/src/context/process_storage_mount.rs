@@ -117,15 +117,13 @@ impl ProcessStorageMount {
             },
         }
 
-        if ready_rx.await.is_err() {
-            run_cleanup_inline(self.cleanup.take()).await;
-            return;
-        }
-
+        // Keep cleanup on the mount until readiness resolves so the drop
+        // fallback still owns it if the waiter is cancelled here.
+        let ready = ready_rx.await.is_ok();
         let Some(cleanup) = self.cleanup.take() else {
             return;
         };
-        if let Some(cleanup) = cleanup_guard::deliver(cleanup, |cleanup| {
+        if let Some(cleanup) = cleanup_guard::deliver(cleanup, ready, |cleanup| {
             callback_tx.send(cleanup).map_err(|error| error.0)
         }) {
             run_cleanup_inline(Some(cleanup)).await;

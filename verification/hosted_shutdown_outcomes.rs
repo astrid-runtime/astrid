@@ -62,6 +62,7 @@ fn disconnected_capsule_cleanup_recovers_original_callback<C, G>(
 {
     crate::process_storage_cleanup_guard::deliver(
         (callback, guard),
+        true,
         |owned: (C, G)| -> (sent: Result<(), (C, G)>) ensures sent == Err(owned) { Err(owned) },
     )
 }
