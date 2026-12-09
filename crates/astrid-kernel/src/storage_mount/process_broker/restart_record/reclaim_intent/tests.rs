@@ -206,6 +206,14 @@ fn restart_retries_the_fence_only_for_a_validated_moved_root() {
     );
     assert_eq!(calls.get(), 2);
 
+    let changed = resume_moved(&directory, projection, || std::fs::rename(&moved, &root));
+    assert!(matches!(changed, Err(error) if error.kind() == io::ErrorKind::InvalidData));
+    assert_eq!(
+        observe(&directory, projection).unwrap(),
+        ReclaimProgress::Prepared
+    );
+    std::fs::rename(&root, &moved).unwrap();
+
     platform_fs::ensure_private_directory(&root).unwrap();
     assert!(resume_moved(&directory, projection, fail_once).is_err());
     assert_eq!(calls.get(), 2);

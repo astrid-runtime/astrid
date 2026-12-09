@@ -356,11 +356,29 @@ pub(super) fn persist_before_reclaim_move<T, E, Persist, Move>(
 }
 
 /// A prepared reclaim has no move to commit. A validated moved root needs the fence.
+/// A moved root may resume only after fencing and observing the same target again.
 #[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
-pub(super) fn must_refence_reclaim(moved: bool) -> (required: bool)
-    ensures required == moved,
+pub(super) fn resume_reclaim_move<T, E, Before, Fence, After, Changed>(
+    target: &T, before: Before, fence: Fence, after: After, changed: Changed,
+) -> (result: Result<bool, E>)
+    where Before: FnOnce(&T) -> Result<bool, E>, Fence: FnOnce(&T) -> Result<(), E>,
+        After: FnOnce(&T) -> Result<bool, E>, Changed: FnOnce() -> E,
+    requires before.requires((target,)), fence.requires((target,)),
+        after.requires((target,)), changed.requires(()),
+    ensures
+        result == Ok(false) ==> before.ensures((target,), Ok(false)),
+        result == Ok(true) ==> fence.ensures((target,), Ok(()))
+            && before.ensures((target,), Ok(true)) && after.ensures((target,), Ok(true)),
 {
-    moved
+    if !before(target)? {
+        return Ok(false);
+    }
+    fence(target)?;
+    if after(target)? {
+        Ok(true)
+    } else {
+        Err(changed())
+    }
 }
 
 /// Carry each recorded identity to its exact mountpoint role.

@@ -401,9 +401,10 @@ On Windows the checked sequence forwards the same parent and record to the
 move only after the intent writer succeeds. A write failure returns its
 original error before the move. Windows moves the captured handle to a
 deterministic sibling name without replacing an occupant and fences the parent
-namespace. On replay the checked decision requires the fence for a validated
-moved root. The adapter rechecks the root and intent after the fence and
-preserves errors for retry. Unix retains the observation path. Windows replay
+namespace. A replay reports a moved root only after the parent fence succeeds
+and the native adapter re-observes the same projection and intent. A prepared
+root returns without a fence, and a changed root or failed observation
+preserves the error for retry. Unix retains the observation path. Windows replay
 uses the matched retired root to open each expected mountpoint relative to
 its retained handle. The checked role selector preserves each
 directory's recorded identity. A child with that identity can be removed

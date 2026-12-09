@@ -106,4 +106,19 @@ fn reclaim_move_requires_recorded_intent<T, E, Persist, Move>(
     crate::process_restart_identity::persist_before_reclaim_move(target, persist, move_root)
 }
 
+fn only_a_fenced_observed_move_can_resume<T, E, Before, Fence, After, Changed>(
+    target: &T, before: Before, fence: Fence, after: After, changed: Changed,
+) -> (result: Result<bool, E>)
+    where Before: FnOnce(&T) -> Result<bool, E>, Fence: FnOnce(&T) -> Result<(), E>,
+        After: FnOnce(&T) -> Result<bool, E>, Changed: FnOnce() -> E,
+    requires before.requires((target,)), fence.requires((target,)),
+        after.requires((target,)), changed.requires(()),
+    ensures
+        result == Ok(false) ==> before.ensures((target,), Ok(false)),
+        result == Ok(true) ==> fence.ensures((target,), Ok(()))
+            && before.ensures((target,), Ok(true)) && after.ensures((target,), Ok(true)),
+{
+    crate::process_restart_identity::resume_reclaim_move(target, before, fence, after, changed)
+}
+
 }

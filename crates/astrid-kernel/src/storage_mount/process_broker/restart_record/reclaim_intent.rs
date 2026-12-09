@@ -224,17 +224,28 @@ fn resume_moved(
     projection: uuid::Uuid,
     sync: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<ReclaimProgress> {
-    let progress = observe(directory, projection)?;
-    if super::super::restart_identity::must_refence_reclaim(progress == ReclaimProgress::Moved) {
-        sync()?;
-        if observe(directory, projection)? != ReclaimProgress::Moved {
-            return Err(io::Error::new(
+    let observed_moved = |&(directory, projection): &(&Path, uuid::Uuid)| {
+        observe(directory, projection).map(|progress| progress == ReclaimProgress::Moved)
+    };
+    super::super::restart_identity::resume_reclaim_move(
+        &(directory, projection),
+        observed_moved,
+        |_| sync(),
+        observed_moved,
+        || {
+            io::Error::new(
                 io::ErrorKind::InvalidData,
                 "reclaim move changed during sync",
-            ));
+            )
+        },
+    )
+    .map(|moved| {
+        if moved {
+            ReclaimProgress::Moved
+        } else {
+            ReclaimProgress::Prepared
         }
-    }
-    Ok(progress)
+    })
 }
 
 #[cfg(windows)]

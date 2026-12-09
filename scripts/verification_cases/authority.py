@@ -77,7 +77,12 @@ def defects():
         (
             "restart skips the durability fence for a moved projection",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
-            lambda text: replace_once(text, "    moved\n}", "    false\n}"),
+            lambda text: replace_once(text, "    fence(target)?;\n", ""),
+        ),
+        (
+            "restart accepts a move using only the observation before the fence",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "    if after(target)? {", "    if true {"),
         ),
         (
             "restart prepares reclaim of a projection with unexpected entries",
