@@ -407,6 +407,32 @@ fn observes_pid_absence_after_reaping_a_child() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn startup_scan_reclaims_only_the_projection_with_exited_processes() {
+    assert_startup_scan_reclaim(|_, _, _, _| {}).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires a private mount namespace with CAP_SYS_ADMIN"]
+async fn bind_mount_restart_scan_preserves_mounted_projection() {
+    use astrid_core::platform_fs::mount_test_fixtures::{BindMount, require_private_namespace};
+
+    require_private_namespace();
+    assert_startup_scan_reclaim(|run, root, workspace, intent| {
+        let mut mount = BindMount::attach(workspace).unwrap();
+        assert_eq!(
+            MountTable::read().unwrap().at(workspace),
+            MountObservation::Mounted
+        );
+        inspect_previous_launches(run);
+        assert!(root.join(RECORD_NAME).is_file());
+        assert!(!intent.exists());
+        mount.unmount().unwrap();
+    })
+    .await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn assert_startup_scan_reclaim(before_reclaim: impl FnOnce(&Path, &Path, &Path, &Path)) {
     use astrid_core::platform_fs::{atomic_write_private_file, ensure_private_directory};
     use astrid_core::storage_filesystem::{
         STORAGE_FILESYSTEM_SERVICE_LAUNCH_SCHEMA_V1, StorageMountLeaseV1,
@@ -427,7 +453,8 @@ async fn startup_scan_reclaims_only_the_projection_with_exited_processes() {
     }
 
     let temporary = tempfile::tempdir().unwrap();
-    let run = temporary.path();
+    let run = temporary.path().canonicalize().unwrap();
+    let run = run.as_path();
     let parent = run.join("process-storage");
     ensure_private_directory(&parent).unwrap();
     let spawn = || {
@@ -452,6 +479,7 @@ async fn startup_scan_reclaims_only_the_projection_with_exited_processes() {
     atomic_write_private_file(&unrelated.join("keep"), b"untouched").unwrap();
     let layout = prepare_test_layout(&root);
     record_launch(&root, projection, pid, &start, &layout).unwrap();
+    let workspace_mount = layout.workspace.clone();
     for (provider, mountpoint) in [(&workspace, layout.workspace), (&owner, layout.home)] {
         let resource_path = run.join("unused-provider-resource");
         let launch = StorageProviderServiceLaunchV1 {
@@ -488,6 +516,7 @@ async fn startup_scan_reclaims_only_the_projection_with_exited_processes() {
     assert!(!intent.exists());
 
     exit(&mut owner).await;
+    before_reclaim(run, &root, &workspace_mount, &intent);
     inspect_previous_launches(run);
     assert!(
         !root.exists(),
