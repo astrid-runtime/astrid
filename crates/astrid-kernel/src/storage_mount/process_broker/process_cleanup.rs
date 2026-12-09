@@ -280,7 +280,28 @@ async fn run_unmount_command(
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+fn unmount_known_projection_path(mountpoint: &Path) -> std::future::Ready<Result<(), String>> {
+    std::future::ready(unlink_residual_projection_junction(mountpoint))
+}
+
+/// Providers are already reaped. A directory junction left at the mountpoint is
+/// not a live filesystem: `remove_dir` unlinks that reparse point and leaves
+/// its target in place. Any other removal error fails cleanup.
+#[cfg(windows)]
+fn unlink_residual_projection_junction(mountpoint: &Path) -> Result<(), String> {
+    if !native_projection_mount_is_active(mountpoint)? {
+        return Ok(());
+    }
+    std::fs::remove_dir(mountpoint).map_err(|error| {
+        format!(
+            "unlink residual projection junction {}: {error}",
+            mountpoint.display()
+        )
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn unmount_known_projection_path(mountpoint: &Path) -> std::future::Ready<Result<(), String>> {
     let _ = mountpoint;
     std::future::ready(Ok(()))
@@ -411,6 +432,38 @@ mod tests {
         std::fs::remove_dir(&junction).expect("detach junction");
         assert!(!native_projection_mount_is_active(&junction).expect("inspect detached path"));
         assert!(target.is_dir());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn native_projection_inspect_unlinks_a_stale_directory_junction() {
+        let temporary = tempfile::tempdir().expect("projection fixture");
+        let target = temporary.path().join("target");
+        let junction = temporary.path().join("projection");
+        std::fs::create_dir(&target).expect("junction target");
+        std::fs::write(target.join("kept.txt"), b"kept").expect("target marker");
+        let result = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&target)
+            .output()
+            .expect("create directory junction");
+        assert!(result.status.success(), "{result:?}");
+
+        ensure_unmounted(&junction)
+            .await
+            .expect("stale directory junction detaches");
+        assert!(!native_projection_mount_is_active(&junction).expect("inspect detached path"));
+        assert!(
+            std::fs::symlink_metadata(&junction)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+            "stale junction must be removed"
+        );
+        assert!(target.is_dir(), "junction target must remain");
+        assert_eq!(
+            std::fs::read(target.join("kept.txt")).expect("read target marker"),
+            b"kept"
+        );
     }
 
     #[cfg(windows)]
