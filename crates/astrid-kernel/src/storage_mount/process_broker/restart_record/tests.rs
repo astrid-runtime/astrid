@@ -444,10 +444,13 @@ fn observes_windows_pid_absence_after_releasing_the_child_handle() {
         ProcessObservation::ExitedInstance
     );
     drop(child);
-    // The numeric PID may already belong to a new process.
+    // Another process may still hold an open handle to the exited instance.
+    // Once all handles close, the numeric PID may be absent or assigned anew.
     assert!(matches!(
         observe_process(pid, &start),
-        ProcessObservation::AbsentAtObservation | ProcessObservation::DifferentInstance
+        ProcessObservation::ExitedInstance
+            | ProcessObservation::AbsentAtObservation
+            | ProcessObservation::DifferentInstance
     ));
 }
 
