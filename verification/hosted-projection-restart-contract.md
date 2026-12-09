@@ -176,6 +176,9 @@ target through the mount guard. The Unix adapter checks bytes and identity
 before unlinking under the private parent. A native regression replaces the
 parent and installs a byte-identical receipt. Removal under the stale parent
 identity preserves both files. Removal under the retained parent succeeds.
+A separate terminal replay regression replaces the parent after checkpoint
+validation. The final absence check refuses the new parent and preserves the
+intent and checkpoint in both directories.
 Source-name stability within the private namespace during rename and removal,
 native Linux execution, and OS crash durability remain refinement obligations.
 

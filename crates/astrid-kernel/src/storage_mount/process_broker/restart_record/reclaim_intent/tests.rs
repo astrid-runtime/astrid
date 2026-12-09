@@ -449,6 +449,36 @@ fn assert_unix_receipt_replay(
     assert!(checkpoint.is_file());
     assert_eq!(std::fs::read(&intent).unwrap(), b"foreign");
     platform_fs::atomic_write_private_file(&intent, &supplied_intent).unwrap();
+
+    let retained_parent = directory.with_extension("retained");
+    let checks = std::cell::Cell::new(0);
+    let replaced = resume_unix_receipts(directory, projection, || {
+        checks.set(checks.get() + 1);
+        if checks.get() == 2 {
+            std::fs::rename(directory, &retained_parent)?;
+            platform_fs::ensure_private_directory(directory)?;
+            platform_fs::atomic_write_private_file(&checkpoint, &saved_checkpoint)?;
+            platform_fs::atomic_write_private_file(&intent, &supplied_intent)?;
+        }
+        Ok(())
+    });
+    let error = replaced.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(error.to_string(), "absence parent changed");
+    for parent in [directory, retained_parent.as_path()] {
+        assert_eq!(
+            std::fs::read(parent.join(name(projection))).unwrap(),
+            supplied_intent
+        );
+        assert_eq!(
+            std::fs::read(parent.join(drained_name(projection))).unwrap(),
+            saved_checkpoint
+        );
+    }
+    std::fs::remove_file(&intent).unwrap();
+    std::fs::remove_file(&checkpoint).unwrap();
+    std::fs::remove_dir(directory).unwrap();
+    std::fs::rename(retained_parent, directory).unwrap();
     std::fs::remove_file(&intent).unwrap();
 
     assert_eq!(resume().unwrap(), Some(ReclaimProgress::RootRemoved));
