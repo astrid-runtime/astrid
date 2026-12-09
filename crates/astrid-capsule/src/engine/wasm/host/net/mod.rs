@@ -168,8 +168,9 @@ pub(super) struct TcpListenerBinding {
     /// Table rep of this listener slot.
     ///
     /// Readiness notes are keyed by it. Two slots can share one socket, so
-    /// the endpoint string does not name the listener. `0` until insert.
-    pub(super) listener_rep: u32,
+    /// the endpoint string does not name the listener. Set once the slot is
+    /// inserted, before any subscription can clone the binding.
+    listener_rep: u32,
     /// Deterministic pause after admission and before the kernel accept.
     /// Production builds omit it.
     #[cfg(test)]
