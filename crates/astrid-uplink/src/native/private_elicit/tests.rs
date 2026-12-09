@@ -166,7 +166,6 @@ async fn real_socket_rejects_token_only_secret_without_bus_publication() {
     use crate::native::NativeUplink;
     use crate::socket_client::{SocketClient, perform_handshake_in_home};
     use astrid_core::{SessionId, dirs::AstridHome, local_transport, session_token::SessionToken};
-    use astrid_events::EventBus;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -179,7 +178,7 @@ async fn real_socket_rejects_token_only_secret_without_bus_publication() {
     let listener = Arc::new(tokio::sync::Mutex::new(
         local_transport::bind(&home.socket_path()).unwrap(),
     ));
-    let bus = Arc::new(EventBus::new());
+    let (bus, client_lifecycle) = super::super::test_lifecycle_parts();
     let mut observed = bus.subscribe_topic(REPLY_TOPIC);
     let handler = Arc::new(Recorder::default());
     let (shutdown, rx) = tokio::sync::watch::channel(false);
@@ -188,6 +187,7 @@ async fn real_socket_rejects_token_only_secret_without_bus_publication() {
         session_token: token,
         home: home.clone(),
         event_bus: Arc::clone(&bus),
+        client_lifecycle,
         shutdown: rx,
     }
     .spawn_with_private_elicits(handler.clone());

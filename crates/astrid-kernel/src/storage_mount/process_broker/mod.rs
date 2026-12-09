@@ -115,7 +115,7 @@ impl KernelProcessStorageMountBroker {
             return process_launch::complete_provider_handshake(child, launch).await;
         }
         #[cfg(all(test, unix))]
-        if let Some(outcome) = self.injected_process_launch(launch) {
+        if let Some(outcome) = self.injected_process_launch(launch).await {
             return outcome;
         }
         process_launch::launch_process_provider(launch).await
@@ -638,8 +638,8 @@ impl KernelProcessStorageMountBroker {
         } else {
             None
         };
-        let cleanup_state = Arc::new(tokio::sync::Mutex::new(ProjectionCleanupState {
-            kernel: Arc::downgrade(kernel),
+        let mut cleanup_state = ProjectionCleanupState {
+            kernel: Arc::downgrade(&kernel),
             principal: principal.clone(),
             branch: process_launch::provider_slot(
                 Some(branch_child),
@@ -666,7 +666,9 @@ impl KernelProcessStorageMountBroker {
             shared_id: shared_lease.as_ref().map(|lease| lease.mount_id),
             mount_root: mount_root.clone(),
             cleaned: false,
-        }));
+        };
+        let publication = cleanup_state.require_running_providers();
+        let cleanup_state = Arc::new(tokio::sync::Mutex::new(cleanup_state));
         let cleanup_state_for_projection = Arc::clone(&cleanup_state);
         let cleanup: ProjectionCleanup = Arc::new(move || {
             let cleanup_state = Arc::clone(&cleanup_state_for_projection);
@@ -683,10 +685,17 @@ impl KernelProcessStorageMountBroker {
             fleet_shared_mountpoint,
             refs: AtomicU64::new(0),
             closing: AtomicBool::new(false),
-            cleanup_failed: AtomicBool::new(false),
+            cleanup_failed: AtomicBool::new(publication.is_err()),
             cleanup,
         });
         projections.insert(key, Arc::clone(&projection));
+        if let Err(error) = publication {
+            // Publish only the rollback fence. Slow teardown can now release
+            // the global cache lock while this key remains unavailable.
+            drop(projections);
+            let _ = retry_failed_projection(&projection, &self.projections, key).await;
+            return Err(error);
+        }
         retain_cached_projection(&projection)?;
         drop(projections);
         Ok(projection_mount(

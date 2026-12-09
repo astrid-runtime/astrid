@@ -10,11 +10,35 @@ use crate::catalog_budget::CatalogBudget;
 use crate::error::{McpError, McpResult};
 use crate::types::ToolDefinition;
 
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_FRAME_LIMIT: usize;
+}
+
 pub(crate) async fn fetch_catalog(
     peer: &Peer<RoleClient>,
     server: &str,
 ) -> McpResult<Vec<ToolDefinition>> {
-    fetch_with_limit(peer, server, DEFAULT_MAX_LINE_LENGTH).await
+    fetch_with_limit(peer, server, frame_limit()).await
+}
+
+// Production stays on the stdio frame ceiling. A test can narrow that ceiling
+// on the task that awaits the fetch, which is how the startup path is shown
+// to use this budget without allocating a full-size catalog.
+fn frame_limit() -> usize {
+    #[cfg(test)]
+    if let Ok(limit) = TEST_FRAME_LIMIT.try_with(|&limit| limit) {
+        return limit;
+    }
+    DEFAULT_MAX_LINE_LENGTH
+}
+
+#[cfg(test)]
+pub(crate) async fn with_frame_limit<Fut>(limit: usize, future: Fut) -> Fut::Output
+where
+    Fut: std::future::Future,
+{
+    TEST_FRAME_LIMIT.scope(limit, future).await
 }
 
 async fn fetch_with_limit(

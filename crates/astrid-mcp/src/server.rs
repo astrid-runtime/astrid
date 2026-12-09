@@ -256,6 +256,13 @@ impl ServerManager {
                 config.name
             )));
         }
+        // Static registration refuses an occupied name before verification.
+        // Dynamic registration must do the same, before the log or the hash check.
+        if self.is_running(name).await {
+            return Err(McpError::ServerAlreadyRunning {
+                name: name.to_owned(),
+            });
+        }
         info!(server = name, "Dynamically registering MCP server");
         self.insert_registration(name, config).await
     }
@@ -408,12 +415,8 @@ impl ServerManager {
             },
         };
 
-        info!(
-            server = name,
-            tool_count = tools.len(),
-            "MCP connection established"
-        );
-
+        // Publication reports the connection after this registration still
+        // owns the name. Logging here would count a session that loses the race.
         Ok((service, server_info, tools))
     }
 

@@ -102,6 +102,22 @@ async fn mount_for_launch_failure_fences_until_cleanup_can_finish() {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn mount_for_rolls_back_after_a_ready_provider_exits() {
+    for fleet in [false, true] {
+        let fixture = ProjectionFailureFixture::open(fleet).await;
+        fixture.broker.install_test_launcher(usize::MAX);
+        let error = mount_for_error(&fixture.broker, fixture.uid).await;
+        assert!(
+            error.contains("exited before projection publication"),
+            "{error}"
+        );
+        assert_eq!(fixture.broker.launch_calls(), if fleet { 3 } else { 2 });
+        assert_projection_cleaned(&fixture, "exited ready provider").await;
+    }
+}
+
+#[cfg(unix)]
 async fn check_mount_for_launch_failure(fail_at: usize, fleet: bool) {
     let fixture = ProjectionFailureFixture::open(fleet).await;
     fixture.broker.install_test_launcher(fail_at);
