@@ -3,14 +3,15 @@
 use super::error::with_context;
 use super::executable::{acquire_private_file_transaction_lock, recovery_error};
 use super::io::{
-    FileContract, PreparationCleanup, flush_guarded_open_file, guarded_file_exists,
-    hash_guarded_regular_file, move_guarded_file, open_guarded_regular_file,
-    read_guarded_regular_file, remove_guarded_file, replace_file_checked, stage_transaction_copy,
-    stage_transaction_copy_authenticated, stage_unique_bytes, stage_unique_bytes_retained,
-    validate_file_contract,
+    FileContract, PreparationCleanup, flush_guarded_open_file, guarded_child_name,
+    guarded_file_exists, hash_guarded_regular_file, move_guarded_file, open_guarded_child_locked,
+    open_guarded_regular_file, read_guarded_regular_file, remove_guarded_file,
+    replace_file_checked, stage_transaction_copy, stage_transaction_copy_authenticated,
+    stage_unique_bytes, stage_unique_bytes_retained, validate_file_contract,
 };
 use super::path::{
-    BoundaryContract, TrustedPathGuard, file_identity, validate_local_absolute_path,
+    BoundaryContract, TrustedPathGuard, file_identity, mark_handle_for_deletion,
+    validate_local_absolute_path,
 };
 use super::prelude::*;
 
@@ -126,6 +127,64 @@ pub(in crate::platform_fs) fn atomic_write_private_file(
 
 pub(super) const PRIVATE_FILE_TRANSACTION_JOURNAL: &str = ".astrid-private-write.transaction.json";
 pub(super) const PRIVATE_FILE_TRANSACTION_LOCK: &str = ".astrid-private-write.lock";
+
+pub(in crate::platform_fs) fn retire_private_file_transaction_lock(
+    parent: &Path,
+) -> io::Result<()> {
+    let guard = match TrustedPathGuard::capture(parent) {
+        Ok(guard) => guard,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    guard.verify_contract(BoundaryContract::ExactPrivateDirectory)?;
+    remove_empty_private_file(&guard, &parent.join(PRIVATE_FILE_TRANSACTION_LOCK), || {
+        if guarded_file_exists(&guard, &parent.join(PRIVATE_FILE_TRANSACTION_JOURNAL))? {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "private file transaction still needs recovery",
+            ));
+        }
+        guard.verify_contract(BoundaryContract::ExactPrivateDirectory)
+    })
+}
+
+/// Keep writers excluded from the size check through removal of the same handle.
+fn remove_empty_private_file(
+    guard: &TrustedPathGuard,
+    path: &Path,
+    check_transaction: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let name = guarded_child_name(guard, path)?;
+    let handle = match open_guarded_child_locked(guard, name, DELETE | GENERIC_READ | READ_CONTROL)
+    {
+        Ok(handle) => handle,
+        Err(error)
+            if error.raw_os_error()
+                == Some(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND.cast_signed()) =>
+        {
+            return check_transaction();
+        },
+        Err(error) => return Err(error),
+    };
+    validate_file_contract(
+        handle.as_raw_handle().cast(),
+        path,
+        FileContract::ExactPrivate,
+    )?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the opened regular file and output buffer are live for this call.
+    if unsafe { GetFileInformationByHandle(handle.as_raw_handle().cast(), &raw mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if info.nFileSizeHigh != 0 || info.nFileSizeLow != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "private transaction lock is not empty",
+        ));
+    }
+    check_transaction()?;
+    mark_handle_for_deletion(handle.as_raw_handle().cast())
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -462,6 +462,28 @@ async fn private_mount_manifest_and_callback_endpoint_are_owner_scoped() {
     drop(listener);
 }
 
+#[cfg(windows)]
+#[test]
+fn cleanup_retires_windows_mount_manifest_transaction_lock() {
+    use astrid_core::platform_fs;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("lease");
+    platform_fs::ensure_private_directory(&root).unwrap();
+    let manifest = root.join(LEASE_MANIFEST_NAME);
+    platform_fs::atomic_write_private_file(&manifest, b"lease").unwrap();
+    let endpoint = root.join("control.endpoint");
+    let unknown = root.join("unknown");
+    std::fs::write(&unknown, b"preserve").unwrap();
+
+    cleanup_resource(&root, &endpoint);
+    assert!(!manifest.exists());
+    assert_eq!(std::fs::read(&unknown).unwrap(), b"preserve");
+    std::fs::remove_file(unknown).unwrap();
+    cleanup_resource(&root, &endpoint);
+    assert!(!root.exists(), "the retired lease directory must be gone");
+}
+
 #[tokio::test]
 async fn principal_home_subtree_cannot_reach_capsule_catalog() {
     let temporary = tempfile::tempdir().unwrap();

@@ -908,6 +908,10 @@ fn rollback_private_listener(listener: LocalListener, resource_path: &Path, call
 
 fn cleanup_resource(resource_path: &Path, callback_path: &Path) {
     let _ = local_transport::remove_endpoint(callback_path);
+    #[cfg(windows)]
+    if astrid_core::platform_fs::retire_private_file_transaction_lock(resource_path).is_err() {
+        return;
+    }
     let _ = std::fs::remove_file(resource_path.join(LEASE_MANIFEST_NAME));
     let _ = std::fs::remove_dir(resource_path);
     // The parent is shared across leases (and Unix daemon processes). Another
@@ -923,6 +927,8 @@ fn remove_mount_resources(resource_path: &Path, callback_path: &Path) -> io::Res
     };
     let endpoint = absent_ok(local_transport::remove_endpoint(callback_path));
     let manifest = lease_authority::retirement::remove_after(endpoint, resource_path, |root| {
+        #[cfg(windows)]
+        astrid_core::platform_fs::retire_private_file_transaction_lock(root)?;
         absent_ok(std::fs::remove_file(root.join(LEASE_MANIFEST_NAME)))
     });
     lease_authority::retirement::remove_after(manifest, resource_path, |root| {

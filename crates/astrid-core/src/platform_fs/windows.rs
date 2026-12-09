@@ -78,7 +78,7 @@ pub(super) use path::{
 };
 pub(super) use private_file::{
     atomic_write_private_file, read_private_file_to_string,
-    read_private_file_with_directory_identity,
+    read_private_file_with_directory_identity, retire_private_file_transaction_lock,
 };
 pub(in crate::platform_fs) use projection_session::{
     AppendRoot as ProjectionAppendRoot, ProjectionInspection, ProjectionRoot,
