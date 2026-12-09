@@ -955,9 +955,14 @@ stale failure to bypass the idle deadline. Other failures, including those
 with the same code and a different message, still require a live lease.
 The production writer classifies both wire envelopes through the shared
 checked method. The restart refusal requires a live replacement lease
-and an open callback gate at each poll. The proof models the native
-deadline observation and callback gate together with the exact refusal
-payload. OS delivery and the native lock correspondence remain open.
+and an open callback gate at each poll. The proof invokes the same
+deadline transition as the native writer, using its sampled monotonic
+and wall-clock observations. A closed callback gate leaves the deadline
+unchanged. An invalid sample at an open gate expires the lease before
+the transport callback can run. The native work guard spans the expiry
+check and synchronous poll, and the expiry guard spans that poll.
+The proof relies on the native mutex and clock adapters, and OS delivery
+remains open.
 Prior filesystem effects and their recovery follow the storage durability
 contract. The remaining refinement connects these runtime observations,
 including worker permit lifetimes, to the verified lease trace.

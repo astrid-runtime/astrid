@@ -119,7 +119,10 @@ impl RuntimeWork {
     }
 
     pub(crate) fn while_open<T>(&self, poll: impl FnOnce() -> T) -> Option<T> {
-        self.state().while_open(poll)
+        // Keep the gate locked through the synchronous poll. Sealing can only
+        // take effect before this observation or after the poll returns.
+        let state = self.state();
+        state.while_open(poll)
     }
 
     pub(crate) fn seal(&self) {

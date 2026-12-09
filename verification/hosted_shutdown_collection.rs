@@ -219,28 +219,38 @@ fn decoded_protocol_selects_restart_refusal<V>(
     )
 }
 
-// An exact refused credential reply can only reach a transport poll while
-// the selected replacement's callback admission is open and its lease live.
+// Connect the exact refusal to the deadline transition invoked by the native
+// writer. The native callback mutex makes the open observation span that call.
 fn poll_restart_credential_refusal(
     replacement_gate: &crate::runtime_work_state::State,
+    deadline: &mut crate::storage_callback::IdleDeadline<u64>,
+    within_idle: bool, now: Option<u64>,
     reply: crate::mount_wire_reply::StorageFilesystemReply,
     version: crate::mount_wire_reply::StorageFilesystemReplyVersion,
-    request: String, stale_message: &str, live: bool,
+    request: String, stale_message: &str,
 ) -> (result: Option<crate::mount_wire_reply::StorageFilesystemReply>)
     requires crate::lease_model::exact_credential_refusal(reply, version, request),
-    ensures result == if !replacement_gate.parts().0 && live { Some(reply) } else { None },
+    ensures
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+        replacement_gate.parts().0 ==> result.is_none()
+            && final(deadline).monotonic == old(deadline).monotonic,
+        !replacement_gate.parts().0 ==> {
+            let live = old(deadline).monotonic.is_some() && (crate::storage_callback::ClockObservation {
+                within_idle, now, expires: old(deadline).epoch_secs,
+            }).valid();
+            &&& final(deadline).monotonic == if live { old(deadline).monotonic } else { None }
+            &&& result == if live { Some(reply) } else { None }
+        },
 {
     use crate::mount_wire_reply::StorageFilesystemReply;
     let requires_live = reply.requires_live_lease(stale_message);
     assert(requires_live);
-    let observed = replacement_gate.while_open(|| -> (result: Option<StorageFilesystemReply>)
-        ensures result == if live { Some(reply) } else { None },
-    {
-        crate::hosted_mount_listener::poll_success_on_live_observation(live,
-            || -> (value: StorageFilesystemReply) ensures value == reply { reply },
-        )
-    });
-    crate::storage_callback::finish_reply_poll(observed)
+    if replacement_gate.while_open(|| ()).is_none() {
+        return None;
+    }
+    deadline.observe_then_poll(within_idle, now,
+        || -> (value: StorageFilesystemReply) ensures value == reply { reply },
+    )
 }
 
 // Model an arbitrary sequence of completed retirements. Later successes
