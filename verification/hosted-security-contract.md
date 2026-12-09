@@ -136,9 +136,13 @@ generation under its current authority and waits for attached principal work,
 the whole instance, and process-monitor teardown. The locked instance fence
 refuses new invocation permits even for principals without a registered view.
 Pending candidate cleanup retains its work permit across cancellation. A timeout
-leaves the old generation fenced and the candidate unpublished. Native joins,
-the authority recheck at publication, and the ordering of the complete async
-restart path remain production refinement obligations.
+leaves the old generation fenced and the candidate unpublished. The final
+viewer observation returns a checked receipt holding the lifecycle lock and
+the drained generation. Publication requires that receipt and passes its
+generation to the registry only if the current view still matches. The
+checked consumer refuses pending viewers and a missing or replaced generation.
+Native joins, authority observations, and the complete async sequencing remain
+production refinement obligations.
 
 Pair-token issuance rechecks the current issuer profile under the administration lock. The durable owner lookup uses the signed gateway UID when present. After storage preparation, the handler checks the same owner again and writes the captured UID into the token record. A queued request whose alias was rebound produces a denial audit row and leaves the token store empty. The verified caller binds the owner lookup to the expected UID and composes with the directory's checked owner selector. Native storage execution and issuance after all asynchronous boundaries still require end-to-end refinement.
 

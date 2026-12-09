@@ -178,6 +178,19 @@ def defects():
         ),
         handoff,
     )
+    drain = Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs")
+    yield (
+        "restart publishes while a viewer remains undrained",
+        drain,
+        lambda s: replace_once(s, "if remaining_viewers {", "if false {"),
+        drain,
+    )
+    yield (
+        "restart accepts a different generation after draining",
+        drain,
+        lambda s: replace_once(s, "if *observed == self.generation", "if true"),
+        drain,
+    )
     yield from recovered_bearer_epoch()
     yield from principal_fence_record()
     yield from principal_fence_reply()

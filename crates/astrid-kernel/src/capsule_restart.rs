@@ -4,7 +4,7 @@ use super::{
     Kernel, PreparedRuntimeReplacement, capsule_audit,
     capsule_retirement::{RetirementAdmission, unload_exclusive},
 };
-use astrid_capsule::registry::RestartSnapshot;
+use astrid_capsule::registry::{RestartSnapshot, RuntimeId};
 use astrid_capsule_types::error::CapsuleError;
 use astrid_core::PrincipalId;
 use std::sync::Arc;
@@ -41,6 +41,10 @@ impl Drop for ActiveRestart<'_> {
         self.kernel.active_restarts.remove(self.runtime);
     }
 }
+
+mod drained_generation;
+use drained_generation::DrainedGeneration;
+type RestartDrain<'a> = DrainedGeneration<RuntimeId, tokio::sync::MutexGuard<'a, ()>>;
 
 mod install_route;
 pub(crate) use install_route::InstallRoute;
@@ -328,7 +332,7 @@ impl Kernel {
                     .await;
             },
         };
-        let load_guard = match self
+        let drained = match self
             .retire_and_drain_generation(id, principal, &current_runtime, &prepared, activation)
             .await
         {
@@ -349,9 +353,8 @@ impl Kernel {
             },
         };
         let publication = self
-            .commit_replacement(id, principal, &current_runtime, &mut prepared, activation)
+            .commit_replacement(id, principal, drained, &mut prepared, activation)
             .await;
-        drop(load_guard);
         let (previous, replacement) = match publication {
             Ok(Some(published)) => published,
             Ok(None) => {
@@ -380,12 +383,12 @@ impl Kernel {
         Ok(outcome)
     }
 
-    // The caller retains the load guard until the checked route swap returns.
+    // The drain receipt retains the load guard through the checked route swap.
     async fn commit_replacement(
         &self,
         id: &astrid_capsule_types::CapsuleId,
         principal: &PrincipalId,
-        current_runtime: &astrid_capsule::registry::RuntimeId,
+        drained: RestartDrain<'_>,
         prepared: &mut PreparedRuntimeReplacement,
         activation: Option<&InstallRoute<'_>>,
     ) -> anyhow::Result<Option<(LiveCapsule, LiveCapsule)>> {
@@ -396,9 +399,10 @@ impl Kernel {
             activation.authorize_environment_release(self).await?;
         }
         let mut registry = self.capsules.write().await;
-        if !registry.is_current_runtime(principal, id, current_runtime) {
+        let observed = registry.runtime_id_for(principal, id);
+        let Some(current_runtime) = drained.current(observed.as_ref()) else {
             return Ok(None);
-        }
+        };
         let owner = prepared.principal_uid.filter(|_| !prepared.system_runtime);
         let uid = activation
             .map(|install| install.uid)
@@ -459,7 +463,7 @@ impl Kernel {
         current: &astrid_capsule::registry::RuntimeId,
         prepared: &PreparedRuntimeReplacement,
         activation: Option<&InstallRoute<'_>>,
-    ) -> anyhow::Result<Option<tokio::sync::MutexGuard<'_, ()>>> {
+    ) -> anyhow::Result<Option<RestartDrain<'_>>> {
         let load_guard = self.capsule_load_lock.lock().await;
         if self.capabilities.is_principal_retiring(principal).await {
             anyhow::bail!("cannot replace capsule '{id}' for retiring principal '{principal}'");
@@ -535,7 +539,7 @@ impl Kernel {
         current_runtime: &astrid_capsule::registry::RuntimeId,
         old: &Arc<dyn astrid_capsule::capsule::Capsule>,
         viewers: Vec<PrincipalId>,
-    ) -> Result<tokio::sync::MutexGuard<'a, ()>, anyhow::Error> {
+    ) -> anyhow::Result<RestartDrain<'a>> {
         // Shutdown joins this restart's work permit, but has a shorter hard
         // grace than a normal restart drain. Dropping the drain future leaves
         // the old generation retired and registered; the pending candidate's
@@ -556,7 +560,7 @@ impl Kernel {
         current_runtime: &astrid_capsule::registry::RuntimeId,
         old: &Arc<dyn astrid_capsule::capsule::Capsule>,
         mut viewers: Vec<PrincipalId>,
-    ) -> Result<tokio::sync::MutexGuard<'a, ()>, anyhow::Error> {
+    ) -> anyhow::Result<RestartDrain<'a>> {
         let deadline = astrid_runtime::time::Instant::now()
             .checked_add(self.runtime_limits.restart_quiesce_timeout)
             .ok_or_else(|| anyhow::anyhow!("restart quiescence deadline overflow"))?;
@@ -602,9 +606,14 @@ impl Kernel {
                 .into_iter()
                 .filter(|viewer| !drained.contains(viewer))
                 .collect();
-            if viewers.is_empty() {
-                return Ok(load_guard);
-            }
+            let load_guard = match DrainedGeneration::after_viewer_check(
+                current_runtime.clone(),
+                load_guard,
+                !viewers.is_empty(),
+            ) {
+                Ok(drained) => return Ok(drained),
+                Err(load_guard) => load_guard,
+            };
             for viewer in &viewers {
                 old.request_cancel_for(viewer);
             }
