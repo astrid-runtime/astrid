@@ -94,6 +94,43 @@ async fn listener_exit_waiter_ignores_values_until_sender_closure() {
 }
 
 #[tokio::test]
+async fn cancelled_mount_listener_releases_transport_and_exit_sender() {
+    let temporary = tempfile::tempdir().unwrap();
+    let directory = temporary.path().join("mount");
+    astrid_core::platform_fs::ensure_private_directory(&directory).unwrap();
+    let path = directory.join("control.sock");
+    let socket = bind_private_listener(&directory, &path).unwrap();
+    let (exit, receiver) = watch::channel(());
+    let (started, running) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        let listener = MountedListener { socket, exit };
+        started.send(()).unwrap();
+        std::future::pending::<()>().await;
+        drop(listener);
+    });
+
+    running.await.unwrap();
+    let mut observer = std::pin::pin!(observe_mount_listener_exit(7u64, receiver));
+    std::future::poll_fn(|context| {
+        assert!(observer.as_mut().poll(context).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+
+    task.abort();
+    let lease_id = tokio::time::timeout(std::time::Duration::from_secs(5), observer)
+        .await
+        .unwrap();
+    assert_eq!(lease_id, 7);
+    let outcome = local_transport::connect_outcome(&path).await.unwrap();
+    assert!(matches!(
+        outcome,
+        local_transport::ConnectOutcome::Stale | local_transport::ConnectOutcome::Absent
+    ));
+    assert!(task.await.unwrap_err().is_cancelled());
+}
+
+#[tokio::test]
 async fn another_leases_drain_evidence_cannot_authorize_mount_cleanup() {
     let temporary = tempfile::tempdir().unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
