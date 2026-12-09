@@ -135,6 +135,14 @@ def defects():
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
     )
     yield (
+        "checkpoint intent loses the mismatched parent refusal",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "Some((false, _)) => result matches Err(error) && changed.ensures((), error),",
+            "Some((false, _)) => true,"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "checkpoint capture loses its selected shared receipt slot",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,

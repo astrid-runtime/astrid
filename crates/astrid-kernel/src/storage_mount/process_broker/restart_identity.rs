@@ -117,6 +117,25 @@ pub(super) fn capture_reclaim_provider_receipts<Role: Copy, B, E, Read>(
     Ok((workspace_bytes, owner_bytes, shared_bytes))
 }
 
+/// An observed intent must share the checkpoint's captured parent.
+#[cfg(any(windows, target_os = "linux", target_os = "macos", verus_keep_ghost))]
+pub(super) fn select_checkpoint_intent<B, E, Changed: FnOnce() -> E>(
+    intent: Option<(bool, B)>, changed: Changed,
+) -> (result: Result<Option<B>, E>)
+    requires intent matches Some((false, _)) ==> changed.requires(()),
+    ensures match intent {
+        None => result == Ok(None),
+        Some((true, bytes)) => result == Ok(Some(bytes)),
+        Some((false, _)) => result matches Err(error) && changed.ensures((), error),
+    },
+{
+    match intent {
+        None => Ok(None),
+        Some((true, bytes)) => Ok(Some(bytes)),
+        Some((false, _)) => Err(changed()),
+    }
+}
+
 pub(super) const PROVIDER_RECEIPT_VERSION: u8 = 2;
 
 #[cfg(any(unix, test, verus_keep_ghost))]

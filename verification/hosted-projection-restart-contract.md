@@ -151,7 +151,10 @@ a positive observation. Checked capture places the workspace and owner
 receipts in their respective slots and reads the Fleet receipt only when the
 selected launch declares a Fleet mountpoint. The checked checkpoint validation requires the selected launch identity, a
 bounded launch record, the exact presence of a Fleet receipt, and a matching
-intent when present. Each provider receipt must fit its own byte limit before
+intent when present. Unix and Windows checkpoint replay accept the intent
+bytes only when the native readers report the same parent identity for both
+records. Observed intent absence follows the separate checkpoint-only replay
+rule. Each provider receipt must fit its own byte limit before
 the checked validation calls the decoder with the exact role and saved bytes. The
 checked mutation passes the selected checkpoint name and serialized bytes to
 persistence only after the final mount-boundary check succeeds. The checked

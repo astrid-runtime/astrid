@@ -402,16 +402,13 @@ fn resume_unix_receipts(
         &directory.join(&intent_leaf),
         MAX_INTENT_BYTES,
     ) {
-        Ok((intent_parent, intent)) if intent_parent == parent_id => Some(intent),
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "reclaim parent changed",
-            ));
-        },
+        Ok((intent_parent, intent)) => Some((intent_parent == parent_id, intent)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
+    let intent = super::super::restart_identity::select_checkpoint_intent(intent, || {
+        io::Error::new(io::ErrorKind::InvalidData, "reclaim parent changed")
+    })?;
     let receipts: DrainedReceipts = serde_json::from_slice(&snapshot).map_err(io::Error::other)?;
     let record = receipts.validate(projection, intent.as_deref())?;
     let parent = PrivateProjectionInspection::try_open(directory)?;
@@ -646,16 +643,13 @@ fn resume_receipt_removal(
         &directory.join(&intent_leaf),
         MAX_INTENT_BYTES,
     ) {
-        Ok((intent_parent, intent)) if parent == intent_parent => Some(intent),
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "reclaim parent changed",
-            ));
-        },
+        Ok((intent_parent, intent)) => Some((parent == intent_parent, intent)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
+    let intent = super::super::restart_identity::select_checkpoint_intent(intent, || {
+        io::Error::new(io::ErrorKind::InvalidData, "reclaim parent changed")
+    })?;
     let receipts: DrainedReceipts = serde_json::from_slice(&snapshot).map_err(io::Error::other)?;
     let record = receipts.validate(projection, intent.as_deref())?;
     let inspection = PrivateProjectionInspection::try_open(directory)?;

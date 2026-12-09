@@ -409,6 +409,20 @@ fn replay_validates_only_the_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
     )
 }
 
+fn checkpoint_intent_requires_the_observed_parent<B, E: Copy>(
+    intent: Option<(bool, B)>, changed: E,
+) -> (result: Result<Option<B>, E>)
+    ensures result == match intent {
+        None => Ok(None),
+        Some((true, bytes)) => Ok(Some(bytes)),
+        Some((false, _)) => Err(changed),
+    },
+{
+    crate::process_restart_identity::select_checkpoint_intent(
+        intent, || -> (error: E) ensures error == changed { changed },
+    )
+}
+
 fn checkpoint_capture_keeps_each_role_in_its_slot<B, E, Read>(
     fleet: bool, read: Read,
 ) -> (result: Result<(B, B, Option<B>), E>)
