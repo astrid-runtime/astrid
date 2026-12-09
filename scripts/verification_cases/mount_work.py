@@ -68,6 +68,14 @@ def consumer_defects():
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
     )
     yield (
+        "projection replay loses the selected claim result",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "        paths_clear ==> claim.ensures((projection,), selected),",
+            "        paths_clear ==> true,"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "mount admission loses the minted permit identity",
         Path("crates/astrid-kernel/src/runtime_work/state.rs"),
         lambda source: replace_once(

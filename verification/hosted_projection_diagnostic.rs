@@ -108,6 +108,26 @@ fn reclaim_refuses_a_mounted_path<T, R, Persist: FnOnce(T) -> R>(
     )
 }
 
+fn mounted_or_already_claimed_reclaim_is_not_replayed<T: Copy, R, Replay: FnOnce(T) -> R>(
+    projection: T, intent_clear: bool, original_clear: bool, moved_clear: bool,
+    new_claim: bool, replay: Replay,
+) -> (result: Option<R>)
+    requires replay.requires((projection,)),
+    ensures
+        result.is_some() == (intent_clear && original_clear && moved_clear && new_claim),
+        result matches Some(value) ==> replay.ensures((projection,), value),
+{
+    use crate::process_restart_identity::{claim_clear_reclaim, reclaim_paths_clear};
+    let clear = reclaim_paths_clear(intent_clear, original_clear, moved_clear);
+    if !claim_clear_reclaim(projection, clear,
+        |selected: T| -> (claimed: bool)
+            requires selected == projection
+            ensures claimed == new_claim
+        { new_claim },
+    ) { return None; }
+    Some(replay(projection))
+}
+
 fn reclaim_move_requires_recorded_intent<T, E, Persist, Move>(
     target: T, persist: Persist, move_root: Move,
 ) -> (result: Result<(), E>)

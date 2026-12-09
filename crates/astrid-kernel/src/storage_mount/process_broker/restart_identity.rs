@@ -363,6 +363,19 @@ pub(super) fn reclaim_paths_clear(intent_clear: bool, original_clear: bool, move
     intent_clear && original_clear && moved_clear
 }
 
+/// A replay candidate can be claimed only after the mount checks pass.
+#[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
+pub(super) fn claim_clear_reclaim<T, Claim: FnOnce(T) -> bool>(
+    projection: T, paths_clear: bool, claim: Claim,
+) -> (selected: bool)
+    requires paths_clear ==> claim.requires((projection,)),
+    ensures
+        !paths_clear ==> !selected,
+        paths_clear ==> claim.ensures((projection,), selected),
+{
+    paths_clear && claim(projection)
+}
+
 /// Forward the selected record to persistence only after the last observation.
 #[cfg(any(unix, test, verus_keep_ghost))]
 pub(super) fn prepare_reclaim_intent<T, R, Check: FnOnce(&T) -> bool, Persist: FnOnce(T) -> R>(

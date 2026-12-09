@@ -170,7 +170,9 @@ processes exit while the workspace is still mounted. It checks that the
 launch record remains and that no reclaim intent is written. The verifier
 checks the production predicate that requires a clear intent path and no
 mount in either the original or moved tree before persisting an intent.
-The native adapter supplies the mount observations. Removing the fixture
+Replay also requires a new claim for the exact projection in the scanner's
+per-pass set, after those same observations. The native adapter supplies
+the mount observations and set implementation. Removing the fixture
 mount lets the next scan reclaim the root through the normal
 startup path. The test requires the existing private mount-namespace
 runner. A complete daemon boot with active filesystem providers and
