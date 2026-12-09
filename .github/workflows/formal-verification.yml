@@ -111,6 +111,7 @@ jobs:
             python3 scripts/ci/cargo_test_executable.py astrid_kernel)
           required=(
             "storage_mount::process_broker::pending_mount::tests::claiming_a_mount_releases_only_its_own_shutdown_admission"
+            "storage_mount::process_broker::pending_mount::tests::cleanup_channel_transfers_or_returns_the_original_custody"
             "storage_mount::process_broker::pending_mount::tests::undelivered_mount_cleanup_survives_owning_runtime_drop"
             "storage_mount::tests::callback_revocation_tests::expiry_refuses_to_resume_a_pending_mount_refusal_flush"
             "storage_mount::tests::restart_tests::reopening_after_acknowledged_revocation_rejects_the_old_credential"

@@ -93,14 +93,18 @@ fn finish_undelivered_mount(
         });
     let owned = (mount, kernel, work);
     let retained = match spawned {
-        Ok(_worker) => {
-            ownership::handoff_or_retain(owned, |owned| send.send(owned).map_err(|error| error.0))
-        },
+        Ok(_worker) => send_to_cleanup_worker(&send, owned),
         Err(_) => Some(owned),
     };
     if let Some((mount, kernel, work)) = retained {
         executor.spawn(await_undelivered_mount(mount, kernel, work));
     }
+}
+
+fn send_to_cleanup_worker<T>(sender: &std::sync::mpsc::Sender<T>, custody: T) -> Option<T> {
+    ownership::handoff_or_retain(custody, |custody| {
+        sender.send(custody).map_err(|error| error.0)
+    })
 }
 
 async fn await_undelivered_mount(

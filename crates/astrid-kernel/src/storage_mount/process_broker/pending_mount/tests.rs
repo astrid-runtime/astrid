@@ -138,3 +138,24 @@ async fn claiming_a_mount_releases_only_its_own_shutdown_admission() {
         .await
         .expect("delivered mount closes exactly once");
 }
+
+#[test]
+fn cleanup_channel_transfers_or_returns_the_original_custody() {
+    let mount = Box::new(7_u8);
+    let admission = Arc::new(13_u8);
+    let mount_address = std::ptr::from_ref(mount.as_ref());
+
+    let (send, receive) = std::sync::mpsc::channel();
+    drop(receive);
+    let (mount, recovered_admission) =
+        send_to_cleanup_worker(&send, (mount, Arc::clone(&admission)))
+            .expect("disconnected cleanup channel must return custody");
+    assert!(std::ptr::eq(mount_address, mount.as_ref()));
+    assert!(Arc::ptr_eq(&admission, &recovered_admission));
+
+    let (send, receive) = std::sync::mpsc::channel();
+    assert!(send_to_cleanup_worker(&send, (mount, recovered_admission)).is_none());
+    let (mount, delivered_admission) = receive.recv().expect("cleanup worker acquired custody");
+    assert!(std::ptr::eq(mount_address, mount.as_ref()));
+    assert!(Arc::ptr_eq(&admission, &delivered_admission));
+}
