@@ -54,4 +54,92 @@ fn guarded_reply<E, G>(
     crate::bus_publication::admit(event, admission)
 }
 
+// Success carries the observation for the recorded directory and exact inventory.
+fn recovery_uses_exact_inventory<I, N: ?Sized, Observe: FnOnce(&I, &N) -> Option<bool>>(
+    root: &I, names: &N, observe: Observe,
+) -> (result: (bool, Option<bool>))
+    requires observe.requires((root, names)),
+    ensures observe.ensures((root, names), result.1),
+        result.0 == (result.1 == Some(true)),
+{
+    crate::process_restart_identity::observe_inventory(root, names, observe)
+}
+
+fn recovery_observes_exact_empty_child<I, N: ?Sized, Observe: FnOnce(&I, &N, &I) -> Option<bool>>(
+    root: &I, name: &N, child: &I, observe: Observe,
+) -> (result: (bool, Option<bool>))
+    requires observe.requires((root, name, child)),
+    ensures observe.ensures((root, name, child), result.1),
+        result.0 == (result.1 == Some(true)),
+{
+    crate::process_restart_identity::observe_empty_mountpoint(root, name, child, observe)
+}
+
+fn reclaim_persists_the_checked_record<T, R, Check: FnOnce(&T) -> bool, Persist: FnOnce(T) -> R>(
+    target: T, gone: bool, empty: bool, inventory: bool, check: Check, persist: Persist,
+) -> (result: Option<R>)
+    requires
+        gone && empty && inventory ==> check.requires((&target,)),
+        check.ensures((&target,), true) && gone && empty && inventory
+            ==> persist.requires((target,)),
+    ensures
+        result.is_some() ==> (gone && empty && inventory && check.ensures((&target,), true)),
+        result matches Some(receipt) ==> persist.ensures((target,), receipt),
+{
+    crate::process_restart_identity::prepare_reclaim_intent(
+        target, gone, empty, inventory, check, persist,
+    )
+}
+
+fn reclaim_move_requires_recorded_intent<T, E, Persist, Move>(
+    target: T, persist: Persist, move_root: Move,
+) -> (result: Result<(), E>)
+    where Persist: FnOnce(&T) -> Result<(), E>, Move: FnOnce(T) -> Result<(), E>,
+    requires
+        persist.requires((&target,)),
+        persist.ensures((&target,), Ok(())) ==> move_root.requires((target,)),
+    ensures
+        result.is_ok() ==> persist.ensures((&target,), Ok(())),
+        (persist.ensures((&target,), Ok(())) && move_root.ensures((target,), result))
+            || (result.is_err() && persist.ensures((&target,), result)),
+{
+    crate::process_restart_identity::persist_before_reclaim_move(target, persist, move_root)
+}
+
+fn only_a_fenced_observed_move_can_resume<T, E, Before, Fence, After, Changed>(
+    target: &T, before: Before, fence: Fence, after: After, changed: Changed,
+) -> (result: Result<bool, E>)
+    where Before: FnOnce(&T) -> Result<bool, E>, Fence: FnOnce(&T) -> Result<(), E>,
+        After: FnOnce(&T) -> Result<bool, E>, Changed: FnOnce() -> E,
+    requires before.requires((target,)), fence.requires((target,)),
+        after.requires((target,)), changed.requires(()),
+    ensures
+        result == Ok(false) ==> before.ensures((target,), Ok(false)),
+        result == Ok(true) ==> fence.ensures((target,), Ok(()))
+            && before.ensures((target,), Ok(true)) && after.ensures((target,), Ok(true)),
+{
+    crate::process_restart_identity::resume_reclaim_move(target, before, fence, after, changed)
+}
+
+fn replay_validates_only_the_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
+    source: P, moved: P, source_exists: bool, moved_exists: bool, read: Read,
+) -> (result: Option<(R, bool)>)
+    requires
+        source_exists && !moved_exists ==> read.requires((source,)),
+        !source_exists && moved_exists ==> read.requires((moved,)),
+    ensures match result {
+        Some((value, relocated)) => if relocated {
+            !source_exists && moved_exists && read.ensures((moved,), value)
+        } else {
+            source_exists && !moved_exists && read.ensures((source,), value)
+        },
+        None => source_exists == moved_exists,
+    },
+{
+    let (root, relocated) = crate::process_restart_identity::select_reclaim_root(
+        source, moved, source_exists, moved_exists,
+    )?;
+    Some((read(root), relocated))
+}
+
 }

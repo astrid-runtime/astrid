@@ -30,7 +30,16 @@ mod rename;
 #[path = "windows/retirement_support.rs"]
 pub(crate) mod retirement_support;
 
+/// Persistent lock created beside records by the Windows private-file transaction backend.
+///
+/// Exact inventory checks also validate the lock as a private empty file.
+pub const PRIVATE_FILE_TRANSACTION_LOCK_NAME: &str = private_file::PRIVATE_FILE_TRANSACTION_LOCK;
+
 pub use captured_directory::CapturedDirectory;
+pub(super) use captured_directory::{
+    observe_empty_private_child_directory, observe_private_child_directory,
+    observe_private_directory_inventory, private_directory_identity,
+};
 pub use io::{create_new_private_file, create_new_private_file_shared};
 
 /// Validate `ExactPrivate` ACL on an open file handle without reopening the path.
@@ -67,7 +76,10 @@ pub(super) use path::{
     create_private_directory, default_astrid_home_root, ensure_private_directory,
     restrict_private_file, validate_private_directory, validate_private_file, verify_no_redirects,
 };
-pub(super) use private_file::{atomic_write_private_file, read_private_file_to_string};
+pub(super) use private_file::{
+    atomic_write_private_file, read_private_file_to_string,
+    read_private_file_with_directory_identity,
+};
 pub(in crate::platform_fs) use projection_session::{
     AppendRoot as ProjectionAppendRoot, ProjectionInspection, ProjectionRoot,
     Publication as ProjectionPublication, Replacement as ProjectionReplacement,

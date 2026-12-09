@@ -1,0 +1,607 @@
+//! Match the decoded launch record to the projection root observed at boot.
+
+use vstd::prelude::*;
+
+verus! {
+
+pub(super) const RECORD_VERSION: u8 = 3;
+
+pub(super) fn matches(
+    version: u8,
+    projection: u128,
+    root_projection: u128,
+    parent_pid: u32,
+    valid_start_identity: bool,
+    recorded_directory_matches: bool,
+) -> (matches: bool)
+    ensures matches == (
+        version == RECORD_VERSION && projection == root_projection && parent_pid > 1 && valid_start_identity
+        && recorded_directory_matches
+    ),
+{
+    version == RECORD_VERSION && projection == root_projection && parent_pid > 1 && valid_start_identity
+        && recorded_directory_matches
+}
+
+pub(super) const PROVIDER_RECEIPT_VERSION: u8 = 2;
+
+#[cfg(any(unix, test, verus_keep_ghost))]
+pub(super) struct ProviderReceiptFields {
+    pub(super) version: u8,
+    pub(super) role: u8,
+    pub(super) projection: u128,
+    pub(super) mount: u128,
+    pub(super) pid: u32,
+}
+
+/// Match a decoded provider receipt to the selected launch and held directory.
+#[cfg(any(unix, test, verus_keep_ghost))]
+pub(super) fn matches_provider(
+    receipt: &ProviderReceiptFields,
+    expected_role: Option<u8>,
+    expected_projection: u128,
+    receipt_root_matches_held: bool,
+    held_root_matches_launch: bool,
+    valid_start: bool,
+) -> (matches: bool)
+    ensures matches == (
+        receipt.version == PROVIDER_RECEIPT_VERSION && expected_role == Some(receipt.role)
+        && receipt.projection == expected_projection && receipt_root_matches_held
+        && held_root_matches_launch && receipt.mount != 0 && receipt.pid > 1 && valid_start
+    ),
+{
+    receipt.version == PROVIDER_RECEIPT_VERSION && expected_role == Some(receipt.role)
+        && receipt.projection == expected_projection && receipt_root_matches_held
+        && held_root_matches_launch && receipt.mount != 0 && receipt.pid > 1 && valid_start
+}
+
+/// Bind the source of one exact root mount to the expected projection lease.
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+pub(super) fn matches_mount_source(
+    source: Option<&[u8]>, another_row: bool, expected: &[u8],
+) -> (matches: bool)
+    ensures matches == (!another_row && (source matches Some(value) && value@ == expected@)),
+{
+    if another_row {
+        return false;
+    }
+    match source {
+        Some(value) => source_bytes_equal(value, expected),
+        None => false,
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+#[expect(clippy::arithmetic_side_effects, reason = "Verus proves the cursor is below the slice length")]
+fn source_bytes_equal(value: &[u8], expected: &[u8]) -> (equal: bool)
+    ensures equal == (value@ == expected@),
+{
+    if value.len() != expected.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < value.len()
+        invariant
+            value.len() == expected.len(),
+            i <= value.len(),
+            forall|j: int| 0 <= j < i ==> value@[j] == expected@[j],
+        decreases value.len() - i,
+    {
+        if value[i] != expected[i] {
+            return false;
+        }
+        i += 1;
+    }
+    assert(value@ =~= expected@);
+    true
+}
+
+/// Compare the exact row identity with the ID read from an opened descriptor.
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+pub(super) fn confirm_linux_mount_id<E, Open>(
+    expected: Option<core::num::NonZeroU64>, open: Open,
+) -> (result: Result<bool, E>)
+    where Open: FnOnce() -> Result<core::num::NonZeroU64, E>,
+    requires expected.is_some() ==> open.requires(()),
+    ensures match expected {
+        None => result == Ok(false),
+        Some(id) => match result {
+            Ok(matches) => exists|out: Result<core::num::NonZeroU64, E>|
+                open.ensures((), out) && (out matches Ok(observed)
+                && matches == (observed.get() == id.get())),
+            Err(error) => open.ensures((), Err(error)),
+        },
+    },
+{
+    let Some(id) = expected else { return Ok(false) };
+    let read = open();
+    assert(open.ensures((), read));
+    let ghost evidence = read;
+    match read {
+        Ok(observed) => {
+            let matches = observed.get() == id.get();
+            assert(evidence matches Ok(value) && value == observed);
+            Ok(matches)
+        },
+        Err(error) => Err(error),
+    }
+}
+
+/// Allow only a unique attachment with a distinct, unique, nonshared parent.
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+pub(super) fn permits_nonshared_attachment(
+    duplicate_child: bool, self_parent: bool, parent_shared: Option<bool>, duplicate_parent: bool,
+) -> (allowed: bool)
+    ensures allowed == (!duplicate_child && !self_parent && parent_shared == Some(false)
+        && !duplicate_parent),
+{
+    !duplicate_child && !self_parent && parent_shared == Some(false) && !duplicate_parent
+}
+
+/// An unrelated row is harmless. Every row inside the tree needs an exact owner.
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+pub(super) fn may_keep_mount_row(in_subtree: bool, exact_owner: bool) -> (accepted: bool)
+    ensures accepted == (!in_subtree || exact_owner),
+{
+    !in_subtree || exact_owner
+}
+
+/// Attach identities in the same order as the prepared mountpoints.
+pub(super) fn mountpoint_identities<I>(
+    workspace: I, owner: I, shared: Option<I>,
+) -> (identities: (I, I, Option<I>))
+    ensures identities == (workspace, owner, shared),
+{
+    (workspace, owner, shared)
+}
+
+#[cfg(any(unix, test, verus_keep_ghost))]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum MountpointObservation {
+    RecordedDirectory,
+    DifferentDirectory,
+    Unavailable,
+}
+
+/// Classify a native lookup without promoting missing evidence to a match.
+#[cfg(any(unix, test, verus_keep_ghost))]
+pub(super) fn classify_mountpoint(observation: Option<bool>) -> (result: MountpointObservation)
+    ensures
+        result is RecordedDirectory <==> observation == Some(true),
+        result is DifferentDirectory <==> observation == Some(false),
+        result is Unavailable <==> observation.is_none(),
+{
+    match observation {
+        Some(true) => MountpointObservation::RecordedDirectory,
+        Some(false) => MountpointObservation::DifferentDirectory,
+        None => MountpointObservation::Unavailable,
+    }
+}
+
+/// Pass the exact recorded root, relative name and child to the adapter.
+#[cfg(any(unix, test, verus_keep_ghost))]
+pub(super) fn observe_mountpoint<I, N: ?Sized, Observe: FnOnce(&I, &N, &I) -> Option<bool>>(
+    root: &I, name: &N, child: &I, observe: Observe,
+) -> (result: (MountpointObservation, Option<bool>))
+    requires observe.requires((root, name, child)),
+    ensures
+        observe.ensures((root, name, child), result.1),
+        result.0 is RecordedDirectory <==> result.1 == Some(true),
+        result.0 is DifferentDirectory <==> result.1 == Some(false),
+        result.0 is Unavailable <==> result.1.is_none(),
+{
+    let observation = observe(root, name, child);
+    (classify_mountpoint(observation), observation)
+}
+
+/// Observe inventory on the recorded root using the exact expected names.
+#[cfg(any(unix, test, verus_keep_ghost))]
+pub(super) fn observe_inventory<I, N: ?Sized, Observe: FnOnce(&I, &N) -> Option<bool>>(
+    root: &I, names: &N, observe: Observe,
+) -> (result: (bool, Option<bool>))
+    requires observe.requires((root, names)),
+    ensures observe.ensures((root, names), result.1),
+        result.0 == (result.1 == Some(true)),
+{
+    let observed = observe(root, names);
+    (observed == Some(true), observed)
+}
+
+/// Read the selected record only when its root and leaf were observed clear.
+#[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
+pub(super) fn read_unmounted_record<P: ?Sized, R, Read: FnOnce(&P) -> R>(
+    root_absent: bool, record_absent: bool, root: &P, read: Read,
+) -> (result: Option<R>)
+    requires root_absent && record_absent ==> read.requires((root,)),
+    ensures
+        result.is_some() == (root_absent && record_absent),
+        result matches Some(value) ==> read.ensures((root,), value),
+{
+    if root_absent && record_absent { Some(read(root)) } else { None }
+}
+
+/// A missing table observation never permits a direct mountpoint probe.
+#[cfg(any(target_os = "linux", target_os = "macos", all(unix, test), verus_keep_ghost))]
+pub(super) fn may_probe_mountpoints(
+    subtree_mounted: Option<bool>, workspace_absent: bool, owner_absent: bool, shared_absent: Option<bool>,
+) -> (permitted: bool)
+    ensures permitted == (
+        subtree_mounted == Some(false) && workspace_absent && owner_absent && (shared_absent.is_none() || shared_absent == Some(true))
+    ),
+{
+    subtree_mounted == Some(false) && workspace_absent && owner_absent && shared_absent.unwrap_or(true)
+}
+
+/// Recheck the identity returned by the held read after the record matches.
+pub(super) fn confirm_directory<I, E, Confirm: FnOnce(&I) -> Result<bool, E>>(
+    record_matches: bool, held_identity: &I, confirm: Confirm,
+) -> (result: Result<bool, E>)
+    requires record_matches ==> confirm.requires((held_identity,)),
+    ensures
+        !record_matches ==> result == Ok(false),
+        record_matches ==> confirm.ensures((held_identity,), result),
+{
+    if record_matches { confirm(held_identity) } else { Ok(false) }
+}
+
+#[cfg(any(unix, test, verus_keep_ghost))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ProcessObservation {
+    SameInstance,
+    DifferentInstance,
+    AbsentAtObservation,
+    ExitedInstance,
+    Unavailable,
+}
+
+#[cfg(any(unix, test, verus_keep_ghost))]
+impl ProcessObservation {
+    pub(super) open spec fn gone(self) -> bool {
+        self is DifferentInstance || self is AbsentAtObservation || self is ExitedInstance
+    }
+
+    pub(super) fn original_instance_is_gone(&self) -> (gone: bool)
+        ensures gone == self.gone(),
+    {
+        matches!(self, Self::DifferentInstance | Self::AbsentAtObservation | Self::ExitedInstance)
+    }
+}
+
+#[cfg(any(unix, test, verus_keep_ghost))]
+pub(super) open spec fn observed_gone(observation: Option<ProcessObservation>) -> bool {
+    observation matches Some(process) && process.gone()
+}
+
+#[cfg(any(unix, test, verus_keep_ghost))]
+fn provider_instance_is_gone(observation: Option<ProcessObservation>) -> (gone: bool)
+    ensures gone == observed_gone(observation),
+{
+    match observation {
+        Some(process) => process.original_instance_is_gone(),
+        None => false,
+    }
+}
+
+/// Require positive evidence for the original daemon and each applicable provider.
+#[cfg(any(unix, test, verus_keep_ghost))]
+pub(super) fn all_recorded_processes_gone(
+    daemon: &ProcessObservation,
+    workspace: Option<ProcessObservation>,
+    owner: Option<ProcessObservation>,
+    shared: Option<ProcessObservation>,
+    has_shared: bool,
+) -> (gone: bool)
+    ensures gone == (
+        daemon.gone() && observed_gone(workspace) && observed_gone(owner)
+        && (!has_shared || observed_gone(shared))
+    ),
+{
+    daemon.original_instance_is_gone()
+        && provider_instance_is_gone(workspace)
+        && provider_instance_is_gone(owner)
+        && (!has_shared || provider_instance_is_gone(shared))
+}
+
+/// Accept emptiness only from an observation of the exact recorded child.
+#[cfg(any(unix, test, verus_keep_ghost))]
+pub(super) fn observe_empty_mountpoint<I, N: ?Sized, Observe: FnOnce(&I, &N, &I) -> Option<bool>>(
+    root: &I, name: &N, child: &I, observe: Observe,
+) -> (result: (bool, Option<bool>))
+    requires observe.requires((root, name, child)),
+    ensures observe.ensures((root, name, child), result.1),
+        result.0 == (result.1 == Some(true)),
+{
+    let observation = observe(root, name, child);
+    (observation == Some(true), observation)
+}
+
+/// Require both private original directories and the Fleet directory when present.
+#[cfg(any(unix, test, verus_keep_ghost))]
+pub(super) fn original_mountpoints_empty(
+    workspace: bool, owner: bool, shared: Option<bool>,
+) -> (empty: bool)
+    ensures empty == (workspace && owner && (!shared.is_some() || shared == Some(true))),
+{
+    workspace && owner && shared.unwrap_or(true)
+}
+
+/// Select the local reclaim preparation only after the previous launch is quiescent.
+#[cfg(any(unix, test, verus_keep_ghost))]
+pub(super) fn may_prepare_reclaim(gone: bool, empty: bool, inventory: bool) -> (eligible: bool)
+    ensures eligible == (gone && empty && inventory),
+{
+    gone && empty && inventory
+}
+
+/// Forward the selected record to persistence only after the last observation.
+#[cfg(any(unix, test, verus_keep_ghost))]
+pub(super) fn prepare_reclaim_intent<T, R, Check: FnOnce(&T) -> bool, Persist: FnOnce(T) -> R>(
+    target: T, gone: bool, empty: bool, inventory: bool, check: Check, persist: Persist,
+) -> (result: Option<R>)
+    requires
+        gone && empty && inventory ==> check.requires((&target,)),
+        check.ensures((&target,), true) && gone && empty && inventory
+            ==> persist.requires((target,)),
+    ensures
+        result.is_some() ==> (gone && empty && inventory && check.ensures((&target,), true)),
+        result matches Some(receipt) ==> persist.ensures((target,), receipt),
+{
+    if !may_prepare_reclaim(gone, empty, inventory) || !check(&target) {
+        return None;
+    }
+    Some(persist(target))
+}
+
+/// Fence the intent before moving the exact root named by the record.
+#[cfg(any(test, verus_keep_ghost))]
+pub(super) fn persist_before_reclaim_move<T, E, Persist, Move>(
+    target: T, persist: Persist, move_root: Move,
+) -> (result: Result<(), E>)
+    where Persist: FnOnce(&T) -> Result<(), E>, Move: FnOnce(T) -> Result<(), E>,
+    requires
+        persist.requires((&target,)),
+        persist.ensures((&target,), Ok(())) ==> move_root.requires((target,)),
+    ensures
+        result.is_ok() ==> persist.ensures((&target,), Ok(())),
+        (persist.ensures((&target,), Ok(())) && move_root.ensures((target,), result))
+            || (result.is_err() && persist.ensures((&target,), result)),
+{
+    persist(&target)?;
+    move_root(target)
+}
+
+/// Select the sole recorded name observed in the parent namespace.
+#[cfg(any(unix, test, verus_keep_ghost))]
+pub(super) fn select_reclaim_root<P>(
+    source: P, moved: P, source_exists: bool, moved_exists: bool,
+) -> (selected: Option<(P, bool)>)
+    ensures selected == match (source_exists, moved_exists) {
+        (true, false) => Some((source, false)),
+        (false, true) => Some((moved, true)),
+        _ => None,
+    },
+{
+    match (source_exists, moved_exists) {
+        (true, false) => Some((source, false)),
+        (false, true) => Some((moved, true)),
+        _ => None,
+    }
+}
+
+/// A prepared reclaim has no move to commit. A validated moved root needs the fence.
+/// A moved root may resume only after fencing and observing the same target again.
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+pub(super) fn resume_reclaim_move<T, E, Before, Fence, After, Changed>(
+    target: &T, before: Before, fence: Fence, after: After, changed: Changed,
+) -> (result: Result<bool, E>)
+    where Before: FnOnce(&T) -> Result<bool, E>, Fence: FnOnce(&T) -> Result<(), E>,
+        After: FnOnce(&T) -> Result<bool, E>, Changed: FnOnce() -> E,
+    requires before.requires((target,)), fence.requires((target,)),
+        after.requires((target,)), changed.requires(()),
+    ensures
+        result == Ok(false) ==> before.ensures((target,), Ok(false)),
+        result == Ok(true) ==> fence.ensures((target,), Ok(()))
+            && before.ensures((target,), Ok(true)) && after.ensures((target,), Ok(true)),
+{
+    if !before(target)? {
+        return Ok(false);
+    }
+    fence(target)?;
+    if after(target)? {
+        Ok(true)
+    } else {
+        Err(changed())
+    }
+}
+
+/// Carry each recorded identity to its exact mountpoint role.
+#[cfg(any(windows, target_os = "linux", target_os = "macos", verus_keep_ghost))]
+pub(super) fn reclaim_child_targets<N, I>(
+    workspace: (N, I), owner: (N, I), shared: (N, Option<I>),
+) -> (targets: [(N, Option<I>); 3])
+    ensures
+        targets@[0] == (workspace.0, Some(workspace.1)),
+        targets@[1] == (owner.0, Some(owner.1)),
+        targets@[2] == shared,
+{
+    [(workspace.0, Some(workspace.1)), (owner.0, Some(owner.1)), shared]
+}
+
+/// Persist completion only when the moved root contains the exact retained records.
+#[cfg(any(all(windows, test), verus_keep_ghost))]
+pub(super) fn may_record_mountpoints_removed(exact_inventory: bool) -> (permitted: bool)
+    ensures permitted == exact_inventory,
+{
+    exact_inventory
+}
+
+/// Require fresh mount evidence before passing the exact child to removal.
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+pub(super) fn remove_after_mount_check<T, E, Check, Remove>(
+    target: T, check: Check, remove: Remove,
+) -> (result: Result<(), E>)
+    where Check: FnOnce() -> Result<(), E>, Remove: FnOnce(T) -> Result<(), E>,
+    requires check.requires(()), remove.requires((target,)),
+    ensures
+        result.is_ok() ==> (exists|out: Result<(), E>| out.is_ok() && check.ensures((), out)),
+        (exists|out: Result<(), E>| out.is_ok() && check.ensures((), out))
+            || check.ensures((), result),
+        result.is_ok() ==> remove.ensures((target,), result),
+{
+    let checked = check();
+    assert(check.ensures((), checked));
+    let ghost observation = checked;
+    checked?;
+    assert(observation.is_ok());
+    remove(target)
+}
+
+/// Check the mount boundary before relocation and recheck before acknowledgement.
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+pub(super) fn move_under_rechecked_boundary<E, Before, Move, After>(
+    before: Before, move_root: Move, after: After,
+) -> (result: Result<(), E>)
+    where Before: FnOnce() -> Result<(), E>, Move: FnOnce() -> Result<(), E>,
+        After: FnOnce() -> Result<(), E>,
+    requires before.requires(()), move_root.requires(()), after.requires(()),
+    ensures result.is_ok() ==> (
+        (exists|out: Result<(), E>| out.is_ok() && before.ensures((), out))
+        && (exists|out: Result<(), E>| out.is_ok() && move_root.ensures((), out))
+        && after.ensures((), result)
+    ),
+{
+    let before_result = before();
+    assert(before.ensures((), before_result));
+    let ghost observation = before_result;
+    before_result?;
+    assert(observation.is_ok());
+    let move_result = move_root();
+    assert(move_root.ensures((), move_result));
+    let ghost relocation = move_result;
+    move_result?;
+    assert(relocation.is_ok());
+    after()
+}
+
+/// A saved checkpoint alone can retire records, but cannot authorize deleting a root.
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+pub(super) enum ReclaimRootAction {
+    RemoveRecordedRoot,
+    FinishAbsentRoot,
+    Preserve,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+pub(super) fn classify_reclaim_root(root_present: bool, intent_present: bool)
+    -> (action: ReclaimRootAction)
+    ensures
+        action is RemoveRecordedRoot <==> (root_present && intent_present),
+        action is FinishAbsentRoot <==> !root_present,
+        action is Preserve <==> (root_present && !intent_present),
+{
+    match (root_present, intent_present) {
+        (true, true) => ReclaimRootAction::RemoveRecordedRoot,
+        (false, _) => ReclaimRootAction::FinishAbsentRoot,
+        (true, false) => ReclaimRootAction::Preserve,
+    }
+}
+
+/// Admit terminal record removal only after fencing and rechecking root absence.
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+pub(super) fn retire_after_root_absence<E, Fence, Observe, Retire>(
+    fence: Fence, observe_absence: Observe, retire: Retire, occupied: E,
+) -> (result: Result<(), E>)
+    where Fence: FnOnce() -> Result<(), E>, Observe: FnOnce() -> Result<bool, E>,
+        Retire: FnOnce() -> Result<(), E>,
+    requires fence.requires(()), observe_absence.requires(()), retire.requires(()),
+    ensures
+        result.is_ok() ==> (
+            (exists|out: Result<(), E>| out.is_ok() && fence.ensures((), out))
+            && (exists|out: Result<bool, E>| out == Ok(true) && observe_absence.ensures((), out))
+            && retire.ensures((), result)
+        ),
+{
+    let synced = fence();
+    assert(fence.ensures((), synced));
+    let ghost sync_outcome = synced;
+    synced?;
+    assert(sync_outcome.is_ok());
+    let observed = observe_absence();
+    assert(observe_absence.ensures((), observed));
+    let ghost absence_outcome = observed;
+    if observed? {
+        assert(absence_outcome == Ok(true));
+        retire()
+    } else {
+        Err(occupied)
+    }
+}
+
+/// Keep the drain checkpoint discoverable until removal of the intent is durable.
+#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+pub(super) fn retire_reclaim_records<T, E, Remove, FenceIntent, FenceCheckpoint>(
+    intent: &T, checkpoint: &T, remove: Remove, fence_intent: FenceIntent,
+    fence_checkpoint: FenceCheckpoint,
+) -> (result: Result<(), E>)
+    where Remove: Fn(&T) -> Result<(), E>,
+        FenceIntent: FnOnce() -> Result<(), E>, FenceCheckpoint: FnOnce() -> Result<(), E>,
+    requires remove.requires((intent,)), remove.requires((checkpoint,)),
+        fence_intent.requires(()), fence_checkpoint.requires(()),
+    ensures match result {
+        Ok(()) => (exists|out: Result<(), E>| out.is_ok() && remove.ensures((intent,), out))
+            && (exists|out: Result<(), E>| out.is_ok() && fence_intent.ensures((), out))
+            && (exists|out: Result<(), E>| out.is_ok() && remove.ensures((checkpoint,), out))
+            && fence_checkpoint.ensures((), result),
+        Err(error) => remove.ensures((intent,), Err(error))
+            || ((exists|out: Result<(), E>| out.is_ok() && remove.ensures((intent,), out)) && (
+                fence_intent.ensures((), Err(error))
+                || ((exists|out: Result<(), E>| out.is_ok() && fence_intent.ensures((), out)) && (
+                    remove.ensures((checkpoint,), Err(error))
+                    || ((exists|out: Result<(), E>| out.is_ok() && remove.ensures((checkpoint,), out))
+                        && fence_checkpoint.ensures((), Err(error)))
+                ))
+            )),
+    },
+{
+    let removed_intent = remove(intent);
+    assert(remove.ensures((intent,), removed_intent));
+    let ghost outcome = removed_intent;
+    removed_intent?;
+    assert(outcome.is_ok());
+    let intent_sync_result = fence_intent();
+    assert(fence_intent.ensures((), intent_sync_result));
+    let ghost outcome = intent_sync_result;
+    intent_sync_result?;
+    assert(outcome.is_ok());
+    let removed_checkpoint = remove(checkpoint);
+    assert(remove.ensures((checkpoint,), removed_checkpoint));
+    let ghost outcome = removed_checkpoint;
+    removed_checkpoint?;
+    assert(outcome.is_ok());
+    let result = fence_checkpoint();
+    assert(fence_checkpoint.ensures((), result));
+    result
+}
+
+/// Keep an unavailable lookup distinct from a positive observation of PID reuse.
+#[cfg(any(unix, test, verus_keep_ghost))]
+pub(super) fn classify_process(
+    expected: &str, observed: Option<&str>, pid_absent: bool, exited: bool,
+) -> (result: ProcessObservation)
+    ensures
+        result is Unavailable <==> (observed.is_none() && !pid_absent),
+        result is AbsentAtObservation <==> (observed.is_none() && pid_absent),
+        result is SameInstance <==> (observed matches Some(start) && start@ == expected@ && !exited),
+        result is ExitedInstance <==> (observed matches Some(start) && start@ == expected@ && exited),
+        result is DifferentInstance <==> (observed matches Some(start) && start@ != expected@),
+{
+    match observed {
+        Some(start) if start == expected && exited => ProcessObservation::ExitedInstance,
+        Some(start) if start == expected => ProcessObservation::SameInstance,
+        Some(_) => ProcessObservation::DifferentInstance,
+        None if pid_absent => ProcessObservation::AbsentAtObservation,
+        None => ProcessObservation::Unavailable,
+    }
+}
+
+}

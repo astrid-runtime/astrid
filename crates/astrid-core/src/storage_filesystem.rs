@@ -29,6 +29,12 @@ pub const STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1: u16 = 1;
 /// Maximum byte payload accepted in one filesystem callback.
 pub const STORAGE_FILESYSTEM_MAX_IO_BYTES: u64 = 4 * 1024 * 1024;
 
+/// Native Linux mount source used by brokered process projections.
+#[must_use]
+pub fn process_projection_fuse_source(mount: StorageMountId) -> String {
+    format!("astrid-projection:{mount}")
+}
+
 /// The authoritative target fixed into one native mount lease.
 ///
 /// Callback operations carry only relative paths.  In particular, they never

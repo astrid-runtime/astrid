@@ -188,6 +188,43 @@ async fn check_mount_for_launch_failure(fail_at: usize, fleet: bool) {
         "fail_at={fail_at} fleet={fleet}: fenced retry must not launch a provider"
     );
     assert_cleanup_fence_held(&fixture.broker, fail_at, fleet).await;
+    let root = fixture.kernel.astrid_home.run_dir().join("process-storage");
+    let projection = std::fs::read_dir(root).unwrap().next().unwrap().unwrap();
+    let record = projection.path().join(super::restart_record::RECORD_NAME);
+    astrid_core::platform_fs::validate_private_file(&record).unwrap();
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
+    let directory_id = uuid::Uuid::parse_str(projection.file_name().to_str().unwrap()).unwrap();
+    assert_eq!(record["projection"], serde_json::json!(directory_id));
+    assert_eq!(
+        record["root_identity"],
+        serde_json::json!(
+            astrid_core::platform_fs::private_directory_identity(&projection.path()).unwrap()
+        )
+    );
+    let workspace = projection
+        .path()
+        .join(super::restart_record::WORKSPACE_MOUNTPOINT);
+    let owner = projection
+        .path()
+        .join(super::restart_record::OWNER_MOUNTPOINT);
+    let shared = projection
+        .path()
+        .join(super::restart_record::SHARED_MOUNTPOINT);
+    assert_eq!(
+        record["mountpoints"],
+        serde_json::json!({
+            "workspace": astrid_core::platform_fs::private_directory_identity(&workspace).unwrap(),
+            "home": astrid_core::platform_fs::private_directory_identity(&owner).unwrap(),
+            "fleet_shared": fleet.then(|| astrid_core::platform_fs::private_directory_identity(&shared).unwrap()),
+        }),
+    );
+    assert_eq!(record["parent_pid"], std::process::id());
+    assert_eq!(
+        record["parent_start"],
+        serde_json::json!(parent_start_identity(std::process::id()).unwrap())
+    );
+
     let expected_leases = if fleet { 3 } else { 2 };
     assert_eq!(
         fixture.kernel.storage_mounts.len(),
@@ -313,6 +350,32 @@ async fn launch_handshake_failure_releases_projection_lock_before_stop() {
     .await
     .expect("projection lock must be free while STOP handles a handshake failure");
     drop(guard);
+
+    let roots = fixture.kernel.astrid_home.run_dir().join("process-storage");
+    let root = std::fs::read_dir(roots)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("provider-workspace.json")).unwrap())
+            .unwrap();
+    assert_eq!(receipt["version"], 2);
+    assert_eq!(receipt["role"], "workspace");
+    assert_eq!(
+        receipt["projection"],
+        serde_json::json!(
+            uuid::Uuid::parse_str(root.file_name().unwrap().to_str().unwrap()).unwrap()
+        )
+    );
+    let pid = u32::try_from(receipt["pid"].as_u64().unwrap()).unwrap();
+    assert_eq!(
+        receipt["start"],
+        serde_json::json!(parent_start_identity(pid).unwrap())
+    );
+    assert!(!root.join("provider-owner.json").exists());
+    assert!(receipt.get("token").is_none());
 
     let calls_before_retry = fixture.broker.launch_calls();
     let retry = {

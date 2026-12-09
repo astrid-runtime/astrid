@@ -15,6 +15,156 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart accepts an attachment under a shared propagation parent",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "    !duplicate_child && !self_parent && parent_shared == Some(false) && !duplicate_parent\n}", "    !duplicate_child && !self_parent && !duplicate_parent\n}"),
+        ),
+        (
+            "restart removes a recorded Unix mountpoint without fresh mount evidence",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "let checked = check();", "let checked = Ok(());"),
+        ),
+        (
+            "restart moves a projection without a preceding clear mount snapshot",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "let before_result = before();", "let before_result = Ok(());"),
+        ),
+        (
+            "restart acknowledges relocation without a fresh mount snapshot",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "    after()\n}", "    Ok(())\n}"),
+        ),
+        (
+            "restart accepts a descriptor for the wrong Linux mount ID",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "let matches = observed.get() == id.get();", "let matches = true;"),
+        ),
+        (
+            "restart classifies an unowned descendant mount as owned",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "    !in_subtree || exact_owner\n}", "    true\n}"),
+        ),
+        (
+            "restart deletes recovery records without observing root absence",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "let observed = observe_absence();", "let observed = Ok(true);"),
+        ),
+        (
+            "restart deletes recovery records without a successful root fence",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "let synced = fence();", "let synced = Ok(());"),
+        ),
+        (
+            "restart deletes its drain checkpoint without a successful intent fence",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "let intent_sync_result = fence_intent();", "let intent_sync_result = Ok(());"),
+        ),
+        (
+            "restart treats a checkpoint without intent as authority to remove a present root",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "(true, false) => ReclaimRootAction::Preserve,", "(true, false) => ReclaimRootAction::RemoveRecordedRoot,"),
+        ),
+        (
+            "restart records mountpoint removal with unexpected retained files",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "    exact_inventory\n}", "    true\n}"),
+        ),
+        (
+            "restart reclaims workspace with the owner directory identity",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "[(workspace.0, Some(workspace.1)), (owner.0, Some(owner.1)), shared]", "[(workspace.0, Some(owner.1)), (owner.0, Some(workspace.1)), shared]"),
+        ),
+        (
+            "restart skips the durability fence for a moved projection",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "    fence(target)?;\n", ""),
+        ),
+        (
+            "restart accepts a move using only the observation before the fence",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "    if after(target)? {", "    if true {"),
+        ),
+        (
+            "restart prepares reclaim of a projection with unexpected entries",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "    gone && empty && inventory\n}", "    gone && empty\n}"),
+        ),
+        (
+            "restart treats a nonempty Fleet mountpoint as empty",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "workspace && owner && shared.unwrap_or(true)", "workspace && owner"),
+        ),
+        (
+            "restart ignores the missing Fleet provider observation",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "        && (!has_shared || provider_instance_is_gone(shared))\n", ""),
+        ),
+        (
+            "restart accepts a projection source obscured by a stacked mount",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "if another_row {\n        return false;\n    }", ""),
+        ),
+        (
+            "restart accepts a receipt belonging to a different provider role",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "\n    receipt.version == PROVIDER_RECEIPT_VERSION && expected_role == Some(receipt.role)", "\n    receipt.version == PROVIDER_RECEIPT_VERSION"),
+        ),
+        (
+            "restart attributes a replacement process exit to the recorded daemon",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "Some(start) if start == expected && exited => ProcessObservation::ExitedInstance,", "Some(_) if exited => ProcessObservation::ExitedInstance,"),
+        ),
+        (
+            "restart treats missing identity as daemon absence without kernel evidence",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "None => ProcessObservation::Unavailable,", "None => ProcessObservation::AbsentAtObservation,"),
+        ),
+        (
+            "restart opens a record whose leaf is mounted",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "if root_absent && record_absent { Some(read(root)) } else { None }", "if root_absent { Some(read(root)) } else { None }"),
+        ),
+        (
+            "restart probes a mounted or unobserved projection subtree",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "    subtree_mounted == Some(false) && workspace_absent && owner_absent && shared_absent.unwrap_or(true)", "    workspace_absent && owner_absent && shared_absent.unwrap_or(true)"),
+        ),
+        (
+            "restart directory probe ignores the Fleet shared mount",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, " && shared_absent.unwrap_or(true)", ""),
+        ),
+        (
+            "mountpoint lookup failure reports the original directory",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "None => MountpointObservation::Unavailable,", "None => MountpointObservation::RecordedDirectory,"),
+        ),
+        (
+            "restart record swaps workspace and owner directory identities",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "    (workspace, owner, shared)\n}", "    (owner, workspace, shared)\n}"),
+        ),
+        (
+            "restart directory recheck accepts a mismatched record",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "if record_matches { confirm(held_identity) } else { Ok(false) }", "if record_matches { confirm(held_identity) } else { Ok(true) }"),
+        ),
+        (
+            "retained launch record accepts a replacement native directory",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "&& recorded_directory_matches\n}", "\n}"),
+        ),
+        (
+            "restart lookup failure is treated as an observed replacement",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "None => ProcessObservation::Unavailable,", "None => ProcessObservation::DifferentInstance,"),
+        ),
+        (
+            "retained launch record accepts a different projection root",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(text, "version == RECORD_VERSION && projection == root_projection && parent_pid > 1 && valid_start_identity\n        && recorded_directory_matches\n}", "version == RECORD_VERSION && parent_pid > 1 && valid_start_identity\n        && recorded_directory_matches\n}"),
+        ),
+        (
             "provider readiness accepts a different mount",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/ready_identity.rs"),
             lambda text: replace_once(text, "&& mount == expected_mount && control_path_matches\n}", "&& control_path_matches\n}"),

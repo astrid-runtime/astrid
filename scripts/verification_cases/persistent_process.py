@@ -5,6 +5,62 @@ from .common import edit_function, replace_once
 
 
 def defects():
+    yield (
+        "restart inventory loses the exact native observation",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(
+            source, "ensures observe.ensures((root, names), result.1),", "ensures",
+        ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
+        "restart emptiness loses the exact native child observation",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(
+            source, "ensures observe.ensures((root, name, child), result.1),", "ensures",
+        ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    for name, condition, weaker in [
+        ("mount observation",
+         "result.is_some() ==> (gone && empty && inventory && check.ensures((&target,), true)),",
+         "result.is_some() ==> (gone && empty && inventory),"),
+        ("selected receipt", "result matches Some(receipt) ==> persist.ensures((target,), receipt),", "true,"),
+    ]:
+        yield (
+            f"restart persistence loses its {name} guarantee",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda source, a=condition, b=weaker: replace_once(source, a, b),
+            Path("verification/hosted_projection_diagnostic.rs"),
+        )
+    yield (
+        "restart move loses the receipt for the selected root",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source, "move_root.ensures((target,), result)", "true"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
+        "restart replay loses the parent fence before accepting a move",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(
+            source, "result == Ok(true) ==> fence.ensures((target,), Ok(()))", "result == Ok(true) ==> true",
+        ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
+        "restart root selection loses the exact path passed to validation",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(
+            source,
+            "    ensures selected == match (source_exists, moved_exists) {\n"
+            "        (true, false) => Some((source, false)),\n"
+            "        (false, true) => Some((moved, true)),\n"
+            "        _ => None,\n"
+            "    },",
+            "    ensures selected.is_some() == (source_exists != moved_exists),",
+        ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
     persistent = Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent")
     process_trace = Path("verification/hosted_process_selection.rs")
     disposal = persistent / "reap.rs"

@@ -309,6 +309,159 @@ otherwise valid response. The adapter supplies the native path comparison and
 constant-time challenge comparison. Readiness identifies the responding launch
 and does not establish continued child liveness at cache publication.
 
+Native boot holds the home singleton while inspecting retained projection
+launch records. The checked identity decision requires version 3, the exact
+UUID parsed from the canonical root name, a daemon PID above 1, a valid
+start identity, and equality to the observed native directory identity. The
+writer captures the prepared workspace, owner, and optional Fleet shared
+directories before issuing leases. Checked construction preserves each
+captured identity in its original role. The
+adapter supplies the UUID parse, start-identity validation, and native
+directory comparison. It obtains the directory identity and opens the
+bounded record under the same directory handle or Windows path guard. The
+Unix reader requires the full named parent to exist and checks that the
+opened receipt belongs to that parent's mount before reading its bytes. If
+the record matches, the checked confirmation passes that exact identity to
+the native recheck and preserves its result. The recheck reopens the named
+root and compares it to the identity from the held read. Unix identity and
+inventory lookups require the full named directory to exist. The checked
+inventory decision passes the recorded root identity and exact expected entry
+names to the native adapter. Reclamation preparation requires a positive match
+from that adapter. The checked boot decision classifies the host observation as
+an exact start-identity match, a different identity, an observed absent PID,
+an exited original process, or an unavailable lookup. An absent PID requires both a missing start
+identity and a positive absence observation for that PID. On Unix the
+adapter accepts only an explicit kernel no-process response to signal zero.
+Windows supplies the creation identity and signaled state of the same
+process handle. If that observation is unavailable, replay treats the PID as
+absent only after a system-wide process snapshot reaches the end without
+listing it. Snapshot acquisition or traversal failure preserves uncertainty.
+The checked decision attributes handle-based exit to the original daemon
+only when that identity matches. Both platforms supply point-in-time
+observations. The checked mountpoint observation calls the native adapter with the recorded
+root, relative name, and exact child identity. It distinguishes a positive
+match, a mismatch, and an unavailable lookup. The Unix adapter opens the
+child relative to the verified root and checks the mount boundary. The
+Windows adapter opens the child relative to the guarded root, rejects reparse
+points, validates its private ACL, and compares the native file ID. Missing
+or failed observations supply no identity match. On Linux and macOS the boot scanner takes a
+mount-table snapshot before opening the retained root or its record. The
+checked read gate invokes the reader on the exact retained root only if
+the snapshot reports both paths absent. The subsequent checked probe
+decision requires observed absence for workspace, owner home, and the
+optional Fleet shared path when present. It also requires a successful
+observation that no mount is rooted anywhere in the retained projection's
+subtree. Mounted, stacked, and unavailable observations defer direct probes.
+macOS obtains the snapshot with the nonblocking kernel mount-table API and
+rejects empty and saturated results. Linux parses the process mount table. The snapshot can change after it is
+read and supplies no detachment authority. Before the broker releases the provider
+launch envelope, it persists the provider's process identity and lease UUID.
+Boot runs the checked provider receipt decision on the decoded schema, requested
+role, projection UUID, held directory binding, nonzero lease UUID, and process
+identity shape. Only a validated receipt reaches the same checked process
+classifier used for the daemon. For brokered Linux projections the provider
+uses the lease UUID in the FUSE source. The checked match requires the expected
+source bytes on a single exact mount row. The native decoder only supplies
+source evidence for a FUSE root mount, excluding mounted subdirectories.
+On macOS the same checked comparison uses the exact private lease resource
+path selected when the lease was issued. The native snapshot only supplies
+that path from an `astridfs` row. The native adapters supply the observed source
+bytes and identify whether a second exact row exists. The source is a label
+observed in a mount snapshot. It supplies no stable
+handle or proof of custody for detachment. The checked process-set decision requires positive evidence that the original
+daemon, workspace provider, owner provider and applicable Fleet provider are
+gone. Missing, malformed or unreadable receipts cannot satisfy that decision.
+The native process lookup supplies point-in-time
+evidence. All retained resources remain in place. Verified provider custody,
+physical detachment and restart-time removal remain open. On Unix, after observing process
+exit and a mount-free subtree, the adapter checks emptiness through each opened
+original child directory, relative to the recorded private root. Missing,
+replaced, nonempty, or cross-mount directories supply no positive evidence.
+On Windows the guarded relative directory open rejects reparse points. The
+adapter checks private ACLs, compares the full file identity and reads the
+directory through the same handle. The checked emptiness decision passes the
+recorded root identity, child name, and child identity to that adapter. It
+requires a positive observation for every applicable role on both platforms.
+The root inventory comparison uses the same held directory for its native
+identity and its name enumeration. It requires the launch record, the
+workspace and owner mountpoints and their provider receipts, and includes
+the Fleet mountpoint and receipt only for Fleet projections. The native
+adapter compares raw names and checks each expected entry was observed once.
+The checked preparation gate combines process exit, original empty mountpoints
+and an exact root inventory. It passes the selected record to the last path
+observation, which on Linux and macOS checks the intent path and both projection
+subtrees against the mount snapshot. Only a positive response passes the same
+record and selected parent to intent persistence under the home singleton.
+The checked handoff preserves the persistence result, including any error. The private
+projection writer fences the file and parent on the selected backend. An exact
+retry reuses the record and a divergent record is refused. The intent survives
+changes to the projection's own namespace. Boot reopens the bounded intent and distinguishes a prepared root from a
+moved root only if the exact recorded directory and launch bytes still match.
+The checked selector passes the sole observed name to launch-record validation
+and refuses to select a path when both names are present or both are absent.
+On Windows the checked sequence forwards the same parent and record to the
+move only after the intent writer succeeds. A write failure returns its
+original error before the move. Windows moves the captured handle to a
+deterministic sibling name without replacing an occupant and fences the parent
+namespace. A replay reports a moved root only after the parent fence succeeds
+and the native adapter re-observes the same projection and intent. A prepared
+root returns without a fence, and a changed root or failed observation
+preserves the error for retry. Unix retains the observation path. Windows replay
+uses the matched retired root to open each expected mountpoint relative to
+its retained handle. The checked role selector preserves each
+directory's recorded identity. A child with that identity can be removed
+only by the native empty-directory operation. Already absent children allow
+retry, and the root namespace is flushed around the batch. The launch, provider,
+and reclaim records survive the operation. After the root fence, the adapter
+lists the remaining names on the same captured root. It commits a private
+mountpoints-removed record beside the root only if the retained inventory
+contains exactly the applicable launch and provider records and the private
+empty transaction lock. That checkpoint stores the exact receipt bytes after
+rechecking process exit. Replay checks the original and retired names relative
+to the recorded parent. The checked decision allows removing a present root
+only with its matching reclaim intent. The native adapter matches the captured
+root identity, compares each receipt on its deletion handle, flushes the empty
+root, and removes it. The checked terminal sequence calls the parent fence
+and requires a subsequent positive absence observation for both names before
+entering the record cleanup. The checked record sequence invokes exact intent
+removal, requires the parent flush to succeed,
+then invokes exact checkpoint removal and the final parent flush. A failed
+removal or flush returns its error and stops the sequence. If interrupted
+between record removals, checkpoint-only replay requires both
+root names to be absent. Native Windows execution and crash durability of the
+OS operations and mounted-provider detachment remain open. For an already
+unmounted Unix projection, the checked relocation sequence requires a clear
+mount observation before moving the recorded child and another after the
+move. The adapter uses a no-replace sibling rename beneath the held private
+parent and checks the recorded identity before and after. It fences and
+reopens the moved record on replay. Unix then passes each recorded role and
+identity to the checked removal sequence only after a new clear mount
+observation. The adapter checks the child under the matched root, removes
+only empty directories, flushes the root, and accepts an absent child when
+replaying. The final inventory must contain only the recorded receipt names.
+The durable Unix checkpoint retains the exact authorized bytes after the
+recorded processes have exited and the mountpoints have been removed. Unix
+terminal replay uses the shared checked root decision, checks the mount
+boundary before each removal, then calls the shared checked parent fence,
+absence observation, and ordered record retirement. The Unix provider adapter
+checks bytes and identity before unlinking under the private parent.
+Source-name stability within the private namespace during rename and removal,
+native Linux execution, and OS crash durability remain refinement obligations.
+
+Unix startup also compares the whole observed projection subtree to the
+unstacked provider sources identified by the exited processes' receipts. The
+checked row predicate accepts an in-tree row only for an exact owned path.
+On Linux the checked descriptor confirmation requires the mount ID read from
+the opened directory to equal the ID selected from the exact FUSE row.
+An unavailable descriptor observation leaves the path unowned. The
+Linux adapter holds that same descriptor through subtree classification and
+checks its mount ID again when checking snapshot attachment evidence. The
+traversal and native source evidence remain adapter obligations. This
+classification is diagnostic pending a mount-identity-bound detach operation.
+The Linux mount table also identifies the attachment parent. A checked
+predicate rejects unknown, duplicate, self-parented, or shared attachment
+parents because a shared parent can propagate unmounts across peers.
+
 Native mount callbacks decode a V1 operation directly or translate a V2 request
 to that operation. The request reader allocates a body buffer only after a
 checked decoder and comparison accept the exact big-endian length at or below

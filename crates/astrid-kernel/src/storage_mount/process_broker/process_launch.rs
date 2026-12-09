@@ -311,6 +311,13 @@ pub(super) async fn complete_provider_handshake(
     mut child: tokio::process::Child,
     launch: &StorageProviderServiceLaunchV1,
 ) -> Result<tokio::process::Child, ProcessProviderLaunchError> {
+    if let Err(error) = super::restart_record::record_provider(&child, launch) {
+        return Err(live_provider_error(
+            child,
+            format!("record native storage provider before launch: {error}"),
+            None,
+        ));
+    }
     let stderr_task = child.stderr.take().map(|stderr| {
         tokio::spawn(async move {
             let mut bytes = Vec::new();
