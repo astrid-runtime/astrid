@@ -655,26 +655,38 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
 #[cfg(any(unix, windows))]
 pub(crate) async fn retry_failed_projection(
     projection: &Arc<CachedProcessProjection>,
-    projections: &Arc<
-        tokio::sync::Mutex<
-            std::collections::BTreeMap<ProcessProjectionKey, Arc<CachedProcessProjection>>,
-        >,
-    >,
+    projections: &ProjectionCache,
     key: ProcessProjectionKey,
 ) -> bool {
     let cleanup_ok = (projection.cleanup)().await;
     if !cleanup_ok {
         return false;
     }
-    let mut projections = projections.lock().await;
-    let matches_cache = projections
-        .get(&key)
-        .is_some_and(|current| Arc::ptr_eq(current, projection));
-    projection_release::evict_if_closed(projection, cleanup_ok, matches_cache, |selected| {
-        projections.remove(&key);
-        selected.cleanup_failed.store(false, Ordering::Release);
-    });
+    evict_cleaned_projection(&mut *projections.lock().await, &key, projection, true);
     true
+}
+
+#[cfg(any(unix, windows))]
+fn evict_cleaned_projection(
+    projections: &mut ProjectionMap,
+    key: &ProcessProjectionKey,
+    projection: &Arc<CachedProcessProjection>,
+    clear_fence: bool,
+) {
+    // Both callbacks run synchronously under the caller's cache guard.
+    projection_release::evict_if_closed(
+        projections,
+        key,
+        projection,
+        true,
+        |cache, key, selected| cache.get(key).is_some_and(|row| Arc::ptr_eq(row, selected)),
+        |cache, key, selected| {
+            cache.remove(key);
+            if clear_fence {
+                selected.cleanup_failed.store(false, Ordering::Release);
+            }
+        },
+    );
 }
 
 /// Drop the cache guard before retrying cleanup so this helper can re-lock.
@@ -802,17 +814,11 @@ pub(crate) fn projection_mount(
                     .store(true, Ordering::Release);
                 return;
             }
-            let mut projections = projections.lock().await;
-            let matches_cache = projections
-                .get(&key)
-                .is_some_and(|current| Arc::ptr_eq(current, &cleanup_projection));
-            projection_release::evict_if_closed(
+            evict_cleaned_projection(
+                &mut *projections.lock().await,
+                &key,
                 &cleanup_projection,
-                cleanup_ok,
-                matches_cache,
-                |_| {
-                    projections.remove(&key);
-                },
+                false,
             );
         })
     };

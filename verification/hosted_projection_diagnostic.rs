@@ -105,15 +105,20 @@ fn cached_handle_release_respects_both_registry_observations(
 
 // A completed teardown can evict only the row observed under the cache lock.
 fn projection_eviction_uses_completed_row<Evict>(
-    selected: u64, current: Option<u64>, cleanup_ok: bool, evict: Evict,
+    key: u64, selected: u64, current: Option<u64>, cleanup_ok: bool, evict: Evict,
 ) -> (evicted: bool)
-    where Evict: FnOnce(&u64),
-    requires cleanup_ok && current == Some(selected) ==> evict.requires((&selected,)),
+    where Evict: FnOnce(Option<u64>, &u64, &u64),
+    requires cleanup_ok && current == Some(selected) ==> evict.requires((current, &key, &selected)),
     ensures evicted == (cleanup_ok && current == Some(selected)),
-        evicted ==> evict.ensures((&selected,), ()),
+        evicted ==> evict.ensures((current, &key, &selected), ()),
 {
     crate::process_projection_release::evict_if_closed(
-        &selected, cleanup_ok, current == Some(selected), evict,
+        current, &key, &selected, cleanup_ok,
+        |cache: &Option<u64>, requested: &u64, row: &u64| -> (same: bool)
+            requires *requested == key, *row == selected, *cache == current,
+            ensures same == (current == Some(selected))
+        { *cache == Some(*row) },
+        evict,
     )
 }
 

@@ -56,18 +56,20 @@ pub(super) fn retain_then_publish<P, E, R, Retain, Publish>(
 }
 
 /// Remove only the observed cache row after successful cleanup.
-pub(super) fn evict_if_closed<P: ?Sized, Evict>(
-    selected: &P, cleanup_ok: bool, matches_cache: bool, evict: Evict,
+pub(super) fn evict_if_closed<M, K, P: ?Sized, Matches, Evict>(
+    cache: M, key: &K, selected: &P, cleanup_ok: bool, matches: Matches, evict: Evict,
 ) -> (evicted: bool)
-    where Evict: FnOnce(&P),
-    requires cleanup_ok && matches_cache ==> evict.requires((selected,)),
-    ensures evicted == (cleanup_ok && matches_cache),
-        evicted ==> evict.ensures((selected,), ()),
+    where Matches: FnOnce(&M, &K, &P) -> bool, Evict: FnOnce(M, &K, &P),
+    requires cleanup_ok ==> matches.requires((&cache, key, selected)),
+        cleanup_ok && matches.ensures((&cache, key, selected), true) ==> evict.requires((cache, key, selected)),
+    ensures !cleanup_ok ==> !evicted,
+        cleanup_ok ==> matches.ensures((&cache, key, selected), evicted),
+        evicted ==> evict.ensures((cache, key, selected), ()),
 {
-    if !remove_closed_projection(cleanup_ok, matches_cache) {
+    if !cleanup_ok || !remove_closed_projection(cleanup_ok, matches(&cache, key, selected)) {
         return false;
     }
-    evict(selected);
+    evict(cache, key, selected);
     true
 }
 

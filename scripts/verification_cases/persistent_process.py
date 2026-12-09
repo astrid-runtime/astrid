@@ -191,7 +191,7 @@ def defects():
         Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs"),
         lambda source: replace_once(
             source,
-            "        evicted ==> evict.ensures((selected,), ()),",
+            "        evicted ==> evict.ensures((cache, key, selected), ()),",
             "        true,",
         ),
         Path("verification/hosted_projection_diagnostic.rs"),
