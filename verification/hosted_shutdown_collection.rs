@@ -390,6 +390,71 @@ fn retirement_visits_every_sealed_lease(leases: crate::mount_shutdown::SealedSna
     visited
 }
 
+// Compose the checked traversal with receipt identity and error recording.
+fn sealed_mount_retirement_preserves_receipt_errors(
+    leases: crate::mount_shutdown::SealedSnapshot<u64>,
+    receipts: &[Result<u64, u64>],
+    mismatch: u64,
+) -> (failures: Vec<u64>)
+    requires receipts@.len() == leases.entries().len(),
+    ensures failures@ == Seq::new(receipts@.len(), |i: int|
+        retirement_error(leases.entries()[i], receipts@[i], mismatch))
+        .filter(|error: Option<u64>| error.is_some())
+        .map_values(|error: Option<u64>| error.unwrap()),
+{
+    let ghost expected = Seq::new(receipts@.len(), |i: int|
+        retirement_error(leases.entries()[i], receipts@[i], mismatch));
+    let mut failures = Vec::new();
+    let count = leases.len();
+    let mut index = 0usize;
+    while index < count
+        invariant count == receipts@.len(), count == leases.entries().len(),
+            expected.len() == count,
+            forall|i: int| 0 <= i < count ==> #[trigger] expected[i]
+                == retirement_error(leases.entries()[i], receipts@[i], mismatch),
+            index <= count,
+            failures@ == expected.take(index as int).filter(|error: Option<u64>| error.is_some())
+                .map_values(|error: Option<u64>| error.unwrap()),
+        decreases count - index,
+    {
+        let lease = leases.lease_at(index).unwrap();
+        let receipt = receipts[index];
+        let ghost prefix = expected.take(index as int);
+        let ghost prior = failures@;
+        crate::mount_shutdown::record_checked_retirement(
+            &mut failures, lease, receipt,
+            |returned: &u64| -> (id: u64) ensures id == *returned { *returned },
+            || -> (error: u64) ensures error == mismatch { mismatch },
+        );
+        proof {
+            let current = expected[index as int];
+            assert(current == retirement_error(*lease, receipt, mismatch));
+            assert(failures@ == if current.is_some() { prior.push(current.unwrap()) } else { prior });
+            assert(expected.take(index as int + 1) =~= prefix.push(current)) by {
+                assert forall|j: int| 0 <= j < index as int + 1 implies
+                    expected.take(index as int + 1)[j] == prefix.push(current)[j] by {
+                    if j < index as int {
+                        assert(prefix[j] == expected[j]);
+                    }
+                };
+            }
+            prefix.lemma_filter_push(current, |error: Option<u64>| error.is_some());
+            assert(failures@ =~= expected.take(index as int + 1).filter(|error: Option<u64>| error.is_some())
+                .map_values(|error: Option<u64>| error.unwrap()));
+        }
+        index += 1;
+    }
+    assert(expected.take(index as int) =~= expected);
+    failures
+}
+
+spec fn retirement_error(lease: u64, receipt: Result<u64, u64>, mismatch: u64) -> Option<u64> {
+    match receipt {
+        Ok(id) => if id == lease { None } else { Some(mismatch) },
+        Err(error) => Some(error),
+    }
+}
+
 // Model an arbitrary sequence of completed retirements. Later successes
 // cannot erase failures, which reach the shutdown reporter in input order.
 fn mount_retirement_failure_order<E: Copy, Report: FnOnce(Vec<E>) -> String>(
