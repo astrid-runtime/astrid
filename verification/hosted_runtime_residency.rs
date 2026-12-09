@@ -143,16 +143,20 @@ fn restart_viewers(views: &std::collections::HashMap<u64,std::collections::HashM
     crate::viewers::viewers(views, &runtime)
 }
 
-// Compose exact registry enumeration, drain selection, and the receipt gate.
-fn restart_receipt_requires_all_current_viewers(
+// Compose the final viewer snapshot and the write-guard registry observation.
+fn restart_writer_requires_all_current_viewers(
     views: &std::collections::HashMap<u64,std::collections::HashMap<u64,u64>>,
-    runtime: u64, finished: &[u64], lock: u64,
+    live: &std::collections::HashMap<u64,std::collections::HashMap<u64,u64>>,
+    principal: u64, capsule: u64, runtime: u64, finished: &[u64], lock: u64,
 ) -> (out: Option<u64>)
     requires vstd::std_specs::hash::hash_map_inv(views),
+        vstd::std_specs::hash::hash_map_inv(live),
+        live@.contains_key(principal) ==> vstd::std_specs::hash::hash_map_inv(&live@[principal]),
         forall|p:u64| views@.contains_key(p) ==> vstd::std_specs::hash::hash_map_inv(&views@[p]),
-    ensures out == if exists|p:u64| views@.contains_key(p)
-        && views@[p]@.values().contains(runtime) && !finished@.contains(p)
-        { None } else { Some(runtime) },
+    ensures out == if crate::view_lookup::slot(live@, principal, capsule) == Some(runtime)
+        && !(exists|p:u64| views@.contains_key(p)
+            && views@[p]@.values().contains(runtime) && !finished@.contains(p))
+        { Some(runtime) } else { None },
 {
     let attached = crate::viewers::viewers(views, &runtime);
     let pending = crate::drained_generation::pending_viewers(attached.as_slice(), finished);
@@ -173,9 +177,9 @@ fn restart_receipt_requires_all_current_viewers(
     let Ok(receipt) = crate::drained_generation::DrainedGeneration::after_viewer_check(
         runtime, lock, !pending.is_empty(),
     ) else { return None; };
-    match receipt.current(Some(&runtime)) {
-        Some(generation) => Some(*generation),
-        None => None,
-    }
+    let observed = crate::view_lookup::resolve(live, &principal, &capsule);
+    receipt.with_current(observed, |selected: &u64| -> (generation: u64)
+        ensures generation == *selected,
+    { *selected })
 }
 }
