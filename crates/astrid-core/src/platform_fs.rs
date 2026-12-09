@@ -89,8 +89,8 @@ pub use windows::PRIVATE_FILE_TRANSACTION_LOCK_NAME;
 pub use windows::directory_capability;
 #[cfg(windows)]
 pub use windows::{
-    CapturedDirectory, create_new_private_file, create_new_private_file_shared,
-    validate_private_file_handle,
+    CapturedDirectory, atomic_create_private_file, create_new_private_file,
+    create_new_private_file_shared, validate_private_file_handle,
 };
 
 #[cfg(any(windows, test))]

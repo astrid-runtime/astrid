@@ -1,13 +1,15 @@
 //! Recoverable single-file reads and writes for private Astrid state.
 
+use super::directory_capability::validate_relative_component;
 use super::error::with_context;
 use super::executable::{acquire_private_file_transaction_lock, recovery_error};
 use super::io::{
     FileContract, PreparationCleanup, flush_guarded_open_file, guarded_child_name,
     guarded_file_exists, hash_guarded_regular_file, move_guarded_file, open_guarded_child_locked,
     open_guarded_regular_file, read_guarded_regular_file, remove_guarded_file,
-    replace_file_checked, stage_transaction_copy, stage_transaction_copy_authenticated,
-    stage_unique_bytes, stage_unique_bytes_retained, validate_file_contract,
+    rename_guarded_handle, replace_file_checked, stage_transaction_copy,
+    stage_transaction_copy_authenticated, stage_unique_bytes, stage_unique_bytes_retained,
+    validate_file_contract,
 };
 use super::path::{
     BoundaryContract, TrustedPathGuard, file_identity, mark_handle_for_deletion,
@@ -69,17 +71,33 @@ fn read_private_file<T>(
     Ok(contents)
 }
 
-pub(in crate::platform_fs) fn atomic_write_private_file(
-    path: &Path,
-    bytes: &[u8],
-) -> io::Result<()> {
+/// Publish a new private file with a same-directory rename that refuses replacement.
+/// Use this for immutable files in disposable private directories.
+/// # Errors
+/// Returns an error if the directory is not private, the destination exists,
+/// or staging, flushing, or publishing fails.
+pub fn atomic_create_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     validate_local_absolute_path(path)?;
-    let parent = path.parent().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "private Windows file has no parent directory",
-        )
-    })?;
+    validate_relative_component(validate_destination_name(path)?)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "private file has no parent"))?;
+    let guard = TrustedPathGuard::capture(parent)?;
+    guard.verify_contract(BoundaryContract::ExactPrivateDirectory)?;
+
+    let (_, staged) = stage_unique_bytes_retained(&guard, parent, bytes, "astrid-private-create")?;
+    let publish = guard
+        .verify_contract(BoundaryContract::ExactPrivateDirectory)
+        .and_then(|()| rename_guarded_handle(&staged, &guard, path, false));
+    publish.map_err(
+        |error| match mark_handle_for_deletion(staged.as_raw_handle().cast()) {
+            Ok(()) => error,
+            Err(cleanup) => with_context(error, format!("remove staged private file: {cleanup}")),
+        },
+    )
+}
+
+fn validate_destination_name(path: &Path) -> io::Result<&OsStr> {
     let target_name = path.file_name().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -96,6 +114,21 @@ pub(in crate::platform_fs) fn atomic_write_private_file(
             "private file name conflicts with Astrid recovery metadata",
         ));
     }
+    Ok(target_name)
+}
+
+pub(in crate::platform_fs) fn atomic_write_private_file(
+    path: &Path,
+    bytes: &[u8],
+) -> io::Result<()> {
+    validate_local_absolute_path(path)?;
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "private Windows file has no parent directory",
+        )
+    })?;
+    validate_destination_name(path)?;
     let guard = TrustedPathGuard::capture(parent)?;
     guard.verify_contract(BoundaryContract::ExactPrivateDirectory)?;
     let _transaction_lock = acquire_private_file_transaction_lock(parent, &guard)?;
