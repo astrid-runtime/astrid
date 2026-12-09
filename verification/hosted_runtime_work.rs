@@ -53,56 +53,6 @@ fn mount_sync_selects_backing(id: u64, lease: &u64, target: u64, backing: u64, o
     )
 }
 
-// Administrative sync checks the backing lock, then obtains a fresh permit
-// for the same lease before it can produce a completion receipt.
-fn administrative_sync_receipt<E: Copy>(
-    lease: u64, target: u64, backing: u64, backing_lock: u64,
-    guard: u64, live: bool, held_callback: u64,
-    permit: Option<u64>, completion: Result<(), E>,
-) -> (result: Option<Result<u64, E>>)
-    ensures
-        result.is_some() == (live && guard == backing_lock && held_callback == lease && permit == Some(lease)),
-        result matches Some(receipt) ==> receipt == match completion {
-            Ok(()) => Ok(lease), Err(error) => Err(error),
-        },
-{
-    use crate::storage_callback::{OperationClass, prepare_worker};
-    use crate::storage_filesystem::StorageFilesystemOperationV1 as Op;
-    let selected = (lease, target, backing, backing_lock);
-    let worker = prepare_worker(Some(guard), live, selected, Op::Sync,
-        |held: &u64, destination: &(u64, u64, u64, u64)| -> (matches: bool)
-            ensures matches == (*held == destination.3)
-        { *held == destination.3 })?;
-    let worker = worker.retain_matching(held_callback,
-        |admitted: &u64, destination: &((u64, u64, u64, u64), Op, OperationClass)| -> (matches: bool)
-            ensures matches == (*admitted == destination.0.0)
-        { *admitted == destination.0.0 })?;
-    let (_, receipt) = worker.acquire_and_run(
-        |destination: &((u64, u64, u64, u64), Op, OperationClass)| -> (fresh: Option<u64>)
-            requires destination.0 == selected
-            ensures fresh == permit
-        { permit },
-        |admitted: &u64, destination: &((u64, u64, u64, u64), Op, OperationClass)| -> (matches: bool)
-            ensures matches == (*admitted == destination.0.0)
-        { *admitted == destination.0.0 },
-        |_: &u64, held: &(Option<u64>, u64), destination: ((u64, u64, u64, u64), Op, OperationClass)|
-            -> (receipt: Result<u64, E>)
-            requires held == &(Some(guard), held_callback), destination.0 == selected
-            ensures receipt == match completion { Ok(()) => Ok(destination.0.0), Err(error) => Err(error) },
-        {
-            crate::worker::sync_selected(destination.0.0, &destination.0.0,
-                destination.0.1, destination.0.2,
-                |actual_target: u64, actual_backing: u64| -> (flushed: Result<(), E>)
-                    requires actual_target == target, actual_backing == backing
-                    ensures flushed == completion
-                { completion },
-                |_| (),
-            )
-        },
-    );
-    receipt
-}
-
 // The same lease reaches the backend and completion callback, and only
 // after the worker's final gate accepts the retained effect.
 fn admitted_mount_sync<G, P, L, I: Copy, E, Compare, Sync, Complete>(

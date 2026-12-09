@@ -762,10 +762,10 @@ Administrative sync takes its success ID from the selected lease only after
 the backend reports success. The composed proof acquires fresh admission
 through the production worker before calling the checked flush and receipt
 helper with that lease's target and backing as separate operands.
-The backing lock is checked independently. The receipt constructor propagates a
-backend error without issuing an acknowledgement.
-The checked completion step passes the exact worker lease to the update
-callback only after successful sync. The native callback clears that
+The backing lock is checked independently. A backend error propagates
+without an acknowledgement. The proof requires the completion callback
+to run on the exact worker lease for a successful receipt. The native
+callback clears that
 lease's dirty flag and renews it while the worker still owns admission
 and serialization. Native storage completion and atomic updates supply
 those observations.

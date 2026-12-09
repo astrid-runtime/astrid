@@ -21,11 +21,19 @@ def consumer_defects():
     )
     yield (
         "mount sync swaps target and backing",
-        Path("verification/hosted_runtime_work.rs"),
+        Path("verification/hosted_mount_admission.rs"),
         lambda source: replace_once(source,
             "                destination.0.1, destination.0.2,",
             "                destination.0.2, destination.0.1,"),
-        Path("verification/hosted_runtime_work.rs"),
+        Path("verification/hosted_mount_admission.rs"),
+    )
+    yield (
+        "mount sync loses completion on the selected lease",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(source,
+            "&& complete.ensures((lease,), ()),\n        receipt matches Err(error)",
+            ",\n        receipt matches Err(error)"),
+        Path("verification/hosted_mount_admission.rs"),
     )
     yield (
         "mount admission loses the minted permit identity",
