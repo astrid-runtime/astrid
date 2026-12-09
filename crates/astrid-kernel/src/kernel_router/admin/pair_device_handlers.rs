@@ -139,6 +139,7 @@ pub(super) async fn pair_device_issue(
         &admitted_scope,
     )
     .map_err(PairIssueError::Unauthorized)?;
+    deny_retiring_authorized_caller(kernel, authorization, caller).await?;
     let store = pair_token_store(kernel).map_err(PairIssueError::Internal)?;
     if store
         .ensure_legacy_import(&kernel.astrid_home, &kernel.principal_directory)
@@ -201,6 +202,19 @@ pub(super) async fn pair_device_issue(
         expires_at_epoch,
         label,
     })
+}
+
+async fn deny_retiring_authorized_caller(
+    kernel: &crate::Kernel,
+    authorization: Option<&AuthorizedRequest>,
+    caller: &PrincipalId,
+) -> Result<(), PairIssueError> {
+    if authorization.is_some() && kernel.capabilities.is_principal_retiring(caller).await {
+        return Err(PairIssueError::Unauthorized(format!(
+            "permission denied for principal {caller}: agent is retiring"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_pair_issue(
@@ -561,7 +575,13 @@ async fn recheck_profile_action(
         .map_err(|error| PairIssueError::Unauthorized(error.to_string()))?;
     // Admission refuses a caller whose retirement has already begun. The
     // profile can remain on disk and enabled, so the grant check above is
-    // not this fence.
+    // not this fence. This check is check-then-act, and it holds because the
+    // profile effect keeps `admin_write_lock` and every production call to
+    // `capabilities.begin_principal_retirement` happens while that lock is held.
+    // `agent_delete` takes the lock and then starts the fence;
+    // `create_with_authority` holds the lock across provisioning, including a
+    // failed create's rollback; and `fence_failed_initialization` is the other
+    // call, reached in production only from callers that already hold the lock.
     if kernel.capabilities.is_principal_retiring(caller).await {
         return Err(PairIssueError::Unauthorized(format!(
             "permission denied for principal {caller}: agent is retiring"
