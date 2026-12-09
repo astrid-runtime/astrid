@@ -1,6 +1,7 @@
 //! Callback authority, worker drain, and response fencing during revocation.
 
 use super::*;
+use crate::storage_mount::callback_frame::write_response;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn revoke_drains_an_in_flight_mutation_and_fences_new_mutation() {
@@ -320,13 +321,13 @@ async fn revoke_drains_administrative_sync_after_its_waiter_is_cancelled() {
 }
 
 #[derive(Clone, Copy)]
-enum WorkerCase {
+pub(super) enum WorkerCase {
     Write,
     CancelledWrite,
     CancelledAdminSync,
 }
 
-fn hold_worker(state: &StorageMountLeaseState) -> Arc<WorkerTestGate> {
+pub(super) fn hold_worker(state: &StorageMountLeaseState) -> Arc<WorkerTestGate> {
     let gate = Arc::new(WorkerTestGate {
         entered: tokio::sync::Semaphore::new(0),
         release: tokio::sync::Semaphore::new(0),
@@ -335,7 +336,7 @@ fn hold_worker(state: &StorageMountLeaseState) -> Arc<WorkerTestGate> {
     gate
 }
 
-fn start_worker(
+pub(super) fn start_worker(
     case: WorkerCase,
     kernel: Arc<Kernel>,
     state: Arc<StorageMountLeaseState>,
