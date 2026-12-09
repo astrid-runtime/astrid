@@ -38,7 +38,9 @@ handoff. The checked executor decision gives that exact callback to the new
 runtime when available, or to the fallback when construction fails. The
 native fallback tries the captured caller runtime when available. The native regression drops an entered caller
 runtime without polling it and observes cleanup and guard completion.
-Progress requires at least one executor to be available. The checked channel
+A second native regression forces worker runtime construction to fail and
+observes cleanup running on the captured caller thread. Progress requires at
+least one executor to be available. The checked channel
 decision returns that same guarded callback to inline cleanup if the worker is unready
 or disconnects. The checked worker sequence
 passes the exact received callback to execution and reports its exact

@@ -204,7 +204,10 @@ async fn run_cleanup_inline(cleanup: Option<ProcessStorageMountCleanup>) {
 
 // Use a dedicated executor even when Drop occurs inside a runtime. That
 // runtime may already be closing and discard tasks without polling them.
-fn schedule_drop_cleanup(cleanup: ProcessStorageMountCleanup) {
+pub(super) fn schedule_drop_cleanup(
+    cleanup: ProcessStorageMountCleanup,
+    build_runtime: impl FnOnce() -> std::io::Result<tokio::runtime::Runtime> + Send + 'static,
+) {
     let fallback = tokio::runtime::Handle::try_current().ok();
     let worker_fallback = fallback.clone();
     let (send, receive) = std::sync::mpsc::channel::<ProcessStorageMountCleanup>();
@@ -214,10 +217,7 @@ fn schedule_drop_cleanup(cleanup: ProcessStorageMountCleanup) {
             let Ok(cleanup) = receive.recv() else {
                 return;
             };
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .ok();
+            let runtime = build_runtime().ok();
             cleanup_guard::execute_drop(
                 cleanup,
                 runtime,
@@ -246,7 +246,11 @@ fn spawn_drop_fallback(
 impl Drop for ProcessStorageMount {
     fn drop(&mut self) {
         if let Some(cleanup) = self.cleanup.take() {
-            schedule_drop_cleanup(cleanup);
+            schedule_drop_cleanup(cleanup, || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+            });
         }
     }
 }

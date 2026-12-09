@@ -141,6 +141,7 @@ jobs:
           required=(
             "context::process_storage_mount_tests::cancellation_before_worker_readiness_runs_the_guarded_drop_fallback"
             "context::process_storage_mount_tests::mount_drop_cleanup_survives_a_caller_runtime_that_never_polls"
+            "context::process_storage_mount_tests::failed_drop_worker_runtime_schedules_cleanup_on_the_caller"
           )
           discovered=$("$test_binary" --list)
           for test in "${required[@]}"; do

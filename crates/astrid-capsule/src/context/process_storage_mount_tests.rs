@@ -89,6 +89,30 @@ async fn close_propagates_a_cleanup_panic_to_its_waiter() {
     mount.close_async().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn failed_drop_worker_runtime_schedules_cleanup_on_the_caller() {
+    use super::process_storage_mount::schedule_drop_cleanup;
+
+    let (completed, completion) = tokio::sync::oneshot::channel();
+    let caller_thread = std::thread::current().id();
+    schedule_drop_cleanup(
+        Box::new(move || {
+            Box::pin(async move {
+                completed
+                    .send(std::thread::current().id())
+                    .expect("report cleanup executor");
+            })
+        }),
+        || Err(std::io::Error::other("injected worker runtime failure")),
+    );
+
+    let observed = tokio::time::timeout(std::time::Duration::from_secs(3), completion)
+        .await
+        .expect("fallback cleanup runs")
+        .expect("fallback reports completion");
+    assert_eq!(observed, caller_thread);
+}
+
 #[test]
 fn mount_drop_cleanup_survives_a_caller_runtime_that_never_polls() {
     let (finished, completion) = std::sync::mpsc::channel();
