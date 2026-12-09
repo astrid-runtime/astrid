@@ -82,6 +82,7 @@ pub mod host_state;
 mod interruption_tests;
 mod invocation_failure;
 mod invocation_owner;
+mod invocation_tracker;
 mod native_logs;
 pub use native_logs::NativeLogRoot;
 #[cfg(test)]
@@ -381,6 +382,7 @@ pub(super) struct PrincipalInvocationTracker {
 
 #[derive(Default)]
 struct PrincipalInvocationState {
+    retired_all: bool,
     retired: std::collections::HashSet<astrid_core::PrincipalId>,
     active: std::collections::HashMap<astrid_core::PrincipalId, usize>,
 }
@@ -396,112 +398,16 @@ pub(crate) struct QuiescenceObservationHook {
     pub(crate) resume: tokio::sync::oneshot::Receiver<()>,
 }
 
-impl PrincipalInvocationTracker {
-    pub(super) fn begin(
-        self: &Arc<Self>,
-        principal: &astrid_core::PrincipalId,
-    ) -> Option<PrincipalInvocationGuard> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.retired.contains(principal) {
-            return None;
-        }
-        *state.active.entry(principal.clone()).or_default() += 1;
-        Some(PrincipalInvocationGuard {
-            tracker: Arc::clone(self),
-            principal: principal.clone(),
-        })
-    }
-
-    fn retire(&self, principal: &astrid_core::PrincipalId) {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retired
-            .insert(principal.clone());
-    }
-
-    fn resume(&self, principal: &astrid_core::PrincipalId) {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retired
-            .remove(principal);
-    }
-
-    async fn wait_for_quiescence(&self, principal: &astrid_core::PrincipalId) {
-        self.wait_for_quiescence_inner(
-            principal,
-            #[cfg(test)]
-            None,
-        )
-        .await;
-    }
-
-    async fn wait_for_quiescence_inner(
-        &self,
-        principal: &astrid_core::PrincipalId,
-        #[cfg(test)] mut observation_hook: Option<QuiescenceObservationHook>,
-    ) {
-        loop {
-            let notified = self.changed.notified();
-            tokio::pin!(notified);
-            // notify_waiters does not retain a permit for a future that has
-            // not registered yet. Register before sampling active, otherwise
-            // the final guard can drop between the sample and first poll and
-            // leave retirement asleep after the principal is already drained.
-            notified.as_mut().enable();
-            let active = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .active
-                .get(principal)
-                .copied()
-                .unwrap_or(0);
-            #[cfg(test)]
-            if let Some(hook) = observation_hook.take() {
-                let _ = hook.observed.send(());
-                let _ = hook.resume.await;
-            }
-            if active == 0 {
-                return;
-            }
-            notified.await;
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn wait_for_quiescence_with_observation_hook(
-        &self,
-        principal: &astrid_core::PrincipalId,
-        hook: QuiescenceObservationHook,
-    ) {
-        self.wait_for_quiescence_inner(principal, Some(hook)).await;
-    }
-}
-
-impl Drop for PrincipalInvocationGuard {
-    fn drop(&mut self) {
-        let mut state = self
-            .tracker
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(active) = state.active.get_mut(&self.principal) {
-            *active = active.saturating_sub(1);
-            if *active == 0 {
-                state.active.remove(&self.principal);
-            }
-        }
-        drop(state);
-        self.tracker.changed.notify_waiters();
-    }
-}
-
 impl WasmEngine {
+    async fn drain_process_teardown(&self) {
+        if let Some(processes) = &self.process_tracker {
+            processes.wait_for_reapers().await;
+        }
+        if let Some(processes) = &self.persistent_processes {
+            processes.shutdown_and_wait().await;
+        }
+    }
+
     fn sweep_processes_for(&self, principal: &astrid_core::PrincipalId) {
         if let Some(processes) = &self.persistent_processes {
             processes.shutdown_for(principal);
@@ -3002,6 +2908,9 @@ impl ExecutionEngine for WasmEngine {
 
     fn retire(&self) {
         self.route_admission_gate.retire();
+        if let Some(tracker) = &self.principal_invocations {
+            tracker.retire_all();
+        }
     }
 
     async fn unload(&mut self) -> CapsuleResult<()> {
@@ -3023,7 +2932,10 @@ impl ExecutionEngine for WasmEngine {
         // Drop the pool — releases every pooled Store's WASM memory. (Run-loop
         // capsules have `pool == None`; their worker Stores are owned by the
         // aborted run handles and dropped with them.)
-        self.pool = None;
+        if let Some(pool) = self.pool.take() {
+            pool.retire_stores().await;
+        }
+        self.drain_process_teardown().await;
         self.wasmtime_engine = None;
         self.compiled_artifact = None;
         self.ready_rxs.clear(); // Prevent stale channel observation post-unload
@@ -3083,6 +2995,24 @@ impl ExecutionEngine for WasmEngine {
     async fn quiesce_for(&self, principal: &astrid_core::principal::PrincipalId) {
         self.request_cancel_for(principal);
         self.finish_quiescence_for(principal).await;
+    }
+
+    async fn quiesce_all(&self) {
+        self.request_cancel();
+        if let Some(tracker) = &self.principal_invocations {
+            tracker.retire_all();
+            tracker.wait_for_all().await;
+        }
+        // A run-loop invocation does not pass through invoke_interceptor's
+        // principal tracker. Cancellation is requested above; wait until its
+        // Store-owning task has actually exited before replacement publishes.
+        while self.run_handles.iter().any(|handle| !handle.is_finished()) {
+            astrid_runtime::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        if let Some(pool) = &self.pool {
+            pool.retire_stores().await;
+        }
+        self.drain_process_teardown().await;
     }
 
     async fn wait_ready(&self, timeout: std::time::Duration) -> crate::capsule::ReadyStatus {
@@ -3595,6 +3525,15 @@ impl ExecutionEngine for WasmEngine {
     }
 
     fn check_health(&self) -> crate::capsule::CapsuleState {
+        // A restart deadline deliberately leaves the retired generation in
+        // the registry with its routes closed. Report it as failed so the
+        // health monitor can retry after backoff instead of treating a
+        // non-running interceptor pool as recovered.
+        if !self.route_admission_gate.is_published() {
+            return crate::capsule::CapsuleState::Failed(
+                "WASM runtime generation is not published".into(),
+            );
+        }
         // Any worker's run task finishing means its loop exited unexpectedly
         // — treat the capsule as failed, including the `bind_workers > 1` case.
         if self.run_handles.iter().any(|h| h.is_finished()) {
@@ -4372,6 +4311,10 @@ fn wasm_exports_contain(name: &str, wasm_bytes: &[u8]) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+#[path = "run_quiescence_tests.rs"]
+mod run_quiescence_tests;
 
 #[cfg(test)]
 mod tests {

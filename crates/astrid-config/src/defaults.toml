@@ -433,6 +433,11 @@ idle_secs = 3600  # 1 hour
 # Workspace config may raise this (not decrease-only like idle_secs).
 daemon_ready_secs = 600
 
+# Wait budget for live restart drainage, and for the view-lock and reply
+# waits of manual unload and removal (seconds). A restart timeout leaves the
+# old generation retired. Workspace config may only shorten this budget.
+restart_quiesce_secs = 60
+
 # ============================================================================
 # Session Management
 # ============================================================================
@@ -480,7 +485,9 @@ timeout_secs = 300
 [capsule]
 # Max concurrent BLOCKING host calls (KV, fs, identity, sys, sockets, the
 # net/process security gates). These pin a tokio worker, so keep this near the
-# core count. Host default ≈ cores - 2.
+# core count. Host default ≈ cores - 2. Restart preparation and detached
+# reload, unload, and removal admission derive from this ceiling and stay at
+# least 2.
 # host_blocking_concurrency = 6
 
 # Max concurrent ASYNC-I/O host calls (HTTP, ipc::recv) — calls that .await real
