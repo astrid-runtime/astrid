@@ -52,12 +52,17 @@ impl TeardownState {
     /// forever on a completion signal that never arrives.
     ///
     /// Recovery logs one warning, the only trace of the panic that a holder
-    /// failed with. The poison itself is never cleared, so every later
-    /// acquisition recovers and logs again until the state is rebuilt.
+    /// failed with, naming the registered server when there is one. The
+    /// poison itself is never cleared, so every later acquisition recovers
+    /// and logs again until the state is rebuilt.
     fn lock_lifecycle(&self) -> MutexGuard<'_, Lifecycle> {
         self.lifecycle.lock().unwrap_or_else(|poisoned| {
-            warn!("MCP teardown lifecycle lock was poisoned; recovering");
-            poisoned.into_inner()
+            let guard = poisoned.into_inner();
+            warn!(
+                server = ?guard.phase.target(),
+                "MCP teardown lifecycle lock was poisoned; recovering"
+            );
+            guard
         })
     }
 }
