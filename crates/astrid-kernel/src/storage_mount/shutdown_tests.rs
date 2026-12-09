@@ -1,4 +1,5 @@
 use super::callback_revocation_tests::{WorkerCase, hold_worker, start_worker};
+use super::lease_authority::worker::Worker;
 use super::*;
 
 #[tokio::test]

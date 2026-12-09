@@ -45,7 +45,7 @@ use listener_preparation::bind_private_listener;
 mod lease_authority;
 use lease_authority::callback::{Issued, prepare_worker};
 use lease_authority::retirement::RegistryObservation;
-use lease_authority::worker::{Queued, Worker};
+use lease_authority::worker::Queued;
 use lease_authority::{
     LeaseAuthority, LeaseTarget, resolve_owner,
     subtree::{BoundSubtree, Subtree},

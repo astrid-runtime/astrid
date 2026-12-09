@@ -3,21 +3,41 @@
 use super::callback_frame::{CallbackRequest, CallbackResponse, response_v2};
 #[cfg(any(unix, windows))]
 use super::callback_frame::{read_request, write_response};
-use super::*;
+use std::io;
+use std::sync::{Arc, atomic::Ordering};
+
+#[cfg(test)]
+use super::pause_worker_for_test;
 #[cfg(any(unix, windows))]
-use astrid_core::local_transport::LocalStream;
+use super::retire_lease;
+use super::{
+    InFlightMutation, LeaseScope, MountBacking, MountWorkerDestination, STALE_LEASE,
+    StorageMountLeaseState, admin_projection, spawn_mount_worker, volume_info,
+};
+#[cfg(any(unix, windows))]
+use crate::{Kernel, runtime_work::OwnedWorkPermit};
+#[cfg(any(unix, windows))]
+use astrid_core::local_transport::{self, LocalListener, LocalStream};
 use astrid_core::storage_filesystem::{
     STORAGE_FILESYSTEM_PROTOCOL_V1, STORAGE_FILESYSTEM_PROTOCOL_V2, StorageFilesystemEntryKindV1,
-    StorageFilesystemEntryV1, StorageFilesystemFailureV1, StorageFilesystemOutcomeV1,
-    StorageFilesystemResponseV1, StorageFilesystemSuccessV1,
+    StorageFilesystemEntryV1, StorageFilesystemFailureV1, StorageFilesystemOperationV1,
+    StorageFilesystemOutcomeV1, StorageFilesystemResponseV1, StorageFilesystemSuccessV1,
 };
-use astrid_storage::{FilesystemEntry, FilesystemEntryKind, FilesystemError};
+use astrid_core::storage_provider::StorageProviderAccessV1;
+use astrid_storage::{
+    AstridFilesystem, FilesystemEntry, FilesystemEntryKind, FilesystemError, StateOwner,
+    WorkspaceBranchStore,
+};
+#[cfg(any(unix, windows))]
+use tokio::sync::watch;
 
-use super::filesystem::execute_blocking;
+use super::filesystem::{PrefixedFilesystem, execute_blocking};
 use super::lease_authority::callback::{
-    Admission, Admitted, Destinations, Effect, OperationClass, admit_request,
+    Admission, Admitted, Destinations, Effect, OperationClass, admit_request, prepare_worker,
 };
-use super::lease_authority::destination::Backend;
+use super::lease_authority::{
+    self, LeaseTarget, destination::Backend, subtree::BoundSubtree, worker::Worker,
+};
 use super::lease_token::token_matches;
 
 /// Drop the native listener before closing its completion channel.
