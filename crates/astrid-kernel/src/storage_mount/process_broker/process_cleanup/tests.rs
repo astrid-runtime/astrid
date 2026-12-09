@@ -400,6 +400,47 @@ async fn rollback_launch(marker: u8) -> RollbackLaunch {
     }
 }
 
+#[tokio::test]
+async fn failed_fleet_stop_keeps_all_projection_leases_for_retry() {
+    let launch = rollback_launch(0xD3).await;
+    let workspace = launch.paths.workspace_mountpoint.clone();
+    let owner = launch.paths.home_mountpoint.clone();
+    let shared = launch
+        .paths
+        .fleet_shared_mountpoint
+        .clone()
+        .expect("Fleet mountpoint");
+    let mut fleet = reaped_provider(shared).await;
+    // An unconfirmed stop with no child handle must fail closed.
+    fleet.child = None;
+    fleet.stopped = false;
+    let cleanup = Arc::new(tokio::sync::Mutex::new(ProjectionCleanupState {
+        kernel: Arc::downgrade(&launch.kernel),
+        principal: launch.caller.clone(),
+        branch: reaped_provider(workspace).await,
+        owner: reaped_provider(owner).await,
+        shared: Some(fleet),
+        branch_id: launch.branch_lease.mount_id,
+        owner_id: Some(launch.owner_lease.mount_id),
+        shared_id: Some(launch.shared_lease.mount_id),
+        mount_root: launch.mount_root.clone(),
+        cleaned: false,
+    }));
+
+    assert!(!cleanup_projection_state(Arc::clone(&cleanup)).await);
+    assert_launch_leases(&launch, true, "unconfirmed Fleet stop retains lease");
+    assert!(launch.mount_root.exists());
+    {
+        let mut state = cleanup.lock().await;
+        assert!(!state.cleaned);
+        // Supply the now-confirmed stop before retrying the same projection.
+        state.shared.as_mut().expect("Fleet provider").stopped = true;
+    }
+    assert!(cleanup_projection_state(cleanup).await);
+    assert_launch_leases(&launch, false, "confirmed stop allows retirement");
+    assert!(!launch.mount_root.exists());
+}
+
 fn projection_cache() -> Arc<
     tokio::sync::Mutex<
         std::collections::BTreeMap<ProcessProjectionKey, Arc<CachedProcessProjection>>,

@@ -117,6 +117,7 @@ jobs:
             "storage_mount::process_broker::process_cache_tests::uncounted_projection_release_does_not_wrap_or_evict"
             "storage_mount::process_broker::process_cache_tests::saturated_projection_reference_count_refuses_another_handle"
             "storage_mount::process_broker::process_cleanup::tests::cleanup_retries_after_failed_root_removal"
+            "storage_mount::process_broker::process_cleanup::tests::failed_fleet_stop_keeps_all_projection_leases_for_retry"
             "storage_mount::process_broker::pending_mount::tests::undelivered_mount_cleanup_survives_owning_runtime_drop"
             "storage_mount::tests::callback_revocation_tests::expiry_refuses_to_resume_a_pending_mount_refusal_flush"
             "storage_mount::tests::restart_tests::reopening_after_acknowledged_revocation_rejects_the_old_credential"
