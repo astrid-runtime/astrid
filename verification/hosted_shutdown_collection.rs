@@ -61,20 +61,20 @@ fn render_explicit_revocation<E: Copy>(
     )
 }
 
-// A fully drained mount whose registry removal is unconfirmed produces
-// the exact administrative refusal, even after physical cleanup succeeds.
-fn render_unconfirmed_native_revocation<V>(
+// An explicit revocation of a drained lease returns its requested mount ID
+// only when the selected registry removal is confirmed.
+fn render_native_revocation_after_cleanup<V>(
     callbacks: &crate::runtime_work_state::State,
     connections: &crate::runtime_work_state::State,
-    requested: u64, lease: u64, exit: &Result<V, ()>, removal_error: String,
+    requested: u64, lease: u64, exit: &Result<V, ()>, removed: bool, removal_error: String,
 ) -> (reply: Result<u64, String>)
     requires callbacks.parts() == (true, 0usize),
         connections.parts() == (true, 0usize), exit.is_err(),
-    ensures reply == Err(removal_error),
+    ensures reply == if removed { Ok(requested) } else { Err(removal_error) },
 {
     let receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
         callbacks, connections, true, true, requested, lease, lease, exit, Some(lease),
-        String::new(), String::new(), Ok(()), false, removal_error,
+        String::new(), String::new(), Ok(()), removed, removal_error,
     );
     let checked = crate::mount_shutdown::check_retirement(
         &requested, receipt,

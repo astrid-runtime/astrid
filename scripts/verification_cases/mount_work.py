@@ -225,6 +225,16 @@ def consumer_defects():
         consumer,
     )
     yield (
+        "mount revocation response loses its confirmed mount identity",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(
+            source,
+            "Ok(receipt) => render.ensures((receipt,), reply),",
+            "Ok(_) => true,",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
         "mount revocation response loses its exact refusal",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda source: replace_once(
