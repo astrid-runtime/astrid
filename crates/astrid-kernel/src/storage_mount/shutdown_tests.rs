@@ -237,6 +237,70 @@ fn aborting_a_queued_mount_worker_releases_its_lock_and_permit() {
     });
 }
 
+#[test]
+fn dropping_the_queued_waiter_retains_the_permit_until_the_sealed_worker_exits() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let deadline = std::time::Duration::from_secs(5);
+        let (started, occupied) = tokio::sync::oneshot::channel();
+        let (resume, release) = std::sync::mpsc::channel();
+        let blocker = tokio::task::spawn_blocking(move || {
+            started.send(()).unwrap();
+            release.recv().ok();
+        });
+        tokio::time::timeout(deadline, occupied)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let gate = Arc::new(RuntimeWork::default());
+        let serialization = Arc::new(tokio::sync::Mutex::new(()));
+        let guard = Arc::clone(&serialization).lock_owned().await;
+        let permit = gate.admit_owned_if(|| true).unwrap();
+        let (finished, completion) = tokio::sync::oneshot::channel();
+        drop(spawn_mount_worker(
+            (guard, Arc::clone(&gate)),
+            permit,
+            move |(guard, selected), queued| {
+                let (_, effect) = Worker::new((guard, queued), &selected).acquire_and_run(
+                    |&gate| gate.admit_if(|| true),
+                    |permit, gate| permit.belongs_to(gate),
+                    |_, _, _| true,
+                );
+                finished.send(effect).unwrap();
+            },
+        ));
+
+        let mut drain = std::pin::pin!(gate.close_and_drain());
+        std::future::poll_fn(|context| {
+            assert!(drain.as_mut().poll(context).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert!(serialization.try_lock().is_err());
+
+        resume.send(()).unwrap();
+        tokio::time::timeout(deadline, blocker)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(deadline, completion)
+                .await
+                .unwrap()
+                .unwrap(),
+            None,
+            "a queued worker cannot start its effect after sealing"
+        );
+        tokio::time::timeout(deadline, drain).await.unwrap();
+        assert!(serialization.try_lock().is_ok());
+    });
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_seals_all_mounts_before_waiting_for_multiple_workers() {
     let root = tempfile::tempdir().unwrap();

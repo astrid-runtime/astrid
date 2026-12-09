@@ -390,7 +390,11 @@ ahead of the callback permit in Rust drop order. The checked handoff preserves
 both operands when the task starts. If cancelled before start, the aggregate
 drops the serialization guard and mutation accounting before releasing the
 callback permit. A native regression observes drain before joining the
-cancelled task and checks that the serialization lock is available.
+cancelled task and checks that the serialization lock is available. A second
+native regression drops the waiting handle while the job is queued, observes a
+pending drain and a held lock, then lets the task start after the lease seals.
+It observes refusal at backend admission and drain after the task releases its
+resources.
 The workers independently acquire a second permit at backend entry,
 after serialization and before using the issued target. A denied worker does
 not call the backend or update the dirty bit. Explicit revocation, requester
