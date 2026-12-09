@@ -201,6 +201,9 @@ pub(super) async fn rollback_failed_launch(
         Box::pin(async move { cleanup_projection_state(cleanup_state).await })
     });
     let projection = Arc::new(CachedProcessProjection {
+        observe_providers: Box::new(|| {
+            Err("native process storage projection has a rollback fence".to_owned())
+        }),
         workspace_mountpoint: failed.workspace_mountpoint,
         home_mountpoint: failed.home_mountpoint,
         fleet_shared_mountpoint: failed.fleet_shared_mountpoint,

@@ -14,6 +14,7 @@ fn projection_with_cleanup(
     cleanup_failed: bool,
 ) -> Arc<CachedProcessProjection> {
     Arc::new(CachedProcessProjection {
+        observe_providers: Box::new(|| Ok(())),
         workspace_mountpoint: PathBuf::from("/private/workspace-admit"),
         home_mountpoint: PathBuf::from("/private/home-admit"),
         fleet_shared_mountpoint: None,
@@ -70,6 +71,35 @@ async fn completed_projection_cleanup_keeps_a_replacement_cache_entry() {
         &replacement
     ));
     assert!(original.cleanup_failed.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn failed_provider_observation_refuses_reuse_without_tearing_down_active_projection() {
+    let checks = Arc::new(AtomicU64::new(0));
+    let observer_calls = Arc::clone(&checks);
+    let mut projection = projection_with_cleanup(Arc::new(|| Box::pin(async { true })), false);
+    Arc::get_mut(&mut projection).unwrap().observe_providers = Box::new(move || {
+        observer_calls.fetch_add(1, Ordering::Relaxed);
+        Err("workspace provider exited".to_owned())
+    });
+    projection.refs.store(1, Ordering::Release);
+    let key = test_key(0xC4);
+    let cache = Arc::new(tokio::sync::Mutex::new(ProjectionMap::new()));
+    let mut guard = cache.lock().await;
+    guard.insert(key, Arc::clone(&projection));
+    let Err(error) =
+        retain_locked_projection(Arc::clone(&projection), guard, Arc::clone(&cache), key)
+    else {
+        panic!("a failed observation must refuse a cached projection");
+    };
+    assert_eq!(error, "workspace provider exited");
+    assert_eq!(checks.load(Ordering::Relaxed), 1);
+    assert_eq!(projection.refs.load(Ordering::Acquire), 1);
+    assert!(!projection.closing.load(Ordering::Acquire));
+    assert!(Arc::ptr_eq(
+        cache.lock().await.get(&key).unwrap(),
+        &projection
+    ));
 }
 
 #[tokio::test]

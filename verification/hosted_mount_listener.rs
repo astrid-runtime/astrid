@@ -265,7 +265,7 @@ fn poll_bound_mount_success<L, Q, R, Poll>(
     finish_reply_poll(observed)
 }
 
-pub(super) fn poll_success_on_live_observation<R, Send: FnOnce() -> R>(
+fn poll_success_on_live_observation<R, Send: FnOnce() -> R>(
     live: bool, send: Send,
 ) -> (result: Option<R>)
     requires live ==> send.requires(()),
