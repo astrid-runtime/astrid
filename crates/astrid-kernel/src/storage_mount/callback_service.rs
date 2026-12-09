@@ -1,0 +1,398 @@
+//! Serve and dispatch callbacks against the selected live filesystem lease.
+
+use super::callback_frame::{CallbackRequest, CallbackResponse, response_v2};
+#[cfg(any(unix, windows))]
+use super::callback_frame::{read_request, write_response};
+use super::*;
+#[cfg(any(unix, windows))]
+use astrid_core::local_transport::LocalStream;
+use astrid_core::storage_filesystem::{
+    STORAGE_FILESYSTEM_PROTOCOL_V1, STORAGE_FILESYSTEM_PROTOCOL_V2, StorageFilesystemEntryKindV1,
+    StorageFilesystemEntryV1, StorageFilesystemFailureV1, StorageFilesystemOutcomeV1,
+    StorageFilesystemResponseV1, StorageFilesystemSuccessV1,
+};
+use astrid_storage::{FilesystemEntry, FilesystemEntryKind, FilesystemError};
+
+use super::filesystem::execute_blocking;
+use super::lease_authority::callback::{
+    Admission, Admitted, Destinations, Effect, OperationClass, admit_request,
+};
+use super::lease_authority::destination::Backend;
+use super::lease_token::token_matches;
+
+/// Drop the native listener before closing its completion channel.
+#[cfg(any(unix, windows))]
+pub(super) struct MountedListener {
+    pub(super) socket: LocalListener,
+    pub(super) exit: watch::Sender<()>,
+}
+
+#[cfg(any(unix, windows))]
+pub(super) async fn serve_listener(
+    kernel: std::sync::Weak<Kernel>,
+    state: Arc<StorageMountLeaseState>,
+    listener: MountedListener,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    use lease_authority::retirement::{ListenerPoll, accept_outcome, expiry_ends_listener};
+
+    let expiry_period = std::time::Duration::from_mins(1);
+    let first_expiry_check = tokio::time::Instant::now()
+        .checked_add(expiry_period)
+        .expect("one-minute mount expiry interval must fit in a monotonic instant");
+    let mut expiry_check = tokio::time::interval_at(first_expiry_check, expiry_period);
+    expiry_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Windows acceptance claims a connected pipe, installs its replacement,
+    // then pre-reads one byte before authenticating the client. Keep that one
+    // future alive across harmless expiry ticks: recreating it on every
+    // `select!` iteration could drop a claimed pipe and break a valid client.
+    let mut accepted = Box::pin(local_transport::accept(&listener.socket));
+    let mut connections = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            () = async { drop(shutdown_rx.wait_for(|closed| *closed).await) } => break,
+            _ = expiry_check.tick() => {
+                if expiry_ends_listener(state.as_ref(), StorageMountLeaseState::is_live) {
+                    break;
+                }
+            },
+            Some(_) = connections.join_next(), if !connections.is_empty() => {},
+            result = accepted.as_mut() => {
+                accepted.set(local_transport::accept(&listener.socket));
+                match accept_outcome(result, |error: &io::Error| {
+                    matches!(error.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::WouldBlock)
+                }) {
+                    ListenerPoll::Accepted(stream) => {
+                        let Some((kernel, stream, permit)) = lease_authority::retirement::handoff_connection(
+                            kernel.upgrade(), stream, || state.connections.admit_owned_if(|| true), drop,
+                        ) else { break };
+                        if lease_authority::retirement::start_connection(
+                            (kernel, stream, permit),
+                            Arc::clone(&state),
+                            |permit: &OwnedWorkPermit, lease: &Arc<StorageMountLeaseState>| {
+                                permit.belongs_to(&lease.connections)
+                            },
+                            |kernel, state, stream, permit| connections.spawn(handle_connection(
+                                kernel, MountedConnection { stream, permit, state },
+                            )),
+                            |stream, permit| drop((stream, permit)),
+                        ).is_none() { break }
+                    },
+                    ListenerPoll::Retry => {},
+                    ListenerPoll::Retire => break,
+                }
+            }
+        }
+    }
+    // Release a possibly claimed transport before waking admitted handlers.
+    // Accepted workers remain counted by the separate callback gate.
+    lease_authority::retirement::close_before_release(
+        accepted,
+        state.as_ref(),
+        drop,
+        |lease, ()| lease.seal_callbacks(),
+    );
+    while connections.join_next().await.is_some() {}
+    #[cfg(test)]
+    {
+        let pause = state.listener_exit_test_gate.lock().unwrap().take();
+        if let Some(pause) = pause {
+            pause.entered.add_permits(1);
+            pause.release.acquire().await.unwrap().forget();
+        }
+    }
+    let MountedListener { socket, exit } = listener;
+    lease_authority::retirement::close_before_release(socket, exit, drop, |exit, ()| drop(exit));
+    if let Err(error) = retire_lease(kernel.upgrade().as_deref(), &state).await {
+        tracing::warn!(mount_id = %state.issued.scope.id, %error, "Mount listener could not finish cleanup");
+    }
+}
+
+/// Cancellation drops the socket before releasing its connection permit.
+#[cfg(any(unix, windows))]
+struct MountedConnection {
+    stream: LocalStream,
+    permit: OwnedWorkPermit,
+    state: Arc<StorageMountLeaseState>,
+}
+
+#[cfg(any(unix, windows))]
+async fn handle_connection(
+    // Keep the issuing kernel alive for this connection.
+    _kernel: Arc<Kernel>,
+    mut connection: MountedConnection,
+) {
+    let state = &connection.state;
+    let mut shutdown = state.shutdown_tx.subscribe();
+    tokio::select! {
+        biased;
+        _ = shutdown.wait_for(|closed| *closed) => {},
+        () = async {
+            loop {
+                let read = read_request(&mut connection.stream).await;
+                let Some(request) = lease_authority::callback::decoded_request(read) else {
+                    return;
+                };
+                let response = dispatch_request(state, request).await;
+                if write_response(&mut connection.stream, response).await.is_err() {
+                    return;
+                }
+            }
+        } => {},
+    }
+    #[cfg(test)]
+    pause_worker_for_test(&state.connection_exit_test_gate).await;
+    let MountedConnection { stream, permit, .. } = connection;
+    lease_authority::retirement::close_before_release(stream, permit, drop, |permit, ()| {
+        drop(permit);
+    });
+}
+
+pub(super) async fn dispatch_request(
+    state: &Arc<StorageMountLeaseState>,
+    callback: CallbackRequest,
+) -> lease_authority::callback::BoundReply<&StorageMountLeaseState, CallbackResponse> {
+    let request = callback.request;
+    let live = state.is_live();
+    let authenticated = lease_authority::callback::authenticates_live_lease(live, || {
+        token_matches(&state.token_hash, &request.lease_token)
+    });
+    let (request_id, admission) = admit_request(
+        request.request_id,
+        state.issued.bind(state),
+        live,
+        authenticated,
+        state.access == StorageProviderAccessV1::ReadWrite,
+        request.operation,
+    );
+    let outcome = match admission {
+        Admission::Stale => failure("stale-lease", STALE_LEASE),
+        Admission::Unauthorized => failure("unauthorized", "storage mount lease token is invalid"),
+        Admission::ReadOnly => {
+            if let Some(_permit) = state.admit_effect() {
+                state.renew();
+                failure("read-only", "storage mount lease is read-only")
+            } else {
+                failure("stale-lease", STALE_LEASE)
+            }
+        },
+        Admission::Accepted(operation) => execute_operation(operation).await,
+    };
+    let response = StorageFilesystemResponseV1 {
+        protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
+        request_id,
+        outcome,
+    };
+    let reply = match callback.response_version {
+        STORAGE_FILESYSTEM_PROTOCOL_V1 => CallbackResponse::V1(response),
+        STORAGE_FILESYSTEM_PROTOCOL_V2 => CallbackResponse::V2(response_v2(response)),
+        _ => unreachable!("read_request validated the callback protocol version"),
+    };
+    lease_authority::callback::BoundReply::new(state.as_ref(), reply)
+}
+
+type CallbackAdmission<'a> = Admitted<
+    Destinations<&'a Arc<StorageMountLeaseState>, &'a LeaseScope, &'a Arc<MountBacking>>,
+    StorageFilesystemOperationV1,
+>;
+
+async fn execute_volume(
+    state: &Arc<StorageMountLeaseState>,
+    backing: &Arc<MountBacking>,
+) -> StorageFilesystemOutcomeV1 {
+    let Some(callback) = state.accept_callback() else {
+        return failure("stale-lease", STALE_LEASE);
+    };
+    state.renew();
+    let state = Arc::clone(state);
+    let backing = Arc::clone(backing);
+    spawn_mount_worker((state, backing), callback, |(state, backing), callback| {
+        let Some(worker) = Worker::new((), (&state, &backing))
+            .retain_matching(callback, |permit, (state, _)| {
+                permit.belongs_to(&state.callbacks)
+            })
+        else {
+            return failure("stale-lease", STALE_LEASE);
+        };
+        worker
+            .run_matching(
+                state.admit_effect(),
+                |permit, (state, _)| permit.belongs_to(&state.callbacks),
+                |_, _, (_, backing)| volume_info::read(&backing.home),
+            )
+            .unwrap_or_else(|| failure("stale-lease", STALE_LEASE))
+    })
+    .await
+    .unwrap_or_else(|error| failure("internal", &format!("volume worker failed: {error}")))
+}
+
+async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesystemOutcomeV1 {
+    let (state, target, backing, operation, class) = match admission.into_effect() {
+        Effect::Volume(state, _, backing) => return execute_volume(state, backing).await,
+        Effect::Filesystem(state, scope, backing, operation, class) => {
+            (state, scope.target, backing, operation, class)
+        },
+    };
+    let Some(callback) = state.accept_callback() else {
+        return failure("stale-lease", STALE_LEASE);
+    };
+    state.renew();
+    let is_mutation = class.records_mutation();
+    let guard = if class.requires_serialization() {
+        Some(Arc::clone(&backing.mutations).lock_owned().await)
+    } else {
+        None
+    };
+    let live_after_wait = guard.is_none() || state.is_live();
+    let state = Arc::clone(state);
+    // Keep the admitted backing used to acquire the guard with the effect.
+    let backing = Arc::clone(backing);
+    let in_flight = is_mutation.then(|| InFlightMutation::begin(&state));
+    let payload = (state, backing, guard, in_flight, target, operation);
+    spawn_mount_worker(
+        payload,
+        callback,
+        move |(state, backing, guard, in_flight, target, operation), callback| {
+            let destination = MountWorkerDestination {
+                lease: &state,
+                target,
+                backing: &backing,
+            };
+            let matches = MountWorkerDestination::matches_guard;
+            let Some(worker) =
+                prepare_worker(guard, live_after_wait, destination, operation, matches)
+            else {
+                return failure("stale-lease", STALE_LEASE);
+            };
+            if backing.store.is_none() {
+                return failure("unavailable", "native principal store is unavailable");
+            }
+            #[cfg(test)]
+            if is_mutation {
+                tokio::runtime::Handle::current()
+                    .block_on(pause_worker_for_test(&state.mutation_test_gate));
+            }
+            let Some(worker) = worker
+                .retain_matching((in_flight, callback), |(_, permit), (destination, _, _)| {
+                    permit.belongs_to(&destination.lease.callbacks)
+                })
+            else {
+                return failure("stale-lease", STALE_LEASE);
+            };
+            worker
+                .run_matching(
+                    state.admit_effect(),
+                    |permit, (destination, _, _)| permit.belongs_to(&destination.lease.callbacks),
+                    |_, _, (destination, operation, class)| {
+                        execute_prepared_filesystem(&destination, operation, class)
+                    },
+                )
+                .unwrap_or_else(|| failure("stale-lease", STALE_LEASE))
+        },
+    )
+    .await
+    .unwrap_or_else(|error| failure("internal", &format!("filesystem worker failed: {error}")))
+}
+
+fn execute_prepared_filesystem(
+    destination: &MountWorkerDestination<'_>,
+    operation: StorageFilesystemOperationV1,
+    class: OperationClass,
+) -> StorageFilesystemOutcomeV1 {
+    let MountWorkerDestination {
+        lease: state,
+        target,
+        backing,
+    } = destination;
+    let (backing, backend) = target.backend_on(*backing, operation);
+    let Some(store) = &backing.store else {
+        return failure("unavailable", "native principal store is unavailable");
+    };
+    #[cfg(test)]
+    tokio::runtime::Handle::current().block_on(pause_worker_for_test(&state.effect_test_gate));
+    let result = match backend {
+        Backend::SystemProjection(operation) => {
+            admin_projection::execute(&backing.home, store, operation)
+        },
+        Backend::InvalidPath => {
+            return failure("invalid-path", "storage mount path must be canonical");
+        },
+        Backend::ReadOnlyPublication => {
+            return failure(
+                "read-only",
+                "capsule publications require the capsule registry",
+            );
+        },
+        Backend::Filesystem(LeaseTarget::OwnerRoot(owner), operation) => {
+            let filesystem = AstridFilesystem::new(store.content(), owner.into());
+            execute_blocking(&filesystem, operation)
+        },
+        Backend::Filesystem(LeaseTarget::WorkspaceBranch(owner, workspace), operation) => {
+            let branches = WorkspaceBranchStore::new(store.content());
+            let filesystem = branches.filesystem(owner.into(), workspace);
+            execute_blocking(&filesystem, operation)
+        },
+        Backend::Filesystem(LeaseTarget::Subtree(BoundSubtree::FleetShared(uid)), operation) => {
+            let filesystem =
+                AstridFilesystem::new_fleet_shared(store.content(), StateOwner::Fleet(uid));
+            execute_blocking(&filesystem, operation)
+        },
+        Backend::Filesystem(LeaseTarget::Subtree(BoundSubtree::PrincipalHome(uid)), operation) => {
+            execute_home_mount(store.content(), uid, operation)
+        },
+    };
+    let result = class.finish(result, |update| {
+        if let Some(dirty) = update {
+            state.dirty.store(dirty, Ordering::Release);
+        }
+    });
+    lease_authority::callback::render_result(result, StorageFilesystemOutcomeV1::Success, |error| {
+        map_filesystem_error(&error)
+    })
+}
+
+fn execute_home_mount(
+    content: Arc<astrid_storage::principal_state::NativePrincipalContentStore>,
+    uid: astrid_core::PrincipalUid,
+    operation: StorageFilesystemOperationV1,
+) -> Result<StorageFilesystemSuccessV1, FilesystemError> {
+    let filesystem = PrefixedFilesystem::principal_home(AstridFilesystem::new(
+        content,
+        StateOwner::Principal(uid),
+    ));
+    execute_blocking(&filesystem, operation)
+}
+
+fn entry(value: &FilesystemEntry) -> StorageFilesystemEntryV1 {
+    StorageFilesystemEntryV1 {
+        name: value.name().to_owned(),
+        kind: match value.kind() {
+            FilesystemEntryKind::File => StorageFilesystemEntryKindV1::File,
+            FilesystemEntryKind::Directory => StorageFilesystemEntryKindV1::Directory,
+        },
+        logical_bytes: value.logical_bytes(),
+    }
+}
+
+fn map_filesystem_error(error: &FilesystemError) -> StorageFilesystemOutcomeV1 {
+    let code = match error {
+        FilesystemError::InvalidPath(_) => "invalid-path",
+        FilesystemError::NotFound(_) => "not-found",
+        FilesystemError::IsDirectory(_) => "is-directory",
+        FilesystemError::NotDirectory(_) => "not-directory",
+        FilesystemError::AlreadyExists(_) => "already-exists",
+        FilesystemError::DirectoryNotEmpty(_) => "directory-not-empty",
+        FilesystemError::NamespaceConflict(_) => "namespace-conflict",
+        FilesystemError::Staging(_) => "staging",
+        FilesystemError::Content(_) => "storage",
+    };
+    failure(code, &error.to_string())
+}
+
+fn failure(code: &str, message: &str) -> StorageFilesystemOutcomeV1 {
+    StorageFilesystemOutcomeV1::Failure(StorageFilesystemFailureV1 {
+        code: code.to_owned(),
+        message: message.chars().take(1024).collect(),
+    })
+}
