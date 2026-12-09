@@ -7,6 +7,13 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "A weakened absent-slot receipt contract can lose idempotent retirement",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda text: replace_once(text, "        RegistryObservation::Absent => receipt == Ok(id),",
+                                  "        RegistryObservation::Absent => true,"),
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+    )
+    yield (
         "A weakened cleanup receipt contract may acknowledge a replaced mount slot",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(text, "        RegistryObservation::Replacement => receipt == Err(replaced),",

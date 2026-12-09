@@ -129,4 +129,23 @@ fn finish_selected_mount_receipt<I, L, Cleanup, Remove>(id: I, lease: &L,
         crate::mount_retirement::RegistryObservation::Selected, String::new(), cleanup, remove)
 }
 
+// A retirement already acknowledged by another worker is idempotent, while
+// a subsequent explicit request must go through a fresh registry lookup.
+fn absent_retry_preserves_internal_receipt_but_refuses_explicit_request<L, Cleanup, Remove>(
+    id: u64, lease: &L, missing: String, cleanup: Cleanup, remove: Remove,
+) -> (result: (Result<u64, String>, Result<L, String>))
+    where Cleanup: FnOnce(&L) -> Result<(), String>,
+        Remove: FnOnce(&u64, &L) -> Result<(), String>,
+    ensures result == (Ok(id), Err(missing)),
+{
+    use crate::mount_retirement::{RegistryObservation, cleanup_and_acknowledge, retirement_target};
+    let receipt = cleanup_and_acknowledge(
+        id, lease, RegistryObservation::Absent, String::new(), cleanup, remove,
+    );
+    let request = retirement_target(
+        Ok(None::<L>), || -> (error: String) ensures error == missing { missing },
+    );
+    (receipt, request)
+}
+
 }

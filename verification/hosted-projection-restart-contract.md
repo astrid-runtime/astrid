@@ -90,7 +90,9 @@ then requires confirmed removal of the original registry allocation before
 returning that lease's receipt. If the slot instead holds a replacement allocation,
 the checked retry refuses before either resource cleanup or registry removal.
 The native test preserves the old manifest and the replacement's endpoint and
-registry allocation.
+registry allocation. A worker finishing an already selected lease can acknowledge
+an absent slot without further cleanup. A fresh explicit revocation still
+requires the registry lookup to select a lease.
 A native test holds the callback open after cancelling the waiter and
 checks that shutdown still waits. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked
