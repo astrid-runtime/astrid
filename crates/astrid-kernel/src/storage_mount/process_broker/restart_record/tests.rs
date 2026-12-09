@@ -410,6 +410,24 @@ async fn startup_scan_reclaims_only_the_projection_with_exited_processes() {
     assert_startup_scan_reclaim(|_, _, _, _| {}).await;
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn startup_scan_retries_after_reclaim_intent_write_fails() {
+    use astrid_core::platform_fs::atomic_write_private_file;
+
+    assert_startup_scan_reclaim(|run, root, workspace, intent| {
+        let conflict = b"unrecognized intent";
+        let launch = std::fs::read(root.join(RECORD_NAME)).unwrap();
+        atomic_write_private_file(intent, conflict).unwrap();
+        inspect_previous_launches(run);
+        assert_eq!(std::fs::read(intent).unwrap(), conflict);
+        assert_eq!(std::fs::read(root.join(RECORD_NAME)).unwrap(), launch);
+        assert!(workspace.is_dir());
+        std::fs::remove_file(intent).unwrap();
+    })
+    .await;
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires a private mount namespace with CAP_SYS_ADMIN"]
