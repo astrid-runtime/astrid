@@ -175,6 +175,29 @@ fn restart_snapshot<C: ?Sized,A>(views: &HashMap<u64,HashMap<u64,Id>>, instances
     view_lookup::snapshot(views,instances,&principal,&package,expected)
 }
 
+// Retirement gets the installed handle and the complete viewer set from the
+// same registry snapshot. A detached or superseded slot cannot supply either.
+fn select_restart_retirement<C: ?Sized,A>(
+    views: &HashMap<u64,HashMap<u64,Id>>, instances: &HashMap<Id,Entry<C,A>>,
+    principal: u64, package: u64, expected: &Id,
+) -> (out: Option<(Arc<C>, Vec<u64>)>)
+    requires hash_map_inv(views), hash_map_inv(instances), obeys_key_model::<Id>(),
+        obeys_concrete_eq::<Id>(), vstd::pervasive::obeys_clone_eq::<Id>(),
+        forall|p:u64| views@.contains_key(p) ==> hash_map_inv(&views@[p]),
+    ensures
+        out.is_some() == (view_lookup::slot(views@, principal, package) == Some(*expected)
+            && instances@.contains_key(*expected)),
+        out matches Some((handle, viewers)) ==> handle == instances@[*expected].capsule
+            && viewers@.no_duplicates()
+            && (forall|p:u64| #[trigger] viewers@.contains(p) ==
+                (views@.contains_key(p) && views@[p]@.values().contains(*expected))),
+{
+    let view_lookup::RestartSnapshot::Current(selected, handle) =
+        restart_snapshot(views, instances, principal, package, Some(expected))
+        else { return None; };
+    Some((handle, crate::viewers::viewers(views, &selected)))
+}
+
 // Compose the installed snapshot with the reservation made during preparation.
 // A new artifact is allowed, while the running owner scope is preserved.
 fn prepare_restart<C: ?Sized,A>(next: &mut u64, views: &HashMap<u64,HashMap<u64,Id>>,

@@ -131,8 +131,10 @@ Wasm and native MCP activation use the principal UID in the reserved runtime sco
 
 Principal runtime replacement holds the load mutex, registry write guard and directory read guard while it swaps the current generation and hands off its routes. System replacement holds the registry write guard and load mutex and uses the registry's current-generation check. The checked handoff calls retirement, cancellation, viewer resumption, and publication in that order with the respective old and new handles. The owner-binding consumer models the result of each callback and checks that publication follows the preceding stages for those same generations. Native regressions observe the callback order and exact resumed views for principal and system replacement. The principal regression also attempts a concurrent rename before publication finishes. The production callbacks operate on the existing registry borrow, route gates, cancellation tokens, invocation trackers and MCP teardown scheduling. The proof relies on native lock acquisition and callback behavior, including that the callbacks do not reenter the registry or directory. Preparation, process effects before publication, and asynchronous teardown require separate refinement.
 
-Before replacement publishes, the native restart path retires the selected
-generation under its current authority and waits for attached principal work,
+Before replacement publishes, the native restart path selects the captured
+generation and its installed handle from one registry snapshot. The checked
+consumer ties that handle and exact viewer set to the same generation.
+Restart retires it under its current authority and waits for attached principal work,
 the whole instance, and process-monitor teardown. The locked instance fence
 refuses new invocation permits even for principals without a registered view.
 Pending candidate cleanup retains its work permit across cancellation. The

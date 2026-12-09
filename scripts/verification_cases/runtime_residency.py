@@ -342,6 +342,15 @@ def defects():
             lambda s, c=clause: replace_once(s, c, c.split("=>")[0] + "=> out,"),
             Path("verification/hosted_registry_lookup.rs"),
         )
+    yield (
+        "retirement disregards the captured restart generation",
+        Path("verification/hosted_registry_lookup.rs"),
+        lambda s: replace_once(
+            s, "restart_snapshot(views, instances, principal, package, Some(expected))",
+            "restart_snapshot(views, instances, principal, package, None)",
+        ),
+        Path("verification/hosted_registry_lookup.rs"),
+    )
     for name, original, weakened in [
         ("loses captured scope", "id.identity() == ((package,artifact,running),*old(next))", "id.identity().1 == *old(next)"),
         ("consumes a generation on refusal", "out.is_none() && *final(next) == *old(next)\n        } else {\n            out matches Some(id)", "out.is_none()\n        } else {\n            out matches Some(id)"),

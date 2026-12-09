@@ -495,9 +495,11 @@ impl Kernel {
     ) -> Result<Option<RetiredViews>, anyhow::Error> {
         let (old, viewers) = {
             let registry = self.capsules.read().await;
-            if registry.runtime_id_for(principal, id).as_ref() != Some(current_runtime) {
+            let RestartSnapshot::Current(selected, old) =
+                registry.restart_snapshot_for(principal, id, Some(current_runtime))
+            else {
                 return Ok(None);
-            }
+            };
             if prepared.system_runtime {
                 registry.validate_system_runtime_replacement(
                     current_runtime,
@@ -505,12 +507,7 @@ impl Kernel {
                     &prepared.runtime_id,
                 )?;
             }
-            (
-                registry
-                    .get_for(principal, id)
-                    .expect("validated runtime remains registered"),
-                registry.principals_viewing_runtime(current_runtime),
-            )
+            (old, registry.principals_viewing_runtime(&selected))
         };
 
         // A held Arc can prevent exclusive unload. Retire every attached view
