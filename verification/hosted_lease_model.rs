@@ -271,7 +271,7 @@ fn mount_reply_write_trace(prefix: &[u8; 4], body: &[u8], counts: &[usize])
         let offered = cursor.next()?;
         let count = counts[index];
         let ghost previous = cursor.remaining();
-        let advanced = cursor.advance(count)?;
+        let Ok(advanced) = cursor.accept_write(count) else { return None; };
         assert(count <= offered.len());
         assert(offered@.len() == offered.len());
         assert(offered@.len() <= previous.len());
