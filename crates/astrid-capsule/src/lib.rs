@@ -102,4 +102,68 @@ pub mod test_support {
         )
         .await
     }
+
+    /// Publish a host socket adapter connect through the production lifecycle helper.
+    ///
+    /// Returns whether the bus accepted the publisher.
+    #[must_use]
+    pub fn publish_host_adapter_opened(
+        publisher: &astrid_events::ClientLifecyclePublisher,
+        bus: &astrid_events::EventBus,
+        principal: &PrincipalId,
+    ) -> bool {
+        publish_host_adapter_lifecycle(publisher, bus, principal, true)
+    }
+
+    /// Publish a host socket adapter disconnect through the production lifecycle helper.
+    ///
+    /// Returns whether the bus accepted the publisher.
+    #[must_use]
+    pub fn publish_host_adapter_closed(
+        publisher: &astrid_events::ClientLifecyclePublisher,
+        bus: &astrid_events::EventBus,
+        principal: &PrincipalId,
+    ) -> bool {
+        publish_host_adapter_lifecycle(publisher, bus, principal, false)
+    }
+
+    fn publish_host_adapter_lifecycle(
+        publisher: &astrid_events::ClientLifecyclePublisher,
+        bus: &astrid_events::EventBus,
+        principal: &PrincipalId,
+        opened: bool,
+    ) -> bool {
+        let (topic, payload) = if opened {
+            (
+                astrid_events::ipc::Topic::client_connect(),
+                astrid_events::ipc::IpcPayload::RawJson(serde_json::json!({})),
+            )
+        } else {
+            (
+                astrid_events::ipc::Topic::client_disconnect(),
+                astrid_events::ipc::IpcPayload::RawJson(
+                    serde_json::json!({ "reason": "socket closed" }),
+                ),
+            )
+        };
+        crate::engine::wasm::host::net::client_lifecycle::publish_lifecycle(
+            publisher,
+            bus,
+            uuid::Uuid::nil(),
+            topic,
+            payload,
+            principal,
+        )
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl context::CapsuleContext {
+    /// Listener lifecycle publisher installed on this context, if any.
+    #[must_use]
+    pub fn client_lifecycle_publisher(
+        &self,
+    ) -> Option<&std::sync::Arc<astrid_events::ClientLifecyclePublisher>> {
+        self.client_lifecycle.as_ref()
+    }
 }

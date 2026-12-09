@@ -39,7 +39,9 @@ use crate::engine::wasm::bindings::astrid::net::host::{
 };
 use crate::engine::wasm::host::http::is_safe_ip;
 use crate::engine::wasm::host::util;
-use crate::engine::wasm::host_state::{HostState, NetStream, SharedTcpListener, TcpStreamSlot};
+use crate::engine::wasm::host_state::{
+    HostState, NetStream, PollCallerStamp, PrincipalCancelTokens, SharedTcpListener, TcpStreamSlot,
+};
 
 pub(crate) mod client_lifecycle;
 pub(crate) use client_lifecycle::disconnect_remaining_clients;
@@ -47,6 +49,13 @@ pub(crate) mod handshake;
 mod ingress_frame;
 mod stream;
 mod tcp_listener;
+#[cfg(test)]
+mod tcp_listener_admission_tests;
+mod tcp_listener_device;
+#[cfg(test)]
+mod tcp_listener_device_follow_tests;
+#[cfg(test)]
+mod tcp_listener_device_tests;
 mod tcp_stream;
 mod udp_socket;
 mod unix_listener;
@@ -95,6 +104,25 @@ impl HostState {
         self.net_stream_count = self.net_stream_count.saturating_sub(1);
     }
 
+    /// Undo a readiness reservation that was taken and then discarded.
+    ///
+    /// Readiness increments the shared stream counters before `accept` claims
+    /// the socket. `net_stream_count` stays unchanged until that claim.
+    pub(in crate::engine::wasm) fn release_pending_net_stream(&mut self) {
+        let decremented = self.capsule_net_stream_count.fetch_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |count| count.checked_sub(1),
+        );
+        debug_assert!(decremented.is_ok(), "network stream quota underflow");
+        let local = self.local_net_stream_count.fetch_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |count| count.checked_sub(1),
+        );
+        debug_assert!(local.is_ok(), "local network stream quota underflow");
+    }
+
     pub(in crate::engine::wasm) fn claim_reserved_net_stream(&mut self) {
         self.net_stream_count += 1;
     }
@@ -113,6 +141,8 @@ pub(super) struct TcpListenerSlot {
     pub(super) listener: Arc<tokio::net::TcpListener>,
     pub(super) pending: Arc<PendingTcpConnection>,
     pub(super) cancel_token: tokio_util::sync::CancellationToken,
+    /// Bind-time principal, generation, and this store's poll-caller stamp.
+    pub(super) binding: TcpListenerBinding,
     /// Concrete-port registry lease. Last drop evicts the entry (closing the
     /// OS socket) and releases the listener quota. `None` for an unshareable
     /// (port 0) bind, which charges and releases quota on this slot alone.
@@ -120,6 +150,27 @@ pub(super) struct TcpListenerSlot {
     /// Quota release for an unshareable bind. Concrete-port quota tracks the
     /// live socket via [`TcpListenerShare`], not the binder slot.
     pub(super) listener_count: Option<Arc<std::sync::atomic::AtomicUsize>>,
+}
+
+/// Authority captured when the listener was bound.
+///
+/// Direct host calls compare the live store. The readiness future cannot see
+/// the store, so it reads [`PollCallerStamp`] instead. A missing cancellation
+/// entry is not retirement; only a cancelled entry for the bound principal is.
+#[derive(Clone)]
+pub(super) struct TcpListenerBinding {
+    principal: astrid_core::principal::PrincipalId,
+    generation: Option<u64>,
+    cancel_tokens: PrincipalCancelTokens,
+    poll_caller: Arc<std::sync::Mutex<PollCallerStamp>>,
+    /// Deterministic pause after admission and before the kernel accept.
+    /// Production builds omit it.
+    #[cfg(test)]
+    accept_gate: Option<Arc<tcp_listener::AcceptGate>>,
+    /// Deterministic pause after a reserved socket is taken and before delivery.
+    /// Production builds omit it.
+    #[cfg(test)]
+    reserved_delivery_gate: Option<Arc<tcp_listener::AcceptGate>>,
 }
 
 /// Lease on a `shared_listeners` registry entry for one guest slot.
@@ -366,6 +417,18 @@ pub(crate) fn record_net_denied(state: &HostState, event: HostAuditEvent<'_>, re
     }
 }
 
+/// One `NetAccept` denial when readiness ends because the device retired.
+///
+/// The listener module is private. The poll entry records the denial and
+/// cannot name that module, so the crate-visible function lives here.
+pub(crate) fn record_listener_readiness_denial(
+    state: &HostState,
+    local_addr: &str,
+    peer_addr: Option<&str>,
+) {
+    tcp_listener_device::record_listener_readiness_denial(state, local_addr, peer_addr);
+}
+
 /// Report a local-transport bind outcome (allowed or failed) to the per-action
 /// audit sink. The bind path has no host:port, so it carries a fixed
 /// descriptor for the pre-provisioned listener. Mirrors [`audit_net_connect`]
@@ -553,6 +616,10 @@ impl net::Host for HostState {
         let shareable = self.share_tcp_listeners && port != 0;
         let mut share = None;
         let mut listener_count = None;
+        // The authority of the slot being created. A socket this call binds
+        // follows the live caller; a socket a sibling already bound keeps the
+        // sibling's caller.
+        let mut binding = None;
         let listener: Arc<tokio::net::TcpListener> = if !shareable {
             let rt = self.runtime_handle.clone();
             let sem = self.blocking_semaphore.clone();
@@ -597,6 +664,10 @@ impl net::Host for HostState {
                         previous > 0,
                         "occupied shared listener must have a live holder"
                     );
+                    binding = Some(TcpListenerBinding::for_principal(
+                        self,
+                        existing.get().principal.clone(),
+                    ));
                     SharedBind::Listener(Arc::clone(&existing.get().listener))
                 },
                 dashmap::mapref::entry::Entry::Vacant(vacant) => {
@@ -624,6 +695,7 @@ impl net::Host for HostState {
                                 vacant.insert(SharedTcpListener {
                                     listener: Arc::clone(&listener),
                                     holders: std::sync::atomic::AtomicUsize::new(1),
+                                    principal: self.effective_principal(),
                                 });
                                 SharedBind::Listener(listener)
                             }
@@ -691,7 +763,13 @@ impl net::Host for HostState {
                 stream_count: Arc::clone(&self.capsule_net_stream_count),
                 local_stream_count: Arc::clone(&self.local_net_stream_count),
             }),
-            cancel_token: self.effective_cancel_token(),
+            // Not `effective_cancel_token`: that is the principal child on a
+            // run-loop store. Retirement cancels it, and readiness would
+            // complete without accepting. Resume removes the map tombstone
+            // but cannot uncancel a token this slot already captured. This
+            // child ends with the instance. Listener closure is the Weak.
+            cancel_token: self.cancel_token.child_token(),
+            binding: binding.unwrap_or_else(|| TcpListenerBinding::capture(self)),
             share,
             listener_count,
         };

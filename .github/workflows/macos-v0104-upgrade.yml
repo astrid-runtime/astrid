@@ -26,6 +26,13 @@ on:
       - '**/Cargo.lock'
       - '.github/workflows/macos-v0104-upgrade.yml'
 
+# A newer pull-request event cancels the older run of this workflow for the
+# same pull request only. Re-runs and non-pull-request events keep their own
+# group and are never cancelled by this policy.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}-attempt-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
+
 permissions:
   contents: read
 

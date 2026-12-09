@@ -3,6 +3,33 @@
 
 use super::*;
 
+/// Why a listener effect cannot bind the caller's device.
+///
+/// [`HostState::begin_device_operation`] collapses every failure to `()`.
+/// A listener audit has to tell a rejected registration from a registry that
+/// cannot be read and from an identity that was never a device key.
+enum ListenerDeviceDeny {
+    /// The registration is not active, or the key was removed during the bind.
+    NotCurrent,
+    /// The profile cache, the profile read, or the session registry failed.
+    Unavailable,
+    /// The principal, key id, or fingerprint cannot be parsed.
+    Malformed,
+}
+
+/// Shared sentence for a listener whose captured registration is not current.
+pub(crate) const LISTENER_CALLER_DEVICE_NOT_CURRENT: &str = "listener caller device is not current";
+
+impl ListenerDeviceDeny {
+    const fn sentence(self) -> &'static str {
+        match self {
+            Self::NotCurrent => LISTENER_CALLER_DEVICE_NOT_CURRENT,
+            Self::Unavailable => "listener device registration is unavailable",
+            Self::Malformed => "listener caller device identity is malformed",
+        }
+    }
+}
+
 impl HostState {
     /// Revalidate the device that authenticated the current caller before a host effect.
     pub(crate) fn check_caller_device(&self) -> Result<(), ()> {
@@ -41,14 +68,33 @@ impl HostState {
 
     /// Bind an effect to the registration captured by its caller.
     ///
-    /// The pending lookup is registered before the profile is read, so device
-    /// retirement also fences an in-flight lookup. The caller holds the
-    /// returned session until the effect ends. No caller, or a caller with
-    /// neither fingerprint nor registration, is not a device effect. A
-    /// registration without a fingerprint is denied.
+    /// Same classification as a listener effect, without the denial sentence.
+    /// A missing registration is `Retired` there and a registry failure is
+    /// `Unavailable`; callers of this function only see `Err(())`. No caller,
+    /// or a caller with neither fingerprint nor registration, is not a device
+    /// effect.
     pub(crate) fn begin_device_operation(
         &self,
     ) -> Result<Option<astrid_core::profile::device_sessions::DeviceSession>, ()> {
+        self.classify_listener_device().map_err(|_| ())
+    }
+
+    /// Bind a listener effect, or the sentence a denial should record.
+    ///
+    /// No caller, and a caller with neither fingerprint nor registration, is
+    /// not a device effect. The registration check stays inside the bind
+    /// closure so the challenge is registered before the profile is read.
+    pub(crate) fn begin_listener_device(
+        &self,
+    ) -> Result<Option<astrid_core::profile::device_sessions::DeviceSession>, &'static str> {
+        self.classify_listener_device()
+            .map_err(ListenerDeviceDeny::sentence)
+    }
+
+    fn classify_listener_device(
+        &self,
+    ) -> Result<Option<astrid_core::profile::device_sessions::DeviceSession>, ListenerDeviceDeny>
+    {
         let Some(message) = self.caller_context.as_ref() else {
             return Ok(None);
         };
@@ -57,12 +103,18 @@ impl HostState {
             return if registration.is_none() {
                 Ok(None)
             } else {
-                Err(())
+                Err(ListenerDeviceDeny::Malformed)
             };
         };
-        let principal = astrid_core::PrincipalId::new(message.principal.as_deref().ok_or(())?)
-            .map_err(|_| ())?;
-        let key = astrid_core::profile::DeviceKeyId::new(raw.to_owned()).map_err(|_| ())?;
+        let principal = astrid_core::PrincipalId::new(
+            message
+                .principal
+                .as_deref()
+                .ok_or(ListenerDeviceDeny::Malformed)?,
+        )
+        .map_err(|_| ListenerDeviceDeny::Malformed)?;
+        let key = astrid_core::profile::DeviceKeyId::new(raw.to_owned())
+            .map_err(|_| ListenerDeviceDeny::Malformed)?;
         self.device_sessions
             .bind_current(&principal, key, |owner, fingerprint| {
                 use astrid_core::profile::device_sessions::DeviceSessionError;
@@ -72,13 +124,23 @@ impl HostState {
                     .ok_or(DeviceSessionError::Unavailable)?
                     .resolve(owner)
                     .map_err(|_| DeviceSessionError::Unavailable)?;
+                // A missing registration is a rejected device, not a registry
+                // failure. `Retired` selects the not-current sentence. A key
+                // removed during the challenge fails in `bind` with that same
+                // error, after this closure has returned.
                 let record = profile
                     .active_registration(fingerprint, registration)
-                    .ok_or(DeviceSessionError::Unavailable)?;
+                    .ok_or(DeviceSessionError::Retired)?;
                 Ok(record.registration_id)
             })
             .map(Some)
-            .map_err(|_| ())
+            .map_err(|error| {
+                use astrid_core::profile::device_sessions::DeviceSessionError;
+                match error {
+                    DeviceSessionError::Retired => ListenerDeviceDeny::NotCurrent,
+                    DeviceSessionError::Unavailable => ListenerDeviceDeny::Unavailable,
+                }
+            })
     }
 
     /// Return the effective KV store for the current invocation.

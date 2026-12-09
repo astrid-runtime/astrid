@@ -9,8 +9,10 @@ use tracing::{debug, trace, warn};
 use astrid_core::PrincipalId;
 
 mod audit_publisher;
+mod client_lifecycle;
 mod dispatch;
 pub use audit_publisher::AuditPublisher;
+pub use client_lifecycle::{ClientLifecyclePublisher, ClientLifecycleRegistration};
 mod native_prompt;
 
 #[cfg(test)]
@@ -91,6 +93,17 @@ pub struct EventBus {
     ordered_delivery: crate::ordered_delivery::OrderedSlot,
     /// Registry for synchronous subscribers.
     registry: Arc<SubscriberRegistry>,
+    /// Synchronous observers for listener-owned connection lifecycle.
+    ///
+    /// Only [`ClientLifecyclePublisher`] reaches this registry. Ordinary
+    /// [`EventBus::publish`] still broadcasts the IPC notification and does
+    /// not move the connection count.
+    client_lifecycle: Arc<SubscriberRegistry>,
+    /// Token matched by the publisher minted for `client_lifecycle`.
+    ///
+    /// Clones share this token. Absent authority rejects every lifecycle
+    /// publication, including its broadcast.
+    client_lifecycle_authority: Option<Arc<()>>,
     native_prompts: Arc<SubscriberRegistry>,
     audit_publisher: Option<Arc<()>>,
     /// Channel capacity.
@@ -131,6 +144,8 @@ impl EventBus {
             delivery_admitter: Arc::new(parking_lot::RwLock::new(None)),
             ordered_delivery: Arc::new(parking_lot::Mutex::new(None)),
             registry: Arc::new(SubscriberRegistry::new()),
+            client_lifecycle: Arc::new(SubscriberRegistry::new()),
+            client_lifecycle_authority: None,
             native_prompts: Arc::new(SubscriberRegistry::new()),
             audit_publisher: None,
             capacity,
@@ -306,7 +321,7 @@ impl EventBus {
         handoff: Option<crate::ordered_delivery::ReservedHandoff>,
         guards: Vec<crate::RouteCommitGuard>,
     ) -> usize {
-        self.publish_authorized(event, delivery, handoff, guards, None)
+        self.publish_authorized(event, delivery, handoff, guards, None, None)
     }
 
     fn publish_authorized(
@@ -316,6 +331,7 @@ impl EventBus {
         handoff: Option<crate::ordered_delivery::ReservedHandoff>,
         guards: Vec<crate::RouteCommitGuard>,
         audit: Option<&AuditPublisher>,
+        native_observers: Option<&SubscriberRegistry>,
     ) -> usize {
         if native_prompt::is_private_prompt(&event) || !self.admits_audit(&event, audit) {
             return 0;
@@ -396,7 +412,9 @@ impl EventBus {
             0
         };
 
-        // Notify synchronous subscribers
+        if let Some(observers) = native_observers {
+            observers.notify(&event, self);
+        }
         self.registry.notify(&event, self);
 
         drop(publish_guard);
@@ -727,6 +745,7 @@ impl EventBus {
             .receiver_count()
             .saturating_add(self.unreserved_sender.receiver_count())
             .saturating_add(self.registry.len())
+            .saturating_add(self.client_lifecycle.len())
             .saturating_add(usize::from(
                 self.ordered_delivery
                     .lock()
@@ -760,6 +779,8 @@ impl Clone for EventBus {
             delivery_admitter: Arc::clone(&self.delivery_admitter),
             ordered_delivery: Arc::clone(&self.ordered_delivery),
             registry: Arc::clone(&self.registry),
+            client_lifecycle: Arc::clone(&self.client_lifecycle),
+            client_lifecycle_authority: self.client_lifecycle_authority.clone(),
             native_prompts: Arc::clone(&self.native_prompts),
             audit_publisher: self.audit_publisher.clone(),
             capacity: self.capacity,

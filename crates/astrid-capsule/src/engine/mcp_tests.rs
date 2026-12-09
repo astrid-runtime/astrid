@@ -2,15 +2,21 @@
 mod tests {
     use crate::context::CapsuleContext;
     use crate::engine::ExecutionEngine;
-    use crate::engine::mcp::McpHostEngine;
+    use crate::engine::mcp::{ActivationConnectOps, McpHostEngine};
+    use crate::engine::mcp_teardown::{DisconnectOps, McpTeardown};
     use crate::manifest::{CapabilitiesDef, CapsuleManifest, McpServerDef, PackageDef};
     use std::collections::HashMap;
     use std::fs;
     #[cfg(unix)]
     use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
     use tempfile::tempdir;
 
     use astrid_mcp::testing::test_secure_mcp_client;
+    use async_trait::async_trait;
+    use tokio::sync::Notify;
 
     #[test]
     fn mcp_servers_share_runtime_generation_without_manager_key_collision() {
@@ -240,6 +246,7 @@ mod tests {
             #[cfg(not(target_family = "wasm"))]
             process_storage_mount_broker: None,
             event_bus: bus,
+            client_lifecycle: None,
             secret_elicits: None,
             kv,
             cli_socket_listener: None,
@@ -480,6 +487,7 @@ mod tests {
             #[cfg(not(target_family = "wasm"))]
             process_storage_mount_broker: None,
             event_bus: bus,
+            client_lifecycle: None,
             secret_elicits: None,
             kv,
             cli_socket_listener: None,
@@ -504,5 +512,255 @@ mod tests {
         let err_msg = result.unwrap_err().to_string();
         println!("Error Message Output: {}", err_msg);
         assert!(err_msg.contains("does not contain a valid slice for the current architecture"));
+    }
+
+    /// How a paused connect settles once the test releases it.
+    #[derive(Clone, Copy)]
+    enum ConnectRelease {
+        /// Publish the registration, as a successful connection does.
+        Publish,
+        /// Return this error and do not publish.
+        Fail(&'static str),
+    }
+
+    /// Connect double that settles only after the test releases it.
+    ///
+    /// [`ConnectRelease::Publish`] lets disconnect observe that publication.
+    /// Cleanup that runs before release sees an absent server and cannot be
+    /// counted as reclaiming it. [`ConnectRelease::Fail`] returns after that
+    /// same release, so retirement can already be in progress.
+    struct PausingConnect {
+        server_id: String,
+        entered: Notify,
+        release: Notify,
+        outcome: ConnectRelease,
+        running: AtomicBool,
+        disconnected: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl ActivationConnectOps for PausingConnect {
+        async fn connect_dynamic(
+            &self,
+            server_id: &str,
+            config: astrid_mcp::ServerConfig,
+        ) -> Result<(), String> {
+            assert_eq!(server_id, self.server_id);
+            assert_eq!(config.name, self.server_id);
+            self.entered.notify_one();
+            self.release.notified().await;
+            match self.outcome {
+                ConnectRelease::Publish => {
+                    assert!(
+                        self.running
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_ok(),
+                        "the connection publishes its registration once"
+                    );
+                    Ok(())
+                },
+                ConnectRelease::Fail(message) => Err(message.to_string()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl DisconnectOps for PausingConnect {
+        async fn disconnect(&self, server_id: &str) -> Result<(), String> {
+            assert_eq!(server_id, self.server_id);
+            self.disconnected
+                .lock()
+                .expect("disconnect record")
+                .push(server_id.to_string());
+            if self.running.swap(false, Ordering::AcqRel) {
+                Ok(())
+            } else {
+                Err("registration is not in the manager".to_string())
+            }
+        }
+
+        async fn is_running(&self, server_id: &str) -> bool {
+            assert_eq!(server_id, self.server_id);
+            self.running.load(Ordering::Acquire)
+        }
+    }
+
+    async fn load_pausing_activation(
+        outcome: ConnectRelease,
+    ) -> (
+        tempfile::TempDir,
+        McpHostEngine,
+        Arc<PausingConnect>,
+        McpTeardown,
+        String,
+    ) {
+        let root = tempdir().unwrap();
+        let kv = astrid_storage::ScopedKvStore::new(
+            std::sync::Arc::new(astrid_storage::MemoryKvStore::new()),
+            "test",
+        )
+        .unwrap();
+        let context = CapsuleContext::new(
+            astrid_core::PrincipalId::default(),
+            root.path().into(),
+            None,
+            kv,
+            std::sync::Arc::new(astrid_events::EventBus::new()),
+            None,
+        );
+        context
+            .principal_directory
+            .register(
+                context.principal.clone(),
+                astrid_core::PrincipalUid::from_bytes([1; 32]),
+            )
+            .expect("generation-1 test runtime reserves this principal");
+        let manifest = dummy_manifest("test-command", vec!["test-command"]);
+        let server = manifest.mcp_servers[0].clone();
+        let runtime = crate::registry::RuntimeId::for_test(
+            crate::capsule::CapsuleId::from_static("test-capsule"),
+            1,
+        );
+        let server_id =
+            crate::engine::mcp::runtime_server_id("test-capsule", "test-server", &runtime);
+        let probe = Arc::new(PausingConnect {
+            server_id: server_id.clone(),
+            entered: Notify::new(),
+            release: Notify::new(),
+            outcome,
+            running: AtomicBool::new(false),
+            disconnected: Mutex::new(Vec::new()),
+        });
+        let connect: Arc<dyn ActivationConnectOps> = probe.clone();
+        let disconnect: Arc<dyn DisconnectOps> = probe.clone();
+        let teardown = McpTeardown::from_ops(disconnect);
+        let observed = teardown.clone();
+        let mut engine = McpHostEngine::new(
+            manifest,
+            server,
+            root.path().into(),
+            test_secure_mcp_client(),
+        )
+        .with_runtime_id(Some(runtime))
+        .with_activation_probe(connect, teardown);
+        engine
+            .load(&context)
+            .await
+            .expect("supported native stdio manifest should prepare");
+        (root, engine, probe, observed, server_id)
+    }
+
+    #[tokio::test]
+    async fn activation_retired_during_connect_fails_and_disconnects_publication() {
+        let (_root, mut engine, probe, teardown, server_id) =
+            load_pausing_activation(ConnectRelease::Publish).await;
+        let activation = engine.activate();
+        tokio::pin!(activation);
+
+        tokio::select! {
+            biased;
+            result = &mut activation => {
+                panic!("activation finished before connect paused: {result:?}");
+            }
+            () = probe.entered.notified() => {}
+        }
+
+        teardown.start();
+        assert!(
+            teardown.retirement_started(),
+            "retirement must begin while connect is still pending"
+        );
+        assert_eq!(
+            teardown.server_id().as_deref(),
+            Some(server_id.as_str()),
+            "the guard must already hold the registration before connect resolves"
+        );
+        tokio::time::timeout(Duration::from_secs(10), teardown.wait_until_cleanup_parks())
+            .await
+            .expect("cleanup must park while the activation guard is held");
+        assert!(
+            probe
+                .disconnected
+                .lock()
+                .expect("disconnect record")
+                .is_empty(),
+            "cleanup must not disconnect before the connection publishes"
+        );
+        assert!(!probe.running.load(Ordering::Acquire));
+
+        probe.release.notify_one();
+        let error = tokio::time::timeout(Duration::from_secs(10), activation)
+            .await
+            .expect("activation must finish once connect is released")
+            .expect_err("retirement during activation must fail the attempt")
+            .to_string();
+        assert!(
+            error.contains("MCP runtime generation was retired during activation"),
+            "{error}"
+        );
+        assert!(
+            !error.contains("Failed to connect"),
+            "the paused connection itself succeeded: {error}"
+        );
+        let disconnected = probe
+            .disconnected
+            .lock()
+            .expect("disconnect record")
+            .clone();
+        assert_eq!(disconnected, vec![server_id]);
+        assert!(
+            !probe.running.load(Ordering::Acquire),
+            "cleanup must disconnect the registration the connection published"
+        );
+        assert_eq!(teardown.server_id(), None);
+    }
+
+    #[tokio::test]
+    async fn activation_retired_during_failed_connect_reports_both_causes() {
+        let (_root, mut engine, probe, teardown, server_id) =
+            load_pausing_activation(ConnectRelease::Fail("stdio handshake rejected")).await;
+        let activation = engine.activate();
+        tokio::pin!(activation);
+
+        tokio::select! {
+            biased;
+            result = &mut activation => {
+                panic!("activation finished before connect paused: {result:?}");
+            }
+            () = probe.entered.notified() => {}
+        }
+
+        teardown.start();
+        assert!(
+            teardown.retirement_started(),
+            "retirement must begin while the failing connect is still pending"
+        );
+        probe.release.notify_one();
+        let error = tokio::time::timeout(Duration::from_secs(10), activation)
+            .await
+            .expect("activation must finish once the failing connect is released")
+            .expect_err("a connect failure during retirement must fail the attempt")
+            .to_string();
+        assert!(
+            error.contains("MCP runtime generation was retired during activation"),
+            "{error}"
+        );
+        assert!(
+            error.contains("Failed to connect MCP host engine: stdio handshake rejected"),
+            "{error}"
+        );
+        assert_eq!(
+            probe
+                .disconnected
+                .lock()
+                .expect("disconnect record")
+                .clone(),
+            vec![server_id]
+        );
+        assert!(
+            !probe.running.load(Ordering::Acquire),
+            "a failed connect must not publish a registration"
+        );
+        assert_eq!(teardown.server_id(), None);
     }
 }

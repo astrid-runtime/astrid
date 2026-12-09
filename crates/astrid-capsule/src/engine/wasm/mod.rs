@@ -12,8 +12,8 @@ use wasmtime::component::{Component, Linker};
 use crate::context::{CapsuleContext, WorkspaceCommitOp};
 use crate::engine::ExecutionEngine;
 use crate::engine::wasm::host_state::{
-    HostState, LifecyclePhase, PrincipalCancelTokens, PrincipalMount, PrincipalMountLocation,
-    WorkspaceMountResolver,
+    HostState, LifecyclePhase, PollCallerStamp, PrincipalCancelTokens, PrincipalMount,
+    PrincipalMountLocation, WorkspaceMountResolver,
 };
 use crate::engine::wasm::limits::CapsuleRuntimeLimitsExt;
 use crate::error::{CapsuleError, CapsuleResult};
@@ -1521,7 +1521,7 @@ fn install_principal_overlays_sync(
 /// cancelled entry and cannot mint fresh authority. A principal with no prior
 /// invocation still receives a cancelled tombstone. Explicit view registration
 /// removes the tombstone through [`resume_principal_token`].
-fn cancel_principal_token(
+pub(crate) fn cancel_principal_token(
     tokens: &PrincipalCancelTokens,
     parent: &tokio_util::sync::CancellationToken,
     principal: &astrid_core::principal::PrincipalId,
@@ -1709,6 +1709,7 @@ impl ExecutionEngine for WasmEngine {
         };
         let kv = ctx.kv.clone();
         let event_bus = astrid_events::EventBus::clone(&ctx.event_bus);
+        let client_lifecycle = ctx.client_lifecycle.clone();
         let manifest = self.manifest.clone();
 
         let mut wasm_config = std::collections::HashMap::new();
@@ -2388,6 +2389,7 @@ impl ExecutionEngine for WasmEngine {
                 runtime_owner_uid: native_owner_uid,
                 capsule_uuid,
                 runtime_generation: st_runtime_generation,
+                poll_caller: PollCallerStamp::fresh(st_principal.clone(), st_runtime_generation),
                 caller_context: None,
                 interceptor_active: false,
                 invocation_kv: None,
@@ -2446,6 +2448,7 @@ impl ExecutionEngine for WasmEngine {
                 kv: st_owner_kv.clone().unwrap_or_else(HostState::neutral_kv),
                 kv_backend: kv_backend_for_state.clone(),
                 event_bus: event_bus.clone(),
+                client_lifecycle: client_lifecycle.clone(),
                 route_admission_gate: st_route_admission_gate.clone(),
                 ipc_limiter: Arc::clone(&ipc_limiter),
                 config: wasm_config.clone(),
@@ -3827,6 +3830,7 @@ async fn build_lifecycle_host_state(
         runtime_owner_uid: None,
         capsule_uuid: uuid::Uuid::new_v4(),
         runtime_generation: None,
+        poll_caller: PollCallerStamp::fresh(principal.clone(), None),
         caller_context: None,
         interceptor_active: false,
         invocation_kv: None,
@@ -3869,6 +3873,7 @@ async fn build_lifecycle_host_state(
         kv_backend: cfg.kv.backend(),
         kv: cfg.kv.clone(),
         event_bus: cfg.event_bus.clone(),
+        client_lifecycle: None,
         route_admission_gate: astrid_events::RouteAdmissionGate::default(),
         ipc_limiter: Arc::new(astrid_events::ipc::IpcRateLimiter::new()),
         config: cfg.config.clone(),

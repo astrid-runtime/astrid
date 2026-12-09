@@ -202,7 +202,8 @@ impl Kernel {
         // fs/net/process host calls (allowed, failed, OR denied) land on the
         // kernel's durable, hash-chained audit log — not just the
         // off-by-default observability tracing targets.
-        .with_audit_sink(self.audit_sink.as_ref().clone());
+        .with_audit_sink(self.audit_sink.as_ref().clone())
+        .with_client_lifecycle(self.client_lifecycle_publisher());
         ctx.user_cpu = Some(Arc::clone(&self.user_cpu));
         #[cfg(not(target_family = "wasm"))]
         {

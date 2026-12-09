@@ -236,6 +236,11 @@ pub struct Kernel {
     /// The global IPC message bus.
     pub event_bus: Arc<EventBus>,
     audit_publisher: astrid_events::AuditPublisher,
+    /// Listener lifecycle authority issued with [`Self::event_bus`].
+    client_lifecycle: Arc<astrid_events::ClientLifecyclePublisher>,
+    /// Consumed once when the connection tracker is registered.
+    client_lifecycle_registration:
+        std::sync::Mutex<Option<astrid_events::ClientLifecycleRegistration>>,
     /// The process manager (loaded WASM capsules).
     pub capsules: Arc<RwLock<CapsuleRegistry>>,
     /// The secure MCP client with capability-based authorization and audit
@@ -1025,7 +1030,8 @@ impl Kernel {
         })?;
         let workspace_root = workspace_selection.project_root().to_path_buf();
 
-        let (event_bus, audit_publisher) = EventBus::new_with_audit_publisher();
+        let (event_bus, audit_publisher, client_lifecycle, client_lifecycle_registration) =
+            EventBus::new_with_native_authorities();
         let event_bus = Arc::new(event_bus);
         let capsules = Arc::new(RwLock::new(CapsuleRegistry::new()));
 
@@ -1327,6 +1333,10 @@ impl Kernel {
             session_id: session_id.clone(),
             event_bus,
             audit_publisher,
+            client_lifecycle,
+            client_lifecycle_registration: std::sync::Mutex::new(Some(
+                client_lifecycle_registration,
+            )),
             capsules,
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             mcp,
@@ -3401,7 +3411,8 @@ pub(crate) async fn test_kernel_with_home_and_limits(
         .expect("test kernel: ensure astrid home dir tree");
 
     let session_id = SessionId::SYSTEM;
-    let (event_bus, audit_publisher) = EventBus::new_with_audit_publisher();
+    let (event_bus, audit_publisher, client_lifecycle, client_lifecycle_registration) =
+        EventBus::new_with_native_authorities();
     let event_bus = Arc::new(event_bus);
     let capsules = Arc::new(RwLock::new(CapsuleRegistry::new()));
 
@@ -3489,6 +3500,8 @@ pub(crate) async fn test_kernel_with_home_and_limits(
         session_id: session_id.clone(),
         event_bus,
         audit_publisher,
+        client_lifecycle,
+        client_lifecycle_registration: std::sync::Mutex::new(Some(client_lifecycle_registration)),
         capsules,
         mcp,
         capabilities,

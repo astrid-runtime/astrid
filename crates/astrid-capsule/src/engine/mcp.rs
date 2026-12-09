@@ -14,6 +14,22 @@ use crate::manifest::{CapsuleManifest, McpServerDef};
 
 use astrid_mcp::SecureMcpClient;
 
+mod command_grant;
+
+#[cfg(test)]
+#[async_trait]
+pub(super) trait ActivationConnectOps: Send + Sync {
+    /// Stand in for [`SecureMcpClient::connect_dynamic`].
+    ///
+    /// Tests use this to pause after the attempt has started and before it
+    /// publishes the server. Production activation does not go through it.
+    async fn connect_dynamic(
+        &self,
+        server_id: &str,
+        config: astrid_mcp::ServerConfig,
+    ) -> Result<(), String>;
+}
+
 pub(super) fn runtime_server_id(
     capsule: &str,
     server: &str,
@@ -51,6 +67,11 @@ pub struct McpHostEngine {
     pending_config: Option<astrid_mcp::ServerConfig>,
     cancelled: CancellationToken,
     runtime_id: Option<crate::registry::RuntimeId>,
+    /// Present only in tests. `None` keeps the production `mcp_client` path.
+    /// A value lets a regression pause inside the connection attempt. This is
+    /// not a configuration knob.
+    #[cfg(test)]
+    connect_ops: Option<Arc<dyn ActivationConnectOps>>,
 }
 
 impl McpHostEngine {
@@ -79,6 +100,8 @@ impl McpHostEngine {
             pending_config: None,
             cancelled: CancellationToken::new(),
             runtime_id: None,
+            #[cfg(test)]
+            connect_ops: None,
         }
     }
 
@@ -88,6 +111,23 @@ impl McpHostEngine {
         runtime_id: Option<crate::registry::RuntimeId>,
     ) -> Self {
         self.runtime_id = runtime_id;
+        self
+    }
+
+    /// Install a test connect hook and the teardown whose disconnect observes it.
+    ///
+    /// The hook and the teardown must share one probe, so cleanup disconnects
+    /// the server the paused connection publishes. Production construction
+    /// never calls this.
+    #[cfg(test)]
+    #[must_use]
+    pub(super) fn with_activation_probe(
+        mut self,
+        connect: Arc<dyn ActivationConnectOps>,
+        teardown: McpTeardown,
+    ) -> Self {
+        self.connect_ops = Some(connect);
+        self.teardown = teardown;
         self
     }
 
@@ -137,15 +177,11 @@ impl ExecutionEngine for McpHostEngine {
             })?
             .clone();
 
-        // 1. Explicitly verify if the host_process capability was granted in the manifest.
-        // We check against the *original* command name *before* any path resolution occurs.
-        // This prevents malicious capsules from bypassing checks by naming directories
-        // with substrings of allowed commands (e.g., `./bin/npx-compat/`).
-        let is_granted = self.manifest.capabilities.host_process.iter().any(|cmd| {
-            original_command_str == *cmd || original_command_str.starts_with(&format!("{cmd} "))
-        });
-
-        if !is_granted {
+        // The manifest supplies process arguments separately from the executable.
+        if !command_grant::allows(
+            &original_command_str,
+            &self.manifest.capabilities.host_process,
+        ) {
             return Err(CapsuleError::UnsupportedEntryPoint(format!(
                 "Security Check Failed: host_process capability for '{}' was not declared in the manifest.",
                 original_command_str
@@ -218,22 +254,50 @@ impl ExecutionEngine for McpHostEngine {
             CapsuleError::ExecutionFailed("MCP server has not been prepared".to_string())
         })?;
         let server_id = config.name.clone();
-        // Record ownership before the first await. If activation is cancelled
-        // or times out halfway through process startup, request_cancel/unload
-        // can still synchronously find and reclaim the manager entry.
-        if !self.teardown.register(server_id.clone()) {
-            return Err(CapsuleError::ExecutionFailed(
+        // Own the name across the connection attempt. Retirement can be
+        // requested immediately, but cleanup waits until this guard settles
+        // and then reclaims this same registration. Releasing the guard does
+        // not start cleanup; request_cancel and unload do. If retirement wins,
+        // wait for that cleanup and fail activation instead of reporting success.
+        let activation = self.teardown.register(server_id.clone()).ok_or_else(|| {
+            CapsuleError::ExecutionFailed(
                 "MCP runtime generation was retired before activation".to_string(),
-            ));
+            )
+        })?;
+        let connected = cfg_select! {
+            test => {
+                if let Some(ops) = &self.connect_ops {
+                    ops.connect_dynamic(&server_id, config).await
+                } else {
+                    self.mcp_client
+                        .connect_dynamic(&server_id, config)
+                        .await
+                        .map_err(|error| error.to_string())
+                }
+            }
+            _ => {
+                self.mcp_client
+                    .connect_dynamic(&server_id, config)
+                    .await
+                    .map_err(|error| error.to_string())
+            }
         }
-        self.mcp_client
-            .connect_dynamic(&server_id, config)
-            .await
-            .map_err(|e| {
-                CapsuleError::UnsupportedEntryPoint(format!(
-                    "Failed to connect MCP host engine: {e}"
-                ))
-            })?;
+        .map_err(|error| {
+            CapsuleError::UnsupportedEntryPoint(format!(
+                "Failed to connect MCP host engine: {error}"
+            ))
+        });
+        drop(activation);
+        if self.teardown.retirement_started() {
+            self.teardown.wait().await;
+            return Err(CapsuleError::ExecutionFailed(match &connected {
+                Ok(()) => "MCP runtime generation was retired during activation".to_string(),
+                Err(error) => {
+                    format!("MCP runtime generation was retired during activation: {error}")
+                },
+            }));
+        }
+        connected?;
 
         Ok(())
     }
