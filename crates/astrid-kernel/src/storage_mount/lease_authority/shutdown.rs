@@ -68,23 +68,29 @@ pub(crate) fn finish_retirement<E, Report: FnOnce(Vec<E>) -> String>(
     }
 }
 
-/// Record an incomplete cleanup before releasing the admission that gates shutdown.
-pub(crate) fn release_projection_cleanup<P, Record: FnOnce(), Release: FnOnce(P)>(
+/// Finish cleanup custody before releasing the admission that gates shutdown.
+pub(crate) fn release_projection_cleanup<P, K, Record, DropOwner, Release>(
     permit: P,
+    owner: K,
     finished: bool,
     record: Record,
+    drop_owner: DropOwner,
     release: Release,
 )
+    where Record: FnOnce(&K), DropOwner: FnOnce(K), Release: FnOnce(P),
     requires
-        !finished ==> record.requires(()),
-        (finished || record.ensures((), ())) ==> release.requires((permit,)),
+        !finished ==> record.requires((&owner,)),
+        (finished || record.ensures((&owner,), ())) ==> drop_owner.requires((owner,)),
+        drop_owner.ensures((owner,), ()) ==> release.requires((permit,)),
     ensures
-        !finished ==> record.ensures((), ()),
+        !finished ==> record.ensures((&owner,), ()),
+        drop_owner.ensures((owner,), ()),
         release.ensures((permit,), ()),
 {
     if !finished {
-        record();
+        record(&owner);
     }
+    drop_owner(owner);
     release(permit);
 }
 

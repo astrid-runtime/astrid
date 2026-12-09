@@ -155,12 +155,12 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
-            "Projection cleanup releases its permit before recording interruption",
+            "Projection cleanup releases its permit before dropping kernel custody",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
             lambda text: replace_once(
                 text,
-                "    if !finished {\n        record();\n    }\n    release(permit);",
-                "    release(permit);\n    if !finished {\n        record();\n    }",
+                "    if !finished {\n        record(&owner);\n    }\n    drop_owner(owner);\n    release(permit);",
+                "    if !finished {\n        record(&owner);\n    }\n    release(permit);\n    drop_owner(owner);",
             ),
         ),
         (

@@ -3,18 +3,23 @@ use vstd::prelude::*;
 
 verus! {
 
-// Compose cancellation recording with release of the exact admitted permit.
-fn interrupted_projection_records_before_release<P, Record: FnOnce(), Release: FnOnce(P)>(
+// Preserve the owner through interruption recording and release it before admission.
+fn interrupted_projection_records_before_release<P, K, Record, DropOwner, Release>(
     permit: P,
+    owner: K,
     record: Record,
+    drop_owner: DropOwner,
     release: Release,
 )
+    where Record: FnOnce(&K), DropOwner: FnOnce(K), Release: FnOnce(P),
     requires
-        record.requires(()),
-        record.ensures((), ()) ==> release.requires((permit,)),
-    ensures record.ensures((), ()), release.ensures((permit,), ()),
+        record.requires((&owner,)),
+        record.ensures((&owner,), ()) ==> drop_owner.requires((owner,)),
+        drop_owner.ensures((owner,), ()) ==> release.requires((permit,)),
+    ensures record.ensures((&owner,), ()), drop_owner.ensures((owner,), ()),
+        release.ensures((permit,), ()),
 {
-    crate::mount_shutdown::release_projection_cleanup(permit, false, record, release);
+    crate::mount_shutdown::release_projection_cleanup(permit, owner, false, record, drop_owner, release);
 }
 
 // A bit per failing stage gives the report a distinguishable error value
