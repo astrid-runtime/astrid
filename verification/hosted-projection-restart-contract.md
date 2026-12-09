@@ -143,7 +143,10 @@ child when replaying. The final inventory must contain only the recorded receipt
 The durable Unix checkpoint retains the exact authorized bytes after the
 recorded processes have exited and the mountpoints have been removed. The
 checked mutation passes the selected checkpoint name and serialized bytes to
-persistence only after the final mount-boundary check succeeds. The
+persistence only after the final mount-boundary check succeeds. The checked
+persistence decision fences an observed matching record, passes the exact
+target and bytes to the writer on observed absence, or refuses a conflict.
+The native read and writer enforce their own filesystem preconditions. The
 checked handoff reopens receipt cleanup for the same projection only after a
 successful drain. It returns the drain or reopen error, or an explicit error
 if the checkpoint is missing. Unix terminal replay uses the shared checked root decision and takes a fresh mount

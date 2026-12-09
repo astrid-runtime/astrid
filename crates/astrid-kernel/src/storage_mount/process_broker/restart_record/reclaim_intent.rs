@@ -839,15 +839,19 @@ fn persist_bytes_at(directory: &Path, leaf: &str, expected: &[u8], limit: u64) -
     let path = directory.join(relative);
     let inspection = PrivateProjectionInspection::try_open(directory)?;
     let writer = inspection.open_writer()?;
-    match platform_fs::read_private_file_with_directory_identity(&path, limit) {
-        Ok((_, existing)) if existing == expected => writer.sync(),
-        Ok(_) => Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "reclaim intent differs",
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => writer.write(relative, expected),
-        Err(error) => Err(error),
-    }
+    let existing = match platform_fs::read_private_file_with_directory_identity(&path, limit) {
+        Ok((_, existing)) => Some(existing),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    super::super::restart_identity::persist_observed_reclaim_record(
+        relative,
+        expected,
+        existing.as_deref(),
+        || writer.sync(),
+        |target, bytes| writer.write(target, bytes),
+        || io::Error::new(io::ErrorKind::AlreadyExists, "reclaim intent differs"),
+    )
 }
 
 #[cfg(test)]

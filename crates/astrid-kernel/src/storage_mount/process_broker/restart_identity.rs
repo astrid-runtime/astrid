@@ -66,14 +66,13 @@ pub(super) fn matches_mount_source(
         return false;
     }
     match source {
-        Some(value) => source_bytes_equal(value, expected),
+        Some(value) => record_bytes_equal(value, expected),
         None => false,
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
 #[expect(clippy::arithmetic_side_effects, reason = "Verus proves the cursor is below the slice length")]
-fn source_bytes_equal(value: &[u8], expected: &[u8]) -> (equal: bool)
+fn record_bytes_equal(value: &[u8], expected: &[u8]) -> (equal: bool)
     ensures equal == (value@ == expected@),
 {
     if value.len() != expected.len() {
@@ -94,6 +93,33 @@ fn source_bytes_equal(value: &[u8], expected: &[u8]) -> (equal: bool)
     }
     assert(value@ =~= expected@);
     true
+}
+
+/// Fence matching bytes, create a missing record, and refuse a conflict.
+pub(super) fn persist_observed_reclaim_record<T, E, Sync, Write, Conflict>(
+    target: T, expected: &[u8], existing: Option<&[u8]>,
+    sync: Sync, write: Write, conflict: Conflict,
+) -> (result: Result<(), E>)
+    where Sync: FnOnce() -> Result<(), E>,
+        Write: FnOnce(T, &[u8]) -> Result<(), E>, Conflict: FnOnce() -> E,
+    requires
+        (existing matches Some(bytes) && bytes@ == expected@) ==> sync.requires(()),
+        existing.is_none() ==> write.requires((target, expected)),
+        (existing matches Some(bytes) && bytes@ != expected@) ==> conflict.requires(()),
+    ensures match existing {
+        None => write.ensures((target, expected), result),
+        Some(bytes) => if bytes@ == expected@ {
+            sync.ensures((), result)
+        } else {
+            result matches Err(error) && conflict.ensures((), error)
+        },
+    },
+{
+    match existing {
+        Some(bytes) if record_bytes_equal(bytes, expected) => sync(),
+        Some(_) => Err(conflict()),
+        None => write(target, expected),
+    }
 }
 
 /// Compare the exact row identity with the ID read from an opened descriptor.

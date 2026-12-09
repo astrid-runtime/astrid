@@ -287,6 +287,25 @@ fn restart_records_retire_after_fenced_absence<E: Copy>(
     )
 }
 
+fn checkpoint_conflict_never_selects_the_writer<T, E, Write>(
+    target: T, expected: &[u8], existing: Option<&[u8]>,
+    write: Write, conflict: E,
+) -> (result: Result<(), E>)
+    where E: Copy, Write: FnOnce(T, &[u8]) -> Result<(), E>,
+    requires existing.is_none() ==> write.requires((target, expected)),
+    ensures match existing {
+        None => write.ensures((target, expected), result),
+        Some(bytes) => if bytes@ == expected@ { result == Ok(()) } else { result == Err(conflict) },
+    },
+{
+    crate::process_restart_identity::persist_observed_reclaim_record(
+        target, expected, existing,
+        || -> (result: Result<(), E>) ensures result == Ok(()) { Ok(()) },
+        write,
+        || -> (result: E) ensures result == conflict { conflict },
+    )
+}
+
 fn restart_checkpoint_persists_only_the_checked_payload<T, E, Check, Persist>(
     target: T, check: Check, persist: Persist,
 ) -> (result: Result<(), E>)

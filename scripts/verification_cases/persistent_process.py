@@ -75,6 +75,14 @@ def defects():
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
+        "restart record persistence loses its conflict refusal",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "result matches Err(error) && conflict.ensures((), error)",
+            "true"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "restart checkpoint loses the selected payload or clear mount check",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,
