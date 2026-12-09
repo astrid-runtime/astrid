@@ -313,12 +313,13 @@ fn mount_reply_flush_requires_complete_frame<R, Flush>(
     Some((result, sent))
 }
 
-// A completed refusal frame still cannot flush on an expired lease.
+// A credential refusal takes the live-deadline branch in either wire
+// version. A complete frame is insufficient to poll the transport at expiry.
 fn expired_mount_refusal_cannot_flush<R, Flush>(
     prefix: &[u8; 4], body: &[u8], counts: &[usize],
     gate: &crate::runtime_work_state::State,
     deadline: &mut storage_callback::IdleDeadline<u64>,
-    now: Option<u64>, flush: Flush,
+    now: Option<u64>, stale: &str, v2: bool, flush: Flush,
 ) -> (result: Option<R>)
     where Flush: FnOnce() -> R,
     ensures result.is_none(),
@@ -328,8 +329,21 @@ fn expired_mount_refusal_cannot_flush<R, Flush>(
         return None;
     };
     if !complete || gate.while_open(|| ()).is_none() { return None; }
-    // The native adapter owns the work mutex and supplies the clock sample.
-    deadline.observe_then_poll(false, now, flush)
+
+    let refusal = crate::mount_wire_reply::StorageFilesystemOutcomeV1::unauthorized_credential();
+    let requires_live = if v2 {
+        v1_v2_mount_reply_expiry_policy_agrees(refusal, stale)
+    } else {
+        refusal.requires_live_lease(stale)
+    };
+    if requires_live {
+        // The native adapter owns the work mutex and supplies the clock sample.
+        deadline.observe_then_poll(false, now, flush)
+    } else {
+        // This is the native transport's ungated arm for the fixed stale notice.
+        assert(false);
+        None
+    }
 }
 
 fn callback_frame_prefix_round_trips(length: usize, limit: usize) -> (accepted: Option<usize>)

@@ -307,6 +307,17 @@ process-projection resources. The native provider parent-liveness checks and
 the callback restart regression are evidence for narrower boundaries, not
 this whole lifecycle claim.
 
+The native mount callback keeps each reply bound to the lease that
+dispatched it. The reply cursor advances by the accepted byte count and
+offers the frame length before the body. A checked consumer proves each
+accepted count extends a prefix of the original frame and that flush
+requires a complete frame and an open work gate. The expiry consumer
+shows that even a completely written credential refusal cannot flush
+after a failed live-deadline observation. The native regression pauses
+the first flush, expires the deadline while the gate remains open, and
+checks that the pending flush is denied without polling the writer again.
+The native clock, lock and transport behavior remain refinement assumptions.
+
 The `hosted_management_inventory` integration test reads the supported method
 names from both production Serde decoders, adds the explicitly declared diagnostic method and derivation topic, and compares each subscriber with the table. Each method occurs once and has a target obligation. This checks
 wire coverage; the handler and sink refinement obligations are tracked separately.

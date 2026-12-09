@@ -16,6 +16,16 @@ from .common import (
 
 
 def consumer_defects():
+    yield (
+        "a completed mount refusal ignores monotonic expiry",
+        Path("verification/hosted_lease_model.rs"),
+        lambda text: replace_once(
+            text,
+            "deadline.observe_then_poll(false, now, flush)",
+            "deadline.observe_then_poll(true, now, flush)",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
     retirement = Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs")
     yield (
         "fresh boot lookup may lose the acknowledged retired identifier",

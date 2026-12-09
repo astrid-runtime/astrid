@@ -274,6 +274,20 @@ async fn mount_reply_stops_writing_after_expiry_or_revocation() {
 
 #[tokio::test]
 async fn revocation_refuses_to_resume_a_pending_mount_reply_flush() {
+    check_pending_mount_reply_flush(ReplyFence::Revocation).await;
+}
+
+#[tokio::test]
+async fn expiry_refuses_to_resume_a_pending_mount_refusal_flush() {
+    check_pending_mount_reply_flush(ReplyFence::Expiry).await;
+}
+
+enum ReplyFence {
+    Revocation,
+    Expiry,
+}
+
+async fn check_pending_mount_reply_flush(fence: ReplyFence) {
     use std::pin::Pin;
     use std::task::{Context, Poll};
 
@@ -294,7 +308,7 @@ async fn revocation_refuses_to_resume_a_pending_mount_reply_flush() {
         }
 
         fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-            self.flush_polls += 1;
+            self.flush_polls = self.flush_polls.strict_add(1);
             if self.flush_polls == 1 {
                 context.waker().wake_by_ref();
                 Poll::Pending
@@ -328,7 +342,12 @@ async fn revocation_refuses_to_resume_a_pending_mount_reply_flush() {
     let response = CallbackResponse::V1(StorageFilesystemResponseV1 {
         protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
         request_id: "pending-flush".to_owned(),
-        outcome: StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done),
+        outcome: match fence {
+            ReplyFence::Revocation => {
+                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+            },
+            ReplyFence::Expiry => StorageFilesystemOutcomeV1::unauthorized_credential(),
+        },
     });
     let mut writer = PendingFlush::default();
     {
@@ -341,17 +360,29 @@ async fn revocation_refuses_to_resume_a_pending_mount_reply_flush() {
             Poll::Ready(())
         })
         .await;
-        revoke_lease(&kernel, &caller, false, lease.mount_id)
-            .await
-            .unwrap();
+        match fence {
+            ReplyFence::Revocation => {
+                revoke_lease(&kernel, &caller, false, lease.mount_id)
+                    .await
+                    .unwrap();
+            },
+            ReplyFence::Expiry => {
+                state.expire_for_test();
+                // The deadline alone must fence the flush while the gate is open.
+                assert_eq!(state.callbacks.while_open(|| ()), Some(()));
+            },
+        }
         assert_eq!(
             write.await.unwrap_err().kind(),
             io::ErrorKind::PermissionDenied
         );
     }
     let length = u32::from_be_bytes(writer.bytes[..4].try_into().unwrap()) as usize;
-    assert_eq!(writer.bytes.len(), length + 4);
+    assert_eq!(writer.bytes.len(), length.strict_add(4));
     assert_eq!(writer.flush_polls, 1);
+    revoke_lease_if_present(&kernel, &caller, false, lease.mount_id)
+        .await
+        .unwrap();
 }
 
 #[cfg(unix)]
