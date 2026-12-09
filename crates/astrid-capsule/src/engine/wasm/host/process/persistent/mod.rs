@@ -550,7 +550,9 @@ impl PersistentProcessRegistry {
                     Err(_) => {
                         refuse_if_unobserved(&r.core)?;
                         let monitor_open = rx.has_changed().is_ok();
-                        let recorded = *rx.borrow();
+                        // Same sources as the check before SIGTERM. The monitor
+                        // may already have stored an exit this wait did not see.
+                        let recorded = current_exit(&r.core).or_else(|| *rx.borrow());
                         if recorded.is_some() || !monitor_open {
                             confirmed_exit(Ok(recorded), r.os_pid)?
                         } else {
