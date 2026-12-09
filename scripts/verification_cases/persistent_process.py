@@ -33,6 +33,12 @@ def defects():
             lambda source, a=condition, b=weaker: replace_once(source, a, b),
             Path("verification/hosted_projection_diagnostic.rs"),
         )
+    yield (
+        "restart move loses the receipt for the selected root",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source, "move_root.ensures((target,), result)", "true"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
     persistent = Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent")
     process_trace = Path("verification/hosted_process_selection.rs")
     disposal = persistent / "reap.rs"

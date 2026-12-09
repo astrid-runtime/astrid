@@ -397,10 +397,15 @@ projection writer fences the file and parent on the selected backend. An exact
 retry reuses the record and a divergent record is refused. The intent survives
 changes to the projection's own namespace. Boot reopens the bounded intent and distinguishes a prepared root from a
 moved root only if the exact recorded directory and launch bytes still match.
-Windows moves the captured handle to a deterministic sibling name without
-replacing an occupant, and fences the parent namespace. On replay the checked decision requires the fence for a validated moved root. The adapter rechecks the root and intent after the fence and preserves errors for retry. Unix retains the
-observation path. Windows replay uses the matched retired root to open each expected mountpoint
-relative to its retained handle. The checked role selector preserves each
+On Windows the checked sequence forwards the same parent and record to the
+move only after the intent writer succeeds. A write failure returns its
+original error before the move. Windows moves the captured handle to a
+deterministic sibling name without replacing an occupant and fences the parent
+namespace. On replay the checked decision requires the fence for a validated
+moved root. The adapter rechecks the root and intent after the fence and
+preserves errors for retry. Unix retains the observation path. Windows replay
+uses the matched retired root to open each expected mountpoint relative to
+its retained handle. The checked role selector preserves each
 directory's recorded identity. A child with that identity can be removed
 only by the native empty-directory operation. Already absent children allow
 retry, and the root namespace is flushed around the batch. The launch, provider,

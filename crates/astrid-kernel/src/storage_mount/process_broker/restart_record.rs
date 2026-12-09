@@ -762,10 +762,20 @@ fn report_reclaim_intent(
 }
 
 fn persist_reclaim(directory: &Path, record: &LaunchRecord) -> io::Result<()> {
-    reclaim_intent::persist(directory, record)?;
     #[cfg(windows)]
-    reclaim_intent::move_original(directory, record)?;
-    Ok(())
+    {
+        super::restart_identity::persist_before_reclaim_move(
+            (directory, record),
+            |&(directory, record): &(&Path, &LaunchRecord)| {
+                reclaim_intent::persist(directory, record)
+            },
+            |(directory, record)| reclaim_intent::move_original(directory, record),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        reclaim_intent::persist(directory, record)
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -337,6 +337,24 @@ pub(super) fn prepare_reclaim_intent<T, R, Check: FnOnce(&T) -> bool, Persist: F
     Some(persist(target))
 }
 
+/// Fence the intent before moving the exact root named by the record.
+#[cfg(any(windows, test, verus_keep_ghost))]
+pub(super) fn persist_before_reclaim_move<T, E, Persist, Move>(
+    target: T, persist: Persist, move_root: Move,
+) -> (result: Result<(), E>)
+    where Persist: FnOnce(&T) -> Result<(), E>, Move: FnOnce(T) -> Result<(), E>,
+    requires
+        persist.requires((&target,)),
+        persist.ensures((&target,), Ok(())) ==> move_root.requires((target,)),
+    ensures
+        result.is_ok() ==> persist.ensures((&target,), Ok(())),
+        (persist.ensures((&target,), Ok(())) && move_root.ensures((target,), result))
+            || (result.is_err() && persist.ensures((&target,), result)),
+{
+    persist(&target)?;
+    move_root(target)
+}
+
 /// A prepared reclaim has no move to commit. A validated moved root needs the fence.
 #[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
 pub(super) fn must_refence_reclaim(moved: bool) -> (required: bool)

@@ -1,6 +1,38 @@
 use super::*;
 
 #[test]
+fn reclaim_move_uses_the_written_target_and_refuses_after_write_failure() {
+    use super::super::restart_identity::persist_before_reclaim_move;
+
+    let target = String::from("retained-root");
+    let result = persist_before_reclaim_move(
+        &target,
+        |selected| {
+            assert!(std::ptr::eq(*selected, &target));
+            Err("intent fence failed")
+        },
+        |_| panic!("root move must not run after an intent write failure"),
+    );
+    assert_eq!(result, Err("intent fence failed"));
+
+    let written = std::cell::Cell::new(false);
+    let result = persist_before_reclaim_move(
+        &target,
+        |selected| {
+            assert!(std::ptr::eq(*selected, &target));
+            written.set(true);
+            Ok(())
+        },
+        |selected| {
+            assert!(written.get());
+            assert!(std::ptr::eq(selected, &target));
+            Err("parent fence failed")
+        },
+    );
+    assert_eq!(result, Err("parent fence failed"));
+}
+
+#[test]
 fn restart_requires_a_known_exit_for_every_applicable_provider() {
     use ProcessObservation::{DifferentInstance, SameInstance, Unavailable};
     for (daemon, workspace, owner, shared, has_shared, expected) in [

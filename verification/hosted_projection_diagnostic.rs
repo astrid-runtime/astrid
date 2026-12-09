@@ -91,4 +91,19 @@ fn reclaim_persists_the_checked_record<T, R, Check: FnOnce(&T) -> bool, Persist:
     )
 }
 
+fn reclaim_move_requires_recorded_intent<T, E, Persist, Move>(
+    target: T, persist: Persist, move_root: Move,
+) -> (result: Result<(), E>)
+    where Persist: FnOnce(&T) -> Result<(), E>, Move: FnOnce(T) -> Result<(), E>,
+    requires
+        persist.requires((&target,)),
+        persist.ensures((&target,), Ok(())) ==> move_root.requires((target,)),
+    ensures
+        result.is_ok() ==> persist.ensures((&target,), Ok(())),
+        (persist.ensures((&target,), Ok(())) && move_root.ensures((target,), result))
+            || (result.is_err() && persist.ensures((&target,), result)),
+{
+    crate::process_restart_identity::persist_before_reclaim_move(target, persist, move_root)
+}
+
 }
