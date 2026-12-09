@@ -3,6 +3,13 @@ use vstd::prelude::*;
 
 verus! {
 
+/// A full cache row cannot account for another mount handle.
+pub(super) fn increment_refs(previous: u64) -> (next: Option<u64>)
+    ensures next == if previous == u64::MAX { None } else { Some((previous + 1) as u64) },
+{
+    previous.checked_add(1)
+}
+
 /// A stale release cannot wrap the reference count or manufacture another guard.
 pub(super) fn decrement_refs(previous: u64) -> (next: Option<u64>)
     ensures next == if previous == 0 { None } else { Some((previous - 1) as u64) },
@@ -43,21 +50,20 @@ pub(super) fn reuse_projection<P>(selected: Option<P>, cleanup_failed: bool)
 pub(super) fn retain_live_projection<P: ?Sized, E, Closed, Observe, Retain>(
     selected: &P, closing: bool, closed: Closed, observe: Observe, retain: Retain,
 ) -> (result: Result<(), E>)
-    where Closed: FnOnce() -> E, Observe: FnOnce(&P) -> Result<(), E>, Retain: FnOnce(&P),
+    where Closed: FnOnce() -> E, Observe: FnOnce(&P) -> Result<(), E>, Retain: FnOnce(&P) -> Result<(), E>,
     requires closing ==> closed.requires(()),
         !closing ==> observe.requires((selected,)),
         !closing && observe.ensures((selected,), Ok(())) ==> retain.requires((selected,)),
     ensures if closing { result matches Err(error) && closed.ensures((), error) } else {
-        observe.ensures((selected,), result)
-            && (result.is_ok() ==> retain.ensures((selected,), ()))
+        (result.is_err() && observe.ensures((selected,), result))
+            || (observe.ensures((selected,), Ok(())) && retain.ensures((selected,), result))
     },
 {
     if closing {
         return Err(closed());
     }
     observe(selected)?;
-    retain(selected);
-    Ok(())
+    retain(selected)
 }
 
 /// Publish a mount handle only after retaining the exact selected projection.

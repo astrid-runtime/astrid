@@ -821,7 +821,17 @@ fn retain_cached_projection(projection: &CachedProcessProjection) -> Result<(), 
         || "native process storage projection is closing".to_owned(),
         |selected| (selected.observe_providers)(),
         |selected| {
-            selected.refs.fetch_add(1, Ordering::AcqRel);
+            selected
+                .refs
+                .fetch_update(
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                    projection_release::increment_refs,
+                )
+                .map(|_| ())
+                .map_err(|_| {
+                    "native process storage projection reference count is exhausted".to_owned()
+                })
         },
     )
 }

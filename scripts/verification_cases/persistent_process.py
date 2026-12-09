@@ -7,6 +7,12 @@ from .common import edit_function, replace_once
 def defects():
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "Projection reference admission may wrap at capacity",
+        projection_release,
+        lambda text: replace_once(text, "    previous.checked_add(1)", "    Some(previous.wrapping_add(1))"),
+        projection_release,
+    )
+    yield (
         "Last projection release may skip fencing the original row",
         projection_release,
         lambda text: replace_once(text, "    fence(selected);\n    true", "    true"),
@@ -245,7 +251,7 @@ def defects():
         Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs"),
         lambda source: replace_once(
             source,
-            "            && (result.is_ok() ==> retain.ensures((selected,), ()))",
+            " && retain.ensures((selected,), result)",
             "",
         ),
         Path("verification/hosted_projection_diagnostic.rs"),
@@ -255,8 +261,8 @@ def defects():
         Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs"),
         lambda source: replace_once(
             source,
-            "        observe.ensures((selected,), result)\n",
-            "        true\n",
+            "        (result.is_err() && observe.ensures((selected,), result))",
+            "        result.is_err()",
         ),
         Path("verification/hosted_projection_diagnostic.rs"),
     )

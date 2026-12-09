@@ -35,7 +35,7 @@ fn fenced_projection_cannot_be_reused<P, E>(entry: P, failure: E)
 fn provider_failure_refuses_cached_retain<P, E, Retain>(
     selected: &P, closing: bool, closed: E, failure: E, retain: Retain,
 ) -> (result: Result<(), E>)
-    where Retain: FnOnce(&P),
+    where Retain: FnOnce(&P) -> Result<(), E>,
     ensures result == if closing { Err(closed) } else { Err(failure) },
 {
     crate::process_projection_release::retain_live_projection(
@@ -53,10 +53,10 @@ fn provider_failure_refuses_cached_retain<P, E, Retain>(
 fn healthy_cached_retain_uses_observed_projection<P, E, Retain>(
     entry: P, fenced: bool, closed: E, retain: Retain,
 ) -> (result: Option<Result<(), E>>)
-    where Retain: FnOnce(&P),
+    where Retain: FnOnce(&P) -> Result<(), E>,
     requires retain.requires((&entry,)),
     ensures if fenced { result.is_none() } else {
-        result == Some(Ok(())) && retain.ensures((&entry,), ())
+        result matches Some(retained) && retain.ensures((&entry,), retained)
     },
 {
     let selected = crate::process_projection_release::reuse_projection(Some(entry), fenced)?;
@@ -93,7 +93,7 @@ fn cached_handle_uses_exact_retained_projection<E>(
                     requires *subject == entry,
                     ensures result == observation,
                 { observation },
-                |_: &u64| (),
+                |_: &u64| -> (retained: Result<(), E>) ensures retained == Ok(()) { Ok(()) },
             )
         },
         |selected: u64| -> (published: u64) ensures published == selected { selected },
@@ -113,6 +113,28 @@ fn cached_handle_release_respects_both_registry_observations(
     let close = begin_close(previous_refs, before == Some(selected));
     if !close { return (false, false); }
     (true, remove_closed_projection(cleanup_ok, after == Some(selected)))
+}
+
+// An exhausted reference count cannot reach handle construction.
+fn projection_at_reference_capacity_cannot_publish<P, Publish: FnOnce(P) -> P>(
+    selected: P, publish: Publish,
+) -> (outcome: Result<P, u8>)
+    ensures outcome == Err(1),
+{
+    crate::process_projection_release::retain_then_publish(
+        selected,
+        |row: &P| -> (retained: Result<(), u8>)
+            requires row == &selected,
+            ensures retained == Err(1),
+        {
+            if crate::process_projection_release::increment_refs(u64::MAX).is_none() {
+                Err(1)
+            } else {
+                Ok(())
+            }
+        },
+        publish,
+    )
 }
 
 // The close gate marks exactly the original installed row after the last release.
