@@ -602,9 +602,9 @@ impl Kernel {
                 .read()
                 .await
                 .principals_viewing_runtime(current_runtime);
-            viewers = attached
+            viewers = drained_generation::pending_viewers(&attached, &drained)
                 .into_iter()
-                .filter(|viewer| !drained.contains(viewer))
+                .cloned()
                 .collect();
             let load_guard = match DrainedGeneration::after_viewer_check(
                 current_runtime.clone(),

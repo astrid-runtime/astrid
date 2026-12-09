@@ -5,6 +5,78 @@ use vstd::laws_eq::obeys_concrete_eq;
 use vstd::prelude::*;
 
 verus! {
+/// Select the attached viewers which have no completed drain observation.
+pub(super) fn pending_viewers<'a, P: Eq>(attached: &'a [P], finished: &[P])
+    -> (pending: Vec<&'a P>)
+    requires obeys_concrete_eq::<P>(),
+    ensures
+        forall|viewer: P| #[trigger] pending@.unref().contains(viewer) ==
+            (attached@.contains(viewer) && !finished@.contains(viewer)),
+{
+    proof { reveal(obeys_concrete_eq); }
+    let mut pending: Vec<&'a P> = Vec::new();
+    let mut index = 0;
+    while index < attached.len()
+        invariant
+            index <= attached.len(), obeys_concrete_eq::<P>(),
+            forall|peer: P| #[trigger] pending@.unref().contains(peer) ==
+                (attached@.take(index as int).contains(peer) && !finished@.contains(peer)),
+        decreases attached.len() - index,
+    {
+        let viewer = &attached[index];
+        let done = finished_viewer(finished, viewer);
+        let ghost previous = pending@.unref();
+        if !done {
+            pending.push(viewer);
+            assert(pending@.unref() =~= previous.push(*viewer));
+        }
+        let ghost prefix = attached@.take(index as int);
+        assert(attached@.take((index + 1) as int) =~= prefix.push(*viewer));
+        assert forall|peer: P| #[trigger] pending@.unref().contains(peer) ==
+            (attached@.take((index + 1) as int).contains(peer) && !finished@.contains(peer)) by {
+            vstd::seq_lib::lemma_seq_contains_after_push(prefix, *viewer, peer);
+            if !done {
+                vstd::seq_lib::lemma_seq_contains_after_push(previous, *viewer, peer);
+            }
+        }
+        index = index.saturating_add(1);
+    }
+    assert(attached@.take(index as int) =~= attached@);
+    pending
+}
+
+fn finished_viewer<P: Eq>(finished: &[P], viewer: &P) -> (found: bool)
+    requires obeys_concrete_eq::<P>(),
+    ensures found == finished@.contains(*viewer),
+{
+    proof { reveal(obeys_concrete_eq); }
+    let mut index = 0;
+    while index < finished.len()
+        invariant
+            index <= finished.len(), obeys_concrete_eq::<P>(),
+            !finished@.take(index as int).contains(*viewer),
+        decreases finished.len() - index,
+    {
+        let current = &finished[index];
+        let ghost prefix = finished@.take(index as int);
+        assert(finished@.take((index + 1) as int) =~= prefix.push(*current));
+        proof { vstd::seq_lib::lemma_seq_contains_after_push(prefix, *current, *viewer); }
+        let same = P::eq(current, viewer);
+        assert(same == (*current == *viewer)) by { reveal(obeys_concrete_eq); }
+        if same {
+            assert(finished@[index as int] == *viewer);
+            assert(exists|i: int| 0 <= i < finished@.len() && finished@[i] == *viewer);
+            assert(finished@.contains(*viewer));
+            return true;
+        }
+        assert(!prefix.push(*current).contains(*viewer));
+        assert(!finished@.take((index + 1) as int).contains(*viewer));
+        index = index.saturating_add(1);
+    }
+    assert(finished@.take(index as int) =~= finished@);
+    false
+}
+
 pub(super) struct DrainedGeneration<I, G> {
     generation: I,
     _load_guard: G,

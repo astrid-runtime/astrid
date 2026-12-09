@@ -191,6 +191,12 @@ def defects():
         lambda s: replace_once(s, "if *observed == self.generation", "if true"),
         drain,
     )
+    yield (
+        "restart ignores a newly attached viewer",
+        drain,
+        lambda s: replace_once(s, "        if !done {\n            pending.push(viewer);", "        if done {\n            pending.push(viewer);"),
+        drain,
+    )
     yield from recovered_bearer_epoch()
     yield from principal_fence_record()
     yield from principal_fence_reply()

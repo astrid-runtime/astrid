@@ -142,4 +142,40 @@ fn restart_viewers(views: &std::collections::HashMap<u64,std::collections::HashM
 {
     crate::viewers::viewers(views, &runtime)
 }
+
+// Compose exact registry enumeration, drain selection, and the receipt gate.
+fn restart_receipt_requires_all_current_viewers(
+    views: &std::collections::HashMap<u64,std::collections::HashMap<u64,u64>>,
+    runtime: u64, finished: &[u64], lock: u64,
+) -> (out: Option<u64>)
+    requires vstd::std_specs::hash::hash_map_inv(views),
+        forall|p:u64| views@.contains_key(p) ==> vstd::std_specs::hash::hash_map_inv(&views@[p]),
+    ensures out == if exists|p:u64| views@.contains_key(p)
+        && views@[p]@.values().contains(runtime) && !finished@.contains(p)
+        { None } else { Some(runtime) },
+{
+    let attached = crate::viewers::viewers(views, &runtime);
+    let pending = crate::drained_generation::pending_viewers(attached.as_slice(), finished);
+    proof {
+        if pending@.len() > 0 {
+            let viewer = *pending@[0];
+            assert(pending@.unref()[0] == viewer);
+            assert(pending@.unref().contains(viewer));
+            assert(attached@.contains(viewer) && !finished@.contains(viewer));
+        } else {
+            assert forall|p:u64| views@.contains_key(p) && views@[p]@.values().contains(runtime)
+                implies #[trigger] finished@.contains(p) by {
+                assert(attached@.contains(p));
+                if !finished@.contains(p) { assert(pending@.unref().contains(p)); }
+            }
+        }
+    }
+    let Ok(receipt) = crate::drained_generation::DrainedGeneration::after_viewer_check(
+        runtime, lock, !pending.is_empty(),
+    ) else { return None; };
+    match receipt.current(Some(&runtime)) {
+        Some(generation) => Some(*generation),
+        None => None,
+    }
+}
 }

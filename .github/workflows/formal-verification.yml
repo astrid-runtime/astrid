@@ -124,6 +124,23 @@ jobs:
           done
           cargo test --locked -p astrid-kernel --lib storage_mount::
 
+      - name: Check native restart drains before publication
+        run: |
+          test_binary=$(cargo test --locked -p astrid-kernel --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_kernel)
+          required=(
+            "capsule_adversarial_tests::restart_tests::restart_waits_for_whole_runtime_work_before_replacing_it"
+            "capsule_adversarial_tests::restart_tests::quiescence_deadline_keeps_old_view_closed_until_retry_publishes"
+          )
+          discovered=$("$test_binary" --list)
+          for test in "${required[@]}"; do
+            if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
+              echo "::error::Required capsule restart test was not discovered: $test"
+              exit 1
+            fi
+            "$test_binary" --exact "$test" || exit 1
+          done
+
       - name: Check restart mount identity in a private Linux namespace
         shell: bash
         run: |
