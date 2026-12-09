@@ -606,11 +606,9 @@ mod tests {
                 .lock()
                 .expect("disconnect record")
                 .push(self.server_id.clone());
-            if self.running.swap(false, Ordering::AcqRel) {
-                Ok(())
-            } else {
-                Err("registration is not in the manager".to_string())
-            }
+            // A failed negotiation has already terminated the recorded registration.
+            self.running.store(false, Ordering::Release);
+            Ok(())
         }
     }
 

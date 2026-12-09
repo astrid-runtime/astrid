@@ -150,13 +150,14 @@ impl McpHostEngine {
 
     async fn finish_activation(&self, result: CapsuleResult<()>) -> CapsuleResult<()> {
         if self.teardown.retirement_started() {
-            self.teardown
-                .wait()
-                .await
-                .map_err(CapsuleError::ExecutionFailed)?;
-            return Err(CapsuleError::ExecutionFailed(
-                "MCP runtime generation was retired during activation".to_string(),
-            ));
+            let mut reason = "MCP runtime generation was retired during activation".to_owned();
+            if let Err(error) = result {
+                reason.push_str(&format!(": {error}"));
+            }
+            if let Err(error) = self.teardown.wait().await {
+                reason.push_str(&format!(". Cleanup failed with {error}"));
+            }
+            return Err(CapsuleError::ExecutionFailed(reason));
         }
         result
     }
@@ -325,7 +326,11 @@ impl ExecutionEngine for McpHostEngine {
             let result = ops
                 .connect_dynamic(&server_id, config)
                 .await
-                .map_err(CapsuleError::ExecutionFailed);
+                .map_err(|error| {
+                    CapsuleError::UnsupportedEntryPoint(format!(
+                        "Failed to connect MCP host engine: {error}"
+                    ))
+                });
             drop(activation);
             return self.finish_activation(result).await;
         }
