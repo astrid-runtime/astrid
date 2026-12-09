@@ -245,11 +245,15 @@ impl KernelProcessStorageMountBroker {
         Some(spawn_handshake_failure_child())
     }
 
-    pub(super) fn injected_process_launch(
+    pub(super) async fn injected_process_launch(
         &self,
         launch: &StorageProviderServiceLaunchV1,
     ) -> Option<Result<tokio::process::Child, process_launch::ProcessProviderLaunchError>> {
         let launcher = self.launcher.lock().expect("test launcher lock").clone()?;
-        Some(launcher.launch(launch))
+        let mut result = launcher.launch(launch);
+        if let Ok(child) = &mut result {
+            child.wait().await.expect("reap injected ready provider");
+        }
+        Some(result)
     }
 }

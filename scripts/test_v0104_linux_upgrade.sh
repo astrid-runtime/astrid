@@ -24,7 +24,11 @@ readonly ARCHIVE="${TEST_ROOT}/${RELEASE_ASSET}"
 readonly OLD_BIN_DIR="${RELEASE_ROOT}/astrid-${RELEASE_VERSION}-x86_64-unknown-linux-gnu"
 
 cleanup() {
+  local exit_status=$?
   set +e
+  if (( exit_status != 0 )); then
+    dump_daemon_logs
+  fi
   if [[ -x "${CURRENT_BIN_DIR}/astrid" ]]; then
     (
       cd -- "${WORKSPACE}" 2>/dev/null || exit 0
@@ -44,6 +48,7 @@ cleanup() {
       rm -rf -- "${TEST_ROOT}"
       ;;
   esac
+  return "${exit_status}"
 }
 trap cleanup EXIT
 
@@ -355,22 +360,25 @@ printf '%s\n' 'disposable legacy CoW bytes' \
 run_old_bounded 20s stop >/dev/null 2>&1 || true
 
 if ! run_current_bounded 90s start; then
-  dump_daemon_logs
   fail "current daemon could not start after migrating the published v0.10.4 home"
 fi
 
 # Write through the live upgraded daemon, stop it, then prove the write and the
 # imported v0.10.4 identity both survive a second boot from the Astrid volume.
+printf '%s\n' 'Checking principals after the first current-daemon boot'
 run_current agent list --format json >"${TEST_ROOT}/agents-after-upgrade.json"
 grep -Fq 'default' "${TEST_ROOT}/agents-after-upgrade.json" \
   || fail "the released default principal is not visible after upgrade"
+printf '%s\n' 'Creating the first post-upgrade principal'
 run_current agent create upgrade-restart-probe --yes
+printf '%s\n' 'Creating the second post-upgrade principal'
 run_current agent create upgrade-second-alias --yes
+printf '%s\n' 'Stopping after both post-upgrade writes'
 run_current_bounded 20s stop
 if ! run_current_bounded 90s start; then
-  dump_daemon_logs
   fail "current daemon could not restart after post-upgrade writes"
 fi
+printf '%s\n' 'Checking principals after the second current-daemon boot'
 run_current agent list --format json >"${TEST_ROOT}/agents-after-restart.json"
 grep -Fq 'upgrade-restart-probe' "${TEST_ROOT}/agents-after-restart.json" \
   || fail "post-upgrade write did not survive restart"

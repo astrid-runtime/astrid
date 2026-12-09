@@ -44,6 +44,7 @@ pub(crate) struct ProcessProjectionKey {
 }
 
 pub(crate) struct CachedProcessProjection {
+    pub(super) observe_providers: Box<dyn Fn() -> Result<(), String> + Send + Sync>,
     pub(crate) workspace_mountpoint: PathBuf,
     pub(crate) home_mountpoint: PathBuf,
     pub(crate) fleet_shared_mountpoint: Option<PathBuf>,
@@ -108,7 +109,7 @@ impl KernelProcessStorageMountBroker {
             return process_launch::complete_provider_handshake(child, launch).await;
         }
         #[cfg(all(test, unix))]
-        if let Some(outcome) = self.injected_process_launch(launch) {
+        if let Some(outcome) = self.injected_process_launch(launch).await {
             return outcome;
         }
         process_launch::launch_process_provider(launch).await
@@ -544,7 +545,7 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
         } else {
             None
         };
-        let cleanup_state = Arc::new(tokio::sync::Mutex::new(ProjectionCleanupState {
+        let mut cleanup_state = ProjectionCleanupState {
             kernel: Arc::downgrade(&kernel),
             principal: principal.clone(),
             branch: process_launch::provider_slot(
@@ -572,13 +573,21 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
             shared_id: shared_lease.as_ref().map(|lease| lease.mount_id),
             mount_root: mount_root.clone(),
             cleaned: false,
-        }));
+        };
+        let publication = cleanup_state.require_running_providers();
+        let cleanup_state = Arc::new(tokio::sync::Mutex::new(cleanup_state));
         let cleanup_state_for_projection = Arc::clone(&cleanup_state);
         let cleanup: ProjectionCleanup = Arc::new(move || {
             let cleanup_state = Arc::clone(&cleanup_state_for_projection);
             Box::pin(async move { cleanup_projection_state(cleanup_state).await })
         });
         let projection = Arc::new(CachedProcessProjection {
+            observe_providers: Box::new(move || {
+                cleanup_state
+                    .try_lock()
+                    .map_err(|_| "native process storage provider state is busy".to_owned())?
+                    .require_running_providers()
+            }),
             workspace_mountpoint,
             // The lease target is the fixed `home` owner subtree, so the
             // provider exposes that subtree directly at its mountpoint.
@@ -589,11 +598,18 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
             fleet_shared_mountpoint,
             refs: AtomicU64::new(0),
             closing: AtomicBool::new(false),
-            cleanup_failed: AtomicBool::new(false),
+            cleanup_failed: AtomicBool::new(publication.is_err()),
             cleanup,
         });
         projections.insert(key, Arc::clone(&projection));
-        retain_cached_projection(&projection)?;
+        if let Err(error) = publication {
+            // Publish only the rollback fence. Slow teardown can now release
+            // the global cache lock while this key remains unavailable.
+            drop(projections);
+            let _ = retry_failed_projection(&projection, &self.projections, key).await;
+            return Err(error);
+        }
+        projection.refs.store(1, Ordering::Release);
         drop(projections);
         Ok(projection_mount(
             projection,
@@ -683,6 +699,7 @@ fn retain_cached_projection(projection: &CachedProcessProjection) -> Result<(), 
     if projection.closing.load(Ordering::Acquire) {
         return Err("native process storage projection is closing".to_owned());
     }
+    (projection.observe_providers)()?;
     projection.refs.fetch_add(1, Ordering::AcqRel);
     Ok(())
 }

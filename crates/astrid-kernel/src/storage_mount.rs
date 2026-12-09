@@ -323,7 +323,7 @@ async fn issue_bound_lease(
     return Err("native mount callback transport is not implemented on this platform".to_owned());
 
     let lease = state.public_lease(token);
-    if let Err(error) = write_private_manifest(&resource_path.join(LEASE_MANIFEST_NAME), &lease) {
+    if let Err(error) = publish_issued_manifest(&resource_path.join(LEASE_MANIFEST_NAME), &lease) {
         drop(listener);
         cleanup_resource(&resource_path, &callback_path);
         return Err(format!("write private mount manifest: {error}"));
@@ -918,10 +918,13 @@ fn requires_mutation_serialization(operation: &StorageFilesystemOperationV1) -> 
     is_mutation(operation) || matches!(operation, StorageFilesystemOperationV1::Sync)
 }
 
-fn write_private_manifest(path: &Path, lease: &StorageMountLeaseV1) -> io::Result<()> {
+fn publish_issued_manifest(path: &Path, lease: &StorageMountLeaseV1) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(lease).map_err(io::Error::other)?;
     bytes.push(b'\n');
-    astrid_core::platform_fs::atomic_write_private_file(path, &bytes)
+    cfg_select! {
+        windows => astrid_core::platform_fs::atomic_create_private_file(path, &bytes),
+        _ => astrid_core::platform_fs::atomic_write_private_file(path, &bytes),
+    }
 }
 
 fn cleanup_resource(resource_path: &Path, callback_path: &Path) {
