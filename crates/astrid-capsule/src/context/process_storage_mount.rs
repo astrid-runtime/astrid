@@ -159,27 +159,49 @@ async fn run_cleanup_inline(cleanup: Option<ProcessStorageMountCleanup>) {
     }
 }
 
+// Use a dedicated executor even when Drop occurs inside a runtime. That
+// runtime may already be closing and discard tasks without polling them.
+fn schedule_drop_cleanup(cleanup: ProcessStorageMountCleanup) {
+    let fallback = tokio::runtime::Handle::try_current().ok();
+    let worker_fallback = fallback.clone();
+    let (send, receive) = std::sync::mpsc::channel::<ProcessStorageMountCleanup>();
+    let worker = std::thread::Builder::new()
+        .name("astrid-storage-mount-cleanup".to_owned())
+        .spawn(move || {
+            let Ok(cleanup) = receive.recv() else {
+                return;
+            };
+            match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime.block_on(cleanup()),
+                Err(_) => spawn_drop_fallback(worker_fallback, cleanup),
+            }
+        });
+    if worker.is_ok() {
+        if let Err(error) = send.send(cleanup) {
+            spawn_drop_fallback(fallback, error.0);
+        }
+    } else {
+        spawn_drop_fallback(fallback, cleanup);
+    }
+}
+
+fn spawn_drop_fallback(
+    fallback: Option<tokio::runtime::Handle>,
+    cleanup: ProcessStorageMountCleanup,
+) {
+    if let Some(handle) = fallback {
+        handle.spawn(async move { cleanup().await });
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 impl Drop for ProcessStorageMount {
     fn drop(&mut self) {
         if let Some(cleanup) = self.cleanup.take() {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(cleanup());
-            } else {
-                // A synchronous drop during runtime shutdown still gets an
-                // emergency drain. Explicit lifecycle paths should use
-                // `close_async` so this detached fallback is not needed.
-                let _ = std::thread::Builder::new()
-                    .name("astrid-storage-mount-cleanup".to_owned())
-                    .spawn(move || {
-                        if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                            .enable_all()
-                            .build()
-                        {
-                            runtime.block_on(cleanup());
-                        }
-                    });
-            }
+            schedule_drop_cleanup(cleanup);
         }
     }
 }
