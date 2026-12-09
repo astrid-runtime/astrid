@@ -582,6 +582,16 @@ impl GroupMember {
     }
 }
 
+/// A signalled child stays a zombie until it is waited for, so `alive` is
+/// still true for a dead member. Only the child itself can tell.
+#[cfg(unix)]
+fn assert_member_running(member: &mut GroupMember, step: &str) {
+    assert!(
+        matches!(member.0.try_wait(), Ok(None)),
+        "{step}: a lost monitor's process group was signalled"
+    );
+}
+
 #[cfg(unix)]
 impl Drop for GroupMember {
     fn drop(&mut self) {
@@ -657,7 +667,7 @@ async fn lost_monitor_is_terminal_and_does_not_signal() {
 
     let registry = PersistentProcessRegistry::new(tokio::runtime::Handle::current());
     let principal = PrincipalId::new("owner").unwrap();
-    let (child, stdout, stderr, pid, member) = reaped_leader_with_group_member();
+    let (child, stdout, stderr, pid, mut member) = reaped_leader_with_group_member();
     let id = registry
         .spawn(params(&principal, "cap", child, stdout, stderr, pid, 1))
         .unwrap();
@@ -692,12 +702,12 @@ async fn lost_monitor_is_terminal_and_does_not_signal() {
     assert!(info.os_pid.is_none());
     assert!(info.exit.is_none());
     assert!(matches!(info.phase, ProcessPhase::Exited));
-    assert!(member.alive());
+    assert_member_running(&mut member, "before any call");
 
     registry
         .signal(&id, &principal, "cap", ProcessSignal::Term)
         .unwrap();
-    assert!(member.alive());
+    assert_member_running(&mut member, "after signal");
 
     let waited = registry
         .wait(&id, &principal, "cap", Duration::from_secs(1))
@@ -705,6 +715,7 @@ async fn lost_monitor_is_terminal_and_does_not_signal() {
     assert!(matches!(waited, Err(ErrorCode::Unknown(message)) if message == LOST));
     let stopped = registry.stop(&id, &principal, "cap", None).await;
     assert!(matches!(stopped, Err(ErrorCode::Unknown(message)) if message == LOST));
+    assert_member_running(&mut member, "after stop");
     assert!(registry.lock().contains_key(&key));
     {
         let state = core.lock().unwrap();
@@ -716,5 +727,5 @@ async fn lost_monitor_is_terminal_and_does_not_signal() {
         registry.status(&id, &principal, "cap"),
         Err(ErrorCode::NoSuchProcess)
     ));
-    assert!(member.alive());
+    assert_member_running(&mut member, "after release");
 }
