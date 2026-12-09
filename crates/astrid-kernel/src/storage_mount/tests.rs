@@ -518,7 +518,7 @@ async fn private_mount_manifest_and_callback_endpoint_are_owner_scoped() {
     };
 
     let manifest_path = private_root.join("lease.json");
-    write_private_manifest(&manifest_path, &lease).unwrap();
+    publish_issued_manifest(&manifest_path, &lease).unwrap();
     let listener = bind_private_listener(&lease.resource_path, &lease.callback_path).unwrap();
 
     astrid_core::platform_fs::validate_private_file(&manifest_path).unwrap();
@@ -535,6 +535,9 @@ async fn private_mount_manifest_and_callback_endpoint_are_owner_scoped() {
 
     #[cfg(windows)]
     {
+        let mut entries = std::fs::read_dir(&private_root).unwrap();
+        assert_eq!(entries.next().unwrap().unwrap().path(), manifest_path);
+        assert!(entries.next().is_none());
         let exchange = async {
             let client = async {
                 let mut client =
@@ -558,6 +561,11 @@ async fn private_mount_manifest_and_callback_endpoint_are_owner_scoped() {
             .expect("Windows callback endpoint exchange timed out");
     }
     drop(listener);
+    #[cfg(windows)]
+    {
+        cleanup_resource(&private_root, &lease.callback_path);
+        assert!(!private_root.exists());
+    }
 }
 
 #[tokio::test]
