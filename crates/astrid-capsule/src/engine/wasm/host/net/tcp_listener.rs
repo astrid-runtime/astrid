@@ -11,13 +11,15 @@ fn listener_endpoint(listener: &tokio::net::TcpListener) -> String {
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+mod stream_table;
+
 use async_trait::async_trait;
 use wasmtime::component::{Resource, ResourceTableError};
 use wasmtime_wasi::p2::{DynPollable, Pollable, subscribe};
 
 use astrid_core::profile::device_sessions::DeviceSession;
 
-use super::reservation::{self, RegisterError, StreamCharge, StreamTable, TcpAcceptAdmission};
+use super::reservation::{self, RegisterError, StreamCharge, TcpAcceptAdmission};
 use super::tcp_listener_device::{
     RacedListenerAccept, RacedPollAccept, ReadinessAccept, UNACCEPTED_PEER, accept_for_readiness,
     admit_bound_listener, admit_listener_device, race_listener_accept, race_poll_accept,
@@ -32,7 +34,6 @@ use crate::engine::wasm::bindings::astrid::net::host::{
     ErrorCode, HostTcpListener, TcpListener, TcpStream,
 };
 use crate::engine::wasm::host::util;
-use crate::engine::wasm::host_state::{NetStream, TcpStreamSlot};
 
 #[cfg(test)]
 pub(super) use super::tcp_listener_device::AcceptGate;
@@ -224,33 +225,6 @@ impl TcpListenerReadiness {
             local_addr,
             peer_addr,
         });
-    }
-}
-
-impl StreamTable<tokio::net::TcpStream, Resource<TcpStream>, ResourceTableError> for HostState {
-    fn claim(&mut self) {
-        self.claim_reserved_net_stream();
-    }
-
-    fn reserve(&mut self) -> bool {
-        self.reserve_net_stream()
-    }
-
-    fn publish(
-        &mut self,
-        stream: tokio::net::TcpStream,
-    ) -> Result<Resource<TcpStream>, ResourceTableError> {
-        let slot = TcpStreamSlot {
-            stream: Arc::new(tokio::sync::Mutex::new(stream)),
-            read_timeout: None,
-            write_timeout: None,
-        };
-        let resource = self.resource_table.push(NetStream::Tcp(slot))?;
-        Ok(Resource::new_own(resource.rep()))
-    }
-
-    fn release(&mut self) {
-        self.release_net_stream();
     }
 }
 
