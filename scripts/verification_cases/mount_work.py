@@ -215,6 +215,16 @@ def consumer_defects():
         consumer,
     )
     yield (
+        "mount credential refusal loses its fixed wire error",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
+        lambda source: replace_once(
+            source,
+            'ensures render.ensures(("unauthorized", "storage mount lease token is invalid"), reply),',
+            "ensures true,",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    yield (
         "mount callback reply loses the original request correlation",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
         lambda source: replace_once(

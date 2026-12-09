@@ -23,6 +23,15 @@ pub(crate) fn render_result<S, E, Reply, Success, Failure>(
     }
 }
 
+/// Bind credential rejection to its fixed wire code and diagnostic.
+pub(crate) fn unauthorized_reply<Reply, Render>(render: Render) -> (reply: Reply)
+    where Render: FnOnce(&'static str, &'static str) -> Reply,
+    requires render.requires(("unauthorized", "storage mount lease token is invalid")),
+    ensures render.ensures(("unauthorized", "storage mount lease token is invalid"), reply),
+{
+    render("unauthorized", "storage mount lease token is invalid")
+}
+
 /// Keep the request correlation value alongside the converted outcome.
 pub(crate) fn convert_reply<Id, Input, Output, Convert>(
     request: Id, outcome: Input, convert: Convert,
