@@ -136,6 +136,33 @@ pub(super) fn select_checkpoint_intent<B, E, Changed: FnOnce() -> E>(
     }
 }
 
+/// Inspect the retired name only after the original name is known absent.
+#[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
+pub(super) fn inspect_reclaim_names<P, E, Original, Retired, Occupied>(
+    parent: &P, original_absent: Original, retired_present: Retired, occupied: Occupied,
+) -> (result: Result<bool, E>)
+    where Original: FnOnce(&P) -> Result<bool, E>,
+        Retired: FnOnce(&P) -> Result<bool, E>, Occupied: FnOnce() -> E,
+    requires original_absent.requires((parent,)),
+        original_absent.ensures((parent,), Ok(true)) ==> retired_present.requires((parent,)),
+        original_absent.ensures((parent,), Ok(false)) ==> occupied.requires(()),
+    ensures match result {
+        Ok(present) => original_absent.ensures((parent,), Ok(true))
+            && retired_present.ensures((parent,), Ok(present)),
+        Err(error) => original_absent.ensures((parent,), Err(error))
+            || (original_absent.ensures((parent,), Ok(true))
+                && retired_present.ensures((parent,), Err(error)))
+            || (original_absent.ensures((parent,), Ok(false)) && occupied.ensures((), error)),
+    },
+{
+    let absent = original_absent(parent);
+    assert(original_absent.ensures((parent,), absent));
+    if !absent? {
+        return Err(occupied());
+    }
+    retired_present(parent)
+}
+
 pub(super) const PROVIDER_RECEIPT_VERSION: u8 = 2;
 
 #[cfg(any(unix, test, verus_keep_ghost))]

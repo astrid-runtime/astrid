@@ -409,6 +409,25 @@ fn replay_validates_only_the_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
     )
 }
 
+fn checkpoint_names_require_original_absence<P, E: Copy, Retired>(
+    parent: &P, original_absence: Result<bool, E>, retired: Retired, occupied: E,
+) -> (result: Result<bool, E>)
+    where Retired: FnOnce(&P) -> Result<bool, E>,
+    requires original_absence == Ok(true) ==> retired.requires((parent,)),
+    ensures match original_absence {
+        Ok(true) => retired.ensures((parent,), result),
+        Ok(false) => result == Err(occupied),
+        Err(error) => result == Err(error),
+    },
+{
+    crate::process_restart_identity::inspect_reclaim_names(
+        parent,
+        |_| -> (outcome: Result<bool, E>) ensures outcome == original_absence { original_absence },
+        retired,
+        || -> (error: E) ensures error == occupied { occupied },
+    )
+}
+
 fn checkpoint_intent_requires_the_observed_parent<B, E: Copy>(
     intent: Option<(bool, B)>, changed: E,
 ) -> (result: Result<Option<B>, E>)

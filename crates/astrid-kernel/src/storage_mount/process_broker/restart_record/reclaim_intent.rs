@@ -415,15 +415,20 @@ fn resume_unix_receipts(
     parent.open_writer()?.sync()?;
     let original = projection.simple().to_string();
     let retired = moved_name(projection);
-    if !platform_fs::private_child_names_absent(directory, parent_id, &[&original])? {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "original projection name is occupied",
-        ));
-    }
-
-    let retired_present =
-        !platform_fs::private_child_names_absent(directory, parent_id, &[&retired])?;
+    let retired_present = super::super::restart_identity::inspect_reclaim_names(
+        &parent_id,
+        |parent| platform_fs::private_child_names_absent(directory, *parent, &[&original]),
+        |parent| {
+            platform_fs::private_child_names_absent(directory, *parent, &[&retired])
+                .map(|absent| !absent)
+        },
+        || {
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "original projection name is occupied",
+            )
+        },
+    )?;
     match classify_reclaim_root(retired_present, intent.is_some()) {
         ReclaimRootAction::RemoveRecordedRoot => {
             remove_unix_receipt_files(

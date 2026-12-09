@@ -154,7 +154,10 @@ bounded launch record, the exact presence of a Fleet receipt, and a matching
 intent when present. Unix and Windows checkpoint replay accept the intent
 bytes only when the native readers report the same parent identity for both
 records. Observed intent absence follows the separate checkpoint-only replay
-rule. Each provider receipt must fit its own byte limit before
+rule. Unix replay checks vacancy at the original name under the captured
+parent before inspecting the retired name under that same parent. It
+preserves lookup errors and rejects an occupied original name.
+Each provider receipt must fit its own byte limit before
 the checked validation calls the decoder with the exact role and saved bytes. The
 checked mutation passes the selected checkpoint name and serialized bytes to
 persistence only after the final mount-boundary check succeeds. The checked

@@ -135,6 +135,15 @@ def defects():
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
     )
     yield (
+        "restart name inspection loses its original vacancy requirement",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "Ok(present) => original_absent.ensures((parent,), Ok(true))\n"
+            "            && retired_present.ensures((parent,), Ok(present)),",
+            "Ok(present) => retired_present.ensures((parent,), Ok(present)),"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "checkpoint intent loses the mismatched parent refusal",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,
