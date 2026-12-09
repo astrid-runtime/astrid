@@ -14,6 +14,7 @@ mod install_generation;
 mod install_generation_cas_tests;
 mod installed_identity;
 mod inventory;
+mod lifecycle;
 mod projection_names;
 mod rate_limit;
 mod reload;
@@ -392,41 +393,26 @@ async fn handle_request(
         );
         return;
     }
-    let lifecycle_slot = if matches!(
-        &req,
-        KernelRequest::ReloadCapsule { .. }
-            | KernelRequest::UnloadCapsule { .. }
-            | KernelRequest::RemoveCapsule { .. },
-    ) {
-        let Ok(slot) = Arc::clone(&kernel.lifecycle_request_slots).try_acquire_owned() else {
-            let reason = "capsule lifecycle queue is busy; retry the request";
-            record_admin_audit(
-                kernel,
-                AdminAuditEntry {
-                    caller: &caller,
-                    method,
-                    required_cap,
-                    device_key_id: device_key_id.as_deref(),
-                    target_principal: requested_target,
-                    params: None,
-                    authorization: authorization_proof,
-                    outcome: AuditOutcome::failure(reason),
-                },
-            )
-            .await;
-            publish_response_for(
-                kernel,
-                response_topic,
-                caller.as_str(),
-                device_key_id.as_deref(),
-                recipient,
-                KernelResponse::Error(reason.into()),
-            );
-            return;
-        };
-        Some(slot)
-    } else {
-        None
+    let Some(lifecycle::Continuation {
+        slot: lifecycle_slot,
+        response_topic,
+        target_principal: requested_target,
+        authorization: authorization_proof,
+    }) = lifecycle::admit(lifecycle::Admission {
+        kernel,
+        request: &req,
+        caller: &caller,
+        method,
+        required_cap,
+        device_key_id: device_key_id.as_deref(),
+        recipient,
+        response_topic,
+        target_principal: requested_target,
+        authorization: authorization_proof,
+    })
+    .await
+    else {
+        return;
     };
 
     // Liveness probes (`aos status`, `astrid status`/`doctor`, gateway
@@ -472,81 +458,16 @@ async fn handle_request(
     // Drain and view waits must not hold up the serial management router.
     // The detached task retains request admission and the caller's reply route.
     if let Some(slot) = lifecycle_slot {
-        let kernel = Arc::clone(kernel);
-        astrid_runtime::spawn(async move {
-            let bound_wait = matches!(
-                &req,
-                KernelRequest::UnloadCapsule { .. } | KernelRequest::RemoveCapsule { .. }
-            );
-            let pinger = KeepalivePinger::spawn(
-                &kernel,
-                response_topic.clone(),
-                &caller,
-                device_key_id.as_deref(),
-                recipient,
-            );
-            let task_kernel = Arc::clone(&kernel);
-            let task_caller = caller.clone();
-            let operation = match &req {
-                KernelRequest::ReloadCapsule { id } => ("reload", id.clone()),
-                KernelRequest::UnloadCapsule { id } => ("unload", id.clone()),
-                KernelRequest::RemoveCapsule { id, .. } => ("remove", id.clone()),
-                _ => unreachable!("only capsule lifecycle requests are dispatched here"),
-            };
-            let mut task = astrid_runtime::spawn(async move {
-                let _slot = slot;
-                let _work = request_work;
-                capsule_lifecycle_response(&task_kernel, req, &task_caller, admitted_uid).await
-            });
-            let (res, timed_out) = if bound_wait {
-                match astrid_runtime::time::timeout(
-                    kernel.runtime_limits.restart_quiesce_timeout,
-                    &mut task,
-                )
-                .await
-                {
-                    Ok(result) => (result.unwrap_or_else(|error| lifecycle_task_failed(&error)), false),
-                    Err(_) => (
-                        KernelResponse::Error(
-                            "capsule lifecycle request timed out; the operation may still be running"
-                                .into(),
-                        ),
-                        true,
-                    ),
-                }
-            } else {
-                (
-                    (&mut task)
-                        .await
-                        .unwrap_or_else(|error| lifecycle_task_failed(&error)),
-                    false,
-                )
-            };
-            drop(pinger);
-            publish_response_for(
-                &kernel,
-                response_topic,
-                caller.as_str(),
-                device_key_id.as_deref(),
-                recipient,
-                res,
-            );
-            if timed_out {
-                let (method, capsule_id) = operation;
-                let result = task
-                    .await
-                    .unwrap_or_else(|error| lifecycle_task_failed(&error));
-                match result {
-                    KernelResponse::Error(error) => tracing::warn!(
-                        method, %capsule_id, %caller, %error,
-                        "Capsule lifecycle operation failed after response timeout"
-                    ),
-                    result => tracing::info!(
-                        method, %capsule_id, %caller, ?result,
-                        "Capsule lifecycle operation finished after response timeout"
-                    ),
-                }
-            }
+        lifecycle::spawn(lifecycle::DetachedLifecycle {
+            kernel: Arc::clone(kernel),
+            request: req,
+            caller,
+            device_key_id,
+            recipient,
+            response_topic,
+            request_work,
+            slot,
+            admitted_uid,
         });
         return;
     }
@@ -812,89 +733,6 @@ async fn handle_request(
         recipient,
         res,
     );
-}
-
-fn lifecycle_task_failed(error: &astrid_runtime::JoinError) -> KernelResponse {
-    tracing::error!(%error, "Capsule lifecycle task failed");
-    KernelResponse::Error("capsule lifecycle task failed".into())
-}
-
-async fn capsule_lifecycle_response(
-    kernel: &Arc<crate::Kernel>,
-    request: KernelRequest,
-    caller: &PrincipalId,
-    admitted_uid: Option<astrid_core::PrincipalUid>,
-) -> KernelResponse {
-    match request {
-        KernelRequest::ReloadCapsule { id } => reload_capsule_response(kernel, &id, caller).await,
-        KernelRequest::UnloadCapsule { id } => {
-            // Unload a single capsule from the running daemon without a restart.
-            // The on-disk removal that triggers this is authoritative and
-            // dependency-checked by the CLI; here we only unregister the live
-            // instance. `id` is client-supplied over IPC, so validate it
-            // (CapsuleId::new rejects unsafe ids) before using it as a registry
-            // key — never construct it unchecked from untrusted input.
-            match astrid_capsule::capsule::CapsuleId::new(id.clone()) {
-                Ok(cap_id) => match kernel
-                    .unload_one_capsule_bound(&cap_id, caller, admitted_uid)
-                    .await
-                {
-                    Ok(true) => KernelResponse::Success(
-                        serde_json::json!({"status": "unloaded", "capsule": id}),
-                    ),
-                    Ok(false) => KernelResponse::Success(
-                        serde_json::json!({"status": "not_loaded", "capsule": id}),
-                    ),
-                    Err(e) => {
-                        KernelResponse::Error(format!("unload of capsule '{id}' failed: {e}"))
-                    },
-                },
-                Err(e) => KernelResponse::Error(format!("invalid capsule id '{id}': {e}")),
-            }
-        },
-        KernelRequest::RemoveCapsule {
-            id,
-            force: _,
-            purge,
-        } => match astrid_capsule::capsule::CapsuleId::new(id.clone()) {
-            Ok(cap_id) => match kernel
-                .remove_one_capsule_bound(&cap_id, caller, purge, admitted_uid)
-                .await
-            {
-                Ok(true) => {
-                    KernelResponse::Success(serde_json::json!({"status": "removed", "capsule": id}))
-                },
-                Ok(false) => KernelResponse::Error(format!(
-                    "capsule '{id}' is not installed for principal '{caller}'"
-                )),
-                Err(error) => {
-                    KernelResponse::Error(format!("remove of capsule '{id}' failed: {error}"))
-                },
-            },
-            Err(error) => KernelResponse::Error(format!("invalid capsule id '{id}': {error}")),
-        },
-        _ => unreachable!("only capsule lifecycle requests are dispatched here"),
-    }
-}
-
-async fn reload_capsule_response(
-    kernel: &crate::Kernel,
-    id: &str,
-    caller: &PrincipalId,
-) -> KernelResponse {
-    // Validate the untrusted id before using it as a registry key. The kernel
-    // publishes capsules_loaded after a successful hot-swap.
-    match astrid_capsule::capsule::CapsuleId::new(id.to_owned()) {
-        Ok(cap_id) => match kernel.reload_one_capsule(&cap_id, caller).await {
-            Ok(()) => {
-                KernelResponse::Success(serde_json::json!({"status": "reloaded", "capsule": id}))
-            },
-            Err(error) => {
-                KernelResponse::Error(format!("reload of capsule '{id}' failed: {error}"))
-            },
-        },
-        Err(error) => KernelResponse::Error(format!("invalid capsule id '{id}': {error}")),
-    }
 }
 
 /// Resolve the authenticating device `key_id` from an incoming [`IpcMessage`].

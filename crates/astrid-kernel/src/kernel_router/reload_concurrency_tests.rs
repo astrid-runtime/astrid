@@ -188,7 +188,7 @@ async fn terminal_response(rx: &mut astrid_events::EventReceiver) -> KernelRespo
 }
 
 async fn check_held_lifecycle_request(
-    request: impl FnOnce(String) -> KernelRequest,
+    request: impl Fn(String) -> KernelRequest,
     expect_error: bool,
 ) {
     let dir = tempfile::tempdir().expect("home");
@@ -224,16 +224,16 @@ async fn check_held_lifecycle_request(
 
     let id = astrid_capsule::capsule::CapsuleId::new("held-reload").unwrap();
     let view_guard = kernel.lock_capsule_view(&principal, &id).await;
-    let mut reload_rx = kernel
-        .event_bus
-        .subscribe_topic(Topic::kernel_response("held-reload").as_str());
+    // Host blocking concurrency is 1, but lifecycle admission stays at two.
+    // One held request must not be enough to make the next one busy.
+    assert_eq!(kernel.lifecycle_request_slots.available_permits(), 2);
+    let held_rx = occupy_lifecycle_slots(&kernel, &principal, &id, &request);
     let mut status_rx = kernel
         .event_bus
         .subscribe_topic(Topic::kernel_response("during-reload").as_str());
     let mut busy_rx = kernel
         .event_bus
         .subscribe_topic(Topic::kernel_response("busy-reload").as_str());
-    send(&kernel, &principal, "held-reload", request(id.to_string()));
     send(
         &kernel,
         &principal,
@@ -254,6 +254,33 @@ async fn check_held_lifecycle_request(
         busy,
         KernelResponse::Error(message) if message.contains("lifecycle queue is busy")
     ));
+    assert_one_busy_reload_audit(&kernel, &principal).await;
+    drop(view_guard);
+
+    for mut reload_rx in held_rx {
+        assert_held_terminal(terminal_response(&mut reload_rx).await, expect_error);
+    }
+}
+
+fn occupy_lifecycle_slots(
+    kernel: &crate::Kernel,
+    principal: &PrincipalId,
+    id: &astrid_capsule::capsule::CapsuleId,
+    request: &impl Fn(String) -> KernelRequest,
+) -> Vec<astrid_events::EventReceiver> {
+    let mut held = Vec::with_capacity(2);
+    for index in 0..2 {
+        let suffix = format!("held-reload-{index}");
+        let rx = kernel
+            .event_bus
+            .subscribe_topic(Topic::kernel_response(&suffix).as_str());
+        send(kernel, principal, &suffix, request(id.to_string()));
+        held.push(rx);
+    }
+    held
+}
+
+async fn assert_one_busy_reload_audit(kernel: &crate::Kernel, principal: &PrincipalId) {
     let audit = kernel
         .audit_log
         .get_session_entries(&kernel.session_id)
@@ -263,7 +290,7 @@ async fn check_held_lifecycle_request(
         audit
             .iter()
             .filter(|entry| {
-                entry.principal.as_ref() == Some(&principal)
+                entry.principal.as_ref() == Some(principal)
                     && matches!(
                         &entry.action,
                         AuditAction::AdminRequest { method, .. } if method == "ReloadCapsule"
@@ -277,9 +304,9 @@ async fn check_held_lifecycle_request(
         1,
         "the busy lifecycle response must have one failure audit entry"
     );
-    drop(view_guard);
+}
 
-    let reload = terminal_response(&mut reload_rx).await;
+fn assert_held_terminal(reload: KernelResponse, expect_error: bool) {
     if expect_error {
         assert!(matches!(reload, KernelResponse::Error(_)), "{reload:?}");
     } else {
