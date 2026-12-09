@@ -36,6 +36,14 @@ def consumer_defects():
         Path("verification/hosted_mount_admission.rs"),
     )
     yield (
+        "mount success skips the live lease observation",
+        Path("verification/hosted_mount_listener.rs"),
+        lambda source: replace_once(source,
+            "        poll_success_on_live_observation(live,",
+            "        poll_success_on_live_observation(true,"),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
         "mount admission loses the minted permit identity",
         Path("crates/astrid-kernel/src/runtime_work/state.rs"),
         lambda source: replace_once(
