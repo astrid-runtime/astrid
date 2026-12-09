@@ -260,24 +260,24 @@ pub(crate) fn prepare_retirement<L, Seal: Fn(&L)>(
 }
 
 /// Seal exactly the mounts returned by the kernel's snapshot adapter.
-#[cfg(verus_keep_ghost)]
+#[cfg(any(not(target_family = "wasm"), verus_keep_ghost))]
 pub(crate) fn select_and_seal<K, L, Snapshot: FnOnce(K) -> Vec<L>, Seal: Fn(&L)>(
     kernel: K,
     snapshot: Snapshot,
     seal: Seal,
-) -> (sealed: Vec<L>)
+) -> (sealed: SealedSnapshot<L>)
     requires
         snapshot.requires((kernel,)),
         forall|leases: Vec<L>, i: int| snapshot.ensures((kernel,), leases)
             && 0 <= i < leases@.len() ==> seal.requires((&leases[i],)),
     ensures
-        exists|leases: Vec<L>| snapshot.ensures((kernel,), leases) && sealed@ == leases@,
-        forall|i: int| 0 <= i < sealed@.len() ==> seal.ensures((&sealed[i],), ()),
+        exists|leases: Vec<L>| snapshot.ensures((kernel,), leases) && sealed.entries() == leases@,
+        forall|i: int| 0 <= i < sealed.entries().len() ==> seal.ensures((&sealed.entries()[i],), ()),
 {
     let leases = snapshot(kernel);
     let ghost selected = leases;
-    let sealed = seal_snapshot(leases, seal);
-    assert(snapshot.ensures((kernel,), selected) && sealed@ == selected@);
+    let sealed = prepare_retirement(leases, seal);
+    assert(snapshot.ensures((kernel,), selected) && sealed.entries() == selected@);
     sealed
 }
 

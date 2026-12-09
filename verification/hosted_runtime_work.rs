@@ -166,7 +166,7 @@ fn select_shutdown_mounts<K, L, Snapshot: FnOnce(K) -> Vec<L>, Seal: Fn(&L)>(
         ensures
             exists|leases: Vec<L>| snapshot.ensures((kernel,), leases) && mounts@ == leases@,
             forall|i: int| 0 <= i < mounts@.len() ==> seal.ensures((&mounts[i],), ()),
-    { crate::mount_shutdown::select_and_seal(source, snapshot, seal) };
+    { crate::mount_shutdown::select_and_seal(source, snapshot, seal).into_leases() };
     drained.select_matching(true, kernel, select)
 }
 
