@@ -61,16 +61,101 @@ impl ProcessStorageMount {
     }
 
     /// Await provider unmount, lease revocation, and projection cleanup.
-    /// Cleanup runs in its own task so it can finish after waiter cancellation.
-    /// An active caller still waits for completion and receives any panic.
+    ///
+    /// The callback runs on a dedicated thread with its own current-thread
+    /// runtime. Dropping the caller's runtime cancels tasks that runtime owns,
+    /// including during daemon shutdown, and cancelling this waiter must not
+    /// abandon a mount that has already started closing. An active caller
+    /// still waits for completion and resumes any panic from the callback.
+    /// If the thread cannot be spawned, or it dies before taking the callback,
+    /// the callback runs inline instead of being reported as finished.
     pub async fn close_async(mut self) {
-        if let Some(cleanup) = self.cleanup.take() {
-            match tokio::spawn(async move { cleanup().await }).await {
-                Ok(()) => {},
-                Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-                Err(error) => tracing::warn!(%error, "Process mount cleanup task was cancelled"),
-            }
+        if self.cleanup.is_none() {
+            return;
         }
+
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let (callback_tx, callback_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        match spawn_cleanup_thread(ready_tx, callback_rx, done_tx) {
+            Ok(worker) => {
+                // Detach. Joining would keep the cleanup on this waiter, and
+                // joining at process exit is the same exposure as `Drop`'s
+                // unjoined fallback thread.
+                drop(worker);
+            },
+            Err(_) => {
+                run_cleanup_inline(self.cleanup.take()).await;
+                return;
+            },
+        }
+
+        if ready_rx.await.is_err() {
+            run_cleanup_inline(self.cleanup.take()).await;
+            return;
+        }
+
+        let Some(cleanup) = self.cleanup.take() else {
+            return;
+        };
+        if let Err(std::sync::mpsc::SendError(cleanup)) = callback_tx.send(cleanup) {
+            run_cleanup_inline(Some(cleanup)).await;
+            return;
+        }
+
+        match done_rx.await {
+            Ok(Ok(())) => {},
+            Ok(Err(payload)) => std::panic::resume_unwind(payload),
+            Err(_) => panic!("process mount cleanup ended without reporting completion"),
+        }
+    }
+}
+
+type CleanupReport = Result<(), Box<dyn std::any::Any + Send>>;
+
+fn spawn_cleanup_thread(
+    ready: tokio::sync::oneshot::Sender<()>,
+    callbacks: std::sync::mpsc::Receiver<ProcessStorageMountCleanup>,
+    done: tokio::sync::oneshot::Sender<CleanupReport>,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("astrid-storage-mount-cleanup".to_owned())
+        .spawn(move || drive_mount_cleanup(ready, callbacks, done))
+}
+
+fn drive_mount_cleanup(
+    ready: tokio::sync::oneshot::Sender<()>,
+    callbacks: std::sync::mpsc::Receiver<ProcessStorageMountCleanup>,
+    done: tokio::sync::oneshot::Sender<CleanupReport>,
+) {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        // Dropping `ready` tells the caller to run the callback itself.
+        Err(_) => return,
+    };
+    if ready.send(()).is_err() {
+        // The waiter left before the handoff. The callback is still on the
+        // guard, so `Drop` owns it.
+        return;
+    }
+    let Ok(cleanup) = callbacks.recv() else {
+        return;
+    };
+    // Borrow the runtime so a panic inside the callback does not drop it
+    // while its context is still entered.
+    let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.block_on(cleanup());
+    }));
+    drop(runtime);
+    let _ = done.send(report);
+}
+
+async fn run_cleanup_inline(cleanup: Option<ProcessStorageMountCleanup>) {
+    if let Some(cleanup) = cleanup {
+        cleanup().await;
     }
 }
 
