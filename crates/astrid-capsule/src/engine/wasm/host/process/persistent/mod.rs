@@ -69,8 +69,8 @@ use config::{
     MAX_STDIN_WRITE, MAX_STOP_GRACE, clamp_label, clamp_log_ring, overflow_from_wit, resolve_ttls,
 };
 use entry::{
-    HostSignal, PersistentEntry, Phase, ProcessCore, current_exit, map_signal, reap_entry,
-    send_signal, spawn_monitor, spawn_ring_reader, wait_for_exit,
+    HostSignal, PersistentEntry, Phase, ProcessCore, current_exit, is_unobserved, map_signal,
+    reap_entry, send_signal, spawn_monitor, spawn_ring_reader, wait_for_exit,
 };
 use ids::mint_id;
 use ring::{LogRing, Stream, decode_cursor, encode_cursor};
@@ -377,7 +377,7 @@ impl PersistentProcessRegistry {
         let mut core = r.core.lock().unwrap_or_else(|e| e.into_inner());
         let stdout = String::from_utf8_lossy(&core.stdout.drain()).into_owned();
         let stderr = String::from_utf8_lossy(&core.stderr.drain()).into_owned();
-        let running = core.phase != Phase::Exited;
+        let running = core.phase == Phase::Running;
         let exit = core.exit.map(Into::into);
         Ok(ReadLogsResult {
             stdout,
@@ -428,7 +428,7 @@ impl PersistentProcessRegistry {
         let r = self.resolve(id, principal, capsule_id)?;
         if r.core
             .lock()
-            .map(|c| c.phase == Phase::Exited)
+            .map(|c| c.phase != Phase::Running)
             .unwrap_or(true)
         {
             return Ok(());
@@ -501,15 +501,20 @@ impl PersistentProcessRegistry {
         timeout: Duration,
     ) -> Result<ExitInfo, ErrorCode> {
         let r = self.resolve(id, principal, capsule_id)?;
+        if is_unobserved(&r.core) {
+            return Err(lost_monitor());
+        }
         if let Some(e) = current_exit(&r.core) {
             return Ok(e.into());
         }
         let mut rx = r.exit_rx;
-        confirmed_exit(
-            tokio::time::timeout(timeout, wait_for_exit(&mut rx)).await,
-            r.os_pid,
-        )
-        .map(Into::into)
+        let observed = tokio::time::timeout(timeout, wait_for_exit(&mut rx)).await;
+        // The monitor may have failed while this wait was pending. That is an
+        // error with no exit record, not a closed-channel observation.
+        if is_unobserved(&r.core) {
+            return Err(lost_monitor());
+        }
+        confirmed_exit(observed, r.os_pid).map(Into::into)
     }
 
     /// Request termination, then remove the id once the monitor confirms exit.
@@ -521,6 +526,9 @@ impl PersistentProcessRegistry {
         grace: Option<Duration>,
     ) -> Result<ExitInfo, ErrorCode> {
         let r = self.resolve(id, principal, capsule_id)?;
+        if is_unobserved(&r.core) {
+            return Err(lost_monitor());
+        }
         let grace = grace.unwrap_or(DEFAULT_STOP_GRACE).min(MAX_STOP_GRACE);
 
         let recorded = current_exit(&r.core).or_else(|| *r.exit_rx.borrow());
@@ -531,16 +539,22 @@ impl PersistentProcessRegistry {
             // has_changed returns Err when all senders are gone. The pinned
             // Tokio release does not expose Receiver::is_closed.
             if rx.has_changed().is_err() {
+                if is_unobserved(&r.core) {
+                    return Err(lost_monitor());
+                }
                 confirmed_exit(Ok(*rx.borrow()), r.os_pid)?
             } else {
+                refuse_if_unobserved(&r.core)?;
                 let _ = send_signal(r.os_pid, HostSignal::Term);
                 match tokio::time::timeout(grace, wait_for_exit(&mut rx)).await {
                     Err(_) => {
+                        refuse_if_unobserved(&r.core)?;
                         let monitor_open = rx.has_changed().is_ok();
                         let recorded = *rx.borrow();
                         if recorded.is_some() || !monitor_open {
                             confirmed_exit(Ok(recorded), r.os_pid)?
                         } else {
+                            refuse_if_unobserved(&r.core)?;
                             let _ = send_signal(r.os_pid, HostSignal::Kill);
                             confirmed_exit(
                                 tokio::time::timeout(MAX_STOP_GRACE, wait_for_exit(&mut rx)).await,
@@ -548,7 +562,12 @@ impl PersistentProcessRegistry {
                             )?
                         }
                     },
-                    observation => confirmed_exit(observation, r.os_pid)?,
+                    observation => {
+                        if is_unobserved(&r.core) {
+                            return Err(lost_monitor());
+                        }
+                        confirmed_exit(observation, r.os_pid)?
+                    },
                 }
             }
         };
@@ -608,10 +627,10 @@ impl PersistentProcessRegistry {
                     )
                 };
                 let reap = match phase {
-                    Phase::Exited => exited_at
+                    Phase::Exited | Phase::Unobserved => exited_at
                         .map(|t| now.saturating_duration_since(t) >= e.exit_retention)
                         .unwrap_or(true),
-                    _ => {
+                    Phase::Running => {
                         now.saturating_duration_since(e.spawned_at) >= e.max_lifetime
                             || idle >= e.idle_timeout
                     },
@@ -672,6 +691,18 @@ fn reject_spawn(mut p: SpawnParams, err: ErrorCode) -> Result<String, ErrorCode>
     let _ = p.child.start_kill();
     let _ = p.child.try_wait();
     Err(err)
+}
+
+fn lost_monitor() -> ErrorCode {
+    ErrorCode::Unknown("persistent process monitor lost the child".to_string())
+}
+
+fn refuse_if_unobserved(core: &Arc<Mutex<ProcessCore>>) -> Result<(), ErrorCode> {
+    if is_unobserved(core) {
+        Err(lost_monitor())
+    } else {
+        Ok(())
+    }
 }
 
 fn confirmed_exit(

@@ -31,17 +31,24 @@ impl From<ExitRecord> for ExitInfo {
 /// Lifecycle phase. Maps to the WIT `process-phase`, which deliberately has
 /// no `reaped` — a reaped id resolves to `no-such-process` instead. The host
 /// spawns synchronously, so it never reports the WIT's transient `starting`.
+///
+/// `Unobserved` is terminal and is not an exit. The monitor's wait failed, so
+/// there is no exit record, and the stored pid must not be signalled: the
+/// kernel may already have recycled it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
     Running,
     Exited,
+    Unobserved,
 }
 
 impl From<Phase> for ProcessPhase {
     fn from(p: Phase) -> Self {
         match p {
             Phase::Running => ProcessPhase::Running,
-            Phase::Exited => ProcessPhase::Exited,
+            // WIT has no unobserved phase. Project it as exited so status does
+            // not advertise a live pid. `exit` stays empty; wait and stop error.
+            Phase::Exited | Phase::Unobserved => ProcessPhase::Exited,
         }
     }
 }
@@ -102,7 +109,7 @@ impl PersistentEntry {
     pub(super) fn is_live(&self) -> bool {
         self.core
             .lock()
-            .map(|c| c.phase != Phase::Exited)
+            .map(|c| c.phase == Phase::Running)
             .unwrap_or(false)
     }
 
@@ -111,7 +118,7 @@ impl PersistentEntry {
     pub(super) fn info(&self) -> ProcessInfo {
         let c = self.core.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        let running = c.phase != Phase::Exited;
+        let running = c.phase == Phase::Running;
         ProcessInfo {
             id: self.id.clone(),
             label: self.label.clone(),
@@ -142,6 +149,16 @@ pub(super) struct Resolved {
 /// Read the current exit (if any) without holding a lock across `await`.
 pub(super) fn current_exit(core: &Arc<Mutex<ProcessCore>>) -> Option<ExitRecord> {
     core.lock().ok().and_then(|c| c.exit)
+}
+
+/// `true` once the monitor has lost the child. Terminal, with no exit record.
+pub(super) fn is_unobserved(core: &Arc<Mutex<ProcessCore>>) -> bool {
+    // Poison still carries the phase. Treating it as observed would let stop
+    // signal a pid the monitor has already given up.
+    core.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .phase
+        == Phase::Unobserved
 }
 
 /// Await the next non-`None` exit value on a watch receiver.
@@ -179,6 +196,22 @@ pub(super) fn spawn_monitor(
             },
             Err(error) => {
                 tracing::warn!(?os_pid, %error, "Failed to observe persistent child exit");
+                // Publish before this task returns so a concurrent stop or reap
+                // sees the terminal phase before it can signal `os_pid`.
+                {
+                    let mut state = core
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    state.phase = Phase::Unobserved;
+                    state.exit = None;
+                    state.exited_at = Some(Instant::now());
+                    state.stdin = None;
+                    state.stdin_open = false;
+                }
+                // `wait` failed, so this pid may already have been reaped and
+                // recycled. Dropping `child` would run `kill_on_drop` and
+                // SIGKILL whatever now owns it. Forget the handle instead.
+                std::mem::forget(child);
                 return;
             },
         };
