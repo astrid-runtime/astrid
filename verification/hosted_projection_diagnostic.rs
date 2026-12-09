@@ -409,6 +409,21 @@ fn replay_validates_only_the_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
     )
 }
 
+fn checkpoint_capture_keeps_each_role_in_its_slot<B, E, Read>(
+    fleet: bool, read: Read,
+) -> (result: Result<(B, B, Option<B>), E>)
+    where Read: Fn(u8) -> Result<B, E>,
+    requires read.requires((0u8,)), read.requires((1u8,)), fleet ==> read.requires((2u8,)),
+    ensures result matches Ok((workspace, owner, shared)) ==>
+        read.ensures((0u8,), Ok(workspace)) && read.ensures((1u8,), Ok(owner))
+        && shared.is_some() == fleet
+        && (shared matches Some(bytes) ==> read.ensures((2u8,), Ok(bytes))),
+{
+    crate::process_restart_identity::capture_reclaim_provider_receipts(
+        0u8, 1u8, if fleet { Some(2u8) } else { None }, read,
+    )
+}
+
 fn checkpoint_capture_requires_matching_intent_and_daemon_exit<'a, B, Observe>(
     pid: u32, start: &'a str, bytes: B, canonical: &[u8], intent: &[u8], observe: Observe,
 ) -> (result: Option<B>)

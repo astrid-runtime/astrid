@@ -112,15 +112,21 @@ impl DrainedReceipts {
                 )
             })
         };
+        let (workspace, owner, shared) =
+            super::super::restart_identity::capture_reclaim_provider_receipts(
+                ProviderRole::Workspace,
+                ProviderRole::Owner,
+                record
+                    .mountpoints
+                    .fleet_shared
+                    .map(|_| ProviderRole::Shared),
+                read,
+            )?;
         Ok(Self {
             launch,
-            workspace: read(ProviderRole::Workspace)?,
-            owner: read(ProviderRole::Owner)?,
-            shared: record
-                .mountpoints
-                .fleet_shared
-                .map(|_| read(ProviderRole::Shared))
-                .transpose()?,
+            workspace,
+            owner,
+            shared,
         })
     }
 

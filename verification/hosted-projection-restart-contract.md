@@ -147,8 +147,9 @@ recorded processes have exited and the mountpoints have been removed.
 Launch capture requires canonical intent agreement before querying the
 recorded daemon's exit. Provider capture passes each receipt's PID and start
 identity to the checked exit gate. Both retain the original bytes only after
-a positive observation. The
-checked checkpoint validation requires the selected launch identity, a
+a positive observation. Checked capture places the workspace and owner
+receipts in their respective slots and reads the Fleet receipt only when the
+selected launch declares a Fleet mountpoint. The checked checkpoint validation requires the selected launch identity, a
 bounded launch record, the exact presence of a Fleet receipt, and a matching
 intent when present. Each provider receipt must fit its own byte limit before
 the checked validation calls the decoder with the exact role and saved bytes. The

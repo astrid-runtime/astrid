@@ -135,6 +135,14 @@ def defects():
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
     )
     yield (
+        "checkpoint capture loses its selected shared receipt slot",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "(Some(role), Some(bytes)) => read.ensures((role,), Ok(bytes)),",
+            "(Some(_), Some(_)) => true,"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "reclaim launch capture loses its canonical intent binding",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,

@@ -91,6 +91,32 @@ pub(super) fn retain_exited_launch<'a, B, Observe>(
     retain_exited_receipt(pid, start, bytes, observe)
 }
 
+/// Read mandatory provider receipts and the shared receipt only when applicable.
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+pub(super) fn capture_reclaim_provider_receipts<Role: Copy, B, E, Read>(
+    workspace: Role, owner: Role, shared: Option<Role>, read: Read,
+) -> (result: Result<(B, B, Option<B>), E>)
+    where Read: Fn(Role) -> Result<B, E>,
+    requires read.requires((workspace,)), read.requires((owner,)),
+        shared matches Some(role) ==> read.requires((role,)),
+    ensures result matches Ok((workspace_bytes, owner_bytes, shared_bytes)) ==>
+        read.ensures((workspace,), Ok(workspace_bytes))
+        && read.ensures((owner,), Ok(owner_bytes))
+        && match (shared, shared_bytes) {
+            (None, None) => true,
+            (Some(role), Some(bytes)) => read.ensures((role,), Ok(bytes)),
+            _ => false,
+        },
+{
+    let workspace_bytes = read(workspace)?;
+    let owner_bytes = read(owner)?;
+    let shared_bytes = match shared {
+        Some(role) => Some(read(role)?),
+        None => None,
+    };
+    Ok((workspace_bytes, owner_bytes, shared_bytes))
+}
+
 pub(super) const PROVIDER_RECEIPT_VERSION: u8 = 2;
 
 #[cfg(any(unix, test, verus_keep_ghost))]
