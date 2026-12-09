@@ -19,15 +19,18 @@ fn mount_shutdown_signal_uses_the_sealed_lease<L, Callbacks, Connections, Signal
     crate::mount_shutdown::seal_before_signal(lease, callbacks, connections, signal)
 }
 
-// A started task receives exactly the queued resources and callback permit.
-fn started_mount_worker_receives_queued_pair<P, C>(payload: P, callback: C)
-    -> (parts: (P, C))
-    ensures parts == (payload, callback),
+// The same queued resources and borrowed callback permit reach the worker.
+fn started_mount_worker_receives_queued_pair<P, C, R, Run>(payload: P, callback: C, run: Run)
+    -> (result: R)
+    where Run: FnOnce(P, &C) -> R,
+    requires run.requires((payload, &callback)),
+    ensures run.ensures((payload, &callback), result),
 {
     crate::worker::handoff(crate::worker::Queued::new(payload, callback),
-        |work: crate::worker::Queued<P, C>| -> (parts: (P, C))
-            ensures parts == work.binding()
-        { work.into_parts() })
+        |work: crate::worker::Queued<P, C>| -> (result: R)
+            requires run.requires((work.binding().0, &work.binding().1))
+            ensures run.ensures((work.binding().0, &work.binding().1), result)
+        { work.run(run) })
 }
 
 // The exact mount receives the completion update after a successful sync.

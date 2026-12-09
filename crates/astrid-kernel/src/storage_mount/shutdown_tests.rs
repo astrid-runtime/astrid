@@ -375,6 +375,61 @@ fn aborting_a_queued_mount_worker_releases_its_lock_and_permit() {
     });
 }
 
+#[tokio::test]
+async fn mount_worker_unwind_releases_resources_before_drain() {
+    struct ObserveDrainOnDrop {
+        gate: Arc<RuntimeWork>,
+        still_counted: Option<tokio::sync::oneshot::Sender<bool>>,
+    }
+
+    impl Drop for ObserveDrainOnDrop {
+        fn drop(&mut self) {
+            let mut drain = std::pin::pin!(self.gate.close_and_drain());
+            let context = &mut std::task::Context::from_waker(std::task::Waker::noop());
+            if let Some(still_counted) = self.still_counted.take() {
+                let _ = still_counted.send(drain.as_mut().poll(context).is_pending());
+            }
+        }
+    }
+
+    // End the closure's access to the permit before its resources unwind.
+    // This must leave the scheduler's counted ownership intact.
+    fn stop_using_permit<P>(_permit: P) {}
+
+    let gate = Arc::new(RuntimeWork::default());
+    let permit = gate.admit_owned_if(|| true).unwrap();
+    let serialization = Arc::new(tokio::sync::Mutex::new(()));
+    let guard = Arc::clone(&serialization).lock_owned().await;
+    let (observe, dropped) = tokio::sync::oneshot::channel();
+    let probe = ObserveDrainOnDrop {
+        gate: Arc::clone(&gate),
+        still_counted: Some(observe),
+    };
+    let worker = spawn_mount_worker((guard, probe), permit, |(guard, probe), permit| {
+        let _resources = (guard, probe);
+        stop_using_permit(permit);
+        panic!("test worker unwinds before returning");
+    });
+
+    let deadline = std::time::Duration::from_secs(5);
+    let error = tokio::time::timeout(deadline, worker)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(error.is_panic());
+    assert!(
+        tokio::time::timeout(deadline, dropped)
+            .await
+            .unwrap()
+            .unwrap(),
+        "resource drop must precede callback drain"
+    );
+    tokio::time::timeout(deadline, gate.close_and_drain())
+        .await
+        .unwrap();
+    assert!(serialization.try_lock().is_ok());
+}
+
 #[test]
 fn dropping_the_queued_waiter_retains_the_permit_until_the_sealed_worker_exits() {
     let runtime = tokio::runtime::Builder::new_current_thread()

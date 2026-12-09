@@ -27,10 +27,13 @@ impl<P, C> Queued<P, C> {
         Self { payload, callback }
     }
 
-    pub(crate) fn into_parts(self) -> (parts: (P, C))
-        ensures parts == self.binding(),
+    /// Keep the counted permit until the owned worker call returns or unwinds.
+    pub(crate) fn run<R, Run>(self, run: Run) -> (result: R)
+        where Run: FnOnce(P, &C) -> R,
+        requires run.requires((self.binding().0, &self.binding().1)),
+        ensures run.ensures((self.binding().0, &self.binding().1), result),
     {
-        (self.payload, self.callback)
+        run(self.payload, &self.callback)
     }
 }
 

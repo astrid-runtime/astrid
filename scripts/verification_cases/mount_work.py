@@ -241,6 +241,16 @@ def consumer_defects():
         Path("verification/hosted_runtime_work.rs"),
     )
     yield (
+        "started mount worker loses the exact payload and permit guarantee",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(
+            source,
+            "ensures run.ensures((self.binding().0, &self.binding().1), result),",
+            "ensures true,",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "queued mount worker loses the sealed permit refusal guarantee",
         Path("crates/astrid-kernel/src/runtime_work/state.rs"),
         lambda source: replace_once(

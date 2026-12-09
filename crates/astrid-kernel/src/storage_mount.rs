@@ -113,21 +113,19 @@ struct MountWorkerDestination<'a> {
 }
 
 // The async waiter owns only the join handle. A queued task owns one
-// aggregate whose work resources drop before the last callback permit.
+// aggregate whose work resources drop before the last callback permit. Once
+// running, the wrapper lends that permit until the call returns or unwinds.
 fn spawn_mount_worker<P, R>(
     payload: P,
     callback: OwnedWorkPermit,
-    run: impl FnOnce(P, OwnedWorkPermit) -> R + Send + 'static,
+    run: impl FnOnce(P, &OwnedWorkPermit) -> R + Send + 'static,
 ) -> tokio::task::JoinHandle<R>
 where
     P: Send + 'static,
     R: Send + 'static,
 {
     lease_authority::worker::handoff(Queued::new(payload, callback), |work| {
-        tokio::task::spawn_blocking(move || {
-            let (payload, callback) = work.into_parts();
-            run(payload, callback)
-        })
+        tokio::task::spawn_blocking(move || work.run(run))
     })
 }
 
