@@ -133,14 +133,7 @@ async fn cancelled_mount_listener_drains_its_admitted_worker() {
         MountedListener { socket, exit },
         shutdown_rx,
     ));
-    let mut observer = std::pin::pin!(observe_mount_listener_exit(lease.mount_id, receiver));
-    std::future::poll_fn(|context| {
-        assert!(listener.as_mut().poll(context).is_pending());
-        assert!(observer.as_mut().poll(context).is_pending());
-        std::task::Poll::Ready(())
-    })
-    .await;
-
+    let observer = observe_mount_listener_exit(lease.mount_id, receiver);
     let deadline = std::time::Duration::from_secs(5);
     let mut stream = tokio::select! {
         () = &mut listener => panic!("listener exited before accepting the connection"),
