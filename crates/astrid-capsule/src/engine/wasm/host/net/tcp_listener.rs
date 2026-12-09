@@ -1,13 +1,5 @@
 //! `HostTcpListener` impl — inbound TCP server hosting.
 
-/// Host-observed local endpoint of a listener, for an audit record.
-fn listener_endpoint(listener: &tokio::net::TcpListener) -> String {
-    listener.local_addr().map_or_else(
-        |error| format!("unknown ({error})"),
-        |addr| addr.to_string(),
-    )
-}
-
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -19,8 +11,9 @@ use astrid_core::profile::device_sessions::DeviceSession;
 
 use super::tcp_listener_device::{
     RacedListenerAccept, RacedPollAccept, ReadinessAccept, UNACCEPTED_PEER, accept_for_readiness,
-    admit_bound_listener, admit_listener_device, race_listener_accept, race_poll_accept,
-    record_listener_device_denial, retirement_stopped_unadmitted_poll, take_blocking_permit,
+    admit_bound_listener, admit_listener_device, listener_endpoint, race_listener_accept,
+    race_poll_accept, record_binding_refusal, record_listener_device_denial,
+    retirement_stopped_unadmitted_poll, take_blocking_permit,
 };
 use super::{
     HostState, MAX_ACTIVE_STREAMS, PendingTcpAccepted, PendingTcpConnection, TcpListenerBinding,
@@ -31,7 +24,7 @@ use crate::engine::wasm::bindings::astrid::net::host::{
     ErrorCode, HostTcpListener, TcpListener, TcpStream,
 };
 use crate::engine::wasm::host::util;
-use crate::engine::wasm::host_state::{NetStream, TcpStreamSlot};
+use crate::engine::wasm::host_state::{NetStream, PollCallerStamp, TcpStreamSlot};
 
 #[cfg(test)]
 pub(super) use super::tcp_listener_device::AcceptGate;
@@ -57,6 +50,7 @@ impl TcpListenerBinding {
             generation: state.runtime_generation,
             cancel_tokens: std::sync::Arc::clone(&state.principal_cancel_tokens),
             poll_caller: std::sync::Arc::clone(&state.poll_caller),
+            listener_rep: 0,
             #[cfg(test)]
             accept_gate: None,
             #[cfg(test)]
@@ -93,11 +87,8 @@ impl TcpListenerBinding {
 
     /// Pollable future. The stamp is whatever `astrid:io/poll` last published.
     pub(super) fn admits_poll(&self) -> bool {
-        crate::engine::wasm::host_state::PollCallerStamp::matches(
-            &self.poll_caller,
-            &self.principal,
-            self.generation,
-        ) && crate::engine::wasm::host_state::PollCallerStamp::device_admitted(&self.poll_caller)
+        PollCallerStamp::matches(&self.poll_caller, &self.principal, self.generation)
+            && PollCallerStamp::device_admitted(&self.poll_caller)
             && !self.bound_principal_retired()
     }
 
@@ -141,13 +132,11 @@ impl TcpListenerBinding {
         generation: Option<u64>,
     ) -> Self {
         Self {
-            poll_caller: crate::engine::wasm::host_state::PollCallerStamp::fresh(
-                principal.clone(),
-                generation,
-            ),
+            poll_caller: PollCallerStamp::fresh(principal.clone(), generation),
             principal,
             generation,
             cancel_tokens: HostState::new_principal_cancel_tokens(),
+            listener_rep: 0,
             accept_gate: None,
             reserved_delivery_gate: None,
         }
@@ -243,10 +232,14 @@ impl Pollable for TcpListenerReadiness {
         // post-accept admission check.
         let mut slot = pending.connection.lock().await;
         if !self.binding.admits_poll() {
+            // An earlier subscription, or an earlier poll, already accepted for
+            // this listener. Retirement must not audit that peer as
+            // `unaccepted`. The refusal itself is handled as for any other.
+            let reserved = slot.is_some();
             drop(slot);
             // Retirement completes the watch. Any other refusal stays pending
             // so a later admitted poll can still take a queued socket.
-            if retirement_stopped_unadmitted_poll(&self.binding, listener.as_ref()) {
+            if retirement_stopped_unadmitted_poll(&self.binding, listener.as_ref(), reserved) {
                 return;
             }
             self.cancel_token.cancelled().await;
@@ -261,8 +254,9 @@ impl Pollable for TcpListenerReadiness {
             // The post-accept stop names the socket that already left the queue.
             ReadinessAccept::Stop { peer } => {
                 if let Some(peer) = peer {
-                    crate::engine::wasm::host_state::PollCallerStamp::note_discarded_peer(
+                    PollCallerStamp::note_discarded_peer(
                         &self.binding.poll_caller,
+                        self.binding.listener_rep,
                         peer.to_string(),
                     );
                 }
@@ -270,6 +264,13 @@ impl Pollable for TcpListenerReadiness {
             },
             ReadinessAccept::Stream(stream, peer_addr) => {
                 self.publish_reserved(&pending, &mut slot, stream, peer_addr);
+                // Accepted, including a quota close that left the slot empty.
+                // A later retirement must not audit that peer as `unaccepted`.
+                PollCallerStamp::drop_open_listener_note(
+                    &self.binding.poll_caller,
+                    self.binding.listener_rep,
+                );
+                PollCallerStamp::run_after_reserved(&self.binding.poll_caller);
             },
         }
     }
@@ -326,9 +327,8 @@ impl HostState {
         permit: &util::BlockingPermit,
     ) -> Result<(TcpListenerParts, Option<DeviceSession>), ErrorCode> {
         let parts = self.tcp_listener_slot(rep)?;
-        let endpoint = listener_endpoint(&parts.0);
         let device =
-            admit_bound_listener(self, &parts.3, &parts.1, &endpoint, UNACCEPTED_PEER, permit)?;
+            admit_bound_listener(self, &parts.3, &parts.1, &parts.0, UNACCEPTED_PEER, permit)?;
         Ok((parts, device))
     }
 
@@ -489,6 +489,10 @@ impl HostState {
         let runtime = self.runtime_handle.clone();
         let cancel = self.effective_cancel_token();
         util::block_on_cancellable_with_permit(&runtime, permit, &cancel, async move {
+            // The caller still holds the session it bound. Only the invocation
+            // token ends this wait. Unreachable today: `pending` belongs to
+            // this listener slot, and a readiness future cannot outlive its
+            // store's poll.
             let mut slot = pending.connection.lock().await;
             if let Some(connection) = slot.take() {
                 TcpAcceptAdmission::Reserved(connection)
@@ -528,9 +532,11 @@ fn allocate_tcp_readiness(
 impl HostTcpListener for HostState {
     fn accept(&mut self, self_: Resource<TcpListener>) -> Result<Resource<TcpStream>, ErrorCode> {
         self.rearm_resumed_invocation_token();
-        // Already cancelled closes before admission, so no device session and
-        // no denial. The permit stays held through the fresh-accept wait; the
-        // semaphore is not reentrant.
+        let (listener, _, _, binding) = self.tcp_listener_slot(self_.rep())?;
+        record_binding_refusal(self, &binding, &listener)?;
+        // A caller the binding admits, already cancelled, closes here with no
+        // session and no denial. The permit stays held through the fresh-accept
+        // wait; the semaphore is not reentrant.
         let Some(permit) = take_blocking_permit(self) else {
             return Err(ErrorCode::Closed);
         };
@@ -559,6 +565,8 @@ impl HostTcpListener for HostState {
         timeout_ms: u64,
     ) -> Result<Option<Resource<TcpStream>>, ErrorCode> {
         self.rearm_resumed_invocation_token();
+        let (listener, _, _, binding) = self.tcp_listener_slot(self_.rep())?;
+        record_binding_refusal(self, &binding, &listener)?;
         let Some(permit) = take_blocking_permit(self) else {
             return Err(ErrorCode::Closed);
         };

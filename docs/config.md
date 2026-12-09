@@ -250,7 +250,13 @@ mcp_connect_secs = 10
 approval_secs = 300
 idle_secs = 3600
 daemon_ready_secs = 600
+restart_quiesce_secs = 60
 ```
+
+`restart_quiesce_secs` bounds the drain of a capsule's old runtime during a
+restart, and the view-lock and reply waits of a manual unload or removal. A
+restart that passes it leaves the old generation closed, so a later restart can
+retry. Workspace config may only shorten this budget.
 
 Capsule HTTP controls remain independent. `[http].default_timeout_secs` sets
 the buffered request default; a capsule request's `total-ms` sets that

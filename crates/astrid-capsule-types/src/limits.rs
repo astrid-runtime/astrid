@@ -28,6 +28,13 @@ use std::time::Duration;
 /// concurrency on small hosts.
 const SCHED_RESERVE: usize = 2;
 
+/// Floor for [`CapsuleRuntimeLimits::lifecycle_parallelism`].
+///
+/// Blocking host concurrency may be 1. Restart preparation and detached
+/// lifecycle admission may not: one caller blocked on a view lock or a
+/// quiescence deadline would otherwise hold the only slot.
+const LIFECYCLE_PARALLELISM_FLOOR: usize = 2;
+
 /// Async-I/O permits granted per CPU core before the fd clamp applies. Async
 /// host calls do not pin a worker, so this scales generously with machine size
 /// and is bounded by the descriptor limit rather than the core count.
@@ -156,6 +163,10 @@ fn fd_soft_limit() -> Option<usize> {
 pub struct CapsuleRuntimeLimits {
     /// Ceiling on concurrent **blocking** host calls (`block_in_place` +
     /// `block_on`); sizes the blocking host semaphore.
+    ///
+    /// Restart preparation and detached reload, unload, and removal admission
+    /// derive from this ceiling via [`Self::lifecycle_parallelism`] and stay
+    /// at least 2, even when this value is 1.
     pub blocking_concurrency: usize,
     /// Ceiling on concurrent **async-I/O** host calls (`.await` real I/O);
     /// sizes the I/O host semaphore.
@@ -165,6 +176,9 @@ pub struct CapsuleRuntimeLimits {
     /// grows lazily toward it. (Run-loop and `host_process` capsules are pinned
     /// to a single Store regardless and ignore this.)
     pub instance_pool_size: usize,
+    /// Wait budget for live restart drainage and the manual unload/removal
+    /// view-lock and response waits.
+    pub restart_quiesce_timeout: Duration,
 }
 
 impl CapsuleRuntimeLimits {
@@ -188,6 +202,7 @@ impl CapsuleRuntimeLimits {
             instance_pool_size: instance_pool_size
                 .unwrap_or_else(host_instance_pool_size_default)
                 .max(1),
+            restart_quiesce_timeout: astrid_core::DEFAULT_RESTART_QUIESCE_TIMEOUT,
         }
     }
 
@@ -197,6 +212,17 @@ impl CapsuleRuntimeLimits {
     #[must_use]
     pub fn instance_pool_min_idle(self) -> usize {
         WARM_MIN_IDLE.min(self.instance_pool_size).max(1)
+    }
+
+    /// Restart-preparation cap and detached reload, unload, and removal slots.
+    ///
+    /// Candidate preparation may compile components, so this tracks
+    /// [`Self::blocking_concurrency`]. The floor is 2: one restart
+    /// blocked on a view lock, or one lifecycle request waiting out its
+    /// deadline, must not occupy the only slot.
+    #[must_use]
+    pub fn lifecycle_parallelism(self) -> usize {
+        self.blocking_concurrency.max(LIFECYCLE_PARALLELISM_FLOOR)
     }
 }
 
@@ -396,6 +422,18 @@ mod tests {
         assert_eq!(z.blocking_concurrency, 1);
         assert_eq!(z.io_concurrency, 1);
         assert_eq!(z.instance_pool_size, 1);
+        assert_eq!(z.lifecycle_parallelism(), LIFECYCLE_PARALLELISM_FLOOR);
+    }
+
+    #[test]
+    fn lifecycle_parallelism_floors_at_two_when_blocking_is_one() {
+        let one = CapsuleRuntimeLimits::resolve(Some(1), None, None);
+        assert_eq!(one.blocking_concurrency, 1);
+        assert_eq!(one.lifecycle_parallelism(), 2);
+
+        let wide = CapsuleRuntimeLimits::resolve(Some(7), None, None);
+        assert_eq!(wide.lifecycle_parallelism(), 7);
+        assert!(CapsuleRuntimeLimits::default().lifecycle_parallelism() >= 2);
     }
 
     #[test]
@@ -404,6 +442,10 @@ mod tests {
         assert_eq!(r.blocking_concurrency, host_blocking_concurrency_default());
         assert_eq!(r.io_concurrency, host_io_concurrency_default());
         assert_eq!(r.instance_pool_size, host_instance_pool_size_default());
+        assert_eq!(
+            r.restart_quiesce_timeout,
+            astrid_core::DEFAULT_RESTART_QUIESCE_TIMEOUT
+        );
     }
 
     #[test]

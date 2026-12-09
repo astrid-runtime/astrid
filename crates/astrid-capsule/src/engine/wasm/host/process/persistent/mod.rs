@@ -58,6 +58,7 @@ use astrid_core::principal::PrincipalId;
 use rand::{TryRng, rngs::SysRng};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::engine::wasm::bindings::astrid::process1_1_0::host::{
     ErrorCode, ExitInfo, LogChunk, LogCursor, LogStream, OverflowPolicy, ProcessInfo,
@@ -69,8 +70,8 @@ use config::{
     MAX_STDIN_WRITE, MAX_STOP_GRACE, clamp_label, clamp_log_ring, overflow_from_wit, resolve_ttls,
 };
 use entry::{
-    HostSignal, PersistentEntry, Phase, ProcessCore, current_exit, is_unobserved, map_signal,
-    reap_entry, send_signal, spawn_monitor, spawn_ring_reader, wait_for_exit,
+    ExitCleanup, HostSignal, PersistentEntry, Phase, ProcessCore, current_exit, is_unobserved,
+    map_signal, reap_entry, send_signal, spawn_monitor, spawn_ring_reader, wait_for_exit,
 };
 use ids::mint_id;
 use ring::{LogRing, Stream, decode_cursor, encode_cursor};
@@ -121,9 +122,7 @@ pub(in crate::engine::wasm::host::process) struct SpawnParams {
     pub(in crate::engine::wasm::host::process) idle_timeout_ms: Option<u64>,
     pub(in crate::engine::wasm::host::process) exit_retention_ms: Option<u64>,
     /// Cleanup guard for any read-only file injections wired into the child's
-    /// sandbox. Stored on the entry so it lives as long as the persistent
-    /// process and cleans up when the entry is reaped (`reap_entry` consumes
-    /// the entry by value on every reap path, so the guard's drop fires then).
+    /// sandbox. Held by the monitor until the child exits.
     pub(in crate::engine::wasm::host::process) injection_guard:
         Option<super::inject::InjectionGuard>,
     /// Kernel-issued native storage projection kept until process reap.
@@ -135,6 +134,7 @@ pub(in crate::engine::wasm::host::process) struct SpawnParams {
 /// into every pooled `HostState` so an id survives instance churn.
 pub struct PersistentProcessRegistry {
     entries: Mutex<HashMap<IdHash, PersistentEntry>>,
+    monitors: TaskTracker,
     /// Per-registry random key for the keyed BLAKE3 id hash, so the stored
     /// map keys are not a precomputable function of the token alone.
     hash_key: [u8; 32],
@@ -162,6 +162,7 @@ impl PersistentProcessRegistry {
             .expect("OS CSPRNG unavailable while creating process registry hash key");
         Self {
             entries: Mutex::new(HashMap::new()),
+            monitors: TaskTracker::new(),
             hash_key,
             runtime,
         }
@@ -207,6 +208,10 @@ impl PersistentProcessRegistry {
         p: SpawnParams,
     ) -> Result<String, ErrorCode> {
         let mut map = self.lock();
+        if self.monitors.is_closed() {
+            drop(map);
+            return reject_spawn(p, ErrorCode::Cancelled);
+        }
         if map.len() >= MAX_REGISTRY_ENTRIES {
             drop(map);
             return reject_spawn(p, ErrorCode::RegistryFull);
@@ -227,6 +232,23 @@ impl PersistentProcessRegistry {
         if live >= p.concurrent_cap {
             drop(map);
             return reject_spawn(p, ErrorCode::Quota);
+        }
+
+        let mut id = mint_id();
+        let mut key = self.key_of(&id);
+        let mut tries = 0;
+        while map.contains_key(&key) {
+            id = mint_id();
+            key = self.key_of(&id);
+            tries += 1;
+            if tries > 8 {
+                // 256-bit space: unreachable in practice. Fail closed.
+                drop(map);
+                return reject_spawn(
+                    p,
+                    ErrorCode::Unknown("process-id collision space exhausted".to_string()),
+                );
+            }
         }
 
         let label = clamp_label(p.label, &p.command);
@@ -252,25 +274,20 @@ impl PersistentProcessRegistry {
         spawn_ring_reader(&self.runtime, p.stdout, Arc::clone(&core), Stream::Out);
         spawn_ring_reader(&self.runtime, p.stderr, Arc::clone(&core), Stream::Err);
         let (exit_tx, exit_rx) = watch::channel::<Option<entry::ExitRecord>>(None);
-        let monitor = spawn_monitor(&self.runtime, p.child, Arc::clone(&core), exit_tx);
-        let injection_guard = p.injection_guard;
-        let process_storage_mount = p.process_storage_mount;
+        let terminate = CancellationToken::new();
+        spawn_monitor(
+            &self.monitors,
+            &self.runtime,
+            p.child,
+            Arc::clone(&core),
+            exit_tx,
+            terminate.clone(),
+            ExitCleanup {
+                injection: p.injection_guard,
+                storage_mount: p.process_storage_mount,
+            },
+        );
 
-        let mut id = mint_id();
-        let mut key = self.key_of(&id);
-        let mut tries = 0;
-        while map.contains_key(&key) {
-            id = mint_id();
-            key = self.key_of(&id);
-            tries += 1;
-            if tries > 8 {
-                // 256-bit space: unreachable in practice. Fail closed.
-                monitor.abort();
-                return Err(ErrorCode::Unknown(
-                    "process-id collision space exhausted".to_string(),
-                ));
-            }
-        }
         map.insert(
             key,
             PersistentEntry {
@@ -286,9 +303,7 @@ impl PersistentProcessRegistry {
                 exit_retention,
                 core,
                 exit_rx,
-                monitor,
-                injection_guard,
-                process_storage_mount,
+                terminate,
             },
         );
         Ok(id)
@@ -526,10 +541,11 @@ impl PersistentProcessRegistry {
     /// `wait-timeout` while the monitor is still open but never confirms an
     /// exit; the entry stays. `unknown` when the monitor lost the child:
     /// nothing is signalled, no exit is invented, and
-    /// [`release`](Self::release) accepts the row. A row whose monitor closed
-    /// without recording anything stays running: `stop` reports `unknown`
+    /// [`release`](Self::release) accepts the row. Should a monitor end without
+    /// recording anything, its row stays running: `stop` reports `unknown`
     /// because its exit channel is closed, `release` refuses it, and the idle
-    /// sweep removes it.
+    /// sweep removes it. After a confirmed exit, `stop` removes the row and
+    /// waits for the monitor to finish the cleanup it owns.
     pub(in crate::engine::wasm::host::process) async fn stop(
         &self,
         id: &str,
@@ -547,7 +563,9 @@ impl PersistentProcessRegistry {
         let exit = if let Some(exit) = recorded {
             exit
         } else {
-            let mut rx = r.exit_rx;
+            // A clone: the receiver on the row is read again for the cleanup
+            // wait after the removal below.
+            let mut rx = r.exit_rx.clone();
             // has_changed returns Err when all senders are gone. The pinned
             // Tokio release does not expose Receiver::is_closed.
             if rx.has_changed().is_err() {
@@ -585,15 +603,19 @@ impl PersistentProcessRegistry {
                 }
             }
         };
-        // Remove under the lock, reap (killpg + abort) OUTSIDE it so the
-        // syscall never stalls other registry ops.
+        // Remove under the lock and let the monitor finish cleanup outside it.
         let removed = self.lock().remove(&r.key);
-        if let Some(mut entry) = removed {
-            if let Some(mount) = entry.process_storage_mount.take() {
-                mount.close_async().await;
-            }
+        if let Some(entry) = removed {
             reap_entry(entry);
         }
+        // The monitor publishes exit before closing the projection, then
+        // drops the sole sender when cleanup is finished.
+        let mut exit_rx = r.exit_rx;
+        tokio::time::timeout(MAX_STOP_GRACE, async {
+            while exit_rx.changed().await.is_ok() {}
+        })
+        .await
+        .map_err(|_| ErrorCode::WaitTimeout)?;
         Ok(exit.into())
     }
 
@@ -663,7 +685,7 @@ impl PersistentProcessRegistry {
                 }
             }
         }
-        // Reap (killpg + abort) outside the map lock.
+        // Request termination outside the map lock.
         let n = reaped.len();
         for entry in reaped {
             reap_entry(entry);
@@ -671,12 +693,23 @@ impl PersistentProcessRegistry {
         n
     }
 
-    /// Kill + clear every entry (capsule unload / daemon graceful shutdown).
+    /// Request termination and clear the current entries.
     pub fn shutdown(&self) {
         let drained: Vec<PersistentEntry> = self.lock().drain().map(|(_, e)| e).collect();
         for entry in drained {
             reap_entry(entry);
         }
+    }
+
+    /// Seal registration and wait for every monitor, including those whose
+    /// entries were already removed by a principal or the idle reaper.
+    pub(crate) async fn shutdown_and_wait(&self) {
+        {
+            let _entries = self.lock();
+            self.monitors.close();
+        }
+        self.shutdown();
+        self.monitors.wait().await;
     }
 
     /// Kill and remove entries owned by one retiring principal only.

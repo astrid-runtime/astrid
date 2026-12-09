@@ -765,6 +765,30 @@ fn journal_publication_failure_cleans_journal_temp_and_prepared_files() {
 }
 
 #[test]
+fn new_private_file_publication_leaves_only_the_live_file() {
+    let _serial = serial_test_guard();
+    let root = private_temp();
+    let path = root.path().join("lease.json");
+    atomic_create_private_file(&path, b"published").unwrap();
+    validate_private_file(&path).unwrap();
+
+    let error = atomic_create_private_file(&path, b"replacement").unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    for name in [
+        "lease.json:unexpected",
+        ".ASTRID-PRIVATE.future",
+        PRIVATE_FILE_TRANSACTION_JOURNAL,
+        PRIVATE_FILE_TRANSACTION_LOCK,
+    ] {
+        let error = atomic_create_private_file(&root.path().join(name), b"invalid").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), b"published");
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn private_journal_publication_failure_cleans_every_prepared_file() {
     let _serial = serial_test_guard();
     let root = private_temp();

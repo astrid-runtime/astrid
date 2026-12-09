@@ -26,6 +26,23 @@ pub(super) struct RunningProvider {
     pub(super) mountpoint: PathBuf,
 }
 
+impl RunningProvider {
+    fn require_running(&mut self, role: &str) -> Result<(), String> {
+        let child = self.child.as_mut().ok_or_else(|| {
+            format!("{role} native storage provider has no child at projection publication")
+        })?;
+        match child.try_wait() {
+            Ok(None) => Ok(()),
+            Ok(Some(status)) => Err(format!(
+                "{role} native storage provider exited before projection publication: {status}"
+            )),
+            Err(error) => Err(format!(
+                "cannot observe {role} native storage provider at projection publication: {error}"
+            )),
+        }
+    }
+}
+
 pub(super) struct ProjectionCleanupState {
     pub(super) kernel: std::sync::Weak<Kernel>,
     pub(super) principal: PrincipalId,
@@ -37,6 +54,17 @@ pub(super) struct ProjectionCleanupState {
     pub(super) shared_id: Option<StorageMountId>,
     pub(super) mount_root: PathBuf,
     pub(super) cleaned: bool,
+}
+
+impl ProjectionCleanupState {
+    pub(super) fn require_running_providers(&mut self) -> Result<(), String> {
+        self.branch.require_running("workspace")?;
+        self.owner.require_running("owner home")?;
+        if let Some(shared) = self.shared.as_mut() {
+            shared.require_running("Fleet shared")?;
+        }
+        Ok(())
+    }
 }
 
 pub(super) async fn cleanup_projection_state(
@@ -106,11 +134,22 @@ async fn unmount_projection_mounts(state: &ProjectionCleanupState) -> bool {
     let mut ok = true;
     for mountpoint in projection_mountpoints(state) {
         if let Err(error) = ensure_unmounted(mountpoint).await {
-            tracing::error!(
-                %error,
-                mountpoint = %mountpoint.display(),
-                "failed to unmount process storage projection"
-            );
+            cfg_select! {
+                windows => {
+                    tracing::error!(
+                        %error,
+                        mountpoint = %mountpoint.display(),
+                        "projection mountpoint is still a reparse point after the unmount step"
+                    );
+                }
+                _ => {
+                    tracing::error!(
+                        %error,
+                        mountpoint = %mountpoint.display(),
+                        "failed to unmount process storage projection"
+                    );
+                }
+            }
             ok = false;
         }
     }
@@ -165,10 +204,16 @@ async fn ensure_unmounted(mountpoint: &Path) -> Result<(), String> {
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err(format!(
-                "projection mountpoint remains mounted: {}",
-                mountpoint.display()
-            ));
+            return Err(cfg_select! {
+                windows => format!(
+                    "projection mountpoint is still a reparse point after the unmount step: {}",
+                    mountpoint.display()
+                ),
+                _ => format!(
+                    "projection mountpoint remains mounted: {}",
+                    mountpoint.display()
+                ),
+            });
         }
         tokio::time::sleep(UNMOUNT_CONFIRM_INTERVAL).await;
     }
@@ -200,7 +245,23 @@ fn native_projection_mount_is_active(mountpoint: &Path) -> Result<bool, String> 
         };
         linux_mountinfo_has_path(&canonical)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+        match std::fs::symlink_metadata(mountpoint) {
+            // WinFsp uses a junction. Treat any reparse point as unresolved so
+            // cleanup never confirms detachment while a redirect remains.
+            Ok(metadata) => Ok(metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(format!(
+                "inspect projection mountpoint {}: {error}",
+                mountpoint.display()
+            )),
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         match std::fs::symlink_metadata(mountpoint) {
             Ok(_) => Ok(false),
@@ -264,7 +325,28 @@ async fn run_unmount_command(
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+fn unmount_known_projection_path(mountpoint: &Path) -> std::future::Ready<Result<(), String>> {
+    std::future::ready(unlink_residual_projection_junction(mountpoint))
+}
+
+/// Providers are already reaped. A directory junction left at the mountpoint is
+/// not a live filesystem: `remove_dir` unlinks that reparse point and leaves
+/// its target in place. Any other removal error fails cleanup.
+#[cfg(windows)]
+fn unlink_residual_projection_junction(mountpoint: &Path) -> Result<(), String> {
+    if !native_projection_mount_is_active(mountpoint)? {
+        return Ok(());
+    }
+    std::fs::remove_dir(mountpoint).map_err(|error| {
+        format!(
+            "unlink residual projection junction {}: {error}",
+            mountpoint.display()
+        )
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn unmount_known_projection_path(mountpoint: &Path) -> std::future::Ready<Result<(), String>> {
     let _ = mountpoint;
     std::future::ready(Ok(()))
@@ -374,6 +456,60 @@ mod tests {
             .await
             .expect("ordinary empty directory must not be unmounted");
         assert!(empty.is_dir(), "host directory must remain");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_projection_inspect_detects_a_directory_junction() {
+        let temporary = tempfile::tempdir().expect("projection fixture");
+        let target = temporary.path().join("target");
+        let junction = temporary.path().join("projection");
+        std::fs::create_dir(&target).expect("junction target");
+        let result = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&target)
+            .output()
+            .expect("create directory junction");
+        assert!(result.status.success(), "{result:?}");
+
+        assert!(native_projection_mount_is_active(&junction).expect("inspect junction"));
+        assert!(!native_projection_mount_is_active(&target).expect("inspect junction target"));
+        std::fs::remove_dir(&junction).expect("detach junction");
+        assert!(!native_projection_mount_is_active(&junction).expect("inspect detached path"));
+        assert!(target.is_dir());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn native_projection_inspect_unlinks_a_stale_directory_junction() {
+        let temporary = tempfile::tempdir().expect("projection fixture");
+        let target = temporary.path().join("target");
+        let junction = temporary.path().join("projection");
+        std::fs::create_dir(&target).expect("junction target");
+        std::fs::write(target.join("kept.txt"), b"kept").expect("target marker");
+        let result = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&target)
+            .output()
+            .expect("create directory junction");
+        assert!(result.status.success(), "{result:?}");
+
+        ensure_unmounted(&junction)
+            .await
+            .expect("stale directory junction detaches");
+        assert!(!native_projection_mount_is_active(&junction).expect("inspect detached path"));
+        assert!(
+            std::fs::symlink_metadata(&junction)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+            "stale junction must be removed"
+        );
+        assert!(target.is_dir(), "junction target must remain");
+        assert_eq!(
+            std::fs::read(target.join("kept.txt")).expect("read target marker"),
+            b"kept"
+        );
     }
 
     #[cfg(windows)]

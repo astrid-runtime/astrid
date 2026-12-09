@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use astrid_core::principal::PrincipalId;
 use tokio::sync::watch;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::engine::wasm::bindings::astrid::process1_1_0::host::{
     ErrorCode, ExitInfo, ProcessInfo, ProcessPhase, ProcessSignal,
@@ -88,21 +89,8 @@ pub(super) struct PersistentEntry {
     /// Latches the exit so `wait` / `stop` await it without racing the
     /// monitor task or holding the core lock across an `await`.
     pub(super) exit_rx: watch::Receiver<Option<ExitRecord>>,
-    /// The monitor task owning the `Child`. Aborting it drops the `Child`,
-    /// whose `kill_on_drop(true)` SIGKILLs the process — the reap backstop.
-    pub(super) monitor: tokio::task::JoinHandle<()>,
-    /// Cleanup guard for any read-only file injections wired into this child's
-    /// sandbox. Held for the process's lifetime; its `Drop` (Linux scratch dir
-    /// removal / macOS target unlink) fires when the entry is consumed by
-    /// `reap_entry`. `None` when the spawn had no injections.
-    #[allow(dead_code)] // Held purely for its Drop; never read after spawn.
-    pub(super) injection_guard: Option<super::super::inject::InjectionGuard>,
-    /// Kernel-issued native storage projection kept until process reap.
-    /// The guard's `Drop` revokes the private leases and removes the
-    /// disposable projection, so a persistent child cannot outlive its
-    /// authorized workspace view.
-    #[allow(dead_code)]
-    pub(super) process_storage_mount: Option<crate::context::ProcessStorageMount>,
+    /// Ask the monitor to terminate and reap the child it owns.
+    pub(super) terminate: CancellationToken,
 }
 
 impl PersistentEntry {
@@ -178,54 +166,83 @@ pub(super) async fn wait_for_exit(
     }
 }
 
-/// Spawn the monitor task that owns the `Child`, records its exit into
-/// `core`, and notifies `exit_tx`. Returns the join handle (aborting it
-/// drops the `Child`, whose `kill_on_drop` is the reap backstop).
+pub(super) struct ExitCleanup {
+    pub(super) injection: Option<super::super::inject::InjectionGuard>,
+    pub(super) storage_mount: Option<crate::context::ProcessStorageMount>,
+}
+
+/// Own the child until its exit is observed, including on retirement.
 pub(super) fn spawn_monitor(
+    tasks: &TaskTracker,
     runtime: &tokio::runtime::Handle,
     mut child: tokio::process::Child,
     core: Arc<Mutex<ProcessCore>>,
     exit_tx: watch::Sender<Option<ExitRecord>>,
-) -> tokio::task::JoinHandle<()> {
-    let os_pid = child.id();
-    runtime.spawn(async move {
-        let record = match child.wait().await {
-            Ok(status) => ExitRecord {
-                exit_code: status.code(),
-                signal: exit_signal(&status),
-            },
-            Err(error) => {
-                // Publish before this task returns so a concurrent stop or reap
-                // sees the terminal phase before it can signal `os_pid`.
-                {
-                    let mut state = core
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    state.phase = Phase::Unobserved;
-                    state.exit = None;
-                    state.exited_at = Some(Instant::now());
-                    state.stdin = None;
-                    state.stdin_open = false;
-                }
-                tracing::warn!(?os_pid, %error, "Failed to observe persistent child exit");
-                // `wait` failed, so this pid may already have been reaped and
-                // recycled. Dropping `child` would run `kill_on_drop` and
-                // SIGKILL whatever now owns it. Forget the handle instead.
-                std::mem::forget(child);
-                return;
-            },
-        };
-        if let Ok(mut c) = core.lock() {
-            c.phase = Phase::Exited;
-            c.exit = Some(record);
-            c.exited_at = Some(Instant::now());
-            c.stdin = None;
-            c.stdin_open = false;
-        }
-        let _ = exit_tx.send(Some(record));
-        // `child` drops here: already exited, so `kill_on_drop` is a no-op.
-        // If the task is ABORTED before exit, that drop SIGKILLs instead.
-    })
+    terminate: CancellationToken,
+    cleanup: ExitCleanup,
+) {
+    tasks.spawn_on(
+        async move {
+            let os_pid = child.id();
+            let status = tokio::select! {
+                status = child.wait() => status,
+                () = terminate.cancelled() => {
+                    if let Some(pid) = child.id() {
+                        let _ = send_signal(pid, HostSignal::Kill);
+                        let _ = child.start_kill();
+                    }
+                    child.wait().await
+                },
+            };
+            let record = match status {
+                Ok(status) => ExitRecord {
+                    exit_code: status.code(),
+                    signal: exit_signal(&status),
+                },
+                Err(error) => {
+                    // Publish before this task returns so a concurrent stop or reap
+                    // sees the terminal phase before it can signal `os_pid`.
+                    {
+                        let mut state = core
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        state.phase = Phase::Unobserved;
+                        state.exit = None;
+                        state.exited_at = Some(Instant::now());
+                        state.stdin = None;
+                        state.stdin_open = false;
+                    }
+                    tracing::warn!(?os_pid, %error, "Failed to observe persistent child exit");
+                    // `wait` failed, so this pid may already have been reaped and
+                    // recycled. Dropping `child` would run `kill_on_drop` and
+                    // SIGKILL whatever now owns it. Forget the handle instead.
+                    std::mem::forget(child);
+                    // Nothing is signalled from here. The row keeps its resources
+                    // until it is released or swept: that cancels `terminate`, and
+                    // this task then finishes the cleanup it owns.
+                    terminate.cancelled().await;
+                    if let Some(mount) = cleanup.storage_mount {
+                        mount.close_async().await;
+                    }
+                    drop(cleanup.injection);
+                    return;
+                },
+            };
+            if let Ok(mut c) = core.lock() {
+                c.phase = Phase::Exited;
+                c.exit = Some(record);
+                c.exited_at = Some(Instant::now());
+                c.stdin = None;
+                c.stdin_open = false;
+            }
+            let _ = exit_tx.send(Some(record));
+            if let Some(mount) = cleanup.storage_mount {
+                mount.close_async().await;
+            }
+            drop(cleanup.injection);
+        },
+        runtime,
+    );
 }
 
 #[cfg(unix)]
@@ -283,13 +300,12 @@ pub(super) fn spawn_ring_reader<R>(
     });
 }
 
-/// Reap an entry removed from the map: SIGKILL the group (best effort) and
-/// abort the monitor (dropping its `Child`, the `kill_on_drop` backstop).
+/// Request termination while the monitor retains the child through exit.
+///
+/// A row whose monitor lost the child is never signalled: that monitor has
+/// left its wait, so the token only tells it to finish the cleanup it owns.
 pub(super) fn reap_entry(entry: PersistentEntry) {
-    if entry.is_live() {
-        let _ = send_signal(entry.os_pid, HostSignal::Kill);
-    }
-    entry.monitor.abort();
+    entry.terminate.cancel();
 }
 
 /// Platform-neutral signal understood by the persistent-process registry.

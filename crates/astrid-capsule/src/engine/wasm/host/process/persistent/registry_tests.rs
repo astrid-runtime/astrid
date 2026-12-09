@@ -490,49 +490,6 @@ async fn failed_exit_observations_are_errors() {
     ));
 }
 
-#[tokio::test]
-async fn stop_with_a_closed_monitor_keeps_the_unconfirmed_entry() {
-    use super::entry::Phase;
-    use crate::engine::wasm::bindings::astrid::process1_1_0::host::ErrorCode;
-
-    let registry = PersistentProcessRegistry::new(tokio::runtime::Handle::current());
-    let principal = PrincipalId::new("owner").unwrap();
-    let (child, stdout, stderr, pid) = spawn_raw("exec sleep 60");
-    let id = registry
-        .spawn(params(&principal, "cap", child, stdout, stderr, pid, 1))
-        .unwrap();
-
-    let key = registry.resolve(&id, &principal, "cap").unwrap().key;
-    // Abort the real monitor and await its close. That drops the exit sender
-    // without publishing an exit. A foreign channel would hide that path.
-    let monitor = {
-        let mut map = registry.lock();
-        let entry = map.get_mut(&key).unwrap();
-        std::mem::replace(&mut entry.monitor, tokio::spawn(async {}))
-    };
-    monitor.abort();
-    let _ = monitor.await;
-
-    let result = registry.stop(&id, &principal, "cap", None).await;
-    match result {
-        Err(ErrorCode::Unknown(message)) => {
-            assert!(message.contains("exit channel closed"), "{message}");
-        },
-        other => panic!("closed monitor must not invent an exit: {other:?}"),
-    }
-    let core = registry
-        .lock()
-        .get(&key)
-        .expect("unconfirmed entry stays")
-        .core
-        .clone();
-    let state = core.lock().expect("core");
-    assert!(matches!(state.phase, Phase::Running));
-    assert!(state.exit.is_none());
-    drop(state);
-    registry.shutdown();
-}
-
 #[tokio::test(start_paused = true)]
 async fn stop_timeout_keeps_the_unconfirmed_entry() {
     use super::entry::Phase;
@@ -762,4 +719,152 @@ async fn lost_monitor_is_terminal_and_does_not_signal() {
             Err(error) => panic!("observe the control child: {error}"),
         }
     }
+}
+
+#[tokio::test]
+async fn instance_shutdown_joins_removed_process_cleanup_across_a_cancelled_waiter() {
+    use std::future::{Future as _, poll_fn};
+    use std::task::Poll;
+
+    let registry = PersistentProcessRegistry::new(tokio::runtime::Handle::current());
+    let principal = PrincipalId::new("non-view-caller").unwrap();
+    let (child, stdout, stderr, pid) = spawn_raw("sleep 30");
+    let mut spawn_params = params(&principal, "cap", child, stdout, stderr, pid, 1);
+
+    let (cleanup_started, started) = tokio::sync::oneshot::channel();
+    let (release_cleanup, released) = tokio::sync::oneshot::channel::<()>();
+    spawn_params.process_storage_mount = Some(crate::context::ProcessStorageMount::new_async(
+        std::path::PathBuf::new(),
+        std::path::PathBuf::new(),
+        move || {
+            Box::pin(async move {
+                let _ = cleanup_started.send(());
+                let _ = released.await;
+            })
+        },
+    ));
+    let id = registry.spawn(spawn_params).unwrap();
+    let resolved = registry.resolve(&id, &principal, "cap").unwrap();
+    registry.shutdown_for(&principal);
+    assert!(registry.resolve(&id, &principal, "cap").is_err());
+    tokio::time::timeout(Duration::from_secs(5), started)
+        .await
+        .unwrap()
+        .unwrap();
+
+    {
+        let wait = registry.shutdown_and_wait();
+        tokio::pin!(wait);
+        assert!(poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx).is_pending())).await);
+    }
+    let retry = registry.shutdown_and_wait();
+    tokio::pin!(retry);
+    assert!(poll_fn(|cx| Poll::Ready(retry.as_mut().poll(cx).is_pending())).await);
+    release_cleanup.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), &mut retry)
+        .await
+        .unwrap();
+    assert!(resolved.exit_rx.borrow().is_some());
+}
+
+#[tokio::test]
+async fn stop_waits_for_the_monitor_cleanup_after_a_confirmed_exit() {
+    use std::future::{Future as _, poll_fn};
+    use std::task::Poll;
+
+    let registry = PersistentProcessRegistry::new(tokio::runtime::Handle::current());
+    let principal = PrincipalId::new("stop-cleanup-waiter").unwrap();
+    let (child, stdout, stderr, pid) = spawn_raw("sleep 30");
+    let mut spawn_params = params(&principal, "cap", child, stdout, stderr, pid, 1);
+    let (cleanup_started, started) = tokio::sync::oneshot::channel();
+    let (release_cleanup, released) = tokio::sync::oneshot::channel::<()>();
+    spawn_params.process_storage_mount = Some(crate::context::ProcessStorageMount::new_async(
+        std::path::PathBuf::new(),
+        std::path::PathBuf::new(),
+        move || {
+            Box::pin(async move {
+                let _ = cleanup_started.send(());
+                let _ = released.await;
+            })
+        },
+    ));
+    let id = registry.spawn(spawn_params).unwrap();
+
+    let stop = registry.stop(&id, &principal, "cap", None);
+    tokio::pin!(stop);
+    assert!(poll_fn(|cx| Poll::Ready(stop.as_mut().poll(cx).is_pending())).await);
+    tokio::time::timeout(Duration::from_secs(5), started)
+        .await
+        .unwrap()
+        .unwrap();
+    // The exit is confirmed and the row is removed, while the monitor's
+    // cleanup is still running. stop must not return before that cleanup.
+    assert!(poll_fn(|cx| Poll::Ready(stop.as_mut().poll(cx).is_pending())).await);
+    assert!(registry.resolve(&id, &principal, "cap").is_err());
+    release_cleanup.send(()).unwrap();
+    let exit = tokio::time::timeout(Duration::from_secs(5), &mut stop)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(exit.signal, Some(15));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn lost_monitor_keeps_its_cleanup_until_the_row_is_released() {
+    use super::entry::Phase;
+
+    let registry = PersistentProcessRegistry::new(tokio::runtime::Handle::current());
+    let principal = PrincipalId::new("owner").unwrap();
+    let (child, stdout, stderr, pid, mut member) = reaped_leader_with_group_member();
+    let mut spawn_params = params(&principal, "cap", child, stdout, stderr, pid, 1);
+    let (cleanup_started, mut started) = tokio::sync::oneshot::channel();
+    let (release_cleanup, released) = tokio::sync::oneshot::channel::<()>();
+    spawn_params.process_storage_mount = Some(crate::context::ProcessStorageMount::new_async(
+        std::path::PathBuf::new(),
+        std::path::PathBuf::new(),
+        move || {
+            Box::pin(async move {
+                let _ = cleanup_started.send(());
+                let _ = released.await;
+            })
+        },
+    ));
+    let id = registry.spawn(spawn_params).unwrap();
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let phase = registry
+                .resolve(&id, &principal, "cap")
+                .unwrap()
+                .core
+                .lock()
+                .unwrap()
+                .phase;
+            if phase == Phase::Unobserved {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("monitor wait failure becomes unobserved");
+
+    // The monitor lost the child and owns the cleanup. It must not start
+    // that cleanup while the row is registered, because the child may be
+    // alive and still using what the cleanup tears down.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut started)
+            .await
+            .is_err(),
+        "cleanup must wait for the row's release"
+    );
+    assert_member_running(&mut member, "after the monitor lost the child");
+    registry.release(&id, &principal, "cap").unwrap();
+    tokio::time::timeout(Duration::from_secs(2), started)
+        .await
+        .expect("release starts the cleanup")
+        .unwrap();
+    assert_member_running(&mut member, "after release");
+    release_cleanup.send(()).unwrap();
 }

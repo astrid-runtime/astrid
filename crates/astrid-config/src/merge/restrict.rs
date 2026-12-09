@@ -278,6 +278,15 @@ pub fn enforce_restrictions(
         "timeouts.idle_secs",
     );
 
+    // A workspace may not extend the old-generation drain deadline.
+    clamp_max_int(
+        merged,
+        baseline,
+        workspace_layer,
+        &["timeouts", "restart_quiesce_secs"],
+        "timeouts.restart_quiesce_secs",
+    );
+
     // hooks.allow_http_hooks: cannot enable (only disable).
     enforce_bool_only_false(
         merged,
