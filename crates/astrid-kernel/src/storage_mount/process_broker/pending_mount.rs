@@ -58,17 +58,11 @@ impl Drop for PendingMount {
 
 /// Run teardown where the admitting runtime cannot cancel it.
 ///
-/// `Drop` often runs because that runtime is itself being dropped. A task
-/// spawned onto it is then never polled, or is dropped at its next await, and
-/// both the kernel and the shutdown permit go with it. `cleanup_projection_state`
-/// fails closed without a live kernel, and the provider is left running.
-/// This thread owns a current-thread runtime and awaits `close_async` to
-/// completion, including when that future hands the callback to another thread
-/// after its first poll. The kernel and the permit stay on this stack until
-/// that wait returns. The admitting runtime is the fallback only when this
-/// thread cannot start, exits before it takes the mount, or cannot build its
-/// own runtime. Custody stays with the caller until the worker confirms
-/// its runtime is ready.
+/// The dedicated thread owns a runtime independent of the admitting runtime.
+/// Custody stays with the caller until the worker confirms readiness, and
+/// falls back to the admitting runtime if startup or delivery fails. After
+/// `close_async` transfers the callback, the callback itself holds the kernel
+/// and the permit until it finishes, even if the waiting task is cancelled.
 fn schedule_undelivered_mount(
     mount: astrid_capsule::context::ProcessStorageMount,
     kernel: Arc<Kernel>,
@@ -161,11 +155,14 @@ impl Drop for CleanupAdmission {
 }
 
 async fn await_undelivered_mount(
-    mount: astrid_capsule::context::ProcessStorageMount,
-    mut admission: CleanupAdmission,
+    mut mount: astrid_capsule::context::ProcessStorageMount,
+    admission: CleanupAdmission,
 ) {
+    mount.retain_cleanup_guard(admission, |mut admission| {
+        admission.finished = true;
+        drop(admission);
+    });
     mount.close_async().await;
-    admission.finished = true;
 }
 
 #[cfg(test)]

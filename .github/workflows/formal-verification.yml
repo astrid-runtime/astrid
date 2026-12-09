@@ -114,7 +114,7 @@ jobs:
             "storage_mount::process_broker::pending_mount::tests::cleanup_channel_transfers_or_returns_the_original_custody"
             "storage_mount::process_broker::pending_mount::tests::cleanup_runtime_start_failure_keeps_fallback_counted"
             "storage_mount::process_broker::pending_mount::tests::lost_fallback_executor_reports_interrupted_projection_cleanup"
-            "storage_mount::process_broker::pending_mount::tests::cancelled_cleanup_waiter_reports_interruption_after_worker_handoff"
+            "storage_mount::process_broker::pending_mount::tests::cancelled_cleanup_waiter_keeps_worker_counted_after_handoff"
             "storage_mount::process_broker::process_cache_tests::uncounted_projection_release_does_not_wrap_or_evict"
             "storage_mount::process_broker::process_cache_tests::saturated_projection_reference_count_refuses_another_handle"
             "storage_mount::process_broker::process_cleanup::tests::cleanup_retries_after_failed_root_removal"

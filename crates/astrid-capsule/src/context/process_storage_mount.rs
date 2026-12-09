@@ -60,6 +60,27 @@ impl ProcessStorageMount {
         }
     }
 
+    /// Keep the supplied guard with the cleanup callback through completion.
+    ///
+    /// The completion function runs only after the callback returns. If
+    /// cleanup is abandoned or panics, the guard drops without that signal.
+    pub fn retain_cleanup_guard<G, Finish>(&mut self, guard: G, finish: Finish)
+    where
+        G: Send + 'static,
+        Finish: FnOnce(G) + Send + 'static,
+    {
+        let Some(cleanup) = self.cleanup.take() else {
+            finish(guard);
+            return;
+        };
+        self.cleanup = Some(Box::new(move || {
+            Box::pin(async move {
+                cleanup().await;
+                finish(guard);
+            })
+        }));
+    }
+
     /// Await provider unmount, lease revocation, and projection cleanup.
     ///
     /// The callback runs on a dedicated thread with its own current-thread

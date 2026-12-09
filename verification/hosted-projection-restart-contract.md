@@ -27,8 +27,11 @@ production adapter. It compares the identities of the delivered and
 recovered values. A second required test injects runtime construction
 failure in the worker and observes that shutdown waits for cleanup on a
 live fallback executor. The readiness signal relies on the native thread and
-channel semantics. A cleanup task dropped before observing completion
-records interruption before releasing its shutdown admission. The checked
+channel semantics. After callback handoff, the callback owns the kernel
+and shutdown admission through completion even when the waiter is cancelled.
+A native test holds the callback open after cancelling the waiter and
+checks that shutdown still waits. If the cleanup itself is dropped or
+panics before completion, the guard records interruption before release. The checked
 release function records interruption while the kernel is still held,
 drops cleanup's kernel reference, and then releases the original permit. Ordered
 shutdown reads that observation after draining and preserves the error in

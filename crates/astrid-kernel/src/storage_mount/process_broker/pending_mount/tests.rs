@@ -276,7 +276,7 @@ async fn lost_fallback_executor_reports_interrupted_projection_cleanup() {
 }
 
 #[tokio::test]
-async fn cancelled_cleanup_waiter_reports_interruption_after_worker_handoff() {
+async fn cancelled_cleanup_waiter_keeps_worker_counted_after_handoff() {
     let temporary = tempfile::tempdir().expect("temporary runtime home");
     let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
     let kernel = crate::test_kernel_with_home(home).await;
@@ -307,15 +307,15 @@ async fn cancelled_cleanup_waiter_reports_interruption_after_worker_handoff() {
         .expect("cleanup start signal");
     cleanup.abort();
     assert!(cleanup.await.expect_err("waiter cancelled").is_cancelled());
-    tokio::time::timeout(budget, kernel.runtime_work.close())
-        .await
-        .expect("cancelled waiter releases its admission");
-    assert!(
-        kernel
-            .projection_cleanup_interrupted
-            .load(std::sync::atomic::Ordering::Acquire),
-        "drain must observe interruption when the cancelled waiter cannot attest completion"
-    );
+    let mut drain = std::pin::pin!(kernel.runtime_work.close());
+    std::future::poll_fn(|cx| {
+        assert!(
+            drain.as_mut().poll(cx).is_pending(),
+            "shutdown must still count the detached callback"
+        );
+        std::task::Poll::Ready(())
+    })
+    .await;
 
     release_tx
         .send(())
@@ -324,4 +324,13 @@ async fn cancelled_cleanup_waiter_reports_interruption_after_worker_handoff() {
         .await
         .expect("detached cleanup finishes")
         .expect("cleanup completion signal");
+    tokio::time::timeout(budget, drain)
+        .await
+        .expect("completed callback releases its admission");
+    assert!(
+        !kernel
+            .projection_cleanup_interrupted
+            .load(std::sync::atomic::Ordering::Acquire),
+        "completed cleanup must not report interruption"
+    );
 }
