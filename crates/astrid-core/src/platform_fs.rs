@@ -490,21 +490,16 @@ pub fn read_private_file_with_directory_identity(
 ) -> io::Result<(DirectoryIdentity, Vec<u8>)> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt as _;
-
         let parent = path.parent().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "private file has no parent")
         })?;
-        let directory = open_directory_no_follow_unix(parent)?;
+        let directory = open_existing_directory_no_follow(parent)?;
         validate_open_private_directory_unix(&directory, parent)?;
         let mut file = open_file_in_directory_unix(&directory, path)?;
+        MountBoundary::new(&directory)?.validate(&file)?;
         validate_open_private_file_unix(&file, path)?;
         let bytes = read_private_bounded(&mut file, limit)?;
-        let metadata = directory.metadata()?;
-        Ok((
-            DirectoryIdentity::from_unix_inode(metadata.dev(), metadata.ino()),
-            bytes,
-        ))
+        Ok((directory_identity_of_unix(&directory)?, bytes))
     }
     #[cfg(windows)]
     {

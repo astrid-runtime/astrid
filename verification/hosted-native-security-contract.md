@@ -318,7 +318,9 @@ directories before issuing leases. Checked construction preserves each
 captured identity in its original role. The
 adapter supplies the UUID parse, start-identity validation, and native
 directory comparison. It obtains the directory identity and opens the
-bounded record under the same directory handle or Windows path guard. If
+bounded record under the same directory handle or Windows path guard. The
+Unix reader requires the full named parent to exist and checks that the
+opened receipt belongs to that parent's mount before reading its bytes. If
 the record matches, the checked confirmation passes that exact identity to
 the native recheck and preserves its result. The recheck reopens the named
 root and compares it to the identity from the held read. The checked boot decision classifies the host observation as
