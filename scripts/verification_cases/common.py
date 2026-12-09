@@ -398,6 +398,7 @@ INPUTS = [
     Path("verification/hosted_workspace_references.rs"),
     Path("verification/hosted_header_components.rs"),
     Path("verification/hosted_kv_root_publication.rs"),
+    Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
     Path("crates/astrid-capsule/src/context/workspace_commit.rs"),
     Path("verification/hosted_ephemeral_process.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/process/process_batch.rs"),

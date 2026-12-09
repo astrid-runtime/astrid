@@ -38,6 +38,22 @@ fn interrupted_projection_releases_original_custody<P, K, Record, DropOwner, Rel
     crate::mount_shutdown::release_projection_cleanup(permit, owner, false, record, drop_owner, release);
 }
 
+// The existing callback captures the exact guard and completion function.
+fn detached_callback_retains_the_original_admission<C, G, F, Wrap, Complete>(
+    slot: &mut Option<C>, guard: G, finish: F, wrap: Wrap, complete: Complete,
+)
+    where Wrap: FnOnce(C, G, F) -> C, Complete: FnOnce(G, F),
+    requires *old(slot) matches Some(callback) ==> wrap.requires((callback, guard, finish)),
+        old(slot).is_none() ==> complete.requires((guard, finish)),
+    ensures match *old(slot) {
+        Some(callback) => *final(slot) matches Some(wrapped)
+            && wrap.ensures((callback, guard, finish), wrapped),
+        None => final(slot).is_none() && complete.ensures((guard, finish), ()),
+    },
+{
+    crate::process_storage_cleanup_guard::retain(slot, guard, finish, wrap, complete);
+}
+
 // A bit per failing stage gives the report a distinguishable error value
 // for every combination of successful and failed shutdown operations.
 fn shutdown_failure_coverage(mount: bool, projection: bool, mcp: bool, pack: bool, close: bool)

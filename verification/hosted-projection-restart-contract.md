@@ -27,8 +27,11 @@ production adapter. It compares the identities of the delivered and
 recovered values. A second required test injects runtime construction
 failure in the worker and observes that shutdown waits for cleanup on a
 live fallback executor. The readiness signal relies on the native thread and
-channel semantics. After callback handoff, the callback owns the kernel
-and shutdown admission through completion even when the waiter is cancelled.
+channel semantics. The production guard wrapper passes the exact original
+callback, guard, and completion function to the native closure builder.
+After handoff, that callback owns the kernel and shutdown admission through
+completion even when the waiter is cancelled. The async closure and
+scheduler behavior remain native obligations.
 A native test holds the callback open after cancelling the waiter and
 checks that shutdown still waits. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked

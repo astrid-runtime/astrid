@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+mod cleanup_guard;
+
 #[cfg(not(target_family = "wasm"))]
 /// Awaitable process-projection teardown callback.
 pub type ProcessStorageMountCleanupFuture =
@@ -69,16 +71,20 @@ impl ProcessStorageMount {
         G: Send + 'static,
         Finish: FnOnce(G) + Send + 'static,
     {
-        let Some(cleanup) = self.cleanup.take() else {
-            finish(guard);
-            return;
-        };
-        self.cleanup = Some(Box::new(move || {
-            Box::pin(async move {
-                cleanup().await;
-                finish(guard);
-            })
-        }));
+        cleanup_guard::retain(
+            &mut self.cleanup,
+            guard,
+            finish,
+            |cleanup, guard, finish| {
+                Box::new(move || {
+                    Box::pin(async move {
+                        cleanup().await;
+                        finish(guard);
+                    })
+                })
+            },
+            |guard, finish| finish(guard),
+        );
     }
 
     /// Await provider unmount, lease revocation, and projection cleanup.
