@@ -33,6 +33,16 @@ def consumer_defects():
         ),
         Path("verification/hosted_mount_admission.rs"),
     )
+    yield (
+        "mount renewal can lose the replacement cutoff guarantees",
+        LEASE_CALLBACK,
+        lambda source: replace_once(
+            source,
+            "final(self).monotonic matches Some(cutoff) ==> next.ensures((), Some((cutoff, final(self).epoch_secs))),",
+            "true,",
+        ),
+        Path("verification/hosted_mount_admission.rs"),
+    )
     consumer = Path("verification/hosted_lease_model.rs")
     yield (
         "sealed mount listener loses exact refused stream closure",

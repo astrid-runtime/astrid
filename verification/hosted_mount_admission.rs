@@ -46,4 +46,34 @@ fn mount_gate_admits_only_a_live_deadline<T>(
     state.admit_permit(live, || -> (value: T) ensures value == selected { selected })
 }
 
+// Even a successful renewal by already admitted work cannot reopen a sealed gate.
+fn renewing_after_seal_cannot_admit_another_permit<T>(
+    state: &mut State,
+    deadline: &mut crate::storage_callback::IdleDeadline<u64>,
+    renewed: (u64, u64),
+    selected: T,
+) -> (permit: Option<T>)
+    requires
+        old(deadline).monotonic.is_some(),
+        old(deadline).epoch_secs > 0,
+        renewed.1 > 0,
+    ensures
+        permit.is_none(),
+        final(state).parts() == (true, old(state).parts().1),
+        final(deadline).monotonic == Some(renewed.0),
+        final(deadline).epoch_secs == renewed.1,
+{
+    state.close();
+    deadline.renew(true, Some(0),
+        || -> (replacement: Option<(u64, u64)>) ensures replacement == Some(renewed)
+        { Some(renewed) },
+    );
+    // Give the second request a valid clock observation despite the seal.
+    let sampled = crate::storage_callback::IdleDeadline {
+        monotonic: deadline.monotonic,
+        epoch_secs: deadline.epoch_secs,
+    };
+    mount_gate_admits_only_a_live_deadline(state, sampled, true, Some(0), selected)
+}
+
 }

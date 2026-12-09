@@ -407,7 +407,11 @@ capacity returns the selected permit and increments its count by one. A
 closed, expired, or saturated gate preserves its count and returns no permit.
 The composition feeds the sampled monotonic and wall deadlines into the same
 mint operation. The adapter supplies the native clock observations and holds
-the gate mutex while evaluating them. The proof also checks the fence transitions for sealing both before and
+the gate mutex while evaluating them. A separate checked composition allows
+an already-admitted operation to renew the deadline after sealing, then
+confirms that a subsequent live observation still cannot mint a new permit
+or change the sealed gate's count. The proof also checks the fence transitions
+for sealing both before and
 after the second admission. The regressions exercise cancellation of a
 blocking worker's waiter and cancellation of a revocation that is draining
 an admitted read.
