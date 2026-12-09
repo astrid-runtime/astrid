@@ -490,6 +490,7 @@ async fn failed_exit_observations_are_errors() {
 
 #[tokio::test]
 async fn stop_with_a_closed_monitor_keeps_the_unconfirmed_entry() {
+    use super::entry::Phase;
     use crate::engine::wasm::bindings::astrid::process1_1_0::host::ErrorCode;
 
     let registry = PersistentProcessRegistry::new(tokio::runtime::Handle::current());
@@ -500,18 +501,39 @@ async fn stop_with_a_closed_monitor_keeps_the_unconfirmed_entry() {
         .unwrap();
 
     let key = registry.resolve(&id, &principal, "cap").unwrap().key;
-    let (sender, receiver) = tokio::sync::watch::channel(None);
-    drop(sender);
-    registry.lock().get_mut(&key).unwrap().exit_rx = receiver;
+    // Abort the real monitor and await its close. That drops the exit sender
+    // without publishing an exit. A foreign channel would hide that path.
+    let monitor = {
+        let mut map = registry.lock();
+        let entry = map.get_mut(&key).unwrap();
+        std::mem::replace(&mut entry.monitor, tokio::spawn(async {}))
+    };
+    monitor.abort();
+    let _ = monitor.await;
 
     let result = registry.stop(&id, &principal, "cap", None).await;
-    assert!(matches!(result, Err(ErrorCode::Unknown(_))));
-    assert!(registry.lock().contains_key(&key));
+    match result {
+        Err(ErrorCode::Unknown(message)) => {
+            assert!(message.contains("exit channel closed"), "{message}");
+        },
+        other => panic!("closed monitor must not invent an exit: {other:?}"),
+    }
+    let core = registry
+        .lock()
+        .get(&key)
+        .expect("unconfirmed entry stays")
+        .core
+        .clone();
+    let state = core.lock().expect("core");
+    assert!(matches!(state.phase, Phase::Running));
+    assert!(state.exit.is_none());
+    drop(state);
     registry.shutdown();
 }
 
 #[tokio::test(start_paused = true)]
 async fn stop_timeout_keeps_the_unconfirmed_entry() {
+    use super::entry::Phase;
     use crate::engine::wasm::bindings::astrid::process1_1_0::host::ErrorCode;
 
     let registry = PersistentProcessRegistry::new(tokio::runtime::Handle::current());
@@ -521,14 +543,178 @@ async fn stop_timeout_keeps_the_unconfirmed_entry() {
         .spawn(params(&principal, "cap", child, stdout, stderr, pid, 1))
         .unwrap();
     let key = registry.resolve(&id, &principal, "cap").unwrap().key;
-    let (_sender, receiver) = tokio::sync::watch::channel(None);
-    registry.lock().get_mut(&key).unwrap().exit_rx = receiver;
+    // Pid 0 is refused before kill or killpg, so the real monitor and its
+    // channel stay open and both deadlines have to elapse. Aborting the
+    // monitor would close that channel and return before either deadline.
+    registry.lock().get_mut(&key).unwrap().os_pid = 0;
 
     let grace = Duration::from_secs(1);
     let started = tokio::time::Instant::now();
     let result = registry.stop(&id, &principal, "cap", Some(grace)).await;
     assert!(matches!(result, Err(ErrorCode::WaitTimeout)));
     assert!(started.elapsed() >= grace + super::MAX_STOP_GRACE);
-    assert!(registry.lock().contains_key(&key));
+    let core = registry
+        .lock()
+        .get(&key)
+        .expect("unconfirmed entry stays")
+        .core
+        .clone();
+    let state = core.lock().expect("core");
+    assert!(matches!(state.phase, Phase::Running));
+    assert!(state.exit.is_none());
+    drop(state);
     registry.shutdown();
+}
+
+/// Child placed in the leader's process group. `Drop` kills that pid only,
+/// never the group, then reaps it.
+#[cfg(unix)]
+struct GroupMember(std::process::Child);
+
+#[cfg(unix)]
+impl GroupMember {
+    fn pid(&self) -> i32 {
+        i32::try_from(self.0.id()).expect("member pid")
+    }
+
+    fn alive(&self) -> bool {
+        nix::sys::signal::kill(nix::unistd::Pid::from_raw(self.pid()), None).is_ok()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for GroupMember {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Spawn a process-group leader, join a second child to that group, then
+/// reap the leader before the registry monitor can observe it.
+#[cfg(unix)]
+fn reaped_leader_with_group_member() -> (
+    tokio::process::Child,
+    tokio::process::ChildStdout,
+    tokio::process::ChildStderr,
+    u32,
+    GroupMember,
+) {
+    use std::os::unix::process::CommandExt as _;
+
+    let mut leader_cmd = std::process::Command::new("sleep");
+    leader_cmd
+        .arg("60")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let mut leader = tokio::process::Command::from(leader_cmd);
+    leader.kill_on_drop(true);
+    let mut leader = leader.spawn().expect("spawn group leader");
+    let leader_pid = leader.id().expect("leader pid");
+    let stdout = leader.stdout.take().expect("stdout");
+    let stderr = leader.stderr.take().expect("stderr");
+    let leader_pgid = i32::try_from(leader_pid).expect("leader pid");
+
+    let mut member_cmd = std::process::Command::new("sleep");
+    member_cmd
+        .arg("60")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(leader_pgid);
+    let member = GroupMember(member_cmd.spawn().expect("spawn group member"));
+    let member_pid = nix::unistd::Pid::from_raw(member.pid());
+    let pgid = nix::unistd::getpgid(Some(member_pid)).expect("member pgid");
+    assert_eq!(
+        pgid.as_raw(),
+        leader_pgid,
+        "member must share the leader group"
+    );
+
+    // Reap the leader out from under the `Child` so the monitor's wait fails
+    // instead of recording an exit. Kill the pid, not the group.
+    let leader_nix = nix::unistd::Pid::from_raw(leader_pgid);
+    nix::sys::signal::kill(leader_nix, nix::sys::signal::Signal::SIGKILL).expect("kill leader");
+    nix::sys::wait::waitpid(leader_nix, None).expect("reap leader");
+    assert!(
+        member.alive(),
+        "reaping the leader must not signal its group"
+    );
+    (leader, stdout, stderr, leader_pid, member)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn lost_monitor_is_terminal_and_does_not_signal() {
+    use super::entry::Phase;
+    use crate::engine::wasm::bindings::astrid::process1_1_0::host::{
+        ErrorCode, ProcessPhase, ProcessSignal,
+    };
+
+    const LOST: &str = "persistent process monitor lost the child";
+
+    let registry = PersistentProcessRegistry::new(tokio::runtime::Handle::current());
+    let principal = PrincipalId::new("owner").unwrap();
+    let (child, stdout, stderr, pid, member) = reaped_leader_with_group_member();
+    let id = registry
+        .spawn(params(&principal, "cap", child, stdout, stderr, pid, 1))
+        .unwrap();
+    let key = registry.resolve(&id, &principal, "cap").unwrap().key;
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let phase = registry
+                .resolve(&id, &principal, "cap")
+                .unwrap()
+                .core
+                .lock()
+                .unwrap()
+                .phase;
+            if phase == Phase::Unobserved {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("monitor wait failure becomes unobserved");
+
+    let core = registry.resolve(&id, &principal, "cap").unwrap().core;
+    {
+        let state = core.lock().unwrap();
+        assert!(matches!(state.phase, Phase::Unobserved));
+        assert!(state.exit.is_none());
+    }
+    assert_eq!(registry.total_live(), 0);
+    let info = registry.status(&id, &principal, "cap").unwrap();
+    assert!(info.os_pid.is_none());
+    assert!(info.exit.is_none());
+    assert!(matches!(info.phase, ProcessPhase::Exited));
+    assert!(member.alive());
+
+    registry
+        .signal(&id, &principal, "cap", ProcessSignal::Term)
+        .unwrap();
+    assert!(member.alive());
+
+    let waited = registry
+        .wait(&id, &principal, "cap", Duration::from_secs(1))
+        .await;
+    assert!(matches!(waited, Err(ErrorCode::Unknown(message)) if message == LOST));
+    let stopped = registry.stop(&id, &principal, "cap", None).await;
+    assert!(matches!(stopped, Err(ErrorCode::Unknown(message)) if message == LOST));
+    assert!(registry.lock().contains_key(&key));
+    {
+        let state = core.lock().unwrap();
+        assert!(state.exit.is_none());
+        assert!(matches!(state.phase, Phase::Unobserved));
+    }
+    registry.release(&id, &principal, "cap").unwrap();
+    assert!(matches!(
+        registry.status(&id, &principal, "cap"),
+        Err(ErrorCode::NoSuchProcess)
+    ));
+    assert!(member.alive());
 }
