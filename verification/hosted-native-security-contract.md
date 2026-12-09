@@ -814,9 +814,9 @@ gate and current deadline observation permit it. It then forwards the
 transport result unchanged or obtains the terminal refusal from the
 denial adapter. The native caller maps that refusal to permission denied
 and supplies the mapped gate, clock sample and socket poll. The proof
-feeds the supplied clock sample through the same checked observe-and-poll
-operation used by the native expiry adapter under its mutex. A sealed
-gate leaves the deadline untouched. An expired observation on an open gate
+passes the supplied clock sample and bound reply poll to the same checked
+observe-and-poll operation used by the native expiry adapter under its
+mutex. A sealed gate leaves the deadline untouched. An expired observation on an open gate
 clears the monotonic cutoff and withholds the reply.
 
 The listener cancellation regression holds an admitted filesystem mutation

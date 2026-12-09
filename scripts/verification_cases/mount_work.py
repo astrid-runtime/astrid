@@ -52,11 +52,11 @@ def consumer_defects():
         Path("verification/hosted_mount_listener.rs"),
     )
     yield (
-        "mount reply skips observing the sampled deadline",
+        "mount reply substitutes a different deadline sample",
         Path("verification/hosted_mount_listener.rs"),
         lambda source: replace_once(source,
-            "deadline.observe_then_poll(within_idle, now, || ()).is_some()",
-            "true"),
+            "    let observed = if open {\n        deadline.observe_then_poll(within_idle, now,",
+            "    let observed = if open {\n        deadline.observe_then_poll(true, Some(0),"),
         Path("verification/hosted_mount_listener.rs"),
     )
     yield (

@@ -333,11 +333,22 @@ fn mount_success_samples_deadline<Q, R, Poll, Deny>(
         },
         state.parts().0 ==> deny.ensures((), result),
 {
+    use crate::mount_wire_reply::StorageFilesystemOutcomeV2 as Outcome;
+    use crate::storage_callback::{BoundReply, transport_poll_result};
+    let (selected, (correlation, payload)) =
+        BoundReply::new(lease, (request, Outcome::Success(outcome))).into_parts();
+    let requires_live = payload.requires_live_lease(stale_message);
+    assert(requires_live);
+
     let open = state.while_open(|| ()).is_some();
-    let live = if open {
-        deadline.observe_then_poll(within_idle, now, || ()).is_some()
-    } else { false };
-    bound_mount_success_transport_result(state, lease, request, outcome, live, stale_message, poll, deny)
+    let observed = if open {
+        deadline.observe_then_poll(within_idle, now,
+            || -> (value: R)
+                ensures poll.ensures((selected, correlation, Outcome::Success(outcome)), value)
+            { poll(selected, correlation, payload) },
+        )
+    } else { None };
+    transport_poll_result(observed, deny)
 }
 
 }
