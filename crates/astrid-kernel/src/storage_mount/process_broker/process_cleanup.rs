@@ -88,10 +88,18 @@ pub(super) async fn cleanup_projection_state(
         tracing::error!("kernel shut down before process storage projection leases were revoked");
         return false;
     };
-    let Some(revoked) =
-        cleanup_progress::revoked(&unmounted, revoke_projection_leases(&kernel, &state).await)
-    else {
-        return false;
+    let revocation =
+        retire_projection_mounts(&kernel, state.branch_id, state.owner_id, state.shared_id).await;
+    let revoked = match cleanup_progress::revoked(&unmounted, revocation) {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            tracing::error!(
+                principal = %state.principal,
+                %error,
+                "failed to retire process storage projection leases; retaining resources"
+            );
+            return false;
+        },
     };
     let removed =
         cleanup_progress::remove_root(&revoked, state.mount_root.as_path(), |root: &Path| {
@@ -178,20 +186,6 @@ fn projection_mountpoints(state: &ProjectionCleanupState) -> impl Iterator<Item 
                 .as_ref()
                 .map(|provider| provider.mountpoint.as_path()),
         )
-}
-
-async fn revoke_projection_leases(kernel: &Kernel, state: &ProjectionCleanupState) -> bool {
-    match retire_projection_mounts(kernel, state.branch_id, state.owner_id, state.shared_id).await {
-        Ok(()) => true,
-        Err(error) => {
-            tracing::error!(
-                principal = %state.principal,
-                %error,
-                "failed to retire process storage projection leases; retaining resources"
-            );
-            false
-        },
-    }
 }
 
 async fn ensure_unmounted(mountpoint: &Path) -> Result<(), String> {

@@ -48,12 +48,16 @@ pub(super) fn unmounted(
     if observed.complete { Some(UnmountedProjection { _private: () }) } else { None }
 }
 
-pub(super) fn revoked(
-    _previous: &UnmountedProjection, observed: bool,
-) -> (step: Option<RevokedProjection>)
-    ensures step.is_some() == observed,
+pub(super) fn revoked<E>(
+    _previous: &UnmountedProjection, observed: Result<(), E>,
+) -> (step: Result<RevokedProjection, E>)
+    ensures match observed {
+        Ok(()) => step.is_ok(),
+        Err(error) => step == Err(error),
+    },
 {
-    if observed { Some(RevokedProjection { _private: () }) } else { None }
+    observed?;
+    Ok(RevokedProjection { _private: () })
 }
 
 pub(super) fn remove_root<P: ?Sized, E, Remove: FnOnce(&P) -> Result<(),E>>(
@@ -135,7 +139,7 @@ fn cleanup_requires_each_native_observation(
     let mut detachment = DetachmentCheck::new();
     detachment.observe(&if mounts { Ok(()) } else { Err(()) });
     let Some(step) = unmounted(&step, detachment) else { return false; };
-    let Some(step) = revoked(&step, leases) else { return false; };
+    let Ok(step) = revoked(&step, if leases { Ok(()) } else { Err(()) }) else { return false; };
     remove_root(&step, &root, |observed: &bool| -> (out: Result<(),()>)
         ensures out.is_ok() == *observed
     { if *observed { Ok(()) } else { Err(()) } }).is_ok()

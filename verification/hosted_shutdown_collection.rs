@@ -253,6 +253,32 @@ fn poll_restart_credential_refusal(
     )
 }
 
+// A mismatched retirement receipt is still a refusal at root cleanup.
+fn mismatched_projection_retirement_cannot_remove_root(
+    detached: &crate::process_cleanup_progress::UnmountedProjection,
+    expected: u64, received: u64, mismatch: String,
+) -> (outcome: Result<(), String>)
+    requires expected != received,
+    ensures outcome == Err(mismatch),
+{
+    use crate::process_cleanup_progress::{revoked, remove_root};
+    let mut failures = Vec::new();
+    let receipt = crate::mount_shutdown::check_retirement(
+        &expected, Ok(received),
+        |id: &u64| -> (subject: u64) ensures subject == *id { *id },
+        || -> (error: String) ensures error == mismatch { mismatch },
+    );
+    crate::mount_shutdown::record_retirement(&mut failures, receipt);
+    let retirement = crate::mount_shutdown::finish_retirement(failures,
+        |mut errors: Vec<String>| -> (error: String)
+            requires errors@ == seq![mismatch]
+            ensures error == mismatch
+        { errors.pop().unwrap() },
+    );
+    let receipt = revoked(detached, retirement)?;
+    remove_root(&receipt, &expected, |_| Ok(()))
+}
+
 // Model an arbitrary sequence of completed retirements. Later successes
 // cannot erase failures, which reach the shutdown reporter in input order.
 fn mount_retirement_failure_order<E: Copy, Report: FnOnce(Vec<E>) -> String>(
