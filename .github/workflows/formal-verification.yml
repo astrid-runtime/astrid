@@ -138,12 +138,17 @@ jobs:
         run: |
           test_binary=$(cargo test --locked -p astrid-capsule --lib --no-run --message-format=json |
             python3 scripts/ci/cargo_test_executable.py astrid_capsule)
-          before_ready="context::process_storage_mount_tests::cancellation_before_worker_readiness_runs_the_guarded_drop_fallback"
+          required=(
+            "context::process_storage_mount_tests::cancellation_before_worker_readiness_runs_the_guarded_drop_fallback"
+            "context::process_storage_mount_tests::mount_drop_cleanup_survives_a_caller_runtime_that_never_polls"
+          )
           discovered=$("$test_binary" --list)
-          if ! grep -Fxq -- "$before_ready: test" <<< "$discovered"; then
-            echo "::error::Projection cleanup readiness test was not discovered: $before_ready"
-            exit 1
-          fi
+          for test in "${required[@]}"; do
+            if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
+              echo "::error::Required projection cleanup test was not discovered: $test"
+              exit 1
+            fi
+          done
           "$test_binary" context::process_storage_mount_tests::
 
       - name: Check native restart drains before publication

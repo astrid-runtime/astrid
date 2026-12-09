@@ -32,8 +32,13 @@ callback, guard, and completion function to the native closure builder.
 The mount owns this callback while waiting for worker readiness. A native
 regression polls the production close path with readiness withheld, cancels
 it, then observes callback and guard completion through the drop fallback
-with no delivery to the worker. The checked channel decision
-returns that same guarded callback to inline cleanup if the worker is unready
+with no delivery to the worker. The mount's drop fallback attempts a dedicated
+thread first and transfers the original guarded callback with the checked
+handoff. If thread or runtime creation fails, it tries the captured caller
+runtime when available. The native regression drops an entered caller
+runtime without polling it and observes cleanup and guard completion.
+Progress requires at least one executor to be available. The checked channel
+decision returns that same guarded callback to inline cleanup if the worker is unready
 or disconnects. The checked worker sequence
 passes the exact received callback to execution and reports its exact
 outcome. The native executor catches panics and drops its runtime before

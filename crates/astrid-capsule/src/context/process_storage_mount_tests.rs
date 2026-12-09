@@ -90,6 +90,33 @@ async fn close_propagates_a_cleanup_panic_to_its_waiter() {
 }
 
 #[test]
+fn mount_drop_cleanup_survives_a_caller_runtime_that_never_polls() {
+    let (finished, completion) = std::sync::mpsc::channel();
+    let (released, release) = std::sync::mpsc::channel();
+    let mut mount = ProcessStorageMount::new("workspace".into(), "home".into(), move || {
+        finished.send(()).expect("report cleanup");
+    });
+    mount.retain_cleanup_guard(released, |released| {
+        released.send(()).expect("report guard completion");
+    });
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("caller runtime");
+    {
+        let _entered = runtime.enter();
+        drop(mount);
+    }
+    // A task submitted to the caller's runtime never gets a poll.
+    drop(runtime);
+
+    let budget = std::time::Duration::from_secs(3);
+    expect_std_signal(completion.recv_timeout(budget), "independent cleanup");
+    expect_std_signal(release.recv_timeout(budget), "guard completion");
+}
+
+#[test]
 fn mount_cleanup_survives_drop_of_the_caller_runtime() {
     let (started_tx, started_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = tokio::sync::oneshot::channel();
