@@ -67,6 +67,25 @@ fn disconnected_capsule_cleanup_recovers_original_callback<C, G>(
     )
 }
 
+// A returned callback still carries its original admission when no runtime can start.
+fn failed_capsule_delivery_preserves_guard_through_drop_fallback<C, G, R, Fallback>(
+    callback: C, guard: G, worker_started: bool, fallback: Fallback,
+)
+    where Fallback: FnOnce((C, G)),
+    requires fallback.requires(((callback, guard),)),
+    ensures fallback.ensures(((callback, guard),), ()),
+{
+    let retained = crate::process_storage_cleanup_guard::deliver(
+        (callback, guard),
+        worker_started,
+        |owned: (C, G)| -> (sent: Result<(), (C, G)>) ensures sent == Err(owned) { Err(owned) },
+    );
+    assert(retained.is_some());
+    crate::process_storage_cleanup_guard::execute_drop(
+        retained.unwrap(), None::<R>, |_: R, _: (C, G)| {}, fallback,
+    );
+}
+
 // A bit per failing stage gives the report a distinguishable error value
 // for every combination of successful and failed shutdown operations.
 fn shutdown_failure_coverage(mount: bool, projection: bool, mcp: bool, pack: bool, close: bool)

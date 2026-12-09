@@ -40,7 +40,8 @@ native fallback tries the captured caller runtime when available. The native reg
 runtime without polling it and observes cleanup and guard completion.
 A second native regression forces worker runtime construction to fail and
 observes cleanup running on the captured caller thread. Progress requires at
-least one executor to be available. The checked channel
+least one executor to be available. The composed proof follows the original
+callback and guard from failed delivery through selection of the local fallback. The checked channel
 decision returns that same guarded callback to inline cleanup if the worker is unready
 or disconnects. The checked worker sequence
 passes the exact received callback to execution and reports its exact
