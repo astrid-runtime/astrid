@@ -717,8 +717,10 @@ future registers for notification before observing the drained state.
 Administrative sync and filesystem callback dispatch move their owned
 callback permit into the same worker as the selected effect and its
 serialization guard. The checked worker contract preserves that pair
-through invocation of the sink. Volume queries carry the same kind of
-callback permit with the issued backing, without a serialization guard.
+through invocation of the sink. Volume queries carry the callback permit
+with the issued backing and use no serialization guard. The checked worker
+composition returns that exact backing to the volume reader only when the
+retained callback permit and fresh effect permit match the selected lease.
 Callback and backend entry sample expiry under the same work-gate mutex
 that counts admission. The checked transition preserves the count when the
 gate is sealed or the lease has expired. All three workers use checked

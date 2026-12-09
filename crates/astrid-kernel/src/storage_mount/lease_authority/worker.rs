@@ -143,10 +143,13 @@ impl<G, E> Worker<G, E> {
                 && sink.requires((&permit, &self.binding().0, self.binding().1)),
         ensures
             acquire.ensures((&self.binding().1,), result.0@),
-            result.0@.is_none() ==> result.1.is_none(),
+            match result.0@ {
+                Some(permit) => matches.ensures((&permit, &self.binding().1), result.1.is_some()),
+                None => result.1.is_none(),
+            },
             match (result.0@, result.1) {
-                (Some(permit), Some(value)) => matches.ensures((&permit, &self.binding().1), true)
-                    && sink.ensures((&permit, &self.binding().0, self.binding().1), value),
+                (Some(permit), Some(value)) =>
+                    sink.ensures((&permit, &self.binding().0, self.binding().1), value),
                 _ => true,
             },
     {

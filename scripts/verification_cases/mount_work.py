@@ -12,6 +12,14 @@ def consumer_defects():
         Path("verification/hosted_runtime_work.rs"),
     )
     yield (
+        "mount volume worker loses the fresh permit match outcome",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(source,
+            "Some(permit) => matches.ensures((&permit, &self.binding().1), result.1.is_some()),",
+            "Some(_) => true,"),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
         "mount admission loses the minted permit identity",
         Path("crates/astrid-kernel/src/runtime_work/state.rs"),
         lambda source: replace_once(

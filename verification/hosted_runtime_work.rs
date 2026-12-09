@@ -868,18 +868,6 @@ fn expire_nonconstant_mount_failure<T, P, L>(
     crate::storage_callback::poll_reply(requires_live, poll, expired)
 }
 
-// Volume queries have no serialization guard. The counted callback permit
-// still travels with the issued backing through the synchronous sink.
-fn mount_volume_retains_admission<P, B, R, F>(
-    permit: P, backing: B, sink: F,
-) -> (result: R)
-    where F: FnOnce(&P, B) -> R,
-    requires sink.requires((&permit, backing)),
-    ensures sink.ensures((&permit, backing), result),
-{
-    crate::worker::Worker::new(permit, backing).run(sink)
-}
-
 // Model the ownership of one already-counted diagnostic after handoff.
 // Rust supplies the two Arc references in the native router and worker.
 struct DiagnosticOwners {

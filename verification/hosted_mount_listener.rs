@@ -194,4 +194,36 @@ fn admitted_connection_closes_its_stream_before_releasing_its_permit(
     true
 }
 
+// Volume queries have no serialization guard. Both permits must belong
+// to this lease before the worker can read from its selected backing.
+fn mount_volume_checks_both_permits(
+    lease: u64, backing: u64, callback: u64, fresh: Option<u64>,
+) -> (result: Option<(u64, u64)>)
+    ensures result == if callback == lease && fresh == Some(lease) {
+        Some((lease, backing))
+    } else { None },
+{
+    let selected = (lease, backing);
+    let worker = crate::worker::Worker::new((), selected).retain_matching(
+        callback,
+        |permit: &u64, selected: &(u64, u64)| -> (matches: bool)
+            ensures matches == (*permit == selected.0)
+        { *permit == selected.0 },
+    )?;
+    let (_, result) = worker.acquire_and_run(
+        |selected: &(u64, u64)| -> (admission: Option<u64>)
+            requires *selected == (lease, backing)
+            ensures admission == fresh
+        { fresh },
+        |permit: &u64, selected: &(u64, u64)| -> (matches: bool)
+            ensures matches == (*permit == selected.0)
+        { *permit == selected.0 },
+        |_: &u64, held: &((), u64), selected: (u64, u64)| -> (read: (u64, u64))
+            requires held.1 == callback, selected == (lease, backing)
+            ensures read == selected
+        { selected },
+    );
+    result
+}
+
 }
