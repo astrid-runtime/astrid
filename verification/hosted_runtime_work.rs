@@ -467,7 +467,7 @@ fn refuse_mismatched_mount_drain<T>(callback_gate: &State, connection_gate: &Sta
 
 // Follow the native receipt path from the two observed gates through slot
 // identity, cleanup and confirmed removal under the issue lock.
-fn native_mount_revocation_receipt<V>(
+pub(super) fn native_mount_revocation_receipt<V>(
     callbacks: &State, connections: &State, callback_matches: bool, connection_matches: bool,
     id: u64, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
     drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool, removal_error: String,

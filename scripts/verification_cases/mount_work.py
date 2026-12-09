@@ -225,6 +225,16 @@ def consumer_defects():
         consumer,
     )
     yield (
+        "mount revocation response loses its exact refusal",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(
+            source,
+            "Err(error) => refuse.ensures((error,), reply),",
+            "Err(_) => true,",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
         "mount receipt loses the confirmed registry removal requirement",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda source: replace_once(

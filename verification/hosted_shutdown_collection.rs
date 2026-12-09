@@ -61,6 +61,33 @@ fn render_explicit_revocation<E: Copy>(
     )
 }
 
+// A fully drained mount whose registry removal is unconfirmed produces
+// the exact administrative refusal, even after physical cleanup succeeds.
+fn render_unconfirmed_native_revocation<V>(
+    callbacks: &crate::runtime_work_state::State,
+    connections: &crate::runtime_work_state::State,
+    requested: u64, lease: u64, exit: &Result<V, ()>, removal_error: String,
+) -> (reply: Result<u64, String>)
+    requires callbacks.parts() == (true, 0usize),
+        connections.parts() == (true, 0usize), exit.is_err(),
+    ensures reply == Err(removal_error),
+{
+    let receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
+        callbacks, connections, true, true, requested, lease, lease, exit, Some(lease),
+        String::new(), String::new(), Ok(()), false, removal_error,
+    );
+    let checked = crate::mount_shutdown::check_retirement(
+        &requested, receipt,
+        |id: &u64| -> (subject: u64) ensures subject == *id { *id },
+        String::new,
+    );
+    crate::mount_retirement::render_revocation(
+        checked,
+        |id: u64| -> (reply: Result<u64, String>) ensures reply == Ok(id) { Ok(id) },
+        |error: String| -> (reply: Result<u64, String>) ensures reply == Err(error) { Err(error) },
+    )
+}
+
 // Model an arbitrary sequence of completed retirements. Later successes
 // cannot erase failures, which reach the shutdown reporter in input order.
 fn mount_retirement_failure_order<E: Copy, Report: FnOnce(Vec<E>) -> String>(
