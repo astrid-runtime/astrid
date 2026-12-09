@@ -7,6 +7,12 @@ from .common import edit_function, replace_once
 def defects():
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "Projection detachment accepts missing Fleet evidence",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
+        lambda text: replace_once(text, " && previous.shared_issued == shared.is_some() {", " {"),
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
+    )
+    yield (
         "Detached projection lease selection loses its original subject",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
         lambda text: replace_once(text, "        ensures *subject == self.root(),", "        ensures true,"),
@@ -17,8 +23,8 @@ def defects():
         Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
         lambda text: replace_once(
             text,
-            "        step matches Some(receipt) ==> receipt.root() == root,",
-            "        true,",
+            "        step matches Some(receipt) ==> receipt.root() == root && receipt.has_shared() == shared.is_some(),",
+            "        step matches Some(receipt) ==> receipt.has_shared() == shared.is_some(),",
         ),
         Path("verification/hosted_projection_diagnostic.rs"),
     )
@@ -335,8 +341,8 @@ def defects():
         Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
         lambda source: replace_once(
             source,
-            "    if workspace.is_ok() && owner.is_ok() && shared_detached {",
-            "    if owner.is_ok() && shared_detached {",
+            "    if workspace.is_ok() && owner.is_ok() && shared_detached && previous.shared_issued == shared.is_some() {",
+            "    if owner.is_ok() && shared_detached && previous.shared_issued == shared.is_some() {",
         ),
         Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
     )

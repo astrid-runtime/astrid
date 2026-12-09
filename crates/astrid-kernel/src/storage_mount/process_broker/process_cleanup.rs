@@ -172,7 +172,7 @@ async fn unmount_projection_mounts(
         Some(provider) => Some(unmount_projection_mountpoint(&provider.mountpoint).await),
         None => None,
     };
-    cleanup_progress::unmounted(stopped, &workspace, &owner, shared)
+    cleanup_progress::unmounted(stopped, &workspace, &owner, shared.as_ref())
 }
 
 async fn unmount_projection_mountpoint(mountpoint: &Path) -> Result<(), String> {

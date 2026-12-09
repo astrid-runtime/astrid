@@ -3,12 +3,13 @@ use vstd::prelude::*;
 
 verus! {
 
-pub(super) struct StoppedProviders<R> { root: R }
+pub(super) struct StoppedProviders<R> { root: R, shared_issued: bool }
 pub(super) struct UnmountedProjection<R> { root: R }
 pub(super) struct RevokedProjection<R> { root: R }
 
 impl<R> StoppedProviders<R> {
     pub(super) closed spec fn root(&self) -> R { self.root }
+    pub(super) closed spec fn has_shared(&self) -> bool { self.shared_issued }
 }
 
 impl<R> UnmountedProjection<R> {
@@ -36,10 +37,10 @@ pub(super) fn publication_state<E>(observed: Result<(), E>) -> (state: (bool, Re
 pub(super) fn stopped<R>(root: R, workspace: bool, owner: bool, shared: Option<bool>)
     -> (step: Option<StoppedProviders<R>>)
     ensures step.is_some() == (workspace && owner && shared != Some(false)),
-        step matches Some(receipt) ==> receipt.root() == root,
+        step matches Some(receipt) ==> receipt.root() == root && receipt.has_shared() == shared.is_some(),
 {
     if workspace && owner && shared != Some(false) {
-        Some(StoppedProviders { root })
+        Some(StoppedProviders { root, shared_issued: shared.is_some() })
     } else {
         None
     }
@@ -48,14 +49,15 @@ pub(super) fn stopped<R>(root: R, workspace: bool, owner: bool, shared: Option<b
 /// Require a positive detachment observation for every issued provider role.
 pub(super) fn unmounted<R, E>(
     previous: StoppedProviders<R>, workspace: &Result<(), E>, owner: &Result<(), E>,
-    shared: Option<Result<(), E>>,
+    shared: Option<&Result<(), E>>,
 ) -> (step: Option<UnmountedProjection<R>>)
     ensures step.is_some() == (workspace.is_ok() && owner.is_ok()
+            && previous.has_shared() == shared.is_some()
             && (shared matches Some(observation) ==> observation.is_ok())),
         step matches Some(receipt) ==> receipt.root() == previous.root(),
 {
     let shared_detached = match shared { Some(observation) => observation.is_ok(), None => true };
-    if workspace.is_ok() && owner.is_ok() && shared_detached {
+    if workspace.is_ok() && owner.is_ok() && shared_detached && previous.shared_issued == shared.is_some() {
         Some(UnmountedProjection { root: previous.root })
     } else {
         None
@@ -161,7 +163,8 @@ fn cleanup_requires_each_native_observation(
 {
     let Some(step) = stopped(&root, workspace, owner, shared) else { return false; };
     let workspace_mount = if mounts { Ok(()) } else { Err(()) };
-    let Some(step) = unmounted(step, &workspace_mount, &Ok(()), None) else { return false; };
+    let shared_mount = if shared.is_some() { Some(Ok(())) } else { None };
+    let Some(step) = unmounted(step, &workspace_mount, &Ok(()), shared_mount.as_ref()) else { return false; };
     let Ok(step) = revoked(step, if leases { Ok(()) } else { Err(()) }) else { return false; };
     let removed = remove_root(step, |observed: &bool| -> (out: Result<(),()>)
         ensures out.is_ok() == *observed

@@ -291,9 +291,19 @@ fn all_projection_mounts_must_detach(
     workspace: Result<(), u64>, home: Result<(), u64>, shared: Option<Result<(), u64>>,
 ) -> (admitted: bool)
     ensures admitted == (workspace.is_ok() && home.is_ok()
+        && providers.has_shared() == shared.is_some()
         && (shared matches Some(observation) ==> observation.is_ok())),
 {
-    crate::process_cleanup_progress::unmounted(providers, &workspace, &home, shared).is_some()
+    crate::process_cleanup_progress::unmounted(providers, &workspace, &home, shared.as_ref()).is_some()
+}
+
+// Missing Fleet evidence cannot be mistaken for a projection without Fleet.
+fn issued_fleet_mount_needs_an_observation(root: u64) -> (admitted: bool)
+    ensures !admitted,
+{
+    use crate::process_cleanup_progress::{stopped, unmounted};
+    let providers = stopped(root, true, true, Some(true)).unwrap();
+    unmounted(providers, &Ok::<(), ()>(()), &Ok(()), None).is_some()
 }
 
 // Stop, detachment and revocation carry the original root into native removal.
@@ -317,8 +327,10 @@ fn detached_projection_keeps_exact_lease_roles(
     ensures ids@[0] == Some(workspace), ids@[1] == owner, ids@[2] == shared,
 {
     use crate::process_cleanup_progress::{stopped, unmounted};
-    let stopped = stopped((root, workspace, owner, shared), true, true, None).unwrap();
-    let detached = unmounted(stopped, &Ok::<(), ()>(()), &Ok(()), None).unwrap();
+    let shared_stop = if shared.is_some() { Some(true) } else { None };
+    let shared_detach = if shared.is_some() { Some(Ok(())) } else { None };
+    let stopped = stopped((root, workspace, owner, shared), true, true, shared_stop).unwrap();
+    let detached = unmounted(stopped, &Ok::<(), ()>(()), &Ok(()), shared_detach.as_ref()).unwrap();
     let subject = detached.subject();
     crate::mount_shutdown::projection_ids(subject.1, subject.2, subject.3)
 }

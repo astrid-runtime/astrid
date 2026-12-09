@@ -317,7 +317,9 @@ The stop receipt captures the original root and the workspace, owner,
 and optional Fleet lease IDs under the cleanup lock. Detachment passes
 those exact IDs to lease retirement. On success the receipt also passes
 the original root to native removal. The detachment gate requires separate successful workspace and owner
-observations, and also requires the Fleet observation when present. The
+observations. The stop receipt records whether the Fleet provider was
+present, so the detachment gate refuses missing Fleet evidence for that
+projection and refuses a mismatched extra observation. The
 native code obtains those observations from the corresponding mountpoints
 and OS adapters.
 
