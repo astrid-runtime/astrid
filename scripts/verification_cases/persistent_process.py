@@ -237,6 +237,16 @@ def defects():
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
+        "Windows junction unlink loses the inspected mountpoint",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
+        lambda source: replace_once(
+            source,
+            "        || (inspect.ensures((mountpoint,), Ok(true)) && unlink.ensures((mountpoint,), result)),",
+            "        || inspect.ensures((mountpoint,), Ok(true)),",
+        ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "provider observation loses the projection cleanup fence",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
         lambda source: replace_once(

@@ -52,6 +52,25 @@ pub(super) fn after_unmount_error<E>(still_mounted: bool, error: E) -> (result: 
     if still_mounted { Err(error) } else { Ok(()) }
 }
 
+/// Unlink only the mountpoint inspected as an active reparse point.
+#[cfg(any(windows, verus_keep_ghost))]
+pub(super) fn unlink_if_active<P: ?Sized, E, Inspect, Unlink>(
+    mountpoint: &P, inspect: Inspect, unlink: Unlink,
+) -> (result: Result<(), E>)
+    where Inspect: FnOnce(&P) -> Result<bool, E>, Unlink: FnOnce(&P) -> Result<(), E>,
+    requires inspect.requires((mountpoint,)),
+        inspect.ensures((mountpoint,), Ok(true)) ==> unlink.requires((mountpoint,)),
+    ensures (inspect.ensures((mountpoint,), Ok(false)) && result == Ok(()))
+        || (result matches Err(error) && inspect.ensures((mountpoint,), Err(error)))
+        || (inspect.ensures((mountpoint,), Ok(true)) && unlink.ensures((mountpoint,), result)),
+{
+    match inspect(mountpoint) {
+        Ok(false) => Ok(()),
+        Err(error) => Err(error),
+        Ok(true) => unlink(mountpoint),
+    }
+}
+
 pub(super) enum UnmountPoll { Complete, Expired, Pending }
 
 pub(super) fn poll_unmount(still_mounted: bool, deadline_elapsed: bool) -> (next: UnmountPoll)

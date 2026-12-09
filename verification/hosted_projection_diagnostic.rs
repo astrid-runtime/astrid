@@ -118,6 +118,28 @@ fn failed_provider_observation_installs_projection_cleanup_fence<E>(error: E)
     crate::process_cleanup_progress::publication_state(Err(error))
 }
 
+// The Windows unlink is reached only after inspecting this same path.
+fn junction_unlink_keeps_inspected_mountpoint<E, Unlink>(
+    path: u64, inspected: Result<bool, E>, unlink: Unlink,
+) -> (result: Result<(), E>)
+    where Unlink: FnOnce(&u64) -> Result<(), E>,
+    requires inspected == Ok(true) ==> unlink.requires((&path,)),
+    ensures match inspected {
+        Ok(true) => unlink.ensures((&path,), result),
+        Ok(false) => result == Ok(()),
+        Err(error) => result == Err(error),
+    },
+{
+    crate::process_cleanup_progress::unlink_if_active(
+        &path,
+        |selected: &u64| -> (observed: Result<bool, E>)
+            requires *selected == path,
+            ensures observed == inspected,
+        { inspected },
+        unlink,
+    )
+}
+
 fn authorized_catalog_read<P, R, F: FnOnce(([u8; 32], P)) -> R>(
     alias: &[u8],
     owner: &[u8; 32],

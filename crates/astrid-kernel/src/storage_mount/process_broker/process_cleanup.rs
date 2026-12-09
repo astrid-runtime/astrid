@@ -345,14 +345,13 @@ fn unmount_known_projection_path(mountpoint: &Path) -> std::future::Ready<Result
 /// its target in place. Any other removal error fails cleanup.
 #[cfg(windows)]
 fn unlink_residual_projection_junction(mountpoint: &Path) -> Result<(), String> {
-    if !native_projection_mount_is_active(mountpoint)? {
-        return Ok(());
-    }
-    std::fs::remove_dir(mountpoint).map_err(|error| {
-        format!(
-            "unlink residual projection junction {}: {error}",
-            mountpoint.display()
-        )
+    cleanup_progress::unlink_if_active(mountpoint, native_projection_mount_is_active, |selected| {
+        std::fs::remove_dir(selected).map_err(|error| {
+            format!(
+                "unlink residual projection junction {}: {error}",
+                selected.display()
+            )
+        })
     })
 }
 

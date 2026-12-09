@@ -259,3 +259,11 @@ checks the retained child
 handles under the projection state lock. Provider exit after a successful
 observation remains possible, and the proof relies on the native cache
 guard and atomic reference accounting.
+
+The Windows residual-junction cleanup passes one mountpoint to the
+checked inspection and unlink sequence. An inactive observation skips
+unlink. An inspection error is returned unchanged. A positive observation
+passes the same path to the native unlink adapter and preserves its result.
+The later unmount confirmation is separate. The checked sequence assumes
+the native path still identifies the observed directory entry when unlink
+runs and relies on Windows to leave the junction target intact.
