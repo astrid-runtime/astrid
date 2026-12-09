@@ -937,25 +937,22 @@ fn cleanup_resource(resource_path: &Path, callback_path: &Path) {
 
 /// Retired lease cleanup is retryable. Treat a missing path as completed.
 fn remove_mount_resources(resource_path: &Path, callback_path: &Path) -> io::Result<()> {
-    use lease_authority::retirement::remove_after;
-
     let absent_ok = |result: io::Result<()>| {
         let absent = matches!(&result, Err(error) if error.kind() == io::ErrorKind::NotFound);
         lease_authority::retirement::absent_is_removed(result, absent)
     };
     let endpoint = absent_ok(local_transport::remove_endpoint(callback_path));
-    #[cfg(windows)]
-    let endpoint = remove_after(
+    let prepare = cfg_select! {
+        windows => astrid_core::platform_fs::retire_private_file_transaction_lock,
+        _ => |_: &Path| Ok(()),
+    };
+    lease_authority::retirement::finish_resource_cleanup(
         endpoint,
         resource_path,
-        astrid_core::platform_fs::retire_private_file_transaction_lock,
-    );
-    let manifest = remove_after(endpoint, resource_path, |root| {
-        absent_ok(std::fs::remove_file(root.join(LEASE_MANIFEST_NAME)))
-    });
-    remove_after(manifest, resource_path, |root| {
-        absent_ok(std::fs::remove_dir(root))
-    })
+        prepare,
+        |root| absent_ok(std::fs::remove_file(root.join(LEASE_MANIFEST_NAME))),
+        |root| absent_ok(std::fs::remove_dir(root)),
+    )
 }
 
 #[cfg(all(test, any(unix, windows)))]

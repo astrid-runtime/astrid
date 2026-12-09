@@ -252,6 +252,37 @@ pub(crate) fn remove_after<P: ?Sized, E, Remove: FnOnce(&P) -> Result<(), E>>(
     }
 }
 
+/// Continue resource cleanup after the endpoint result, keeping the original root.
+pub(crate) fn finish_resource_cleanup<P: ?Sized, E, Prepare, Manifest, Root>(
+    endpoint: Result<(), E>, root: &P, prepare: Prepare, manifest: Manifest, directory: Root,
+) -> (result: Result<(), E>)
+    where Prepare: FnOnce(&P) -> Result<(), E>, Manifest: FnOnce(&P) -> Result<(), E>,
+        Root: FnOnce(&P) -> Result<(), E>,
+    requires
+        endpoint.is_ok() ==> prepare.requires((root,)),
+        forall|prepared: Result<(), E>| endpoint.is_ok() && prepare.ensures((root,), prepared) && prepared.is_ok()
+            ==> manifest.requires((root,)),
+        forall|prepared: Result<(), E>, removed: Result<(), E>| endpoint.is_ok()
+            && prepare.ensures((root,), prepared) && prepared.is_ok()
+            && manifest.ensures((root,), removed) && removed.is_ok() ==> directory.requires((root,)),
+    ensures match endpoint {
+        Err(error) => result == Err(error),
+        Ok(()) => exists|prepared: Result<(), E>| prepare.ensures((root,), prepared)
+            && match prepared {
+                Err(error) => result == Err(error),
+                Ok(()) => exists|removed: Result<(), E>| manifest.ensures((root,), removed)
+                    && match removed {
+                        Err(error) => result == Err(error),
+                        Ok(()) => directory.ensures((root,), result),
+                    },
+            },
+    },
+{
+    let prepared = remove_after(endpoint, root, prepare);
+    let removed = remove_after(prepared, root, manifest);
+    remove_after(removed, root, directory)
+}
+
 /// Transfer the accepted stream only with the issuing kernel and a permit.
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) fn admit_connection<K, S, P, Admit>(kernel: Option<K>, stream: S, admit: Admit)

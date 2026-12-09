@@ -17,6 +17,13 @@ from .common import (
 
 def consumer_defects():
     yield (
+        "Mount cleanup may ignore failure to remove the endpoint",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda text: replace_once(text, "    let prepared = remove_after(endpoint, root, prepare);",
+                                  "    let prepared = remove_after(Ok(()), root, prepare);"),
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+    )
+    yield (
         "Checked mount retirement may drop a mismatched receipt error",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
         lambda text: replace_once(text, "    record_retirement(failures, checked);", "    let _ = checked;"),

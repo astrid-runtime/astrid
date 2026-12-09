@@ -303,8 +303,9 @@ fn failed_endpoint_preserves_mount_cleanup_error<E, Manifest, Directory>(
     where Manifest: FnOnce(&u64) -> Result<(), E>, Directory: FnOnce(&u64) -> Result<(), E>,
     ensures result == Err(error),
 {
-    let manifest_result = crate::mount_retirement::remove_after(Err(error), &root, manifest);
-    crate::mount_retirement::remove_after(manifest_result, &root, directory)
+    crate::mount_retirement::finish_resource_cleanup(
+        Err(error), &root, |_: &u64| Ok(()), manifest, directory,
+    )
 }
 
 fn successful_endpoint_forwards_root_through_windows_cleanup(
@@ -315,19 +316,12 @@ fn successful_endpoint_forwards_root_through_windows_cleanup(
         Ok(()) => match manifest { Err(error) => Err(error), Ok(()) => directory },
     },
 {
-    use crate::mount_retirement::remove_after;
-    let lock_removed = remove_after(Ok(()), &root, |selected: &u64| -> (out: Result<(), String>)
-        requires *selected == root
-        ensures out == lock
-    { lock });
-    let removed = remove_after(lock_removed, &root, |selected: &u64| -> (out: Result<(), String>)
-        requires *selected == root
-        ensures out == manifest
-    { manifest });
-    remove_after(removed, &root, |selected: &u64| -> (out: Result<(), String>)
-        requires *selected == root
-        ensures out == directory
-    { directory })
+    crate::mount_retirement::finish_resource_cleanup(
+        Ok(()), &root,
+        |selected: &u64| -> (out: Result<(), String>) requires *selected == root ensures out == lock { lock },
+        |selected: &u64| -> (out: Result<(), String>) requires *selected == root ensures out == manifest { manifest },
+        |selected: &u64| -> (out: Result<(), String>) requires *selected == root ensures out == directory { directory },
+    )
 }
 
 // The replacement observed by the registry does not authorize path cleanup
