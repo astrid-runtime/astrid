@@ -1526,3 +1526,30 @@ async fn dirty_tracks_only_successfully_acknowledged_unsynced_mutations() {
         .await
         .unwrap();
 }
+
+async fn dispatch_v1_operation(
+    state: &Arc<StorageMountLeaseState>,
+    token: &str,
+    operation: StorageFilesystemOperationV1,
+) -> StorageFilesystemOutcomeV1 {
+    let request = StorageFilesystemRequestV1 {
+        protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
+        request_id: "worker-drain".into(),
+        lease_token: token.into(),
+        operation,
+    };
+    let (lease, reply) = dispatch_request(
+        state,
+        CallbackRequest {
+            request,
+            response_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
+        },
+    )
+    .await
+    .into_parts();
+    assert!(std::ptr::eq(lease, state.as_ref()));
+    match reply {
+        CallbackResponse::V1(response) => response.outcome,
+        CallbackResponse::V2(_) => panic!("expected v1 response"),
+    }
+}
