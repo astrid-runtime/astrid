@@ -108,6 +108,7 @@ Invoke-NativeCargoTest -CargoArgs @(
 )
 
 $RequiredMountTests = @(
+    "storage_mount::process_broker::pending_mount::tests::undelivered_mount_cleanup_survives_owning_runtime_drop",
     "storage_mount::tests::callback_revocation_tests::expiry_refuses_to_resume_a_pending_mount_refusal_flush",
     "storage_mount::tests::shutdown_tests::cancelled_mount_listener_drains_its_admitted_worker",
     "storage_mount::tests::shutdown_tests::another_leases_drain_evidence_cannot_authorize_mount_cleanup",

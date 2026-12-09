@@ -115,3 +115,6 @@ async fn await_undelivered_mount(
     drop(kernel);
     drop(work);
 }
+
+#[cfg(test)]
+mod tests;
