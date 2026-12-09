@@ -405,6 +405,8 @@ impl PersistentProcessRegistry {
             LogStream::Stdout => &core.stdout,
             LogStream::Stderr => &core.stderr,
         };
+        // An unobserved row is never reported as drained: if its child is
+        // still alive it still holds this pipe open.
         let exited = core.phase == Phase::Exited;
         let (data, next, dropped) = ring.read_since(from, max);
         let drained_eof = exited && next >= ring.end_offset();
@@ -522,9 +524,11 @@ impl PersistentProcessRegistry {
     /// an exit.
     ///
     /// `wait-timeout` while the monitor is still open but never confirms an
-    /// exit; the entry stays. `unknown` when the monitor is gone or lost the
-    /// child: nothing is signalled, no exit is invented, and the row is left
-    /// for [`release`](Self::release).
+    /// exit; the entry stays. `unknown` when the monitor lost the child:
+    /// nothing is signalled, no exit is invented, and
+    /// [`release`](Self::release) accepts the row. A row whose monitor closed
+    /// without recording anything stays running: `stop` reports
+    /// `wait-timeout`, `release` refuses it, and the idle sweep removes it.
     pub(in crate::engine::wasm::host::process) async fn stop(
         &self,
         id: &str,
