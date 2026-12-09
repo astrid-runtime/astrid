@@ -7,6 +7,16 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "A weakened receipt contract can acknowledge an unconfirmed cleanup retry",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda text: replace_once(
+            text,
+            "    ensures remove.ensures((id, lease), result.is_ok()),",
+            "    ensures true,",
+        ),
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+    )
+    yield (
         "Failed native mount cleanup may produce a successful retirement receipt",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(text, "    retirement_receipt(id, outcome)", "    let _ = outcome;\n    Ok(id)"),

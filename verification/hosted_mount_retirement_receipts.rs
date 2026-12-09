@@ -26,6 +26,52 @@ fn failed_endpoint_cannot_acknowledge_mount_retirement<Prepare, Manifest, Root, 
     )
 }
 
+// An absent endpoint on retry permits cleanup of the same root and acknowledgement
+// only after removal of the selected registry allocation has been confirmed.
+fn retry_acknowledges_only_the_selected_mount(
+    id: u64, lease: u64, removed: bool,
+) -> (receipt: Result<u64, String>)
+    ensures receipt.is_ok() == removed,
+        receipt matches Ok(confirmed) ==> confirmed == id,
+{
+    use crate::mount_retirement::{
+        RegistryObservation, absent_is_removed, cleanup_and_acknowledge,
+        confirm_registry_removal, finish_resource_cleanup,
+    };
+    cleanup_and_acknowledge(
+        id, &lease, RegistryObservation::Selected, String::new(),
+        |selected: &u64| -> (result: Result<(), String>)
+            requires *selected == lease,
+            ensures result == Ok(()),
+        {
+            let endpoint = absent_is_removed(Err(String::new()), true);
+            finish_resource_cleanup(
+                endpoint, selected,
+                |root: &u64| -> (result: Result<(), String>)
+                    requires *root == lease, ensures result == Ok(()) { Ok(()) },
+                |root: &u64| -> (result: Result<(), String>)
+                    requires *root == lease, ensures result == Ok(()) { Ok(()) },
+                |root: &u64| -> (result: Result<(), String>)
+                    requires *root == lease, ensures result == Ok(()) { Ok(()) },
+            )
+        },
+        |key: &u64, selected: &u64| -> (result: Result<(), String>)
+            requires *key == id, *selected == lease,
+            ensures result.is_ok() == removed,
+        {
+            let result = confirm_registry_removal(
+                key, selected,
+                |actual: &u64, allocation: &u64| -> (done: bool)
+                    requires *actual == id, *allocation == lease,
+                    ensures done == removed { removed },
+                || String::new(),
+            );
+            assert(result.is_ok() == removed);
+            result
+        },
+    )
+}
+
 fn unconfirmed_native_removal_refuses_mount_receipt(
     id: u64, lease: u64, missing: String,
 ) -> (receipt: Result<u64, String>)

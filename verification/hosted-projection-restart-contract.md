@@ -85,7 +85,9 @@ removal. The sequence carries the same root through each step and preserves
 the first failure. Windows uses the preparation step to retire the private
 transaction lock. The composed receipt proof shows that a failed endpoint
 unlink cannot acknowledge a selected lease. The native revocation test retains
-the same sealed registry allocation and manifest until a successful retry.
+the same sealed registry allocation and manifest until a successful retry. The retry proof treats a missing endpoint as already removed,
+then requires confirmed removal of the original registry allocation before
+returning that lease's receipt.
 A native test holds the callback open after cancelling the waiter and
 checks that shutdown still waits. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked
