@@ -313,6 +313,25 @@ fn mount_reply_flush_requires_complete_frame<R, Flush>(
     Some((result, sent))
 }
 
+// A completed refusal frame still cannot flush on an expired lease.
+fn expired_mount_refusal_cannot_flush<R, Flush>(
+    prefix: &[u8; 4], body: &[u8], counts: &[usize],
+    gate: &crate::runtime_work_state::State,
+    deadline: &mut storage_callback::IdleDeadline<u64>,
+    now: Option<u64>, flush: Flush,
+) -> (result: Option<R>)
+    where Flush: FnOnce() -> R,
+    ensures result.is_none(),
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+{
+    let Some((complete, _)) = mount_reply_write_trace(prefix, body, counts) else {
+        return None;
+    };
+    if !complete || gate.while_open(|| ()).is_none() { return None; }
+    // The native adapter owns the work mutex and supplies the clock sample.
+    deadline.observe_then_poll(false, now, flush)
+}
+
 fn callback_frame_prefix_round_trips(length: usize, limit: usize) -> (accepted: Option<usize>)
     ensures accepted == if length <= limit && length as int <= u32::MAX as int {
         Some(length)

@@ -227,6 +227,16 @@ def consumer_defects():
         Path("verification/hosted_lease_model.rs"),
     )
     yield (
+        "mount refusal flush ignores expiry",
+        Path("verification/hosted_lease_model.rs"),
+        lambda source: replace_once(
+            source,
+            "    deadline.observe_then_poll(false, now, flush)",
+            "    deadline.observe_then_poll(true, now, flush)",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    yield (
         "mount reply flush skips frame completion",
         Path("verification/hosted_lease_model.rs"),
         lambda source: replace_once(
