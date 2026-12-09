@@ -26,6 +26,7 @@ use tempfile::TempDir;
 
 use crate::Kernel;
 
+mod pair_issue_fence;
 mod pair_revoke_audit;
 
 async fn fixture() -> (TempDir, Arc<Kernel>) {
@@ -612,14 +613,26 @@ fn seed_principal_with_devices(kernel: &Arc<Kernel>, principal: &PrincipalId) ->
     (full_id, scoped_id)
 }
 
+#[derive(Clone, Copy)]
+enum QueuedPairProfileFault {
+    Disabled,
+    Removed,
+    Unreadable,
+}
+
 #[tokio::test]
 async fn queued_pair_refusal_has_one_denied_audit_row_and_no_token() {
-    queued_pair_refusal(false).await;
+    queued_pair_refusal(QueuedPairProfileFault::Disabled).await;
 }
 
 #[tokio::test]
 async fn queued_pair_profile_removal_has_one_denied_audit_row_and_no_token() {
-    queued_pair_refusal(true).await;
+    queued_pair_refusal(QueuedPairProfileFault::Removed).await;
+}
+
+#[tokio::test]
+async fn queued_pair_unreadable_profile_is_unauthorized() {
+    queued_pair_refusal(QueuedPairProfileFault::Unreadable).await;
 }
 
 #[tokio::test]
@@ -665,7 +678,7 @@ async fn pair_storage_error_is_a_failed_authorized_operation() {
     .await;
 }
 
-async fn queued_pair_refusal(remove_profile: bool) {
+async fn queued_pair_refusal(fault: QueuedPairProfileFault) {
     let (_dir, kernel) = fixture().await;
     let caller = pid("queued_pair_audit");
     let mut profile = PrincipalProfile {
@@ -682,6 +695,11 @@ async fn queued_pair_refusal(remove_profile: bool) {
             deny: vec![],
         },
     };
+    let mut responses = matches!(fault, QueuedPairProfileFault::Unreadable).then(|| {
+        kernel
+            .event_bus
+            .subscribe_topic(Topic::admin_response("auth.pair.issue").as_str())
+    });
     let mut queued = Box::pin(super::handle_admin_request(
         &kernel,
         Topic::from_raw("astrid.v1.admin.auth.pair.issue"),
@@ -695,20 +713,55 @@ async fn queued_pair_refusal(remove_profile: bool) {
         () = &mut queued => panic!("pair issue finished under another writer"),
         () = std::future::ready(()) => {}
     }
-    if remove_profile {
-        std::fs::remove_file(kernel.astrid_home.profile_path(&caller)).unwrap();
-    } else {
-        profile.enabled = false;
-        seed_profile(&kernel, &caller, &profile);
+    match fault {
+        QueuedPairProfileFault::Removed => {
+            std::fs::remove_file(kernel.astrid_home.profile_path(&caller)).unwrap();
+        },
+        QueuedPairProfileFault::Disabled => {
+            profile.enabled = false;
+            seed_profile(&kernel, &caller, &profile);
+        },
+        QueuedPairProfileFault::Unreadable => {
+            std::fs::write(
+                kernel.astrid_home.profile_path(&caller),
+                b"not valid profile toml",
+            )
+            .unwrap();
+        },
     }
     drop(guard);
     queued.await;
+    if let Some(responses) = &mut responses {
+        assert_unreadable_pair_issue_response(responses).await;
+    }
     assert_pair_issue_audit(&kernel, "self:auth:pair", PairIssueAuditExpectation::Denied).await;
     let store = crate::pair_token::DurablePairTokenStore::new(
         kernel.principal_store.as_ref().unwrap().kv(),
     )
     .unwrap();
     assert!(store.list().await.unwrap().is_empty());
+}
+
+async fn assert_unreadable_pair_issue_response(responses: &mut astrid_events::EventReceiver) {
+    let response = astrid_runtime::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let event = responses.recv().await.expect("response event");
+            if let astrid_events::AstridEvent::Ipc { message, .. } = &*event
+                && let IpcPayload::RawJson(value) = &message.payload
+            {
+                return value.clone();
+            }
+        }
+    })
+    .await
+    .expect("admin response within 2s");
+    assert_eq!(response["status"], "Error", "{response}");
+    let data = response["data"].as_str().unwrap_or_default();
+    assert!(
+        data.contains("permission denied for principal queued_pair_audit")
+            && data.contains("caller profile could not be loaded"),
+        "{response}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -339,22 +339,51 @@ async fn close_orphaned_session(session: DialedSession) -> McpResult<()> {
     }
 }
 
+fn published_tool_count(session: &DialedSession) -> usize {
+    match session {
+        DialedSession::Live(live) => live.tools.len(),
+        #[cfg(test)]
+        DialedSession::Marker(_) => 0,
+    }
+}
+
+enum PublishAttempt {
+    Installed(usize),
+    Superseded(DialedSession),
+}
+
 async fn publish_session(
     manager: &ServerManager,
     registration: &Arc<Registration>,
     session: DialedSession,
 ) -> McpResult<()> {
-    {
+    let attempt = {
         let mut running = manager.running.write().await;
         if let Some(server) = matching_slot(&mut running, registration) {
+            let tool_count = published_tool_count(&session);
             install_session(server, session);
-            return Ok(());
+            PublishAttempt::Installed(tool_count)
+        } else {
+            PublishAttempt::Superseded(session)
         }
+    };
+    match attempt {
+        PublishAttempt::Installed(tool_count) => {
+            // The handshake can finish after a replacement owns the name.
+            // Report the connection only once this registration's session is installed.
+            tracing::info!(
+                server = registration.key(),
+                tool_count,
+                "MCP connection established"
+            );
+            Ok(())
+        },
+        PublishAttempt::Superseded(session) => {
+            // The name now belongs to a replacement. Close the orphan outside the lock.
+            close_orphaned_session(session).await?;
+            Err(McpError::ServerNotRunning {
+                name: registration.key.clone(),
+            })
+        },
     }
-
-    // The name now belongs to a replacement. Close the orphan outside the lock.
-    close_orphaned_session(session).await?;
-    Err(McpError::ServerNotRunning {
-        name: registration.key.clone(),
-    })
 }

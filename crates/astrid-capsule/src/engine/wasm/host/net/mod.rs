@@ -51,6 +51,11 @@ mod stream;
 mod tcp_listener;
 #[cfg(test)]
 mod tcp_listener_admission_tests;
+mod tcp_listener_device;
+#[cfg(test)]
+mod tcp_listener_device_follow_tests;
+#[cfg(test)]
+mod tcp_listener_device_tests;
 mod tcp_stream;
 mod udp_socket;
 mod unix_listener;
@@ -410,6 +415,18 @@ pub(crate) fn record_net_denied(state: &HostState, event: HostAuditEvent<'_>, re
             HostAuditOutcome::Denied(reason),
         );
     }
+}
+
+/// One `NetAccept` denial when readiness ends because the device retired.
+///
+/// The listener module is private. The poll entry records the denial and
+/// cannot name that module, so the crate-visible function lives here.
+pub(crate) fn record_listener_readiness_denial(
+    state: &HostState,
+    local_addr: &str,
+    peer_addr: Option<&str>,
+) {
+    tcp_listener_device::record_listener_readiness_denial(state, local_addr, peer_addr);
 }
 
 /// Report a local-transport bind outcome (allowed or failed) to the per-action

@@ -36,3 +36,49 @@ pub mod socket_client;
 pub use admin_client::{AdminClient, into_result, request_topic, response_topic, topic_suffix};
 pub use kernel_client::{KernelClient, KernelClientError, TimeoutKind};
 pub use socket_client::{SocketClient, proxy_socket_path, readiness_path, token_path};
+
+#[cfg(all(feature = "test-support", not(target_family = "wasm")))]
+#[doc(hidden)]
+pub mod test_support {
+    /// Publish a native listener connect through the production lifecycle helper.
+    ///
+    /// Returns whether the bus accepted the publisher.
+    #[must_use]
+    pub fn publish_listener_opened(
+        publisher: &astrid_events::ClientLifecyclePublisher,
+        event_bus: &astrid_events::EventBus,
+        principal: &str,
+    ) -> bool {
+        publish_listener_lifecycle(publisher, event_bus, principal, true)
+    }
+
+    /// Publish a native listener disconnect through the production lifecycle helper.
+    ///
+    /// Returns whether the bus accepted the publisher.
+    #[must_use]
+    pub fn publish_listener_closed(
+        publisher: &astrid_events::ClientLifecyclePublisher,
+        event_bus: &astrid_events::EventBus,
+        principal: &str,
+    ) -> bool {
+        publish_listener_lifecycle(publisher, event_bus, principal, false)
+    }
+
+    #[must_use]
+    fn publish_listener_lifecycle(
+        publisher: &astrid_events::ClientLifecyclePublisher,
+        event_bus: &astrid_events::EventBus,
+        principal: &str,
+        opened: bool,
+    ) -> bool {
+        let (topic, reason) = if opened {
+            (astrid_types::Topic::client_connect(), None)
+        } else {
+            (
+                astrid_types::Topic::client_disconnect(),
+                Some("socket closed"),
+            )
+        };
+        crate::native::publish_lifecycle(publisher, event_bus, topic, principal, reason)
+    }
+}
