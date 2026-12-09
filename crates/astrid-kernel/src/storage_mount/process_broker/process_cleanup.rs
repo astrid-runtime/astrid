@@ -27,6 +27,23 @@ pub(super) struct RunningProvider {
     pub(super) mountpoint: PathBuf,
 }
 
+impl RunningProvider {
+    fn require_running(&mut self, role: &str) -> Result<(), String> {
+        let child = self.child.as_mut().ok_or_else(|| {
+            format!("{role} native storage provider has no child at projection publication")
+        })?;
+        match child.try_wait() {
+            Ok(None) => Ok(()),
+            Ok(Some(status)) => Err(format!(
+                "{role} native storage provider exited before projection publication: {status}"
+            )),
+            Err(error) => Err(format!(
+                "cannot observe {role} native storage provider at projection publication: {error}"
+            )),
+        }
+    }
+}
+
 pub(super) struct ProjectionCleanupState {
     pub(super) kernel: std::sync::Weak<Kernel>,
     pub(super) principal: PrincipalId,
@@ -38,6 +55,17 @@ pub(super) struct ProjectionCleanupState {
     pub(super) shared_id: Option<StorageMountId>,
     pub(super) mount_root: PathBuf,
     pub(super) cleaned: bool,
+}
+
+impl ProjectionCleanupState {
+    pub(super) fn require_running_providers(&mut self) -> Result<(), String> {
+        self.branch.require_running("workspace")?;
+        self.owner.require_running("owner home")?;
+        if let Some(shared) = self.shared.as_mut() {
+            shared.require_running("Fleet shared")?;
+        }
+        Ok(())
+    }
 }
 
 pub(super) async fn cleanup_projection_state(
