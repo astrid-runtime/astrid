@@ -17,6 +17,10 @@ use process_identity::parent_start_identity;
 #[cfg(any(unix, windows))]
 mod cleanup_progress;
 #[cfg(any(unix, windows))]
+mod mount_layout;
+#[cfg(any(unix, windows))]
+mod pending_mount;
+#[cfg(any(unix, windows))]
 mod process_cleanup;
 #[cfg(any(unix, windows))]
 mod process_stop;
@@ -32,6 +36,14 @@ mod restart_mount_table;
 mod restart_record;
 #[cfg(any(unix, windows))]
 mod stop_confirmation;
+#[cfg(any(unix, windows))]
+use mount_layout::{
+    ArmedMountRoot, PreparedProcessMount, pre_lease_failure, prepare_process_mount_layout,
+};
+#[cfg(any(unix, windows))]
+use mount_layout::{ensure_fleet_shared, ensure_owner_home};
+#[cfg(any(unix, windows))]
+use pending_mount::PendingMount;
 #[cfg(any(unix, windows))]
 use process_cleanup::{ProjectionCleanupState, RunningProvider, cleanup_projection_state};
 #[cfg(unix)]
@@ -84,12 +96,15 @@ pub(crate) type ProjectionCache = Arc<tokio::sync::Mutex<ProjectionMap>>;
 /// envelope; owner and branch remain in [`StorageMountLeaseState`] and
 /// callback dispatch.
 #[cfg(any(unix, windows))]
+#[derive(Clone)]
 pub(crate) struct KernelProcessStorageMountBroker {
     pub(crate) kernel: std::sync::Weak<Kernel>,
     projections: ProjectionCache,
     /// Present only while a unit test replaces provider startup.
     #[cfg(all(test, unix))]
-    launcher: std::sync::Mutex<Option<Arc<TestProcessLauncher>>>,
+    launcher: Arc<std::sync::Mutex<Option<Arc<TestProcessLauncher>>>>,
+    #[cfg(all(test, unix))]
+    launch_pause: Arc<std::sync::Mutex<Option<process_cache_tests::LaunchPause>>>,
 }
 
 #[cfg(any(unix, windows))]
@@ -99,7 +114,9 @@ impl KernelProcessStorageMountBroker {
             kernel,
             projections: Arc::new(tokio::sync::Mutex::new(std::collections::BTreeMap::new())),
             #[cfg(all(test, unix))]
-            launcher: std::sync::Mutex::new(None),
+            launcher: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(all(test, unix))]
+            launch_pause: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -121,6 +138,8 @@ impl KernelProcessStorageMountBroker {
     ) -> Result<tokio::process::Child, process_launch::ProcessProviderLaunchError> {
         #[cfg(all(test, unix))]
         if let Some(child) = self.take_handshake_failure_child(launch) {
+            self.pause_launch(process_cache_tests::LaunchStage::ChildSpawned)
+                .await;
             // Same post-spawn return as production. It must not STOP here.
             return process_launch::complete_provider_handshake(child, launch).await;
         }
@@ -171,7 +190,6 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
         self.mount_for(principal, uid).await
     }
 
-    #[allow(clippy::too_many_lines)]
     async fn mount_for(
         &self,
         principal: &PrincipalId,
@@ -181,6 +199,41 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
             .kernel
             .upgrade()
             .ok_or_else(|| "kernel has shut down".to_owned())?;
+        let work = kernel
+            .runtime_work
+            .admit_owned()
+            .ok_or_else(|| "runtime is shutting down".to_owned())?;
+        let broker = self.clone();
+        let principal = principal.clone();
+        let (send, receive) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let result = broker
+                .mount_owned(&kernel, &principal, principal_uid, || send.is_closed())
+                .await;
+            let result = result.map(|mount| {
+                PendingMount::new(mount, kernel, work, tokio::runtime::Handle::current())
+            });
+            // On a closed receiver this drops the pending result here.
+            // A receiver that is dropped after send drops the same guard.
+            let _ = send.send(result);
+        });
+        receive
+            .await
+            .map_err(|_| "process storage mount task stopped".to_owned())?
+            .map(PendingMount::claim)
+    }
+}
+
+#[cfg(any(unix, windows))]
+impl KernelProcessStorageMountBroker {
+    #[allow(clippy::too_many_lines)]
+    async fn mount_owned(
+        &self,
+        kernel: &Arc<Kernel>,
+        principal: &PrincipalId,
+        principal_uid: astrid_core::PrincipalUid,
+        abandoned: impl Fn() -> bool + Send + Sync,
+    ) -> Result<astrid_capsule::context::ProcessStorageMount, String> {
         let service = kernel
             .workspace_branches
             .as_ref()
@@ -191,6 +244,9 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
         // lock before STOP, unmount, and revocation so other principals are
         // not stalled.
         let projections = self.projections.lock().await;
+        if abandoned() {
+            return Err("process storage mount request was cancelled".to_owned());
+        }
         let binding = service.bind_for_uid(principal, principal_uid).await?;
         let branch_view = match binding.owner {
             StateOwner::Principal(_) => StorageProviderViewV1::Principal(principal.clone()),
@@ -208,6 +264,9 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
         };
         let (cached, projections) =
             admit_cached_process_projection(&self.projections, projections, key).await?;
+        if abandoned() {
+            return Err("process storage mount request was cancelled".to_owned());
+        }
         if let Some(projection) = cached {
             return retain_locked_projection(
                 projection,
@@ -219,9 +278,9 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
         // A durable branch is an authority target, not a host mount identity.
         // The random root identifies this one provider-service incarnation;
         // all concurrent children over the same key share it.
-        ensure_owner_home(&kernel, principal_uid).await?;
+        ensure_owner_home(kernel, principal_uid).await?;
         if let StateOwner::Fleet(fleet_uid) = binding.owner {
-            ensure_fleet_shared(&kernel, fleet_uid).await?;
+            ensure_fleet_shared(kernel, fleet_uid).await?;
         }
         let process_root = kernel.astrid_home.run_dir().join("process-storage");
         astrid_core::platform_fs::ensure_private_directory(&process_root)
@@ -281,8 +340,11 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
         if let Err(error) = self.reject_injected_lease() {
             return pre_lease_failure(projections, error);
         }
+        #[cfg(all(test, unix))]
+        self.pause_launch(process_cache_tests::LaunchStage::BeforeLease)
+            .await;
         let branch_lease = match issue_bound_lease(
-            &kernel,
+            kernel,
             principal.clone(),
             LeaseAuthority::Process(principal_uid),
             branch_view,
@@ -299,13 +361,16 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
             Err(error) => return pre_lease_failure(projections, error),
         };
         armed_root.disarm();
+        #[cfg(all(test, unix))]
+        self.pause_launch(process_cache_tests::LaunchStage::BranchIssued)
+            .await;
         if let Err(error) = self.reject_injected_lease() {
             process_launch::rollback_failed_launch(
                 &self.projections,
                 projections,
                 process_launch::failed_launch(
                     key,
-                    &kernel,
+                    kernel,
                     principal,
                     &paths,
                     &branch_lease,
@@ -317,7 +382,7 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
             return Err(error);
         }
         let owner_lease = match issue_bound_lease(
-            &kernel,
+            kernel,
             principal.clone(),
             LeaseAuthority::Process(principal_uid),
             // HOME is always the acting principal's owner-local root.  A
@@ -340,7 +405,7 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
                     projections,
                     process_launch::failed_launch(
                         key,
-                        &kernel,
+                        kernel,
                         principal,
                         &paths,
                         &branch_lease,
@@ -353,6 +418,9 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
             },
         };
 
+        #[cfg(all(test, unix))]
+        self.pause_launch(process_cache_tests::LaunchStage::OwnerIssued)
+            .await;
         let shared_lease = if let (StateOwner::Fleet(fleet_uid), Some(shared_mountpoint)) =
             (binding.owner, fleet_shared_mountpoint.as_ref())
         {
@@ -362,7 +430,7 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
                     projections,
                     process_launch::failed_launch(
                         key,
-                        &kernel,
+                        kernel,
                         principal,
                         &paths,
                         &branch_lease,
@@ -374,7 +442,7 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
                 return Err(error);
             }
             match issue_bound_lease(
-                &kernel,
+                kernel,
                 principal.clone(),
                 LeaseAuthority::Process(principal_uid),
                 StorageProviderViewV1::Fleet(fleet_uid),
@@ -394,7 +462,7 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
                         projections,
                         process_launch::failed_launch(
                             key,
-                            &kernel,
+                            kernel,
                             principal,
                             &paths,
                             &branch_lease,
@@ -410,6 +478,9 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
             None
         };
 
+        #[cfg(all(test, unix))]
+        self.pause_launch(process_cache_tests::LaunchStage::SharedIssued)
+            .await;
         let (branch_parent_token, owner_parent_token, shared_parent_token, mut projections) =
             process_launch::parent_tokens_or_rollback(
                 &self.projections,
@@ -418,7 +489,7 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
                 || {
                     process_launch::failed_launch(
                         key,
-                        &kernel,
+                        kernel,
                         principal,
                         &paths,
                         &branch_lease,
@@ -476,7 +547,7 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
             Err(error) => {
                 let mut failed = process_launch::failed_launch(
                     key,
-                    &kernel,
+                    kernel,
                     principal,
                     &paths,
                     &branch_lease,
@@ -504,7 +575,7 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
             Err(error) => {
                 let mut failed = process_launch::failed_launch(
                     key,
-                    &kernel,
+                    kernel,
                     principal,
                     &paths,
                     &branch_lease,
@@ -539,7 +610,7 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
                 Err(error) => {
                     let mut failed = process_launch::failed_launch(
                         key,
-                        &kernel,
+                        kernel,
                         principal,
                         &paths,
                         &branch_lease,
@@ -578,7 +649,7 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
             None
         };
         let mut cleanup_state = ProjectionCleanupState {
-            kernel: Arc::downgrade(&kernel),
+            kernel: Arc::downgrade(kernel),
             principal: principal.clone(),
             branch: process_launch::provider_slot(
                 Some(branch_child),
@@ -862,136 +933,4 @@ pub(crate) fn platform_process_provider_name() -> &'static str {
     {
         "astrid-storage-provider-winfsp"
     }
-}
-
-#[cfg(any(unix, windows))]
-struct PreparedProcessMount {
-    workspace: PathBuf,
-    home: PathBuf,
-    fleet_shared: Option<PathBuf>,
-}
-
-#[cfg(any(unix, windows))]
-fn prepare_process_mount_layout(
-    mount_root: &std::path::Path,
-    owner: StateOwner,
-) -> Result<PreparedProcessMount, String> {
-    let workspace_mountpoint = mount_root.join(restart_record::WORKSPACE_MOUNTPOINT);
-    let home_mountpoint = mount_root.join(restart_record::OWNER_MOUNTPOINT);
-    astrid_core::platform_fs::ensure_private_directory(&workspace_mountpoint)
-        .map_err(|error| format!("create workspace mountpoint: {error}"))?;
-    astrid_core::platform_fs::ensure_private_directory(&home_mountpoint)
-        .map_err(|error| format!("create owner mountpoint: {error}"))?;
-    let fleet_shared_mountpoint = if let StateOwner::Fleet(_) = owner {
-        let path = mount_root.join(restart_record::SHARED_MOUNTPOINT);
-        astrid_core::platform_fs::ensure_private_directory(&path)
-            .map_err(|error| format!("create Fleet shared mountpoint: {error}"))?;
-        Some(path)
-    } else {
-        None
-    };
-    Ok(PreparedProcessMount {
-        workspace: workspace_mountpoint,
-        home: home_mountpoint,
-        fleet_shared: fleet_shared_mountpoint,
-    })
-}
-
-/// Drop admission before the armed root destructor removes the directory.
-#[cfg(any(unix, windows))]
-fn pre_lease_failure(
-    guard: tokio::sync::MutexGuard<'_, ProjectionMap>,
-    error: String,
-) -> Result<astrid_capsule::context::ProcessStorageMount, String> {
-    drop(guard);
-    Err(error)
-}
-
-/// Removes a mount root created before the branch lease is issued.
-///
-/// Disarm only after that lease succeeds. Later failures belong to rollback,
-/// which keeps the root when cleanup does not finish. Callers drop the
-/// projection admission guard before returning so this `Drop` does not remove
-/// the directory while another key is waiting on that mutex. `Drop` logs
-/// removal errors other than `NotFound` and does not panic.
-#[cfg(any(unix, windows))]
-struct ArmedMountRoot {
-    path: Option<PathBuf>,
-}
-
-#[cfg(any(unix, windows))]
-impl ArmedMountRoot {
-    fn arm(path: PathBuf) -> Self {
-        Self { path: Some(path) }
-    }
-
-    fn disarm(&mut self) {
-        self.path.take();
-    }
-}
-
-#[cfg(any(unix, windows))]
-impl Drop for ArmedMountRoot {
-    fn drop(&mut self) {
-        let Some(path) = self.path.take() else {
-            return;
-        };
-        if let Err(error) = std::fs::remove_dir_all(&path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::error!(
-                %error,
-                "failed to remove process storage mount root before the branch lease"
-            );
-        }
-    }
-}
-
-async fn ensure_owner_home(
-    kernel: &Arc<Kernel>,
-    uid: astrid_core::PrincipalUid,
-) -> Result<(), String> {
-    let store = kernel
-        .principal_store
-        .clone()
-        .ok_or_else(|| "native principal store is unavailable".to_owned())?;
-    tokio::task::spawn_blocking(move || {
-        let filesystem = AstridFilesystem::new(store.content(), StateOwner::Principal(uid));
-        let path = FilesystemPath::new("home").map_err(|error| error.to_string())?;
-        match filesystem.stat(&path) {
-            Ok(entry) if entry.kind() == FilesystemEntryKind::Directory => Ok(()),
-            Ok(_) => Err("principal HOME entry is not a directory".to_owned()),
-            Err(FilesystemError::NotFound(_)) => filesystem
-                .create_dir(&path)
-                .map_err(|error| format!("create principal HOME entry: {error}")),
-            Err(error) => Err(format!("inspect principal HOME entry: {error}")),
-        }
-    })
-    .await
-    .map_err(|error| format!("HOME preparation worker failed: {error}"))?
-}
-
-async fn ensure_fleet_shared(
-    kernel: &Arc<Kernel>,
-    fleet_uid: astrid_core::FleetUid,
-) -> Result<(), String> {
-    let store = kernel
-        .principal_store
-        .clone()
-        .ok_or_else(|| "native principal store is unavailable".to_owned())?;
-    tokio::task::spawn_blocking(move || {
-        let filesystem =
-            AstridFilesystem::new_fleet_shared(store.content(), StateOwner::Fleet(fleet_uid));
-        let root = FilesystemPath::root();
-        match filesystem.stat(&root) {
-            Ok(entry) if entry.kind() == FilesystemEntryKind::Directory => Ok(()),
-            Ok(_) => Err("Fleet shared attachment is not a directory".to_owned()),
-            Err(FilesystemError::NotFound(_)) => filesystem
-                .create_dir(&root)
-                .map_err(|error| format!("create Fleet shared attachment: {error}")),
-            Err(error) => Err(format!("inspect Fleet shared attachment: {error}")),
-        }
-    })
-    .await
-    .map_err(|error| format!("Fleet shared preparation worker failed: {error}"))?
 }

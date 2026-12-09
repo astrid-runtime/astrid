@@ -209,9 +209,9 @@ impl KernelProcessStorageMountBroker {
             .as_ref()
             .and_then(|launcher| launcher.wedge.lock().expect("test launch wedge").take());
         if let Some(wedge) = wedge {
+            let _ = std::fs::remove_file(wedge.path);
             wedge.task.abort();
             let _ = wedge.task.await;
-            let _ = std::fs::remove_file(wedge.path);
         }
     }
 

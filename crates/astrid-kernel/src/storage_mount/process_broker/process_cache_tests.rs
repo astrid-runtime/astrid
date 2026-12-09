@@ -302,40 +302,29 @@ async fn check_mount_for_launch_failure(fail_at: usize, fleet: bool) {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cancelled_launch_rollback_retains_cleanup_for_the_same_projection() {
+async fn cancelled_projection_request_does_not_cancel_counted_rollback() {
     let fixture = ProjectionFailureFixture::open(false).await;
     fixture.broker.install_test_launcher(0);
     let uid = fixture.uid;
-    let launched = {
+    let waiter = {
         let broker = Arc::clone(&fixture.broker);
         tokio::spawn(async move { mount_for_result(&broker, uid).await })
     };
-
     wait_for_cleanup_fence(&fixture.broker).await;
-    launched.abort();
-    assert!(matches!(launched.await, Err(error) if error.is_cancelled()));
-    assert!(cleanup_fence_is_held(&fixture.broker).await);
-    assert_eq!(fixture.kernel.storage_mounts.len(), 2);
+    waiter.abort();
+    assert!(matches!(waiter.await, Err(error) if error.is_cancelled()));
 
-    let (key, projection) = {
-        let cache = fixture.broker.projections.lock().await;
-        let (key, projection) = cache.first_key_value().unwrap();
-        (*key, Arc::clone(projection))
-    };
+    let mut drain = std::pin::pin!(fixture.kernel.runtime_work.close());
+    std::future::poll_fn(|cx| {
+        assert!(drain.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
     fixture.broker.release_test_launch_wedge().await;
-    let guard = fixture.broker.projections.lock().await;
-    let (cached, guard) = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        admit_cached_process_projection(&fixture.broker.projections, guard, key),
-    )
-    .await
-    .expect("cleanup retry must finish")
-    .expect("cleanup retry must succeed");
-    assert!(cached.is_none());
-    drop(guard);
-    assert!(!projection.cleanup_failed.load(Ordering::Acquire));
-    assert_eq!(fixture.broker.launch_calls(), 1);
-    assert_projection_cleaned(&fixture, "cancelled launch rollback").await;
+    tokio::time::timeout(std::time::Duration::from_secs(20), drain)
+        .await
+        .expect("shutdown drain must finish after rollback");
+    assert_projection_cleaned(&fixture, "cancelled projection request").await;
 }
 
 #[cfg(unix)]
@@ -637,4 +626,396 @@ async fn assign_default_principal_to_fleet(kernel: &Kernel) {
         })
         .await
         .expect("assign default principal to fleet");
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum LaunchStage {
+    BeforeLease,
+    BranchIssued,
+    OwnerIssued,
+    SharedIssued,
+    ChildSpawned,
+}
+
+#[cfg(unix)]
+pub(super) struct LaunchPause {
+    stage: LaunchStage,
+    entered: tokio::sync::oneshot::Sender<()>,
+    resume: tokio::sync::oneshot::Receiver<()>,
+}
+
+#[cfg(unix)]
+impl KernelProcessStorageMountBroker {
+    pub(super) async fn pause_launch(&self, stage: LaunchStage) {
+        let pause = {
+            let mut slot = self.launch_pause.lock().unwrap();
+            if slot.as_ref().is_some_and(|pause| pause.stage == stage) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        if let Some(pause) = pause {
+            pause.entered.send(()).unwrap();
+            pause.resume.await.unwrap();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_projection_request_keeps_ownership_at_each_lease_stage() {
+    let budget = std::time::Duration::from_secs(20);
+    for (stage, leases) in [
+        (LaunchStage::BeforeLease, 0),
+        (LaunchStage::BranchIssued, 1),
+        (LaunchStage::OwnerIssued, 2),
+        (LaunchStage::SharedIssued, 3),
+        (LaunchStage::ChildSpawned, 3),
+    ] {
+        let fixture = ProjectionFailureFixture::open(true).await;
+        if stage == LaunchStage::ChildSpawned {
+            fixture.broker.install_handshake_failure_launcher();
+        } else {
+            fixture.broker.install_test_launcher(0);
+            fixture.broker.reset_test_launcher_for_clean_failure();
+        }
+        let (entered, pause) = tokio::sync::oneshot::channel();
+        let (resume, wait) = tokio::sync::oneshot::channel();
+        *fixture.broker.launch_pause.lock().unwrap() = Some(LaunchPause {
+            stage,
+            entered,
+            resume: wait,
+        });
+        let broker = Arc::clone(&fixture.broker);
+        let uid = fixture.uid;
+        let waiter = tokio::spawn(async move { mount_for_result(&broker, uid).await });
+        tokio::time::timeout(budget, pause).await.unwrap().unwrap();
+        assert_eq!(fixture.kernel.storage_mounts.len(), leases, "{stage:?}");
+        waiter.abort();
+        assert!(matches!(waiter.await, Err(error) if error.is_cancelled()));
+
+        let mut drain = std::pin::pin!(fixture.kernel.runtime_work.close());
+        std::future::poll_fn(|cx| {
+            assert!(drain.as_mut().poll(cx).is_pending(), "{stage:?}");
+            std::task::Poll::Ready(())
+        })
+        .await;
+        if stage == LaunchStage::ChildSpawned {
+            fixture.broker.release_test_launch_wedge().await;
+        }
+        resume.send(()).unwrap();
+        tokio::time::timeout(budget, drain).await.unwrap();
+        assert_projection_cleaned(&fixture, "cancelled during lease issuance").await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dropping_a_buffered_mount_result_keeps_cleanup_counted() {
+    let fixture = ProjectionFailureFixture::open(false).await;
+    let kernel = &fixture.kernel;
+    let (started, start) = tokio::sync::oneshot::channel();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let (finished, mut finish) = tokio::sync::oneshot::channel();
+    let mount = astrid_capsule::context::ProcessStorageMount::new_async(
+        "workspace".into(),
+        "owner".into(),
+        move || {
+            Box::pin(async move {
+                started.send(()).unwrap();
+                wait.await.unwrap();
+                finished.send(()).unwrap();
+            })
+        },
+    );
+    let (send, receive) = tokio::sync::oneshot::channel();
+    assert!(
+        send.send(PendingMount::new(
+            mount,
+            Arc::clone(kernel),
+            kernel.runtime_work.admit_owned().unwrap(),
+            tokio::runtime::Handle::current(),
+        ))
+        .is_ok()
+    );
+    drop(receive);
+
+    let budget = std::time::Duration::from_secs(3);
+    tokio::time::timeout(budget, start).await.unwrap().unwrap();
+    let mut drain = std::pin::pin!(kernel.runtime_work.close());
+    std::future::poll_fn(|cx| {
+        assert!(drain.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    release.send(()).unwrap();
+    tokio::time::timeout(budget, drain).await.unwrap();
+    finish.try_recv().unwrap();
+}
+
+#[cfg(unix)]
+async fn bound_projection_key(fixture: &ProjectionFailureFixture) -> ProcessProjectionKey {
+    let caller = PrincipalId::default();
+    let service = fixture
+        .kernel
+        .workspace_branches
+        .as_ref()
+        .expect("workspace branch service");
+    let binding = service
+        .bind_for_uid(&caller, fixture.uid)
+        .await
+        .expect("bind default principal");
+    ProcessProjectionKey {
+        principal_uid: fixture.uid,
+        owner: binding.owner,
+        branch: binding.branch,
+        read_write: true,
+    }
+}
+
+#[cfg(unix)]
+fn assert_no_process_storage_root(fixture: &ProjectionFailureFixture, reason: &str) {
+    let process_storage = fixture.kernel.astrid_home.run_dir().join("process-storage");
+    let leftover = std::fs::read_dir(&process_storage).map_or(0, std::iter::Iterator::count);
+    assert_eq!(leftover, 0, "{reason}: process storage root must be empty");
+}
+
+/// Cancellation while the projection lock is held returns at the first check.
+///
+/// One poll of the caller queues the worker and then waits on the receiver.
+/// Dropping that caller is the abort: the worker has not acquired the lock, so
+/// the closed receiver is visible at the first `abandoned()` return. The second
+/// return is not reachable on this path. `mount_owned` holds the projection
+/// lock from that first check through the second unless cached admission drops
+/// it to retry a failed pair.
+#[cfg(unix)]
+async fn cancelled_request_returns_at_the_first_abandon_check() {
+    let fixture = ProjectionFailureFixture::open(false).await;
+    let key = bound_projection_key(&fixture).await;
+    let entered = Arc::new(AtomicBool::new(false));
+    let entered_cleanup = Arc::clone(&entered);
+    fixture.broker.projections.lock().await.insert(
+        key,
+        projection_with_cleanup(
+            Arc::new(move || {
+                entered_cleanup.store(true, Ordering::Release);
+                Box::pin(async { true })
+            }),
+            true,
+        ),
+    );
+
+    let broker = Arc::clone(&fixture.broker);
+    let uid = fixture.uid;
+    let mut request = Box::pin(mount_for_result(&broker, uid));
+    let guard = fixture.broker.projections.lock().await;
+    let waker = std::task::Waker::noop();
+    let mut context = std::task::Context::from_waker(waker);
+    assert!(
+        request.as_mut().poll(&mut context).is_pending(),
+        "the caller must be waiting after the worker is queued"
+    );
+    drop(request);
+    drop(guard);
+
+    let budget = std::time::Duration::from_secs(3);
+    tokio::time::timeout(budget, fixture.kernel.runtime_work.close())
+        .await
+        .expect("close completes when cancellation returns before admission");
+    assert!(
+        !entered.load(Ordering::Acquire),
+        "the first cancellation return must not retry a cached projection"
+    );
+    assert!(
+        fixture.kernel.storage_mounts.is_empty(),
+        "cancellation before admission must not issue a lease"
+    );
+    assert_no_process_storage_root(&fixture, "first abandoned return");
+    assert_eq!(
+        fixture.broker.projections.lock().await.len(),
+        1,
+        "the pre-admission return must leave the existing fence"
+    );
+}
+
+/// Cancellation during the failed-pair retry returns at the second check.
+///
+/// That retry is the await between the checks that releases the projection
+/// lock. Holding the lock across the retry's re-acquire, aborting the caller,
+/// then releasing the lock is the same sequence as the first return, at the
+/// second acquisition. The pre-lease pause is not taken on that return. It is
+/// there so a missing check cannot slip through: shutdown refuses the branch
+/// lease, which would otherwise finish with no provider and no mount, and the
+/// pause holds the admission instead.
+#[cfg(unix)]
+async fn cancelled_request_returns_at_the_second_abandon_check() {
+    let fixture = ProjectionFailureFixture::open(false).await;
+    fixture.broker.install_test_launcher(0);
+    let (entered, pause) = tokio::sync::oneshot::channel();
+    let (_resume, wait) = tokio::sync::oneshot::channel();
+    *fixture.broker.launch_pause.lock().expect("launch pause") = Some(LaunchPause {
+        stage: LaunchStage::BeforeLease,
+        entered,
+        resume: wait,
+    });
+    // The pause must stay parked. Reaching it means admission was not refused
+    // at the second check.
+    let _pause = pause;
+    let key = bound_projection_key(&fixture).await;
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+    let entered_tx = Arc::new(std::sync::Mutex::new(Some(entered_tx)));
+    let resume_rx = Arc::new(std::sync::Mutex::new(Some(resume_rx)));
+    fixture.broker.projections.lock().await.insert(
+        key,
+        projection_with_cleanup(
+            Arc::new(move || {
+                let entered_tx = Arc::clone(&entered_tx);
+                let resume_rx = Arc::clone(&resume_rx);
+                Box::pin(async move {
+                    if let Some(sender) = entered_tx.lock().expect("entered signal").take() {
+                        let _ = sender.send(());
+                    }
+                    let resume = resume_rx
+                        .lock()
+                        .expect("resume signal")
+                        .take()
+                        .expect("cleanup runs once");
+                    resume.await.expect("resume cleanup");
+                    true
+                })
+            }),
+            true,
+        ),
+    );
+
+    let broker = Arc::clone(&fixture.broker);
+    let uid = fixture.uid;
+    let request = tokio::spawn(async move { mount_for_result(&broker, uid).await });
+    tokio::time::timeout(std::time::Duration::from_secs(8), entered_rx)
+        .await
+        .expect("failed-projection retry must start between the cancellation checks")
+        .expect("entered signal");
+
+    let guard = fixture.broker.projections.lock().await;
+    request.abort();
+    assert!(matches!(request.await, Err(error) if error.is_cancelled()));
+    resume_tx.send(()).expect("resume cleanup");
+    drop(guard);
+
+    let budget = std::time::Duration::from_secs(3);
+    tokio::time::timeout(budget, fixture.kernel.runtime_work.close())
+        .await
+        .expect("second cancellation return releases admission without a launch");
+    assert_eq!(
+        fixture.broker.launch_calls(),
+        0,
+        "the second cancellation return must not start a provider"
+    );
+    assert!(
+        fixture.kernel.storage_mounts.is_empty(),
+        "cancellation during cached admission must not issue a lease"
+    );
+    assert_no_process_storage_root(&fixture, "second abandoned return");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn abandoned_mount_request_closes_with_no_lease_or_root() {
+    cancelled_request_returns_at_the_first_abandon_check().await;
+    cancelled_request_returns_at_the_second_abandon_check().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn undelivered_mount_cleanup_survives_owning_runtime_drop() {
+    let fixture = ProjectionFailureFixture::open(false).await;
+    let baseline = Arc::strong_count(&fixture.kernel);
+    let kernel_during_cleanup = Arc::downgrade(&fixture.kernel);
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
+    let mount = astrid_capsule::context::ProcessStorageMount::new_async(
+        "workspace".into(),
+        "owner".into(),
+        move || {
+            let kernel_during_cleanup = kernel_during_cleanup.clone();
+            Box::pin(async move {
+                assert!(
+                    kernel_during_cleanup.upgrade().is_some(),
+                    "teardown must start while the kernel is alive"
+                );
+                started_tx.send(()).expect("cleanup start");
+                release_rx.await.expect("cleanup release");
+                assert!(
+                    kernel_during_cleanup.upgrade().is_some(),
+                    "teardown must finish while the kernel is alive"
+                );
+                finished_tx.send(()).expect("cleanup finish");
+            })
+        },
+    );
+
+    let kernel = Arc::clone(&fixture.kernel);
+    let work = fixture
+        .kernel
+        .runtime_work
+        .admit_owned()
+        .expect("admit undelivered mount");
+    // A runtime cannot be dropped from this asynchronous test. Build it on a
+    // blocking thread and drop it there, still before anything on it is polled,
+    // so a cleanup task queued on it would be discarded with it.
+    tokio::task::spawn_blocking(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("owning runtime");
+        let (send, receive) = tokio::sync::oneshot::channel();
+        assert!(
+            send.send(PendingMount::new(
+                mount,
+                kernel,
+                work,
+                runtime.handle().clone(),
+            ))
+            .is_ok(),
+            "queue undelivered mount"
+        );
+        drop(receive);
+        drop(runtime);
+    })
+    .await
+    .expect("owning runtime dropped");
+
+    let budget = std::time::Duration::from_secs(3);
+    tokio::time::timeout(budget, started_rx)
+        .await
+        .expect("cleanup starts after the owning runtime is gone")
+        .expect("start signal");
+    assert_eq!(
+        Arc::strong_count(&fixture.kernel),
+        baseline + 1,
+        "teardown must hold the kernel until cleanup finishes"
+    );
+    let mut drain = std::pin::pin!(fixture.kernel.runtime_work.close());
+    std::future::poll_fn(|cx| {
+        assert!(
+            drain.as_mut().poll(cx).is_pending(),
+            "the shutdown permit must stay held until cleanup finishes"
+        );
+        std::task::Poll::Ready(())
+    })
+    .await;
+    release_tx.send(()).expect("release cleanup");
+    tokio::time::timeout(budget, drain)
+        .await
+        .expect("the permit is released once cleanup finishes");
+    finished_rx.await.expect("cleanup finished");
+    assert_eq!(
+        Arc::strong_count(&fixture.kernel),
+        baseline,
+        "the kernel is released once, after cleanup"
+    );
 }
