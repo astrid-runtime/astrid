@@ -218,7 +218,7 @@ fn shutdown_mounts_before_storage(
                 && final(leases)@[i].1.parts() == (true, 0usize),
 {
     issuance.close();
-    drain_sealed_mount(issuance, issuance_count, ());
+    drain_sealed_mount(issuance, issuance_count, (), || ());
     let rejected = issuance.admit();
     assert(!rejected);
 
@@ -252,30 +252,41 @@ fn shutdown_mounts_before_storage(
         assert(leases@[i as int].0.parts().0);
         let lease = &mut leases[i];
         let callbacks = lease.0.active_count();
-        drain_sealed_mount(&mut lease.0, callbacks, ());
+        drain_sealed_mount(&mut lease.0, callbacks, (), || ());
         let connections = lease.1.active_count();
-        drain_sealed_mount(&mut lease.1, connections, ());
+        drain_sealed_mount(&mut lease.1, connections, (), || ());
         i += 1;
     }
 }
 
 // Once the production gate seals, an arbitrary number of existing
 // admissions can drain, and no intervening admission changes that count.
-fn drain_sealed_mount<T>(state: &mut State, mut remaining: usize, id: T) -> (receipt: T)
-    requires old(state).parts() == (true, remaining),
+fn drain_sealed_mount<T, Notify: FnOnce()>(
+    state: &mut State, mut remaining: usize, id: T, notify: Notify,
+) -> (receipt: T)
+    requires old(state).parts() == (true, remaining), remaining > 0 ==> notify.requires(()),
     ensures final(state).parts() == (true, 0usize), receipt == id,
+        remaining > 0 ==> notify.ensures((), ()),
 {
-    while remaining > 0
-        invariant state.parts() == (true, remaining),
+    let initial = remaining;
+    while remaining > 1
+        invariant
+            state.parts() == (true, remaining),
+            (remaining > 0) == (initial > 0),
+            initial > 0 ==> notify.requires(()),
         decreases remaining,
     {
         let awaiting = state.drained();
         assert(!awaiting);
         let late = state.admit();
         assert(!late);
-        let released = state.release();
+        let released = state.release_and_notify(|| ());
         assert(released.is_some());
         remaining -= 1;
+    }
+    if remaining == 1 {
+        let released = state.release_and_notify(notify);
+        assert(released.is_some());
     }
     let acknowledged = state.observe_drain();
     assert(acknowledged.is_some());
@@ -385,7 +396,7 @@ fn finish_drained_mount<I, L, Cleanup, Remove>(
             Ok(cleaned) => cleaned,
         }),
 {
-    let (id, lease) = drain_sealed_mount(state, remaining, (id, lease));
+    let (id, lease) = drain_sealed_mount(state, remaining, (id, lease), || ());
     let invoked = crate::mount_retirement::cleanup_before_removal(&id, lease, observation, replaced, cleanup, remove);
     (id, invoked)
 }
@@ -423,8 +434,8 @@ fn finish_mount_connections<I, L, Cleanup, Remove>(
 {
     callbacks.close();
     connections.close();
-    drain_sealed_mount(callbacks, callback_count, ());
-    drain_sealed_mount(connections, connection_count, ());
+    drain_sealed_mount(callbacks, callback_count, (), || ());
+    drain_sealed_mount(connections, connection_count, (), || ());
     let (id, lease) = acknowledge_mount_drains(callbacks, connections, (id, lease)).unwrap();
     let invoked = crate::mount_retirement::cleanup_before_removal(&id, lease, observation, replaced, cleanup, remove);
     (id, invoked)

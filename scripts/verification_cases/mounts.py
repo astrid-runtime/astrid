@@ -497,7 +497,7 @@ def defects():
             "mount retirement leaves connection work undrained",
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(
-                text, "    drain_sealed_mount(connections, connection_count, ());\n", "",
+                text, "    drain_sealed_mount(connections, connection_count, (), || ());\n", "",
             ),
         ),
         (
@@ -519,7 +519,7 @@ def defects():
             Path("verification/hosted_runtime_work.rs"),
             lambda text: replace_once(
                 text,
-                "        drain_sealed_mount(&mut lease.1, connections, ());\n",
+                "        drain_sealed_mount(&mut lease.1, connections, (), || ());\n",
                 "",
             ),
         ),

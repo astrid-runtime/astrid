@@ -798,8 +798,10 @@ The drain adapter registers its waiter before reading the count. The checked
 release transition calls the supplied notification adapter when it releases
 the last permit on a sealed gate. The Tokio regression observes the actual
 wakes of two waiters after a third waiter cancels, before polling either
-remaining waiter again. Delivery of notifications for arbitrary scheduler
-interleavings remains a platform refinement obligation.
+remaining waiter again. The checked drain loop covers any starting permit
+count and invokes the notifier on the final release from a nonempty sealed
+gate. Delivery for arbitrary scheduler interleavings remains a platform
+refinement obligation.
 
 The listener cancellation regression holds an admitted filesystem mutation
 inside the native worker, drops the serving future and drains its accepted
