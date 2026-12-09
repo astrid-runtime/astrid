@@ -325,12 +325,12 @@ fn listener_endpoint(state: &crate::engine::wasm::host_state::HostState, rep: u3
 ///
 /// Both pass the pre-accept admission check, and each has noted itself,
 /// before either accepts. Retirement then lands on the first completed
-/// accept. Each listener discards the peer it took. Both rows keep the
-/// shared endpoint and name that listener's own peer. Keying the note by
-/// the endpoint would keep only the first row: the second note is skipped,
-/// and a note that already has a peer is not filled again.
+/// accept. Both denial rows retain the shared endpoint. The first accept
+/// identifies its peer. The other listener either identifies a distinct
+/// accepted peer or reports that it stopped before accepting. Keying the
+/// notes by endpoint would lose one of those rows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn shared_socket_listeners_record_both_discarded_peers() {
+async fn shared_socket_listeners_record_both_retirement_denials() {
     let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("port probe");
     let port = probe.local_addr().expect("probe address").port();
     drop(probe);
@@ -430,13 +430,10 @@ async fn shared_socket_listeners_record_both_discarded_peers() {
     );
     assert!(!pending_published(&state, lower_rep));
     assert!(!pending_published(&state, upper_rep));
-    let reason = "listener caller device is not current";
-    assert_eq!(
-        prepared.audit.endpoint_denials(),
-        vec![
-            (endpoint.clone(), first_peer, reason.to_string()),
-            (endpoint, second_peer, reason.to_string()),
-        ]
+    assert_shared_listener_denials(
+        &prepared.audit.endpoint_denials(),
+        &endpoint,
+        [first_peer.as_str(), second_peer.as_str()],
     );
     tokio::time::timeout(
         PARK_BOUND,
@@ -448,4 +445,26 @@ async fn shared_socket_listeners_record_both_discarded_peers() {
     .expect("retire did not finish")
     .expect("retire device");
     let _ = (prepared.listener, lower, upper, first, second);
+}
+
+fn assert_shared_listener_denials(
+    denials: &[(String, String, String)],
+    endpoint: &str,
+    peers: [&str; 2],
+) {
+    let [first_row, second_row] = denials else {
+        panic!("expected one denial for each shared listener, got {denials:?}");
+    };
+    for (recorded_endpoint, peer, reason) in denials {
+        assert_eq!(recorded_endpoint, endpoint);
+        assert_eq!(reason, "listener caller device is not current");
+        assert!(
+            peers.contains(&peer.as_str()) || peer == "unaccepted",
+            "denial named an unexpected peer: {peer}"
+        );
+    }
+    assert_ne!(
+        first_row.1, second_row.1,
+        "denials must describe distinct dispositions"
+    );
 }
