@@ -95,10 +95,10 @@ impl<I, G> DrainedGeneration<I, G> {
                 && drained.binding() == (generation, load_guard),
             result matches Err(held) ==> remaining_viewers@.len() > 0 && held == load_guard,
     {
-        if !remaining_viewers.is_empty() {
-            Err(load_guard)
-        } else {
+        if remaining_viewers.is_empty() {
             Ok(Self { generation, _load_guard: load_guard })
+        } else {
+            Err(load_guard)
         }
     }
 

@@ -35,12 +35,17 @@ async fn retained_shutdown_reports_mount_cleanup_error_and_drains_other_leases()
             .unwrap()
             .is_live()
     );
-    assert!(!kernel.storage_mounts.contains_key(&peer.mount_id));
-    assert!(!peer.resource_path.exists());
+    let peer_registered = kernel.storage_mounts.contains_key(&peer.mount_id);
+    let peer_resources_present = peer.resource_path.exists();
     assert_eq!(std::fs::read(&retained).unwrap(), b"keep");
 
     let receipt = pending.handoff_for_finalization().unwrap();
     let error = finalizer.finish_retained(receipt).unwrap_err().to_string();
+    assert!(
+        !peer_registered && !peer_resources_present,
+        "peer {} must drain before finalization (registered: {peer_registered}, resources present: {peer_resources_present}); shutdown reported: {error}",
+        peer.mount_id,
+    );
     assert!(
         error.contains(&format!("clean up storage mount {}", blocked.mount_id)),
         "{error}"

@@ -182,7 +182,7 @@ def defects():
     yield (
         "restart publishes while a viewer remains undrained",
         drain,
-        lambda s: replace_once(s, "if !remaining_viewers.is_empty() {", "if false {"),
+        lambda s: replace_once(s, "if remaining_viewers.is_empty() {", "if true {"),
         drain,
     )
     yield (
