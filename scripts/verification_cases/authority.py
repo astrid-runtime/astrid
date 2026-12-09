@@ -191,7 +191,7 @@ def defects():
         (
             "projection root cleanup loses the exact root operand",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
-            lambda text: replace_once(text, "ensures remove.ensures((previous.root(),), result),", "ensures true,"),
+            lambda text: replace_once(text, "ensures remove.ensures((previous.root(),), result),\n{", "ensures true,\n{"),
         ),
         (
             "projection unmount accepts a still-mounted path at the deadline",

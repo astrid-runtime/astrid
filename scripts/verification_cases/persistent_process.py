@@ -7,6 +7,16 @@ from .common import edit_function, replace_once
 def defects():
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "Projection cleanup may record success after removal fails",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
+        lambda text: replace_once(
+            text,
+            "    record_root_cleanup(cleaned, outcome)",
+            "    *cleaned = true;\n    outcome",
+        ),
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
+    )
+    yield (
         "Projection stop receipt loses its exact mountpoint operands",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
         lambda text: replace_once(

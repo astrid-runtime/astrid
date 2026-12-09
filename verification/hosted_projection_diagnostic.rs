@@ -328,11 +328,14 @@ fn stopped_projection_keeps_its_root_through_removal<R, E, Remove: FnOnce(R) -> 
     requires remove.requires((root,)),
     ensures remove.ensures((root,), result),
 {
-    use crate::process_cleanup_progress::{remove_root, revoked, stopped, unmounted};
+    use crate::process_cleanup_progress::{remove_and_record, revoked, stopped, unmounted};
     let providers = stopped(root, true, true, None).unwrap();
     let detached = unmounted(providers, &Ok::<(), ()>(()), &Ok(()), None).unwrap();
     let retired = revoked(detached, Ok::<(), ()>(())).unwrap();
-    remove_root(retired, remove)
+    let mut cleaned = false;
+    let outcome = remove_and_record(retired, &mut cleaned, remove);
+    assert(cleaned == outcome.is_ok());
+    outcome
 }
 
 // Retirement observes the lease roles bound to the original stopped projection.

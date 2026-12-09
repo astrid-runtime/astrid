@@ -97,6 +97,18 @@ pub(super) fn remove_root<R, E, Remove: FnOnce(R) -> Result<(), E>>(
     remove(previous.root)
 }
 
+/// Finish removal and update completion using the same native outcome.
+pub(super) fn remove_and_record<R, E, Remove: FnOnce(R) -> Result<(), E>>(
+    previous: RevokedProjection<R>, cleaned: &mut bool, remove: Remove,
+) -> (result: Result<(), E>)
+    requires remove.requires((previous.root(),)),
+    ensures remove.ensures((previous.root(),), result),
+        *final(cleaned) == (*old(cleaned) || result.is_ok()),
+{
+    let outcome = remove_root(previous, remove);
+    record_root_cleanup(cleaned, outcome)
+}
+
 /// Record completion only after the captured root was removed.
 pub(super) fn record_root_cleanup<E>(
     cleaned: &mut bool, removal: Result<(), E>,
@@ -178,11 +190,10 @@ fn cleanup_requires_each_native_observation(
     let shared_mount = if shared.is_some() { Some(Ok(())) } else { None };
     let Some(step) = unmounted(step, &workspace_mount, &Ok(()), shared_mount.as_ref()) else { return false; };
     let Ok(step) = revoked(step, if leases { Ok(()) } else { Err(()) }) else { return false; };
-    let removed = remove_root(step, |observed: &bool| -> (out: Result<(),()>)
+    let mut cleaned = false;
+    let _ = remove_and_record(step, &mut cleaned, |observed: &bool| -> (out: Result<(),()>)
         ensures out.is_ok() == *observed
     { if *observed { Ok(()) } else { Err(()) } });
-    let mut cleaned = false;
-    let _ = record_root_cleanup(&mut cleaned, removed);
     cleaned
 }
 
