@@ -284,7 +284,11 @@ the original retain error without publishing a handle. The native adapter
 checks the retained child
 handles under the projection state lock. Provider exit after a successful
 observation remains possible, and the proof relies on the native cache
-guard and atomic reference accounting.
+guard and atomic reference accounting. Under that same cache guard,
+the atomic release uses the checked decrement. A zero observation leaves
+the count unchanged and never reaches the close gate. For a positive
+count, the checked decrement consumes one reference, and only the last
+reference to the selected cache row can start teardown.
 
 The Windows residual-junction cleanup passes one mountpoint to the
 checked inspection and unlink sequence. An inactive observation skips

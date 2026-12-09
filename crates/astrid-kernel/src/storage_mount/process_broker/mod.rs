@@ -869,7 +869,14 @@ pub(crate) fn projection_mount(
         Box::pin(async move {
             {
                 let projections = projections.lock().await;
-                let previous_refs = cleanup_projection.refs.fetch_sub(1, Ordering::AcqRel);
+                let Ok(previous_refs) = cleanup_projection.refs.fetch_update(
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                    projection_release::decrement_refs,
+                ) else {
+                    tracing::error!("process projection released without a counted reference");
+                    return;
+                };
                 let matches_cache = projections
                     .get(&key)
                     .is_some_and(|current| Arc::ptr_eq(current, &cleanup_projection));

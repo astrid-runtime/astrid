@@ -9,6 +9,18 @@ use vstd::{
 
 verus! {
 
+// The last counted release is the only one that can reach the close gate.
+fn projection_release_consumes_a_positive_reference(previous: u64, matches_cache: bool)
+    -> (outcome: Option<(u64, bool)>)
+    ensures
+        previous == 0 ==> outcome.is_none(),
+        previous > 0 ==> outcome == Some(((previous - 1) as u64, previous == 1 && matches_cache)),
+{
+    let next = crate::process_projection_release::decrement_refs(previous)?;
+    Some((next, crate::process_projection_release::begin_close(previous, matches_cache)))
+}
+
+
 // Inserting a rollback entry after a failed provider observation grants no handle.
 fn fenced_projection_cannot_be_reused<P, E>(entry: P, failure: E)
     -> (reusable: Option<P>)

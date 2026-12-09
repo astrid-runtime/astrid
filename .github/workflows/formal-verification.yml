@@ -114,6 +114,7 @@ jobs:
             "storage_mount::process_broker::pending_mount::tests::cleanup_channel_transfers_or_returns_the_original_custody"
             "storage_mount::process_broker::pending_mount::tests::cleanup_runtime_start_failure_keeps_fallback_counted"
             "storage_mount::process_broker::pending_mount::tests::lost_fallback_executor_reports_interrupted_projection_cleanup"
+            "storage_mount::process_broker::process_cache_tests::uncounted_projection_release_does_not_wrap_or_evict"
             "storage_mount::process_broker::pending_mount::tests::undelivered_mount_cleanup_survives_owning_runtime_drop"
             "storage_mount::tests::callback_revocation_tests::expiry_refuses_to_resume_a_pending_mount_refusal_flush"
             "storage_mount::tests::restart_tests::reopening_after_acknowledged_revocation_rejects_the_old_credential"

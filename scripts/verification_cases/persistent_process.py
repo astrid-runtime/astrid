@@ -5,6 +5,13 @@ from .common import edit_function, replace_once
 
 
 def defects():
+    projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
+    yield (
+        "Projection reference release may wrap at zero",
+        projection_release,
+        lambda text: replace_once(text, "    previous.checked_sub(1)", "    Some(previous.wrapping_sub(1))"),
+        projection_release,
+    )
     yield (
         "restart inventory loses the exact native observation",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),

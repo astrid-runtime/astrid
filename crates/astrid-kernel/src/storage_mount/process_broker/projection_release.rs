@@ -3,6 +3,13 @@ use vstd::prelude::*;
 
 verus! {
 
+/// A stale release cannot wrap the reference count or manufacture another guard.
+pub(super) fn decrement_refs(previous: u64) -> (next: Option<u64>)
+    ensures next == if previous == 0 { None } else { Some((previous - 1) as u64) },
+{
+    previous.checked_sub(1)
+}
+
 pub(super) fn begin_close(previous_refs: u64, matches_cache: bool) -> (admitted: bool)
     ensures admitted == (previous_refs == 1 && matches_cache),
 {
