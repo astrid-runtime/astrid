@@ -145,7 +145,9 @@ viewer observation returns a checked receipt holding the lifecycle lock and
 the drained generation. The checked receipt method invokes the registry
 writer only if the current view still matches, passing the exact drained
 generation to that write. The checked consumer composes the registry's exact viewer enumeration, the
-selection of viewers with no completed drain, and the receipt gate. A missing
+selection of viewers with no completed drain, and the receipt gate. The same
+pending viewer list either blocks receipt creation and drives the next drain
+pass or is empty and permits the receipt. A missing
 or replaced generation cannot use the receipt. An install checks the receipt
 against the current view before preparing durable environment release, then
 checks it again under the registry write guard before publishing. A native

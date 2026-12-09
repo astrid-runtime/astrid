@@ -205,9 +205,9 @@ fn activation_environment(
 // Publication can use only the generation that completed the drain. A
 // different registered generation or a pending viewer withholds authority.
 fn drained_generation_matches_current(
-    drained: u64, observed: Option<&u64>, pending: bool, lock: u64,
+    drained: u64, observed: Option<&u64>, pending: &[u64], lock: u64,
 ) -> (out: Option<u64>)
-    ensures out == if !pending && observed == Some(&drained) { Some(drained) } else { None },
+    ensures out == if pending@.len() == 0 && observed == Some(&drained) { Some(drained) } else { None },
 {
     let Ok(receipt) = crate::drained_generation::DrainedGeneration::after_viewer_check(drained, lock, pending)
         else { return None; };

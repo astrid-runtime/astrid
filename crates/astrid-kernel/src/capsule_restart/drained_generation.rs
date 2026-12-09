@@ -88,14 +88,14 @@ impl<I, G> DrainedGeneration<I, G> {
     }
 
     /// Mint only after the whole-instance drain and final viewer observation.
-    pub(super) fn after_viewer_check(
-        generation: I, load_guard: G, remaining_viewers: bool,
+    pub(super) fn after_viewer_check<P>(
+        generation: I, load_guard: G, remaining_viewers: &[P],
     ) -> (result: Result<Self, G>)
-        ensures result matches Ok(drained) ==> !remaining_viewers
+        ensures result matches Ok(drained) ==> remaining_viewers@.len() == 0
                 && drained.binding() == (generation, load_guard),
-            result matches Err(held) ==> remaining_viewers && held == load_guard,
+            result matches Err(held) ==> remaining_viewers@.len() > 0 && held == load_guard,
     {
-        if remaining_viewers {
+        if !remaining_viewers.is_empty() {
             Err(load_guard)
         } else {
             Ok(Self { generation, _load_guard: load_guard })

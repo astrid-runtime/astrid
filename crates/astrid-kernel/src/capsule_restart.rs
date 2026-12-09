@@ -608,21 +608,19 @@ impl Kernel {
                     phase: "registry viewer observation",
                 })?
                 .principals_viewing_runtime(current_runtime);
-            viewers = drained_generation::pending_viewers(&attached, &drained)
-                .into_iter()
-                .cloned()
-                .collect();
+            let pending = drained_generation::pending_viewers(&attached, &drained);
             let load_guard = match DrainedGeneration::after_viewer_check(
                 current_runtime.clone(),
                 load_guard,
-                !viewers.is_empty(),
+                pending.as_slice(),
             ) {
                 Ok(drained) => return Ok(drained),
                 Err(load_guard) => load_guard,
             };
-            for viewer in &viewers {
+            for viewer in &pending {
                 old.request_cancel_for(viewer);
             }
+            viewers = pending.into_iter().cloned().collect();
             drop(load_guard);
         }
     }
