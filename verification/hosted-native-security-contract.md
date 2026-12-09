@@ -388,8 +388,11 @@ workspace and owner mountpoints and their provider receipts, and includes
 the Fleet mountpoint and receipt only for Fleet projections. The native
 adapter compares raw names and checks each expected entry was observed once.
 The checked preparation gate combines process exit, original empty mountpoints
-and an exact root inventory. When the gate passes, boot writes an identity-bound
-reclaim intent beside the projection under the home singleton. The private
+and an exact root inventory. It passes the selected record to the last path
+observation, which on Linux and macOS checks the intent path and both projection
+subtrees against the mount snapshot. Only a positive response passes the same
+record and selected parent to intent persistence under the home singleton.
+The checked handoff preserves the persistence result, including any error. The private
 projection writer fences the file and parent on the selected backend. An exact
 retry reuses the record and a divergent record is refused. The intent survives
 changes to the projection's own namespace. Boot reopens the bounded intent and distinguishes a prepared root from a

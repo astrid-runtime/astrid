@@ -319,6 +319,24 @@ pub(super) fn may_prepare_reclaim(gone: bool, empty: bool, inventory: bool) -> (
     gone && empty && inventory
 }
 
+/// Forward the selected record to persistence only after the last observation.
+pub(super) fn prepare_reclaim_intent<T, R, Check: FnOnce(&T) -> bool, Persist: FnOnce(T) -> R>(
+    target: T, gone: bool, empty: bool, inventory: bool, check: Check, persist: Persist,
+) -> (result: Option<R>)
+    requires
+        gone && empty && inventory ==> check.requires((&target,)),
+        check.ensures((&target,), true) && gone && empty && inventory
+            ==> persist.requires((target,)),
+    ensures
+        result.is_some() ==> (gone && empty && inventory && check.ensures((&target,), true)),
+        result matches Some(receipt) ==> persist.ensures((target,), receipt),
+{
+    if !may_prepare_reclaim(gone, empty, inventory) || !check(&target) {
+        return None;
+    }
+    Some(persist(target))
+}
+
 /// A prepared reclaim has no move to commit. A validated moved root needs the fence.
 #[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
 pub(super) fn must_refence_reclaim(moved: bool) -> (required: bool)

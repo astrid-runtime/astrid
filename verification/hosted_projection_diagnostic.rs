@@ -75,4 +75,20 @@ fn recovery_observes_exact_empty_child<I, N: ?Sized, Observe: FnOnce(&I, &N, &I)
     crate::process_restart_identity::observe_empty_mountpoint(root, name, child, observe)
 }
 
+fn reclaim_persists_the_checked_record<T, R, Check: FnOnce(&T) -> bool, Persist: FnOnce(T) -> R>(
+    target: T, gone: bool, empty: bool, inventory: bool, check: Check, persist: Persist,
+) -> (result: Option<R>)
+    requires
+        gone && empty && inventory ==> check.requires((&target,)),
+        check.ensures((&target,), true) && gone && empty && inventory
+            ==> persist.requires((target,)),
+    ensures
+        result.is_some() ==> (gone && empty && inventory && check.ensures((&target,), true)),
+        result matches Some(receipt) ==> persist.ensures((target,), receipt),
+{
+    crate::process_restart_identity::prepare_reclaim_intent(
+        target, gone, empty, inventory, check, persist,
+    )
+}
+
 }

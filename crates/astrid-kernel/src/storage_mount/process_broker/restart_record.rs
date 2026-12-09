@@ -567,18 +567,27 @@ fn prepare_reclaim(
         projection = %record.projection, original_empty_mountpoints, expected_root_inventory,
         "Inspected original unmounted projection directories"
     );
-    if !super::restart_identity::may_prepare_reclaim(
+    let Some(result) = super::restart_identity::prepare_reclaim_intent(
+        (directory, record),
         all_processes_gone,
         original_empty_mountpoints,
         expected_root_inventory,
-    ) {
+        |(_, selected): &(&Path, &LaunchRecord)| {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                reclaim_observation_clear(canonical_directory, mounts, selected.projection)
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                let _ = selected;
+                true
+            }
+        },
+        |(directory, record)| persist_reclaim(directory, record),
+    ) else {
         return;
-    }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if !reclaim_observation_clear(canonical_directory, mounts, record.projection) {
-        return;
-    }
-    if let Err(error) = persist_reclaim(directory, record) {
+    };
+    if let Err(error) = result {
         tracing::warn!(%error, projection = %record.projection, "Failed to persist projection reclaim intent");
     } else {
         report_reclaim_intent(
