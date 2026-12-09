@@ -173,7 +173,9 @@ that snapshot. Replay then calls the shared checked parent fence, absence
 observation, and ordered record retirement. Terminal intent and checkpoint
 removal pass the captured parent identity, exact name, and exact bytes as one
 target through the mount guard. The Unix adapter checks bytes and identity
-before unlinking under the private parent.
+before unlinking under the private parent. A native regression replaces the
+parent and installs a byte-identical receipt. Removal under the stale parent
+identity preserves both files. Removal under the retained parent succeeds.
 Source-name stability within the private namespace during rename and removal,
 native Linux execution, and OS crash durability remain refinement obligations.
 

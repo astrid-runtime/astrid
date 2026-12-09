@@ -258,6 +258,33 @@ mod tests {
     }
 
     #[test]
+    fn matching_receipt_removal_refuses_a_replaced_parent() {
+        let temporary = tempfile::tempdir().unwrap();
+        let parent = temporary.path().join("private");
+        let retained = temporary.path().join("retained");
+        let bytes = b"same receipt in both parents";
+        ensure_private_directory(&parent).unwrap();
+        let parent_id = private_directory_identity(&parent).unwrap();
+        super::super::atomic_write_private_file(&parent.join("receipt"), bytes).unwrap();
+
+        std::fs::rename(&parent, &retained).unwrap();
+        ensure_private_directory(&parent).unwrap();
+        let replacement = parent.join("receipt");
+        super::super::atomic_write_private_file(&replacement, bytes).unwrap();
+        assert_ne!(private_directory_identity(&parent).unwrap(), parent_id);
+
+        let error = remove_matching_private_file(&parent, parent_id, "receipt", bytes).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "receipt parent changed");
+        assert_eq!(std::fs::read(replacement).unwrap(), bytes);
+        assert_eq!(std::fs::read(retained.join("receipt")).unwrap(), bytes);
+
+        remove_matching_private_file(&retained, parent_id, "receipt", bytes).unwrap();
+        assert!(!retained.join("receipt").exists());
+        assert_eq!(std::fs::read(parent.join("receipt")).unwrap(), bytes);
+    }
+
+    #[test]
     fn recorded_removal_refuses_nonempty_and_different_directories() {
         let temporary = tempfile::tempdir().unwrap();
         let parent = temporary.path().join("private");
