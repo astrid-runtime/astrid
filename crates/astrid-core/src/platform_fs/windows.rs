@@ -67,6 +67,7 @@ pub(super) use path::{
     create_private_directory, default_astrid_home_root, ensure_private_directory,
     restrict_private_file, validate_private_directory, validate_private_file, verify_no_redirects,
 };
+pub use private_file::atomic_create_private_file;
 pub(super) use private_file::{atomic_write_private_file, read_private_file_to_string};
 pub(in crate::platform_fs) use projection_session::{
     AppendRoot as ProjectionAppendRoot, ProjectionInspection, ProjectionRoot,
