@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::pool::{CapsuleInstancePool, InstanceBuilder, InstantiationEpochPolicy};
 use super::{WasmEngine, build_wasmtime_engine, test_fixtures::minimal_host_state};
-use crate::capsule::InterceptResult;
+use crate::capsule::{CapsuleState, InterceptResult};
 use crate::engine::ExecutionEngine;
 
 // A mutable guest flag stands in for a RefCell borrow or partially built cache.
@@ -262,6 +262,14 @@ async fn engine_with_pause(max: usize, entered: Arc<tokio::sync::Notify>) -> Was
     ));
     engine.wasmtime_engine = Some(wasm);
     engine
+}
+
+#[tokio::test]
+async fn retired_interceptor_pool_remains_failed_for_health_retry() {
+    let engine = engine(1).await;
+    assert!(matches!(engine.check_health(), CapsuleState::Ready));
+    engine.retire();
+    assert!(matches!(engine.check_health(), CapsuleState::Failed(_)));
 }
 
 #[tokio::test]

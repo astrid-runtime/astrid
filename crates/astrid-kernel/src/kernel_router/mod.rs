@@ -14,6 +14,7 @@ mod install_generation;
 mod install_generation_cas_tests;
 mod installed_identity;
 mod inventory;
+mod lifecycle;
 mod projection_names;
 mod rate_limit;
 mod reload;
@@ -204,7 +205,8 @@ async fn handle_request(
         req,
     } = request;
     let response_topic = response_topic_for(&topic);
-    let Some(_work) = kernel.runtime_work.admit() else {
+    let admitted_uid = kernel.principal_directory.uid_for(&caller).ok();
+    let Some(request_work) = kernel.runtime_work.admit_owned() else {
         publish_response_for(
             kernel,
             response_topic,
@@ -391,6 +393,28 @@ async fn handle_request(
         );
         return;
     }
+    let Some(lifecycle::Continuation {
+        slot: lifecycle_slot,
+        response_topic,
+        target_principal: requested_target,
+        authorization: authorization_proof,
+    }) = lifecycle::admit(lifecycle::Admission {
+        kernel,
+        request: &req,
+        caller: &caller,
+        method,
+        required_cap,
+        device_key_id: device_key_id.as_deref(),
+        recipient,
+        response_topic,
+        target_principal: requested_target,
+        authorization: authorization_proof,
+    })
+    .await
+    else {
+        return;
+    };
+
     // Liveness probes (`aos status`, `astrid status`/`doctor`, gateway
     // `/api/sys/readiness`, MCP reconnect) must not mill the admin chain.
     // Denies stay audited. Mutating admin methods stay durable on success.
@@ -428,6 +452,23 @@ async fn handle_request(
             recipient,
             KernelResponse::Error(error),
         );
+        return;
+    }
+
+    // Drain and view waits must not hold up the serial management router.
+    // The detached task retains request admission and the caller's reply route.
+    if let Some(slot) = lifecycle_slot {
+        lifecycle::spawn(lifecycle::DetachedLifecycle {
+            kernel: Arc::clone(kernel),
+            request: req,
+            caller,
+            device_key_id,
+            recipient,
+            response_topic,
+            request_work,
+            slot,
+            admitted_uid,
+        });
         return;
     }
 
@@ -605,63 +646,10 @@ async fn handle_request(
             };
             KernelResponse::Success(serde_json::json!({ "status": status }))
         },
-        KernelRequest::ReloadCapsule { id } => {
-            // Hot-swap a single capsule (or add it if not yet loaded) without a
-            // daemon restart. The kernel publishes capsules_loaded on success so
-            // the tool surface refreshes. `id` is client-supplied over IPC, so
-            // validate it (CapsuleId::new rejects unsafe ids) before using it as
-            // a registry key — never construct it unchecked from untrusted input.
-            match astrid_capsule::capsule::CapsuleId::new(id.clone()) {
-                Ok(cap_id) => match kernel.reload_one_capsule(&cap_id, &caller).await {
-                    Ok(()) => KernelResponse::Success(
-                        serde_json::json!({"status": "reloaded", "capsule": id}),
-                    ),
-                    Err(e) => {
-                        KernelResponse::Error(format!("reload of capsule '{id}' failed: {e}"))
-                    },
-                },
-                Err(e) => KernelResponse::Error(format!("invalid capsule id '{id}': {e}")),
-            }
-        },
-        KernelRequest::UnloadCapsule { id } => {
-            // Unload a single capsule from the running daemon without a restart.
-            // The on-disk removal that triggers this is authoritative and
-            // dependency-checked by the CLI; here we only unregister the live
-            // instance. `id` is client-supplied over IPC, so validate it
-            // (CapsuleId::new rejects unsafe ids) before using it as a registry
-            // key — never construct it unchecked from untrusted input.
-            match astrid_capsule::capsule::CapsuleId::new(id.clone()) {
-                Ok(cap_id) => match kernel.unload_one_capsule(&cap_id, &caller).await {
-                    Ok(true) => KernelResponse::Success(
-                        serde_json::json!({"status": "unloaded", "capsule": id}),
-                    ),
-                    Ok(false) => KernelResponse::Success(
-                        serde_json::json!({"status": "not_loaded", "capsule": id}),
-                    ),
-                    Err(e) => {
-                        KernelResponse::Error(format!("unload of capsule '{id}' failed: {e}"))
-                    },
-                },
-                Err(e) => KernelResponse::Error(format!("invalid capsule id '{id}': {e}")),
-            }
-        },
-        KernelRequest::RemoveCapsule {
-            id,
-            force: _,
-            purge,
-        } => match astrid_capsule::capsule::CapsuleId::new(id.clone()) {
-            Ok(cap_id) => match kernel.remove_one_capsule(&cap_id, &caller, purge).await {
-                Ok(true) => {
-                    KernelResponse::Success(serde_json::json!({"status": "removed", "capsule": id}))
-                },
-                Ok(false) => KernelResponse::Error(format!(
-                    "capsule '{id}' is not installed for principal '{caller}'"
-                )),
-                Err(error) => {
-                    KernelResponse::Error(format!("remove of capsule '{id}' failed: {error}"))
-                },
-            },
-            Err(error) => KernelResponse::Error(format!("invalid capsule id '{id}': {error}")),
+        KernelRequest::ReloadCapsule { .. }
+        | KernelRequest::UnloadCapsule { .. }
+        | KernelRequest::RemoveCapsule { .. } => {
+            unreachable!("capsule lifecycle requests run separately")
         },
         KernelRequest::PromoteWorkspace { id } => {
             workspace_commit_response(kernel, &caller, &id, true).await
@@ -1039,6 +1027,8 @@ mod install_audit_tests;
 mod install_env_activation_tests;
 #[cfg(test)]
 mod install_owner_response_tests;
+#[cfg(test)]
+mod reload_concurrency_tests;
 #[cfg(test)]
 mod reload_rate_limit_tests;
 #[cfg(test)]
