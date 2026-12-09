@@ -3,9 +3,12 @@
 use std::sync::Arc;
 
 use tokio::sync::broadcast;
+use tracing::warn;
 
 use super::METRIC_BUS_RECEIVER_LAGGED_TOTAL;
 use crate::AstridEvent;
+
+const YIELD_AFTER_SKIPPED: usize = 32;
 
 /// Receiver for events from the event bus.
 pub struct EventReceiver {

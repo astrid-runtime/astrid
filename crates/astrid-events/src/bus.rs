@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::broadcast;
-use tracing::{debug, trace, warn};
+use tracing::{debug, trace};
 
 use astrid_core::PrincipalId;
 
@@ -68,7 +68,6 @@ pub(crate) const DEFAULT_CHANNEL_CAPACITY: usize = 1024;
 /// every event would slow the drain enough to risk self-induced lag. Normal
 /// operation rarely reaches it: `recv().await` parks between events when the
 /// channel isn't backlogged.
-const YIELD_AFTER_SKIPPED: usize = 32;
 
 /// Counter: events published to the bus, labelled by the bounded
 /// `event_kind` (`AstridEvent::event_type`, a closed `&'static str` set).
