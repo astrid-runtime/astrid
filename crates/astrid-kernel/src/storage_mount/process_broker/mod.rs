@@ -810,7 +810,15 @@ pub(crate) fn projection_mount(
         Box::pin(async move {
             {
                 let projections = projections.lock().await;
-                if cleanup_projection.refs.fetch_sub(1, Ordering::AcqRel) != 1 {
+                let Ok(previous_refs) = cleanup_projection.refs.fetch_update(
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                    |previous| previous.checked_sub(1),
+                ) else {
+                    tracing::error!("process projection released without a counted reference");
+                    return;
+                };
+                if previous_refs != 1 {
                     return;
                 }
                 if !projections
