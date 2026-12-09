@@ -8,7 +8,7 @@ fn reclaim_move_uses_the_written_target_and_refuses_after_write_failure() {
     let result = persist_before_reclaim_move(
         &target,
         |selected| {
-            assert!(std::ptr::eq(*selected, &target));
+            assert!(std::ptr::eq(*selected, &raw const target));
             Err("intent fence failed")
         },
         |_| panic!("root move must not run after an intent write failure"),
@@ -19,13 +19,13 @@ fn reclaim_move_uses_the_written_target_and_refuses_after_write_failure() {
     let result = persist_before_reclaim_move(
         &target,
         |selected| {
-            assert!(std::ptr::eq(*selected, &target));
+            assert!(std::ptr::eq(*selected, &raw const target));
             written.set(true);
             Ok(())
         },
         |selected| {
             assert!(written.get());
-            assert!(std::ptr::eq(selected, &target));
+            assert!(std::ptr::eq(selected, &raw const target));
             Err("parent fence failed")
         },
     );
