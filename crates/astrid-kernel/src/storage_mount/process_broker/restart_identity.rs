@@ -557,24 +557,24 @@ pub(super) fn may_record_mountpoints_removed(exact_inventory: bool) -> (permitte
     exact_inventory
 }
 
-/// Require fresh mount evidence before passing the exact child to removal.
+/// Require fresh mount evidence before mutating the exact selected target.
 #[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
-pub(super) fn remove_after_mount_check<T, E, Check, Remove>(
-    target: T, check: Check, remove: Remove,
+pub(super) fn mutate_after_mount_check<T, E, Check, Mutate>(
+    target: T, check: Check, mutate: Mutate,
 ) -> (result: Result<(), E>)
-    where Check: FnOnce() -> Result<(), E>, Remove: FnOnce(T) -> Result<(), E>,
-    requires check.requires(()), remove.requires((target,)),
+    where Check: FnOnce() -> Result<(), E>, Mutate: FnOnce(T) -> Result<(), E>,
+    requires check.requires(()), mutate.requires((target,)),
     ensures
-        result.is_ok() ==> check.ensures((), Ok(())) && remove.ensures((target,), result),
+        result.is_ok() ==> check.ensures((), Ok(())) && mutate.ensures((target,), result),
         result matches Err(error) ==> check.ensures((), Err(error))
-            || check.ensures((), Ok(())) && remove.ensures((target,), Err(error)),
+            || check.ensures((), Ok(())) && mutate.ensures((target,), Err(error)),
 {
     let checked = check();
     assert(check.ensures((), checked));
     let ghost observation = checked;
     checked?;
     assert(observation.is_ok());
-    remove(target)
+    mutate(target)
 }
 
 /// Check the mount boundary before relocation and recheck before acknowledgement.

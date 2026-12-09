@@ -5,15 +5,15 @@ use crate::storage_mount::process_broker::restart_record::{
 
 #[test]
 fn failed_mount_check_prevents_removal_of_the_recorded_target() {
-    use super::super::super::restart_identity::remove_after_mount_check;
+    use super::super::super::restart_identity::mutate_after_mount_check;
 
     let target = ("workspace", 35);
     assert_eq!(
-        remove_after_mount_check(target, || Err("mounted"), |_| panic!("remove on failure")),
+        mutate_after_mount_check(target, || Err("mounted"), |_| panic!("remove on failure")),
         Err("mounted")
     );
     assert_eq!(
-        remove_after_mount_check(
+        mutate_after_mount_check(
             target,
             || Ok(()),
             |observed| {

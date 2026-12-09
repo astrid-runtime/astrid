@@ -345,7 +345,7 @@ fn resume_unix_receipts(
     verify_mount_boundary: impl Fn() -> io::Result<()>,
 ) -> io::Result<Option<ReclaimProgress>> {
     use super::super::restart_identity::{
-        ReclaimRootAction, classify_reclaim_root, remove_after_mount_check,
+        ReclaimRootAction, classify_reclaim_root, mutate_after_mount_check,
         retire_after_root_absence, retire_reclaim_records,
     };
 
@@ -397,7 +397,7 @@ fn resume_unix_receipts(
                 &receipts,
                 &verify_mount_boundary,
             )?;
-            remove_after_mount_check(
+            mutate_after_mount_check(
                 (&retired, record.root_identity),
                 &verify_mount_boundary,
                 |(leaf, identity)| {
@@ -428,7 +428,7 @@ fn resume_unix_receipts(
                 &(intent_leaf, intent_bytes.as_slice()),
                 &(checkpoint_leaf, snapshot.as_slice()),
                 |target: &(String, &[u8])| {
-                    remove_after_mount_check(target, &verify_mount_boundary, |(leaf, bytes)| {
+                    mutate_after_mount_check(target, &verify_mount_boundary, |(leaf, bytes)| {
                         platform_fs::remove_matching_private_file(directory, parent_id, leaf, bytes)
                     })
                 },
@@ -469,7 +469,7 @@ fn remove_unix_receipt_files(
         (super::RECORD_NAME, Some(receipts.launch.as_slice())),
     ] {
         if let Some(bytes) = bytes {
-            super::super::restart_identity::remove_after_mount_check(
+            super::super::restart_identity::mutate_after_mount_check(
                 (leaf, bytes),
                 &verify_mount_boundary,
                 |(name, expected)| {
@@ -534,7 +534,7 @@ fn drain_unix_mountpoints_with_process_check(
         (super::SHARED_MOUNTPOINT, record.mountpoints.fleet_shared),
     ) {
         if let Some(identity) = identity {
-            super::super::restart_identity::remove_after_mount_check(
+            super::super::restart_identity::mutate_after_mount_check(
                 (leaf, identity),
                 &mut verify_mount_boundary,
                 |(name, child)| {
@@ -560,12 +560,10 @@ fn drain_unix_mountpoints_with_process_check(
         ));
     }
     let snapshot = serde_json::to_vec(&receipts).map_err(io::Error::other)?;
-    verify_mount_boundary()?;
-    persist_bytes_at(
-        directory,
-        &drained_name(projection),
-        &snapshot,
-        DrainedReceipts::MAX_BYTES,
+    super::super::restart_identity::mutate_after_mount_check(
+        (drained_name(projection), snapshot),
+        verify_mount_boundary,
+        |(leaf, bytes)| persist_bytes_at(directory, &leaf, &bytes, DrainedReceipts::MAX_BYTES),
     )?;
     Ok(ReclaimProgress::MountpointsRemoved)
 }

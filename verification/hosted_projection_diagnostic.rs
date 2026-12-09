@@ -287,6 +287,17 @@ fn restart_records_retire_after_fenced_absence<E: Copy>(
     )
 }
 
+fn restart_checkpoint_persists_only_the_checked_payload<T, E, Check, Persist>(
+    target: T, check: Check, persist: Persist,
+) -> (result: Result<(), E>)
+    where Check: FnOnce() -> Result<(), E>, Persist: FnOnce(T) -> Result<(), E>,
+    requires check.requires(()), persist.requires((target,)),
+    ensures result.is_ok() ==> check.ensures((), Ok(()))
+        && persist.ensures((target,), result),
+{
+    crate::process_restart_identity::mutate_after_mount_check(target, check, persist)
+}
+
 fn restart_removal_preserves_the_first_error<T: Copy, E: Copy, Remove>(
     target: T, boundary: Result<(), E>, removal: Result<(), E>, remove: Remove,
 ) -> (result: Result<(), E>)
@@ -298,7 +309,7 @@ fn restart_removal_preserves_the_first_error<T: Copy, E: Copy, Remove>(
         result == match boundary { Ok(()) => removal, Err(error) => Err(error) },
         boundary.is_ok() ==> remove.ensures((target,), result),
 {
-    crate::process_restart_identity::remove_after_mount_check(
+    crate::process_restart_identity::mutate_after_mount_check(
         target,
         || -> (observed: Result<(), E>) ensures observed == boundary { boundary },
         remove,

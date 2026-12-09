@@ -75,6 +75,14 @@ def defects():
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
+        "restart checkpoint loses the selected payload or clear mount check",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "result.is_ok() ==> check.ensures((), Ok(())) && mutate.ensures((target,), result),",
+            "result.is_ok() ==> true,"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "restart removal loses the exact boundary or removal error",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,
