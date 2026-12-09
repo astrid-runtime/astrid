@@ -142,6 +142,7 @@ jobs:
             "context::process_storage_mount_tests::cancellation_before_worker_readiness_runs_the_guarded_drop_fallback"
             "context::process_storage_mount_tests::mount_drop_cleanup_survives_a_caller_runtime_that_never_polls"
             "context::process_storage_mount_tests::failed_drop_worker_runtime_schedules_cleanup_on_the_caller"
+            "context::process_storage_mount_tests::unavailable_drop_executors_release_guard_without_reporting_completion"
             "context::process_storage_mount_tests::cleanup_panic_preserves_its_payload_and_drops_the_worker_runtime"
           )
           discovered=$("$test_binary" --list)

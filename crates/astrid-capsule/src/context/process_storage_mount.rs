@@ -256,12 +256,21 @@ fn spawn_drop_fallback(
 #[cfg(not(target_family = "wasm"))]
 impl Drop for ProcessStorageMount {
     fn drop(&mut self) {
+        self.drop_with_runtime_builder(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+        });
+    }
+}
+
+impl ProcessStorageMount {
+    pub(super) fn drop_with_runtime_builder(
+        &mut self,
+        build_runtime: impl FnOnce() -> std::io::Result<tokio::runtime::Runtime> + Send + 'static,
+    ) {
         if let Some(cleanup) = self.cleanup.take() {
-            schedule_drop_cleanup(cleanup, || {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-            });
+            schedule_drop_cleanup(cleanup, build_runtime);
         }
     }
 }

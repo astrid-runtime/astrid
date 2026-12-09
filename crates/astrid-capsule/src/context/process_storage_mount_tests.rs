@@ -142,6 +142,46 @@ fn cleanup_panic_preserves_its_payload_and_drops_the_worker_runtime() {
 }
 
 #[test]
+fn unavailable_drop_executors_release_guard_without_reporting_completion() {
+    struct CleanupProbe {
+        on_drop: std::sync::mpsc::Sender<bool>,
+        finished: bool,
+    }
+
+    impl Drop for CleanupProbe {
+        fn drop(&mut self) {
+            let _ = self.on_drop.send(self.finished);
+        }
+    }
+
+    let (on_drop, released) = std::sync::mpsc::channel();
+    let (started, execution) = std::sync::mpsc::channel();
+    let mut mount = ProcessStorageMount::new("workspace".into(), "home".into(), move || {
+        started.send(()).expect("report cleanup execution");
+    });
+    mount.retain_cleanup_guard(
+        CleanupProbe {
+            on_drop,
+            finished: false,
+        },
+        |mut probe| probe.finished = true,
+    );
+    mount.drop_with_runtime_builder(|| {
+        Err(std::io::Error::other("injected worker runtime failure"))
+    });
+
+    assert!(
+        !released
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .expect("cleanup guard drops")
+    );
+    assert_eq!(
+        execution.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    );
+}
+
+#[test]
 fn mount_drop_cleanup_survives_a_caller_runtime_that_never_polls() {
     let (finished, completion) = std::sync::mpsc::channel();
     let (released, release) = std::sync::mpsc::channel();
