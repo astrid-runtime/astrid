@@ -881,6 +881,7 @@ mod invocation;
 #[path = "../crates/astrid-kernel/src/runtime_work/state.rs"]
 mod runtime_work_state;
 mod hosted_runtime_work;
+mod hosted_mount_admission;
 mod hosted_shutdown_outcomes;
 mod hosted_shutdown_collection;
 

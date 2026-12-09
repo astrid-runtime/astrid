@@ -19,7 +19,19 @@ def consumer_defects():
             "permit matches Some(value) ==> live.ensures((), true) && mint.ensures((), value),",
             "permit.is_some() ==> live.ensures((), true),",
         ),
-        Path("verification/hosted_runtime_work.rs"),
+        Path("verification/hosted_mount_admission.rs"),
+    )
+    yield (
+        "mount deadline observation loses the sampled clock requirement",
+        LEASE_CALLBACK,
+        lambda source: replace_once(
+            source,
+            "live == (old(self).monotonic.is_some() && (ClockObservation {\n"
+            "                within_idle, now, expires: old(self).epoch_secs,\n"
+            "            }).valid()),",
+            "live ==> old(self).monotonic.is_some(),",
+        ),
+        Path("verification/hosted_mount_admission.rs"),
     )
     consumer = Path("verification/hosted_lease_model.rs")
     yield (

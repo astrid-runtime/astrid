@@ -521,23 +521,6 @@ fn close_before_mount_effect(state: &mut State)
     assert(drained);
 }
 
-fn mount_gate_mints_only_the_selected_permit<T>(
-    state: &mut State, live: bool, selected: T,
-) -> (permit: Option<T>)
-    ensures
-        permit == (if !old(state).parts().0 && old(state).parts().1 < usize::MAX && live {
-            Some(selected)
-        } else { None }),
-        final(state).parts().0 == old(state).parts().0,
-        final(state).parts().1 as int == old(state).parts().1 as int
-            + if permit.is_some() { 1int } else { 0int },
-{
-    state.admit_permit(
-        || -> (accepted: bool) ensures accepted == live { live },
-        || -> (value: T) ensures value == selected { selected },
-    )
-}
-
 // The blocking worker retains both counts even if the asynchronous waiter
 // is cancelled. The model checks that closing and dropping the first permit
 // do not authorize cleanup.

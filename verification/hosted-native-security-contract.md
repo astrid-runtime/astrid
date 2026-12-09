@@ -405,7 +405,9 @@ cleanup if the revocation request is dropped after it seals the fence. Verus
 checks the production permit-minting transition. A live, open gate below
 capacity returns the selected permit and increments its count by one. A
 closed, expired, or saturated gate preserves its count and returns no permit.
-The proof also checks the fence transitions for sealing both before and
+The composition feeds the sampled monotonic and wall deadlines into the same
+mint operation. The adapter supplies the native clock observations and holds
+the gate mutex while evaluating them. The proof also checks the fence transitions for sealing both before and
 after the second admission. The regressions exercise cancellation of a
 blocking worker's waiter and cancellation of a revocation that is draining
 an admitted read.
