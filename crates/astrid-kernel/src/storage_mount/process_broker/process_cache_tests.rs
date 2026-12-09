@@ -591,12 +591,12 @@ async fn dropping_a_buffered_mount_result_keeps_cleanup_counted() {
     );
     let (send, receive) = tokio::sync::oneshot::channel();
     assert!(
-        send.send(PendingMount {
-            mount: Some(mount),
-            kernel: Arc::clone(kernel),
-            work: kernel.runtime_work.admit_owned().unwrap(),
-            executor: tokio::runtime::Handle::current(),
-        })
+        send.send(PendingMount::new(
+            mount,
+            Arc::clone(kernel),
+            kernel.runtime_work.admit_owned().unwrap(),
+            tokio::runtime::Handle::current(),
+        ))
         .is_ok()
     );
     drop(receive);
@@ -820,12 +820,12 @@ async fn undelivered_mount_cleanup_survives_owning_runtime_drop() {
             .expect("owning runtime");
         let (send, receive) = tokio::sync::oneshot::channel();
         assert!(
-            send.send(PendingMount {
-                mount: Some(mount),
+            send.send(PendingMount::new(
+                mount,
                 kernel,
                 work,
-                executor: runtime.handle().clone(),
-            })
+                runtime.handle().clone(),
+            ))
             .is_ok(),
             "queue undelivered mount"
         );

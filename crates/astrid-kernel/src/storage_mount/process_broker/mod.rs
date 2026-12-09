@@ -15,9 +15,13 @@ mod process_identity;
 #[cfg(any(unix, windows))]
 use process_identity::parent_start_identity;
 #[cfg(any(unix, windows))]
+mod pending_mount;
+#[cfg(any(unix, windows))]
 mod process_cleanup;
 #[cfg(any(unix, windows))]
 mod process_stop;
+#[cfg(any(unix, windows))]
+use pending_mount::PendingMount;
 #[cfg(any(unix, windows))]
 use process_cleanup::{ProjectionCleanupState, RunningProvider, cleanup_projection_state};
 #[cfg(all(test, any(unix, windows)))]
@@ -143,113 +147,6 @@ impl KernelProcessStorageMountBroker {
     }
 }
 
-/// Own an undelivered mount and its shutdown admission until the caller
-/// actually takes the result from the channel.
-#[cfg(any(unix, windows))]
-struct PendingMount {
-    mount: Option<astrid_capsule::context::ProcessStorageMount>,
-    kernel: Arc<Kernel>,
-    work: crate::runtime_work::OwnedWorkPermit,
-    executor: tokio::runtime::Handle,
-}
-
-#[cfg(any(unix, windows))]
-impl PendingMount {
-    fn claim(mut self) -> astrid_capsule::context::ProcessStorageMount {
-        self.mount.take().expect("pending process mount")
-    }
-}
-
-#[cfg(any(unix, windows))]
-impl Drop for PendingMount {
-    fn drop(&mut self) {
-        let Some(mount) = self.mount.take() else {
-            return;
-        };
-        // Clones share one admission. The last clone releases it, after
-        // `close_async` returns, so shutdown waiting on that admission cannot
-        // finish early and cannot release the count twice.
-        finish_undelivered_mount(
-            mount,
-            Arc::clone(&self.kernel),
-            self.work.clone(),
-            &self.executor,
-        );
-    }
-}
-
-/// Run teardown where the admitting runtime cannot cancel it.
-///
-/// `Drop` often runs because that runtime is itself being dropped. A task
-/// spawned onto it is then never polled, or is dropped at its next await, and
-/// both the kernel and the shutdown permit go with it. `cleanup_projection_state`
-/// fails closed without a live kernel, and the provider is left running.
-/// This thread owns a current-thread runtime and awaits `close_async` to
-/// completion, including when that future hands the callback to another thread
-/// after its first poll. The kernel and the permit stay on this stack until
-/// that wait returns. The admitting runtime is the fallback only when this
-/// thread cannot start, exits before it takes the mount, or cannot build its
-/// own runtime.
-#[cfg(any(unix, windows))]
-fn finish_undelivered_mount(
-    mount: astrid_capsule::context::ProcessStorageMount,
-    kernel: Arc<Kernel>,
-    work: crate::runtime_work::OwnedWorkPermit,
-    executor: &tokio::runtime::Handle,
-) {
-    let (send, receive) = std::sync::mpsc::channel();
-    let fallback = executor.clone();
-    let spawned = std::thread::Builder::new()
-        .name("astrid-pending-mount-cleanup".to_owned())
-        .spawn(move || {
-            let Ok((mount, kernel, work)) = receive.recv() else {
-                return;
-            };
-            // Keep the runtime outside the callback so a panic in teardown
-            // does not drop it while its context is entered.
-            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            else {
-                fallback.spawn(await_undelivered_mount(mount, kernel, work));
-                return;
-            };
-            // `block_on` panics leave the runtime context entered. Catch the
-            // panic, drop the runtime, then resume so the permit still drops.
-            let teardown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                runtime.block_on(await_undelivered_mount(mount, kernel, work));
-            }));
-            drop(runtime);
-            if let Err(payload) = teardown {
-                std::panic::resume_unwind(payload);
-            }
-        });
-    match spawned {
-        Ok(_worker) => {
-            if let Err(std::sync::mpsc::SendError((mount, kernel, work))) =
-                send.send((mount, kernel, work))
-            {
-                // The thread exited before taking custody.
-                executor.spawn(await_undelivered_mount(mount, kernel, work));
-            }
-        },
-        Err(_) => {
-            executor.spawn(await_undelivered_mount(mount, kernel, work));
-        },
-    }
-}
-
-#[cfg(any(unix, windows))]
-async fn await_undelivered_mount(
-    mount: astrid_capsule::context::ProcessStorageMount,
-    kernel: Arc<Kernel>,
-    work: crate::runtime_work::OwnedWorkPermit,
-) {
-    mount.close_async().await;
-    drop(kernel);
-    drop(work);
-}
-
 #[cfg(any(unix, windows))]
 #[async_trait::async_trait]
 impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorageMountBroker {
@@ -288,11 +185,8 @@ impl astrid_capsule::context::ProcessStorageMountBroker for KernelProcessStorage
             let result = broker
                 .mount_owned(&kernel, &principal, principal_uid, || send.is_closed())
                 .await;
-            let result = result.map(|mount| PendingMount {
-                mount: Some(mount),
-                kernel,
-                work,
-                executor: tokio::runtime::Handle::current(),
+            let result = result.map(|mount| {
+                PendingMount::new(mount, kernel, work, tokio::runtime::Handle::current())
             });
             // On a closed receiver this drops the pending result here.
             // A receiver that is dropped after send drops the same guard.
