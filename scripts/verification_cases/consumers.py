@@ -2,11 +2,10 @@
 
 from pathlib import Path
 
-from . import audit_recovery, authority, device_authority, file_descriptor, file_open, http, mcp, mounts, persistent_process, retirement, runtime_residency, storage, storage_journal_checkpoint, storage_recovery, workspace_commit
+from . import audit_recovery, authority, device_authority, file_descriptor, file_open, http, mcp, mount_work, mounts, persistent_process, retirement, runtime_residency, storage, storage_journal_checkpoint, storage_recovery, workspace_commit
 from .common import (
     AUTHORITY,
     MODEL,
-    LEASE_CALLBACK,
     replace_once,
 )
 
@@ -944,132 +943,5 @@ def consumer_defects():
             lambda source, clause=clause, weaker=weaker: replace_once(source, clause, weaker),
             Path("verification/hosted_wal_model.rs"),
         )
-    consumer = Path("verification/hosted_lease_model.rs")
-    yield (
-        "sealed mount listener loses exact refused stream closure",
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
-        lambda source: replace_once(source,
-            "None => close.ensures((stream,), ()) && (kernel.is_none() || admit.ensures((), None)),",
-            "None => kernel.is_none() || admit.ensures((), None),"),
-        Path("verification/hosted_runtime_work.rs"),
-    )
-    yield (
-        "mount drain wait loses the registration guarantee",
-        Path("crates/astrid-kernel/src/runtime_work/state.rs"),
-        lambda source: replace_once(
-            source,
-            "ensures register.ensures((waiter,), result.0), observe.ensures((gate, &result.0), result.1),",
-            "ensures observe.ensures((gate, &result.0), result.1),",
-        ),
-        Path("verification/hosted_runtime_work.rs"),
-    )
-    yield (
-        "mount final permit release loses the drain notification guarantee",
-        Path("crates/astrid-kernel/src/runtime_work/state.rs"),
-        lambda source: replace_once(
-            source,
-            "            old(self).parts() == (true, 1usize) ==> notify.ensures((), ()),\n",
-            "",
-        ),
-        Path("verification/hosted_runtime_work.rs"),
-    )
-    yield (
-        "mount publication loses its missing-reservation refusal",
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
-        lambda source: replace_once(source, "        None => result == Err(candidate),", "        None => true,"),
-        consumer,
-    )
-    yield (
-        "mount replacement issuance loses the installed digest binding",
-        LEASE_CALLBACK,
-        lambda source: replace_once(
-            source,
-            "ensures issued.0 == token, hash.ensures((&token,), issued.1),",
-            "ensures issued.0 == token,",
-        ),
-        consumer,
-    )
-    yield (
-        "mount credential rejection loses the exact live refusal",
-        consumer,
-        lambda source: replace_once(
-            source,
-            "ensures result.0 == request_id, (result.1 is Unauthorized) == live,\n        (result.1 is Stale) == !live, !(result.1 is Accepted),",
-            "ensures result.0 == request_id, !(result.1 is Accepted),",
-        ),
-        consumer,
-    )
-    yield (
-        "mount boot loses the empty table guarantees",
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
-        lambda source: replace_once(
-            source,
-            "&& pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), true),",
-            ",",
-        ),
-        consumer,
-    )
-    yield (
-        "mount retirement receipt loses its cleanup error and identity guarantees",
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
-        lambda source: replace_once(
-            source,
-            "ensures receipt == match result { Ok(_) => Ok(id), Err(error) => Err(error) },",
-            "ensures true,",
-        ),
-        Path("verification/hosted_runtime_work.rs"),
-    )
-    yield (
-        "mount task handoff loses the original owned payload",
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
-        lambda source: replace_once(source, "ensures spawn.ensures((payload,), handle),", "ensures true,"),
-        Path("verification/hosted_runtime_work.rs"),
-    )
-    yield (
-        "queued mount worker loses the sealed permit refusal guarantee",
-        Path("crates/astrid-kernel/src/runtime_work/state.rs"),
-        lambda source: replace_once(
-            source,
-            "old(self).parts().0 || old(self).parts().1 == usize::MAX ==> permit.is_none(),",
-            "old(self).parts().1 == usize::MAX ==> permit.is_none(),",
-        ),
-        Path("verification/hosted_runtime_work.rs"),
-    )
-    yield (
-        "mount reply lifecycle loses the expiry outcome",
-        LEASE_CALLBACK,
-        lambda source: replace_once(
-            source,
-            "requires_live ==> while_live.ensures((poll,), result),",
-            "true,",
-        ),
-        Path("verification/hosted_runtime_work.rs"),
-    )
-    yield (
-        "mount lifecycle accepts a worker that can ignore a permit mismatch",
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
-        lambda source: replace_once(
-            source,
-            "Some(permit) => matches.ensures((&permit, &self.binding().1), result.is_some()),",
-            "Some(_) => true,",
-        ),
-        Path("verification/hosted_runtime_work.rs"),
-    )
-    yield (
-        "worker loses the sink's completion guarantee",
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
-        lambda source: replace_once(source,
-            "ensures sink.ensures((&self.binding().0, self.binding().1), result)",
-            "ensures true"), consumer,
-    )
-    for name, clause in [
-        ("issued scope", "*bound.parts().1 == self.scope, "),
-        ("issued backing", ", *bound.parts().2 == self.backing"),
-        ("filesystem scope", "target == self.binding().0.parts().1 &&"),
-        ("volume backing", " && backing == self.binding().0.parts().2"),
-    ]:
-        yield (
-            f"callback contract omits {name}", LEASE_CALLBACK,
-            lambda source, clause=clause: replace_once(source, clause, ""), consumer,
-        )
+    yield from mount_work.consumer_defects()
     yield from device_authority.document_io_defects()
