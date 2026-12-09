@@ -189,8 +189,9 @@ claim for the exact projection in the scanner's per-pass set, after those
 same observations. The native adapter supplies
 the mount observations and set implementation. Removing the fixture
 mount lets the next scan reclaim the root through the normal
-startup path. The test requires the existing private mount-namespace
-runner.
+startup path. The formal verification workflow runs this regression and the descriptor
+identity regressions in a private Linux mount namespace. The aggregate
+verification check requires that native job to pass.
 
 A separate scanner regression occupies the selected intent path with a
 conflicting private record after every recorded process has exited. The
