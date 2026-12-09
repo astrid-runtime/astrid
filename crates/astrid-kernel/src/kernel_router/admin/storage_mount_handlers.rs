@@ -218,5 +218,20 @@ mod tests {
             AdminResponseBody::Success(value)
                 if value["mount_id"] == serde_json::json!(lease.mount_id)
         ));
+
+        let absent = dispatch(
+            &kernel,
+            &owner,
+            None,
+            AdminRequestKind::StorageMountRevoke {
+                mount_id: lease.mount_id,
+            },
+        )
+        .await;
+        assert!(matches!(
+            absent,
+            AdminResponseBody::Error(message)
+                if message == format!("storage mount lease {} was not found", lease.mount_id)
+        ));
     }
 }

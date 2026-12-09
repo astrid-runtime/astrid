@@ -103,6 +103,30 @@ fn render_native_revocation<V>(
     )
 }
 
+// If the initial registry lookup cannot select a lease, the response carries
+// its refusal. An absent lookup never invokes the authorization adapter.
+fn render_revocation_lookup_refusal<L, Authorize>(
+    requested: u64, absent: bool, missing: u64, denied: u64, authorize: Authorize,
+) -> (reply: Result<L, u64>)
+    where Authorize: FnOnce(L) -> Result<L, u64>,
+    ensures reply == if absent { Err(missing) } else { Err(denied) },
+{
+    let target = if absent {
+        crate::lease_model::absent_mount_cannot_select_retirement(
+            &requested, missing, authorize,
+        )
+    } else {
+        crate::mount_retirement::retirement_target(
+            Err(denied), || -> (error: u64) ensures error == missing { missing },
+        )
+    };
+    crate::mount_retirement::render_revocation(
+        target,
+        |lease: L| -> (reply: Result<L, u64>) ensures reply == Ok(lease) { Ok(lease) },
+        |error: u64| -> (reply: Result<L, u64>) ensures reply == Err(error) { Err(error) },
+    )
+}
+
 // Model an arbitrary sequence of completed retirements. Later successes
 // cannot erase failures, which reach the shutdown reporter in input order.
 fn mount_retirement_failure_order<E: Copy, Report: FnOnce(Vec<E>) -> String>(

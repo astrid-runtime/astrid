@@ -338,7 +338,7 @@ fn v2_decode_propagates_payload_error<E: Copy>(
 }
 
 // A stale ID missing after restart cannot select a retirement target.
-fn absent_mount_cannot_select_retirement<K, L, E, Authorize>(
+pub(super) fn absent_mount_cannot_select_retirement<K, L, E, Authorize>(
     id: &K, missing: E, authorize: Authorize,
 ) -> (result: Result<L, E>)
     where Authorize: FnOnce(L) -> Result<L, E>,

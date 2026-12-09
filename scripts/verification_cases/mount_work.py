@@ -235,6 +235,16 @@ def consumer_defects():
         Path("verification/hosted_shutdown_collection.rs"),
     )
     yield (
+        "mount retirement loses the original lookup refusal",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(
+            source,
+            "Ok(None) => target matches Err(error) && missing.ensures((), error),\n        Err(error) => target == Err(error),",
+            "Ok(None) => target matches Err(error) && missing.ensures((), error),\n        Err(_) => true,",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
         "mount revocation response loses its exact refusal",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda source: replace_once(
