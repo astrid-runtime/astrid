@@ -91,18 +91,15 @@ fn finish_undelivered_mount(
                 std::panic::resume_unwind(payload);
             }
         });
-    match spawned {
+    let owned = (mount, kernel, work);
+    let retained = match spawned {
         Ok(_worker) => {
-            if let Err(std::sync::mpsc::SendError((mount, kernel, work))) =
-                send.send((mount, kernel, work))
-            {
-                // The thread exited before taking custody.
-                executor.spawn(await_undelivered_mount(mount, kernel, work));
-            }
+            ownership::handoff_or_retain(owned, |owned| send.send(owned).map_err(|error| error.0))
         },
-        Err(_) => {
-            executor.spawn(await_undelivered_mount(mount, kernel, work));
-        },
+        Err(_) => Some(owned),
+    };
+    if let Some((mount, kernel, work)) = retained {
+        executor.spawn(await_undelivered_mount(mount, kernel, work));
     }
 }
 

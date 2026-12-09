@@ -151,6 +151,13 @@ def defects():
         Path("verification/hosted_process_selection.rs"),
     )
     yield (
+        "A disconnected projection worker may lose the mount and shutdown admission",
+        candidate,
+        lambda s: replace_once(s, "        Err(returned) => Some(returned),",
+                               "        Err(_returned) => None,"),
+        candidate,
+    )
+    yield (
         "Rejected runtime registration may lose the cleanup owner",
         candidate,
         lambda text: replace_once(text, "            *slot = Some((runtime, permit));", ""),

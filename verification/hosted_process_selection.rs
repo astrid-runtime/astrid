@@ -346,4 +346,20 @@ fn pending_projection_custody_is_consumed_once<M, P>(
     assert(again.is_none());
     owned
 }
+// If the worker's receiver has gone away, fallback receives the original
+// mount and its admission, even after the source slot has been emptied.
+fn failed_projection_worker_handoff_returns_original_custody<M, P>(mount: M, permit: P)
+    -> (out: Option<(M, P)>)
+    ensures out == Some((mount, permit)),
+{
+    let mut pending = Some((mount, permit));
+    let owned = crate::capsule_candidate_ownership::take(&mut pending).unwrap();
+    crate::capsule_candidate_ownership::handoff_or_retain(
+        owned,
+        |owned: (M, P)| -> (sent: Result<(), (M, P)>)
+            ensures sent == Err(owned),
+        { Err(owned) },
+    )
+}
+
 }

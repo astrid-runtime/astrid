@@ -17,8 +17,11 @@ take operation. It returns the exact pair and empties the slot, so a second
 take cannot acquire either value. Abandonment passes that pair into the
 teardown worker, which holds the admission until cleanup returns. A native
 test drops the caller's runtime and observes that shutdown still waits for
-the cleanup worker. Native channel, thread and scheduler handoff, including
-failure to start the worker, remain refinement obligations.
+the cleanup worker. The checked send decision returns the original mount,
+kernel and admission to fallback if the channel refuses delivery. A worker
+spawn error bypasses the send and gives fallback the original values directly.
+The channel's ownership semantics, worker startup and fallback scheduling
+remain native refinement obligations.
 
 The Unix daemon holds the home singleton while inspecting retained projection
 launch records. The Windows recovery adapter is exercised by native tests.
